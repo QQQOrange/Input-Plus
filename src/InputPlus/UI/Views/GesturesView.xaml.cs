@@ -1676,6 +1676,29 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
         DetailCard.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    /// <summary>
+    /// 把右侧的「手势编辑」栏打开并带到眼前（v1.7.21）。
+    ///
+    /// 为什么必须有它：编辑栏有三条收起规则 —— 窗口窄于 1084 时自动收、用户点过关闭、
+    /// 以及从来没打开过。而「新建手势」「录制新手笔」这两条路**都只往 _current 里填数据**，
+    /// 从来没把人带到那个栏跟前：于是用户录完点「用这一笔」，数据是进去了，
+    /// 屏幕上却还停在列表页 —— 看起来就是"什么都没出现、新建手势页面没出来"。
+    /// </summary>
+    private void RevealDetail()
+    {
+        _detailUserClosed = false;
+        try
+        {
+            if (DetailCol != null) DetailCol.Width = new GridLength(400);
+            if (DetailCard != null)
+            {
+                DetailCard.Visibility = Visibility.Visible;
+                DetailCard.BringIntoView();
+            }
+            InputPlus.UI.GestureTrace.Write($"手势页：编辑器已展开（宽度 {ActualWidth:0}，阈值 {DetailHideBelowWidth:0}）");
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "展开手势编辑器"); }
+    }
     private void OnDetailClose(object sender, RoutedEventArgs e)
     {
         _detailUserClosed = true;
@@ -2290,6 +2313,7 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
             AppPath = _scope == EdgeTargetKey ? "" : _scope,
             Enabled = true,
         };
+        RevealDetail();
         LoadEditor();
         NameBox.Focus();
         NameBox.SelectAll();
@@ -2489,6 +2513,7 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
         /* 先把录到的笔画放进编辑器，保证用户立刻能看到这条轨迹；
          * 重复只阻止保存，不再把整笔丢掉（否则看起来像“录完是空的”）。 */
         _current = candidate;
+        RevealDetail();
         LoadEditor();
         CoreLog.Info($"编辑器笔画：{_current.Path?.Count ?? 0} / HasPath={_current.HasPath}");
 
