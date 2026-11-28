@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -193,6 +193,8 @@ public sealed partial class GestureService : IDisposable
     private const uint MOD_NOREPEAT = 0x4000;
 
     private Action<MouseGesture>? _recordDone;
+    /// <summary>录制这一笔时按下的组合键（0 = 没按）。见 TryRecordChord。</summary>
+    private int _recordChordVk;
 
     /* 手势专用鼠标钩子。
      *
@@ -1129,15 +1131,44 @@ public sealed partial class GestureService : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// 录制时按下**第二颗键** = 组合手势（右键画 ↓←，末尾再点一下左键）。v1.7.19
+    ///
+    /// 以前录制端根本不认第二颗键：它会把这颗键当成"新手势的起点"重置整笔，
+    /// 于是录出来的东西和普通手势一模一样 —— 保存时被判"同样的手势已经存在"。
+    /// 门槛与运行时 <see cref="TryChord"/> 一致：起手距离以内按的不算组合（那是手抖）。
+    /// </summary>
+    private bool TryRecordChord(int vk)
+    {
+        bool started;
+        int primary;
+        lock (_gate) { started = _active; primary = _vk; }
+        if (!started || vk == primary) return false;
+
+        string chordName = GestureButtons.FromVk(vk);
+        if (chordName.Length == 0) return false;
+
+        double extent;
+        lock (_gate) extent = GestureMath.Extent(_points);
+        if (extent < _host.Settings.GestureOptions.ActivationDistance) return false;
+
+        lock (_gate) _recordChordVk = vk;
+        GestureTrace.Write($"录制：记下组合键 {chordName}（主键 {GestureButtons.FromVk(primary)}，起笔距离 {extent:0}）");
+        return true;
+    }
     private bool HandleRecordButton(int vk, bool down)
     {
         if (down)
         {
+            /* 第二颗键 = 组合键：吞掉它，绝不重置这一笔（见 TryRecordChord）。 */
+            if (TryRecordChord(vk)) return true;
+
             var (px, py) = CursorPos();
             lock (_gate)
             {
                 _active = true;
                 _vk = vk;
+                _recordChordVk = 0;
                 _points.Clear();
                 _start = new GestureMath.Pt(px, py);
                 _last = _start;
@@ -1161,6 +1192,8 @@ public sealed partial class GestureService : IDisposable
 
         lock (_gate)
         {
+            /* 组合键自己的抬起也吞掉：只吞按下会让前台收到一个没有按下的 MouseUp。 */
+            if (vk == _recordChordVk) return true;   // 只吞；清空要等 Finish 把 Chord 写进手势之后
             if (!_active || vk != _vk) return false;
         }
         Finish(execute: false);
@@ -2084,11 +2117,15 @@ public sealed partial class GestureService : IDisposable
             {
                 Id = MouseGesture.NewId(),
                 Button = GestureButtons.FromVk(vk),
+                /* 录到的组合键（没有就是空串）：它参与手势身份，去重时必须能区分开。 */
+                Chord = _recordChordVk != 0 ? GestureButtons.FromVk(_recordChordVk) : "",
                 Kind = "stroke",
                 Path = GestureMath.ToFlat(GestureMath.Normalize(canonical)),
                 Pattern = GesturePattern.FromPoints(
                     canonical, opts.ActivationDistance, opts.TurnTolerance, opts.MaxTurnDistance)
             };
+            GestureTrace.Write($"录制完成：{recorded.Button} {recorded.Pattern} 组合键=[{recorded.Chord}]");
+            _recordChordVk = 0;
             HideOverlay(0);
             try { done?.Invoke(recorded); }
             catch (Exception ex) { CoreLog.Swallow(ex, "手势录制回调"); }
