@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
@@ -2461,6 +2461,7 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
         try { accepted = dlg.ShowDialog() == true; }
         finally { _host.Gestures.Suspended = false; }
 
+        InputPlus.UI.GestureTrace.Write($"录制：ShowDialog accepted={accepted} result={(dlg.Result == null ? "null" : dlg.Result.Pattern)}");
         if (!accepted || dlg.Result == null) return;
 
         var recorded = dlg.Result;
@@ -2468,6 +2469,7 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
 
         // 先拿“录完之后会变成什么样”的副本查重；命中就整笔作废，
         // 不覆盖当前编辑器里的旧手势。
+        InputPlus.UI.GestureTrace.Write($"录制：path={recorded.Path?.Count ?? 0} pattern=[{recorded.Pattern}] button={recorded.Button} chord=[{recorded.Chord}]");
         if (recorded.Path == null || recorded.Path.Count < 4)
         {
             CoreLog.Warn($"录制结果没有有效轨迹：path={recorded.Path?.Count ?? 0} pattern={recorded.Pattern}");
@@ -2491,6 +2493,7 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
         CoreLog.Info($"编辑器笔画：{_current.Path?.Count ?? 0} / HasPath={_current.HasPath}");
 
         var duplicate = GestureIdentity.Find(_host.Settings.Gestures, candidate, _current.Id);
+        InputPlus.UI.GestureTrace.Write($"录制：查重 duplicate={(duplicate == null ? "none" : duplicate.Name)} chord=[{candidate.Chord}]");
         if (duplicate != null)
         {
             string title = (string.IsNullOrWhiteSpace(duplicate.Name)
@@ -2500,6 +2503,7 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
             return;
         }
 
+        InputPlus.UI.GestureTrace.Write("录制：已填进编辑器，等用户保存");
         _host.Notify(Loc.T("笔画已录制，记得点保存"));
     }
 
@@ -2562,6 +2566,7 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
         try { accepted = dlg.ShowDialog() == true; }
         finally { _host.Gestures.Suspended = false; }
 
+        InputPlus.UI.GestureTrace.Write($"录制：ShowDialog accepted={accepted} result={(dlg.Result == null ? "null" : dlg.Result.Pattern)}");
         if (!accepted || dlg.Result == null) return;
         var path = dlg.Result.Path;
         if (path == null || path.Count < 4)
