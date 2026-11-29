@@ -247,4 +247,74 @@ public static partial class SelfTest
         if (double.IsNaN(v)) { return "NaN"; }
         return v.ToString("0.000000", CultureInfo.InvariantCulture);
     }
+
+    /// <summary>
+    /// 自检：WGestures 2 的「移到边/角」(MoveToEdgeCorner) 该怎么翻译。
+    ///
+    /// 它的 <c>EdgeCorner.Value</c> 是**位掩码**：1=左、2=上、4=右、8=下，
+    /// 两条边相加就是一个角（3=左上、6=右上、9=左下、12=右下）。
+    /// 老代码正好反着理解：把 1/2/4/8 当"四个角"、3/6/9/12 当"整条边" ——
+    /// 于是「左边缘 + 滚轮」的音量键被导成"不按键 + 滚轮"（永远触发不了），
+    /// 「右上角悬停」因为 6 不在表里直接归零。用户看到的就是"边缘手势没了"（2026-11-29）。
+    /// </summary>
+    private static void TestWgImportEdgeCorner()
+    {
+        Section("WGestures 导入：边/角手势");
+
+        const string json = """
+        {
+          "General": { "Intents": [
+            { "Name": "音量-", "Gesture": [
+                { "$type": "MoveToEdgeCorner", "EdgeCorner": { "Value": 1 } },
+                { "$type": "KeyDown", "Key": "VSCROLL:-120" } ],
+              "Command": { "$type": "SendKeys", "Keys": "^c" } },
+            { "Name": "右上角悬停", "Gesture": [
+                { "$type": "MoveToEdgeCorner", "EdgeCorner": { "Value": 6 } } ],
+              "Command": { "$type": "SendKeys", "Keys": "^v" } },
+            { "Name": "右上角滚轮", "Gesture": [
+                { "$type": "MoveToEdgeCorner", "EdgeCorner": { "Value": 6 } },
+                { "$type": "KeyDown", "Key": "VSCROLL:120" } ],
+              "Command": { "$type": "SendKeys", "Keys": "^t" } },
+            { "Name": "左上角悬停", "Gesture": [
+                { "$type": "MoveToEdgeCorner", "EdgeCorner": { "Value": 3 } } ],
+              "Command": { "$type": "SendKeys", "Keys": "^n" } }
+          ] }
+        }
+        """;
+
+        string path = System.IO.Path.Combine(
+            System.IO.Path.GetTempPath(), "wg-edge-" + Guid.NewGuid().ToString("N") + ".json");
+        System.IO.File.WriteAllText(path, json, new System.Text.UTF8Encoding(false));
+        try
+        {
+            var settings = new Core.Settings.AppSettings();
+            Core.Gestures.WGesturesImporter.ImportFile(path, settings);
+            var byName = new Dictionary<string, Core.Gestures.MouseGesture>(StringComparer.Ordinal);
+            foreach (var g in settings.Gestures) byName[g.Name] = g;
+
+            bool volume = byName.TryGetValue("音量-", out var v)
+                          && v.Kind == "edgewheel" && v.Edge == 4 && v.Wheel == 1;
+            Check("WG 导入：左边缘 + 滚轮 → 贴边滚轮（左边缘、向下滚）", volume,
+                byName.TryGetValue("音量-", out var v2) ? $"{v2.Kind} edge={v2.Edge} wheel={v2.Wheel}" : "缺失");
+
+            bool hot = byName.TryGetValue("右上角悬停", out var h)
+                       && h.Kind == "hotcorner" && h.Corner == 2 && h.Button.Length == 0;
+            Check("WG 导入：右上角单独悬停 → 热角（右上、不带按键）", hot,
+                byName.TryGetValue("右上角悬停", out var h2) ? $"{h2.Kind} corner={h2.Corner} button='{h2.Button}'" : "缺失");
+
+            bool cornerWheel = byName.TryGetValue("右上角滚轮", out var cw)
+                               && cw.Kind == "edgewheel" && cw.Edge == 1;
+            Check("WG 导入：右上角 + 滚轮 → 贴上边缘的滚轮", cornerWheel,
+                byName.TryGetValue("右上角滚轮", out var cw2) ? $"{cw2.Kind} edge={cw2.Edge}" : "缺失");
+
+            bool leftTop = byName.TryGetValue("左上角悬停", out var lt)
+                           && lt.Kind == "hotcorner" && lt.Corner == 1;
+            Check("WG 导入：左上角悬停 → 热角（左上）", leftTop,
+                byName.TryGetValue("左上角悬停", out var lt2) ? $"{lt2.Kind} corner={lt2.Corner}" : "缺失");
+        }
+        finally
+        {
+            try { System.IO.File.Delete(path); } catch { }
+        }
+    }
 }

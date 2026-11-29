@@ -83,6 +83,7 @@ public static class WGesturesImporter
         string? chord = null;                    // 第二颗鼠标键：按住 button 再点它
         int wheel = 0;                            // -1 上、+1 下
         int corner = 0;
+        int edge = 0;
         List<GestureMath.Pt>? path = null;
 
         if (intent.TryGetProperty("Gesture", out var parts) && parts.ValueKind == JsonValueKind.Array)
@@ -125,7 +126,7 @@ public static class WGesturesImporter
                         break;
 
                     case "MoveToEdgeCorner":
-                        corner = ParseCorner(part);
+                        (corner, edge) = ParseEdgeCorner(part);
                         break;
                 }
             }
@@ -140,7 +141,7 @@ public static class WGesturesImporter
         {
             Id = MouseGesture.NewId(),
             Name = name,
-            Button = button ?? (wheel != 0 ? "" : GestureButtons.Right),
+            Button = button ?? (wheel != 0 || (path == null && corner != 0) ? "" : GestureButtons.Right),
             Chord = chord ?? "",
             Action = action,
             Arg = arg,
@@ -151,11 +152,39 @@ public static class WGesturesImporter
 
         if (wheel != 0)
         {
-            g.Kind = "wheel";
+            /* 「贴边/贴角 + 滚轮」= Input Plus 的贴边滚轮（edgewheel）。
+             *
+             * 以前这里一律写 Kind="wheel"（按住某颗键 + 滚轮），而 button 是空的 ——
+             * 那条手势的触发条件永远凑不齐，界面上的「音量- / 音量+」全是死条目。
+             * 用户的原话就是"边缘手势（滚轮）没了"（2026-11-29）。 */
             g.Wheel = wheel;
             g.Corner = corner;
-            if (corner != 0)
-                g.Note = Join(g.Note, "原触发位置：屏幕角落 + 滚轮");
+            if (button == null && (edge != 0 || corner != 0))
+            {
+                g.Kind = "edgewheel";
+                /* 贴角滚轮只认一条边：按角落所在的上/下半屏取。 */
+                g.Edge = edge != 0 ? edge : (corner is 1 or 2 ? 1 : 3);
+                g.Note = Join(g.Note, edge != 0
+                    ? "原触发位置：" + EdgeName(edge) + " + 滚轮"
+                    : "原触发位置：屏幕角落 + 滚轮（按" + EdgeName(g.Edge) + "处理）");
+            }
+            else
+            {
+                g.Kind = "wheel";
+                if (corner != 0) g.Note = Join(g.Note, "原触发位置：屏幕角落 + 滚轮");
+            }
+        }
+        else if (path == null && button == null && corner != 0)
+        {
+            /* 只写了「移到边/角」、没有别的动作 = 悬停触发 → 热角。
+             *
+             * 以前映射成 corner（甩到角落**单击**）：语义完全不同 ——
+             * 光把指针停在角落什么都不会发生，用户看到的就是"角落手势没了"。
+             * 边（没有角）上的纯悬停在 Input Plus 里没有对应物，跳过。 */
+            g.Kind = "hotcorner";
+            g.Corner = corner;
+            g.Button = "";
+            g.Note = Join(g.Note, "原触发位置：悬停到" + CornerName(corner));
         }
         else if (corner != 0 && path == null)
         {
@@ -188,17 +217,53 @@ public static class WGesturesImporter
         return g;
     }
 
-    private static int ParseCorner(JsonElement part)
+    /// <summary>
+    /// WG2 的 <c>MoveToEdgeCorner</c> → (角落编号, 边缘编号)。
+    ///
+    /// <c>EdgeCorner.Value</c> 是**位掩码**：1=左、2=上、4=右、8=下；
+    /// 两条边相加就是一个角（3=左上、6=右上、9=左下、12=右下）。
+    /// 老代码把 1/2/4/8 当成"四个角"、3/6/9/12 当成"整条边"，正好反了 ——
+    /// 于是「音量-（左边缘 + 滚轮）」被当成"左下角"，
+    /// 而「显示桌面（右上角悬停）」因为 6 不在表里直接归零。
+    /// </summary>
+    private static (int Corner, int Edge) ParseEdgeCorner(JsonElement part)
     {
-        // Value 是位掩码：1 左上、2 右上、4 左下、8 右下；3/6/9/12 是整条边。
-        if (!part.TryGetProperty("EdgeCorner", out var edge)) return 0;
-        if (!edge.TryGetProperty("Value", out var value) || value.ValueKind != JsonValueKind.Number) return 0;
+        if (!part.TryGetProperty("EdgeCorner", out var edge)) return (0, 0);
+        if (!edge.TryGetProperty("Value", out var value) || value.ValueKind != JsonValueKind.Number) return (0, 0);
+
         return value.GetInt32() switch
         {
-            1 => 1, 2 => 2, 4 => 3, 8 => 4,
-            _ => 0                                   // 边 → 任意角，加说明
+            /* 角：Input Plus 的 Corner 1=左上 2=右上 3=左下 4=右下 */
+            3 => (1, 0),
+            6 => (2, 0),
+            9 => (3, 0),
+            12 => (4, 0),
+            /* 边：Input Plus 的 Edge 1=上 2=右 3=下 4=左 */
+            1 => (0, 4),
+            2 => (0, 1),
+            4 => (0, 2),
+            8 => (0, 3),
+            _ => (0, 0),
         };
     }
+
+    private static string CornerName(int corner) => corner switch
+    {
+        1 => "左上角",
+        2 => "右上角",
+        3 => "左下角",
+        4 => "右下角",
+        _ => "角落",
+    };
+
+    private static string EdgeName(int edge) => edge switch
+    {
+        1 => "上边缘",
+        2 => "右边缘",
+        3 => "下边缘",
+        4 => "左边缘",
+        _ => "屏幕边缘",
+    };
 
     private static string MouseButton(string code) => code switch
     {

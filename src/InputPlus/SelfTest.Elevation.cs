@@ -134,5 +134,36 @@ public static partial class SelfTest
         Check("管理员提示：只提示一次，普通权限不提示",
             quietWhenNormal && firstTime && secondTime && hasText,
             $"普通时静默={quietWhenNormal}, 首次={firstTime}, 再次={!secondTime}");
+
+        /* 8. 「下一次以普通权限启动」的一次性标记（v1.7.23）。
+         *
+         * 为什么要有它：真正的降权只能借普通权限的 explorer 去拉起，而 explorer
+         * **不转发参数** —— 给 `--noelevate` 会被它当成"要打开的另一个路径"，
+         * 解析不出来就弹出「文档」文件夹、程序根本没起来（2026-11-29 现场：
+         * 用户看到"软件自己退出了，还打开了文档文件夹"）。
+         * 这里钉住标记的语义：写过 → 读一次就删 → 第二次读不到；隔太久的旧标记不算。 */
+        Core.ElevationHelper.CancelMediumRestartOnce();
+        bool noneYet = !Core.ElevationHelper.ConsumeMediumRestartOnce();
+
+        Core.ElevationHelper.RequestMediumRestartOnce();
+        bool consumed = Core.ElevationHelper.ConsumeMediumRestartOnce();
+        bool consumedAgain = Core.ElevationHelper.ConsumeMediumRestartOnce();
+
+        Core.ElevationHelper.RequestMediumRestartOnce();
+        try
+        {
+            System.IO.File.SetLastWriteTime(
+                Core.ElevationHelper.MediumRestartMarkerPath, DateTime.Now.AddMinutes(-10));
+        }
+        catch { }
+        bool staleIgnored = !Core.ElevationHelper.ConsumeMediumRestartOnce();
+
+        Core.ElevationHelper.RequestMediumRestartOnce();
+        Core.ElevationHelper.CancelMediumRestartOnce();
+        bool cancelWorks = !Core.ElevationHelper.ConsumeMediumRestartOnce();
+
+        Check("普通权限重启标记：只生效一次、过期旧标记不算、可以撤销",
+            noneYet && consumed && !consumedAgain && staleIgnored && cancelWorks,
+            $"初始为空={noneYet}, 首次读={consumed}, 再读={!consumedAgain}, 过期忽略={staleIgnored}, 撤销={cancelWorks}");
     }
 }

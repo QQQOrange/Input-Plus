@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
@@ -706,6 +706,7 @@ private void LoadEditor()
         NameBox.Text = _current.Name;
         SelectTag(ButtonBox, _current.Button);
         SelectTag(ChordBox, _current.Chord);
+        WaitChordBox.IsChecked = _current.WaitChordAfterRelease;
         SelectTag(KindBox, _current.Kind);
         SelectValue(WheelBox, _current.Wheel);
         SelectValue(CornerBox, _current.Corner);
@@ -724,6 +725,7 @@ private void LoadEditor()
         EditorNote.Text = _current.Note;
         EditorNote.Visibility = (string.IsNullOrWhiteSpace(_current.Note) ? Visibility.Collapsed : Visibility.Visible);
         UpdateKindRows();
+        UpdateWaitChordRow();
         UpdateArgVisibility();
         DrawPreview();
     }
@@ -1870,6 +1872,30 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
     {
         if (_loading) return;
         UpdateKindRows();
+        UpdateWaitChordRow();
+    }
+
+    /// <summary>
+    /// 「松手后补键」那个勾只有"真的配了组合键、而且不是无键手势"时才显示。
+    ///
+    /// 它的代价是 0.3 秒延迟，所以默认不勾、也不该在没配组合键时出现在界面上
+    /// （用户看得到一个永远不起作用的开关，只会以为是 bug）。
+    /// </summary>
+    private void UpdateWaitChordRow()
+    {
+        string kind = SelectedTag(KindBox) ?? "stroke";
+        bool buttonless = kind is "hotcorner" or "edgewheel";
+        string chord = SelectedTag(ChordBox) ?? "";
+        bool show = !buttonless && chord.Length > 0;
+
+        WaitChordBox.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show) WaitChordBox.IsChecked = false;
+    }
+
+    private void OnWaitChordChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        _current.WaitChordAfterRelease = WaitChordBox.IsChecked == true;
     }
 
     private void OnActionCategoryChanged(object sender, SelectionChangedEventArgs e)
@@ -2331,6 +2357,9 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
         g.Button = buttonless ? "" : (SelectedValue(ButtonBox) ?? "");
         g.Chord = buttonless ? "" : (SelectedTag(ChordBox) ?? "");
         if (string.Equals(g.Chord, g.Button, StringComparison.OrdinalIgnoreCase)) g.Chord = "";
+        /* 「松手后补键」默认关：勾了才有那 0.3 秒等待。
+         * 没勾的话，同形状的普通手势松手就执行、轨迹马上收 —— 不勾就不该被拖慢。 */
+        g.WaitChordAfterRelease = g.Chord.Length > 0 && WaitChordBox.IsChecked == true;
         g.Wheel = (g.Kind is "wheel" or "edgewheel") && int.TryParse(SelectedValue(WheelBox), out int w) ? w : 0;
         g.Corner = (g.Kind is "corner" or "wheel" or "hotcorner") && int.TryParse(SelectedValue(CornerBox), out int c) ? c : 0;
         g.Edge = g.Kind is "edgewheel" or "edge" && int.TryParse(SelectedValue(EdgeBox), out int edge) ? edge : 0;

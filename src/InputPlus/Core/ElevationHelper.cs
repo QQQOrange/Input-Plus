@@ -63,6 +63,14 @@ public static class ElevationHelper
     public static bool TryRelaunchElevated(string[] args)
     {
         if (IsElevated) return false;
+
+        /* 上一轮明确请求过"以普通权限重启"：这一次就老实按普通权限跑。
+         * 标记是一次性的，读一次就删（见 RequestMediumRestartOnce）。 */
+        if (ConsumeMediumRestartOnce())
+        {
+            CoreLog.Warn("按上一轮的请求以普通权限启动（这次不主动提权）");
+            return false;
+        }
         /* 两条豁免：
          *   ① NoElevateArgs —— 显式白名单（历史清单，读起来最直观）；
          *   ② CliFlags.IsDiagnostic —— 诊断开关的**唯一真源**。以前只查白名单，
@@ -73,6 +81,54 @@ public static class ElevationHelper
             return false;
 
         return RelaunchElevated(args, out _);
+    }
+
+    /* ── 「下次启动请以普通权限跑」的一次性标记（v1.7.23）────────────────────
+     *
+     * 为什么不靠 CLI 参数：真正的降权只能借普通权限的 explorer 去拉起，而
+     * explorer.exe **不转发参数** —— 多给一个 `--noelevate` 会被它当成第二个
+     * 路径去打开，解析不出来就弹「文档」文件夹，目标程序根本没起来。
+     * 2026-11-29 现场就是这样：钩子自愈触发"以普通权限重启" → 文档窗口开了、
+     * 程序没了、用户一脸问号。
+     *
+     * 现在改成"落地一个标记 + 一次干净的 explorer 启动"：新进程启动时读到标记
+     * 就跳过提权，然后把标记删掉。2 分钟内有效，防止手滑留下的旧标记一直生效。
+     */
+    internal const string MediumRestartMarkerName = "restart-medium.once";
+
+    /// <summary>标记文件路径（放在数据目录，跟设置一起走）。</summary>
+    public static string MediumRestartMarkerPath =>
+        System.IO.Path.Combine(AppPaths.DataDir, MediumRestartMarkerName);
+
+    /// <summary>请求"下一次启动以普通权限运行"（在拉起新进程之前调用）。</summary>
+    public static void RequestMediumRestartOnce()
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(AppPaths.DataDir);
+            System.IO.File.WriteAllText(MediumRestartMarkerPath, DateTime.Now.ToString("O"));
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "写普通权限重启标记"); }
+    }
+
+    /// <summary>撤销请求（新进程没拉起来时必须撤）：否则下次启动会莫名其妙不提权。</summary>
+    public static void CancelMediumRestartOnce()
+    {
+        try { System.IO.File.Delete(MediumRestartMarkerPath); } catch { }
+    }
+
+    /// <summary>读并消费标记：true = 这一次启动按普通权限跑。</summary>
+    public static bool ConsumeMediumRestartOnce()
+    {
+        try
+        {
+            string path = MediumRestartMarkerPath;
+            if (!System.IO.File.Exists(path)) return false;
+            TimeSpan age = DateTime.Now - System.IO.File.GetLastWriteTime(path);
+            System.IO.File.Delete(path);
+            return age < TimeSpan.FromMinutes(2);
+        }
+        catch { return false; }
     }
 
     /// <summary>

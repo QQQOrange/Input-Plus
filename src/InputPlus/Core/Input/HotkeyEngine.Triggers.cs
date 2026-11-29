@@ -672,6 +672,36 @@ public sealed partial class HotkeyEngine
                 return false;               // 没命中 → 空格照常输入
             }
 
+            /* ★ 2026-11-29：纯 ASCII 触发词**回退到 v1.5.8.1 的展开路径**。
+             *
+             * 用户报：「通过全角符号、在输入法里面输入符号，然后按空格触发别名」这个功能
+             * 最近几版突然没了，让我找回旧版本。
+             *
+             * 查 git：v1.5.8.1（16f2bc5）的空格分支只有三行 ——
+             *   `MatchSpan` 命中就 `ExpandSnippet(ready)`，即「按触发词长度回删 + 打内容」，
+             *   然后吞掉空格。**没有任何组字判定**。
+             * v1.6（e7141bd，"输入法不再被改"）在这条路上加了回读控件文本、组字检测、
+             * 以及一个"组字处理不了就放弃"的分支。那个分支是全链路里**唯一一个
+             * "触发词明明命中了、却什么都不做"** 的出口，而中文输入法下它偏偏最常见
+             * （读不到控件文本、又没有 IMM 上下文）—— 于是 `；mail` + 空格 变成
+             * "什么都没发生"，正是用户说的"这个功能没了"。
+             *
+             * 为什么纯 ASCII 可以放心走老路：触发词全由键盘字符组成，屏幕上那串
+             * 要么在控件里、要么在输入法的组字串里，而**一个 Backspace 吃一个**
+             * （组字中的退格删的是拼音）。删够触发词长度之后屏幕上一定干净 ——
+             * 三种情况（已上屏 / 还在组字 / 根本没组字）都成立，v1.5.8.1 用了很久。
+             * 含汉字的触发词**不能**这么办：屏幕上几个字和敲了几个键对不上，
+             * 那种继续走下面的组字判定（取消组字 + 只回删前缀，或者干脆不吞空格）。
+             */
+            if (SnippetMatcher.IsAsciiOnly(ready.Value.Snippet.Trigger))
+            {
+                if (SnippetDebugOn)
+                    CoreLog.Info($"[片段DBG] ASCII 触发词走 v1.5.8.1 路径：{ready.Value.Snippet.Trigger}" +
+                                 $" 删除={ready.Value.ConsumedLength}");
+                ExpandSnippet(ready.Value);           // 与 v1.5.8.1 逐字一致：composing=false
+                return true;                          // 吞掉这次空格
+            }
+
             /* 输入法正在组字（中文/拼音模式）：触发词的字母还在输入法里，
              * 屏幕上只有前缀那一个字。交给展开逻辑"取消组字、只删 1 个字"，
              * 否则会按触发词长度去删正文，看起来就是"别名坏了"。
@@ -691,6 +721,7 @@ public sealed partial class HotkeyEngine
                  * 用户看到的还是 `;lsdv` 被提交成字，而不是"空格没反应"。 */
                 if (SnippetDebugOn)
                     CoreLog.Info($"[片段DBG] 组字且无可用手段（{ForegroundProcess ?? "-"}）→ 不吞空格，放弃展开");
+                TraceSnippetGiveUp(ready.Value.Snippet, composition);
                 _snippetBuffer.Reset();
                 return false;
             }
@@ -890,17 +921,111 @@ public sealed partial class HotkeyEngine
     ///
     /// 拿不到焦点（受保护进程 / 正在切桌面）时**不猜**：保持原样，
     /// 让回读与匹配照旧工作 —— 误清空只损失一次展开，误拼接会连累下一框。
+    ///
+    /// ★ 2026-11-29：判据从"句柄不同就清"改成"**真的换了一段正文**才清"。
+    ///
+    /// 为什么改（用户：「别名替换当前有时候会触发不了」）：
+    /// hwndFocus **不是**稳定的"正文控件"标识 —— 同一个输入框在不同时刻会被报成
+    /// 三个不同的句柄：
+    ///   ① Chromium / Electron 系（浏览器正文、微信、各种套壳客户端）里 hwndFocus
+    ///      报的本来就是**顶层窗口**（TextMirror.TryReadTail 上面那段注释记的是同一件事），
+    ///      而记事本这类原生编辑框报的是子控件；
+    ///   ② 输入法组字期间焦点会短暂落到输入法的 UI 窗口（IME / MSCTFIME UI）；
+    ///   ③ GetGUIThreadInfo 偶发失败、或 hwndFocus 为 0 时，下面退回顶层窗口。
+    /// 以前这三个都算"换了输入框"，于是**一句话打到一半缓冲被清**：触发词只剩后半截，
+    /// 空格到达时 `MatchSpan` 匹配不上 —— 用户看到的就是"同一条别名有时候打得出来、
+    /// 有时候打不出来"。而且因为没展开，%TEMP%\clp-snippet-last.txt 里一个字都不会留
+    /// （那份明文现场只在展开成功后才写），现场只剩"用户说它不灵"。
+    ///
+    /// 现在只有"不同的顶层窗口"或"同一个窗口下两个不同的子控件"才算换了正文，
+    /// 详见 <see cref="ShouldResetSnippetFocus"/>。
     /// </summary>
     private void NoteSnippetFocus()
     {
-        IntPtr focus = ForegroundFocusHandle();
-        if (focus == IntPtr.Zero) return;
-        if (_snippetFocusHwnd == focus) return;
+        IntPtr focus;
+        IntPtr root;
 
-        /* 第一次记录（启动后的第一个键）没有"上一个控件"，不需要清；
-         * 之后每次真正换控件都清 —— 里面记的内容属于别的输入框。 */
-        if (_snippetFocusHwnd != IntPtr.Zero) _snippetBuffer.Reset();
+        var probe = FocusProbeForTest;
+        if (probe != null) (focus, root) = probe();
+        else
+        {
+            focus = ForegroundFocusHandle();
+            /* 顶层窗口借 WindowService.RootOf：它已经把"句柄失效就原样返回、
+             * 自己就是顶层就返回自己"这两种情况处理掉了，别在这儿再写一份。 */
+            root = WindowService.RootOf(focus);
+        }
+
+        if (focus == IntPtr.Zero) return;        // 看不出来：保持原样，别猜
+        if (IsImeWindow(focus)) return;          // 输入法的组字/候选窗口不属于任何一段正文
+
+        if (ShouldResetSnippetFocus(_snippetFocusHwnd, _snippetFocusRoot, focus, root))
+        {
+            if (SnippetDebugOn)
+                CoreLog.Info($"[片段DBG] 换输入框 {_snippetFocusHwnd}(顶层 {_snippetFocusRoot}) " +
+                             $"→ {focus}(顶层 {root})，清空片段缓冲");
+            _snippetBuffer.Reset();
+        }
+
         _snippetFocusHwnd = focus;
+        _snippetFocusRoot = root;
+    }
+
+    /// <summary>
+    /// 这一次观测到的焦点，算不算"换了一段正文"（纯函数，自检逐条钉住）。
+    ///
+    /// 判据只有"两个句柄是不是同一段正文"：
+    ///   · 句柄相同 → 没换；
+    ///   · 这一次退回**上一个控件的顶层窗口**（或者上一次拿到的只是顶层窗口）→
+    ///     还是那一段正文，只是这次查询没拿到子控件 —— ①③ 两种噪声都在这里被吃掉；
+    ///   · 其余（不同的顶层窗口、同一窗口下两个不同的子控件）→ 真的换了。
+    ///
+    /// 为什么"上一次只有顶层窗口"这一格**故意不重置**：那时我们并不知道上一次那个
+    /// 顶层窗口里是哪个子控件，无从判断是不是换了。宁可少清一次（最多多拼上一个框的
+    /// 尾巴，而词边界判据还会拦一道），也不要让"打一半别名消失"变成常态 ——
+    /// 前者只影响一次展开，后者是用户每天都会撞上的"有时候不灵"。
+    /// </summary>
+    internal static bool ShouldResetSnippetFocus(
+        IntPtr previous, IntPtr previousRoot, IntPtr observed, IntPtr observedRoot)
+    {
+        if (previous == IntPtr.Zero) return false;      // 启动后的第一笔：没有"上一个控件"
+        if (observed == IntPtr.Zero) return false;      // 看不出来就别猜
+        if (previous == observed) return false;         // 同一个控件
+        if (observed == previousRoot) return false;     // 退回顶层窗口（同一段正文）
+        if (previous == observedRoot) return false;     // 上一次只拿到了顶层窗口
+        return true;
+    }
+
+    /// <summary>
+    /// 这个句柄是不是**输入法的窗口**（组字串 / 候选框那一套），而不是正文控件。
+    ///
+    /// 中文输入法组字时，GetGUIThreadInfo 报的 hwndFocus 会短暂指到它们身上。
+    /// 把它们当成"换了输入框"，缓冲就会在**触发词打到一半**时被清掉 ——
+    /// 这是中文别名和英文别名都会"偶发不触发"的最隐蔽一条路。
+    /// 它们不属于任何一段正文，这次观测直接忽略即可（下一笔通常就恢复正常了）。
+    /// </summary>
+    private static bool IsImeWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        try
+        {
+            var sb = new System.Text.StringBuilder(32);
+            if (GetClassName(hwnd, sb, sb.Capacity) <= 0) return false;
+            return IsImeWindowClass(sb.ToString());
+        }
+        catch { return false; }        /* 预期内：拿不到类名就按"这是正文控件"处理 */
+    }
+
+    /// <summary>这些窗口类都是输入法的 UI 窗口（纯函数，自检钉住）。</summary>
+    internal static bool IsImeWindowClass(string? className)
+    {
+        if (string.IsNullOrEmpty(className)) return false;
+
+        /* IMM32 的组字窗口叫 "IME"，TSF（微软拼音 / 搜狗 / QQ 拼音）的叫
+         * "MSCTFIME UI"；老程序里还会看到 "Default IME"（每个线程一个的占位窗口）。
+         * 只认这三个：别的类名一律当正文控件，免得把真正的输入框也忽略掉。 */
+        return className.Equals("IME", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("MSCTFIME UI", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("Default IME", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>前台线程的焦点控件；拿不到就退回前台窗口本身，都没有返回 Zero。</summary>
@@ -1230,6 +1355,54 @@ public sealed partial class HotkeyEngine
     /// <summary>ImmNotifyIME 的参数：取消组字。</summary>
     private const uint CpsCancel = 0x0004;
 
+
+    /// <summary>
+    /// 「命中了、却没展开」这条出口的**明文现场**。
+    ///
+    /// 这是整条别名链路里**唯一一个"触发词确实对上了、动作却没发生"**的分支：
+    /// 组字正在继续、而既读不到控件文本、也没有 IMM 上下文可以取消组字。
+    /// 用户报「别名功能没了」时十有八九落在这里，可主日志是加密的、`CLP_SNIPDBG`
+    /// 又要重启程序才生效 —— 于是每次都只能靠猜。
+    ///
+    /// 所以这条**无条件**写一行明文（只在放弃时写，一次几十字节，不会长）。
+    /// 现场要看的就三样：命中哪条、组字串是什么、前台是谁。
+    /// </summary>
+    private void TraceSnippetGiveUp(Snippet hit, string composition)
+    {
+        try
+        {
+            string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                "inputplus-snippet-giveup.log");
+            try
+            {
+                var fi = new System.IO.FileInfo(path);
+                if (fi.Exists && fi.Length > 64 * 1024) System.IO.File.Delete(path);
+            }
+            catch { }
+
+            System.IO.File.AppendAllText(path,
+                $"{DateTime.Now:HH:mm:ss} 命中但放弃={hit.Trigger}" +
+                $" 组字串=[{composition}]" +
+                $" 可读控件文本={CanReadControlText()}" +
+                $" 前台={ForegroundProcess ?? "-"}" +
+                Environment.NewLine,
+                System.Text.Encoding.UTF8);
+        }
+        catch { /* 写不出就算了：诊断不能影响打字 */ }
+    }
+
+    /// <summary>这一秒能不能从控件读回尾巴（和 <see cref="CanHandleImeComposition()"/> 同一判据，
+    /// 单独包一层只是为了让上面那行明文说清楚"为什么放弃"）。</summary>
+    private static bool CanReadControlText()
+    {
+        try
+        {
+            return TextMirror.TryReadTail(SnippetMatcher.MaxBuffer, out string tail)
+                   && tail.Length > 0
+                   && !TextMirror.LooksLikeWindowTitle(tail);
+        }
+        catch { return false; }
+    }
 
     /// <summary>这批候选里有没有非 ASCII 触发词（中文/日文/全角符号）。</summary>
     private static bool HasNonAsciiTrigger(List<Snippet> list)

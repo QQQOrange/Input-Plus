@@ -36,6 +36,19 @@ public partial class GestureRecordWindow : Window
     private bool _tracking;
     private HwndSource? _source;
 
+    /* ── 松手之后再点一下第二颗键（v1.7.22）─────────────────────────────
+     *
+     * 用户想录「右键 ↓← + 末尾点一下左键」时，手是这么动的：画完 → **松开右键** →
+     * 再点一下左键。以前松手就 Finish，那一下左键根本赶不上（它变成了下一次起手），
+     * 录出来的 Chord 是空串 —— 保存时被判"同样的手势已经存在"。
+     *
+     * 现在松手先挂 ChordGraceMs（和识别端同一个常量、同一个时长）：这段时间里
+     * 在画板上再按一颗键就是组合键，等不到才真正收笔。按住不放再按第二颗键那条
+     * 老路照旧（OnPadDown 的 _tracking 分支）。 */
+    private bool _awaitingChord;
+    private long _awaitChordUntil;
+    private readonly DispatcherTimer _awaitTimer = new() { Interval = TimeSpan.FromMilliseconds(30) };
+
     /* 看门狗：抬起消息丢了（鼠标捕获被别的窗口抢走、切屏、驱动吞消息）时，
      * 状态会永远停在"正在画"，用户看到的就是"点重新录制之后画笔画卡住"。
      * 定时对一下物理按键状态，松了却还在画就立刻收尾。 */
@@ -54,6 +67,12 @@ public partial class GestureRecordWindow : Window
         Closed += (_, _) => DetachHook();
         KeyDown += OnKeyDown;
         _watch.Tick += (_, _) => Watchdog();
+        _awaitTimer.Tick += (_, _) => AwaitChordTick();
+
+        /* 松手补键那一趟不能只靠画板上的 PreviewMouseDown：
+         * 起手键一松，WPF 有可能把鼠标捕获放掉（LostMouseCapture），
+         * 之后那一下点击就落到窗口别处了。窗口级再兜一层，只认画板范围内的按下。 */
+        PreviewMouseDown += OnWindowPreviewDown;
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -80,7 +99,7 @@ public partial class GestureRecordWindow : Window
             if (_tracking && _vk == upVk)
             {
                 CoreLog.Info($"[手势] 窗口消息兜底收尾（抬起 vk=0x{upVk:X2}）");
-                Finish();
+                RequestFinish();
             }
             return IntPtr.Zero;
         }
@@ -98,7 +117,7 @@ public partial class GestureRecordWindow : Window
             }
             else
             {
-                if (_tracking && _vk == vk) Finish();
+                if (_tracking && _vk == vk) RequestFinish();
                 /* 第二颗侧键的抬起只吞掉，留给 Finish 读 _chordVk。 */
                 handled = true;
             }
@@ -123,7 +142,17 @@ public partial class GestureRecordWindow : Window
          * 不重新起笔，也不释放当前轨迹。 */
         if (_tracking)
         {
-            if (vk != _vk) SetChord(vk);
+            if (vk != _vk)
+            {
+                SetChord(vk);
+                /* 起手键已经松了（正在等下一下子键）：这一下就是它的第二键，收笔。 */
+                if (_awaitingChord)
+                {
+                    _awaitingChord = false;
+                    _awaitTimer.Stop();
+                    Finish();
+                }
+            }
             e.Handled = true;
             return;
         }
@@ -136,6 +165,10 @@ public partial class GestureRecordWindow : Window
     private void OnPadMove(object sender, MouseEventArgs e)
     {
         if (!_tracking) return;
+
+        /* 正在等"松手补键"：起手键本来就松了，这里的"按键已松开"不是丢抬起；
+         * 而且用户这时指针几乎一定会动（去点第二颗键），绝不能因此收笔。 */
+        if (_awaitingChord) return;
 
         /* 移动时顺手对一下物理按键：已经松了却还在画，说明抬起消息丢了，
          * 立刻收尾，别让用户对着"正在画"的界面干等。 */
@@ -151,7 +184,6 @@ public partial class GestureRecordWindow : Window
 
     private void OnPadUp(object sender, MouseButtonEventArgs e)
     {
-        if (!_tracking) return;
         int vk = e.ChangedButton switch
         {
             MouseButton.Left => 0x01,
@@ -161,24 +193,61 @@ public partial class GestureRecordWindow : Window
             MouseButton.XButton2 => 0x06,
             _ => 0
         };
-        /* 第二键抬起：吞掉即可，_chordVk 要留到 Finish 生成结果。 */
-        if (vk == _chordVk)
+
+        /* 第二键抬起：吞掉即可，_chordVk 要留到 Finish 生成结果。
+         * 必须放在 _tracking 判断之前 —— 松手补键时 Finish 已经把 _tracking 关掉了，
+         * 那颗键的抬起还没到，放给前台就是一次"没有按下"的 MouseUp。 */
+        if (vk != 0 && vk == _chordVk)
         {
             e.Handled = true;
             return;
         }
 
+        if (!_tracking) return;
         if (vk != _vk) return;
 
-        if (Pad.IsMouseCaptured) Pad.ReleaseMouseCapture();
-        Finish();
+        RequestFinish();
         e.Handled = true;
     }
 
     private void OnPadLostCapture(object sender, MouseEventArgs e)
     {
+        /* 正在等"松手补键"：捕获丢了不影响收笔 —— 计时器到点会收，
+         * 用户那一下点击由窗口级的 PreviewMouseDown 接。 */
+        if (_awaitingChord) return;
         if (_tracking) Finish();
     }
+
+    /// <summary>
+    /// 窗口级兜底：松手之后在画板范围里再按一颗键 = 组合手势的第二键。
+    /// 只认画板范围内的按下，避免用户手快去点「用这一笔 / 重画 / 取消」时被当成组合键。
+    /// </summary>
+    private void OnWindowPreviewDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!_awaitingChord) return;
+        int vk = VkOf(e.ChangedButton);
+        if (vk == 0 || vk == _vk) return;
+
+        var p = e.GetPosition(Pad);
+        if (p.X < 0 || p.Y < 0 || p.X > Pad.ActualWidth || p.Y > Pad.ActualHeight) return;
+
+        SetChord(vk);
+        _awaitingChord = false;
+        _awaitTimer.Stop();
+        Finish();
+        e.Handled = true;
+    }
+
+    /// <summary>WPF 的鼠标键 → 虚拟键码（左/右/中/侧键）。</summary>
+    private static int VkOf(MouseButton button) => button switch
+    {
+        MouseButton.Left => 0x01,
+        MouseButton.Right => 0x02,
+        MouseButton.Middle => 0x04,
+        MouseButton.XButton1 => 0x05,
+        MouseButton.XButton2 => 0x06,
+        _ => 0
+    };
 
     // ───────────────────────── 采样 ─────────────────────────
 
@@ -189,6 +258,8 @@ public partial class GestureRecordWindow : Window
         _vk = vk;
         _chordVk = 0;
         _tracking = true;
+        _awaitingChord = false;
+        _awaitTimer.Stop();
         Result = null;
         UseButton.IsEnabled = false;
 
@@ -204,7 +275,7 @@ public partial class GestureRecordWindow : Window
         LiveButton.Text = ButtonName(vk);
         LiveChord.Text = "";
         LiveChord.Visibility = Visibility.Collapsed;
-        StatusText.Text = Loc.T("画吧，松手就录好；想录组合手势，画完先别松手，再按另一颗鼠标键。");
+        StatusText.Text = Loc.T("画吧，松手就录好；想录组合手势，画完先别松手、或者松手后马上再点一下另一颗鼠标键。");
 
         /* 侧键走的是窗口消息，不 Capture 的话鼠标一离开画板就收不到抬起，
          * 状态会卡在"正在画"。CaptureMouse 之后抬起一定回到这里。 */
@@ -227,6 +298,9 @@ public partial class GestureRecordWindow : Window
             _watch.Stop();
             return;
         }
+
+        /* 起手键已经松了、正在"松手补键"的等待窗里：这不是丢抬起，别收笔。 */
+        if (_awaitingChord) return;
 
         if (IsButtonDown(_vk)) return;
 
@@ -263,9 +337,54 @@ public partial class GestureRecordWindow : Window
         _tracker?.Move(p.X, p.Y);
     }
 
+    /// <summary>
+    /// 起手键抬起：先别急着收笔，挂一个等待窗看看用户要不要补一下第二颗键。
+    ///
+    /// 两种录法都要支持：
+    ///   ① 画完**别松手**，再按另一颗键 —— OnPadDown 那条老路，立刻记下；
+    ///   ② 画完**松手，马上**再点一下另一颗键 —— 这条路以前根本录不到，
+    ///      录出来和普通手势一模一样，保存时被判「同样的手势已经存在」。
+    /// 已经录到第二键的，直接收笔，一秒都不多等。
+    /// </summary>
+    private void RequestFinish()
+    {
+        if (_chordVk != 0)
+        {
+            Finish();
+            return;
+        }
+
+        /* 已经在等第二颗键了：这条路上会**重复**进来 ——
+         * 同一次抬起先被窗口消息兜底（WndProc 的 WM_*BUTTONUP）叫一次，
+         * 紧接着又被 WPF 的 PreviewMouseUp 叫一次。第二下必须当没听见，
+         * 否则等待窗刚挂上就被自己收掉，松手补键永远录不到。 */
+        if (_awaitingChord) return;
+
+        _awaitingChord = true;
+        _awaitChordUntil = Environment.TickCount64 + InputPlus.UI.GestureService.ChordGraceMs;
+        StatusText.Text = Loc.T("想录组合手势？现在在框里再点一下另一颗鼠标键（左键 / 中键 / 侧键）。");
+        _awaitTimer.Start();
+    }
+
+    private void AwaitChordTick()
+    {
+        if (!_awaitingChord)
+        {
+            _awaitTimer.Stop();
+            return;
+        }
+        if (Environment.TickCount64 < _awaitChordUntil) return;
+
+        _awaitingChord = false;
+        _awaitTimer.Stop();
+        Finish();
+    }
+
     private void Finish()
     {
         _tracking = false;
+        _awaitingChord = false;
+        _awaitTimer.Stop();
         _watch.Stop();
         if (Pad.IsMouseCaptured) Pad.ReleaseMouseCapture();
 
@@ -299,6 +418,8 @@ public partial class GestureRecordWindow : Window
     private void OnClearClick(object sender, RoutedEventArgs e)
     {
         _tracking = false;
+        _awaitingChord = false;
+        _awaitTimer.Stop();
         _watch.Stop();
         Result = null;
         _points.Clear();

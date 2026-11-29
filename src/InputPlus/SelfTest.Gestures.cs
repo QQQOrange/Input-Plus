@@ -66,6 +66,9 @@ public static partial class SelfTest
         CheckEqual("带次数的音量键展开", WGesturesImporter.ConvertKeys("{VOLUME_DOWN 2}"), "volumedown volumedown");
 
         // ---- 导入：一份最小配置，覆盖三种触发与两种命令 ----
+        /* 注意「任务管理器」那条：EdgeCorner 是位掩码（1=左 2=上 4=右 8=下），
+         * 3 = 左上角。老用例写的是 1（左边缘），那是照着老映射写反了的期望；
+         * 2026-11-29 修正映射后必须用真正的角。 */
         string json = """
         {
           "General": {
@@ -88,7 +91,7 @@ public static partial class SelfTest
               {
                 "Name": "任务管理器",
                 "Gesture": [
-                  { "$type": "MoveToEdgeCorner", "EdgeCorner": { "Value": 1 } },
+                  { "$type": "MoveToEdgeCorner", "EdgeCorner": { "Value": 3 } },
                   { "$type": "KeyDown", "Key": "MOUSE:4" }
                 ],
                 "Command": { "$type": "RunApp", "Path": "taskmgr.exe", "Cmd": "" }
@@ -134,7 +137,7 @@ public static partial class SelfTest
         Check("纯单击配置不再导入",
             !settings.Gestures.Any(g => g.Kind == "click" ||
                                         g.Name is "静音" or "右键加左键"));
-        Check("角落 + 侧键导入成 corner",
+        Check("角落 + 侧键导入成 corner（3=左上角，角编号 1）",
             settings.Gestures.Any(g => g.Name == "任务管理器" && g.Kind == "corner" &&
                                        g.Corner == 1 && g.Button == "x2" && g.Action == "runProgram"));
 
@@ -963,5 +966,108 @@ public static partial class SelfTest
         CheckEqual("超过 128 点原样输出，不做切角", trail.Build().Count, trail.Count);
 
         try { File.Delete(path); } catch { }
+    }
+
+    /// <summary>
+    /// 自检：角落手势"每个角只留一个功能"。
+    ///
+    /// 现场（2026-11-29）：WG 导入留下 3 条 corner（到角上点一下），补导入又加了 hotcorner；
+    /// 同一个角上悬停出一条、点一下又出一条，右下角只有 corner 所以"能触发但列表里看不见"。
+    /// 这里钉住 13 号迁移：角上已有热角就保留；没有就把那条 corner 改成热角（动作不丢）；
+    /// 同一个角上多余的 corner 删掉；合并完不再补种默认四角/贴边。
+    /// </summary>
+    private static void TestCornerSingleBinding()
+    {
+        Section("角落手势：每角只留一个");
+
+        var s = new AppSettings();
+        s.GestureOptions.BuiltinsVersion = 12;          // 让 13 号迁移跑起来
+        s.Gestures.Add(new MouseGesture { Kind = "hotcorner", Corner = 1, Name = "通知", Action = "notify", Enabled = true });
+        s.Gestures.Add(new MouseGesture { Kind = "corner", Corner = 1, Name = "切换 App", Action = "switchNextApp", Button = "right", Enabled = true });
+        s.Gestures.Add(new MouseGesture { Kind = "corner", Corner = 4, Name = "显示桌面", Action = "showDesktop", Button = "right", Enabled = true });
+
+        int before = s.Gestures.Count;
+        bool changed = GestureDefaults.Ensure(s);
+        var hot = s.Gestures.Where(g => g.Kind == "hotcorner").ToList();
+
+        Check("角落：迁移确实动了设置", changed);
+        Check("角落：一个角只有一条热角",
+            hot.Count == hot.Select(g => g.Corner).Distinct().Count(),
+            string.Join(",", hot.Select(g => g.Corner)));
+        Check("角落：右下角从「点一下」变成「悬停」且保住显示桌面",
+            hot.Any(g => g.Corner == 4 && g.Action == "showDesktop"));
+        Check("角落：角上的 corner 全部并掉，不再有第二条触发路径",
+            !s.Gestures.Any(g => g.Kind == "corner"));
+        Check("角落：左上角还是「通知」，没被同一角的旧条目顶掉",
+            hot.Count(g => g.Corner == 1) == 1 && hot.First(g => g.Corner == 1).Name == "通知");
+        CheckEqual("角落：合并之后四角齐全（缺的角由默认值补上）", hot.Count, 4);
+
+        /* ── 触发侧：边/角判定整套是 WGestures 2 <c>src/A/O.cs</c> 的移植
+         *    （见 Wg2EdgeTrack）。这里逐条钉住它的四个数和每一次状态迁移 ——
+         *    这些数字被随手改回去，就是用户抱怨的"沿边蹭一下连响 / 有时候不触发"。 */
+        CheckEqual("边角：进入距离 6px（WG2 O.cs:6.0）", InputPlus.Core.Gestures.Wg2EdgeTrack.EnterPx, 6.0);
+        CheckEqual("边角：离开一条边 16px（WG2 O.cs:16.0）", InputPlus.Core.Gestures.Wg2EdgeTrack.LeaveEdgePx, 16.0);
+        CheckEqual("边角：离开一个角 20px（WG2 O.cs:20.0）", InputPlus.Core.Gestures.Wg2EdgeTrack.LeaveCornerPx, 20.0);
+        CheckEqual("边角：角/边的方块尺寸 100px（WG2 O.cs:100.0）", InputPlus.Core.Gestures.Wg2EdgeTrack.CornerBlockPx, 100.0);
+
+        const double L = 0, T = 0, R = 1920, B = 1080;
+
+        /* 上边缘正中间：进 6px 是"边"，走开 16px 就离开，来回 100 次都只算边。 */
+        var track = new InputPlus.Core.Gestures.Wg2EdgeTrack();
+        Check("边角：离上边缘 7px 还不算贴边", !track.Update(L, T, R, B, 960, 7));
+        CheckEqual("边角：离上边缘 7px 时状态为空", track.Current, 0);
+        Check("边角：贴到上边缘 6px 进「上边」", track.Update(L, T, R, B, 960, 6));
+        CheckEqual("边角：状态 = 上边缘掩码 1", track.Current, InputPlus.Core.Gestures.Wg2Triggers.EdgeTop);
+        Check("边角：在边带里挪动不算状态变化（不重复触发）", !track.Update(L, T, R, B, 1000, 5));
+        Check("边角：走开 15px 还想赖在边上", !track.Update(L, T, R, B, 1000, 15));
+        Check("边角：走开 17px 才算离开", track.Update(L, T, R, B, 1000, 17));
+        CheckEqual("边角：离开后状态为空", track.Current, 0);
+
+        /* 角：两个方向都进 6px 才成角；**任一方向**出 20px 就离开（单向迟滞）。 */
+        track = new InputPlus.Core.Gestures.Wg2EdgeTrack();
+        Check("边角：左上角 6px 内进角", track.Update(L, T, R, B, 5, 5));
+        CheckEqual("边角：状态 = 左上角掩码 9", track.Current, 9);
+        CheckEqual("边角：掩码 9 就是角 1", InputPlus.Core.Gestures.Wg2EdgeTrack.MaskCorner(9), 1);
+        Check("边角：沿上边缘往右滑 200px 已经离开角（x 越过 20px）",
+            track.Update(L, T, R, B, 200, 5));
+        CheckEqual("边角：离角 200px 又不贴边，状态为空", track.Current, 0);
+
+        /* 「离角不到 100px 的地方不算边」—— 这是 WG2 的方块模型，也是"沿边蹭不连响"的关键：
+         * 从左上角往右滑到 x=50、y=2，既不是角（x 太远）也不是边（离左边不到 100px）。 */
+        track = new InputPlus.Core.Gestures.Wg2EdgeTrack();
+        track.Update(L, T, R, B, 2, 2);
+        CheckEqual("边角：先从角里出发", track.Current, 9);
+        track.Update(L, T, R, B, 50, 2);
+        CheckEqual("边角：贴边但离角不到 100px → 两条都不是（状态为空）", track.Current, 0);
+        track.Update(L, T, R, B, 500, 2);
+        CheckEqual("边角：滑到离角 100px 以外才算纯上边",
+            track.Current, InputPlus.Core.Gestures.Wg2Triggers.EdgeTop);
+        /* 手搭在角上原地抖（全程离两条边都 < 20px）：**一次都不该再触发**。
+         * 现场 14:07:13.495 / .888 / 14:07:14.262 那三条 390ms 间隔的连响，
+         * 就是"沿边蹭 + 稍微抖回来"造成的 —— 这条用例把它钉死。 */
+        track = new InputPlus.Core.Gestures.Wg2EdgeTrack();
+        track.Update(L, T, R, B, 2, 2);                  // 进左上角
+        int fired = 0;
+        int prev = track.Current;
+        foreach (var (x, y) in new[] { (8.0, 8.0), (4.0, 12.0), (6.0, 3.0), (14.0, 16.0), (2.0, 2.0) })
+        {
+            track.Update(L, T, R, B, x, y);
+            if (track.Current != prev && track.Current != 0) fired++;
+            prev = track.Current;
+        }
+        CheckEqual("边角：手在角上原地抖（全程 < 20px）不再触发", fired, 0);
+        CheckEqual("边角：抖完仍然停在角 1", InputPlus.Core.Gestures.Wg2EdgeTrack.MaskCorner(track.Current), 1);
+
+        /* 换区要**两次采样**：WG2 的 O.cs 一次只做一件事 —— 先"离开当前区"，
+         * 下一次采样才"进入新区"。真机上每次移动都会来一次采样，所以感觉不到；
+         * 这里必须照这个顺序喂，别写成"一步到位"把语义改坏了。 */
+        Check("边角：从上边直接跳到右下角，这一次只是「离开上边」",
+            track.Update(L, T, R, B, 1919, 1080 - 3));
+        CheckEqual("边角：离开后状态为空（还没进新角）", track.Current, 0);
+        Check("边角：下一次采样才进右下角", track.Update(L, T, R, B, 1919, 1080 - 3));
+        CheckEqual("边角：右下角掩码 6 就是角 4",
+            InputPlus.Core.Gestures.Wg2EdgeTrack.MaskCorner(track.Current), 4);
+        CheckEqual("边角：下边缘掩码 4 就是「下」",
+            InputPlus.Core.Gestures.Wg2EdgeTrack.MaskEdge(InputPlus.Core.Gestures.Wg2Triggers.EdgeBottom), 3);
     }
 }

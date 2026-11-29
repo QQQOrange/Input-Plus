@@ -228,7 +228,48 @@ internal static class HookHostLauncher
     }
 
     /// <summary>explorer.exe "程序" 参数… —— explorer 把请求转给已在运行的 shell（普通权限）。</summary>
-    private static bool TryExplorer(string exe, string[] args) => TryExplorerRaw("\"" + exe + "\" " + BuildArgumentLine(args));
+    /// <summary>
+    /// 借 explorer.exe 把 <paramref name="exe"/> 拉起来（**不带任何参数**）。
+    ///
+    /// 这是唯一能真正降权的路：explorer 跑在普通权限，由它 CreateProcess 出来的
+    /// 子进程就是普通权限。代价是它**不能转发参数** —— 多给的参数会被 explorer
+    /// 当成"要打开的另一个路径"，解析不出来就打开「文档」文件夹（2026-11-29 现场）。
+    /// 需要带着开关一起降权时，用 <see cref="Core.ElevationHelper.RequestMediumRestartOnce"/>
+    /// 落地标记，让新进程自己读。
+    /// </summary>
+    internal static bool TryLaunchViaExplorer(string exe, out string detail)
+    {
+        detail = "";
+        if (string.IsNullOrWhiteSpace(exe)) { detail = "程序路径为空"; return false; }
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                "explorer.exe", "\"" + exe + "\"")
+            {
+                UseShellExecute = true,
+            });
+            detail = "经 explorer.exe 以普通权限启动";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            detail = "explorer.exe 启动失败：" + ex.Message;
+            return false;
+        }
+    }
+
+    private static bool TryExplorer(string exe, string[] args)
+    {
+        /* explorer 只认"要打开的那一个对象"：后面再跟参数，它会把参数当第二个路径
+         * 去解析 —— 解析不出来就打开默认文件夹（文档），目标程序压根没启动。
+         * 需要带参数的中完整性启动请走 Shell.Application 或"标记文件"那条路。 */
+        if (args != null && args.Length > 0)
+        {
+            LastDetail = "explorer.exe 不能转发参数（会把参数当路径打开文件夹）：改用其它方式";
+            return false;
+        }
+        return TryExplorerRaw("\"" + exe + "\"");
+    }
 
     /// <summary>同上，但参数行已经拼好。</summary>
     private static bool TryExplorerRaw(string line)

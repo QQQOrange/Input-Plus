@@ -141,9 +141,14 @@ public sealed partial class AppHost
             /* 必须是"借 explorer 之手"：从提权进程直接 CreateProcess 出来的子进程
              * 继承的是提升令牌，用户以为降权了、其实还是管理员（而且这次还关掉了
              * RunAsAdmin，下次启动也会静静地把管理员身份带回来）。
-             * 所以这里**不**走带直接启动兜底的 TryStart，只认 medium IL 的两条路。 */
-            if (!Core.App.HookHostLauncher.TryStartMedium(exe, new[] { "--noelevate" }, out string detail))
+             *
+             * 但 explorer **不转发参数**：以前给 `--noelevate` 会被它当成"要打开的
+             * 另一个路径"，解析不出来就打开「文档」文件夹，程序没起来（2026-11-29 现场）。
+             * 现在改成落地一次性标记，新进程启动时自己读（见 ElevationHelper）。 */
+            Core.ElevationHelper.RequestMediumRestartOnce();
+            if (!Core.App.HookHostLauncher.TryLaunchViaExplorer(exe, out string detail))
             {
+                Core.ElevationHelper.CancelMediumRestartOnce();
                 CoreLog.Warn("以普通权限重启失败：" + detail);
                 ReviveAfterFailedRestart(previousRunAsAdmin);
                 Notify(Loc.T("以普通权限重启失败：") + detail);

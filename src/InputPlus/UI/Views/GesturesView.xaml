@@ -622,6 +622,12 @@
                         <ComboBox x:Name="ChordBox" Style="{StaticResource ComboBox.Base}"
                                   Margin="0,0,0,12" SelectionChanged="OnEditorChanged" />
 
+                        <CheckBox x:Name="WaitChordBox" Style="{StaticResource CheckBox.Text}"
+                                  Margin="0,-4,0,12" Visibility="Collapsed"
+                                  Content="{loc:T '松手后等我再点一下这颗组合键（会多等 0.3 秒）'}"
+                                  Checked="OnWaitChordChanged" Unchecked="OnWaitChordChanged"
+                                  ToolTip="{loc:T '默认不等：松手立刻执行、轨迹立刻收起。勾上之后，同形状的普通手势会在松手后多等 0.3 秒，等你补点这颗键。'}" />
+
                         <Grid x:Name="WheelRow" Margin="0,0,0,12" Visibility="Collapsed">
                             <TextBlock Text="{loc:T '滚轮方向'}" Style="{StaticResource Text.Secondary}" Margin="0,0,0,4" />
                             <ComboBox x:Name="WheelBox" Style="{StaticResource ComboBox.Base}" Margin="0,22,0,0" />

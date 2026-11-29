@@ -42,8 +42,33 @@ public static class SnippetMatcher
     /// `、mail` —— 不折就永远匹配不上，表现就是"改成 `、` 之后不触发了"。
     ///
     /// 折叠是 1:1 的（一个字符换一个字符），所以下标运算不用改。
+    ///
+    /// ★ 2026-11-29：表里的 40 多个符号**不够**。输入法从"符号面板 / 软键盘"
+    /// 打出来的字符并不总是 U+FF01–U+FF5E 那一段全角形式 —— 微软拼音送 `；`、
+    /// 有的输入法送 `﹔`(U+FE54)、`︓`(U+FE13) 这类"兼容形式"，还有人在全角模式下
+    /// 打出 `ｍａｉｌ`。这些表里一个都没有，于是"用输入法打符号触发别名"时
+    /// 缓冲区与触发词永远对不上 —— 用户看到的就是"这条功能没了"。
+    ///
+    /// 所以表后面再补一层 **Unicode NFKC**：它把"兼容形式 / 全角字母数字 / 全角标点"
+    /// 一律折成半角标准形式，覆盖整段 U+FF00 与 U+FE30–U+FE6F。
+    /// 只接受**折完仍然是单字符**的结果（保持 1:1，下标才能直接当删除数用）；
+    /// 折成多字符的（`㎡` → `m2`）原样返回，宁可对不上也不改长度。
     /// </summary>
-    public static char Fold(char c) => c switch
+    public static char Fold(char c)
+    {
+        /* ASCII 一条快路：每个键都会走这里（缓冲区逐字符折），别为它分配字符串。
+         * 表里也不会有 ASCII 的映射，所以先返回是等价的。 */
+        if (c < 0x80) return c;
+
+        char mapped = FoldTable(c);
+        if (mapped != c) return mapped;
+
+        /* 表里没有、又不是 ASCII：试 NFKC（只有这种"输入法打出来的怪字符"才会走到）。 */
+        return FoldCompat(c);
+    }
+
+    /// <summary>手写表：NFKC 不处理的那些（`、` `。` `「」` 之类的中文标点在这里定）。</summary>
+    private static char FoldTable(char c) => c switch
     {
         '、' => '\\',
         '。' => '.',
@@ -95,6 +120,32 @@ public static class SnippetMatcher
         _ => c,
     };
 
+    /// <summary>
+    /// 兼容形式 → 标准形式（NFKC），只接受**单字符**结果。
+    ///
+    /// 带一个小缓存：Fold 在每次按键上都会跑几十次（缓冲区 + 每条触发词），
+    /// NFKC 本身要分配字符串，同一批字符反复折不值得重复算。
+    /// 缓存只增不减，但键是"用户实际打出来的非 ASCII 字符"，量级是个位数。
+    /// </summary>
+    private static char FoldCompat(char c)
+    {
+        if (CompatCache.TryGetValue(c, out char hit)) return hit;
+
+        char result = c;
+        try
+        {
+            string s = c.ToString().Normalize(System.Text.NormalizationForm.FormKC);
+            /* 1:1 才收：折成两个字符的（`㎡` → `m2`）会让"删几个字符"算错。 */
+            if (s.Length == 1) result = s[0];
+        }
+        catch { /* 归一化失败就原样返回：宁可对不上，也不能抛在钩子线程里 */ }
+
+        CompatCache[c] = result;
+        return result;
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<char, char> CompatCache = new();
+
     /// <summary>整串折叠（见 <see cref="Fold(char)"/>）。</summary>
     public static string Fold(string? s)
     {
@@ -126,6 +177,28 @@ public static class SnippetMatcher
         if (string.IsNullOrEmpty(trigger)) return false;
         if (trigger.Any(char.IsWhiteSpace)) return false;
         return !IsWordChar(Fold(trigger[0]));
+    }
+
+    /// <summary>
+    /// 触发词折完之后是不是**纯 ASCII**（`;mail`、`；mail`、`/sig`、`、tel`）。
+    ///
+    /// 这个判断决定空格命中之后走哪条展开路径（见 <c>HotkeyEngine.ObserveSnippet</c> 的 ⑤）：
+    ///   · **纯 ASCII** → 屏幕上那串字符就是键盘上敲出来的字符，一个 Backspace 吃一个，
+    ///     和 v1.5.8.1 的做法完全一致。不管输入法有没有把字母收进组字串，
+    ///     删够触发词长度之后屏幕上一定干净；
+    ///   · **含汉字** → 屏幕上的字是输入法"造"出来的，敲了几个键和删几个字对不上，
+    ///     只能用回读控件文本 / ImmGetCompositionString 那一套判定。
+    ///
+    /// 这条判据是 v1.7.31 回退的依据：v1.6 之后所有触发词都被那套组字判定管着，
+    /// 而它在中文输入法里有一条"处理不了就放弃"的出口，`；mail` 就死在那里。
+    /// </summary>
+    public static bool IsAsciiOnly(string? trigger)
+    {
+        string folded = Fold(trigger);
+        if (folded.Length == 0) return false;
+        foreach (char c in folded)
+            if (c > 0x7F) return false;
+        return true;
     }
 
     /// <summary>

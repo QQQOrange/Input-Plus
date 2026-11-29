@@ -567,5 +567,108 @@ public static partial class SelfTest
             e.Dispose();
             q.Dispose();
         }
+
+        /* ⑨ 「换输入框」的判定表（纯函数）：什么时候该清缓冲、什么时候不能清。
+         *
+         * 用户报的是「别名替换当前有时候会触发不了」。这一组钉住它最隐蔽的一条路：
+         * hwndFocus 同一个输入框会被报成三个不同的句柄 ——
+         *   · Chromium / Electron 报的是顶层窗口，记事本报的是子控件；
+         *   · 输入法组字期间会短暂指到输入法的 UI 窗口；
+         *   · GetGUIThreadInfo 偶发失败时下面退回顶层窗口。
+         * 以前"句柄不一样就 Reset()"，于是打到一半缓冲被清、触发词少半截，
+         * 空格到达时匹配不上。 */
+        {
+            var edit = new IntPtr(0x1001);
+            var edit2 = new IntPtr(0x1002);
+            var form = new IntPtr(0x1000);
+            var otherForm = new IntPtr(0x2000);
+
+            Check("焦点：启动后第一笔没有「上一个控件」，不清缓冲",
+                !HotkeyEngine.ShouldResetSnippetFocus(IntPtr.Zero, IntPtr.Zero, edit, form));
+            Check("焦点：同一个控件不清缓冲",
+                !HotkeyEngine.ShouldResetSnippetFocus(edit, form, edit, form));
+            Check("焦点：观测退回自己的顶层窗口不清（Chromium 一直如此、查询失败时偶发如此）",
+                !HotkeyEngine.ShouldResetSnippetFocus(edit, form, form, form));
+            Check("焦点：上一次只拿到顶层窗口、这次拿到子控件也不清",
+                !HotkeyEngine.ShouldResetSnippetFocus(form, form, edit, form));
+            Check("焦点：同一窗口下换成另一个子控件要清（真的换了输入框）",
+                HotkeyEngine.ShouldResetSnippetFocus(edit, form, edit2, form));
+            Check("焦点：换成别的窗口要清",
+                HotkeyEngine.ShouldResetSnippetFocus(edit, form, otherForm, otherForm));
+            Check("焦点：看不出来（Zero）不清、也不猜",
+                !HotkeyEngine.ShouldResetSnippetFocus(edit, form, IntPtr.Zero, IntPtr.Zero));
+
+            Check("焦点：输入法组字窗口不算正文控件",
+                HotkeyEngine.IsImeWindowClass("IME")
+                && HotkeyEngine.IsImeWindowClass("MSCTFIME UI")
+                && HotkeyEngine.IsImeWindowClass("Default IME"));
+            Check("焦点：普通控件不认成输入法窗口",
+                !HotkeyEngine.IsImeWindowClass("Edit")
+                && !HotkeyEngine.IsImeWindowClass("Chrome_RenderWidgetHostHWND")
+                && !HotkeyEngine.IsImeWindowClass("")
+                && !HotkeyEngine.IsImeWindowClass(null));
+        }
+
+        /* ⑩ 打到一半、焦点探针退回顶层窗口 → 触发词不能丢。
+         *
+         * 这是「同一条别名有时候打得出来、有时候打不出来」的时序复现（纯逻辑，不依赖真人）：
+         * `;mail` 打到第四个键时，这一次查询只拿到顶层窗口（或焦点被输入法组字窗口抢走一瞬），
+         * 旧实现把这次观测当成"换了输入框"，直接 Reset() 掉缓冲 ——
+         * 后面那个 `l` 和空格就再也拼不出触发词，屏幕上只剩 `l`，用户看到"没反应"。
+         * 修好之后这次观测必须被认成"还是同一段正文"，整串键一次命中。 */
+        {
+            var s = DefaultSettings.Create();
+            foreach (var t in s.Triggers) t.Enabled = false;
+            s.Global.Snippets.Clear();
+            s.Hotstring.Prefix = ";";
+            s.Hotstring.ExpandOnSpace = true;
+            /* 只盯焦点这一条线：关掉"用控件文本校验"，测试进程里没有真输入框可读，
+             * 开着会让这条用例的结果取决于自检窗口的标题。 */
+            s.Hotstring.VerifyWithControlText = false;
+            s.Hotstring.RestoreImeAfterExpand = false;
+            s.Global.Snippets.Add(new Snippet { Trigger = ";mail", Text = "a@b.com" });
+
+            var q = new ActionQueue();
+            var e = new HotkeyEngine(q, () => s, (_, _) => true);
+            e.EditableForTest = () => true;
+
+            var captured = new List<Action>();
+            e.QueueForTest = a => { lock (captured) captured.Add(a); return true; };
+
+            var edit = new IntPtr(0x1001);
+            var form = new IntPtr(0x1000);
+            (IntPtr Focus, IntPtr Root) observation = (edit, form);
+            e.FocusProbeForTest = () => observation;
+
+            foreach (int vk in new[] { 0xBA, 'M', 'A', 'I' })
+            {
+                e.SimulateKey(vk, true);
+                e.SimulateKey(vk, false);
+            }
+            CheckEqual("焦点抖动：前四个键之后缓冲里是半截触发词",
+                e.SnippetBufferForTest.Snapshot(), ";mai");
+
+            /* 这一次查询只拿到了顶层窗口 —— 还是同一个正文控件。 */
+            observation = (form, form);
+
+            e.SimulateKey('L', true);
+            e.SimulateKey('L', false);
+            CheckEqual("焦点抖动：观测退回顶层窗口之后缓冲没被清",
+                e.SnippetBufferForTest.Snapshot(), ";mail");
+
+            int hitsBefore = e.SnippetMatchesForTest;
+            int deletesBefore = e.SnippetDeletesForTest;
+            e.SimulateKey(0x20, true);
+            e.SimulateKey(0x20, false);
+            lock (captured) { foreach (var work in captured) work(); }
+
+            CheckEqual("焦点抖动：同一串键这一次照样展开",
+                e.SnippetMatchesForTest - hitsBefore, 1);
+            CheckEqual("焦点抖动：回删数仍然是触发词长度",
+                e.SnippetDeletesForTest - deletesBefore, 5);
+
+            e.Dispose();
+            q.Dispose();
+        }
     }
 }

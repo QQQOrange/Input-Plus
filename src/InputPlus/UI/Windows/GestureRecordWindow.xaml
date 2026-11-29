@@ -25,7 +25,7 @@
 
                 <StackPanel Grid.Row="0">
                     <TextBlock Text="{loc:T '录一条新手势'}" Style="{StaticResource Text.H2}" />
-                    <TextBlock Text="{loc:T '在下面的框里按住鼠标键画一笔 —— 右键、中键、侧键都行。松手就录好了，笔画的形状本身就是这条手势的签名。画完先别松手，再按另一颗鼠标键，可以录成「粘贴 + Enter」这种组合手势。Esc 取消。'}"
+                    <TextBlock Text="{loc:T '在下面的框里按住鼠标键画一笔 —— 右键、中键、侧键都行。松手就录好了，笔画的形状本身就是这条手势的签名。想录组合手势（例如「右键 ↓← + 左键」）：画完先别松手再按另一颗键，或者松手后马上在框里再点一下另一颗键，两种都行。Esc 取消。'}"
                                Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,6,0,0" />
                 </StackPanel>
 

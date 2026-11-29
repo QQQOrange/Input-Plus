@@ -67,6 +67,14 @@ internal static class GestureImport
 
             var (imported, skipped) = WGesturesImporter.ImportFile(json, settings);
             sb.AppendLine($"导入：{imported} 条；跳过：{skipped} 条（翻译不了的动作类型）");
+
+            /* 顺手清掉"不按键 + 滚轮"这种永远触发不了的条目：
+             * 老导入器把 WG2 的「贴边 + 滚轮」写成了这种形态（Button 空、Kind=wheel），
+             * 界面上只看到一排永远不响的音量/亮度条目。现在它们会被正确导入成
+             * 贴边滚轮（edgewheel），这些死条目留着只会占位置。 */
+            int deadWheel = settings.Gestures.RemoveAll(g => g.Kind == "wheel" && string.IsNullOrWhiteSpace(g.Button));
+            if (deadWheel > 0) sb.AppendLine($"清掉 {deadWheel} 条永远触发不了的「不按键 + 滚轮」旧条目");
+
             sb.AppendLine($"替换后：{settings.Gestures.Count} 条手势");
 
             /* 启动时 GestureDefaults.Ensure 会按"同按钮 + 同方向串"去重，

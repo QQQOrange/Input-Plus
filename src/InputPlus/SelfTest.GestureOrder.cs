@@ -103,10 +103,12 @@ public static partial class SelfTest
         /* 左上角边缘手势为什么会丢：整表导入 WGestures 配置时，BuiltinsVersion 跟着
          * 老配置一起变成 11，补种段一次都没跑。1.2 把 Version 抬到 12，这次升级会把
          * 四角悬停 + 八条贴边滚轮补回来。
-         * 另外 WGestures 的"到角落点一下"（kind=corner）和我们的"悬停在角落"
-         * （kind=hotcorner）是两条不同的触发路径，同一个角落各留一条是对的行为 ——
-         * 以前占位守卫把两种情况混在一起判，导入的「静音」(corner 1) 就把左上角
-         * 永远挡住了。 */
+         *
+         * 2026-11-29 用户改规则了：**一个角只许绑一个功能、只许触发一个功能**。
+         * 以前「到角上点一下」(corner) 和「悬停在角上」(hotcorner) 被当成两条互不干扰的
+         * 触发路径，同一个角可以各留一条 —— 结果就是"左上角又出通知又出显示桌面"，
+         * 而且右下角只有 corner、列表里看不见。现在 13 号迁移把角上那条 corner
+         * 原地改成 hotcorner（动作不变），同一个角只留一条。 */
         var imported = new AppSettings();
         imported.GestureOptions.BuiltinsVersion = 11;
         imported.Gestures.Add(new MouseGesture
@@ -118,10 +120,12 @@ public static partial class SelfTest
         Check("导入过 WGestures 配置的班子也会把左上角悬停补回来",
             imported.Gestures.Any(g => g.Kind == "hotcorner" && g.Corner == 1),
             string.Join(",", imported.Gestures.Select(g => g.Kind + g.Corner)));
-        Check("左上角悬停挂着切换软件",
-            imported.Gestures.FirstOrDefault(g => g.Kind == "hotcorner" && g.Corner == 1)?.Action == "switchNextApp");
-        Check("同一个角落的「静音」（到角落点一下）仍然在",
-            imported.Gestures.Any(g => g.Id == "mute-corner"));
+        Check("左上角悬停用的是原来那条「静音」的动作（不被默认值顶掉）",
+            imported.Gestures.FirstOrDefault(g => g.Kind == "hotcorner" && g.Corner == 1)?.Action == "volumeMute");
+        Check("同一个角落的「静音」还在（换成悬停触发，Id 不变）",
+            imported.Gestures.Any(g => g.Id == "mute-corner" && g.Kind == "hotcorner"));
+        Check("同一个角上不再留第二条 corner 路径",
+            !imported.Gestures.Any(g => g.Kind == "corner"));
         CheckEqual("四角悬停齐全（左上/右上/右下/左下）",
             imported.Gestures.Count(g => g.Kind == "hotcorner"), 4);
 

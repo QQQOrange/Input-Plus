@@ -28,6 +28,9 @@ public sealed partial class AppHost
     /// <summary>钩子自检连续失败次数。</summary>
     private int _probeFailures;
 
+    /// <summary>自动重启正在进行的标记（探针与流量两条路可能同时进来，只放行一次）。</summary>
+    private int _restartInFlight;
+
     /// <summary>本次运行是否已经尝试过"重启自己救钩子"。</summary>
     private bool _selfRestartTried;
 
@@ -203,6 +206,20 @@ public sealed partial class AppHost
                 return;
             }
 
+            /* 用户正在某个对话框里（录手势、各种确认框）就先别动：自动重启会把
+             * 没保存的东西一起收掉 —— 2026-11-29 现场就是"刚录完一条手势、
+             * 还没点保存，窗口没了"。等它关掉，下一轮探针再来；
+             * 用户自己点「以普通权限重启」（force）不受这条限制。 */
+            if (!force && AnyOwnedDialogOpen())
+            {
+                CoreLog.Warn("钩子需要以普通权限重启，但当前有对话框开着：等它关掉再试");
+                SetProbeInterval(TimeSpan.FromSeconds(5));
+                return;
+            }
+
+            /* 两条触发路径（探针失败 / 流量漏键）可能同时进来，只放行一次。 */
+            if (Interlocked.Exchange(ref _restartInFlight, 1) != 0) return;
+
             string stamp = System.IO.Path.Combine(Core.AppPaths.DataDir, "hook-self-restart.txt");
             if (!force) try
             {
@@ -215,6 +232,10 @@ public sealed partial class AppHost
                 System.IO.File.WriteAllText(stamp, DateTime.Now.ToString("O"));
             }
             catch { /* 写不了时间戳就不做防抖，按"本次运行最多一次"限制 */ }
+
+            /* 过了上面所有闸门才算"这一次真的去重启"：被对话框挡下来那次不算，
+             * 下一轮探针还要能再来。 */
+            _selfRestartTried = true;
 
             var exe = Environment.ProcessPath;
             if (string.IsNullOrEmpty(exe)) return;
@@ -237,14 +258,27 @@ public sealed partial class AppHost
             {
                 string? shellExe = Environment.ProcessPath;
                 if (string.IsNullOrEmpty(shellExe)) return;
+
+                /* ⚠ 以前这里是
+                 *     Process.Start("explorer.exe", $"\"{shellExe}\" --noelevate")
+                 * —— explorer.exe 只认"要打开的那一个对象"，后面那颗 `--noelevate`
+                 * 它当成第二个路径去解析，解析不出来就打开默认文件夹（**文档**），
+                 * 目标程序根本没起来；紧接着这边已经 ExitApp()。用户看到的就是
+                 * "软件莫名其妙自己退出了，还弹出文档文件夹"（2026-11-29 现场）。
+                 *
+                 * 现在参数改成落地一次性标记（新进程启动时自己读，见 ElevationHelper），
+                 * explorer 只负责把 exe 干净地拉起来；拿不到新进程就**绝不退出** ——
+                 * 钩子坏着也比整个程序没了强。 */
                 try { SingleInstance.Release(); } catch { }
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
-                    "explorer.exe", $"\"{shellExe}\" --noelevate")
+                Core.ElevationHelper.RequestMediumRestartOnce();
+                if (!Core.App.HookHostLauncher.TryLaunchViaExplorer(shellExe, out string detail))
                 {
-                    UseShellExecute = true,
-                    WorkingDirectory = AppContext.BaseDirectory,
-                });
-                CoreLog.Warn("当前是管理员权限：已通过 explorer 以普通权限重启（--noelevate）");
+                    Core.ElevationHelper.CancelMediumRestartOnce();
+                    CoreLog.Warn($"以普通权限重启失败（{detail}）：继续以当前权限运行，钩子失效期间热键靠 Raw Input 触发");
+                    Notify(Loc.T("键盘钩子失效了，热键暂时用不了：可以继续用，也可以稍后重启程序恢复"));
+                    return;
+                }
+                CoreLog.Warn($"当前是管理员权限：{detail}（下一次启动按普通权限跑）");
                 _dispatcher.BeginInvoke(() => ExitApp());
                 return;
             }
@@ -256,6 +290,30 @@ public sealed partial class AppHost
             _dispatcher.BeginInvoke(() => ExitApp());
         }
         catch (Exception ex) { CoreLog.Warn("自动重启失败：" + ex.Message); }
+    }
+
+    /// <summary>
+    /// 当前有没有"用户正开着、可能带着没保存内容"的自有窗口。
+    ///
+    /// 只看**有 owner 的窗口**：录手势、确认框、设置子窗都是 `Owner = 主窗口` 弹的；
+    /// Qbar / OSD / 手势覆盖层没有 owner，不算（它们本来就随叫随到）。
+    /// 主窗口里的那一页（手势设置页）不是独立窗口，也不算。
+    /// </summary>
+    private static bool AnyOwnedDialogOpen()
+    {
+        try
+        {
+            var app = System.Windows.Application.Current;
+            if (app == null) return false;
+            foreach (Window w in app.Windows)
+            {
+                if (!w.IsVisible) continue;
+                if (w.Owner != null) return true;
+                if (w is Windows.GestureRecordWindow) return true;   // 保险：录制窗万一没 Owner
+            }
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "检查自有对话框"); }
+        return false;
     }
 
     /// <summary>
@@ -440,7 +498,6 @@ public sealed partial class AppHost
                              * 只有宿主运行中才走权限自愈。 */
                             if (_hookHostReady && Core.ElevationHelper.IsElevated && !_selfRestartTried)
                             {
-                                _selfRestartTried = true;
                                 _dispatcher.BeginInvoke(() => RestartSelfForHookRecovery());
                             }
                             continue;
@@ -746,7 +803,6 @@ public sealed partial class AppHost
              * 这是唯一"零操作"的自救路径：用户不用去设置里关管理员模式。 */
             if (Core.ElevationHelper.IsElevated && !_selfRestartTried)
             {
-                _selfRestartTried = true;
                 CoreLog.Warn("管理员权限下钩子收不到按键（普通权限下同一台机器是正常的），改用普通权限重启");
                 RestartSelfForHookRecovery();
                 return;
@@ -854,7 +910,6 @@ public sealed partial class AppHost
              * 防抖有两层：_selfRestartTried（本次运行一次）+ 15 分钟时间戳。 */
             if (Core.ElevationHelper.IsElevated && !_selfRestartTried)
             {
-                _selfRestartTried = true;
                 CoreLog.Warn("管理员模式下低级键盘钩子连续漏掉物理按键（重装两次仍无效，多半被安全软件拦了提升进程的全局钩子），以普通权限自动重启");
                 _dispatcher.BeginInvoke(() => RestartSelfForHookRecovery());
             }

@@ -46,6 +46,24 @@ public static partial class SelfTest
         CheckEqual("折叠：全角问号", SnippetMatcher.Fold('？'), '?');
         CheckEqual("折叠：半角原样", SnippetMatcher.Fold(';'), ';');
         CheckEqual("折叠：中文原样", SnippetMatcher.Fold('中'), '中');
+
+        /* ①b 输入法「符号面板 / 全角模式」打出来的写法（2026-11-29 用户报的那条）：
+         * 表里那 40 个符号只覆盖 U+FF01–U+FF5E 这一段的常见形态，
+         * 输入法还会送 `﹔`(U+FE54)、`︓`(U+FE13) 这类兼容形式，全角模式下
+         * 连字母都是全角的（`ｍａｉｌ`）。这些以前一个都折不掉 ——
+         * 表现就是"用输入法打符号触发别名"整条路不通。现在靠 NFKC 兜底。 */
+        CheckEqual("折叠：全角分号", SnippetMatcher.Fold('；'), ';');
+        CheckEqual("折叠：兼容形式小分号 ﹔", SnippetMatcher.Fold('﹔'), ';');
+        CheckEqual("折叠：兼容形式竖分号 ︓", SnippetMatcher.Fold('︓'), ':');
+        CheckEqual("折叠：全角斜杠", SnippetMatcher.Fold('／'), '/');
+        CheckEqual("折叠：全角字母（全角模式下打出来的）", SnippetMatcher.Fold('ｍ'), 'm');
+        CheckEqual("折叠：整串全角 → 半角", SnippetMatcher.Fold("；ｍａｉｌ"), ";mail");
+        CheckEqual("折叠：最长串仍是 1:1（删除数靠它）", SnippetMatcher.Fold("；ｍａｉｌ").Length, 5);
+        CheckEqual("折叠：表里没有的中文原样", SnippetMatcher.Fold('中'), '中');
+        Check("匹配：输入法送兼容形式时也能展开",
+            SnippetMatcher.Match(
+                new List<Snippet> { new() { Trigger = ";mail", Text = "x", Enabled = true } },
+                "﹔mail", "") != null);
         CheckEqual("折叠字符串不改变长度", SnippetMatcher.Fold("、mail").Length, 5);
         CheckEqual("折叠字符串结果", SnippetMatcher.Fold("、mail"), "\\mail");
 
@@ -123,6 +141,16 @@ public static partial class SelfTest
             target.Global.Snippets.First(x => x.Trigger == "、lost").Group, "工作");
         Check("找回：空触发词被丢掉",
             target.Global.Snippets.All(x => x.Trigger.Trim().Length > 0));
+
+        /* ⑫ 展开路径的分流（v1.7.31 回退的依据）：
+         *   纯 ASCII 触发词走 v1.5.8.1 的老路（按触发词长度回删），
+         *   含汉字才走"取消组字 / 回读控件文本"那套。判据本身在这里钉住。 */
+        Check("分流：分号别名是纯 ASCII", SnippetMatcher.IsAsciiOnly(";mail"));
+        Check("分流：全角分号别名折完也是纯 ASCII", SnippetMatcher.IsAsciiOnly("；mail"));
+        Check("分流：顿号别名折完是反斜杠 + ASCII", SnippetMatcher.IsAsciiOnly("、mail"));
+        Check("分流：中文触发词不算", !SnippetMatcher.IsAsciiOnly("中文"));
+        Check("分流：中文加英文也不算", !SnippetMatcher.IsAsciiOnly("中文mail"));
+        Check("分流：空触发词不算", !SnippetMatcher.IsAsciiOnly(""));
 
         /* ⑦c 找回时保留备注/适用程序/使用统计，不能造出一个“干净但没备注”的条目。 */
         var metaTarget = new AppSettings();

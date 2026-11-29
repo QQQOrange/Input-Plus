@@ -109,8 +109,21 @@ public sealed partial class HotkeyEngine : IDisposable
     /// 不重置缓冲的话，尾部是上一个框最后打的字母，`;mail` 左边就"挨着一个词"，
     /// 旧匹配器的词边界判据直接否掉 —— 用户看到的就是"第一次打不生效、第二次才行"
     /// （第二次之所以行，是因为中间那个空格把缓冲清空了）。
+    ///
+    /// ⚠ 但这个句柄**不是**稳定的"正文控件"标识：同一个输入框会被报成不同的句柄
+    /// （顶层窗口 / 子控件 / 输入法组字窗口）。所以"要不要清"由
+    /// <see cref="ShouldResetSnippetFocus"/> 按"两个句柄是不是同一段正文"来判，
+    /// 不再拿句柄相等当唯一判据 —— 见那里的说明。
     /// </summary>
     private IntPtr _snippetFocusHwnd;
+
+    /// <summary>
+    /// 上次那个焦点控件所属的**顶层窗口**（和 <see cref="_snippetFocusHwnd"/> 一起记）。
+    ///
+    /// 为什么要成对记：判断"是不是同一段正文"必须知道两个句柄的归属关系
+    /// （`hwndFocus` 有时报子控件、有时报顶层窗口），只存一个句柄比不出来。
+    /// </summary>
+    private IntPtr _snippetFocusRoot;
 
     /// <summary>自检用：本次自检里回读控件文本的次数（空配置必须为 0）。</summary>
     internal int TextMirrorReadsForTest { get; private set; }
@@ -892,8 +905,25 @@ public sealed partial class HotkeyEngine : IDisposable
     internal IntPtr SnippetFocusForTest
     {
         get => _snippetFocusHwnd;
-        set => _snippetFocusHwnd = value;
+        set
+        {
+            _snippetFocusHwnd = value;
+            /* 伪造的句柄没有归属关系可查：把顶层窗口一起清掉，
+             * 下一次观测就按"上一个控件不在了"处理（与改造前等价）。 */
+            _snippetFocusRoot = IntPtr.Zero;
+        }
     }
+
+    /// <summary>
+    /// 仅供自检：替换"这一次看到的焦点控件"（连同它所属的顶层窗口）。
+    ///
+    /// 真实实现要问 GetGUIThreadInfo，而自检进程里的焦点一直在同一个窗口上，
+    /// 没法构造出"打到一半、这一次只拿到顶层窗口"这个时序 ——
+    /// 那正是 <see cref="NoteSnippetFocus"/> 要处理的那条路（见
+    /// <see cref="ShouldResetSnippetFocus"/> 的说明）。
+    /// 不设的时候行为与改造前完全一样（就是 <see cref="ForegroundFocusHandle"/>）。
+    /// </summary>
+    internal Func<(IntPtr Focus, IntPtr Root)>? FocusProbeForTest { get; set; }
 
     /// <summary>
     /// 仅供自检：替换"焦点能否接受文字"的判定。

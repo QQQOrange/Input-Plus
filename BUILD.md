@@ -64,6 +64,22 @@ dist\<版本>\
 > 文件名、页脚版本、更新检查全都跟它走，所以**发版第一步是改 csproj**。
 > 标签和 csproj 版本不一致时，CI 会直接失败（避免用错版本号覆盖已发布资产）。
 
+### 部署到本机（替换正在运行的那个 exe）
+
+`D:\software\myself\InputPlus.exe` 是日常在跑的便携版。**它一开着就删不掉、覆盖不了**
+（`Copy-Item` 报「正由另一进程使用」；提权进程连 `Stop-Process` 都是「拒绝访问」）。
+这里绕过去的办法是**先改名再拷** —— NTFS 允许重命名正在运行的镜像：
+
+```powershell
+$dst = "D:\software\myself\InputPlus.exe"
+$bak = "D:\software\myself\InputPlus.exe.bak-$(Get-Date -f yyyyMMdd-HHmmss)-<旧版本号>"
+Rename-Item $dst (Split-Path $bak -Leaf)     # 运行中的进程继续从改名后的镜像跑
+Copy-Item "dist\<版本>\InputPlus.exe" $dst   # 新文件落到原路径
+```
+
+进程**不会**自己换成新版：托盘退出再启动，才是新的。别用 `taskkill` 硬杀 ——
+钩子宿主留下的话，下次启动会出现两个钩子互相抢键。
+
 ### 持续集成
 
 `.github/workflows/build.yml`：每次推 main / 开 PR 跑两件事 ——

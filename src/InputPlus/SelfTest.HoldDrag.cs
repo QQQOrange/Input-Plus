@@ -45,8 +45,12 @@ public static partial class SelfTest
     /// <summary>
     /// 「按住拖拽也要能在 Input Plus 自己的窗口上用」。
     ///
-    /// 但只放行**登记过的主窗口**：附加菜单 / OSD / Toast 这些自家浮层铺在屏幕上，
-    /// 被误拖走会让界面乱掉（历史事故：主窗口被拖到 -426,0）。
+    /// 分两段：
+    ///   · 登记表（主窗口 Loaded 时登记 / Closed 时注销）；
+    ///   · 类型判据（<see cref="AltDragSink.DraggableOwnWindow"/>）—— 设置窗/对话框靠它放行。
+    ///
+    /// 只放行"像正常窗口"的自家窗口：附加菜单 / OSD / Toast 这些浮层铺在屏幕上，
+    /// 被误拖走会让界面乱掉（历史事故：主窗口被拖到 -426,0），判据里仍然挡着。
     /// </summary>
     private static void TestHoldDragOwnWindow()
     {
@@ -71,6 +75,47 @@ public static partial class SelfTest
             !Core.HoldDrag.OwnWindowRegistry.IsAllowed(IntPtr.Zero));
 
         Core.HoldDrag.OwnWindowRegistry.ClearForTest();
+
+        TestHoldDragOwnWindowPolicy();
+    }
+
+    /// <summary>
+    /// 自家窗口"能不能拖"的判据本身（<see cref="AltDragSink.DraggableOwnWindow"/>）。
+    ///
+    /// 为什么单独钉：这里出错的形态是"点了没反应"，而且不报错、没日志 —— 2026-11-29
+    /// 用户报「对于 Input Plus 的窗口调整不了」就是这条：上一版把 `GW_OWNER != 0` 和
+    /// `WS_EX_TOOLWINDOW` 当成"浮层"，而本程序所有二级窗口都是以 Owner 弹出的
+    /// （手势设置窗 / 手势菜单 / Lua 脚本窗），于是全被一票否决。
+    /// 判据是纯函数，所以这里直接喂样式位，不需要真窗口、也不需要人动手。
+    /// </summary>
+    private static void TestHoldDragOwnWindowPolicy()
+    {
+        const long Caption = Native.WS_CAPTION;
+        const long ThickFrame = Native.WS_THICKFRAME;
+
+        Check("拖拽判据：登记过的主窗口能拖",
+            AltDragSink.DraggableOwnWindow(registered: true, style: Caption, exStyle: 0));
+
+        /* 本程序的手势设置窗 / 手势菜单 / Lua 脚本窗：普通系统标题栏 + owner，
+         * 有几种 WPF 窗口还会带 WS_EX_TOOLWINDOW（WindowStyle=ToolWindow 的输入框就是）。
+         * 三种"看起来像弹窗"的特征全占，但用户就是要能拖它 —— 所以三样都不许当否决条件。 */
+        Check("拖拽判据：有标题栏的对话框能拖（owner 不是否决条件，2026-11-29）",
+            AltDragSink.DraggableOwnWindow(false, Caption | ThickFrame, 0));
+        Check("拖拽判据：toolwindow 样式但有标题栏照拖（AltSnap hooks.c:3054 同判法）",
+            AltDragSink.DraggableOwnWindow(false, Caption, Native.WS_EX_TOOLWINDOW));
+
+        Check("拖拽判据：点击穿透浮层不拖（手势覆盖层 / Toast / OSD）",
+            !AltDragSink.DraggableOwnWindow(false, Caption, Native.WS_EX_TRANSPARENT));
+        Check("拖拽判据：不抢焦点浮层不拖（录制条 / 文件对话框搜索条）",
+            !AltDragSink.DraggableOwnWindow(false, Caption, Native.WS_EX_NOACTIVATE));
+        Check("拖拽判据：自绘无标题栏弹层不拖（附加菜单 / Qbar / 搜索面板 / 中键菜单）",
+            !AltDragSink.DraggableOwnWindow(false, Native.WS_VISIBLE, 0));
+
+        /* 登记优先：主窗口被判据挡住，等于用户最想拖的那扇窗拖不动 ——
+         * 这一步防的是"以后给主窗口加个分层样式，顺手把它自己排除掉"。 */
+        Check("拖拽判据：主窗口即使被改成浮层样式也照拖（登记优先）",
+            AltDragSink.DraggableOwnWindow(registered: true, style: 0,
+                exStyle: Native.WS_EX_TRANSPARENT | Native.WS_EX_NOACTIVATE));
     }
 
     private static void TestHoldDragCore()

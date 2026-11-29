@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -174,11 +174,34 @@ public sealed partial class GestureService : IDisposable
      * 0 = 没有待补发；否则是那个鼠标键的 vk。抬起事件到达时吞掉它并补发一次点击。 */
     private int _replayClickOnUpVk;
 
-    /* 热角（悬停到屏幕角）监视器。WGestures 用鼠标路径跟踪器顺带判角，
-     * 我们已经有独立的鼠标钩子，但"没按键、只是把指针停在角上"不会产生
-     * 任何鼠标消息，所以必须自己轮询指针位置。 */
+    /* ── 边缘手势（屏幕四角悬停 + 贴边滚轮）的边/角判定 ───────────────────
+     *
+     * 这一整块现在是 **WGestures 2 <c>src/A/O.cs</c> 的逐行移植**（见
+     * <see cref="Wg2EdgeTrack"/>）。以前那套"进角 8px 触发、离开 24px 的方块"
+     * 是自己调出来的数字，来回改了四版（离角 60 → 220 → 24 → 方块）现场还是连响/不响，
+     * 所以整段按 WG2 的模型重写：进 6px、离开边 16px、离开角 20px、
+     * 角/边的分界是 100px 的方块。
+     *
+     * 谁来喂它：
+     *   · 鼠标钩子的每一次移动（<see cref="KeyboardHook.MouseMoveEvent"/>）—— WG2 也是按事件判的，
+     *     这解决了轮询漏掉 6px 窗口的老毛病（"有时候得滑两下才触发"）；
+     *   · 60ms 的兜底采样（指针停着不动、钩子被挤掉、或者刚挂上钩子时）；
+     *   · 滚轮到来之前再采一次，贴边滚轮用的是"此刻"的边角状态。
+     *
+     * 触发时机只有"**状态变了**"这一条：停在角上不动、或者沿边滑动都不会重复触发，
+     * 要再触发一次必须真的离开那个区再回来 —— 这是 WG2 的原样行为。 */
+    private readonly Wg2EdgeTrack _edgeTrack = new();
     private DispatcherTimer? _hotWatch;
-    private bool _hotArmed = true;
+
+    /// <summary>下一次采样只记录状态、不触发（启动 / 挂起恢复时置上）：
+    /// 否则指针本来就停在角上，启动那一下会凭空执行一次动作。</summary>
+    private bool _edgePrimed;
+
+    /// <summary>钩子线程记下的最新指针位置（后台线程写、界面线程读）。</summary>
+    private int _edgeSampleX, _edgeSampleY;
+
+    /// <summary>已经有一个"界面线程采样"排着队了（0/1，Interlocked）。</summary>
+    private int _edgeSamplePending;
 
     /* 鼠标手势总开关的全局热键。用 RegisterHotKey 而不是键盘钩子：
      * 钩子已经被Input Plus主引擎占用，手势服务自己再装一颗会重复收键；
@@ -195,6 +218,32 @@ public sealed partial class GestureService : IDisposable
     private Action<MouseGesture>? _recordDone;
     /// <summary>录制这一笔时按下的组合键（0 = 没按）。见 TryRecordChord。</summary>
     private int _recordChordVk;
+
+    /* ── 「画完再补一下第二颗键」的等待窗（v1.7.22）─────────────────────────
+     *
+     * 现场：用户已有「关闭」= 右键 ↓←，又想建「强制关闭」= 右键 ↓← **末尾再点一下左键**。
+     * 两条笔画一模一样，唯一的区别是松手之后那一下左键 —— 而以前的引擎在
+     * **右键抬起那一瞬间**就把「关闭」执行掉了，强制关闭永远轮不到；录制端也
+     * 已经收笔，第二颗键再按只会被当成新手势（用户看到的就是"两条手势被算成同一条"）。
+     *
+     * 现在：松手结算时先看候选里有没有"同形状、带组合键"的另一条（<see cref="HasChordTwin"/>）。
+     * 有，就先挂 ChordGraceMs 再执行普通那条；这段时间里第二颗键按下去，就执行组合那条、
+     * 并把这一下点击吞掉（<see cref="TryPendingChord"/>）。没有同形状的组合手势时
+     * 完全不受影响 —— 一秒都不多等。
+     *
+     * 为什么值得等：WG2 的引擎里根本没有"组合键"这个概念（A/T.cs 的收尾只有一笔），
+     * 所以这条只能落在我们的接入层；而"松手才判"这个时机照抄 WG2，
+     * 区别只是把"判完立刻执行"换成"判完先等一下子键"。 */
+    internal const int ChordGraceMs = 300;
+
+    private readonly object _chordGate = new();
+    private MouseGesture? _pendingChordPlain;
+    private List<GestureMath.Pt> _pendingChordPoints = new();
+    private int _pendingChordVk;
+    private string _pendingChordApp = "";
+    private double _pendingChordX, _pendingChordY, _pendingChordScore;
+    private long _pendingChordUntil;
+    private DispatcherTimer? _chordWait;
 
     /* 手势专用鼠标钩子。
      *
@@ -233,11 +282,11 @@ public sealed partial class GestureService : IDisposable
                 lock (_gate) if (_active) tracking = _vk;
                 if (tracking != 0) AbortTrackingAndReplay(tracking);
                 else ResetActive();
-                _hotArmed = false;   // 关掉录制窗后先离开角/边，避免立刻触发
+                RearmEdgeTrack();   // 关掉录制窗后先回到"什么都没进"的状态，避免立刻触发
             }
             else
             {
-                _hotArmed = false;
+                RearmEdgeTrack();
             }
 
             /* 暂停期间连"开关鼠标手势"这颗热键也要停：全局暂停就该一根钩子都不留，
@@ -344,6 +393,10 @@ public sealed partial class GestureService : IDisposable
             _gestureHook.GestureButtonEvent += OnButton;
             _gestureHook.GestureWheelEvent += OnWheel;
             _gestureHook.KeySeen += OnKeySeen;
+            /* 边/角判定要跟着**每一次**指针移动走（WG2 就是这么判的）。
+             * 只挂 60ms 轮询的话，手快一点就整个跳过 6px 的进入窗口 ——
+             * 用户看到的是"有时候得慢慢再滑一下才触发"。 */
+            _gestureHook.MouseMoveEvent += OnMouseMoveSample;
             _gestureHook.Start(mouseOnly: true);
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "安装手势鼠标钩子"); }
@@ -438,6 +491,7 @@ public sealed partial class GestureService : IDisposable
                 _gestureHook.GestureButtonEvent -= OnButton;
                 _gestureHook.GestureWheelEvent -= OnWheel;
                 _gestureHook.KeySeen -= OnKeySeen;
+                _gestureHook.MouseMoveEvent -= OnMouseMoveSample;
                 _gestureHook.Dispose();
                 _gestureHook = null;
             }
@@ -768,6 +822,11 @@ public sealed partial class GestureService : IDisposable
         }
 
         if (Suspended) return false;
+
+        /* 上一笔松手后正在等"补一下第二颗键"（见 ChordGraceMs）：
+         * 这一下先交给它 —— 对上了就是组合手势（吞掉），对不上它会先把普通
+         * 那条执行掉再放行这一次点击，用户的点击不会丢。 */
+        if (down && !injected && TryPendingChord(vk)) return true;
 
         /* 中键菜单正开着：这一下中键（按下或抬起）只用来关菜单，绝不漏给底下程序。
          * 放在 HoldDrag / 全屏 / 任务栏之前 —— 菜单是我们自己的窗口，那几个判断对它没意义，
@@ -1156,6 +1215,199 @@ public sealed partial class GestureService : IDisposable
         GestureTrace.Write($"录制：记下组合键 {chordName}（主键 {GestureButtons.FromVk(primary)}，起笔距离 {extent:0}）");
         return true;
     }
+
+    // ───────────────────── 松手后的组合键等待窗（v1.7.22） ─────────────────────
+
+    /// <summary>
+    /// 松手这一刻要不要挂组合键等待窗。纯函数，自检直接喂值 —— 规则只有三条：
+    /// ① 候选里真有同形状的组合手势；② 命中的是一条笔画（角落/滚轮没有"第二颗键"的语义）；
+    /// ③ 这一笔真的画开了（没成笔的点击不可能是组合手势）。
+    /// </summary>
+    internal static bool AwaitChordPlanned(bool hasChordTwin, MouseGesture? hit, double extent, double minMove)
+        => hasChordTwin && hit is { Kind: "stroke" } && extent >= minMove;
+
+    /// <summary>
+    /// 这一笔有没有"同形状、带组合键"的另一条候选。
+    ///
+    /// 判据和 <see cref="TryChord"/> 一样走 <see cref="GestureEngine.Match"/>：
+    /// 只要这一笔**认得出**某条组合手势（同一颗起手键 + 同一个作用目标 + 形状在阈值内），
+    /// 就说明"用户可能还想补一下第二颗键"，值得等 ChordGraceMs。
+    /// 通配（"*"）没有形状可比，但它的语义是"任何笔画 + 这颗键"，照样要等。
+    /// </summary>
+    private bool HasChordTwin(AppSettings settings, int vk, string app, List<GestureMath.Pt> points, GestureOptions opts)
+    {
+        var twins = Candidates(settings, vk, app, includeWheel: false, includeChords: true)
+            .Where(WaitChordFor)
+            .ToList();
+        if (twins.Count == 0) return false;
+        if (twins.Any(g => g.IsWildcard)) return true;
+
+        foreach (var g in twins) g.EnsurePattern();
+        return GestureEngine.Match(twins, points, opts).Hit != null;
+    }
+
+    /// <summary>
+    /// 这条组合手势值不值得让"普通那条"多等 300ms —— **只认用户明确勾过的**。
+    ///
+    /// 松手那一刻没人知道用户还会不会补第二颗键，等就必然多 0.3 秒延迟；
+    /// 一条普通手势只要形状和某条组合手势像（比如「最大化 ↗」和「全屏 ↗+左键」），
+    /// 就会平白变慢。所以默认不等，勾了 <see cref="MouseGesture.WaitChordAfterRelease"/> 才等。
+    /// </summary>
+    internal static bool WaitChordFor(MouseGesture g)
+        => g != null && g.Chord.Length > 0 && g.WaitChordAfterRelease;
+
+    /// <summary>挂上等待窗：普通那条先记着不执行，<see cref="ChordGraceMs"/> 内没下文就执行它。</summary>
+    private void ArmChordWindow(MouseGesture plain, List<GestureMath.Pt> points, int vk,
+        string app, double px, double py, double score)
+    {
+        lock (_chordGate)
+        {
+            _pendingChordPlain = plain;
+            _pendingChordPoints = new List<GestureMath.Pt>(points);
+            _pendingChordVk = vk;
+            _pendingChordApp = app;
+            _pendingChordX = px;
+            _pendingChordY = py;
+            _pendingChordScore = score;
+            _pendingChordUntil = Environment.TickCount64 + ChordGraceMs;
+        }
+
+        /* 这一屏先留着：轨迹还在，用户看得见自己刚画的那一笔，也知道
+         * "这一下点完才会执行"。不加这句，看门狗会按"没在跟踪"把它提前收掉。 */
+        HoldOverlay(ChordGraceMs + OverlayHoldGraceMs);
+        GestureTrace.Write($"组合等待：{plain.Title(ActionCatalogTitle(plain))} 松手后等 {ChordGraceMs}ms 看有没有第二颗键");
+        StartChordWait();
+    }
+
+    private void StartChordWait()
+    {
+        Ui(() =>
+        {
+            _chordWait ??= new DispatcherTimer(DispatcherPriority.Background);
+            _chordWait.Stop();
+            _chordWait.Interval = TimeSpan.FromMilliseconds(30);
+            _chordWait.Tick -= OnChordWaitTick;
+            _chordWait.Tick += OnChordWaitTick;
+            _chordWait.Start();
+        });
+    }
+
+    private void OnChordWaitTick(object? sender, EventArgs e)
+    {
+        MouseGesture? plain;
+        long until;
+        lock (_chordGate) { plain = _pendingChordPlain; until = _pendingChordUntil; }
+        if (plain == null) { try { _chordWait?.Stop(); } catch { } return; }
+        if (Environment.TickCount64 < until) return;
+        FirePendingPlain("等待窗到点");
+    }
+
+    /// <summary>等待窗里的第二颗键：对上了就执行组合手势并吞掉这一下；对不上就放行。</summary>
+    private bool TryPendingChord(int vk)
+    {
+        MouseGesture? plain;
+        List<GestureMath.Pt> points;
+        int primary;
+        string app;
+        long until;
+        lock (_chordGate)
+        {
+            plain = _pendingChordPlain;
+            points = _pendingChordPoints ?? new List<GestureMath.Pt>();
+            primary = _pendingChordVk;
+            app = _pendingChordApp;
+            until = _pendingChordUntil;
+        }
+        if (plain == null) return false;
+
+        if (Environment.TickCount64 > until)
+        {
+            FirePendingPlain("等待窗已过");
+            return false;
+        }
+
+        string chordName = GestureButtons.FromVk(vk);
+        /* 同键再按一下（新手势起手）或者根本不是鼠标键：这一下和组合无关。 */
+        if (chordName.Length == 0 || vk == primary)
+        {
+            FirePendingPlain("按的不是第二颗键");
+            return false;
+        }
+
+        var settings = Settings();
+        var opts = settings.GestureOptions;
+        var chordCandidates = Candidates(settings, primary, app, includeWheel: false, includeChords: true)
+            .Where(g => string.Equals(g.Chord, chordName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        MouseGesture? hit = null;
+        if (chordCandidates.Count > 0)
+        {
+            foreach (var g in chordCandidates) g.EnsurePattern();
+            var shaped = chordCandidates.Where(g => !g.IsWildcard).ToList();
+            hit = shaped.Count > 0 ? GestureEngine.Match(shaped, points, opts).Hit : null;
+            hit ??= chordCandidates.FirstOrDefault(g => g.IsWildcard);
+        }
+
+        if (hit == null)
+        {
+            /* 这一下不是组合手势的第二键：把普通那条照常执行掉，点击原样交给系统。 */
+            FirePendingPlain("第二颗键没有对应的组合手势");
+            return false;
+        }
+
+        lock (_chordGate)
+        {
+            _pendingChordPlain = null;
+            _pendingChordPoints = new List<GestureMath.Pt>();
+            _pendingChordUntil = 0;
+        }
+        try { _chordWait?.Stop(); } catch { }
+        /* 这颗"第二键"的按下吞了，抬起也必须吞 —— 否则前台会收到一个没有按下的 MouseUp。 */
+        lock (_gate) _chordSwallow = vk;
+
+        var (cx, cy) = CursorPos();
+        Execute(hit, cx, cy);
+        SettleOverlay(hit, cx, cy);
+        CoreLog.Info($"组合手势命中（松手后补键）：{hit.Title(ActionCatalogTitle(hit))}");
+        GestureTrace.Write($"组合等待：接住第二颗键 {chordName} → {hit.Title(ActionCatalogTitle(hit))}");
+        return true;
+    }
+
+    /// <summary>把等待窗里挂着的那条普通手势执行掉（等待窗到点、或被下一颗键打断）。</summary>
+    private void FirePendingPlain(string reason)
+    {
+        MouseGesture? plain;
+        double px, py, score;
+        lock (_chordGate)
+        {
+            plain = _pendingChordPlain;
+            px = _pendingChordX;
+            py = _pendingChordY;
+            score = _pendingChordScore;
+            _pendingChordPlain = null;
+            _pendingChordPoints = new List<GestureMath.Pt>();
+            _pendingChordUntil = 0;
+        }
+        try { _chordWait?.Stop(); } catch { }
+        if (plain == null) return;
+
+        GestureTrace.Write($"组合等待：{reason} → 执行 {plain.Title(ActionCatalogTitle(plain))}");
+        FinishHit(plain, px, py, score);
+    }
+
+    /// <summary>丢掉等待窗（挂起/禁用/新手势接手）：不执行、不补发。</summary>
+    private void DropPendingChord()
+    {
+        lock (_chordGate)
+        {
+            _pendingChordPlain = null;
+            _pendingChordPoints = new List<GestureMath.Pt>();
+            _pendingChordUntil = 0;
+        }
+        try { _chordWait?.Stop(); } catch { }
+    }
+
     private bool HandleRecordButton(int vk, bool down)
     {
         if (down)
@@ -1274,8 +1526,13 @@ public sealed partial class GestureService : IDisposable
 
         /* "角落 + 滚轮"本来就不用按任何键：把手贴到屏幕角上拨一下滚轮。
            WGestures 里音量/亮度那几条就是这个形状，导入后 Button 留空，
-           所以这里单独给"没按住键"的情况开一条路。 */
-        int corner = CornerAt(cx, cy, settings.GestureOptions.CornerSize);
+           所以这里单独给"没按住键"的情况开一条路。
+
+           边角用**同一套** WG2 判定（<see cref="Wg2EdgeTrack"/>）：
+           在角上就是角（不按"先看边"的顺序抢），在纯边上才算边 ——
+           以前这里用固定的 CornerSize/EdgeSize 两个同心带，角上永远是"边"先命中。 */
+        int zone = SampleEdgeZone(cx, cy, allowFire: false);
+        int corner = Wg2EdgeTrack.MaskCorner(zone);
         if (corner != 0)
         {
             var cornerHit = settings.Gestures.FirstOrDefault(g =>
@@ -1294,8 +1551,11 @@ public sealed partial class GestureService : IDisposable
         }
 
         /* 贴边滚轮（WGestures 的 ScreenEdge 玩法）：指针在屏幕最上沿时
-         * 滚轮调音量、最下沿调亮度。 */
-        int edge = EdgeAt(cx, cy, settings.GestureOptions.EdgeSize);
+         * 滚轮调音量、最下沿调亮度。
+         *
+         * 贴着哪条边同样由 WG2 的判定给（6px 进、16px 离开、离角 100px 以里不算边）——
+         * 以前这里是 3px 的死带子，稍微往里一点点就"不贴边"了。 */
+        int edge = Wg2EdgeTrack.MaskEdge(zone);
         if (edge != 0)
         {
             var edgeHit = settings.Gestures.FirstOrDefault(g =>
@@ -1350,6 +1610,8 @@ public sealed partial class GestureService : IDisposable
     {
         try
         {
+            /* 主力是钩子的移动事件，这条 60ms 只是兜底（见 OnHotWatch）。
+             * 保留它是因为指"指针停着不动"和"钩子没挂上"这两种情况仍然要判。 */
             _hotWatch ??= new DispatcherTimer(DispatcherPriority.Background)
             {
                 Interval = TimeSpan.FromMilliseconds(60)
@@ -1357,6 +1619,7 @@ public sealed partial class GestureService : IDisposable
             _hotWatch.Tick -= OnHotWatch;
             _hotWatch.Tick += OnHotWatch;
             _hotWatch.Start();
+            RearmEdgeTrack();
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "启动热角检测"); }
     }
@@ -1470,53 +1733,175 @@ public sealed partial class GestureService : IDisposable
     }
 
     /// <summary>
-    /// 悬停到屏幕角触发（WGestures 的 HotCorner）。
+    /// 60ms 兜底采样。
     ///
-    /// 只在"没有按键、没有在画手势、指针真的停在角上"时触发；进入热角时
-    /// 如果按着鼠标键（拖窗口贴角），先解除武装，必须离开热角重置区才允许
-    /// 再触发 —— 否则把窗口拖到左上角松手就会误触。
+    /// 主力是鼠标钩子的移动事件（<see cref="OnMouseMoveSample"/>），这一条只管：
+    ///   · 指针停着不动时的继续判定（WG2 也只在有事件时判，这里只是保险）；
+    ///   · 钩子还没挂上、或被别的程序挤掉时退化到轮询；
+    ///   · 挂起恢复后重新"上膛"。
+    ///
+    /// 因为触发判据是"边/角状态发生变化"，和移动事件重复采样**不会**重复触发。
     /// </summary>
     private void OnHotWatch(object? sender, EventArgs e)
     {
         try
         {
-            var settings = _host.Settings;
-            var opts = settings.GestureOptions;
-            if (opts is not { Enabled: true } || Suspended || IsRecording || IsTracking) return;
-
             var (px, py) = CursorPos();
-            var (app, hotTarget) = ResolveTarget(opts);
-            if (IsTargetDisabled(app)) return;
-            int corner = CornerAt(px, py, opts.HotCornerSize);
-
-            if (corner != 0 && AnyMouseButtonDown())
-            {
-                _hotArmed = false;
-                return;
-            }
-
-            if (!_hotArmed)
-            {
-                if (CornerAt(px, py, opts.HotCornerReset) == 0) _hotArmed = true;
-                return;
-            }
-
-            if (corner == 0) return;
-
-            var hit = settings.Gestures.FirstOrDefault(g =>
-                g.Enabled && g.Kind == "hotcorner" &&
-                (g.Corner == 0 || g.Corner == corner) &&
-                AppMatches(g, app, settings.GestureOptions));
-
-            if (hit == null) return;
-
-            _hotArmed = false;
-            SetActionTarget(hotTarget);
-            Execute(hit, px, py);
-            ShowLabelOnly(hit, px, py);
+            SampleEdgeZone(px, py, allowFire: true);
         }
-        catch (Exception ex) { CoreLog.Swallow(ex, "热角触发"); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "边角手势采样"); }
     }
+
+    /// <summary>
+    /// 鼠标钩子线程：记下最新位置，把"判定"折成一次界面线程上的采样。
+    ///
+    /// 为什么不在钩子里直接判：要读设置、要执行动作（UI 覆盖层），全是界面线程的事；
+    /// 而钩子回调里多做一百微秒都会让鼠标发飘。这里只做两次写入 + 一次 BeginInvoke，
+    /// 并且用 <see cref="_edgeSamplePending"/> 把连发的高频移动**折成一次** ——
+    /// 一帧之内的十几次移动结果都一样（判定看的是"现在在哪"）。
+    /// </summary>
+    private void OnMouseMoveSample(int x, int y)
+    {
+        try
+        {
+            Volatile.Write(ref _edgeSampleX, x);
+            Volatile.Write(ref _edgeSampleY, y);
+            if (Interlocked.Exchange(ref _edgeSamplePending, 1) != 0) return;
+
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null || dispatcher.HasShutdownStarted)
+            {
+                Volatile.Write(ref _edgeSamplePending, 0);
+                return;
+            }
+
+            dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            {
+                Volatile.Write(ref _edgeSamplePending, 0);
+                try
+                {
+                    SampleEdgeZone(Volatile.Read(ref _edgeSampleX), Volatile.Read(ref _edgeSampleY), allowFire: true);
+                }
+                catch (Exception ex) { CoreLog.Swallow(ex, "边角手势采样"); }
+            }));
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "边角手势采样排队"); }
+    }
+
+    /// <summary>
+    /// 采一次指针位置，更新边/角状态；**只有状态变了**才可能触发。
+    ///
+    /// 行为对齐 WG2 的 <c>B/E.cs</c>（<c>A(object, ref C)</c> 那一段）：
+    /// 每来一次指针事件就 <c>O.A(rect, pos, out dist)</c>，然后比"这次"和"上次"的边角，
+    /// 变了才算一次进入/离开；没变就什么都不做。
+    /// </summary>
+    /// <param name="allowFire">false = 只更新状态（滚轮路径只是要知道"现在在哪个边角"）。</param>
+    /// <returns>当前所在的边/角掩码（0 = 不在任何边角上）。</returns>
+    private int SampleEdgeZone(double px, double py, bool allowFire)
+    {
+        var settings = _host.Settings;
+        var opts = settings.GestureOptions;
+
+        int before = _edgeTrack.Current;
+        int zone = UpdateEdgeZone(px, py);
+
+        if (!allowFire) return zone;
+
+        /* 上膛：启动 / 挂起恢复后的第一次采样只记录状态。
+         * 不然"指针本来就停在左上角"会在启动那一下直接执行"上一个应用"。 */
+        if (!_edgePrimed)
+        {
+            _edgePrimed = true;
+            return zone;
+        }
+
+        if (zone == before) return zone;                     // 状态没变 → 不重复触发
+
+        /* 状态迁移写一行明文（和"热角触发"同一份轨迹）：这一条是排查
+         * "沿边蹭一下连响 / 有时候不触发"的唯一证据 —— 到底哪一次采样
+         * 把边角判成了什么，光看触发记录永远推不出来。 */
+        GestureTrace.Write($"边角 {before}→{zone} 于 ({px:0},{py:0}) 距离={_edgeTrack.LastDistance:0.0}");
+
+        if (zone == 0) return zone;                          // 离开了 → 什么都不做
+
+        /* 不参与的时候状态照常跟着走，但不触发：这样"拖窗口贴到角上"不会误触，
+         * 松手后也不会因为迟到的补发再触发一次（要再触发得真的离开再进来）。 */
+        if (opts is not { Enabled: true } || Suspended || IsRecording || IsTracking) return zone;
+
+        int corner = Wg2EdgeTrack.MaskCorner(zone);
+        if (corner == 0) return zone;                        // 纯边：悬停不动不做任何事（边只配滚轮）
+
+        /* 进角那一瞬间按着鼠标键 = 正在拖窗口/选择：这一次不算。
+         * WG2 的角触发本来就要求"按住键"，我们这条是**悬停**触发，反过来了 ——
+         * 按着键时把指针甩到角上（把窗口拖去贴角）绝不该执行动作。 */
+        if (AnyMouseButtonDown()) return zone;
+
+        var (app, hotTarget) = ResolveTarget(opts);
+        if (IsTargetDisabled(app)) return zone;
+
+        var hit = settings.Gestures.FirstOrDefault(g =>
+            g.Enabled && g.Kind == "hotcorner" &&
+            (g.Corner == 0 || g.Corner == corner) &&
+            AppMatches(g, app, settings.GestureOptions));
+
+        if (hit == null) return zone;
+
+        SetActionTarget(hotTarget);
+        CoreLog.Info($"热角触发：角 {corner}「{hit.Name}」→ {hit.Action}");
+        GestureTrace.Write($"热角触发：角 {corner}「{hit.Name}」→ {hit.Action}");
+        Execute(hit, px, py);
+        ShowLabelOnly(hit, px, py);
+        return zone;
+    }
+
+    /// <summary>
+    /// 把指针位置喂给 <see cref="Wg2EdgeTrack"/>，返回更新后的边/角掩码。
+    ///
+    /// 矩形取**指针所在的那块显示器**（WG2 也是按显示器算的，见 <c>B/E.cs</c> 的
+    /// <c>a.F.A(pos).C()</c>）：多屏时每块屏都有自己的四条边和四个角，
+    /// 拿整个虚拟桌面当矩形的话，屏幕交界处会出现一条"假的边"。
+    /// </summary>
+    private int UpdateEdgeZone(double px, double py)
+    {
+        if (MonitorRectAt(px, py, out double left, out double top, out double right, out double bottom))
+            _edgeTrack.Update(left, top, right, bottom, px, py);
+        return _edgeTrack.Current;
+    }
+
+    /// <summary>指针所在显示器的矩形（物理像素，虚拟屏幕坐标）。</summary>
+    private static bool MonitorRectAt(double px, double py,
+        out double left, out double top, out double right, out double bottom)
+    {
+        left = top = right = bottom = 0;
+        try
+        {
+            var pt = new NativeMethods.POINT { X = (int)Math.Round(px), Y = (int)Math.Round(py) };
+            IntPtr mon = NativeMethods.MonitorFromPoint(pt, NativeMethods.MONITOR_DEFAULTTONEAREST);
+            if (mon == IntPtr.Zero) return false;
+
+            var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+            if (!NativeMethods.GetMonitorInfo(mon, ref mi)) return false;
+
+            left = mi.rcMonitor.Left;
+            top = mi.rcMonitor.Top;
+            right = mi.rcMonitor.Right;
+            bottom = mi.rcMonitor.Bottom;
+            return right > left && bottom > top;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// 回到"什么都没进"的状态，并让下一次采样只记录不触发。
+    /// 挂起 / 恢复 / 换显示器 / 钩子重启时都要做一次 ——
+    /// 否则恢复那一刻如果指针正好在角上，会凭空执行一次动作。
+    /// </summary>
+    private void RearmEdgeTrack()
+    {
+        _edgeTrack.Reset();
+        _edgePrimed = false;
+    }
+
 
     private static bool AnyMouseButtonDown()
     {
@@ -1621,6 +2006,9 @@ public sealed partial class GestureService : IDisposable
             _shellOverlayAt = 0;
         }
         _poll?.Stop();
+        /* 等待窗里挂着的那条普通手势：这一笔已经作废（挂起/禁用/丢掉），
+         * 它也不该再补执行 —— 用户的意图是"这一下不要了"。 */
+        DropPendingChord();
         HideOverlay(0);
     }
 
@@ -2134,6 +2522,14 @@ public sealed partial class GestureService : IDisposable
 
         if (hit != null)
         {
+            /* 有"同形状、带组合键"的另一条（右键 ↓← 与 右键 ↓←+左键 这种）：
+             * 松手先别执行，挂 ChordGraceMs 等下一下子键 —— 否则组合那条永远轮不到。 */
+            if (AwaitChordPlanned(HasChordTwin(Settings(), vk, app, points, opts), hit, extent, opts.MinMove))
+            {
+                ArmChordWindow(hit, points, vk, app, px, py, score);
+                return;
+            }
+
             /* 松手结算模式：画的过程中方框一直在（预览），用户松手 → 执行动作，
              * 名称换成「已执行」配色再淡出（见 FinishHit / SettleOverlay）。 */
             FinishHit(hit, px, py, score);
@@ -3109,7 +3505,11 @@ public sealed partial class GestureService : IDisposable
         var opts = Settings().GestureOptions;
         if (g.HideLabel || !opts.ShowGestureName)
         {
-            HideOverlay(HitLabelLingerMs);
+            /* 这条手势不显示名称（或者全局关了名称）：屏幕上本来就没什么可看的，
+             * 轨迹必须**松手这一拍就消失**（v1.7.25）。以前这里排了 250ms 的
+             * 「停留给人看」，可那一刻屏幕上只有一条已经作废的轨迹 ——
+             * 用户看到的就是"手都松了，线还赖着"。 */
+            HideOverlay(0);
             return;
         }
 
@@ -3148,6 +3548,9 @@ public sealed partial class GestureService : IDisposable
         _immediateHoldAt = 0;
         /* 新手势接手这一屏：上一笔的"还留着给人看"的排期一律作废，
          * 否则看门狗会拿上一笔的截止时间放行，反而漏收新一笔的残留。 */
+        /* 新手势接手这一屏：上一笔还挂在"组合键等待窗"里的普通手势先结算掉 ——
+         * 那一笔已经画完了，用户不该因为手快而被吞掉一次动作。 */
+        FirePendingPlain("新手势接手");
         Volatile.Write(ref _overlayHoldUntil, 0);
         try { _linger?.Stop(); } catch (Exception ex) { CoreLog.Swallow(ex, "停手势名称停留"); }
         try { _fade?.Stop(); } catch (Exception ex) { CoreLog.Swallow(ex, "停手势名称淡出"); }

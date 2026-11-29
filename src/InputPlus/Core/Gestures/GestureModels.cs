@@ -99,6 +99,17 @@ public sealed class MouseGesture
     /// <summary>来源标记：从 WGestures 导入的会带上，方便用户知道哪些是搬过来的。</summary>
     public bool FromWGestures { get; set; }
 
+    /// <summary>
+    /// 这条组合手势允许「松手之后再补点第二颗键」（v1.7.25，默认关）。
+    ///
+    /// 为什么必须按条开关：识别端在松手那一刻不知道用户还会不会补那一下，
+    /// 只能先等 → 普通手势就平白多出 0.3 秒延迟、轨迹也在屏幕上多留 0.3 秒。
+    /// 用户 2026-11-29 的原话就是"松手之后它还停一会儿才消失，消失之后才触发功能"。
+    /// 所以默认**不等**：想要「↓← 松手后再点左键」这种手感，就在这条组合手势上勾上，
+    /// 只有同形状的那条普通手势会为它等。
+    /// </summary>
+    public bool WaitChordAfterRelease { get; set; }
+
     /// <summary>导入时无法自动翻译的说明（例如 Lua 脚本），显示在列表里提醒用户。</summary>
     public string Note { get; set; } = "";
 
@@ -177,6 +188,7 @@ public sealed class MouseGesture
         Immediate = Immediate,
         HideLabel = HideLabel,
         FromWGestures = FromWGestures,
+        WaitChordAfterRelease = WaitChordAfterRelease,
         Note = Note,
         Steps = Steps?.Select(s => s.Clone()).ToList() ?? new()
     };
@@ -200,6 +212,7 @@ public sealed class MouseGesture
         Immediate = other.Immediate;
         HideLabel = other.HideLabel;
         FromWGestures = other.FromWGestures;
+        WaitChordAfterRelease = other.WaitChordAfterRelease;
         Note = other.Note;
         Steps = other.Steps?.Select(s => s.Clone()).ToList() ?? new();
     }
@@ -442,8 +455,13 @@ public sealed class GestureOptions
     /// </summary>
     public int HotCornerSize { get; set; } = 8;
 
-    /// <summary>离开热角这么远之后，同一条热角手势才允许再次触发。</summary>
-    public int HotCornerReset { get; set; } = 80;
+    /// <summary>
+    /// 【已废弃，仅保留字段避免老配置报错】热角的判定距离现在是
+    /// <see cref="InputPlus.UI.GestureService"/> 里的常量（触发 8px / 离开 24px）：
+    /// 这个手感被反复调了四版（80 → 220 → 常量 24），最后定成"碰到就触发、
+    /// 滑开一点就算离开、中间不留任何时间间隔"。
+    /// </summary>
+    public int HotCornerReset { get; set; } = 24;
 
     /// <summary>贴边滚轮的边缘厚度（像素）：指针进入边缘这么近时滚轮算边缘手势。</summary>
     public int EdgeSize { get; set; } = 3;

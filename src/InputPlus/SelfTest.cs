@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
@@ -221,10 +221,12 @@ public static partial class SelfTest
 
         Section("鼠标手势");
         T(nameof(TestGestures), TestGestures);
+        T(nameof(TestCornerSingleBinding), TestCornerSingleBinding);
         T(nameof(TestGestureHold), TestGestureHold);
         T(nameof(TestGestureChordIdentity), TestGestureChordIdentity);
         T(nameof(TestGestureEngine), TestGestureEngine);
         T(nameof(TestWGesturesEngine), TestWGesturesEngine);
+        T(nameof(TestWgImportEdgeCorner), TestWgImportEdgeCorner);
         T(nameof(TestWg2Layer), TestWg2Layer);
         T(nameof(TestWg2Plus), TestWg2Plus);
         T(nameof(TestGestureListOrder), TestGestureListOrder);

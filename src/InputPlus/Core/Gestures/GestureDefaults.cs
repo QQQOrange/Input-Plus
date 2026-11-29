@@ -24,8 +24,9 @@ public static class GestureDefaults
      * 新装或把手势表清空之后自动铺一份，不用再去找 WGestures 导配置。
      * 12 = 1.2：整表导入 WGestures 配置会把 BuiltinsVersion=11 一起带过来，
      * 于是下面那一段四角热角 / 贴边滚轮一次都没跑过 —— 左上角热角就是这么丢的。
-     * 升到 12 让升级（和整表导入之后）重跑一次补种；已经有的角/边自带占位判断，不会叠出来。 */
-    public const int Version = 12;
+     * 升到 12 让升级（和整表导入之后）重跑一次补种；已经有的角/边自带占位判断，不会叠出来。
+     * 13 = 1.7.26：把「到角上点一下」(corner) 并进「悬停热角」(hotcorner)，一个角只留一个功能。 */
+    public const int Version = 13;
 
     /// <summary>补齐默认边角手势；返回是否改动了设置（调用方负责保存）。</summary>
     public static bool Ensure(AppSettings settings)
@@ -364,6 +365,12 @@ public static class GestureDefaults
             }
         }
 
+        /* 角落只有一个"功能位"（用户 2026-11-29 的规则：一个角只绑一个、只触发一个）。
+         * 这条**每次启动都跑**、而且幂等：同一个角优先留 hotcorner；只剩 corner 的角
+         * 原地改成 hotcorner（动作不丢）；同一个角上多余的 corner / hotcorner 一律删掉。
+         * 为什么不只放在版本迁移里：导入、手改、同步都可能再塞一条进来。 */
+        changed |= UnifyCorners(settings);
+
         if (options.BuiltinsVersion >= Version) return changed;
 
         AddHotCorner(settings, 1, "switchNextApp", "左上角 · 切换软件");
@@ -551,6 +558,51 @@ public static class GestureDefaults
             return e.Key;
         }
         return "";
+    }
+
+    /// <summary>
+    /// 每个角只留一个功能（用户 2026-11-29 的规则："一个角只绑一个、只触发一个"），幂等。
+    ///
+    /// 以前角落被两套 kind 各记一份：<c>corner</c>（到角上点一下）和 <c>hotcorner</c>（悬停）。
+    /// 两者在引擎里是两条独立的触发路径，同一个角可以各留一条 —— 于是"左上角又出通知
+    /// 又出切换 App"（悬停一条、点一下又一条），而右下角只有 corner、边缘手势栏里看不见。
+    ///
+    /// 现在统一成 hotcorner：角上已有热角就留它；只有 corner 的角原地改成热角（动作、Id 不丢）；
+    /// 同一个角上多出来的 corner / hotcorner 全删掉。
+    /// </summary>
+    private static bool UnifyCorners(AppSettings settings)
+    {
+        bool changed = false;
+        var keep = new Dictionary<int, MouseGesture>();
+        foreach (var g in settings.Gestures)
+        {
+            if (g.Kind == "hotcorner" && g.Corner is >= 1 and <= 4 && !keep.ContainsKey(g.Corner))
+                keep[g.Corner] = g;
+        }
+
+        foreach (var g in settings.Gestures)
+        {
+            if (g.Kind != "corner" || g.Corner is < 1 or > 4) continue;
+            if (keep.ContainsKey(g.Corner)) continue;        // 这个角已经有热角了，这条是多余的
+
+            g.Kind = "hotcorner";
+            g.Button = "";
+            g.Chord = "";
+            keep[g.Corner] = g;
+            changed = true;
+            CoreLog.Info($"[手势] 角落手势「{g.Name}」改成悬停热角（角 {g.Corner}）—— 这个角原来只能点一下");
+        }
+
+        int dropped = settings.Gestures.RemoveAll(g =>
+            (g.Kind == "corner" && g.Corner is >= 1 and <= 4) ||
+            (g.Kind == "hotcorner" && g.Corner is >= 1 and <= 4 &&
+             !ReferenceEquals(keep.GetValueOrDefault(g.Corner), g)));
+        if (dropped > 0)
+        {
+            changed = true;
+            CoreLog.Info($"[手势] 删掉 {dropped} 条同角重复的角落手势（每角只留一个功能）");
+        }
+        return changed;
     }
 
     private static void AddHotCorner(AppSettings settings, int corner, string action, string name)

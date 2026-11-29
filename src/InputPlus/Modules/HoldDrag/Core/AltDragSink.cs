@@ -255,9 +255,10 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 	internal static Func<MouseButton, bool>? ButtonProbeForTest;
 
 	/// <summary>
-	/// 自检用：允许拖拽本进程自己的窗口。
-	/// 正常运行时自家窗口一律不当拖拽目标（HUD/设置窗铺在屏幕上，会把界面拖乱），
-	/// 而 SelfTest.HoldDrag 的靶子恰恰是本进程造的窗口，所以那里要把它打开。
+	/// 自检用：**无条件**允许拖拽本进程自己的窗口，绕开 <see cref="DraggableOwnWindow"/>。
+	///
+	/// 正常运行时要走判据（HUD / 自绘弹层仍然跳过），而 SelfTest.HoldDrag 的靶子是本进程
+	/// 造的一个 STATIC 窗口 —— 它没有标题栏，按新判据本来就不该被拖，所以那里要把它打开。
 	/// </summary>
 	internal static bool DragOwnWindowForTest;
 
@@ -906,26 +907,67 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 	/// 而本程序里还有几个**正常应用窗口**——手势设置窗、菜单管理窗——它们没登记，
 	/// 于是被当成浮层一律跳过。用户看到的就是"别的地方能拖，自己界面里拖不动"。
 	///
-	/// 改成按窗口类型判，比维护登记表稳（新加一个窗口不用记得去登记）：
-	///   · 有 owner 的是对话框/弹窗，位置跟着父窗口走，不单独拖；
-	///   · <c>WS_EX_TOOLWINDOW</c>：菜单、提示、各种 HUD 都带这个；
-	///   · <c>WS_EX_NOACTIVATE</c> / <c>WS_EX_TRANSPARENT</c>：手势覆盖层、OSD、Toast 带这个。
-	/// 三条都过得去的，才是用户眼里"这个程序的一个页面"。
+	/// 2026-11-29 又报「对于 Input Plus 的窗口调整不了」。上一版改成"按窗口类型判"，
+	/// 两条判据都选错了：
+	///   · <c>GW_OWNER != 0</c> 被当成"弹窗所以不单独拖" —— 可本程序的二级窗口全是
+	///     `Owner = Window.GetWindow(this)` 弹出来的（手势设置窗 / 手势菜单 / Lua 脚本窗 /
+	///     各种 AppDialog），一条 owner 就把它们**全部**否掉了。Win32 的 owner 只表示
+	///     归属与 Z 序分组，父窗口移动时子窗口并不会跟着走 —— 没有"不能拖"的理由；
+	///   · <c>WS_EX_TOOLWINDOW</c> 被当成"HUD 标志" —— WPF 的 `ShowInTaskbar=False` 在
+	///     Win11 上并不加这一位（实测普通窗口/对话框的 exstyle 都是 0x00000100），
+	///     真正的浮层是本程序自己用 <c>OverlayWindowStyle</c> 打的
+	///     `WS_EX_TRANSPARENT|WS_EX_NOACTIVATE` 认出来的。
 	///
-	/// 主窗口仍然在白名单里（先判它），所以就算哪天它被改成 toolwindow 也照样能拖。
+	/// 上游也没有"本进程/有 owner 就跳过"这一层：hooks.c:5102-5114 只过黑名单 +
+	/// GetWindowPlacement/Rect + 全屏/最大化选项。它判断"这算不算一个正常窗口"用的是
+	/// hooks.c:3047-3061 的 IsAltTabAble —— **不激活**才否掉；工具窗只要**有标题栏**照算正常。
+	///
+	/// 所以现在的判据（纯逻辑见 <see cref="DraggableOwnWindow"/>）：
+	///   · 登记过（主窗口）→ 拖；
+	///   · 点击穿透 / 不抢焦点（OverlayWindowStyle 打的标）→ 不拖：手势覆盖层、OSD、Toast、录制条；
+	///   · 没有系统标题栏 → 不拖：附加菜单、Qbar、搜索面板、中键菜单这些自绘弹层
+	///     （位置由宿主决定，拖走只会让界面错位）。
+	/// 有标题栏的窗口（主窗口、设置窗、各种对话框）一律能拖 —— 这才是"这个程序的一个页面"。
 	/// </summary>
 	private static bool IsDraggableOwnWindow(nint hwnd)
 	{
 		if (hwnd == IntPtr.Zero) return false;
 		if (InputPlus.Core.HoldDrag.OwnWindowRegistry.IsAllowed(hwnd)) return true;
+		return DraggableOwnWindow(registered: false,
+			style: Native.GetWindowLong(hwnd, Native.GWL_STYLE),
+			exStyle: Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE));
+	}
 
-		long ex = Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE);
-		if ((ex & Native.WS_EX_TOOLWINDOW) != 0) return false;
-		if ((ex & Native.WS_EX_NOACTIVATE) != 0) return false;
-		if ((ex & Native.WS_EX_TRANSPARENT) != 0) return false;
-
-		/* 无 owner = 顶层应用窗口。对话框（设置里的子窗）带 owner，不单独拖。 */
-		return Native.GetWindow(hwnd, Native.GW_OWNER) == IntPtr.Zero;
+	/// <summary>
+	/// 上面那条判据的纯逻辑部分：自检直接喂三个输入，不需要真窗口。
+	///
+	/// 顺序是有意的 —— **登记优先**：主窗口哪怕哪天被改成分层/工具窗样式，也仍然是用户
+	/// 最想拖的那扇窗，不能让样式判据把它自己挡在门外。
+	/// </summary>
+	/// <param name="registered">在 <see cref="InputPlus.Core.HoldDrag.OwnWindowRegistry"/> 里登记过（主窗口）。</param>
+	/// <param name="style">窗口样式（GWL_STYLE）。</param>
+	/// <param name="exStyle">扩展样式（GWL_EXSTYLE）。</param>
+	internal static bool DraggableOwnWindow(bool registered, long style, long exStyle)
+	{
+		if (registered)
+		{
+			return true;
+		}
+		/* 浮层的两个标（OverlayWindowStyle.Apply 同时打这两个）：
+		 * 点击穿透 ⇒ 鼠标根本点不到它；不抢焦点 ⇒ 它只是贴在屏幕上的一层皮。
+		 * 拖动它们没有意义，还会把覆盖层挪到屏幕外。 */
+		if ((exStyle & Native.WS_EX_TRANSPARENT) != 0)
+		{
+			return false;
+		}
+		if ((exStyle & Native.WS_EX_NOACTIVATE) != 0)
+		{
+			return false;
+		}
+		/* 剩下的看有没有系统标题栏：自绘的 WindowStyle=None 弹层（附加菜单/Qbar/搜索面板/
+		 * 中键菜单）都没有；而设置窗、对话框都是系统标题栏 + 自绘内容，和资源管理器里
+		 * 那些普通窗口一样能被拖。 */
+		return (style & Native.WS_CAPTION) == Native.WS_CAPTION;
 	}
 
 	/// <summary>hooks.c:1491-1877：按下鼠标键那一刻的全部判断与起手。</summary>
@@ -998,13 +1040,21 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 		// 但用户要求"按住拖拽也要能在 Input Plus 自己的窗口上用"。
 		// 2026-11-24：判据从"只认登记过的主窗口"改成"按窗口类型判"——原来那几个
 		// 正常应用窗口（手势设置窗/菜单管理窗）没登记，被当成浮层跳过，用户看到的就是
-		// "在它自己的页面里拖不动"。见 IsDraggableOwnWindow。
+		// "在它自己的页面里拖不动"。
+		// 2026-11-29：上一版把 owner / toolwindow 当浮层标志，结果所有以 Owner 弹出的
+		// 设置窗、对话框照旧被跳过（用户原话「对于 Input Plus 的窗口调整不了」）。
+		// 现在只否掉"点击穿透/不激活"和"没有系统标题栏"的自绘弹层。见 IsDraggableOwnWindow。
 		uint ownPid;
 		Native.GetWindowThreadProcessId(num2, out ownPid);
 		if (ownPid == (uint)Environment.ProcessId && !DragOwnWindowForTest
 			&& !IsDraggableOwnWindow(num2))
 		{
-			HookProbe.W("BeginDrag：是本进程的浮层/菜单窗口，跳过 hwnd=0x" + num2.ToString("X"));
+			/* 探针里把两个样式位一起记下来：这条分支吞掉的每一次点击都是"点了没反应"，
+			 * 而现场唯一的线索就是这里（生产的 Log 里不记，只进 %TEMP% 的探针文件）。 */
+			HookProbe.W("BeginDrag：是本进程的浮层/菜单窗口，跳过 hwnd=0x" + num2.ToString("X")
+				+ " class=" + AppRules.ClassNameOf(num2) + " title=" + AppRules.TitleOf(num2)
+				+ " style=0x" + windowLong.ToString("X") + " ex=0x"
+				+ Native.GetWindowLong(num2, Native.GWL_EXSTYLE).ToString("X"));
 			return false;
 		}
 		// 黑名单（进程名 / 窗口标题 | 窗口类名），语义与 hooks.c 的 blacklisted 一致。
