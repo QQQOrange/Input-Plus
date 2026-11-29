@@ -2,7 +2,7 @@
 
 > 检索关键字：`CCG-角落手势`
 >
-> **v1.7.31 起判定整套是 WGestures 2 `src/A/O.cs` 的逐行移植**（`Core/Gestures/Wg2EdgeTrack.cs`）。
+> **v1.7.33 起判定整套是 WGestures 2 `src/A/O.cs` 的逐行移植**（`Core/Gestures/Wg2EdgeTrack.cs`）。
 > 那之前是自己调的 8px/24px 方块迟滞（离角 60 → 220 → 24 一路改），**别再回去调那些数**。
 
 ## CCG-角落手势

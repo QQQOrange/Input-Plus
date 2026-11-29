@@ -142,7 +142,7 @@ public static partial class SelfTest
         Check("找回：空触发词被丢掉",
             target.Global.Snippets.All(x => x.Trigger.Trim().Length > 0));
 
-        /* ⑫ 展开路径的分流（v1.7.31 回退的依据）：
+        /* ⑫ 展开路径的分流（v1.7.33 回退的依据）：
          *   纯 ASCII 触发词走 v1.5.8.1 的老路（按触发词长度回删），
          *   含汉字才走"取消组字 / 回读控件文本"那套。判据本身在这里钉住。 */
         Check("分流：分号别名是纯 ASCII", SnippetMatcher.IsAsciiOnly(";mail"));

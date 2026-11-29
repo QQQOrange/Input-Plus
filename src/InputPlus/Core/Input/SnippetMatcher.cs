@@ -189,7 +189,7 @@ public static class SnippetMatcher
     ///   · **含汉字** → 屏幕上的字是输入法"造"出来的，敲了几个键和删几个字对不上，
     ///     只能用回读控件文本 / ImmGetCompositionString 那一套判定。
     ///
-    /// 这条判据是 v1.7.31 回退的依据：v1.6 之后所有触发词都被那套组字判定管着，
+    /// 这条判据是 v1.7.33 回退的依据：v1.6 之后所有触发词都被那套组字判定管着，
     /// 而它在中文输入法里有一条"处理不了就放弃"的出口，`；mail` 就死在那里。
     /// </summary>
     public static bool IsAsciiOnly(string? trigger)
