@@ -1,0 +1,31 @@
+[package]
+name = "iphook"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+description = "InputPlus 的原生低级键盘钩子（照 AutoHotkey hook.cpp 的线程模型与键状态表）"
+license = "MIT"
+publish = false
+
+[lib]
+name = "iphook"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Performance",
+  "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# 与 ipidx 一致：这个 dll 随 InputPlus.exe 发出去，符号表运行时用不到，导出符号不受影响。
+strip = "symbols"
+# 刻意不写 panic = "abort"：panic 穿过 FFI 边界会把 WPF 进程带走。
+# 每个导出函数都 catch_unwind。

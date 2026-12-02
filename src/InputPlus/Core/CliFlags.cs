@@ -30,7 +30,8 @@ public static class CliFlags
         "--content-status", "--content-build", "--content-query", "--content-extract",
         "--shell-probe", "--dialogprobe", "--filedialog-e2e", "--suggestions-probe", "--scroll-probe",
         "--foreground-file", "--reveal-file", "--office-recent",
-        "--gesture-overlay-diag", "--capture-test",
+        "--gesture-overlay-diag", "--capture-test", "--menu-diag","--menu-live-test",
+        "--glass-diag",
     };
 
     /// <summary>
@@ -59,6 +60,8 @@ public static class CliFlags
          "  --probe-key <键>               拿当前配置判定一个键：会不会被吞、被哪条规则吞\n" +
         "  --gesture-probe [手势名] [文件]  说清这条手势为什么认不出来：超阈、两条都像、还是没模板\n" +
         "  --gesture-overlay-diag          实测轨迹覆盖层：建窗/首帧要多久、快划有没有上屏、连划两下会不会被上一笔的淡出吃掉、收笔留不留残影（写数据目录 gesture-overlay-diag.txt）\n" +
+         "  --menu-diag                     实测附加菜单有没有真的画到屏幕上（自己采屏数墨迹像素，写 %TEMP%\\inputplus-menu-diag）\n" +
+         "  --menu-live-test                实机验收：真弹菜单 → 点卡片外必须收、中键再按必须关（含无引擎钩子，报告同上）\n" +
         "  --gesture-import <文件> [--keep]  把手势表整表换成 WGestures 2 的配置（.wg28bw 或 gestures.json）\n" +
         "  --hwtest                        硬件测试：真的调一次音量与亮度（会出声/变亮）\n" +
         "  --pick-test <结果文件>           验证「选中文字直接搜索」的取词链路，结果写进文件\n" +
@@ -85,8 +88,8 @@ public static class CliFlags
         "  --qbar-query \"doc: 报表\"          跑一次语义层查询，打印翻译各层与耗时（结果写 %TEMP%\\clp-qbar-query.txt）\n" +
         "  --qbar-bench                    跑 20 条基准查询，输出耗时/命中/旧入口比对（写 %TEMP%\\clp-qbar-bench.txt）\n" +
         "  --settings-dump                 只读打印当前读到的设置：过滤器/命令/规则/加密与解锁状态（写 %TEMP%\\clp-settings-dump.txt）\n" +
-        "  --qbar-command \"ol hello\"        只解析命令（关键字/路径/占位符展开），不执行（写 %TEMP%\\clp-qbar-command.txt）\n" +
-        "  --index-status                  文件索引体检：条数/体积/构建进度/最近提交/watcher/查询 p50-p95（写 %TEMP%\\clp-index-status.txt）\n" +
+        "  --glass-diag                    「液态磨砂」体检：ipglass.dll 能否加载/出图、换参数画面变不变（写 %TEMP%\\clp-glass-diag.txt）\n" +
+        "  --qbar-command \"ol hello\"        只解析命令（关键字/路径/占位符展开），不执行（写 %TEMP%\\clp-qbar-command.txt）\n" +        "  --index-status                  文件索引体检：条数/体积/构建进度/最近提交/watcher/查询 p50-p95（写 %TEMP%\\clp-index-status.txt）\n" +
         "  --content-status                正文索引体检：开关/条数/体积/进度/失败数/索引层状态（写 %TEMP%\\clp-content-status.txt）\n" +
         "  --content-build [--rebuild]     同步建一次正文索引（--rebuild 丢弃现有索引），跑完打印耗时与条数\n" +
         "  --content-query \"词\"             只查正文索引，打印前 50 条命中（写 %TEMP%\\clp-content-query.txt）\n" +
@@ -95,7 +98,7 @@ public static class CliFlags
         "  --reveal <路径>                  按文件关联打开该文件/网址，并检查它是否到了前台\n" +
         "  --reveal-file <路径>             走一次「打开文件所在位置」：父目录 + 选中该文件（写 %TEMP%\\clp-reveal-file.txt）\n" +
         "  --tray                          启动但不显示主窗口（只驻留托盘）\n" +
-        "  --trace                         启动并记录每个按键（写进 logs/app.log）\n" +
+        "  --trace                         启动并记录每个按键（明文写进 logs\\keys-trace.log）\n" +
         "  --updated                       上一次是自动更新拉起的（用于提示「已更新到 x.y.z」）\n" +
         "\n" +
         "数据目录：默认在程序旁边的 InputPlus Data，可用环境变量 INPUTPLUS_DATA 改。\n";

@@ -37,7 +37,7 @@ use tantivy::schema::{
     FAST, INDEXED, STORED,
 };
 use tantivy::tokenizer::{LowerCaser, NgramTokenizer, RemoveLongFilter, TextAnalyzer};
-use tantivy::indexer::{IndexWriterOptions, LogMergePolicy};
+use tantivy::indexer::{IndexWriterOptions, LogMergePolicy, NoMergePolicy};
 use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term, Order};
 
 /// 落盘 schema 版本。字段布局一变就加一，老索引会被整体重建（`state.json` 里也记一份）。
@@ -93,6 +93,140 @@ struct Engine {
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/* ── 启动静默期：打开索引时**先不合并** ──
+ *
+ * 现象（2026-12-02 真机）：开机后整机卡三到五分钟，任务管理器里 InputPlus
+ * 常驻 2.1 GB、3 秒吃掉约 7.8 个核的 CPU 时间，鼠标和键盘都跟着发涩。
+ *
+ * 根因：`meta.json` 里积了 18 个段（480 MB / 63 万条文档），而
+ * `LogMergePolicy` 的 `min_num_segments` 默认是 8 —— 段数一旦过线，
+ * `ipidx_open` 刚返回，4 条 merge 线程就会把整份索引从头合一遍，
+ * 再加上 2 条 worker 线程，六条线程一起抢核。合并期间的文档是**仍然可查**的
+ * （实测 p50 3.9 ms），所以这次消耗对用户没有任何收益，纯粹是副作用。
+ *
+ * 做法：打开时挂 `NoMergePolicy`，等 `MERGE_ARM_DELAY_SECS` 之后再装回默认策略，
+ * 然后**分批**把历史积压合掉（见下面 MERGE_BATCH 那段：一次只合最小的 8 段，
+ * 每批落盘、跨会话累积）。静默期内进程退出，线程随进程消失。 */
+const MERGE_ARM_DELAY_SECS: u64 = 180;
+
+/// 段数超过这个数才主动合（低于它合了也没收益）。
+const MERGE_COMPACT_ABOVE: usize = 8;
+
+/* ── 主动合并必须**分批、可累积**（2026-12-02 二次修）──
+ *
+ * 上一版的做法是"静默期结束后 `merge(&全部段)` 一次合完"。真机实测（本机）：
+ * 段数 200+、索引 576 MB，那一次全量合并要吃 2 个核、跑十几分钟。用户通常
+ * 三五分钟就退出程序 —— 于是这次合并白做，下次开机从 200 段重新开始，
+ * 每开一次机就烧一次，永远收敛不了。任务管理器里就是"InputPlus 常驻 2 核"。
+ *
+ * 现在改成**一次只合最小的 8 段**，每批之间隔 45 秒，一场会话最多 6 批。
+ * 每一批合完就落盘（tantivy 的 merge 完成即提交），所以进度跨会话累积：
+ * 今天合掉 6 批，明天从 140 段接着合，几场之后自然回到个位数。
+ * 剩下的交给 `LogMergePolicy`（每 8 段一组，增量、廉价）。 */
+const MERGE_BATCH: usize = 8;
+const MERGE_STEP_INTERVAL_MS: u64 = 45_000;
+const MERGE_MAX_STEPS_PER_SESSION: usize = 6;
+
+/// 合掉当前**最小的**一批段。返回 false = 已经不用合了。
+fn compact_smallest_batch() -> bool {
+    let mut g = match ENGINE.lock() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    let engine = match g.as_mut() {
+        Some(e) => e,
+        None => return false,
+    };
+    let mut metas = match engine.index.searchable_segment_metas() {
+        Ok(m) => m,
+        Err(_) => return false,
+    };
+    if metas.len() <= MERGE_COMPACT_ABOVE {
+        let _ = engine.writer.garbage_collect_files();
+        return false;
+    }
+    /* 从最小的开始合：小段合起来最便宜，段数下降最快。 */
+    metas.sort_by_key(|m| m.num_docs());
+    let batch: Vec<_> = metas.iter().take(MERGE_BATCH).map(|m| m.id()).collect();
+    let _ = engine.writer.merge(&batch);
+    true
+}
+
+fn compact_batches_content() -> bool {
+    let mut g = match CENGINE.lock() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    let engine = match g.as_mut() {
+        Some(e) => e,
+        None => return false,
+    };
+    let mut metas = match engine.index.searchable_segment_metas() {
+        Ok(m) => m,
+        Err(_) => return false,
+    };
+    if metas.len() <= MERGE_COMPACT_ABOVE {
+        let _ = engine.writer.garbage_collect_files();
+        return false;
+    }
+    metas.sort_by_key(|m| m.num_docs());
+    let batch: Vec<_> = metas.iter().take(MERGE_BATCH).map(|m| m.id()).collect();
+    let _ = engine.writer.merge(&batch);
+    true
+}
+
+fn arm_merge_after(delay_secs: u64) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(delay_secs));
+        {
+            let mut g = match ENGINE.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            let engine = match g.as_mut() {
+                Some(e) => e,
+                None => return,
+            };
+            engine
+                .writer
+                .set_merge_policy(Box::new(LogMergePolicy::default()));
+        }
+
+        /* 分批合，每批间隔 45 秒、每场会话最多 6 批 —— 见上面 MERGE_BATCH 的注释。 */
+        for _ in 0..MERGE_MAX_STEPS_PER_SESSION {
+            if !compact_smallest_batch() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(MERGE_STEP_INTERVAL_MS));
+        }
+    });
+}
+
+fn arm_content_merge_after(delay_secs: u64) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(delay_secs));
+        {
+            let mut g = match CENGINE.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            let engine = match g.as_mut() {
+                Some(e) => e,
+                None => return,
+            };
+            engine
+                .writer
+                .set_merge_policy(Box::new(LogMergePolicy::default()));
+        }
+        for _ in 0..MERGE_MAX_STEPS_PER_SESSION {
+            if !compact_batches_content() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(MERGE_STEP_INTERVAL_MS));
+        }
+    });
+}
 
 fn set_last_error(msg: impl Into<String>) {
     if let Ok(mut g) = LAST_ERROR.lock() {
@@ -894,6 +1028,12 @@ pub unsafe extern "C" fn ipidx_open(dir_ptr: *const u8, dir_len: usize) -> i32 {
          * 不要再往下砍：段越小合并越频繁，省下来的内存会换成更高的 CPU。 */
         let writer_options = IndexWriterOptions::builder()
             .num_worker_threads(2)
+            /* 合并线程 4 → 2。合并是纯 CPU 的，而这条路径上的用户事件
+             * （钩子回调、手势采样、滚动帧定时器）全靠剩下的核。
+             * 2 + 2 = 4 条线程仍然不会像单线程合并那样积压段
+             * （2026-11-25 试过 1，段数在 100~345 之间震荡，反而更糟），
+             * 又不会像默认的 2 + 4 = 6 条那样把整机按住。 */
+            .num_merge_threads(2)
             .memory_budget_per_thread(64 * 1024 * 1024)
             .build();
         let writer = match index.writer_with_options(writer_options) {
@@ -914,7 +1054,9 @@ pub unsafe extern "C" fn ipidx_open(dir_ptr: *const u8, dir_len: usize) -> i32 {
          * 要重新开这条，先满足两条：① `meta.json` 里的段数已经收干净；
          * ② 单独量过"开这一项之后的工作集"，而不是套用默认值就发。
          * 在那之前显式保持上游默认（1.0 = 不按删除比例触发合并）。 */
-        writer.set_merge_policy(Box::new(LogMergePolicy::default()));
+        /* 但**打开时不装它**：段数过线会让 open 一返回就触发全量合并，
+         * 见 `arm_merge_after` 那段注释。静默期结束后由后台线程装回来。 */
+        writer.set_merge_policy(Box::new(NoMergePolicy));
         /* `Manual` 而不是 `OnCommitWithDelay`：两者是"自动 + 手动"双份。
          * `ipidx_commit` 每次提交完都会 `reader.reload()`（为了 commit 返回即可搜到的
          * 确定性），自动那条只会额外养一个后台线程 + 一次重复 reload。
@@ -947,6 +1089,8 @@ pub unsafe extern "C" fn ipidx_open(dir_ptr: *const u8, dir_len: usize) -> i32 {
             docs_added: 0,
             docs_deleted: 0,
         });
+        /* 合并策略延后装回：打开这一下绝不触发合并。 */
+        arm_merge_after(MERGE_ARM_DELAY_SECS);
         0
     }) as i32
 }
@@ -2052,6 +2196,9 @@ pub unsafe extern "C" fn ipidx_content_open(dir_ptr: *const u8, dir_len: usize) 
          * 所以合并线程只能是 1：多一条就从 UI 和设备钩子那里抢走一个核。 */
         let body_options = IndexWriterOptions::builder()
             .num_worker_threads(2)
+            /* 注释原本写着"1 merge"，代码却一直是上游默认的 4 —— 这次把两边对齐。
+             * 正文段的合并比文件名索引更贵，所以合并线程取 1（文件名那边是 2）。 */
+            .num_merge_threads(1)
             .memory_budget_per_thread(64 * 1024 * 1024)
             .build();
         let writer = match index.writer_with_options(body_options) {
@@ -2061,8 +2208,9 @@ pub unsafe extern "C" fn ipidx_content_open(dir_ptr: *const u8, dir_len: usize) 
                 return -6;
             }
         };
-        /* 同 ipidx_open：按删除比例合并暂不启用，理由见那里（22.6 GB 工作集那次）。 */
-        writer.set_merge_policy(Box::new(LogMergePolicy::default()));
+        /* 同 ipidx_open：按删除比例合并暂不启用，理由见那里（22.6 GB 工作集那次）。
+         * 打开时也先挂 NoMergePolicy，静默期后再装回来。 */
+        writer.set_merge_policy(Box::new(NoMergePolicy));
         let reader = match index
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
@@ -2091,6 +2239,7 @@ pub unsafe extern "C" fn ipidx_content_open(dir_ptr: *const u8, dir_len: usize) 
             docs_added: 0,
             docs_deleted: 0,
         });
+        arm_content_merge_after(MERGE_ARM_DELAY_SECS);
         0
     }) as i32
 }

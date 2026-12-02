@@ -40,6 +40,14 @@ public static partial class SelfTest
         CheckEqual("组合键解析（Win 层）", KeyName.ParseCombo("caps_win_1")?.Mods, KeyModifiers.Win);
         CheckEqual("组合键构造", KeyName.BuildCombo(KeyModifiers.Alt, "a"), "caps_lalt_a");
         CheckEqual("press_caps 可解析", KeyName.ParseCombo("press_caps")?.Key, "capslock");
+        /* 原生吞键表的修饰键维度（2026-12-02）：层里绑了 a 之后，
+         * Ctrl+A 不该跟着被吞 —— 那是用户在别的程序里的快捷键，不是层内绑定。 */
+        CheckEqual("吞键掩码（裸键）", HotkeyEngine.SwallowMaskForCombo("caps_a"), 0x0001);
+        CheckEqual("吞键掩码（Ctrl）", HotkeyEngine.SwallowMaskForCombo("caps_ctrl_k"), 0x0002);
+        CheckEqual("吞键掩码（Ctrl+Shift）", HotkeyEngine.SwallowMaskForCombo("caps_ctrl_shift_k"), 0x0008);
+        CheckEqual("吞键掩码（LAlt）", HotkeyEngine.SwallowMaskForCombo("caps_lalt_q"), 0x0010);
+        CheckEqual("吞键掩码（Win）", HotkeyEngine.SwallowMaskForCombo("caps_win_1"), 0x0100);
+        CheckEqual("吞键掩码（解析失败兜底）", HotkeyEngine.SwallowMaskForCombo("garbage"), 0xFFFF);
         int bindable = new[] { "a", "1", "f1", "space", "enter", "backquote", "slash" }
             .Count(k => KeyName.VkOf(k) != null);
         CheckEqual("常用键全部可绑定", bindable, 7);
@@ -406,6 +414,71 @@ public static partial class SelfTest
             !Core.Input.TextMirror.LooksLikeWindowTitle(""));
         Check("镜像：null 尾巴不会被当成窗口标题",
             !Core.Input.TextMirror.LooksLikeWindowTitle(null));
+    }
+    /// <summary>
+    /// Qbar 两个「输入法」开关的执行口（<see cref="Core.Input.ImeSwitch"/>）:
+    /// **读状态是只读的，切换只有「按一下 Shift」这一条**。
+    ///
+    /// 2026-12-01 的现场：两个勾选项都勾了、日志里也确实发了 `shift↓ shift↑`，
+    /// 但面板还是中文 —— 因为那一按打到的是**上一个程序**（面板当时还不是前台），
+    /// 而旧代码按完就把「已完成」记死了，之后再也不重试。现在的规矩是：
+    /// 不在前台一按都不按、按完必须回读核对、最多按三次。
+    ///
+    /// 这里钉住四条不需要真实桌面的性质（真机行为由 tools/qbar-ime-e2e.ps1 验）：
+    ///   ① 空句柄 / 没有 IMM 上下文的窗口读成 Unknown，而不是猜一个；
+    ///   ② 三种态都有可读的名字（日志靠它，别写成空串）；
+    ///   ③ 启动静默期里**不发**这一次注入（发出去也到不了，还会白白占掉重试额度）；
+    ///   ④ 除了 Shift，没有任何「换布局 / 改转换模式」的入口。
+    /// </summary>
+    private static void TestQbarImeSwitch()
+    {
+        /* ① 读不到就老实说读不到 */
+        Check("输入法开关：空句柄读成 Unknown",
+            Core.Input.ImeSwitch.Read(IntPtr.Zero) == Core.Input.ImeSwitch.State.Unknown);
+        Check("输入法开关：无效句柄读成 Unknown",
+            Core.Input.ImeSwitch.Read(new IntPtr(0x1)) == Core.Input.ImeSwitch.State.Unknown);
+
+        /* ② 日志里那三个字不能是空的 */
+        CheckEqual("输入法开关：中文态的名字", Core.Input.ImeSwitch.Describe(Core.Input.ImeSwitch.State.Chinese), "中文");
+        CheckEqual("输入法开关：英文态的名字", Core.Input.ImeSwitch.Describe(Core.Input.ImeSwitch.State.English), "英文");
+        CheckEqual("输入法开关：读不到的名字", Core.Input.ImeSwitch.Describe(Core.Input.ImeSwitch.State.Unknown), "读不到");
+
+        /* ③ 静默期必须挡住这一次注入（上一版就是这样白按三次然后停手的） */
+        var savedQuiet = Core.Input.InputSender.QuietUntil;
+        int injections = 0;
+        var savedProbe = Core.Input.InputSender.BeforeSendForTest;
+        try
+        {
+            Core.Input.InputSender.BeforeSendForTest = () => injections++;
+            Core.Input.InputSender.QuietUntil = DateTime.Now.AddSeconds(5);
+            Check("输入法开关：静默期里按 Shift 返回 false", !Core.Input.ImeSwitch.TapShift());
+            Check("输入法开关：静默期里一个事件都没发", injections == 0, injections.ToString());
+
+            /* 静默期过了就得真的走注入通道（自检里 DryRun 会拦下真发送，探针照样记账） */
+            Core.Input.InputSender.QuietUntil = DateTime.MinValue;
+            Check("输入法开关：静默期外按 Shift 返回 true", Core.Input.ImeSwitch.TapShift());
+            Check("输入法开关：静默期外走了一次注入", injections == 1, injections.ToString());
+        }
+        finally
+        {
+            Core.Input.InputSender.QuietUntil = savedQuiet;
+            Core.Input.InputSender.BeforeSendForTest = savedProbe;
+        }
+
+        /* ④ 边界：不许出现"换布局 / 改转换模式"这类入口。
+         *    ImmSetConversionStatus 实测对搜狗"返回成功但毫无效果"，写了只会骗自己。 */
+        var banned = new[] { "ActivateKeyboardLayout", "InputLangChange", "ImmSetConversionStatus",
+                             "SetPreferredImeConversionMode", "SetPreferredImeState", "SwitchLayout" };
+        var found = typeof(Core.Input.ImeSwitch)
+            .GetMethods(System.Reflection.BindingFlags.Public
+                        | System.Reflection.BindingFlags.NonPublic
+                        | System.Reflection.BindingFlags.Static
+                        | System.Reflection.BindingFlags.Instance)
+            .Select(m => m.Name)
+            .Where(n => banned.Contains(n, StringComparer.Ordinal))
+            .Distinct()
+            .ToList();
+        Check("输入法开关：只有 Shift 这一条切换路径", found.Count == 0, string.Join(",", found));
     }
 
     /// <summary>
@@ -2402,9 +2475,17 @@ public static partial class SelfTest
             e3.SeedHookSeenAtForTest(1000);
             bool one = e3.FeedFromRaw(0x41, true, 0, 20000);
             bool two = e3.FeedFromRaw(0x42, true, 0, 20100);
-            Check("兜底：只漏 1~2 个键不接管", !one && !two);
-            bool three = e3.FeedFromRaw(0x43, true, 0, 20200);
-            Check("兜底：连漏 3 个才开始接管", three);
+            Check("兜底：短促连漏（200ms）不接管", !one && !two);
+
+            /* 2026-12-02：判据从「漏了几个」改成「漏了多久」。
+             * 钩子回调只入环，泵线程 2ms 才 ++ 计数；Raw Input 直接进界面线程 ——
+             * 用户隔一会儿回来的第一串键会跑在泵前面，按个数判会误报
+             * （现场：17:24:30 弹「键盘钩子 10 秒没收到按键」，18ms 后自己恢复）。
+             * 现在要连续漏满 1 秒才接管。 */
+            bool three = e3.FeedFromRaw(0x43, true, 0, 20800);
+            Check("兜底：漏 0.8 秒仍不接管", !three);
+            bool four = e3.FeedFromRaw(0x44, true, 0, 21050);
+            Check("兜底：连漏满 1 秒才接管", four);
             e3.Dispose();
         }
 
@@ -2595,14 +2676,24 @@ public static partial class SelfTest
     {
         var hook = new KeyboardHook();
         int events = 0;
-        hook.KeyEvent += (_, _, injectedByUs) =>
+        hook.KeyEvent += (_, _, injectLevel) =>
         {
-            if (!injectedByUs) Interlocked.Increment(ref events);
+            if (injectLevel < 0) Interlocked.Increment(ref events);
             return false;
         };
         hook.Start();
         Check("键盘钩子安装成功", hook.HookInstalled);
         Check("鼠标钩子安装成功", hook.MouseHookInstalled);
+
+        /* 原生钩子库是否随程序发布到位。这条不依赖 CLP_NATIVE_HOOK ——
+         * 它验的是"dll 在不在、导出齐不齐"，因为缺了就只能退回 C# 那套，
+         * 而那个退回路径必须永远可用。 */
+        var (nativeOk, nativeDetail) = Core.Input.NativeHook.ProbeLoadable();
+        Check("原生钩子库可加载", nativeOk, nativeDetail);
+        if (hook.NativeMode)
+        {
+            Check("原生钩子已接管键盘", Core.Input.NativeHook.IsActive, "CLP_NATIVE_HOOK=1");
+        }
         // 关键：钩子“是否可用”必须反映真实句柄，不能只看意愿标志，
         // 否则系统摘钩后自愈监控会一直以为正常。
         Check("钩子运行状态与句柄一致", hook.IsRunning == hook.HookInstalled);
@@ -2874,7 +2965,18 @@ public static partial class SelfTest
             e.FeedFromRaw(0x41, true, hookCount: 7, nowMs: now);
             e.SeedHookSeenAtForTest(now - 20_000);
 
+            /* ① 5ms 内的快串**不能**判成"钩子死了"。
+             *
+             * 钩子回调只把事件塞进无锁环，泵线程 2ms 才取一次并 ++ 计数；Raw Input
+             * 直接进界面线程。用户隔一会儿回来敲第一串键时，几个 Raw Input 事件
+             * 完全可能都跑在泵前面 —— 旧判据（连漏 3 个）当场成立，
+             * 弹出"键盘钩子 10 秒没收到按键"并切 Raw Input，18ms 后又恢复
+             * （2026-12-02 17:24:30 的真实现场）。现在按"漏了多久"判，快串不触发。 */
             for (int i = 0; i < 6; i++) e.FeedFromRaw(0x41, true, hookCount: 7, nowMs: now + i);
+            Check("Raw 兜底：5ms 内的快串不误判", !e.RawFallbackActive);
+
+            /* ② 连续漏 1.2 秒才算数。 */
+            for (int i = 0; i < 6; i++) e.FeedFromRaw(0x41, true, hookCount: 7, nowMs: now + 200 + i * 250);
             Check("Raw 兜底：钩子静默时启用", e.RawFallbackActive);
 
             /* 钩子计数变化 = 钩子又活了：下一次必须关闭兜底。 */

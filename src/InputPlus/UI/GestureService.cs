@@ -674,6 +674,11 @@ public sealed partial class GestureService : IDisposable
             IntPtr root = NativeMethods.GetAncestor(hwnd, NativeMethods.GA_ROOT);
             if (root == IntPtr.Zero) return false;
 
+            /* ★ 附加菜单要先认（v1.7.40，回退后又加回来）：它是**普通窗口**（要键盘焦点），
+             * 既没有 WS_EX_TOOLWINDOW 也没有 WS_EX_NOACTIVATE —— 只看样式永远不算"自家窗口"，
+             * 于是菜单上的左键会被当成手势起笔吞掉，用户点菜单**完全没反应**。 */
+            if (Windows.GestureMenuWindow.IsOurMenuWindow(root)) return true;
+
             int ex = NativeMethods.GetWindowLong(root, NativeMethods.GWL_EXSTYLE);
             return (ex & NativeMethods.WS_EX_TOOLWINDOW) != 0
                 || (ex & NativeMethods.WS_EX_NOACTIVATE) != 0;
@@ -788,6 +793,33 @@ public sealed partial class GestureService : IDisposable
 
     private bool OnButton(int vk, bool down, bool injected)
     {
+        /* ★ 钩子回调里**绝不允许无限等锁**（v1.7.47）。
+         *
+         * 现场（用户原话，出现两次）：「点『打开文件位置』之后鼠标左右键失效，最后只能重启电脑」。
+         * 低级鼠标钩子的回调一旦不返回，**整台机器的鼠标输入都会停住** ——
+         * 不是"我们这个软件点不动"，是系统输入队列在等我们。
+         *
+         * 所以状态锁换成**有上限的尝试**：20ms 抢不到就当这一下不归我们接管
+         * （返回 false = 原样放行）。宁可少一次手势，也绝不堵住输入队列。
+         * 里面那些 `lock (_gate)` 是同线程重入，不会二次等待。 */
+        if (!Monitor.TryEnter(_gate, 20))
+        {
+            long now = Environment.TickCount64;
+            if (now - Interlocked.Read(ref _hookLockMissLogAt) > 2000)
+            {
+                Interlocked.Exchange(ref _hookLockMissLogAt, now);
+                CoreLog.Warn("[手势] 钩子回调抢不到状态锁（别的线程占着）→ 这一下放行，绝不阻塞输入队列");
+            }
+            return false;
+        }
+        try { return OnButtonCore(vk, down, injected); }
+        finally { Monitor.Exit(_gate); }
+    }
+
+    private long _hookLockMissLogAt;
+
+    private bool OnButtonCore(int vk, bool down, bool injected)
+    {
         /* 自证：我们自己注入的鼠标事件回到钩子了 —— SendInput 在这台机器上是通的。
          * 补发之后靠这个时间戳判断"补发到底有没有生效"（见 VerifyReplayLanded）。 */
         if (injected) Interlocked.Exchange(ref _lastInjectedMouseSeenAt, Environment.TickCount64);
@@ -827,6 +859,23 @@ public sealed partial class GestureService : IDisposable
          * 这一下先交给它 —— 对上了就是组合手势（吞掉），对不上它会先把普通
          * 那条执行掉再放行这一次点击，用户的点击不会丢。 */
         if (down && !injected && TryPendingChord(vk)) return true;
+
+        /* ★ 附加菜单会话（v1.7.49）：点卡片外就收菜单，这一下原样放行；
+         * 点卡片上放行给 WPF，由窗口自己判定命中了哪一行。
+         *
+         * 位置必须在手势判断之前：菜单开着时左右键既不该被当成手势起笔，
+         * 也不该被"吞下再补发"——补发丢一次，用户就丢一次点击，
+         * 而且底下窗口没被激活，菜单也就永远不会自己收。
+         * 返回 false = 放行（这里返回 true 表示"别往下走"，由调用方把事件交给系统）。 */
+        if (MiddleMenuSessionPass(vk, down, injected)) return false;
+
+        /* ★ 菜单开着的时候，引擎**绝不吞**鼠标键（v1.7.55，fail-open）。
+         *
+         * 闸门一旦因为"会话没开 / 几何还没发布"而放行，后面的手势逻辑就会把这一下按下
+         * 当成起笔吞掉、松手再合成一次点击；补发丢一次，用户丢的就是一次点击
+         * ——而且底下窗口没被激活，菜单也不会自己收。所以这里兜一条：
+         * 只要菜单还开着，除了菜单键（中键/侧键，那条要"再按一次关掉"），一律原样放行。 */
+        if (!injected && !IsMenuButton(vk) && MenuSession.IsOpen) return false;
 
         /* 中键菜单正开着：这一下中键（按下或抬起）只用来关菜单，绝不漏给底下程序。
          * 放在 HoldDrag / 全屏 / 任务栏之前 —— 菜单是我们自己的窗口，那几个判断对它没意义，
@@ -1750,6 +1799,92 @@ public sealed partial class GestureService : IDisposable
             SampleEdgeZone(px, py, allowFire: true);
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "边角手势采样"); }
+
+        try { WatchInputHealth(); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "输入体检"); }
+    }
+
+    /* ── 输入体检（v1.7.46）───────────────────────────────────────────
+     *
+     * 现场（用户原话）：「点『打开文件位置』之后就直接卡住，主要体现在**鼠标左右键失效**，
+     * 过一会儿自己又好」。两个机器层原因，都只能靠自愈，不能靠"别触发"：
+     *
+     *   ① 低级钩子回调一旦被拖过 LowLevelHooksTimeout（默认 300ms），系统**静默摘掉**钩子 ——
+     *      此后鼠标事件根本不会到我们手里。键盘钩子早就有这道体检（"10 秒没收到任何按键"），
+     *      鼠标钩子一直没有：被摘了只能等用户重启。这里补上：**光标在动、钩子却 0 个事件**
+     *      就重装。
+     *   ② 引擎"吞下按下、再补发点击"的机制，遇到抬起丢了（钩子被摘的那一拍正是这样）
+     *      会把 `_active` 永久挂在"按着"。此时前台窗口收到了一个没有配对的 MouseUp、
+     *      或者干脆什么都没收到 —— 手感就是"键卡住了"。这里 800ms 复查一次：
+     *      系统已经松开而我们还记着按着 → 复位 + 补发一次完整点击。
+     */
+    private long _mouseHealthAt;
+    private long _mouseHealthEvents;
+    private int _mouseHealthX;
+    private int _mouseHealthY;
+    private long _stuckSince;
+
+    private void WatchInputHealth()
+    {
+        long now = Environment.TickCount64;
+
+        HealStuckButton(now);
+
+        if (now - _mouseHealthAt < 1000) return;
+        _mouseHealthAt = now;
+
+        KeyboardHook? hook = _gestureHook;
+        if (hook == null || !hook.MouseHookInstalled) return;
+
+        long events = hook.MouseEventCount;
+        if (!NativeMethods.GetCursorPos(out NativeMethods.POINT p)) return;
+
+        if (_mouseHealthEvents == 0)
+        {
+            _mouseHealthEvents = events;
+            _mouseHealthX = p.X;
+            _mouseHealthY = p.Y;
+            return;
+        }
+
+        int moved = Math.Abs(p.X - _mouseHealthX) + Math.Abs(p.Y - _mouseHealthY);
+        long delta = events - _mouseHealthEvents;
+        _mouseHealthEvents = events;
+        _mouseHealthX = p.X;
+        _mouseHealthY = p.Y;
+
+        if (moved >= 12 && delta == 0)
+        {
+            CoreLog.Warn($"[手势] 鼠标钩子 1 秒 0 个事件、光标动了 {moved}px → 判定被系统摘掉，正在重装");
+            try { hook.Restart(); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "鼠标钩子重装"); }
+            _mouseHealthEvents = hook.MouseEventCount;
+        }
+    }
+
+    /// <summary>引擎记着"按着"，可系统那边早就松开了 → 复位并补发一次点击，别把键卡住。</summary>
+    private void HealStuckButton(long now)
+    {
+        int vk;
+        lock (_gate)
+        {
+            if (_active) vk = _vk;
+            else if (_swallowUpVk != 0) vk = _swallowUpVk;
+            else { _stuckSince = 0; return; }
+        }
+
+        if (vk is < 1 or > 6) { _stuckSince = 0; return; }   // 只治鼠标键；键盘有输入法/长按的语义
+
+        bool down = (NativeMethods.GetAsyncKeyState(vk) & 0x8000) != 0;
+        if (down) { _stuckSince = 0; return; }
+        if (_stuckSince == 0) { _stuckSince = now; return; }
+        if (now - _stuckSince < 800) return;
+
+        _stuckSince = 0;
+        CoreLog.Warn($"[手势] 键 0x{vk:X2} 系统已松开、引擎还记着按着 → 复位并补发一次点击");
+        ResetActive();
+        Interlocked.Exchange(ref _swallowUpVk, 0);
+        QueueReplayTap(vk, countAsTap: false);
     }
 
     /// <summary>
@@ -2625,10 +2760,38 @@ public sealed partial class GestureService : IDisposable
         }
 
         Interlocked.Exchange(ref _gestureSuppressUntil, Environment.TickCount64 + 700);
+
         Ui(() =>
         {
             void Run()
             {
+                /* 现场：**真正发动作的那一瞬**前台是谁。
+                 *
+                 * 用户报「手势触发了、绑定的功能却没生效」（2026-11-30 12:53:56 的「退出」
+                 * → Ctrl+W → 浏览器标签页没关）：判定和动作执行都有日志，唯独"键落到了
+                 * 哪个程序上"没有 —— 而 customKey 的效果完全取决于前台是谁。
+                 * 这一行必须在 InvokeAction **之前**取，因为动作自己会弹提示/抢前台，
+                 * 事后取到的就不是收件人了。 */
+                try
+                {
+                    GestureTrace.Write($"执行 {action} 前台={ForegroundExe()} " +
+                                       $"目标窗口={(target != IntPtr.Zero ? WindowService.ClassNameOf(target) ?? "有" : "无")} " +
+                                       $"参数={arg}");
+                }
+                catch (Exception ex) { CoreLog.Swallow(ex, "写手势执行轨迹"); }
+
+                /* ★ 照抄 WGestures 2 的顺序（`SendKeysCommand.Execute` → `a.H.B(query.WinId)`）：
+                 * 它在**发键之前**再把目标窗口切一次前台，而不是只在检查阶段切。
+                 * 为什么这一下不能省：画手势那几百毫秒里焦点可能已经变了
+                 * （浮层收起的动画、上一笔动作的提示条、系统弹出），
+                 * 而快捷键型动作是发给"此刻的前台"的 —— 切晚了就等于发给别人。
+                 * 上面那次 Activate 只决定"要不要投递到输入队列"，这一次才是"发给谁"。 */
+                if (target != IntPtr.Zero)
+                {
+                    try { WindowService.Activate(target); }
+                    catch (Exception ex) { CoreLog.Swallow(ex, "发键前再切一次目标窗口"); }
+                }
+
                 /* 手势名字松手时就浮在屏幕上了（「关闭」），动作再补一条
                  * 「已发送 Ctrl+W（未绑定应用，发给当前窗口）」等于同一件事说第二遍。
                  * 这一段里只放失败提示过去，成功的全部省掉。 */
@@ -2637,6 +2800,11 @@ public sealed partial class GestureService : IDisposable
                     try { _host.InvokeAction(action, arg); }
                     catch (Exception ex) { CoreLog.Swallow(ex, "执行手势动作"); }
                 }
+
+                /* 事后一眼：键到底进了哪个程序。和上面那行配对看，
+                 * 就能分出"切不过去"（前后都是旧窗口）和"发了但程序不认"（前后都是目标）。 */
+                try { GestureTrace.Write($"执行完 {action} 前台={ForegroundExe()}"); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "写手势执行轨迹"); }
             }
 
             /* 先切窗口再发键：快捷键型动作（Ctrl+W / Ctrl+C …）落在焦点窗口上，
@@ -3701,3 +3869,4 @@ public sealed partial class GestureService : IDisposable
         return (0, 0);
     }
 }
+

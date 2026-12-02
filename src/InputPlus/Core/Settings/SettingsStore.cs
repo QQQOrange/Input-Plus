@@ -1883,6 +1883,7 @@ public static class SettingsStore
          * 和上面补洞同一个门控：导入部分分组（false）时不动，
          * 因为那份文件并不代表用户的完整设置。幂等性见方法注释。 */
         if (includeBaseLayerDefaults) MigrateCapsloxDefaults(s);
+        if (includeBaseLayerDefaults) DefaultSettings.MigrateQuitHotkey(s);
 
         /* 别名前缀：老配置只存了一个 Prefix（可能还开着"全角"）。
          * 这里把列表物化一次，顺便把全角开关折算成字面字符 ——
@@ -2732,6 +2733,41 @@ new() { Key = "notepad", Value = "notepad.exe", Comment = "记事本" },
     }
 
     /// <summary>Capslox 布局（CapsLock+ 3.0 之后的默认布局）。</summary>
+    /// <summary>
+    /// 把「Caps + Backspace」从老默认的 deleteLine 换成 appQuit（2026-12-02 用户要求）。
+    ///
+    /// 只在该键**仍是老默认值**时改；用户自己绑过的原样保留 —— 和别的默认表迁移同一个原则。
+    /// 键不存在就补一条（老配置里可能被删过）。
+    /// </summary>
+    internal static void MigrateQuitHotkey(AppSettings s)
+    {
+        if (s == null || s.QuitHotkeyVersion >= 1) return;
+        s.QuitHotkeyVersion = 1;
+
+        var keys = s.LayerKeys(1);
+        if (keys == null) return;
+
+        KeyBinding? hit = null;
+        foreach (var k in keys)
+        {
+            if (k != null && string.Equals(k.Combo, "caps_backspace", StringComparison.OrdinalIgnoreCase))
+            {
+                hit = k;
+                break;
+            }
+        }
+        if (hit == null)
+        {
+            keys.Add(new KeyBinding { Combo = "caps_backspace", Action = "appQuit" });
+            return;
+        }
+        if (string.Equals((hit.Action ?? "").Trim(), "deleteLine", StringComparison.OrdinalIgnoreCase))
+        {
+            hit.Action = "appQuit";
+            hit.Arg = "";
+        }
+    }
+
     public static List<KeyBinding> CapsloxScheme() => new()
     {
         B("press_caps", "toggleCapsLock"),
@@ -2773,7 +2809,9 @@ new() { Key = "notepad", Value = "notepad.exe", Comment = "记事本" },
         B("caps_7", "doNothing"), B("caps_8", "doNothing"), B("caps_9", "doNothing"),
         B("caps_0", "doNothing"),
         B("caps_minus", "winSnapLeft"), B("caps_equal", "winSnapRight"),
-        B("caps_backspace", "deleteLine"), B("caps_tab", "tabScript"),
+        /* Caps + Backspace = 全局退出（2026-12-02 用户指定）。
+         * 老默认是 deleteLine；老配置由 MigrateQuitHotkey 换过来。 */
+        B("caps_backspace", "appQuit"), B("caps_tab", "tabScript"),
         B("caps_leftSquareBracket", "deleteToLineBeginning"), B("caps_rightSquareBracket", "doNothing"),
         B("caps_backslash", "doNothing"), B("caps_semicolon", "end"), B("caps_quote", "doNothing"),
         /* cx-enter = "end enter"：先到行尾再回车（在行中间按回车不会把行劈开）。

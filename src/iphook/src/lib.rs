@@ -1,0 +1,1021 @@
+//! InputPlus 的原生低级键盘钩子。
+//!
+//! ## 为什么要有这一层
+//!
+//! InputPlus 的钩子原本跑在 C# 里（`KeyboardHook.cs`），而托管线程会被 GC 的
+//! stop-the-world 暂停。2026-12-02 现场：文件索引重建时主进程 170%~320% CPU、
+//! 68 线程、工作集在 233MB 和 386MB 之间抖 —— 那段时间低级钩子回调排不上队，
+//! Alt 的 KEYUP 丢掉，系统认为 Alt 一直按着，用户在键盘上按什么都是 Alt 组合键。
+//! 表现就是"键盘失灵"。
+//!
+//! AutoHotkey（`hook.cpp`）没有这个问题。不是它写得多好，是因为它是 C++，
+//! 压根没有 GC。这个 crate 就是把那一层搬过来。
+//!
+//! ## 线程模型（照 `hook.cpp` 的 `HookThreadProc`）
+//!
+//! * 钩子装在**专用线程**上，那条线程只做 `GetMessageW` 泵
+//! * 回调里**只判定**：读 KBDLLHOOKSTRUCT、认注入标记、记状态、入无锁环
+//! * **零分配、零锁、绝不回调进 C#** —— 这些都会拖慢钩子线程，而 Windows
+//!   只给 300ms 预算（`LowLevelHooksTimeout` 默认值），超了系统就把钩子摘掉
+//!
+//! C# 侧靠两条路取数据：`iphook_drain` 拿事件，各种 `iphook_*` 拿统计。
+
+use std::panic::catch_unwind;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::thread::{self, JoinHandle};
+
+use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
+    KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_QUIT,
+};
+
+const HC_ACTION: i32 = 0;
+
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_KEYUP: u32 = 0x0101;
+const WM_SYSKEYDOWN: u32 = 0x0104;
+const WM_SYSKEYUP: u32 = 0x0105;
+
+/// 注入标记的魔数（"CLP!"），与 C# 的 `InputSender.InjectionTagBits` 一致。
+const INJECTION_TAG: u32 = 0x434C_5021;
+
+// ───────────────────────── 状态（回调里只用原子操作） ─────────────────────────
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static HOOK_HANDLE: AtomicU64 = AtomicU64::new(0);
+
+static EVENT_COUNT: AtomicU64 = AtomicU64::new(0);
+static DOWN_COUNT: AtomicU64 = AtomicU64::new(0);
+static UP_COUNT: AtomicU64 = AtomicU64::new(0);
+
+static MAX_CB_NS: AtomicU64 = AtomicU64::new(0);
+static SUM_CB_NS: AtomicU64 = AtomicU64::new(0);
+static CB_SAMPLES: AtomicU64 = AtomicU64::new(0);
+
+static LAST_VK: AtomicU32 = AtomicU32::new(0);
+static LAST_DOWN: AtomicU32 = AtomicU32::new(0);
+static LAST_LEVEL: AtomicI32 = AtomicI32::new(-1);
+static LAST_FLAGS: AtomicU32 = AtomicU32::new(0);
+static LAST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 单调时钟起点。用 `std::time::Instant` 而不是 QPC：
+/// 第一版用 `QueryPerformanceFrequency` 拿不到频率，统计恒 0（实测）。
+static TIME_BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+#[inline]
+fn now_ns() -> u64 {
+    let base = TIME_BASE.get_or_init(std::time::Instant::now);
+    base.elapsed().as_nanos() as u64
+}
+
+// ───────────────────── 事件环形队列（无锁 SPSC） ─────────────────────
+//
+// 生产者是**钩子回调**，那条线程绝不能因为等锁而错过 300ms 预算。
+// 单生产者 / 单消费者，原子读写指针 + 预分配槽位就够了。
+//
+// 满了直接丢弃新事件并记 dropped：在钩子回调里挪数据比丢一个事件危险得多。
+// C# 每秒 drain 好几次，1024 个槽正常用不满。
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct HookEvent {
+    pub seq: u64,
+    pub vk: u32,
+    pub down: u32,
+    pub level: i32,
+    pub flags: u32,
+    pub time_ns: u64,
+}
+
+impl HookEvent {
+    const fn zeroed() -> Self {
+        Self {
+            seq: 0,
+            vk: 0,
+            down: 0,
+            level: -1,
+            flags: 0,
+            time_ns: 0,
+        }
+    }
+}
+
+struct Slot(std::cell::UnsafeCell<HookEvent>);
+unsafe impl Sync for Slot {}
+
+impl Slot {
+    const fn new() -> Self {
+        Self(std::cell::UnsafeCell::new(HookEvent::zeroed()))
+    }
+}
+
+const RING_CAP: usize = 1024;
+static RING: [Slot; RING_CAP] = [const { Slot::new() }; RING_CAP];
+static WRITE_IDX: AtomicU64 = AtomicU64::new(0);
+static READ_IDX: AtomicU64 = AtomicU64::new(0);
+static DROPPED: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn push_event(vk: u32, down: bool, level: i32, flags: u32, time_ns: u64) {
+    let w = WRITE_IDX.load(Ordering::Relaxed);
+    let r = READ_IDX.load(Ordering::Acquire);
+    if w.wrapping_sub(r) >= RING_CAP as u64 {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let i = (w % RING_CAP as u64) as usize;
+    unsafe {
+        let p = RING[i].0.get();
+        (*p).seq = w;
+        (*p).vk = vk;
+        (*p).down = u32::from(down);
+        (*p).level = level;
+        (*p).flags = flags;
+        (*p).time_ns = time_ns;
+    }
+    WRITE_IDX.store(w + 1, Ordering::Release);
+}
+
+// ───────────────────── 吞键决策表（C# 下发，原生侧执行） ─────────────────────
+//
+// 低级钩子回调**必须同步**回答是否吞掉这个键。C# 那边一旦 GC 停顿，
+// 回调就赶不上 300ms 预算，系统直接摘钩子。
+//
+// 所以 C# 只把当前策略编成一张 256 位的表推下来（层切换、绑定变更时才推），
+// 回调里 O(1) 查表。复杂判定（层内绑定、连续量、宏）仍然回 C#，
+// 但**吞还是放行这一票**在原生层出。
+
+static SWALLOW_ENABLED: AtomicBool = AtomicBool::new(false);
+static SWALLOWED_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// 修饰键维度：每个 vk 一张 16 位掩码，bit N 表示"按住第 N 种修饰键组合时要吞"。
+///
+/// N 的位约定与 C# 的 KeyModifiers 一致：1=Ctrl 2=Shift 4=Alt 8=Win。
+/// 为什么需要它：只看 vk 会把"层里绑了 a"错当成"任何情况下按 a 都吞"，
+/// 于是层里 Ctrl+C、Shift+方向键这种**别的组合**也被吃掉，
+/// 用户看到的是"进了层以后快捷键全没了"。AutoHotkey 的热键表本来就是
+/// vk × 修饰键 的二维表（hook.cpp 的 hk[]），这里是同一件事的位图版。
+///
+/// 16 位 × 256 vk = 4096 位 = 64 个 u64；一个 u64 装 4 个 vk。
+static SWALLOW_MODS: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
+
+#[inline]
+fn swallow_word(vk: u32) -> (usize, u32) {
+    ((vk / 4) as usize, (vk % 4) * 16)
+}
+
+/// 当前按住的修饰键 → 掩码 bit（1/2/4/8）。
+#[inline]
+fn mods_state() -> u32 {
+    let m = PHYS_MODS.load(Ordering::Relaxed);
+    let mut s = 0u32;
+    if m & (MOD_LCTRL | MOD_RCTRL) != 0 {
+        s |= 1;
+    }
+    if m & (MOD_LSHIFT | MOD_RSHIFT) != 0 {
+        s |= 2;
+    }
+    if m & (MOD_LALT | MOD_RALT) != 0 {
+        s |= 4;
+    }
+    if m & (MOD_LWIN | MOD_RWIN) != 0 {
+        s |= 8;
+    }
+    s
+}
+
+#[inline]
+fn should_swallow(vk: u32, level: i32) -> bool {
+    // 自己注入的一律放行：吞了会让 C# 那边的回声账本永远销不掉。
+    if level >= 0 {
+        return false;
+    }
+    if !SWALLOW_ENABLED.load(Ordering::Relaxed) || vk > 255 {
+        return false;
+    }
+    let (word, shift) = swallow_word(vk);
+    let mask = (SWALLOW_MODS[word].load(Ordering::Relaxed) >> shift) & 0xFFFF;
+    mask & (1u64 << mods_state()) != 0
+}
+
+// ───────────────────── 物理修饰键表 + 卡住自动释放 ─────────────────────
+//
+// 2026-12-02 现场：主进程 170%~320% CPU，钩子回调排不上队，Alt 的 KEYUP 丢掉，
+// 系统认为 Alt 一直按着，用户按什么都是 Alt 组合键。
+//
+// C# 那边的 ReleaseStaleModifiers 只认"自己记账按下过的键"；用户手按的 Alt、
+// up 被丢了，账本里根本没这条。所以这一层自己记：物理层的修饰键状态
+// + 最后一次任何按键活动的时间。超时且无活动就补发 up，补发带注入标记。
+
+const MOD_LCTRL: u32 = 1 << 0;
+const MOD_RCTRL: u32 = 1 << 1;
+const MOD_LALT: u32 = 1 << 2;
+const MOD_RALT: u32 = 1 << 3;
+const MOD_LSHIFT: u32 = 1 << 4;
+const MOD_RSHIFT: u32 = 1 << 5;
+const MOD_LWIN: u32 = 1 << 6;
+const MOD_RWIN: u32 = 1 << 7;
+
+static PHYS_MODS: AtomicU32 = AtomicU32::new(0);
+static LAST_ACTIVITY_NS: AtomicU64 = AtomicU64::new(0);
+static AUTO_RELEASED: AtomicU64 = AtomicU64::new(0);
+static REARMS: AtomicU64 = AtomicU64::new(0);
+/// 诊断用：被"人为摘钩"的次数（CLP_HOOK_STRIP_AFTER 触发）。
+static STRIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// **系统/第三方把钩子摘掉**的确认次数 —— 判据照 AutoHotkey `hook.cpp:4132`：
+/// 卸钩子时拿到 `ERROR_INVALID_HOOK_HANDLE`，说明这个句柄早就不在链上了。
+///
+/// 这是唯一能"确认"而不是"从收不到事件推断"的证据。以前只能靠 Raw Input 对照
+/// 猜（`installed` 还是 True，因为句柄非零），有了这个计数就能在日志里写死：
+/// "系统摘了 N 次"。
+static OS_STRIPPED: AtomicU64 = AtomicU64::new(0);
+const ERROR_INVALID_HOOK_HANDLE: u32 = 1404;
+/// 卡住判定的阈值（毫秒）。**默认 0 = 关闭**。
+///
+/// 为什么默认关：这一层只能靠"多久没活动"猜人手松没松，而长按修饰键
+/// （按住 Shift 拖鼠标选字、按住 Ctrl 点选、按住 Alt 悬停菜单）本来就会
+/// 长时间没有键盘事件 —— 按时间猜必然误伤。2026-12-02 现场就是
+/// "一用鼠标选区就断"，根子在这条 3 秒强拆上。
+///
+/// 正确的时机不是"等多久"，而是"钩子重装 / 丢事件 / 切换桌面"这些
+/// 确实可能丢 KEYUP 的时刻 —— 那时由 C# 显式调 `iphook_release_mods_now`。
+static RELEASE_AFTER_NS: AtomicU64 = AtomicU64::new(0);
+static WATCHDOG: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+static WATCHDOG_STOP: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+fn mod_bit(vk: u32) -> u32 {
+    match vk {
+        0xA2 => MOD_LCTRL,
+        0xA3 => MOD_RCTRL,
+        0xA4 => MOD_LALT,
+        0xA5 => MOD_RALT,
+        0xA0 => MOD_LSHIFT,
+        0xA1 => MOD_RSHIFT,
+        0x5B => MOD_LWIN,
+        0x5C => MOD_RWIN,
+        _ => 0,
+    }
+}
+
+/// 给一批修饰键补发抬起。带注入标记，免得 C# 侧钩子把它当成用户按键。
+fn release_modifiers(mods: u32) {
+    let pairs: [(u32, u16); 8] = [
+        (MOD_LCTRL, 0xA2),
+        (MOD_RCTRL, 0xA3),
+        (MOD_LALT, 0xA4),
+        (MOD_RALT, 0xA5),
+        (MOD_LSHIFT, 0xA0),
+        (MOD_RSHIFT, 0xA1),
+        (MOD_LWIN, 0x5B),
+        (MOD_RWIN, 0x5C),
+    ];
+    for (bit, vk) in pairs {
+        if mods & bit == 0 {
+            continue;
+        }
+        let mut inp = INPUT::default();
+        inp.r#type = INPUT_KEYBOARD;
+        inp.Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(vk),
+            wScan: 0,
+            dwFlags: KEYEVENTF_KEYUP,
+            time: 0,
+            dwExtraInfo: INJECTION_TAG as usize,
+        };
+        unsafe {
+            SendInput(&[inp], std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+}
+
+fn watchdog_body() {
+    while !WATCHDOG_STOP.load(Ordering::Relaxed) {
+        thread::sleep(std::time::Duration::from_millis(500));
+
+        /* 阈值 0 = 关闭（默认）。理由见 RELEASE_AFTER_NS 的注释：
+         * 按时间猜"手松了"一定会误伤长按修饰键的操作。 */
+        let threshold = RELEASE_AFTER_NS.load(Ordering::Relaxed);
+        if threshold == 0 {
+            continue;
+        }
+
+        let mods = PHYS_MODS.load(Ordering::Relaxed);
+        if mods == 0 {
+            continue;
+        }
+        let last = LAST_ACTIVITY_NS.load(Ordering::Relaxed);
+        let now = now_ns();
+        if now.saturating_sub(last) < threshold {
+            continue;
+        }
+        release_modifiers(mods);
+        PHYS_MODS.store(0, Ordering::Relaxed);
+        AUTO_RELEASED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// 中立修饰键 → 左右具体键。
+///
+/// 低级钩子在部分驱动 / 远程桌面 / 触摸键盘下报的是 `VK_SHIFT(0x10)`、
+/// `VK_CONTROL(0x11)`、`VK_MENU(0x12)`，而不是 A0/A2/A4。C# 那边的
+/// `IsPhysicalModifierDown` 和这里的 PHYS_MODS 都按左右分位记账，不归一的话
+/// 这些事件全被当成"不是修饰键"，卡键判定和"Ctrl+滚轮放行"就时真时假。
+/// 归一规则照 AutoHotkey（hook.cpp:223）：用扫描码区分左右，扩展键区分右 Alt/右 Ctrl。
+#[inline]
+fn normalize_vk(vk: u32, sc: u32, extended: bool) -> u32 {
+    match vk {
+        0x10 => {
+            if sc == 0x36 {
+                0xA1
+            } else {
+                0xA0
+            }
+        }
+        0x11 => {
+            if extended && sc == 0x1D {
+                0xA3
+            } else {
+                0xA2
+            }
+        }
+        0x12 => {
+            if extended && sc == 0x38 {
+                0xA5
+            } else {
+                0xA4
+            }
+        }
+        _ => vk,
+    }
+}
+
+// ───────────────────────────── 钩子回调 ─────────────────────────────
+
+/// 入队事件的 flags 上，我们自己的一位：这一条被原生层吞掉了。
+///
+/// 只占用 bit31 —— KBDLLHOOKSTRUCT 的 flags 只用到低 8 位和 0x10（注入标记），
+/// 不会撞。C# 的 `--trace` 靠它标出"按了没反应"到底是没收到还是被吞了。
+const FLAG_SWALLOWED: u32 = 0x8000_0000;
+
+/// 小键盘归一：NumLock 关闭时，小键盘的物理键会被系统报成 Home/End/方向键。
+///
+/// 为什么必须归一：用户把 `numpad7` 绑成动作之后，NumLock 一关这个绑定就"失灵"了 ——
+/// 钩子收到的是 `VK_HOME(0x24)`，配置里根本没有这个名字。AutoHotkey 靠
+/// vk/sc 双身份解决同一件事（hook.cpp:192 的注释）；这里用更便宜的办法：
+/// 扫描码 + 扩展位就能唯一确定是不是小键盘（`E0 47` 才是真的 Home，
+/// 不带扩展位的 `47` 永远是小键盘 7），所以不需要去查 NumLock 状态。
+///
+/// 只改我们**自己看到**的 vk；系统发给前台程序的仍然是原来那个键 ——
+/// NumLock 关着的时候前台照样收到 Home，行为一点不变。
+#[inline]
+fn normalize_numpad(vk: u32, sc: u32, extended: bool) -> u32 {
+    if extended {
+        return vk;
+    }
+    match sc {
+        0x47 => 0x67, // Numpad7
+        0x48 => 0x68, // Numpad8
+        0x49 => 0x69, // Numpad9
+        0x4B => 0x64, // Numpad4
+        0x4D => 0x66, // Numpad6
+        0x4F => 0x61, // Numpad1
+        0x50 => 0x62, // Numpad2
+        0x51 => 0x63, // Numpad3
+        0x52 => 0x60, // Numpad0
+        0x53 => 0x6E, // NumpadDel
+        _ => vk,
+    }
+}
+
+unsafe extern "system" fn ll_keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let t0 = now_ns();
+    let mut swallow = false;
+
+    if code == HC_ACTION {
+        let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        let msg = wparam.0 as u32;
+        let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+
+        if down || msg == WM_KEYUP || msg == WM_SYSKEYUP {
+            /* 注入标记：低 32 位是魔数，高 32 位是 level。
+             * level == -1 表示不是我们发的；255 是自检探针（LevelSelfTest）。 */
+            let extra = kb.dwExtraInfo;
+            let level: i32 = if (extra as u32) == INJECTION_TAG {
+                ((extra >> 32) & 0xFF) as i32
+            } else {
+                -1
+            };
+            let extended = (kb.flags.0 & 0x01) != 0; // LLKHF_EXTENDED
+
+            /* 物理修饰键表：只认非注入事件。注入来的 Ctrl/Alt 不代表人的手按着。
+             * 中立 VK_SHIFT/CONTROL/MENU 先按扫描码归一成左右键（见 normalize_vk），
+             * 否则部分驱动/远程桌面下修饰键状态永远记不到。 */
+            if level < 0 {
+                let bit = mod_bit(normalize_vk(kb.vkCode, kb.scanCode, extended));
+                if bit != 0 {
+                    if down {
+                        PHYS_MODS.fetch_or(bit, Ordering::Relaxed);
+                    } else {
+                        PHYS_MODS.fetch_and(!bit, Ordering::Relaxed);
+                    }
+                }
+                LAST_ACTIVITY_NS.store(t0, Ordering::Relaxed);
+            }
+
+            /* 小键盘归一：NumLock 关闭时同一个小键位报的是 Home/方向键，
+             * 见 normalize_numpad。只改我们**自己看到**的 vk，
+             * 不碰系统实际收到的东西 —— 前台程序该收到 Home 还是 Home。 */
+            let vk_for_swallow = normalize_numpad(kb.vkCode, kb.scanCode, extended);
+
+            LAST_VK.store(vk_for_swallow, Ordering::Relaxed);
+            LAST_DOWN.store(u32::from(down), Ordering::Relaxed);
+            LAST_LEVEL.store(level, Ordering::Relaxed);
+            LAST_FLAGS.store(kb.flags.0, Ordering::Relaxed);
+            LAST_SEQ.fetch_add(1, Ordering::Relaxed);
+
+            EVENT_COUNT.fetch_add(1, Ordering::Relaxed);
+            if down {
+                DOWN_COUNT.fetch_add(1, Ordering::Relaxed);
+            } else {
+                UP_COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+
+            /* 吞键这一票在原生层出：查表 O(1)，不受 C# 那边 GC 停顿影响。
+             * 先算出来再入队 —— 入队那条记录要带上"这次吞没吞"，
+             * 否则 `--trace` 只能看到按键、看不到按键被谁吃掉了，
+             * 而"按了没反应"最需要的恰恰是这一位。 */
+            swallow = should_swallow(vk_for_swallow, level);
+            if swallow {
+                SWALLOWED_COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+
+            /* 入队给 C# 消费。**即使这一条要被吞掉也要入队** ——
+             * C# 那边要靠它更新层状态、记账、决定下一次的吞键表。 */
+            let flags = kb.flags.0 | if swallow { FLAG_SWALLOWED } else { 0 };
+            push_event(vk_for_swallow, down, level, flags, t0);
+        }
+    }
+
+    if t0 != 0 && !swallow {
+        let dt = now_ns().saturating_sub(t0);
+        if dt > MAX_CB_NS.load(Ordering::Relaxed) {
+            MAX_CB_NS.store(dt, Ordering::Relaxed);
+        }
+        SUM_CB_NS.fetch_add(dt, Ordering::Relaxed);
+        CB_SAMPLES.fetch_add(1, Ordering::Relaxed);
+    }
+
+    if swallow {
+        return LRESULT(1); // 吞掉：不再往下传
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+// ───────────────────────────── 钩子线程 ─────────────────────────────
+
+/// 让钩子线程把自己身上的钩子重装一遍（C# 的看门狗用）。
+const WM_APP_REARM: u32 = 0x8000 + 1;
+
+/// 诊断用：把钩子**静默摘掉**（卸掉、但保留句柄非零）—— 复现"系统摘钩"现场。
+const WM_APP_STRIP: u32 = 0x8000 + 2;
+
+fn install_hook() -> Option<windows::Win32::UI::WindowsAndMessaging::HHOOK> {
+    unsafe {
+        let hmod = GetModuleHandleW(None).unwrap_or_default();
+        match SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard), Some(HINSTANCE(hmod.0)), 0) {
+            Ok(h) => Some(h),
+            Err(_) => None,
+        }
+    }
+}
+
+fn hook_thread_body() {
+    unsafe {
+        /* 优先级提到 TIME_CRITICAL（照 AutoHotkey hook.cpp:3880，连理由都抄它）。
+         *
+         * 钩子回调只跑几十微秒，却卡在**整机**的输入路径上。机器一忙
+         * （文件索引、编译、GC 风暴），普通优先级的钩子线程会被排到后面，
+         * 用户看到的就是"光标一顿一顿""按键有延迟"—— 哪怕回调本身很快。
+         * 提到 15 只影响它被唤醒的那一刻，不会长期占 CPU。 */
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+
+        match install_hook() {
+            Some(h) => {
+                HOOK_HANDLE.store(h.0 as u64, Ordering::Relaxed);
+                HOOK_THREAD_ID.store(GetCurrentThreadId(), Ordering::Relaxed);
+
+                /* 低级钩子挂在**装钩子的那条线程**的消息队列上：不取消息就永远收不到事件。
+                 * 这条循环除了泵消息什么都不做（照 HookThreadProc）。 */
+                let mut msg = MSG::default();
+                loop {
+                    let r = GetMessageW(&mut msg, None, 0, 0);
+                    if r.0 <= 0 || !RUNNING.load(Ordering::Relaxed) {
+                        break;
+                    }
+
+                    /* 诊断：模拟"系统静默摘钩" —— 卸掉钩子，但**句柄保持非零**。
+                     * 这正是被 Windows 摘掉之后的样子：任何 API 都查不出来，
+                     * 只有"收不到事件"能说明问题。用来复现整条检测→重装→恢复链路。 */
+                    if msg.message == WM_APP_STRIP {
+                        let h = HOOK_HANDLE.load(Ordering::Relaxed);
+                        if h != 0 {
+                            let _ = UnhookWindowsHookEx(
+                                windows::Win32::UI::WindowsAndMessaging::HHOOK(
+                                    h as usize as *mut core::ffi::c_void,
+                                ),
+                            );
+                        }
+                        STRIPPED.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+
+                    if msg.message == WM_APP_REARM {                        /* 原地重装，必须在这条线程上做：换线程装出来的钩子
+                         * 没有消息泵，等于装了个收不到事件的空壳。
+                         *
+                         * 为什么要重装：钩子被系统静默摘掉之后句柄仍然非零，
+                         * 没有任何 API 能查出来（AHK 也只是在卸载时靠
+                         * ERROR_INVALID_HOOK_HANDLE 间接发现）。定期重装是唯一可靠的兜底。 */
+                        let old = HOOK_HANDLE.swap(0, Ordering::Relaxed);
+                        if old != 0 {
+                            let r = UnhookWindowsHookEx(
+                                windows::Win32::UI::WindowsAndMessaging::HHOOK(
+                                    old as usize as *mut core::ffi::c_void,
+                                ),
+                            );
+                            /* ★ 照 AutoHotkey hook.cpp:4132 抄的判据：
+                             * 卸钩失败且错误码是 ERROR_INVALID_HOOK_HANDLE(1404)，说明
+                             * **系统早就把它摘了**（句柄还非零，任何查询都看不出来）。
+                             * 这不是"推断"，是确认 —— 日志里能写死"系统摘了 N 次"。 */
+                            if r.is_err() {
+                                let code = windows::Win32::Foundation::GetLastError().0;
+                                if code == ERROR_INVALID_HOOK_HANDLE {
+                                    OS_STRIPPED.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                        if let Some(h2) = install_hook() {
+                            HOOK_HANDLE.store(h2.0 as u64, Ordering::Relaxed);
+                            REARMS.fetch_add(1, Ordering::Relaxed);
+                        }
+                        /* 装不回来就保持句柄 0：C# 的 iphook_hook_installed() 会看到 0，
+                         * 走"原生不可用"的分支。 */
+                        continue;
+                    }
+                }
+
+                let old = HOOK_HANDLE.swap(0, Ordering::Relaxed);
+                if old != 0 {
+                    let _ = UnhookWindowsHookEx(windows::Win32::UI::WindowsAndMessaging::HHOOK(
+                        old as usize as *mut core::ffi::c_void,
+                    ));
+                }
+            }
+            None => {
+                HOOK_THREAD_ID.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+
+    RUNNING.store(false, Ordering::Relaxed);
+}
+
+/// 给钩子线程投一条消息，失败就重试。
+///
+/// 为什么必须重试：`PostThreadMessage` 在目标线程还没执行到 `GetMessage`
+/// （消息队列还没建出来）时会失败。窗口刚起来那几十毫秒正好是这个状态。
+/// AutoHotkey 的 HookSetState 就是这么干的（hook.cpp:3921：50 次 × 10ms）。
+fn post_to_hook_thread(msg: u32) -> bool {
+    let tid = HOOK_THREAD_ID.load(Ordering::Relaxed);
+    if tid == 0 {
+        return false;
+    }
+    for _ in 0..50 {
+        unsafe {
+            if PostThreadMessageW(tid, msg, WPARAM(0), LPARAM(0)).is_ok() {
+                return true;
+            }
+        }
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
+}
+
+// ───────────────────────────── 导出 API ─────────────────────────────
+
+fn reset_stats() {
+    EVENT_COUNT.store(0, Ordering::Relaxed);
+    DOWN_COUNT.store(0, Ordering::Relaxed);
+    UP_COUNT.store(0, Ordering::Relaxed);
+    MAX_CB_NS.store(0, Ordering::Relaxed);
+    SUM_CB_NS.store(0, Ordering::Relaxed);
+    CB_SAMPLES.store(0, Ordering::Relaxed);
+    LAST_SEQ.store(0, Ordering::Relaxed);
+    READ_IDX.store(WRITE_IDX.load(Ordering::Acquire), Ordering::Release);
+    DROPPED.store(0, Ordering::Relaxed);
+    REARMS.store(0, Ordering::Relaxed);
+    SWALLOWED_COUNT.store(0, Ordering::Relaxed);
+    AUTO_RELEASED.store(0, Ordering::Relaxed);
+    PHYS_MODS.store(0, Ordering::Relaxed);
+}
+
+/// 启动钩子线程。返回 0 = 成功，1 = 线程起不来，2 = 钩子没装上，3 = panic。
+#[no_mangle]
+pub extern "C" fn iphook_start() -> i32 {
+    catch_unwind(|| {
+        if RUNNING.swap(true, Ordering::SeqCst) {
+            return 0; // 已经在跑
+        }
+        reset_stats();
+
+        match thread::Builder::new()
+            .name("iphook".into())
+            .spawn(hook_thread_body)
+        {
+            Ok(h) => {
+                *THREAD.lock().unwrap() = Some(h);
+
+                /* 卡住自动释放的看门狗：单独一条线程，和钩子线程分开 ——
+                 * 钩子线程只该泵消息，多余工作都可能让它错过 300ms 预算。 */
+                WATCHDOG_STOP.store(false, Ordering::Relaxed);
+                if let Ok(wd) = thread::Builder::new()
+                    .name("iphook-wd".into())
+                    .spawn(watchdog_body)
+                {
+                    *WATCHDOG.lock().unwrap() = Some(wd);
+                }
+
+                // 等钩子真正装上（最多约 1 秒）
+                for _ in 0..200 {
+                    if HOOK_HANDLE.load(Ordering::Relaxed) != 0 {
+                        return 0;
+                    }
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
+                2
+            }
+            Err(_) => {
+                RUNNING.store(false, Ordering::SeqCst);
+                1
+            }
+        }
+    })
+    .unwrap_or(3)
+}
+
+/// 停止钩子线程。返回 0 = 成功。
+#[no_mangle]
+pub extern "C" fn iphook_stop() -> i32 {
+    catch_unwind(|| {
+        if !RUNNING.swap(false, Ordering::SeqCst) {
+            return 0;
+        }
+        /* 投 WM_QUIT 要重试：线程可能还没走到 GetMessage，消息队列还没建出来
+         * （AHK 的 HookSetState 同样重试 50 次）。 */
+        let _ = post_to_hook_thread(WM_QUIT);
+        if let Some(h) = THREAD.lock().unwrap().take() {
+            let _ = h.join();
+        }
+        WATCHDOG_STOP.store(true, Ordering::Relaxed);
+        if let Some(wd) = WATCHDOG.lock().unwrap().take() {
+            let _ = wd.join();
+        }
+        PHYS_MODS.store(0, Ordering::Relaxed);
+        HOOK_HANDLE.store(0, Ordering::Relaxed);
+        HOOK_THREAD_ID.store(0, Ordering::Relaxed);
+        0
+    })
+    .unwrap_or(3)
+}
+
+#[no_mangle]
+pub extern "C" fn iphook_is_running() -> i32 {
+    i32::from(RUNNING.load(Ordering::Relaxed))
+}
+
+#[no_mangle]
+pub extern "C" fn iphook_hook_installed() -> i32 {
+    i32::from(HOOK_HANDLE.load(Ordering::Relaxed) != 0)
+}
+
+/// 让钩子线程把钩子原地重装一遍（看门狗用）。返回 0 = 已投递，1 = 投不进去。
+///
+/// 为什么需要：钩子被系统静默摘掉之后句柄仍然非零，没有任何 API 能查出来。
+/// AutoHotkey 也只能在卸载时靠 `ERROR_INVALID_HOOK_HANDLE` 间接发现，
+/// 而定期"先卸再装"是唯一可靠的兜底。重装必须发生在**装钩子的那条线程**上。
+#[no_mangle]
+pub extern "C" fn iphook_rearm() -> i32 {
+    catch_unwind(|| {
+        if !RUNNING.load(Ordering::Relaxed) {
+            return 1;
+        }
+        if post_to_hook_thread(WM_APP_REARM) {
+            0
+        } else {
+            1
+        }
+    })
+    .unwrap_or(3)
+}
+
+/// 累计重装次数（诊断用）。
+#[no_mangle]
+pub extern "C" fn iphook_rearms() -> u64 {
+    REARMS.load(Ordering::Relaxed)
+}
+
+/// 诊断：把键盘钩子静默摘掉（句柄仍非零，和"被系统摘掉"一模一样）。
+/// 返回 0 = 已投递。复现脚本用 `CLP_HOOK_STRIP_AFTER=<秒>`。
+#[no_mangle]
+pub extern "C" fn iphook_force_strip() -> i32 {
+    catch_unwind(|| {
+        if !RUNNING.load(Ordering::Relaxed) {
+            return 1;
+        }
+        if post_to_hook_thread(WM_APP_STRIP) {
+            0
+        } else {
+            1
+        }
+    })
+    .unwrap_or(3)
+}
+
+/// 诊断：人为摘钩累计次数。
+#[no_mangle]
+pub extern "C" fn iphook_stripped() -> u64 {
+    STRIPPED.load(Ordering::Relaxed)
+}
+
+/// **系统/第三方摘钩**的确认次数（判据：卸钩时 ERROR_INVALID_HOOK_HANDLE）。
+///
+/// 这个数字才是"钩子真的被人拿掉了"的铁证 —— 以前只能靠"收不到事件"推断，
+/// 而句柄一直是非零的，看起来一切正常。
+#[no_mangle]
+pub extern "C" fn iphook_os_stripped() -> u64 {
+    OS_STRIPPED.load(Ordering::Relaxed)
+}
+
+#[no_mangle]
+pub extern "C" fn iphook_event_count() -> u64 {
+    EVENT_COUNT.load(Ordering::Relaxed)
+}
+
+#[no_mangle]
+pub extern "C" fn iphook_down_count() -> u64 {
+    DOWN_COUNT.load(Ordering::Relaxed)
+}
+
+#[no_mangle]
+pub extern "C" fn iphook_up_count() -> u64 {
+    UP_COUNT.load(Ordering::Relaxed)
+}
+
+/// 回调最长耗时（纳秒）。Windows 的预算是 300ms，超了系统静默摘钩子。
+#[no_mangle]
+pub extern "C" fn iphook_max_callback_ns() -> u64 {
+    MAX_CB_NS.load(Ordering::Relaxed)
+}
+
+#[no_mangle]
+pub extern "C" fn iphook_avg_callback_ns() -> u64 {
+    let n = CB_SAMPLES.load(Ordering::Relaxed);
+    if n == 0 {
+        return 0;
+    }
+    SUM_CB_NS.load(Ordering::Relaxed) / n
+}
+
+#[no_mangle]
+pub extern "C" fn iphook_last_event_seq() -> u64 {
+    LAST_SEQ.load(Ordering::Relaxed)
+}
+
+#[no_mangle]
+pub extern "C" fn iphook_last_event_vk() -> u32 {
+    LAST_VK.load(Ordering::Relaxed)
+}
+
+#[no_mangle]
+pub extern "C" fn iphook_last_event_down() -> u32 {
+    LAST_DOWN.load(Ordering::Relaxed)
+}
+
+/// 注入 level：-1 = 不是本程序发的；0..254 = 普通注入；255 = 自检探针。
+#[no_mangle]
+pub extern "C" fn iphook_last_event_level() -> i32 {
+    LAST_LEVEL.load(Ordering::Relaxed)
+}
+
+#[no_mangle]
+pub extern "C" fn iphook_last_event_flags() -> u32 {
+    LAST_FLAGS.load(Ordering::Relaxed)
+}
+
+#[no_mangle]
+pub extern "C" fn iphook_reset_stats() {
+    let _ = catch_unwind(reset_stats);
+}
+
+// ───────────────────── 事件消费 API ─────────────────────
+
+/// 取走最多 `cap` 个事件，返回实际取到的个数。
+/// `out` 必须指向一块能放 `cap` 个 `HookEvent`（每个 32 字节）的缓冲区。
+#[no_mangle]
+pub extern "C" fn iphook_drain(out: *mut HookEvent, cap: u32) -> u32 {
+    if out.is_null() || cap == 0 {
+        return 0;
+    }
+    let mut n: u32 = 0;
+    let mut r = READ_IDX.load(Ordering::Relaxed);
+    let w = WRITE_IDX.load(Ordering::Acquire);
+    while n < cap && r < w {
+        let i = (r % RING_CAP as u64) as usize;
+        unsafe {
+            let src = RING[i].0.get();
+            std::ptr::write(out.add(n as usize), *src);
+        }
+        r += 1;
+        n += 1;
+    }
+    if n > 0 {
+        READ_IDX.store(r, Ordering::Release);
+    }
+    n
+}
+
+/// 队列满导致丢弃的事件数。持续增长说明 C# 那边 drain 得不够勤。
+#[no_mangle]
+pub extern "C" fn iphook_dropped() -> u64 {
+    DROPPED.load(Ordering::Relaxed)
+}
+
+/// 队列里还有多少条待取。
+#[no_mangle]
+pub extern "C" fn iphook_pending() -> u32 {
+    let w = WRITE_IDX.load(Ordering::Acquire);
+    let r = READ_IDX.load(Ordering::Relaxed);
+    w.saturating_sub(r).min(RING_CAP as u64) as u32
+}
+
+/// 丢掉当前积压（重新开始消费时用）。
+#[no_mangle]
+pub extern "C" fn iphook_ring_clear() {
+    READ_IDX.store(WRITE_IDX.load(Ordering::Acquire), Ordering::Release);
+    DROPPED.store(0, Ordering::Relaxed);
+}
+
+// ───────────────────── 吞键决策表 API ─────────────────────
+
+/// 总开关：关掉之后所有键原样放行（fail-open）。
+#[no_mangle]
+pub extern "C" fn iphook_swallow_enabled(on: i32) {
+    SWALLOW_ENABLED.store(on != 0, Ordering::Relaxed);
+}
+
+/// 设置某个 vk 的吞键**修饰键掩码**（16 位，bit1=Ctrl bit2=Shift bit4=Alt bit8=Win）。
+///
+/// 例：layer 里只绑了 `a`，就传 `0x0001`（只在无修饰键时吞）；
+/// 触发键本身（CapsLock）永远要吞，传 `0xFFFF`。
+#[no_mangle]
+pub extern "C" fn iphook_swallow_set_mods(vk: u32, mask: u32) {
+    if vk > 255 {
+        return;
+    }
+    let (word, shift) = swallow_word(vk);
+    let m = ((mask & 0xFFFF) as u64) << shift;
+    let clear = !(0xFFFFu64 << shift);
+    /* compare_exchange 循环，不用 load+store：同一 word 里住着 4 个 vk，
+     * C# 侧若有两个线程同时下发（启动 + 层切换），load+store 会丢掉另一次的改动。 */
+    let mut cur = SWALLOW_MODS[word].load(Ordering::Relaxed);
+    loop {
+        let next = (cur & clear) | m;
+        match SWALLOW_MODS[word].compare_exchange_weak(
+            cur,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+/// 设置某个 vk 是否要吞（不看修饰键，等价于"所有修饰键组合都吞"）。
+#[no_mangle]
+pub extern "C" fn iphook_swallow_set(vk: u32, on: i32) {
+    iphook_swallow_set_mods(vk, if on != 0 { 0xFFFF } else { 0 });
+}
+
+/// 清空整张表并关总开关。
+#[no_mangle]
+pub extern "C" fn iphook_swallow_clear() {
+    for w in SWALLOW_MODS.iter() {
+        w.store(0, Ordering::Relaxed);
+    }
+    SWALLOW_ENABLED.store(false, Ordering::Relaxed);
+}
+
+#[no_mangle]
+pub extern "C" fn iphook_swallowed_count() -> u64 {
+    SWALLOWED_COUNT.load(Ordering::Relaxed)
+}
+
+// ───────────────────── 修饰键状态 / 卡住自动释放 API ─────────────────────
+
+/// 当前被判定为"按着"的修饰键位掩码（bit0=LCTRL … bit7=RWIN）。
+#[no_mangle]
+pub extern "C" fn iphook_phys_mods() -> u32 {
+    PHYS_MODS.load(Ordering::Relaxed)
+}
+
+/// 累计自动释放了几次（每次可能释放多个键）。
+#[no_mangle]
+pub extern "C" fn iphook_auto_released() -> u64 {
+    AUTO_RELEASED.load(Ordering::Relaxed)
+}
+
+/// 卡住判定阈值（毫秒）。0 = 关掉自动释放。
+#[no_mangle]
+pub extern "C" fn iphook_set_release_after_ms(ms: u32) {
+    RELEASE_AFTER_NS.store(u64::from(ms).saturating_mul(1_000_000), Ordering::Relaxed);
+}
+
+/// 立刻补发一次抬起（诊断 / 收尾用）。返回释放了几个。
+#[no_mangle]
+pub extern "C" fn iphook_release_mods_now() -> u32 {
+    let mods = PHYS_MODS.load(Ordering::Relaxed);
+    if mods == 0 {
+        return 0;
+    }
+    release_modifiers(mods);
+    PHYS_MODS.store(0, Ordering::Relaxed);
+    mods.count_ones()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tag_decode() {
+        // 与 C# 的 TagOf(level) 对齐：高 32 位 level，低 32 位魔数
+        let level = 7u64;
+        let extra = (level << 32) | u64::from(INJECTION_TAG);
+        assert_eq!((extra as u32), INJECTION_TAG);
+        assert_eq!(((extra >> 32) & 0xFF) as i32, 7);
+    }
+
+    #[test]
+    fn swallow_bit_indexing() {
+        // 16 位/ vk，一个 u64 装 4 个 vk
+        assert_eq!(swallow_word(0x41).0, 0x41 / 4);
+        assert_eq!(swallow_word(0x41).1, (0x41 % 4) * 16);
+        assert_eq!(swallow_word(255).0, 63);
+    }
+
+    #[test]
+    fn numpad_normalization() {
+        // NumLock 关着：小键盘 7 报成 Home
+        assert_eq!(normalize_numpad(0x24, 0x47, false), 0x67);
+        // 真的 Home 是扩展键 E0 47 —— 不能被改写
+        assert_eq!(normalize_numpad(0x24, 0x47, true), 0x24);
+        // 小键盘 8（上箭头）与真的上箭头只差扩展位
+        assert_eq!(normalize_numpad(0x26, 0x48, false), 0x68);
+        assert_eq!(normalize_numpad(0x26, 0x48, true), 0x26);
+        // 主键盘数字不能被牵连
+        assert_eq!(normalize_numpad(0x31, 0x02, false), 0x31);
+        // NumLock 开着时系统本来就报小键盘码，归一后不变
+        assert_eq!(normalize_numpad(0x67, 0x47, false), 0x67);
+    }
+
+    #[test]
+    fn swallow_mods_roundtrip() {
+        iphook_swallow_clear();
+        iphook_swallow_set_mods(0x41, 0x0001); // 只有无修饰键时吞
+        let (w, sh) = swallow_word(0x41);
+        let mask = (SWALLOW_MODS[w].load(Ordering::Relaxed) >> sh) & 0xFFFF;
+        assert_eq!(mask, 1);
+        // 不影响同一个 word 里的邻居
+        iphook_swallow_set_mods(0x42, 0xFFFF);
+        let (w2, sh2) = swallow_word(0x42);
+        assert_eq!((SWALLOW_MODS[w2].load(Ordering::Relaxed) >> sh2) & 0xFFFF, 0xFFFF);
+        let (w3, sh3) = swallow_word(0x41);
+        assert_eq!((SWALLOW_MODS[w3].load(Ordering::Relaxed) >> sh3) & 0xFFFF, 1);
+        iphook_swallow_clear();
+    }
+}

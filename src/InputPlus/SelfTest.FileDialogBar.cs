@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -322,14 +322,29 @@ public static partial class SelfTest
 
     private static void TestDialogClassifyRules()
     {
-        // a) Vista+ 文件对话框
-        var vista = DialogClassifier.Classify("#32770", new[] { Child("DirectUIHWND"), Child("CtrlNotifySink"), Child("Edit") });
+        // a) Vista+ 文件对话框（2026-12-02 起必须带文件名框）
+        var vista = DialogClassifier.Classify("#32770", new[]
+        {
+            Child("DirectUIHWND"), Child("CtrlNotifySink"), Child("Edit", 0x47C), Child("Static", 0x442, "文件名(&N):"),
+        });
         CheckEqual("判型 a：DirectUIHWND → FileDialog", vista.Kind, DialogKind.FileDialog);
         CheckEqual("判型 a：家族 VistaDialog", vista.Family, DialogFamily.VistaDialog);
         Check("判型 a：要挂浮层", vista.WantsBar);
 
-        var vista2 = DialogClassifier.Classify("#32770", new[] { Child("SHELLDLL_DefView") });
-        CheckEqual("判型 a：只有 SHELLDLL_DefView 也算 Vista", vista2.Family, DialogFamily.VistaDialog);
+        /* ★ 2026-12-02 现场：浮层跑到别的窗口上 —— 那些是 DirectUI 任务框，
+         * 同样有 DirectUIHWND + CtrlNotifySink，只是**没有文件名框**。 */
+        var taskDialog = DialogClassifier.Classify("#32770", new[] { Child("DirectUIHWND"), Child("CtrlNotifySink") });
+        CheckEqual("判型 a：DirectUIHWND 但没有文件名框 → Unknown", taskDialog.Kind, DialogKind.Unknown);
+        Check("判型 a：任务对话框不挂浮层", !taskDialog.WantsBar);
+
+        /* 文件夹选择器同样是 DirectUI + SHELLDLL_DefView，没有文件名框：
+         * 必须掉到 c) 的文件夹分支，不能变成 Unknown。 */
+        var modernFolder = DialogClassifier.Classify("#32770",
+            new[] { Child("DirectUIHWND"), Child("SHELLDLL_DefView"), Child("SysTreeView32") });
+        CheckEqual("判型 a→c：DirectUI 文件夹选择器 → FolderDialog", modernFolder.Kind, DialogKind.FolderDialog);
+
+        var vista2 = DialogClassifier.Classify("#32770", new[] { Child("SHELLDLL_DefView"), Child("Edit", 0x47C) });
+        CheckEqual("判型 a：SHELLDLL_DefView + 文件名框也算 Vista", vista2.Family, DialogFamily.VistaDialog);
 
         // b) 老式 comdlg32
         var legacy = DialogClassifier.Classify("#32770", new[] { Child("ComboBoxEx32"), Child("Edit") });
@@ -356,12 +371,12 @@ public static partial class SelfTest
 
         // 顺序：同时有 SysTreeView32 与 DirectUIHWND 时必须先判文件对话框
         var both = DialogClassifier.Classify("#32770",
-            new[] { Child("SysTreeView32"), Child("DirectUIHWND"), Child("CtrlNotifySink") });
+            new[] { Child("SysTreeView32"), Child("DirectUIHWND"), Child("CtrlNotifySink"), Child("Edit", 0x47C) });
         CheckEqual("判型顺序：Vista 优先于 Folder", both.Kind, DialogKind.FileDialog);
 
         // 判型不看 exe：同一组控件，进程名不同结果必须一致
-        CheckEqual("判型与进程名无关：wechat.exe", DialogClassifier.Classify("#32770", new[] { Child("DirectUIHWND"), Child("CtrlNotifySink") }).Kind, DialogKind.FileDialog);
-        CheckEqual("判型与进程名无关：notepad.exe", DialogClassifier.Classify("#32770", new[] { Child("DirectUIHWND"), Child("CtrlNotifySink") }).Kind, DialogKind.FileDialog);
+        CheckEqual("判型与进程名无关：wechat.exe", DialogClassifier.Classify("#32770", new[] { Child("DirectUIHWND"), Child("CtrlNotifySink"), Child("Edit", 0x47C) }).Kind, DialogKind.FileDialog);
+        CheckEqual("判型与进程名无关：notepad.exe", DialogClassifier.Classify("#32770", new[] { Child("DirectUIHWND"), Child("CtrlNotifySink"), Child("Edit", 0x47C) }).Kind, DialogKind.FileDialog);
     }
 
     private static void TestDialogPolicySwitches()
@@ -373,7 +388,7 @@ public static partial class SelfTest
             ClassName = "#32770",
             Title = "打开",
         };
-        var ok = DialogClassifier.Classify("#32770", new[] { Child("DirectUIHWND"), Child("CtrlNotifySink") });
+        var ok = DialogClassifier.Classify("#32770", new[] { Child("DirectUIHWND"), Child("CtrlNotifySink"), Child("Edit", 0x47C) });
         var types = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
         {
             [DialogTypeKeys.FileDialog] = true,

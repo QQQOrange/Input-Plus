@@ -424,7 +424,15 @@ public static class CustomKeyRunner
     {
         var (mods, vk) = ResolveCombo(combo);
         if (vk == 0) return;
-        InputSender.WithModifiers(mods, () => InputSender.Tap(vk));
+
+        /* ⚠ 必须走"带扫描码 + 每个键单独发"的那条路（见 InputSender.ChordScanned）。
+         *
+         * 以前这里是 `WithModifiers(mods, () => Tap(vk))`：wScan 全是 0，
+         * 而且 Ctrl 和主键挨得太近。Chromium（Chrome/Edge）、Qt（微信 4.x）这类程序
+         * 处理快捷键时会看扫描码，留 0 的合成键会被当成"不完整的快捷键"丢掉 ——
+         * 用户看到的就是「手势触发了、提示也弹了，标签页却没关」。
+         * 现场 2026-11-30 12:53:56 的「退出」→ Ctrl+W 正是这个形状。 */
+        InputSender.ChordScanned(mods, vk);
     }
 
     /// <summary>把整段按键文本发出去；段间留 <see cref="SequenceGapMs"/>。</summary>

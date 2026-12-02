@@ -359,6 +359,7 @@
                              ItemContainerStyle="{StaticResource MenuRow}"
                              ItemTemplate="{StaticResource EntryTemplate}"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             PreviewMouseLeftButtonDown="OnEntryMouseDown"
                              PreviewMouseLeftButtonUp="OnEntryClick" />
 
                     <TextBlock x:Name="EmptyText" Text="{loc:T '这个菜单还没有条目'}"

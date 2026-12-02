@@ -19,6 +19,27 @@ cargo build --release        # 产物：target\release\ipidx.dll（约 5.5 MB）
 - **Release 构建缺这个 dll 会直接失败**（`EnsureIpIdxNative` 目标），
   Debug 只警告 —— 少一个 dll 的包"能启动、搜索永远没结果"，那种错必须在构建期拦住。
 
+## 1.5 编「液态磨砂」玻璃层（ipglass.dll，可选）
+
+```powershell
+cd src\ipglass
+cargo build --release      # 产物：target\release\ipglass.dll（约 150KB）
+```
+
+- 没有它程序照跑：`QbarOptions.Material=liquid` 会退回默认材质（`LiquidGlass.Available` 会返回 false）；
+- 依赖 `windows` crate（联网拉一次即可），**不需要 MSVC** —— rustc 自带 linker；
+- HLSL 是运行期用 `d3dcompiler_47.dll` 编译的，不需要 fxc。
+
+> ⚠ **发布前一定要确认 `src\ipglass\target\release\ipglass.dll` 存在。**
+> csproj 里那条 `Content Include` 带 `Condition="Exists(...)"` —— 找不到 dll 时
+> MSBuild **静默跳过**，单文件 exe 里就没有原生层。症状极具迷惑性：程序照常启动、
+> Qbar 照常弹出，只是面板没有背景，设置里每一个液态参数拖起来都"没反应"，
+> 薄/常规/厚三档看起来一模一样（2026-12-02 现场就是这个）。
+>
+> 体检：`InputPlus.exe --glass-diag`（写 `%TEMP%\clp-glass-diag.txt`）。
+> 逐参数的像素差回归：`tools\glass-probe`（见其 README）。
+
+
 ## 2. 再编主程序
 
 ```powershell

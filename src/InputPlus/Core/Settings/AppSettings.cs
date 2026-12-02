@@ -1304,8 +1304,126 @@ public sealed class QbarOptions
     internal int SurfaceStyle { get; set; } = 0;
 
     /// <summary>
-    /// 面板不透明度（0.3~1）。面板只有一套材质，这个值是 Files 亮度层 / 底色 alpha 的倍率
-    /// （100% = Files 原值：亮压白 44%、暗压黑 64%）。
+    /// 材质浓度允许的最低倍率（0.3）。薄亚克力配方（<c>ThinAcrylic.MaterialBrush</c>）
+    /// 用它夹住倍率，避免把亮度层压成完全看不见。
+    /// </summary>
+    public const double MinPanelOpacity = 0.3;
+
+    /// <summary>
+    /// Qbar 面板材质（外观主题）：
+    ///   · <c>"default"</c> —— 原来那套：WPF 面板 + 系统亚克力（本机 26H1 上表现为浅色实心板）；
+    ///   · <c>"liquid"</c>  —— 「液态磨砂」：原生 D3D11 玻璃层（DXGI 桌面复制 + Dual Kawase 模糊 +
+    ///     染色/边缘高光），WPF 只负责画字。见 <see cref="Core.Glass.LiquidGlass"/>。
+    ///
+    /// 存字符串而不是枚举：老配置文件里没有这个键，反序列化出来就是 null，
+    /// 按"默认"处理即可；用枚举反而要额外写一个迁移。
+    /// </summary>
+    public string Material { get; set; } = "default";
+
+    /// <summary>是否选了「液态磨砂」。</summary>
+    public bool IsLiquid => string.Equals(Material, "liquid", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 液态磨砂的**材质档位**：<c>"thin"</c> / <c>"regular"</c> / <c>"thick"</c>。
+    ///
+    /// 默认 <c>"regular"</c> —— 参考 demo 的主卡片用的就是这套。
+    /// 三套的完整数值见 <see cref="Core.Glass.LiquidPresets"/>；切换档位会把下面那些
+    /// 滑杆一次填成该档的值，所以"预设"和"微调"是同一条路上的两件事，不会互相打架。
+    /// </summary>
+    public string LiquidPreset { get; set; } = "regular";
+
+    /// <summary>
+    /// 「液态磨砂」的模糊强度倍率（0.3~3.0，1 = 默认）。乘在 Kawase 的半个纹素偏移上：
+    /// 3 就是"糊得更开"，0.5 是"轻薄"。只影响原生玻璃层，默认主题不读它。
+    ///
+    /// 上限从 4.0 收到 3.0：原生侧现在按参考实现换算成 `amt * 0.7` 再夹到 [0.25, 2.2]
+    /// （backdrop.cpp:153），4.0 和 3.0 出来的 spread 都顶在 2.2 上，多出来的那段是死区。
+    /// </summary>
+    public double LiquidBlur { get; set; } = 1.0;
+
+    /// <summary>「液态磨砂」的染色浓度（0~100，默认 0 = 完全不染色，Regular 档）。</summary>
+    public int LiquidTint { get; set; } = 0;
+
+    /// <summary>
+    /// 「液态磨砂」的边缘高光强度（0~100，默认 83）。
+    ///
+    /// 这一项喂给的是**基于法线的边缘光**（Fresnel + 斜切 + 镜面），
+    /// 不再是以前那条固定 1.6px 白线。映射是 `highlight = 值/100 × 1.2`，
+    /// 83 → 1.0，正好是参考实现 Regular 材质的 highlight。
+    /// </summary>
+    public int LiquidRim { get; set; } = 83;
+
+    /// <summary>磨砂强度（0~100，默认 0；Regular 档不磨砂，靠折射撑观感）。</summary>
+    public int LiquidFrost { get; set; } = 0;
+
+    /// <summary>
+    /// 折射强度（0~100，默认 50 → 40px）。玻璃边缘把背景"掰弯"的幅度。
+    /// **这是液态感的主要来源** —— 调到 0 就会立刻退回"蒙了层毛玻璃的平板"。
+    /// </summary>
+    public int LiquidRefraction { get; set; } = 50;
+
+    /// <summary>色散（0~100，默认 50 → chroma 6.0）。边缘那圈彩虹，Regular 档开得比较足。</summary>
+    public int LiquidChroma { get; set; } = 50;
+
+    /// <summary>
+    /// 整体不透明度（20~100，默认 100）。100 = 面板实心，越小越能看见桌面。
+    ///
+    /// 2026-11-30 起才真的有用：以前原生侧用 GDI `StretchDIBits` 贴图，
+    /// 那条路**根本不看 alpha**，所以任何透明度参数都被丢掉，面板永远实心。
+    /// 现在换成 `UpdateLayeredWindow(ULW_ALPHA)`，per-pixel alpha 才落地。
+    /// </summary>
+    public int LiquidOpacity { get; set; } = 100;
+
+    /// <summary>饱和度（50~200，默认 100）。100 = 原样，&lt;100 更灰（玻璃后面的东西本来不该鲜艳）。</summary>
+    public int LiquidSaturation { get; set; } = 100;
+
+    /// <summary>亮度（-30~30，默认 5）。</summary>
+    public int LiquidBrightness { get; set; } = 5;
+
+    /// <summary>
+    /// 亮度自适应（0~100，默认 0）。背景越亮，染色盖得越厚。
+    /// 不开的话：浅色壁纸上白字会糊，深色壁纸上又像块脏板子。
+    /// </summary>
+    public int LiquidAdapt { get; set; } = 0;
+
+    /// <summary>
+    /// 投影强度（0~100，默认 100 → strength 0.60）。面板下面那一圈柔和的黑影 ——
+    /// 它决定面板"浮不浮得起来"。Regular 档的投影是**最重的**（参考实现 .60 / 46 / 16）。
+    ///
+    /// 以前玻璃层是**没有投影**的：这层是独立的置顶窗口，WPF 那套阴影画不到它身上。
+    /// 现在原生侧把窗口四周各留了 64px 边距，阴影就画在那块里。
+    /// </summary>
+    public int LiquidShadow { get; set; } = 100;
+
+    /// <summary>
+    /// 透镜压缩（0~100，默认 **0 = 关闭**）。中心轻微放大、越靠边越还原，像一块凸透镜。
+    ///
+    /// 默认关着是**故意的**：参考实现里 `lens_amount` 的默认值也是 0，
+    /// 只有 demo 里手动开启。想试把它拖起来就行 —— 拖到 100 中心会明显"鼓"起来。
+    /// </summary>
+    public int LiquidLens { get; set; } = 0;
+
+    /// <summary>
+    /// Qbar 面板材质的**固定参数**（界面已不再暴露，2026-11-30）。
+    ///
+    /// 为什么改成固定值：真机上实测「面板不透明度」和「背景模糊」两个滑杆怎么拖都
+    /// 看不出区别 —— 观感由系统亚克力那层（`ACCENT_ENABLE_ACRYLICBLURBEHIND`）决定，
+    /// 而它在 Win11 26H1 上已经退化成"填一块实心浅色"；WPF 叠上去的那层薄雾
+    /// （0.7×浓度）肉眼分不出 10% 和 30%。既然旋钮无效，就不要再给用户
+    /// "调了没反应"的期待，参数在这里钉死，界面上那两个滑杆连同读数一起删掉。
+    /// </summary>
+    public const double FixedPanelOpacity = 0.31;
+
+    /// <summary>Qbar 面板材质的固定背景模糊强度（>0 = 仍尝试开系统亚克力）。</summary>
+    public const int FixedBlurStrength = 50;
+
+    /// <summary>
+    /// 面板不透明度（<see cref="MinPanelOpacity"/>~1，默认 0.96）。面板只有一套材质，
+    /// 这个值是 Files 亮度层 / 底色 alpha 的倍率（100% = Files 原值：亮压白 44%、暗压黑 64%）。
+    ///
+    /// ⚠ 2026-11-30 起**界面不再提供**这一项，运行时也不解读它（见
+    /// <see cref="FixedPanelOpacity"/>）。字段只留着：老配置文件里还有这个键，
+    /// 删掉属性会让反序列化丢掉整份 unknown-member 容忍之外的字段。
     /// </summary>
     public string PanelOpacity { get; set; } = "0.96";
 
@@ -1630,6 +1748,16 @@ public sealed class AppSettings
     /// SettingsStore（迁移）两个类都要用，挂在数据类上才不会绕圈引用。
     /// </summary>
     public const int CapsloxDefaultsVersionCurrent = 1;
+
+    /// <summary>
+    /// 「全局退出热键」（Caps + Backspace）这次迁移的版本号。
+    ///
+    /// 单开一个标记而不是把 <see cref="CapsloxDefaultsVersion"/> 往上顶：
+    /// 那个版本一升级会把整张默认表的迁移**再跑一遍**，风险比收益大。
+    /// 这里只做一件事：如果 caps_backspace 还是老默认的 deleteLine，就改成 appQuit；
+    /// 用户自己改过的绑定一律不动。
+    /// </summary>
+    public int QuitHotkeyVersion { get; set; }
 
     public GlobalOptions Global { get; set; } = new();
     public QbarOptions Qbar { get; set; } = new();

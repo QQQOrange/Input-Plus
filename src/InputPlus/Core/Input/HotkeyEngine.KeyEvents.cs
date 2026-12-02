@@ -37,8 +37,17 @@ public sealed partial class HotkeyEngine
     /// 平时零开销、零文件。排查"侧键改中键却触发了中键的宏"这类串键问题时，
     /// 让用户开这个变量按两下，日志会写明 vk、方向、是否注入、以及被哪条规则吞掉。
     /// </summary>
-    private bool OnKeyEvent(int vk, bool down, bool injected)
+    private bool OnKeyEvent(int vk, bool down, int injectLevel)
     {
+        /* 自检探针（LevelSelfTest）走单独一条路：只放行，不销账、不进层、不动状态表。
+         *
+         * 2026-12-01 借 AHK 的 SendLevel 语义加的。以前探针是"完全裸奔"
+         * （dwExtraInfo = 0），钩子认不出来，于是它会被当成用户按键走完整套判定 ——
+         * 而 60 秒一轮的自检会让 InjectedPending 账本反复被写脏。
+         * 现在带专属 level，认出来直接放行。 */
+        if (injectLevel == InputSender.LevelSelfTest) return false;
+
+        bool injected = injectLevel >= 0;
         bool swallowed = OnKeyEventCore(vk, down, injected);
         LogMouseEvent(vk, down, injected, swallowed ? LastDecision : null, _echoNote);
         return swallowed;
@@ -190,6 +199,27 @@ public sealed partial class HotkeyEngine
         if (SwallowUnavailable)
         {
             if (_triggerHeld || _layerActive) ResetTriggerState("钩子不可用");
+            return false;
+        }
+
+        /* ---- 0.3 注入熔断：键盘这一层也必须 fail-open ----
+         *
+         * 2026-12-01 现场（用户报"电脑按键失灵"）：注入侧一旦熔断 ——
+         * SendInput 在内核层被安全软件 / 输入过滤驱动丢掉，补发连续 3 次回不到钩子
+         * （见 InputSender.MarkInjectionBlocked）—— GestureService 和
+         * SmoothScrollService 都会整下不接管（它们各自查 InjectionBlocked），
+         * **只有键盘这一层没查**。
+         *
+         * 后果比鼠标严重得多：CapsLock / Tab / 右 Alt 被配成触发键之后，按下照样被吞，
+         * 而层内绑定（149 条）全靠 SendInput 才发得出去。于是键被吞了、动作发不出，
+         * 用户看到的就是"整个键盘失灵"——不是某个键坏了，是吞了不给新功能。
+         *
+         * 鼠标那边 fail-open 是对的，键盘必须一样：注入不可用时不接管，把原键还给前台。
+         * 只清触发键会话、不碰 Enabled —— 熔断是限时的（15s 起、封顶 5 分钟），
+         * 到点恢复后下一次按键就能正常进层。 */
+        if (InputSender.InjectionBlocked)
+        {
+            if (_triggerHeld || _layerActive) ResetTriggerState("注入熔断");
             return false;
         }
 

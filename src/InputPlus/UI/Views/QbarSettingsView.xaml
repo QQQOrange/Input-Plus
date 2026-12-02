@@ -1234,20 +1234,94 @@
                             </ItemsControl>
                         </StackPanel>
 
+
                         <TextBlock Text="{loc:T '面板材质'}" Style="{StaticResource Text.Secondary}" Margin="0,14,0,6" />
-                        <TextBlock Text="{loc:T '薄亚克力（Files 的分层配方）+ 系统亚克力：模糊由 Windows 给，面板上叠一层亮度层和颗粒。'}"
-                                   Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="MaterialDefault" GroupName="QbarMaterial"
+                                         Content="{loc:T '默认'}" 
+                                         Margin="0,0,20,0" Checked="OnMaterialChanged" />
+                            <RadioButton x:Name="MaterialLiquid" GroupName="QbarMaterial"
+                                         Content="{loc:T '液态磨砂'}" 
+                                         Checked="OnMaterialChanged" />
+                        </StackPanel>
+                        <TextBlock Text="{loc:T '液态磨砂：抓取面板背后的桌面做实时模糊 + 折射高光（原生 D3D11）；切换后下次唤出生效。'}"
+                                   Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                        <!-- ★ 液态专属参数**整块**收在这个容器里：面板材质选"默认"时整体隐藏。
+                             2026-11-30 现场：用户选着"默认"材质，下面却摆着一整排"液态磨砂"滑杆，
+                             拖了当然没反应 —— 那不是参数坏了，是这套材质根本没启用。
+                             参数和它的开关必须同进同出。 -->
+                        <StackPanel x:Name="LiquidPanel">
+                        <TextBlock Text="{loc:T '液态磨砂参数（只在该材质下生效）'}" Style="{StaticResource Text.Secondary}" Margin="0,14,0,6" />
 
-                        <TextBlock Text="{loc:T '面板不透明度（亮度层浓度：100% = Files 原值）'}" Style="{StaticResource Text.Secondary}" Margin="0,14,0,6" />
-                        <Slider x:Name="PanelOpacitySlider" Minimum="30" Maximum="100" TickFrequency="1"
-                                IsSnapToTickEnabled="True" ValueChanged="OnAppearanceChanged" />
-                        <TextBlock x:Name="PanelOpacityValue" Style="{StaticResource Text.Tertiary}" Margin="0,2,0,0" />
+                        <!-- 三套预设直接照抄参考实现的 kMaterials[Thin/Regular/Thick]。
+                             换档会把下面所有滑杆一次填成该档的值，所以"选档"和"微调"
+                             是同一条路上的两件事，不会互相打架。 -->
+                        <TextBlock Text="{loc:T '材质档位（换档会把下面滑杆填成该档的默认值）'}" Style="{StaticResource Text.Tertiary}" />
+                        <!-- WrapPanel 而不是横向 StackPanel：三个单选加起来比面板宽，
+                             横排的第三项"厚"会被直接切掉（2026-11-30 现场：用户只看到两套）。 -->
+                        <WrapPanel Margin="0,6,0,0">
+                            <RadioButton x:Name="LiquidPresetThin" GroupName="LiquidPreset"
+                                         Content="{loc:T '薄'}" Margin="0,0,6,6"
+                                         Checked="OnLiquidPresetChanged" />
+                            <RadioButton x:Name="LiquidPresetRegular" GroupName="LiquidPreset"
+                                         Content="{loc:T '常规（参考默认）'}" Margin="0,0,6,6"
+                                         Checked="OnLiquidPresetChanged" />
+                            <RadioButton x:Name="LiquidPresetThick" GroupName="LiquidPreset"
+                                         Content="{loc:T '厚'}" Margin="0,0,6,6"
+                                         Checked="OnLiquidPresetChanged" />
+                        </WrapPanel>
+                        <TextBlock x:Name="LiquidPresetNote" Style="{StaticResource Text.Tertiary}"
+                                   TextWrapping="Wrap" Margin="0,4,0,0" />
 
-                        <TextBlock Text="{loc:T '背景模糊（0 = 关掉系统亚克力，只留底色）'}"
-                                   Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,12,0,0" />
-                        <Slider x:Name="BlurStrengthSlider" Minimum="0" Maximum="100" TickFrequency="5"
+                        <!-- 透明度这一组是 2026-11-30 补的：以前只有"染色浓度"，
+                             而它只影响雾的厚薄，拖到底也还是实心板 —— 因为原生侧
+                             用 GDI 贴图，alpha 根本不生效。现在换成分层窗口了，
+                             这几个滑杆才真的"看得见"。 -->
+
+                        <TextBlock Text="{loc:T '整体不透明度（100 = 实心，越小越能看见背后的桌面）'}" Style="{StaticResource Text.Tertiary}" />
+                        <Slider x:Name="LiquidOpacitySlider" Minimum="20" Maximum="100" TickFrequency="5"
                                 IsSnapToTickEnabled="True" ValueChanged="OnAppearanceChanged" />
-                        <TextBlock x:Name="BlurStrengthValue" Style="{StaticResource Text.Tertiary}" Margin="0,2,0,0" />
+                        <TextBlock x:Name="LiquidOpacityValue" Style="{StaticResource Text.Tertiary}" Margin="0,2,0,0" />
+
+                        <TextBlock Text="{loc:T '模糊强度'}" Style="{StaticResource Text.Tertiary}" Margin="0,10,0,0" />
+                        <Slider x:Name="LiquidBlurSlider" Minimum="30" Maximum="300" TickFrequency="10"
+                                IsSnapToTickEnabled="True" ValueChanged="OnAppearanceChanged" />
+                        <TextBlock x:Name="LiquidBlurValue" Style="{StaticResource Text.Tertiary}" Margin="0,2,0,0" />
+
+                        <TextBlock Text="{loc:T '磨砂强度（0 = 只有模糊，100 = 粗霜面）'}" Style="{StaticResource Text.Tertiary}" Margin="0,10,0,0" />
+                        <Slider x:Name="LiquidFrostSlider" Minimum="0" Maximum="100" TickFrequency="5"
+                                IsSnapToTickEnabled="True" ValueChanged="OnAppearanceChanged" />
+
+                        <TextBlock Text="{loc:T '染色浓度（0 = 只有模糊，没有雾感）'}" Style="{StaticResource Text.Tertiary}" Margin="0,10,0,0" />
+                        <Slider x:Name="LiquidTintSlider" Minimum="0" Maximum="100" TickFrequency="1"
+                                IsSnapToTickEnabled="True" ValueChanged="OnAppearanceChanged" />
+                        <TextBlock x:Name="LiquidTintValue" Style="{StaticResource Text.Tertiary}" Margin="0,2,0,0" />
+
+                        <TextBlock Text="{loc:T '折射强度（液态感的主要来源，调到 0 就退化成平板毛玻璃）'}" Style="{StaticResource Text.Tertiary}" Margin="0,10,0,0" />
+                        <Slider x:Name="LiquidRefractionSlider" Minimum="0" Maximum="100" TickFrequency="5"
+                                IsSnapToTickEnabled="True" ValueChanged="OnAppearanceChanged" />
+
+                        <TextBlock Text="{loc:T '色散（边缘那圈很淡的彩虹）'}" Style="{StaticResource Text.Tertiary}" Margin="0,10,0,0" />
+                        <Slider x:Name="LiquidChromaSlider" Minimum="0" Maximum="100" TickFrequency="5"
+                                IsSnapToTickEnabled="True" ValueChanged="OnAppearanceChanged" />
+
+                        <TextBlock Text="{loc:T '边缘高光（玻璃片的厚度感）'}" Style="{StaticResource Text.Tertiary}" Margin="0,10,0,0" />
+                        <Slider x:Name="LiquidRimSlider" Minimum="0" Maximum="100" TickFrequency="5"
+                                IsSnapToTickEnabled="True" ValueChanged="OnAppearanceChanged" />
+
+                        <TextBlock Text="{loc:T '亮度自适应（背景越亮染色盖得越厚，浅色壁纸上字就不糊）'}" Style="{StaticResource Text.Tertiary}" Margin="0,10,0,0" />
+                        <Slider x:Name="LiquidAdaptSlider" Minimum="0" Maximum="100" TickFrequency="5"
+                                IsSnapToTickEnabled="True" ValueChanged="OnAppearanceChanged" />
+
+                        <TextBlock Text="{loc:T '投影强度（面板浮不浮得起来）'}" Style="{StaticResource Text.Tertiary}" Margin="0,10,0,0" />
+                        <Slider x:Name="LiquidShadowSlider" Minimum="0" Maximum="100" TickFrequency="5"
+                                IsSnapToTickEnabled="True" ValueChanged="OnAppearanceChanged" />
+
+                        <TextBlock Text="{loc:T '透镜压缩（0 = 关闭；调大中心会像凸透镜一样鼓起来）'}" Style="{StaticResource Text.Tertiary}" Margin="0,10,0,0" />
+                        <Slider x:Name="LiquidLensSlider" Minimum="0" Maximum="100" TickFrequency="5"
+                                IsSnapToTickEnabled="True" ValueChanged="OnAppearanceChanged" />
+                        </StackPanel>
+
 
                         <TextBlock Text="{loc:T '列表显示行数'}" Style="{StaticResource Text.Secondary}" Margin="0,14,0,6" />
                         <Slider x:Name="ListCountSlider" Minimum="3" Maximum="12" TickFrequency="1"

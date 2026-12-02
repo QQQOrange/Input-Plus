@@ -238,9 +238,13 @@ public static partial class SelfTest
         T(nameof(TestWeChatMedia), TestWeChatMedia);
         T(nameof(TestRevealFallback), TestRevealFallback);
         T(nameof(TestAttachMenuLayout), TestAttachMenuLayout);
-        T(nameof(TestThinScrollBars), TestThinScrollBars);
+        T(nameof(TestAttachMenuSession), TestAttachMenuSession);
+        T(nameof(TestMiddleMenuSupervisor), TestMiddleMenuSupervisor);
+        T(nameof(TestMiddleMenuGate), TestMiddleMenuGate);
+        T(nameof(TestAttachMenuLifecycle), TestAttachMenuLifecycle);
         T(nameof(TestFolderCascade), TestFolderCascade);
         T(nameof(TestFolderOpenPaths), TestFolderOpenPaths);
+        T(nameof(TestThinScrollBars), TestThinScrollBars);
         T(nameof(TestFavorites), TestFavorites);
 
         Section("收藏当前文件");
@@ -511,6 +515,7 @@ public static partial class SelfTest
         T(nameof(TestCommandSearchAction), TestCommandSearchAction);
         T(nameof(TestTypeTextAction), TestTypeTextAction);
         T(nameof(TestImeGuard), TestImeGuard);
+        T(nameof(TestQbarImeSwitch), TestQbarImeSwitch);
         T(nameof(TestClipboardPaste), TestClipboardPaste);
 
         Section("自定义按键");
@@ -800,3 +805,5 @@ public static partial class SelfTest
         catch { return (0, 0, 0); }
     }
 }
+
+

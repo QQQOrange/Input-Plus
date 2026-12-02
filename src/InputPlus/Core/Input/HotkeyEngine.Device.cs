@@ -112,7 +112,10 @@ public sealed partial class HotkeyEngine
         /* 鼠标按下 = 焦点/插入符很可能已经换了地方，片段缓冲不再可信。
          * 只标记、不清空：用户可能只是点了下别处又点回来继续打字。 */
         if (down) _snippetBuffer.MarkUntrusted();
-        try { return OnKeyEvent(vk, down, injected); }
+        /* 鼠标侧暂时还是布尔：注入的当普通级别 0，非注入的当 -1。
+         * 自检探针（LevelSelfTest）只走键盘 F24，不会到这条路上来；
+         * 将来鼠标也要分级时，把这个方法的第三个参数一起升成 int 再传下去。 */
+        try { return OnKeyEvent(vk, down, injected ? 0 : -1); }
         catch (Exception ex)
         {
             CoreLog.Swallow(ex, "鼠标按键处理");

@@ -61,8 +61,120 @@ public partial class GestureMenuWindow : Window
     /// </summary>
     private bool _closing;
 
+    /// <summary>这个窗口已经进了关闭流程（调用方据此判断"留在屏上的这一份是残骸"）。</summary>
+    internal bool IsClosing => _closing;
+
+    /// <summary>这一份菜单拿到的会话代号（v1.7.55）：只有它能关掉自己的会话。</summary>
+    internal int SessionGeneration { get; set; }
+
+    /* ── 按下 / 抬起 的配对（v1.7.39）─────────────────────────────
+     *
+     * 用户现场：「鼠标移到文件夹上 → 它展开右侧的子文件夹；这时我点这一行想打开它，
+     * 结果点开的是别的东西 / 或者干脆只展开了」。根因是**抬起事件认的是光标底下那一行**，
+     * 而悬停刚刚在光标右边展开了一张新卡片 —— 按下与抬起落在不同的行上，
+     * 执行的就成了"另一个人"。
+     *
+     * 规矩改成一句话：**按下与抬起必须在同一层、同一行**，否则这一下不算点击。
+     * 记录只有三个字段，判定是纯比较，不碰任何 IO。 */
+    private int _pressLevel = -1;
+    private ListBoxItem? _pressRow;
+    private bool _pressOnExpand;
+
+    /// <summary>按下那一刻的屏幕坐标（物理像素），用来判"点"还是"拖"。</summary>
+    private InputPlus.Core.Interop.NativeMethods.POINT _pressAt;
+    private bool _hasPressAt;
+
+    /// <summary>
+    /// 这一下点击已经被谁认下了（tick）。WPF 路由点击和 40ms 轮询点击是两条路，
+    /// 同一个物理点击可能两边都看到 —— 谁先到谁执行，另一个看到这个时间戳就闭嘴（v1.7.41）。
+    /// </summary>
+    private long _lastHandledClickTick;
+
+    /// <summary>
+    /// 点击之后窗口必须真的关掉（v1.7.39）。
+    ///
+    /// 现场：点了「打开文件所在位置」之后整个软件卡住，日志停在 `动作：attachMenu`
+    /// 之后再无一行 —— 说明菜单那一步就没走完。窗口如果留在屏上（Topmost、
+    /// 还带着鼠标捕获残影），用户看到的就是"卡住了、左右键点哪都没反应"。
+    /// 这里是**最后一道保险**：提交之后 1.2 秒窗口还可见，就无条件藏掉。
+    /// </summary>
+    private System.Windows.Threading.DispatcherTimer? _closeGuard;
+
     /// <summary>菜单真正上屏的时刻（tick）。刚弹出那 400ms 内不认 Deactivated，见 <see cref="OnDeactivated"/>。</summary>
     private long _shownAt;
+
+    /// <summary>
+    /// 自检用：忽略"失去激活就关"。自检进程通常抢不到前台（跑的又是控制台宿主），
+    /// 真实窗口一 Show 就可能先收到一条 WA_INACTIVE —— 那会把整条交互链路提前拆掉。
+    /// 生产路径永不设置它。
+    /// </summary>
+    internal bool StayOpenForTest { get; set; }
+
+    /* ── 自己是"用户正在点的窗口"（v1.7.40）─────────────────────────
+     *
+     * 手势引擎里有一句"指针压在本程序自己的窗口上就放行"（CursorOverOwnWindow）。
+     * 它的判据是"本进程 + WS_EX_TOOLWINDOW/WS_EX_NOACTIVATE" —— 前者给 Qbar/OSD/Toast
+     * 那些**不激活**的浮层写的。可附加菜单不是那种窗口：它要拿键盘焦点（Esc/数字键），
+     * 所以它是一个**普通窗口**（实测 EX=0x80008：LAYERED|TOPMOST，既没有 TOOLWINDOW
+     * 也没有 NOACTIVATE）。
+     *
+     * 后果是致命的：引擎认不出"这是自家菜单"，于是把菜单上的左键当**手势起笔**吞掉，
+     * 松手再补发一次点击 —— 菜单窗口从头到尾收不到按下，用户看到的就是
+     * **"点了没反应"**，而日志里只剩成对的 `[注入] mouse`。
+     * 这里登记"当前开着的菜单窗口"，引擎一问就知道该放行。 */
+    private static readonly HashSet<IntPtr> _openMenuHandles = new();
+    private static readonly List<GestureMenuWindow> _openMenus = new();
+    private static readonly object _openMenuGate = new();
+
+    private void RegisterOwnWindow()
+    {
+        try
+        {
+            IntPtr h = new WindowInteropHelper(this).Handle;
+            if (h == IntPtr.Zero) return;
+            lock (_openMenuGate)
+            {
+                _openMenuHandles.Add(h);
+                if (!_openMenus.Contains(this)) _openMenus.Add(this);
+            }
+        }
+        catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：登记自家窗口"); }
+    }
+
+    private void UnregisterOwnWindow()
+    {
+        try
+        {
+            IntPtr h = new WindowInteropHelper(this).Handle;
+            lock (_openMenuGate)
+            {
+                _openMenuHandles.Remove(h);
+                _openMenus.Remove(this);
+            }
+        }
+        catch { /* 窗口没了，句柄本来就取不到 */ }
+    }
+
+    /// <summary>这个顶层窗口是不是我们此刻开着的附加菜单（手势引擎据此放行鼠标）。</summary>
+    internal static bool IsOurMenuWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        lock (_openMenuGate) return _openMenuHandles.Contains(hwnd);
+    }
+
+    /// <summary>当前开着的那份菜单（诊断 / 自检用；生产路径不读）。</summary>
+    internal static bool TryGetOpenMenu(out GestureMenuWindow? win)
+    {
+        lock (_openMenuGate)
+        {
+            foreach (GestureMenuWindow candidate in _openMenus)
+            {
+                if (candidate.IsVisible) { win = candidate; return true; }
+            }
+        }
+        win = null;
+        return false;
+    }
 
     /// <summary>这次弹菜单时抓到的"用户在看什么"；null = 不显示收藏星标（手势菜单）。</summary>
     private readonly Core.Qbar.FavoriteTarget? _favorite;
@@ -128,6 +240,21 @@ public partial class GestureMenuWindow : Window
         // 也就拿不到"物理像素 → DIP"的换算矩阵（和 QbarWindow 一个做法）。
         new WindowInteropHelper(this).EnsureHandle();
 
+        /* ★ 窗口一建出来就登记成"自家菜单"（v1.7.49）。
+         *
+         * 以前这一步在 OnLoaded 里做，而 Show() 到 Loaded 之间是有窗口期的：
+         * 那段里 CursorOverOwnWindow() 认不出这是自家窗口，点在菜单上的第一下
+         * 会被当成手势起笔吞掉（再补发一次合成点击）—— 用户体感就是"第一下点了没反应"。
+         * 窗口越重（样式/图标/DPI 换算）这个窗口期越长。 */
+        RegisterOwnWindow();
+        Closed += (_, _) =>
+        {
+            UnregisterOwnWindow();
+            /* 不管从哪条路关的（SafeClose / 直接 Close / 外部 Dismiss），
+             * 窗口一没，会话就必须落闸 —— 否则钩子会按一份已经不存在的几何继续判。 */
+            MenuSession.Close(SessionGeneration);
+        };
+
         // 先摆一次（这时还没排版，只知道光标在哪，估个位置），
         // Loaded 里拿到真实尺寸后再精确夹一次。
         PlaceAtCursor();
@@ -135,6 +262,14 @@ public partial class GestureMenuWindow : Window
 
     /// <summary>用户点中的那条；Esc / 点别处收起来时为 null。</summary>
     public GestureMenuItem? Selected { get; private set; }
+
+    /* ── 诊断计数（v1.7.41）──────────────────────────────────────────
+     * 「点了没反应」只有两种：WPF 压根没收到鼠标消息，或者收到了但判定/执行错了。
+     * 这两个计数把两种情形分开 —— `--menu-diag` 和附加菜单交互自检都看它们。
+     * 生产路径里没人读，纯记账。 */
+    internal int DiagDownCount { get; private set; }
+    internal int DiagUpCount { get; private set; }
+    internal int DiagActivateCount { get; private set; }
 
     /// <summary>
     /// 用户点的是右上角的收藏星标（此时 <see cref="Selected"/> 为 null）。
@@ -238,6 +373,12 @@ public partial class GestureMenuWindow : Window
         _ready = true;
         _shownAt = Environment.TickCount64;
 
+        /* 悬停要等光标真的动过才武装（v1.7.48）：菜单就在光标处弹出，
+         * 光标天生压在一行上，不挡这一拍就会"什么都没动、右边自己炸开一张卡片"。 */
+        _hoverArmed = false;
+        if (InputPlus.Core.Interop.NativeMethods.GetCursorPos(out InputPlus.Core.Interop.NativeMethods.POINT openAt))
+            _openCursor = openAt;
+
         // 第一条默认选中：回车就能执行，用户不动鼠标也走得通
         if (_entries.Count > 0)
         {
@@ -251,6 +392,16 @@ public partial class GestureMenuWindow : Window
         // 悬停判定走轮询（见 EvaluateHover）：窗口会因为"多了一级"而整体挪位，
         // 靠 MouseEnter/Leave 记账在挪位那一拍必然算错。
         StartHoverPump();
+
+        /* 自己算"用户正在点的窗口"：手势引擎要据此把菜单上的点击原样放行
+         * （否则左键会被当成手势起笔吞掉，菜单永远收不到点击）。
+         * v1.7.49 起这一步挪到构造函数里了（见 EnsureHandle 之后），这里只补几何。 */
+        PublishHitSnapshot();
+
+        /* 明文诊断（%TEMP%\inputplus-menu.log）：出问题时一眼看出窗口有没有真的
+         * 上屏、有没有拿到激活、几条。少了这一行，加密日志里只剩"已弹出"一句。 */
+        Core.Windows.MenuTrace.Write($"show: 条数={_entries.Count} IsActive={IsActive} " +
+                                     $"at={Left:0},{Top:0} {ActualWidth:0}x{ActualHeight:0} 悬停={_hoverEnabled}");
     }
 
     private void OnDeactivated(object? sender, EventArgs e)
@@ -258,6 +409,7 @@ public partial class GestureMenuWindow : Window
         // 点别处就收（和系统菜单一致）。
         // 刚弹出来的那一瞬间可能先收到一次 Deactivated（激活还没走完），
         // 那时关掉就成了"菜单一闪就没"，所以等排版完才认。
+        if (StayOpenForTest) return;
         if (!_ready || _committed || _closing) return;
 
         /* 再给 400ms 的宽限：Show() 之后那一次激活切换（无论 ForceForeground 成没成）
@@ -278,36 +430,281 @@ public partial class GestureMenuWindow : Window
     {
         if (_closing) return;
         _closing = true;
+        /* 会话先落闸：钩子线程下一拍就不再把这颗键当成"菜单的"，
+         * 免得窗口已经进关闭流程、外面还按旧几何吞点击。 */
+        MenuSession.Close(SessionGeneration);
         try { StopHoverPump(); } catch { /* 窗口都没了 */ }
         try { Close(); }
         catch (InvalidOperationException) { /* 已经在关闭流程里：WPF 自己收尾 */ }
         catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：关闭窗口"); }
+
+        /* 关完还留在屏上 = 这一份是残骸：Topmost 的窗口盖在那儿，
+         * 用户点哪里都点不到真正的东西（现场"左右键失效"）。藏掉，别留着挡道。 */
+        try
+        {
+            if (IsVisible)
+            {
+                InputPlus.Core.CoreLog.Warn("[附加菜单] Close() 之后窗口仍然可见，强制隐藏");
+                Hide();
+            }
+        }
+        catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：强制隐藏"); }
+    }
+
+    /// <summary>
+    /// 不管现在处于什么状态，把它从屏幕上弄走（残骸清理用）。
+    /// 不改 <see cref="Selected"/> / <see cref="DialogResult"/>，只做"别挡着用户"。
+    /// </summary>
+    internal void ForceDismiss()
+    {
+        MenuSession.Close(SessionGeneration);
+        try { StopHoverPump(); } catch { }
+        _closing = true;
+        try { if (IsVisible) Hide(); } catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：强制藏窗"); }
+    }
+
+    /// <summary>
+    /// 外部判据（钩子里的几何判定 / 前台巡检）说"该收了" → 走正常关窗这条完整路径。
+    ///
+    /// 为什么不是 ForceDismiss：那条路只 Hide，不触发 <c>Closed</c>，
+    /// <c>_middleMenu</c> 就一直是旧值（下一次弹菜单会先撞上"上一份残骸"分支）。
+    /// 这里必须走 Close()，让 Closed 把会话状态清干净。
+    ///
+    /// 只能从界面线程调（调用方用 Ui() 派过来）。
+    /// </summary>
+    internal void DismissFromOutside() => SafeClose();
+
+    /// <summary>
+    /// 把键盘焦点落到列表上（Esc / 1..9 / ↑↓ 全靠它）。
+    ///
+    /// 为什么单独拎出来：抢前台现在是异步的（v1.7.50），窗口 Show 的时候可能还不是前台，
+    /// 那一刻 <see cref="Keyboard.Focus"/> 是空转；等后台线程真抢到了，必须由界面线程
+    /// 再补一次 —— 跨线程调 SetFocus 是不生效的。
+    /// </summary>
+    internal void FocusItemsForInput()
+    {
+        try
+        {
+            if (!IsVisible || _closing) return;
+            ItemList.Focus();
+            Keyboard.Focus(ItemList);
+        }
+        catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：补键盘焦点"); }
+    }
+
+    /// <summary>
+    /// 提交之后起一份"保险"：1.2 秒还看得见就无条件藏掉。
+    ///
+    /// 为什么不用 Close() 而是 Hide()：走到了保险这一步，说明正常关窗这条路已经不可信
+    /// （可能正卡在 shell / COM 里）。此时**把窗口从屏幕上弄走**才是用户要的，
+    /// 销毁留给 GC 与 Closed 流程，绝不再去碰一次可能卡住的 Close()。
+    /// </summary>
+    private void ArmCloseGuard()
+    {
+        if (_closeGuard != null) return;
+        var timer = new System.Windows.Threading.DispatcherTimer(
+            TimeSpan.FromMilliseconds(1200), System.Windows.Threading.DispatcherPriority.Send, (_, _) =>
+            {
+                try { _closeGuard?.Stop(); } catch { }
+                _closeGuard = null;
+                if (!IsVisible) return;
+                InputPlus.Core.CoreLog.Warn("[附加菜单] 提交后 1.2 秒窗口仍在屏上 → 强制隐藏（正常关窗这条路没走完）");
+                ForceDismiss();
+            }, Dispatcher);
+        _closeGuard = timer;
+        timer.Start();
     }
 
     // ── 点击 ────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// 记下"这一下按在哪一行"（v1.7.39）。
+    ///
+    /// 只记状态、不改变任何行为（不 Handled、不选中）。**松手时以它为准**：
+    /// 悬停展开会在光标右边新开一张卡片，用户手一动，抬起就落在新卡片上 ——
+    /// 只看抬起那一刻的位置，执行的就会是"另一个人"。
+    /// </summary>
+    private void OnEntryMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        DiagDownCount++;
+        _pressLevel = -1;
+        _pressRow = null;
+        _pressOnExpand = false;
+        _pressAt = default;
+        _hasPressAt = false;
+
+        if (sender is not ListBox list) return;
+        _pressLevel = LevelOf(list)?.Index ?? -1;
+        _pressRow = RowOf(list, e.OriginalSource);
+        _pressOnExpand = IsExpandButton(e.OriginalSource);
+        Core.Windows.MenuTrace.Write($"down: WPF 收到（第 {_pressLevel + 1} 级）");
+
+        /* 按下的**屏幕坐标**也要记：松手时拿它算位移，判断这一下是"点"还是"拖"。 */
+        try
+        {
+            if (InputPlus.Core.Interop.NativeMethods.GetCursorPos(out InputPlus.Core.Interop.NativeMethods.POINT p))
+            {
+                _pressAt = p;
+                _hasPressAt = true;
+            }
+        }
+        catch { /* 取不到坐标：只影响"拖"的判定，不影响点击 */ }
+    }
+
+    /// <summary>
+    /// 松手：**以按下那一刻的那一行为准**（v1.7.39，判定见 MenuClickPolicy）。
+    ///
+    /// 不拿"抬起时命中的行"当执行对象 —— 那是现场那个 bug 的来源：
+    /// 悬停刚展开的子卡片盖在光标上，抬起命中的是它，点开的却是"另一个人"。
+    /// 只保留一条否决：按下到松手之间明显拖动过（&gt; 8px）就不算点击。
+    /// </summary>
     private void OnEntryClick(object sender, MouseButtonEventArgs e)
     {
-        if (sender is not ListBox list) return;
-        MenuLevel? level = LevelOf(list);
-        if (level == null) return;
+        DiagUpCount++;
+        long wpfTick = Environment.TickCount64;
+        if (wpfTick - Interlocked.Read(ref _lastHandledClickTick) < 400)
+        {
+            /* 40ms 轮询那条路已经先认下这一下了（它看到的是系统键状态，
+             * 比消息队列早）。同一个物理点击不能执行两次。 */
+            ClearPress();
+            e.Handled = true;
+            return;
+        }
+        ListBoxItem? pressed = _pressRow;
+        int pressLevel = _pressLevel;
+        bool onArrow = _pressOnExpand;
+        bool hasPressAt = _hasPressAt;
+        int dx = 0, dy = 0;
+        if (hasPressAt)
+        {
+            try
+            {
+                if (InputPlus.Core.Interop.NativeMethods.GetCursorPos(out InputPlus.Core.Interop.NativeMethods.POINT up))
+                {
+                    dx = up.X - _pressAt.X;
+                    dy = up.Y - _pressAt.Y;
+                }
+                else hasPressAt = false;
+            }
+            catch { hasPressAt = false; }
+        }
+        ClearPress();
 
-        // 只认真的点在条目上的那一下：点在列表空白处不该执行任何东西
-        if (RowOf(list, e.OriginalSource) is not { } row || row.DataContext is not GestureMenuEntry entry) return;
+        GestureMenuEntry? entry = pressed?.DataContext as GestureMenuEntry;
+        MenuLevel? level = entry != null ? _levels.Find(l => l.Index == pressLevel) : null;
+        bool click = true;
 
+        if (entry != null && level != null)
+        {
+            /* ★ 只有**真的量到位移**才判"这是拖，不是点"（v1.7.40）。
+             *
+             * 以前这里是 `ShouldActivate(hasPressAt, dx, dy)`，而没有坐标就等于
+             * **一票否决** —— 取不到坐标的场合是真实存在的（按下那一刻前台还在别的
+             * 程序 / UIPI 挡了 GetCursorPos / 会话切走），代价是"点了完全没反应"，
+             * 日志还骗人地写成"移动了 0,0px"。
+             * 拿不到坐标 = 没有证据说明他在拖 → 按点击处理。 */
+            click = !hasPressAt || Core.Gestures.MenuClickPolicy.ShouldActivate(true, dx, dy);
+        }
+        else
+        {
+            /* ★ 兜底：没有按下记录就用**抬起那一刻**命中的那一行（老代码的行为）。
+             *
+             * 为什么必须有这一条：按下记录依赖 `PreviewMouseLeftButtonDown` 真的送到
+             * 我们手上 —— 窗口刚被激活的第一下、或者别处把按下吃掉时，它是空的。
+             * 上一版在这里直接 `return`，结果就是"点了没反应"，而悬停轮询紧接着
+             * 补一记展开，用户看到的是"点了它却把二级目录展开了"。
+             * 少判一次"拖"顶多多执行一行；"点了没反应"则是整个功能不可用。 */
+            if (sender is ListBox list)
+            {
+                level = LevelOf(list);
+                if (RowOf(list, e.OriginalSource) is { } row && row.DataContext is GestureMenuEntry fallback)
+                {
+                    entry = fallback;
+                    pressed = row;
+                    onArrow = IsExpandButton(e.OriginalSource);
+                    InputPlus.Core.CoreLog.Info($"[附加菜单] 没有按下记录，按抬起位置兜底：{entry.Title}");
+                }
+            }
+        }
+
+        e.Handled = true;
+
+        /* ★ 几何兜底（v1.7.41）：事件源不在任何一行上，但光标**明明压在某一行**上。
+         *
+         * 现场（2026-11-30 20:50 实测）：这一下按在行中心，`e.OriginalSource` 却是
+         * ScrollViewer —— 因为窗口在这一下之前刚被"补上文件名"的预热撑大/挪过位，
+         * 光标落在卡片的投影留白上。事件路由认的是元素，用户认的是眼睛看到的行。
+         * 按光标位置再命中一次，两种判据取其一即可。 */
+        if (entry == null || level == null)
+        {
+            try
+            {
+                if (InputPlus.Core.Interop.NativeMethods.GetCursorPos(out InputPlus.Core.Interop.NativeMethods.POINT at))
+                {
+                    MenuLevel? geo = LevelContaining(at);
+                    if (geo != null && TryEntryAt(geo, at, out ListBoxItem? geoRow, out GestureMenuEntry? geoEntry) &&
+                        geoEntry != null && geoRow != null)
+                    {
+                        entry = geoEntry;
+                        level = geo;
+                        pressed = geoRow;
+                        onArrow = IsOverExpandButton(geoRow, at);
+                        Core.Windows.MenuTrace.Write($"click: 事件源没命中行，按光标几何兜底 →「{geoEntry.Title}」");
+                    }
+                }
+            }
+            catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：几何兜底"); }
+        }
+
+        if (entry == null || level == null)
+        {
+            /* ★ 点卡片空白 = 关菜单（v1.7.49）。
+             *
+             * 以前这里直接 return：用户点在大卡片的空白处（或投影边上）时，
+             * 菜单既没有反应、也不会消失 —— 而卡片越大，"空白"就越大。
+             * 80 条子目录时卡片能有 87% 屏高，等于整屏"点了没反应"。
+             *
+             * 唯一例外是滚动条：那里是"我要滚"，不是"我要关"。 */
+            bool onScrollBar = IsInsideScrollBar(e.OriginalSource);
+            InputPlus.Core.CoreLog.Info($"[附加菜单] 点击没命中任何一行（空白{(onScrollBar ? " / 滚动条" : "")}）");
+            Core.Windows.MenuTrace.Write(
+                $"click: 没命中任何一行（空白{(onScrollBar ? "/滚动条" : "")}）→ {(onScrollBar ? "不动" : "收菜单")}");
+            if (!onScrollBar) SafeClose();
+            return;
+        }
+
+        Core.Windows.MenuTrace.Write($"click: 行=「{entry.Title}」 第{level.Index + 1}级 kind={entry.Kind} " +
+                                     $"按下记录={(_pressRow != null ? "有" : "无")} 坐标={(hasPressAt ? $"{dx},{dy}" : "缺")} " +
+                                     $"箭头={onArrow} 判为点击={click}");
+
+        if (!click)
+        {
+            /* 拖了一下：不执行任何东西。只在"按住移动"时出现，用户没瞄准，
+             * 替他猜反而更糟。 */
+            InputPlus.Core.CoreLog.Info($"[附加菜单] 按下后移动了 {dx},{dy}px（超过 {Core.Gestures.MenuClickPolicy.MaxSlopPx}px）→ 不当作点击");
+            return;
+        }
         /* 点在箭头按钮上：只展开，不跳转。
          * 触屏没有 hover，这是它唯一的下钻入口（用户需求 F 的"由箭头专门负责展开"）。
          * 必须在 Preview 里吃掉：让 Button 自己收 Click 的话，
          * 同一拍 ListBox 的 PreviewMouseLeftButtonUp 会先把它当成"点行"。 */
-        if (IsExpandButton(e.OriginalSource))
+        Interlocked.Exchange(ref _lastHandledClickTick, wpfTick);
+        if (onArrow)
         {
-            e.Handled = true;
+            InputPlus.Core.CoreLog.Info($"[附加菜单] 点击箭头：只展开「{entry.Title}」（第 {level.Index + 1} 级）");
             OpenChildLevel(level, entry, focusChild: true);
             return;
         }
 
-        e.Handled = true;
         Activate(level, entry);
+    }
+
+    private void ClearPress()
+    {
+        _pressLevel = -1;
+        _pressRow = null;
+        _pressOnExpand = false;
+        _hasPressAt = false;
     }
 
     /// <summary>点在右上角的星标：关掉菜单，把"这次要收藏什么"交回给调用方。</summary>
@@ -319,6 +716,8 @@ public partial class GestureMenuWindow : Window
         _committed = true;
         Selected = null;
         FavoriteRequested = true;
+
+        ArmCloseGuard();
 
         try { DialogResult = true; }
         catch (InvalidOperationException) { SafeClose(); }
@@ -401,11 +800,26 @@ public partial class GestureMenuWindow : Window
     // ── 执行 ────────────────────────────────────────────────────────
 
     /// <summary>
-    /// 回车 / 点击 / 数字键的公共出口。一行到底干什么，全看它的 <see cref="GestureMenuEntry.Kind"/>。
+    /// 回车 / 点击 / 数字键的公共出口。一行到底干什么，全看这一行**是什么**。
+    ///
+    /// ── 两条路互不吞并（v1.7.39，用户明确要求）──────────────────
+    ///   · 悬停 → **只**展开它的下一级（预览）；
+    ///   · 点击 → 只要这一行指向一个目录（一级、二级、任意级），**一律在资源管理器打开**；
+    ///     其它行就是执行它自己的动作。
+    /// 顺序是"先判目录、再判父项"：以前父项判断排在前面，一个既能展开又指向目录的行
+    /// 会被当成纯父项，点了只展开 —— 现场那句"点了文件夹它把二级目录展开了"就是这个。
     /// </summary>
     private void Activate(MenuLevel level, GestureMenuEntry entry)
     {
         if (_committed) return;
+        DiagActivateCount++;
+
+        string? folder = EntryFolderPath(entry);
+        InputPlus.Core.CoreLog.Info($"[附加菜单] 激活行：{entry.Title} · kind={entry.Kind} · " +
+                                    $"目录={(folder ?? "无")} · action={entry.Item.Action} · 第 {level.Index + 1} 级");
+        Core.Windows.MenuTrace.Write($"activate: 「{entry.Title}」 kind={entry.Kind} " +
+                                     $"folder={folder ?? "无"} action={entry.Item.Action} " +
+                                     $"enabled={entry.Item.Enabled}");
 
         switch (entry.Kind)
         {
@@ -416,17 +830,23 @@ public partial class GestureMenuWindow : Window
             case GestureMenuEntry.EntryKind.Error:
                 if (entry.RetryTarget != null) StartFolderLoad(entry.RetryTarget, fresh: true);
                 return;
-
-            case GestureMenuEntry.EntryKind.Parent:
-                OpenChildLevel(level, entry, focusChild: true);
-                return;
         }
 
         /* 文件夹：**跳转优先于展开**（用户需求 B）。
-         * 悬停已经把它展开了也不影响 —— 点行就是打开资源管理器。 */
-        if (entry.FolderPath is { Length: > 0 })
+         * 悬停已经把它展开了也不影响 —— 点行就是打开资源管理器。
+         * 判据同时看 FolderPath 与"这一行本身是不是 openFile + 真目录"，
+         * 所以后台探测还没跑完的那几百毫秒里点下去也是打开，而不是展开。 */
+        if (folder is { Length: > 0 })
         {
+            entry.FolderPath ??= folder;
             _ = JumpToFolderAsync(entry);
+            return;
+        }
+
+        /* 纯父项（「历史记录」「命令」这种没有动作、只用来下钻的）：点了只展开。 */
+        if (entry.Kind == GestureMenuEntry.EntryKind.Parent)
+        {
+            OpenChildLevel(level, entry, focusChild: true);
             return;
         }
 
@@ -445,6 +865,10 @@ public partial class GestureMenuWindow : Window
         _committed = true;
         Selected = entry.Item;
 
+        /* 提交之后窗口必须走掉（见 ArmCloseGuard 的注释）。
+         * 先上保险，再尝试正常关窗 —— 顺序不能反。 */
+        ArmCloseGuard();
+
         // ShowDialog 打开时用 DialogResult 收场（调用方拿得到 true）；
         // 非模态打开时设 DialogResult 会抛，只能直接关。
         try
@@ -458,23 +882,83 @@ public partial class GestureMenuWindow : Window
     }
 
     /// <summary>
-    /// 点文件夹 → 在资源管理器里打开，成功才关菜单。
+    /// 这一行指向的目录（没有就是 null）。
+    ///
+    /// 三条来源，按可信度排：
+    ///   ① <see cref="GestureMenuEntry.FolderPath"/> —— 后台探测 / 子级枚举已经确认过的；
+    ///   ② <c>Kind == Folder</c> —— 枚举出来的子文件夹，路径就在 Arg 上；
+    ///   ③ 其它（含还没探测完的 openFile）：返回 null，交给动作去开 ——
+    ///      `openFile` 对文件和目录都认，绝不在这里猜"它是不是目录"。
+    ///
+    /// 只做字符串处理，**不碰磁盘**：这个函数跑在点击回调里（界面线程）。
+    /// </summary>
+    internal static string? EntryFolderPath(GestureMenuEntry entry)    {
+        if (entry.FolderPath is { Length: > 0 } known) return known;
+
+        if (entry.Kind != GestureMenuEntry.EntryKind.Folder) return null;
+
+        string arg = (entry.Item.Arg ?? "").Trim();
+        if (arg.Length == 0) return null;
+        return FolderOpen.Normalize(arg);
+    }
+
+    /// <summary>自检入口：判据本体就是 <see cref="EntryFolderPath"/>，不另写一份。</summary>
+    internal static string? EntryFolderPathForTest(GestureMenuEntry entry) => EntryFolderPath(entry);
+
+    /// <summary>
+    /// 用户点了一个目录、但资源管理器没能打开（给宿主弹提示用；菜单可能已经关了）。
+    /// </summary>
+    public event Action<string>? FolderOpenFailed;
+
+    /// <summary>
+    /// 点目录 → 在资源管理器里打开，成功才关菜单。
     ///
     /// 为什么**异步**：网络路径的 <c>Directory.Exists</c> 能阻塞好几秒，
     /// 放在 UI 线程上就是"点了以后整个菜单卡死"。这里在后台线程判定 + 启动，
     /// 期间把那一行置灰（<c>SetBusy</c>）防重复点击；失败就恢复并写一行红字，
     /// 菜单不关 —— 用户能立刻看到原因、也能再点一次。
+    ///
+    /// ★ v1.7.40：**加一道硬时限**。这条链在"提权 + 借 shell 之手"
+    /// （Shell.Application / SHOpenFolderAndSelectItems）时可能**永远不返回**：
+    /// 那两个 shell 调用本身不可取消。老代码一直等它，于是菜单挂在屏上、
+    /// 那一行一直转圈、资源管理器一个都没开 —— 用户看到的就是"点了卡死/没反应"。
+    /// 现在 700ms 还没回来就**先把菜单关掉**，启动留在后台跑完；
+    /// 真失败再补一条提示，绝不让用户对着一个不动的菜单干等。
     /// </summary>
     private async System.Threading.Tasks.Task JumpToFolderAsync(GestureMenuEntry entry)
     {
         if (_committed || entry.FolderPath is not { Length: > 0 } folder) return;
 
+        InputPlus.Core.CoreLog.Info($"[附加菜单] 打开文件夹：{folder}（第 {entry.Level + 1} 级）");
         entry.SetBusy(true);
         entry.ClearFailure();
+
+        System.Threading.Tasks.Task<FolderOpen.LaunchResult> launch =
+            System.Threading.Tasks.Task.Run(() => FolderOpen.TryLaunch(folder));
+
+        /* 等它，但**最多 700ms**。限时到了不算失败：启动在后台继续，
+         * 只是菜单不再等它（用户要的是"文件夹开出来"，不是"看它转圈"）。 */
+        System.Threading.Tasks.Task first = await System.Threading.Tasks.Task.WhenAny(
+            launch, System.Threading.Tasks.Task.Delay(700));
+
+        if (!ReferenceEquals(first, launch))
+        {
+            InputPlus.Core.CoreLog.Warn($"[附加菜单] 打开文件夹超过 700ms 没返回，先把菜单收掉：{folder}");
+            CloseAfterFolderAccepted();
+            _ = launch.ContinueWith(t =>
+            {
+                if (t.IsCompletedSuccessfully && t.Result.Ok) return;
+                string why = t.IsCompletedSuccessfully ? t.Result.Error : (t.Exception?.GetBaseException().Message ?? "未知错误");
+                InputPlus.Core.CoreLog.Warn($"[附加菜单] 后台打开文件夹失败：{folder} — {why}");
+                try { FolderOpenFailed?.Invoke(why); } catch { }
+            }, System.Threading.Tasks.TaskScheduler.Default);
+            return;
+        }
+
         FolderOpen.LaunchResult result;
         try
         {
-            result = await System.Threading.Tasks.Task.Run(() => FolderOpen.TryLaunch(folder));
+            result = await launch;
         }
         catch (Exception ex)
         {
@@ -488,15 +972,24 @@ public partial class GestureMenuWindow : Window
             entry.SetBusy(false);
             entry.ShowFailure(result.Error);
             InputPlus.Core.CoreLog.Warn($"[附加菜单] 打开文件夹失败：{result.Error}");
+            try { FolderOpenFailed?.Invoke(result.Error); } catch { }
             return;
         }
 
+        InputPlus.Core.CoreLog.Info($"[附加菜单] 打开文件夹：已交给资源管理器 {result.Target}");
+        CloseAfterFolderAccepted();
+    }
+
+    /// <summary>目录已经交出去了：关菜单（不再等任何后台活儿）。</summary>
+    private void CloseAfterFolderAccepted()
+    {
         _committed = true;
         FolderOpenRequested = true;
         Selected = null;
-
+        ArmCloseGuard();
         try { DialogResult = true; }
         catch (InvalidOperationException) { SafeClose(); }
+        catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：关窗（目录已打开）"); SafeClose(); }
     }
 
     // ── 行/卡片查找的小工具 ─────────────────────────────────────────
@@ -510,6 +1003,21 @@ public partial class GestureMenuWindow : Window
         => source is DependencyObject element
             ? ItemsControl.ContainerFromElement(list, element) as ListBoxItem
             : null;
+
+    /// <summary>命中的元素是不是滚动条（拖它=要滚，不是要关菜单）。</summary>
+    private static bool IsInsideScrollBar(object? source)
+    {
+        var node = source as DependencyObject;
+        int guard = 0;
+        while (node != null && guard++ < 16)
+        {
+            if (node is System.Windows.Controls.Primitives.ScrollBar) return true;
+            node = node is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(node)
+                : LogicalTreeHelper.GetParent(node);
+        }
+        return false;
+    }
 
     /// <summary>命中的元素是不是行尾那颗展开箭头。</summary>
     private static bool IsExpandButton(object? source)
@@ -540,3 +1048,5 @@ public partial class GestureMenuWindow : Window
         return Loc.T("（还没选动作）");
     }
 }
+
+

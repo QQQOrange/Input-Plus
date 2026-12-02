@@ -104,8 +104,16 @@ clp-settings.json
 # cargo 的产物目录：源码进仓库，产物不进。
 src/ipidx/target/
 third_party/tantivy/target/
+# 「液态磨砂」玻璃层（src/ipglass）同样是 cargo 产物
+src/ipglass/target/
+# 视觉探针的截图/差异图（tools/glass-probe 每次跑都会重写）
+tools/glass-probe/probe-out/
 
 # ---- 自检/诊断的临时痕迹 ----
 ip-selftest-trace/
 # WPF 标记编译产生的临时工程文件（每次 build 换名字，别进仓库）
 *_wpftmp.csproj
+# 2026-12-02：新的原生 crate 与发布产物、临时备份
+src/iphook/target/
+dist-native/
+*.bak-*

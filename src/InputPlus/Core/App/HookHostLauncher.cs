@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Reflection;
 
 namespace InputPlus.Core.App;
@@ -181,8 +181,41 @@ internal static class HookHostLauncher
     /// </summary>
     private static bool TryShellExecute(string exe, string[] args) => TryShellExecuteRaw(exe, BuildArgumentLine(args));
 
-    /// <summary>同上，但参数行已经拼好、不再二次加引号。</summary>
+    /// <summary>
+    /// 同上，但参数行已经拼好、不再二次加引号。
+    ///
+    /// ★ 必须放在**专用 STA 线程**上、并且**有超时**（v1.7.47）。
+    /// `Shell.Application` 是 out-of-proc COM（宿主是 explorer）：反射创建 + 调用
+    /// 在 MTA 线程池线程上会走代理，shell 一忙就可能**永远不返回**。
+    /// 现场（用户原话）：「点打开文件位置之后鼠标左右键失效，只能重启电脑」——
+    /// 这条调用就是"点了之后什么都没有、线程一直吊着"的那一段。
+    /// 1.5 秒拿不到结果就当这条通道失败，让上层的 `TryExplorerRaw`（直接让 explorer 开）接手。
+    /// </summary>
     private static bool TryShellExecuteRaw(string exe, string argumentLine)
+    {
+        bool ok = false;
+        var thread = new Thread(() =>
+        {
+            try { ok = TryShellExecuteCore(exe, argumentLine); }
+            catch (Exception ex) { LastDetail = "Shell.Application 异常：" + ex.Message; ok = false; }
+        })
+        {
+            IsBackground = true,
+            Name = "InputPlus-ShellExec",
+        };
+        thread.SetApartmentState(ApartmentState.STA);
+        try { thread.Start(); }
+        catch (Exception ex) { LastDetail = "启动 shell 线程失败：" + ex.Message; return false; }
+
+        if (!thread.Join(1500))
+        {
+            LastDetail = "Shell.Application 1.5 秒没返回（shell 忙或窗口无响应）→ 换下一条通道";
+            return false;
+        }
+        return ok;
+    }
+
+    private static bool TryShellExecuteCore(string exe, string argumentLine)
     {
         object? shell = null;
         try
@@ -287,3 +320,4 @@ internal static class HookHostLauncher
         }
     }
 }
+

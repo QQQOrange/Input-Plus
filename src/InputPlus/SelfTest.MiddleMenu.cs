@@ -348,6 +348,69 @@ public static partial class SelfTest
         Check("菜单：指向已删除的菜单时回落到内置",
             fallback.Items.Any(i => i.Action == "openSettings"), fallback.Name);
 
+        /* ── 点击 = 点按下那一刻的那一行（v1.7.39）──────────────────
+         *
+         * 用户现场：「鼠标移到文件夹上它就展开二级目录；我点这一行想打开它，
+         * 结果它又把二级目录展开了」。旧代码只看**抬起**那一刻光标底下是哪一行，
+         * 而悬停刚在右边新开一张卡片 —— 抬起命中的是它，执行的自然成了"另一个人"；
+         * 加了同源校验之后又变成"什么都不做"，紧接着悬停轮询补一记展开。
+         * 现在以**按下**为准，只保留"明显拖动就不算点击"这一条否决。 */
+        Check("附加菜单点击：按下与抬起同一点 → 算点击",
+            MenuClickPolicy.ShouldActivate(hasPress: true, dx: 0, dy: 0));
+        Check("附加菜单点击：手抖 3px → 仍然算点击",
+            MenuClickPolicy.ShouldActivate(hasPress: true, dx: 3, dy: -2));
+        Check("附加菜单点击：在容差边上（8px）→ 算点击",
+            MenuClickPolicy.ShouldActivate(hasPress: true, dx: MenuClickPolicy.MaxSlopPx, dy: 0));
+        Check("附加菜单点击：按住拖了 20px → 不算点击（那是拖，不是点）",
+            !MenuClickPolicy.ShouldActivate(hasPress: true, dx: 0, dy: 20));
+        Check("附加菜单点击：没有按下记录（孤立的抬起）→ 不算点击",
+            !MenuClickPolicy.ShouldActivate(hasPress: false, dx: 0, dy: 0));
+
+        /* ── 点击文件夹 = 一定打开资源管理器（v1.7.39）──────────────
+         *
+         * 判据必须**不看层级、不看有没有展开过**：一级、二级、任意级的目录行
+         * 点下去都是"在资源管理器里打开"。以前"父项"判断排在目录判断前面，
+         * 既能展开又指向目录的行就被当成纯父项，点了只展开。 */
+        var folderRow = new InputPlus.UI.Windows.GestureMenuEntry(
+            new GestureMenuItem { Title = "下载", Action = "openFile", Arg = @"D:\Desktop\下载" }, 0, "下载")
+        { Kind = InputPlus.UI.Windows.GestureMenuEntry.EntryKind.Folder };
+        CheckEqual("附加菜单点击：目录行 → 解析出要打开的目录",
+            InputPlus.UI.Windows.GestureMenuWindow.EntryFolderPathForTest(folderRow), @"D:\Desktop\下载");
+
+        var parentRow = new InputPlus.UI.Windows.GestureMenuEntry(
+            new GestureMenuItem { Title = "历史记录", Action = "", Arg = "" }, 0, "历史记录")
+        { Kind = InputPlus.UI.Windows.GestureMenuEntry.EntryKind.Parent };
+        Check("附加菜单点击：纯父项（没有目录）→ 不当成目录打开",
+            InputPlus.UI.Windows.GestureMenuWindow.EntryFolderPathForTest(parentRow) == null);
+
+        var unprobedFile = new InputPlus.UI.Windows.GestureMenuEntry(
+            new GestureMenuItem { Title = "报表", Action = "openFile", Arg = @"D:\Desktop\报表.xlsx" }, 0, "报表");
+        Check("附加菜单点击：还没探测过的 openFile → 交给动作（绝不在这里猜它是不是目录）",
+            InputPlus.UI.Windows.GestureMenuWindow.EntryFolderPathForTest(unprobedFile) == null);
+
+        /* ── 锚点：会话结束后还要留 5 秒（v1.7.39）──────────────────
+         *
+         * 附加菜单点击之后动作是**排队**执行的，菜单关闭那一拍 `EndSession` 已经把
+         * 会话锚点清了。没有这份"5 秒副本"，后台动作只能回头问 GetForegroundWindow，
+         * 那时前台往往还是我们的菜单窗口 —— 认出来的永远是 InputPlus.exe。 */
+        ForegroundFiles.ResetForTest();
+        ForegroundFiles.BeginSession((IntPtr)0x1234, 4321);
+        Check("锚点：会话里读得到（且不抢任何锁）",
+            ForegroundFiles.AnchorHwnd == (IntPtr)0x1234 && ForegroundFiles.AnchorPid == 4321);
+
+        ForegroundFiles.EndSession();
+        Check("锚点：会话结束 → AnchorHwnd 立刻清零", ForegroundFiles.AnchorHwnd == IntPtr.Zero);
+
+        bool keptAlive = ForegroundFiles.TryGetAnchor(out IntPtr keptHwnd, out int keptPid);
+        Check("锚点：EndSession 之后 5 秒内仍能拿到（排队执行的动作靠它认人）",
+            keptAlive && keptHwnd == (IntPtr)0x1234 && keptPid == 4321);
+
+        ForegroundFiles.ResetForTest();
+        ForegroundFiles.EndSession();
+        bool keptAfterReset = ForegroundFiles.TryGetAnchor(out IntPtr resetHwnd, out _);
+        Check("锚点：Reset 之后不再留着上一份（不会把假句柄带进下一个用例）",
+            !keptAfterReset || resetHwnd != (IntPtr)0x1234);
+
         // ── 真机部分：探不到桌面就明确跳过 ──────────────────────────
         TestMiddleMenuLive();
     }
@@ -468,6 +531,174 @@ public static partial class SelfTest
                 foreach (string nested in Texts(child)) yield return nested;
             }
         }
+    }
+
+    /// <summary>
+    /// v1.7.49：附加菜单会话交给钩子线程的两样东西 —— **12 行上限** 和 **卡片几何快照**。
+    ///
+    /// 为什么必须有这两条：
+    ///   · 卡片高度不封顶时，80 条子目录会撑出一张 87% 屏高的 Topmost 板子，
+    ///     点它上面的空白既不执行也不关菜单（用户原话"鼠标左右键失效"）；
+    ///   · 钩子线程要知道"这一下点在卡片里还是外面"，只能读界面线程发布的矩形快照。
+    ///     快照没发布 / 发错，点外面就不会收、点里面又会被当成"外面"。
+    /// </summary>
+    private static void TestAttachMenuSession()
+    {
+        var def = new GestureMenuDef { HideTitle = true };
+        var parent = new GestureMenuItem { Title = "目录" };
+        for (int i = 0; i < 80; i++) parent.Children.Add(new GestureMenuItem { Title = "子目录 " + i });
+        def.Items.Add(parent);
+
+        var win = new UI.Windows.GestureMenuWindow(def, _ => "", null)
+        {
+            ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = SystemParameters.WorkArea.Left + 80,
+            Top = SystemParameters.WorkArea.Top + 80,
+        };
+
+        try
+        {
+            win.HoverEnabledForTest = false;
+            win.AnimationsEnabledForTest = false;
+            UI.Windows.MenuSession.Open();
+            win.Show();
+            DoEvents(150);
+            win.UpdateLayout();
+
+            var sub = win.OpenSubMenuForRender(0);
+            Check("附加菜单会话：80 条子目录能展开二级", sub != null);
+            win.UpdateLayout();
+            DoEvents(120);
+            win.UpdateLayout();
+
+            var subList = win.SubListForTest;
+            double listH = subList.ActualHeight;
+            Check("附加菜单会话：80 条也只露 12 行（不铺满屏）", listH <= 12 * 24 + 10,
+                $"列表高={listH:0.#} DIP");
+            Check("附加菜单会话：整张卡片仍远小于工作区", win.CardForTest.ActualHeight <= 12 * 24 + 70,
+                $"卡片高={win.CardForTest.ActualHeight:0.#} DIP");
+
+            /* 几何快照：卡片中心必须命中，卡片四周 40 像素外必须不命中。
+             * 单位是屏幕物理像素（PointToScreen 的返回值），和钩子里的 GetCursorPos 同一套。 */
+            var card = win.SubCardForTest;
+            Point tl = card.PointToScreen(new Point(0, 0));
+            Point br = card.PointToScreen(new Point(card.ActualWidth, card.ActualHeight));
+            double cx = (tl.X + br.X) / 2, cy = (tl.Y + br.Y) / 2;
+            Check("附加菜单会话：几何快照已发布（卡片中心命中）",
+                UI.Windows.MenuSession.Hit(cx, cy), $"中心=({cx:0},{cy:0})");
+            Check("附加菜单会话：卡片左外 40px 不命中",
+                !UI.Windows.MenuSession.Hit(tl.X - 40, cy));
+            Check("附加菜单会话：卡片右外 40px 不命中",
+                !UI.Windows.MenuSession.Hit(br.X + 40, cy));
+
+            /* 外部判据（钩子 / 前台巡检）调的就是这一条：必须真的关窗 + 关会话。 */
+            win.DismissFromOutside();
+            DoEvents(100);
+            Check("附加菜单会话：外部判据能收掉菜单", !win.IsVisible);
+            Check("附加菜单会话：收掉后会话开关关上", !UI.Windows.MenuSession.IsOpen);
+        }
+        finally
+        {
+            try { win.Close(); } catch { }
+            UI.Windows.MenuSession.Close();
+        }
+    }
+
+    /// <summary>
+    /// v1.7.50：监视线程的"界面卡死"判定。
+    ///
+    /// 界面线程故意睡 2.2 秒：监视线程 250ms 一拍、1.5 秒没回 ping 就置 <c>UiStuck</c>，
+    /// 钩子读到它立刻停止接管鼠标；界面恢复后第一拍自动解除。
+    /// 这是"界面死了也不许把鼠标一起带走"的唯一机器可验证据。
+    /// </summary>
+    private static void TestMiddleMenuSupervisor()
+    {
+        UI.Windows.MenuSupervisor.EnsureStarted(_ => { });
+        DoEvents(500);
+        Check("附加菜单监视：界面活着时不判卡死", !UI.Windows.MenuSession.UiStuck);
+
+        System.Threading.Thread.Sleep(2200);      // 界面线程真的停住
+        Check("附加菜单监视：界面卡 2.2 秒 → 判定卡死（钩子 fail-open）",
+            UI.Windows.MenuSession.UiStuck);
+
+        DoEvents(500);
+        Check("附加菜单监视：界面恢复后自动解除", !UI.Windows.MenuSession.UiStuck);
+    }
+
+    /// <summary>
+    /// v1.7.51：附加菜单闸门的**判决表**（纯函数，不碰真实鼠标）。
+    ///
+    /// 这张表就是"菜单开着时，这一下点击到底谁说了算"的合同：
+    ///   · 卡片外按下 → 收菜单 + 放行（用户要的"点外面就收，而且这一下不丢"）；
+    ///   · 卡片上按下 → 放行给 WPF（由窗口判定哪一行）；
+    ///   · 界面卡死 / 几何没发布 / 中键 / 注入事件 → 一律不管（fail-open）。
+    /// 任何一条被改坏，用户看到的就是"点外面不收"或"点了菜单没反应"。
+    /// </summary>
+    private static void TestMiddleMenuGate()
+    {
+        var skip = UI.GestureService.MenuGateDecision.Skip;
+        var pass = UI.GestureService.MenuGateDecision.PassThrough;
+        var close = UI.GestureService.MenuGateDecision.CloseAndPass;
+
+        Check("闸门：菜单没开 → 不管",
+            UI.GestureService.DecideMenuGate(false, false, false, false, true, true, false) == skip);
+        Check("闸门：注入事件 → 不管（自己的补发不能把菜单关掉）",
+            UI.GestureService.DecideMenuGate(true, true, false, false, true, true, false) == skip);
+        Check("闸门：界面卡死 → 不管（不再接管任何键）",
+            UI.GestureService.DecideMenuGate(false, true, true, false, true, true, true) == skip);
+        Check("闸门：中键 → 不管（留给「再按一次关掉」）",
+            UI.GestureService.DecideMenuGate(false, true, false, true, true, true, true) == skip);
+        Check("闸门：几何没发布 → 不管",
+            UI.GestureService.DecideMenuGate(false, true, false, false, true, false, false) == skip);
+        Check("闸门：卡片上按下 → 放行给 WPF",
+            UI.GestureService.DecideMenuGate(false, true, false, false, true, true, true) == pass);
+        Check("闸门：卡片上抬起 → 放行给 WPF",
+            UI.GestureService.DecideMenuGate(false, true, false, false, false, true, true) == pass);
+        Check("闸门：卡片外按下 → 收菜单 + 放行",
+            UI.GestureService.DecideMenuGate(false, true, false, false, true, true, false) == close);
+        Check("闸门：卡片外抬起 → 不管（关都关了，别再动）",
+            UI.GestureService.DecideMenuGate(false, true, false, false, false, true, false) == skip);
+    }
+
+    /// <summary>
+    /// v1.7.51：菜单的**开关闭环**（连开 10 次）。
+    ///
+    /// 现场历史上出现过两种残骸：
+    ///   · 窗口关了一半（Close 抛异常 / Closed 没跑到）→ 之后再也弹不出来；
+    ///   · 窗口没了但会话还开着 → 钩子继续按旧几何判"点外面"，用户点哪都不对。
+    /// 这里把"开 → 发布几何 → 关"走 10 遍，每一步都要求集合里没有残留。
+    /// </summary>
+    private static void TestAttachMenuLifecycle()
+    {
+        var def = new GestureMenuDef { HideTitle = true };
+        def.Items.Add(new GestureMenuItem { Title = "打开设置", Action = "openSettings" });
+
+        int leaked = 0;
+        for (int i = 0; i < 10; i++)
+        {
+            var win = new UI.Windows.GestureMenuWindow(def, _ => "", null)
+            {
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = SystemParameters.WorkArea.Left + 60,
+                Top = SystemParameters.WorkArea.Top + 60,
+            };
+            win.HoverEnabledForTest = false;
+            win.AnimationsEnabledForTest = false;
+            UI.Windows.MenuSession.Open();
+            win.Show();
+            DoEvents(40);
+            win.UpdateLayout();
+            win.Close();
+            DoEvents(40);
+
+            if (UI.Windows.MenuSession.IsOpen) leaked++;
+            if (UI.Windows.GestureMenuWindow.TryGetOpenMenu(out _)) leaked++;
+        }
+
+        Check("附加菜单开关：连开 10 次、每次关完都不留会话", leaked == 0, $"残留 {leaked} 处");
+        Check("附加菜单开关：关完没有残骸窗口", !UI.Windows.GestureMenuWindow.TryGetOpenMenu(out _));
     }
 
     /// <summary>
@@ -704,13 +935,57 @@ public static partial class SelfTest
                 launched = null;
                 InputPlus.Core.Actions.FolderOpen.InterceptForTest = p => launched = p;
                 win.ClickForTest(3, gammaIndex);
-                DoEvents(500);
+                WaitUntil(() => win.FolderOpenRequested, 2000);
 
                 CheckEqual("点击深层文件夹：交给 explorer 的路径正确",
                     launched ?? "", InputPlus.Core.Actions.FolderOpen.Normalize(deep));
                 Check("点击深层文件夹：菜单请求关闭", win.FolderOpenRequested);
                 Check("点击深层文件夹：不再把动作交回宿主（避免开两个窗口）", win.Selected == null);
                 Check("点击深层文件夹：没有因此多展开一级", win.LevelCountForTest <= 4);
+                /* ── ⑥ 一级固定文件夹（真实用法）点一下也要开资源管理器 ──────
+                 *
+                 * ⑤ 点的是"枚举出来的深层目录"，走 FromFolder（Kind 一开始就是 Folder）。
+                 * 用户真正点的是**设置里固定的那几条文件夹**（一级菜单）：它出生时是普通的
+                 * openFile 行，要靠 ProbeEntries 在后台改写成 Folder。
+                 * 这条岔路以前没有用例 —— 现场"点了只展开"就死在这上面。
+                 * 用**单独一个窗口**验：点击会提交菜单（_committed），和 ⑤ 共用会互相影响。 */
+                var pinnedDef = new GestureMenuDef { HideTitle = true };
+                pinnedDef.Items.Add(new GestureMenuItem { Title = "root", Arg = root, Action = "openFile" });
+                var pinnedWin = new UI.Windows.GestureMenuWindow(pinnedDef, _ => "", null)
+                {
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = SystemParameters.WorkArea.Left + 60,
+                    Top = SystemParameters.WorkArea.Top + 60,
+                };
+                string? pinnedLaunched = null;
+                InputPlus.Core.Actions.FolderOpen.InterceptForTest = p => pinnedLaunched = p;
+                try
+                {
+                    pinnedWin.HoverEnabledForTest = false;
+                    pinnedWin.AnimationsEnabledForTest = false;
+                    pinnedWin.Show();
+                    DoEvents(300);   // 等后台探测把 openFile 改写成 Folder
+
+                    Check("一级固定文件夹：后台探测后应该被改写成目录行",
+                        pinnedWin.EntryForTest(0, 0)?.Kind == InputPlus.UI.Windows.GestureMenuEntry.EntryKind.Folder,
+                        pinnedWin.EntryForTest(0, 0)?.Kind.ToString() ?? "null");
+
+                    pinnedWin.ClickForTest(0, 0);
+                    WaitUntil(() => pinnedWin.FolderOpenRequested, 2000);
+                    CheckEqual("一级固定文件夹：点一下 → 交给 explorer 的路径正确",
+                        pinnedLaunched ?? "", InputPlus.Core.Actions.FolderOpen.Normalize(root));
+                    Check("一级固定文件夹：点一下 → 请求关闭菜单", pinnedWin.FolderOpenRequested);
+                    Check("一级固定文件夹：点一下 → 不会只展开一级（层级不增加）",
+                        pinnedWin.LevelCountForTest <= 1, pinnedWin.LevelCountForTest.ToString());
+                }
+                finally
+                {
+                    InputPlus.Core.Actions.FolderOpen.InterceptForTest = null;
+                    try { pinnedWin.Close(); } catch { }
+                }
+
+
             }
             finally
             {
@@ -781,7 +1056,7 @@ public static partial class SelfTest
 
             /* 点一个已经不存在的文件夹：必须在行上写出原因，不能"点了没反应"。 */
             win.ClickForTest(0, 0);
-            DoEvents(400);
+            WaitUntil(() => win.EntryForTest(0, 0)?.IsError == true, 2000);
             var folderRow = win.EntryForTest(0, 0);
             Check("调起失败：行上给出明确原因",
                 folderRow?.IsError == true && (folderRow?.Note.Length ?? 0) > 0,

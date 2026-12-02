@@ -55,22 +55,67 @@ public static class KeyDiagnostics
 
     private static int _observed;
 
+    /// <summary>
+    /// 只数自检键（F24）的那一份。
+    ///
+    /// 2026-12-01 实测报出 `自发按键收到：18 / 6 个` —— 因为 <see cref="_observed"/>
+    /// 把用户手按的、别的程序注入的任何按键都算了进来。数字一超标，
+    /// 就分不清是"钩子把注入事件收到好几遍"还是"这段时间刚好有人在打字"。
+    /// 自动阶段的判据只能是 F24，手工阶段才数全部。
+    /// </summary>
+    private static int _observedSelfTest;
+
+    /* 回调耗时统计（2026-12-01）。
+     *
+     * 为什么诊断器要量这个：Windows 的低级钩子回调有预算 —— 超过
+     * LowLevelHooksTimeout（默认 300ms）系统就**静默把这个钩子摘掉**，
+     * 句柄还非零，没有任何 API 能查出来。
+     *
+     * 而 .NET 的钩子回调跑在托管代码里，一次 Gen2 GC / JIT 抖动就可能吃掉几十上百毫秒。
+     * 这份数据是"要不要把钩子下沉到 native（C++）"的唯一依据：
+     *   · 最长回调稳定在个位数 ms → .NET 钩子完全够用，别折腾
+     *   · 最长回调接近或超过 100ms → 有被摘的风险，native 钩子才值得做 */
+    private static long _maxCallbackTicks;
+    private static long _sumCallbackTicks;
+    private static int _callbackCount;
+
     private static HookProc? _proc;
 
     private static IntPtr Probe(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0)
+        long t0 = Stopwatch.GetTimestamp();
+        try
         {
-            int msg = (int)wParam;
-            if (msg is WM_KEYDOWN or WM_SYSKEYDOWN or WM_KEYUP or WM_SYSKEYUP)
-                _observed++;
+            if (nCode >= 0)
+            {
+                int msg = (int)wParam;
+                if (msg is WM_KEYDOWN or WM_SYSKEYDOWN or WM_KEYUP or WM_SYSKEYUP)
+                {
+                    _observed++;
+                    var kb = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
+                    if (kb.vkCode == 0x87) _observedSelfTest++;   // F24
+                }
+            }
+            return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
         }
-        return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+        finally
+        {
+            long dt = Stopwatch.GetTimestamp() - t0;
+            if (dt > Interlocked.Read(ref _maxCallbackTicks))
+                Interlocked.Exchange(ref _maxCallbackTicks, dt);
+            Interlocked.Add(ref _sumCallbackTicks, dt);
+            Interlocked.Increment(ref _callbackCount);
+        }
     }
 
     /// <summary>返回 0 表示环境正常，非 0 表示发现问题。</summary>
     public static int Run(int listenSeconds = 8)
     {
+        /* 每次跑都从干净的统计开始（钩子回调耗时的三个计数器）。 */
+        Interlocked.Exchange(ref _maxCallbackTicks, 0);
+        Interlocked.Exchange(ref _sumCallbackTicks, 0);
+        Interlocked.Exchange(ref _callbackCount, 0);
+
         var sb = new StringBuilder();
         sb.AppendLine("Input Plus 按键诊断报告");
         sb.AppendLine("======================");
@@ -131,26 +176,87 @@ public static class KeyDiagnostics
             WriteAndFlush(sb.ToString());
             sb = new StringBuilder();
 
+            /* ── 这里必须分成两问，揉成一个就会误报 ──────────────────────────
+             *
+             * 2026-12-01 现场：这台机器的 SendInput 在内核层被丢掉（火绒的输入防护），
+             * 旧版直接把结果报成"自发按键收到 0 / 6 个"，读起来像钩子废了。
+             * 实际上钩子好得很 —— 同一套钩子对**手工**按键照样收得到。
+             * 误报一次，用户就照着"钩子坏了"的方向去折腾，方向全错。
+             *
+             * 于是：
+             *   第一问 = 注入到底发出去没有（TapUntagged 的返回值直接回答）
+             *            · SendInput 返回 0 → 注入被挡，**钩子坏没坏不能据此下结论**
+             *   第二问 = 注入进去了，钩子有没有回声（才有资格怀疑钩子）
+             *
+             * 用 TapUntagged 而不是 Tap：后者带 dwExtraInfo=CLP! 标记，会被本程序的钩子
+             * 认成"自己发的"而放行 —— 拿它测等于自己骗自己。 */
             int before = _observed;
+            int beforeSelfTest = _observedSelfTest;
+            int echoBefore = InputSender.PendingEchoTotal;
             /* `--diag` 在 CliFlags.DryRunFlags 里（诊断模式一律不许真的发按键），
              * 但这一项**必须**真的注入 —— 否则测的就是"DoWork 被跳过"这件事本身。
              * 所以只在这一小段临时关掉干跑，发完立刻恢复。 */
             bool dry = InputSender.DryRun;
+            int injected = 0;                 // 真正发出去的次数（每次 = 按下 + 抬起 2 个事件）
+            int injectErr = 0;
             InputSender.DryRun = false;
-            try { InputSender.Tap(0x87 /*F24*/, 3); }   // 6 个事件（3 次按下 + 3 次抬起）
+            try
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    if (InputSender.TapUntagged(0x87 /*F24*/)) { injected++; continue; }
+                    injectErr = InputSender.LastInjectError;
+                    break;                    // 发不出去就别再撞同一个墙
+                }
+            }
             catch (Exception ex) { CoreLog.Warn("诊断：自发按键失败 " + ex.Message); }
             finally { InputSender.DryRun = dry; }
             PumpFor(800);
-            int autoSeen = _observed - before;
 
-            sb.AppendLine($"  自发按键收到：{autoSeen} / 6 个");
-            if (autoSeen > 0)
+            int autoSeen = _observedSelfTest - beforeSelfTest;
+            int expected = injected * 2;
+            int echoAfter = InputSender.PendingEchoTotal;
+
+            /* 注入通道自己的状态单独报一句 —— 它跟"钩子好不好"是两件事，
+             * 但决定了改键动作 / 取词 / 宏这段时间到底能不能用。
+             * 2026-12-01：旧版什么都没报，于是"启动静默期把自检注入吞了"
+             * 这件事完全不可见，只能被误读成"钩子收不到"。 */
+            sb.AppendLine($"  注入状态：{(InputSender.InjectionBlocked
+                ? "熔断中（补发连续没回声，改键动作暂时不生效，到点会自动重试）"
+                : InputSender.SendingMuted
+                    ? "启动静默期（本次启动后的一小段时间内不注入）"
+                    : "正常")}");
+
+            /* 自检探针带的是 LevelSelfTest，钩子认出来直接放行、连销账都不走 ——
+             * 所以账本条数不该因为跑了一轮自检而变化。变了就说明 level 语义没生效。 */
+            sb.AppendLine($"  待回声账本：{echoBefore} → {echoAfter} 条" +
+                          (echoAfter <= echoBefore
+                              ? "（探针没有污染账本）"
+                              : "  ⚠ 探针污染了账本：level 语义没生效"));
+
+            if (injected == 0)
             {
-                sb.AppendLine("  ✓ 钩子链路正常（钩子装得上、回调能进来）。");
+                /* 一个都没发出去：这是注入通道的问题，跟钩子无关。 */
+                sb.AppendLine($"  ⚠ SendInput 发不出去（错误码 {injectErr}）：注入通道被环境挡住了。");
+                sb.AppendLine("    钩子本身怎么样，这一步**测不出来** —— 下面改用你手工按键来判。");
+                sb.AppendLine("    常见原因：安全软件的输入防护、前台是管理员窗口（UIPI 拒绝）、远程桌面/虚拟机。");
+            }
+            else if (autoSeen == 0)
+            {
+                sb.AppendLine($"  自发按键收到：0 / {expected} 个（注入成功发出 {injected} 次）");
+                sb.AppendLine("  ✗ 注入进去了但钩子收不到：钩子链上有人先把注入事件吃了，或者钩子已经不在链上。");
             }
             else
             {
-                sb.AppendLine($"  ⚠ 自发按键没被收到，改为等你手工按（{listenSeconds} 秒内敲几下，建议敲 CapsLock）…");
+                sb.AppendLine($"  自发按键收到：{autoSeen} / {expected} 个");
+                sb.AppendLine("  ✓ 钩子链路正常（钩子装得上、注入能回声）。");
+            }
+
+            /* 注入不可用、或注入进去了却零回声 —— 两种都再用手工按键复核一次。
+             * 手工按键是唯一完全不经过注入通道的判据。 */
+            if (injected == 0 || autoSeen == 0)
+            {
+                sb.AppendLine($"  …改为等你手工按（{listenSeconds} 秒内敲几下，建议敲 CapsLock）");
                 WriteAndFlush(sb.ToString());
                 sb = new StringBuilder();
 
@@ -161,7 +267,7 @@ public static class KeyDiagnostics
 
                 if (manualSeen == 0)
                 {
-                    sb.AppendLine("  ✗ 自动注入和手工按键都没收到 —— 全局键盘钩子被挡住了。");
+                    sb.AppendLine("  ✗ 手工按键也收不到 —— 全局键盘钩子被挡住了（或这 8 秒里确实没按键）。");
                     sb.AppendLine("    请检查：");
                     sb.AppendLine("      1. 是否有安全软件（火绒、360、卡巴斯基等）拦截了键盘钩子；");
                     sb.AppendLine("      2. 是否用了“筛选键/粘滞键”等辅助功能；");
@@ -172,10 +278,49 @@ public static class KeyDiagnostics
                 else
                 {
                     sb.AppendLine("  ✓ 手工按键能收到：钩子本身正常，只是程序化的按键注入被挡了。");
-                    sb.AppendLine("    这会影响「输入一段文字 / 发送按键」这类功能，但不影响你手敲组合键。");
+                    sb.AppendLine("    这会影响「输入一段文字 / 发送按键 / 改键动作」这类功能，但不影响你手敲组合键。");
+                    /* 注入被挡**不算问题项**：钩子是好的，退出码不该跟着变非 0。
+                     * 旧版在"自发 0/6"这条路上直接 problems++，脚本/自检于是把
+                     * "这台机器注不进去"当成"环境坏了"，把钩子也一并冤枉进去。 */
                 }
             }
             UnhookWindowsHookEx(hook);
+        }
+
+        /* 回调耗时：决定"要不要把钩子下沉到 native"的唯一依据，见字段那段注释。 */
+        if (_callbackCount > 0)
+        {
+            double maxMs = _maxCallbackTicks * 1000.0 / Stopwatch.Frequency;
+            double avgMs = _sumCallbackTicks * 1000.0 / Stopwatch.Frequency / _callbackCount;
+            sb.AppendLine();
+            sb.AppendLine("【钩子回调耗时】");
+            sb.AppendLine($"  样本 {_callbackCount} 次，最长 {maxMs:F2} ms，平均 {avgMs:F3} ms");
+            sb.AppendLine("  （Windows 低级钩子回调超过 LowLevelHooksTimeout 默认 300ms 就会被系统静默摘掉；");
+            sb.AppendLine("    .NET 的钩子跑在托管代码上，GC 停顿会直接反映在这个数字里。）");
+            if (maxMs >= 100)
+                sb.AppendLine("  ⚠ 最长回调已经接近危险线：这台机器上值得考虑把钩子下沉到 native。");
+            else if (maxMs >= 30)
+                sb.AppendLine("  · 有毛刺，但离 300ms 还远，暂时不必换 native 钩子。");
+            else
+                sb.AppendLine("  ✓ 回调很快：.NET 钩子在这台机器上没有超时风险。");
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("【原生钩子 iphook.dll】");
+        var (nativeOk, nativeDetail) = NativeHook.ProbeLoadable();
+        sb.AppendLine($"  {(nativeOk ? "✓" : "⚠")} {nativeDetail}");
+        if (nativeOk)
+        {
+            /* 2026-12-02：这条说明以前写着"要设 CLP_NATIVE_HOOK=1 才启用"，与代码相反 ——
+             * 原生钩子早就默认开了，那个变量是用来**关掉**它的排查开关。 */
+            sb.AppendLine("    常驻实例默认就用它接管键盘钩子（原生回调 0.3µs，不受 GC 停顿影响）。");
+            sb.AppendLine("    排查时可设环境变量 CLP_NATIVE_HOOK=0 退回 C# 钩子（鼠标钩子同时回到");
+            sb.AppendLine("    独立线程，可以用来判断某个卡顿是不是原生层带来的）。");
+            sb.AppendLine("    `--hooktest` 会打印原生层的真实统计（事件/吞键/回调最长/丢弃/重装次数）。");
+        }
+        else
+        {
+            sb.AppendLine("    缺它不影响使用：会原样沿用 C# 那套钩子。");
         }
 
         sb.AppendLine();

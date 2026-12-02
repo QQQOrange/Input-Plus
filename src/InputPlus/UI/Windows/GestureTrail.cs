@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Media;
@@ -37,6 +37,20 @@ internal sealed class GestureTrail
     private readonly List<Point> _points = new(256);
 
     /// <summary>
+    /// **画**用的点列（采样距离 1px，照 WG2 的 <c>PathView.Add</c>）：
+    /// 识别用 <see cref="_points"/>（20px，和 <c>A/U.cs</c> 一致），画面用这一串。
+    ///
+    /// 为什么分开：WG2 新版的轨迹视图（<c>YingDev.WGApp.Views/PathView.xaml.cs</c>）
+    /// 里 <c>Add</c> 的门槛是 <c>DistanceSquared &lt; 1</c> —— 也就是几乎每个鼠标事件都收，
+    /// 于是几百个点的折线看着就是光滑的圆。旧的 GDI+ 版（<c>A/U.cs</c>）是 20px + 一轮 Chaikin，
+    /// 那套在 20px 间距下画大圆能看出棱。我们原来只抄了旧的。
+    /// </summary>
+    private readonly List<Point> _draw = new(2048);
+
+    /// <summary>画用点列的最小距离（WG2 PathView 的 1px）。</summary>
+    internal const double DrawMinDistance = 1;
+
+    /// <summary>
     /// 「笔尖」：鼠标最后一次移动的位置（不进采样表）。
     ///
     /// 采样点之间隔 20px，线头就停在最后一个采样点上 —— 手感上"线跟不上手"。
@@ -54,11 +68,28 @@ internal sealed class GestureTrail
     internal void Clear()
     {
         _points.Clear();
+        _draw.Clear();
         _tail = null;
     }
 
     /// <summary>把线头挪到光标处（不满足 20px 采样距离时也画得出来）。</summary>
-    internal void Tail(double x, double y) => _tail = new Point(x, y);
+    internal void Tail(double x, double y)
+    {
+        _tail = new Point(x, y);
+        AppendDraw(x, y);
+    }
+
+    /// <summary>往"画用"点列里追加（1px 门槛，和 WG2 PathView 一致）。</summary>
+    private void AppendDraw(double x, double y)
+    {
+        if (_draw.Count > 0)
+        {
+            Point last = _draw[^1];
+            double dx = x - last.X, dy = y - last.Y;
+            if (dx * dx + dy * dy < DrawMinDistance * DrawMinDistance) return;
+        }
+        if (_draw.Count < 4096) _draw.Add(new Point(x, y));
+    }
 
     /// <summary>
     /// 收一个点。离上一个点不到 <see cref="MinDistance"/> 就丢弃并返回 false
@@ -74,6 +105,7 @@ internal sealed class GestureTrail
             if (dx * dx + dy * dy < MinDistance * MinDistance) return false;
         }
         _points.Add(new Point(x, y));
+        AppendDraw(x, y);
         _tail = null;
         return true;
     }
@@ -98,8 +130,10 @@ internal sealed class GestureTrail
     /// </summary>
     internal List<Point> Build()
     {
-        var points = new List<Point>(_points.Count + 1);
-        points.AddRange(_points);
+        /* 画的是"密点"那一串（WG2 PathView 的做法：1px 门槛、几乎每个鼠标事件都收）。
+         * 20px 的采样点只留给识别用 —— 两套各干各的活，这也是 WG2 的结构。 */
+        var points = new List<Point>(_draw.Count + 2);
+        points.AddRange(_draw);
         if (_tail is Point tail)
         {
             if (points.Count == 0)
@@ -111,12 +145,13 @@ internal sealed class GestureTrail
                 Point last = points[^1];
                 double dx = tail.X - last.X;
                 double dy = tail.Y - last.Y;
-                // 笔尖和最后一个采样点几乎重合时不必重复（避免零长度线段）
-                if (dx * dx + dy * dy > 4) points.Add(tail);
+                // 笔尖和最后一个点几乎重合时不必重复（避免零长度线段）
+                if (dx * dx + dy * dy > 1) points.Add(tail);
             }
         }
         if (points.Count == 0) return points;
-        /* 照抄 WG2 的 U.cs：只看点数，没有开关。超过 128 点收益小于开销，直接原样。 */
+        /* 照抄 WG2 的 <c>U.cs</c>：超过 128 点就不再切角。
+         * 密点本来就够圆，再切一轮既慢又没收益。 */
         if (points.Count > SmoothPointLimit) return points;
         return Chaikin(points, 1);
     }
@@ -163,7 +198,7 @@ internal sealed class GestureTrail
             context.BeginFigure(map(points[0]), isFilled: false, isClosed: false);
             var rest = new List<Point>(points.Count - 1);
             for (int i = 1; i < points.Count; i++) rest.Add(map(points[i]));
-            context.PolyLineTo(rest, isStroked: true, isSmoothJoin: true);
+            context.PolyLineTo(rest, isStroked: true, isSmoothJoin: false);
         }
         geometry.Freeze();
         return geometry;

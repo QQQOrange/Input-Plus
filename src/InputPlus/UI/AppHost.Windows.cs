@@ -112,13 +112,20 @@ public sealed partial class AppHost
 
     public void ShowMainWindow(string? page = null)
     {
-        /* 本进程的窗口要到前台了：浮条（文件对话框搜索栏）先收掉。
-         * 前台钩子带 SKIPOWNPROCESS，收不到"本进程窗口变前台"，不主动收就会一直挂着。 */
-        try { FileDialogBar?.HideForOwnWindow(); }
-        catch (Exception ex) { CoreLog.Swallow(ex, "显示主窗口前收起浮条"); }
-
         _dispatcher.BeginInvoke(() =>
         {
+            /* 浮条（文件对话框搜索栏）先收掉。
+             * 前台钩子带 SKIPOWNPROCESS，收不到"本进程窗口变前台"，不主动收就会一直挂着。
+             *
+             * ★ 2026-11-30：这一句原来在方法最外层（Dispatcher.BeginInvoke 之前）。
+             * 而 ShowMainWindow 会被 SingleInstance 的唤醒线程（Core\SingleInstance.cs 里的裸 Thread）
+             * 调用 —— 等于后台线程直接去碰 FileDialogBarWindow 的 Visibility / QueryBox / 窗口句柄，
+             * 抛的正是事件日志里那个 `InvalidOperationException: 调用线程无法访问此对象`。
+             * 当时只是被外面那层 catch 吞成"浮条收不掉"的静默失效；少一层 catch 就是整个进程速死。
+             * 归位到 UI 线程：它本来只该在 UI 线程跑。 */
+            try { FileDialogBar?.HideForOwnWindow(); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "显示主窗口前收起浮条"); }
+
             if (_main == null)
             {
                 _main = new MainWindow(this);
@@ -245,11 +252,48 @@ public sealed partial class AppHost
         }
     }
 
+    /// <summary>
+    /// 作废当前 Qbar 窗口（切「面板材质」后调用）。
+    ///
+    /// 分层 / 非分层是**建 HWND 时定死**的（WPF 的 AllowsTransparency 运行期改不了），
+    /// 而默认主题要求非分层（系统亚克力）、液态磨砂要求分层（底板要真透）。
+    /// 所以切主题只能"关掉重建"，下次唤出就是新材质。
+    /// </summary>
+    public void InvalidateQbarWindow()
+    {
+        QbarWindow? w = _qbar;
+        if (w == null) return;
+        /* 顺序讲究：先收起（它会顺带把液态磨砂的玻璃层藏掉），再关窗。
+         * 关失败**不能**把字段清掉 —— 清了就等于丢了一个还活着的窗口，
+         * 它带着自己的玻璃层继续留在屏幕上，用户看到的就是"两个 Qbar 叠在一起"
+         * （2026-11-30 现场）。 */
+        try { w.HideQbar(); } catch (Exception ex) { CoreLog.Swallow(ex, "作废 Qbar 前先收起"); }
+        try
+        {
+            w.Close();
+            _qbar = null;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("作废 Qbar 窗口失败（保留引用，避免留下孤儿窗口）：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 设置页改了「液态磨砂」参数时调一下：正开着的 Qbar 立刻按新参数重画。
+    ///
+    /// 窗口没开着就什么都不做 —— 下次唤起时 <c>EnsureGlass</c> 会重新读一遍设置，
+    /// 所以"改了设置 → 唤起 Qbar"这条路本来也生效；这里补的是"Qbar 正开着"那条。
+    /// </summary>
+    public void RefreshQbarGlass() => _qbar?.RefreshGlassAppearance();
+
     /// <summary>懒建 Qbar 窗口；关掉之后字段会被清空，下次自动重建。</summary>
     private QbarWindow EnsureQbar()
     {
         if (_qbar != null) return _qbar;
-        _qbar = new QbarWindow(this);
+        /* 「液态磨砂」主题必须建成分层窗口（WPF AllowsTransparency），默认主题必须不是 ——
+         * 两者的窗口属性互斥，所以在这里按当前主题决定，切换主题时窗口会被重建。 */
+        _qbar = new QbarWindow(this, Settings.Qbar.IsLiquid);
         _qbar.Closed += (_, _) =>
         {
             CoreLog.Info("Qbar：窗口已关闭，下次重新创建");

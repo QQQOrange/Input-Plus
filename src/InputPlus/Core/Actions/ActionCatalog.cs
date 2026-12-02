@@ -326,6 +326,9 @@ public sealed class ActionCatalog
         c.Add("tabScript", "基础", "Tab 计算 / 热字串", "把光标前的算式直接算出结果，或展开热字串", _ => ctx.RunTabScript(), shortTitle: "计算板");
         c.Add("openDocs", "基础", "使用帮助", "打开内置帮助", _ => { ctx.RequestHelp(); return true; });
         c.Add("reload", "基础", "重新加载配置", "重新读取设置并重装钩子", _ => { ctx.RequestReload(); return true; }, shortTitle: "重载");
+        /* 全局退出：走 AppHost.ExitApp（落盘 / 统计 / 卸钩子 / 关玻璃层一条龙）。
+         * 用户要的那个「Caps + Backspace」默认就绑这一条（见 SettingsStore 的默认键表）。 */
+        c.Add("appQuit", "基础", "退出软件", "直接退出 Input Plus（等同托盘 → 退出）", _ => { ctx.RequestQuit(); return true; }, shortTitle: "退出");
 
         // ---------------- 直接搜索 ----------------
         //
@@ -439,7 +442,14 @@ public sealed class ActionCatalog
         c.Add("winPin", "窗口功能", "窗口置顶 / 取消", "让当前窗口永远在最前面", _ => ctx.Windows.ToggleTopmost(), shortTitle: "置顶");
         c.Add("winTransparent", "窗口功能", "窗口透明度切换", "在几档透明度之间循环", _ => ctx.Windows.CycleOpacity(), shortTitle: "透明");
         c.Add("winMinimize", "窗口功能", "最小化窗口", "最小化当前窗口", _ => ctx.Windows.Minimize());
-        c.Add("winMaximize", "窗口功能", "最大化 / 还原", "切换最大化状态", _ => ctx.Windows.ToggleMaximize(), shortTitle: "最大化");
+        /* 2026-11-30：这两条原来是一条"最大化 / 还原（切换）"。
+         *
+         * 为什么要拆：手势「↗ 最大化」在**已经最大化**的窗口上会把它还原 ——
+         * 用户只是想画个别的手势，右上角起手带点上斜就被认成 ↗，窗口当场掉回普通状态。
+         * 手势叫"最大化"，已经最大化时正确的结果是**不动**。
+         * 真要来回切的人用下面那条 `winMaximizeToggle`（老动作，语义不变）。 */
+        c.Add("winMaximize", "窗口功能", "最大化", "把窗口最大化；已经是最大化时保持原样（不会反向还原）", _ => ctx.Windows.Maximize(), shortTitle: "最大化");
+        c.Add("winMaximizeToggle", "窗口功能", "最大化 / 还原（切换）", "已最大化就还原，否则最大化", _ => ctx.Windows.ToggleMaximize(), shortTitle: "切换最大化");
         c.Add("winClose", "窗口功能", "关闭窗口", "关闭当前窗口", _ => ctx.Windows.Close());
         c.Add("winCenter", "窗口功能", "窗口居中", "把窗口移到屏幕中央", _ => ctx.Windows.Center());
         c.Add("winSnapLeft", "窗口功能", "贴左半屏", "Win11 风格贴边", _ => ctx.Windows.Snap(SnapSide.Left));

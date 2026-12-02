@@ -102,7 +102,7 @@ internal static class ThinAcrylic
     /// </summary>
     public static Brush MaterialBrush(bool dark, bool frosted, double density, Color? panelTint)
     {
-        double d = Math.Clamp(double.IsFinite(density) ? density : 1.0, 0.3, 1.0);
+        double d = Math.Clamp(double.IsFinite(density) ? density : 1.0, InputPlus.Core.Settings.QbarOptions.MinPanelOpacity, 1.0);
 
         if (frosted)
         {

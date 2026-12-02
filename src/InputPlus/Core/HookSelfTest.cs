@@ -36,6 +36,24 @@ internal static class HookSelfTest
         sb.AppendLine($"句柄非零      : {hook.HookInstalled}");
         sb.AppendLine($"鼠标钩子      : {hook.MouseHookInstalled}");
         sb.AppendLine($"探活 ping     : {(hook.Ping() ? "有响应" : "无响应")}");
+        /* ★ 2026-12-02：以前这里只有"句柄非零=True"就等于通过，而句柄在系统
+         * 摘钩之后仍然非零。原生模式下 C# 回调压根不装，"最长回调"恒 0ms ——
+         * 一份看起来全绿、其实什么都没测的报告。现在把原生层的真实统计和
+         * 鼠标探针都打出来。 */
+        sb.AppendLine($"钩子实现      : {(hook.NativeMode ? "原生 iphook.dll（Rust）" : "C# 托管钩子")}");
+        sb.AppendLine($"钩子线程      : {hook.ThreadState}");
+        if (hook.NativeMode)
+        {
+            sb.AppendLine($"原生统计      : {NativeHook.Describe()}");
+            sb.AppendLine($"队列丢弃      : {hook.NativeDropped}");
+        }
+        bool? mouseProbe = hook.MouseSelfProbe();
+        sb.AppendLine($"鼠标探活      : " + (mouseProbe switch
+        {
+            true => "收到事件 ✓",
+            false => "收不到事件 ✗（钩子可能已被系统摘掉）",
+            _ => "注入失败（结论未知）",
+        }));
         sb.AppendLine();
 
         int total = 0;
@@ -52,11 +70,24 @@ internal static class HookSelfTest
             total += (int)delta;
             sb.AppendLine($"第 {round} 轮：注入前={before} 注入后={after} 增量={delta}" +
                           $"  探活={(hook.Ping() ? "有响应" : "无响应")}" +
-                          $"  最长回调={hook.MaxCallbackCostMs:F0}ms");
+                          $"  最长回调={hook.MaxCallbackCostMs:F2}ms" +
+                          (hook.NativeMode ? $"（原生平均 {hook.NativeAvgCallbackUs:F2}us）" : ""));
         }
 
         sb.AppendLine();
         sb.AppendLine(total > 0 ? "结论：钩子能收到按键 ✓" : "结论：钩子收不到任何按键 ✗");
+
+        /* 顺手验一次"原地重装"这条路：它是钩子被系统摘掉之后唯一的兜底，
+         * 以前没有任何一条自检能证明它还通。（只在原生模式下有意义。） */
+        if (hook.NativeMode && NativeHook.IsActive)
+        {
+            bool rearmPosted = NativeHook.Rearm();
+            Thread.Sleep(200);
+            sb.AppendLine();
+            sb.AppendLine($"原地重装      : {(rearmPosted ? "已投递 ✓" : "投不进 ✗")}  累计 {NativeHook.Rearms()} 次");
+            sb.AppendLine($"重装后状态    : 运行中={NativeHook.IsActive} 事件={NativeHook.EventCount()} 丢弃={NativeHook.Dropped()}");
+            sb.AppendLine($"原生统计(终)  : {NativeHook.Describe()}");
+        }
         if (total == 0)
         {
             sb.AppendLine();

@@ -41,11 +41,36 @@ public static class ForegroundFiles
 
     private static CancellationTokenSource? _inflightCts;
 
-    private static IntPtr _anchorHwnd;
+    /* ★ 锚点三个字段**不走 Gate**（v1.7.39）。
+     *
+     * 为什么：`AnchorHwnd` 是「点击那一刻」在**界面线程**上读的，而 Gate 的另一半
+     * 由后台扫描线程持有 —— 扫描线程里那句 `File.Exists(记住的路径)` 撞上
+     * 掉线的网络盘 / 睡眠的移动硬盘时能卡十几秒到几分钟（SMB 超时）。
+     * 也就是说：一次慢 IO 就能让"点菜单里那一条"变成"界面线程卡死"，
+     * 用户看到的是整个软件不响应、鼠标左右键点哪都没反应
+     * （2026-11-30 现场：附加菜单 → 打开文件所在位置 → 卡住，日志停在
+     *  `动作：attachMenu` 之后再无任何一行）。
+     *
+     * 锚点本来就是"三个小值 + 一个时间戳"，用 Interlocked / Volatile 读就够了，
+     * 完全没有必要为它去抢一把会被 IO 拖住的锁。 */
+    private static long _anchorHwndBits;
 
     private static int _anchorPid;
 
     private static long _anchorAtMs;
+
+    /* 菜单关掉之后**再留 5 秒**的那份锚点（v1.7.39）。
+     *
+     * 为什么需要第二份：点击 → 菜单关闭 → 动作在后台起跑，这三步之间有几十毫秒的空档，
+     * 而 `EndSession` 就在"关闭"这一拍把锚点清零了。清得太干净，后台那条动作
+     * 只能回头去问 `GetForegroundWindow()` —— 那时前台往往还是我们自己的菜单窗口，
+     * 认出来的永远是 InputPlus.exe。留一份带时间戳的副本，既不怕这个空档，
+     * 又不会把过期句柄一直供着。 */
+    private static long _lastAnchorHwndBits;
+
+    private static int _lastAnchorPid;
+
+    private static long _lastAnchorAtMs;
 
     /* 降级链第 ③ 条：同一个程序上次识别到的是哪个文件。
      *
@@ -64,13 +89,39 @@ public static class ForegroundFiles
     /// </summary>
     public static IntPtr AnchorHwnd
     {
-        get { lock (Gate) return _anchorHwnd; }
+        /* 无锁读（见字段那段的注释）：界面线程上读锚点这条路**不许**等任何锁。 */
+        get { return (IntPtr)Interlocked.Read(ref _anchorHwndBits); }
     }
 
     /// <summary>锚点窗口的进程号（0 = 没有锚点）。</summary>
     public static int AnchorPid
     {
-        get { lock (Gate) return _anchorPid; }
+        get { return Volatile.Read(ref _anchorPid); }
+    }
+
+    /// <summary>
+    /// 现在该按哪个窗口识别（v1.7.39）。
+    ///
+    /// 顺序：会话锚点（菜单还开着）→ 5 秒内的"上一份锚点"（菜单刚关、动作刚起跑）
+    /// → 真·前台窗口。三步全部无锁，界面线程上调用是微秒级。
+    /// </summary>
+    public static bool TryGetAnchor(out IntPtr hwnd, out int pid)
+    {
+        long now = Environment.TickCount64;
+
+        hwnd = (IntPtr)Interlocked.Read(ref _anchorHwndBits);
+        pid = Volatile.Read(ref _anchorPid);
+        if (hwnd != IntPtr.Zero && now - Volatile.Read(ref _anchorAtMs) <= AnchorTtlMs) return true;
+
+        hwnd = (IntPtr)Interlocked.Read(ref _lastAnchorHwndBits);
+        pid = Volatile.Read(ref _lastAnchorPid);
+        if (hwnd != IntPtr.Zero && now - Volatile.Read(ref _lastAnchorAtMs) <= AnchorTtlMs) return true;
+
+        hwnd = SafeForegroundWindow();
+        pid = 0;
+        if (hwnd == IntPtr.Zero) return false;
+        try { NativeMethods.GetWindowThreadProcessId(hwnd, out uint live); pid = (int)live; } catch { }
+        return true;
     }
 
     /// <summary>当前缓存（菜单拼装时读它决定星标是不是实心）。</summary>
@@ -99,36 +150,32 @@ public static class ForegroundFiles
     /// </summary>
     public static void BeginSession(IntPtr hwnd, int pid)
     {
-        lock (Gate)
-        {
-            bool same = hwnd == _anchorHwnd && pid == _anchorPid;
-            _anchorHwnd = hwnd;
-            _anchorPid = pid;
-            _anchorAtMs = Environment.TickCount64;
+        IntPtr previous = (IntPtr)Interlocked.Exchange(ref _anchorHwndBits, hwnd.ToInt64());
+        int previousPid = Interlocked.Exchange(ref _anchorPid, pid);
+        Interlocked.Exchange(ref _anchorAtMs, Environment.TickCount64);
 
-            /* 同一窗口再弹一次菜单（用户连按两下中键）：缓存留着，正好用得上。
-             * 换了窗口就把旧结果丢掉，免得把上一个程序的文件当成这个程序的。 */
-            if (!same) _last = null;
-        }
+        /* 同一窗口再弹一次菜单（用户连按两下中键）：缓存留着，正好用得上。
+         * 换了窗口就把旧结果丢掉，免得把上一个程序的文件当成这个程序的。 */
+        if (previous == hwnd && previousPid == pid) return;
+
+        lock (Gate) { _last = null; }
     }
 
-    /// <summary>菜单关掉了：锚点作废，但**结果**留着 —— 800ms 内用户可能又开一次菜单。</summary>
+    /// <summary>
+    /// 菜单关掉了：会话锚点作废，但**结果**留着 —— 800ms 内用户可能又开一次菜单；
+    /// 锚点本身也留一份 5 秒的副本，给"点击之后才在后台起跑"的那条动作用
+    /// （见 <see cref="TryGetAnchor"/>）。
+    /// </summary>
     public static void EndSession()
     {
-        lock (Gate)
-        {
-            _anchorHwnd = IntPtr.Zero;
-            _anchorPid = 0;
-            _anchorAtMs = 0;
-        }
-    }
+        IntPtr hwnd = (IntPtr)Interlocked.Exchange(ref _anchorHwndBits, 0);
+        int pid = Interlocked.Exchange(ref _anchorPid, 0);
+        Interlocked.Exchange(ref _anchorAtMs, 0);
 
-    /// <summary>锚点还活着吗（菜单可能还开着）。</summary>
-    private static bool AnchorAlive(out IntPtr hwnd)
-    {
-        hwnd = _anchorHwnd;
-        if (hwnd == IntPtr.Zero) return false;
-        return Environment.TickCount64 - _anchorAtMs <= AnchorTtlMs;
+        if (hwnd == IntPtr.Zero) return;
+        Interlocked.Exchange(ref _lastAnchorHwndBits, hwnd.ToInt64());
+        Interlocked.Exchange(ref _lastAnchorPid, pid);
+        Interlocked.Exchange(ref _lastAnchorAtMs, Environment.TickCount64);
     }
 
     /// <summary>
@@ -139,23 +186,25 @@ public static class ForegroundFiles
     /// </summary>
     public static Task<ForegroundFileResult> GetOrRefreshAsync(CancellationToken ct = default)
     {
-        IntPtr hwnd;
-        int pid;
+        TryGetAnchor(out IntPtr hwnd, out int pid);
+        return GetOrRefreshAsync(hwnd, pid, ct);
+    }
 
+    /// <summary>
+    /// 同上，但**锚点由调用方给**（v1.7.39）。
+    ///
+    /// 为什么需要这个重载：点击之后动作是在后台线程上跑起来的，那时会话锚点
+    /// 可能已经被 `EndSession` 清掉。让调用方在点击那一拍把窗口句柄抄下来、
+    /// 后台拿着它来问，识别对象就不会随"菜单关没关"漂移。
+    /// </summary>
+    public static Task<ForegroundFileResult> GetOrRefreshAsync(IntPtr hwnd, int pid, CancellationToken ct = default)
+    {
         lock (Gate)
         {
-            if (!AnchorAlive(out hwnd))
+            if (hwnd == IntPtr.Zero)
             {
                 hwnd = SafeForegroundWindow();
-                NativeMethods.GetWindowThreadProcessId(hwnd, out uint live);
-                pid = (int)live;
-                _anchorHwnd = hwnd;
-                _anchorPid = pid;
-                _anchorAtMs = Environment.TickCount64;
-            }
-            else
-            {
-                pid = _anchorPid;
+                try { NativeMethods.GetWindowThreadProcessId(hwnd, out uint live); pid = (int)live; } catch { pid = 0; }
             }
 
             ForegroundFile? cached = _last;
@@ -163,7 +212,9 @@ public static class ForegroundFiles
                 && (DateTime.Now - cached.At).TotalMilliseconds <= FreshMs)
                 return Task.FromResult(ForegroundFileResult.Ok(cached));
 
-            /* 一次只允许一个在飞：连点两下合并成同一个 Task。 */
+            /* 一次只允许一个在飞：连点两下合并成同一个 Task。
+             * 注意这里只比"有没有在飞"，不再看锚点 —— 连点两下要的是同一份结果，
+             * 而第一个请求的锚点就是用户真正在看的那一个。 */
             if (_inflight != null && !_inflight.IsCompleted) return _inflight;
 
             _inflightCts?.Dispose();
@@ -255,20 +306,28 @@ public static class ForegroundFiles
     /// <summary>
     /// 这个进程上次认出来的、**现在还在**的文件（最新的优先）。
     /// 只认同一个 pid，避免"重开程序后 pid 复用了别人的记录"。
+    ///
+    /// ★ I/O 一定在锁**外面**（v1.7.39）：`File.Exists` 撞上掉线的网络盘能卡十几秒，
+    /// 而在锁里卡就等于把所有抢这把锁的线程一起拖死 —— 其中包括界面线程
+    /// （菜单点击路径读锚点）。这里先拷一份候选出来，再逐条验。
     /// </summary>
     internal static ForegroundFile? RememberedFor(int pid)
     {
+        var candidates = new List<ForegroundFile>(8);
         lock (Gate)
         {
             foreach (var pair in History)
             {
                 foreach (ForegroundFile f in pair.Value)
                 {
-                    if (f.Pid != pid) continue;
-                    try { if (!File.Exists(f.Path)) continue; } catch { continue; }
-                    return f;
+                    if (f.Pid == pid) candidates.Add(f);
                 }
             }
+        }
+
+        foreach (ForegroundFile f in candidates)
+        {
+            try { if (File.Exists(f.Path)) return f; } catch { }
         }
         return null;
     }
@@ -282,11 +341,14 @@ public static class ForegroundFiles
             _inflight = null;
             _inflightCts?.Dispose();
             _inflightCts = null;
-            _anchorHwnd = IntPtr.Zero;
-            _anchorPid = 0;
-            _anchorAtMs = 0;
             History.Clear();
         }
+        Interlocked.Exchange(ref _anchorHwndBits, 0);
+        Interlocked.Exchange(ref _anchorPid, 0);
+        Interlocked.Exchange(ref _anchorAtMs, 0);
+        Interlocked.Exchange(ref _lastAnchorHwndBits, 0);
+        Interlocked.Exchange(ref _lastAnchorPid, 0);
+        Interlocked.Exchange(ref _lastAnchorAtMs, 0);
         ScanOverrideForTest = null;
     }
 

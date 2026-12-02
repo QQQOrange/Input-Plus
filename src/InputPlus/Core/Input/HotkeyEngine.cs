@@ -152,7 +152,25 @@ public sealed partial class HotkeyEngine : IDisposable
     private bool _triggerHeld;
     /* 由界面线程的计时器写、钩子线程读，必须 volatile：
      * 否则切层那一刻钩子可能仍读到旧值，把这个键按"未进层"放行。 */
-    private volatile bool _layerActive;    // 已进入层模式（超过 HoldMs）
+    private volatile bool _layerActiveField;    // 已进入层模式（超过 HoldMs）
+
+    /// <summary>
+    /// 是否已进入层模式。做成属性是为了在**变化时**重推原生钩子的吞键表 ——
+    /// 层一换，该吞的键整个变了（层内绑定全不同）。
+    ///
+    /// 推表走异步（<see cref="ScheduleSwallowTablePush"/>）：这里的 setter 有可能
+    /// 在钩子回调路径上被触发，不能在那儿遍历绑定。
+    /// </summary>
+    private bool _layerActive
+    {
+        get => _layerActiveField;
+        set
+        {
+            if (_layerActiveField == value) return;
+            _layerActiveField = value;
+            ScheduleSwallowTablePush();
+        }
+    }
     private bool _usedCombo;               // 层内触发过绑定
     private bool _usedOtherKey;            // 层内按过未绑定的键
     private bool _tapHandled;              // 短按动作是否已触发（超时那一刻触发）
@@ -375,6 +393,27 @@ public sealed partial class HotkeyEngine : IDisposable
         lock (_remapGate) _gestureLastTick.Clear();   // 双击判定作废，避免跨会话误触发
     }
 
+    /// <summary>
+    /// 钩子被重装之后的复位（订阅 <see cref="KeyboardHook.Rearmed"/>，跑在钩子线程上）。
+    ///
+    /// 只做两件事，都很窄：
+    ///   1) 清 <c>_physDown</c> —— 旧钩子摘掉前按下、没抬起的键，在新钩子里不该还"按着"；
+    ///   2) 让 <see cref="ResetTriggerState"/> 收拾触发键会话。
+    ///
+    /// 第 1 步必须自己做：<see cref="ResetTriggerState"/> 在没有活动会话时会直接早退
+    /// （`!_triggerHeld && !_layerActive && 没有挂起的改键 && 没有修饰键` → return），
+    /// 而"没有活动会话 + 表里有残留"恰好就是重装后最需要清理的那种情况。
+    /// </summary>
+    private void OnHookRearmed()
+    {
+        try
+        {
+            _physDown.Clear();
+            ResetTriggerState("钩子重装");
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "钩子重装后复位"); }
+    }
+
     /// <summary>是否正处于某个触发键的按住状态。</summary>
     public bool IsTriggerHeld => _triggerHeld || _remoteTriggerHeld;
 
@@ -534,6 +573,7 @@ public sealed partial class HotkeyEngine : IDisposable
         _settings = settings;
         _invoke = invoke;
         _hook.KeyEvent += OnKeyEvent;
+        _hook.Rearmed += OnHookRearmed;
         _hook.MouseButtonEvent += OnMouseButton;
         _hook.WheelEvent += OnWheel;
         /* 回调异常时的兜底决策：处于层语义就吞掉，别把按键漏给前台。
@@ -548,7 +588,19 @@ public sealed partial class HotkeyEngine : IDisposable
     /// </param>
     public void Start(bool installHook = true)
     {
-        if (installHook) _hook.Start();
+        if (installHook)
+        {
+            _hook.Start();
+
+            /* 原生模式：启动时**先推一次**吞键表。此刻没进过层，表里只有触发键。
+             * 不推的话连 CapsLock / Tab / 右 Alt 都不会被吞 —— 层内绑定更无从谈起。
+             * 这里直接同步调，不走 _queue：启动阶段不在钩子线程上，而且队列可能还没转起来。 */
+            if (_hook.NativeMode)
+            {
+                try { PushSwallowTableToNative(); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "启动时推吞键表"); }
+            }
+        }
         StartHoldTimer();
 
         if (!installHook)
@@ -974,6 +1026,16 @@ public sealed partial class HotkeyEngine : IDisposable
     /// <summary>钩子静默多久后启用兜底（毫秒）。</summary>
     public const int RawFallbackQuietMs = 10000;
 
+    /// <summary>
+    /// "钩子漏键"要连续持续这么久才算数（毫秒）。
+    ///
+    /// 为什么不是"漏几个"：钩子和 Raw Input 是两条线程，Raw Input 往往先到；
+    /// 泵线程 2ms 一拍，被调度挤一下就会晚几毫秒 —— 按"个数"判会把这种正常抖动
+    /// 判成"钩子被摘"，进而弹提示 + 切 Raw Input（2026-12-02 17:24:30 现场）。
+    /// 按"持续时间"判：真被摘掉的钩子永远不动，1 秒足够把它和抖动分开。
+    /// </summary>
+    public const int MissedGraceMs = 1000;
+
     private long _lastHookSample;
     private long _hookSeenAtMs;
     private long _rawFedCount;
@@ -989,8 +1051,23 @@ public sealed partial class HotkeyEngine : IDisposable
     /// <summary>现在是不是靠 Raw Input 在喂热键（诊断用）。</summary>
     public bool RawFallbackActive { get; private set; }
 
-    /// <summary>连续漏掉的按键数（钩子没看到、Raw Input 看到了）。</summary>
+    /// <summary>连续漏掉的按键数（钩子没看到、Raw Input 看到了）。只用于日志。</summary>
     private int _missedStreak;
+
+    /// <summary>
+    /// 第一次"Raw Input 有键、钩子计数没动"的时刻（TickCount64）。0 = 没有漏。
+    ///
+    /// ★ 为什么需要它（2026-12-02 17:24:30 现场）：钩子和 Raw Input 是**两条线程**。
+    /// 钩子回调把事件塞进无锁环，泵线程每 2ms 才把它取出来并 `++` 计数；
+    /// 而 Raw Input 的事件直接进界面线程。用户隔一会儿回来敲第一串键时，
+    /// 完全可能 3 个 Raw Input 事件都在泵 drain 之前到达 ——
+    /// 旧判据"连漏 3 个"当场成立，于是弹「键盘钩子 10 秒没收到按键」并切 Raw Input，
+    /// 而 18ms 后计数就追上来了（日志里能看到"已尝试重装→键盘钩子恢复"）。
+    ///
+    /// 所以判据从"漏了几个"改成"**连续漏了多久**"：泵线程再怎么被挤，
+    /// 也不会连续 1 秒都拿不到一次调度；真被摘掉的钩子则是永远不动。
+    /// </summary>
+    private long _missedSinceMs;
 
     /// <summary>兜底一共喂了多少个按键（诊断用）。</summary>
     public long RawFallbackCount => Interlocked.Read(ref _rawFedCount);
@@ -1033,8 +1110,17 @@ public sealed partial class HotkeyEngine : IDisposable
         /* 先数「钩子漏掉了几个键」：偶尔漏一个键是正常的（钩子被摘的那一刻、
          * 注入事件被上游钩子吃掉一次），连续漏掉 3 个才说明它真的不在链上了。
          * 以前单个键就接管，启动期一次误判就会把热键切到「吞不掉」的模式。 */
-        if (hookCount == _lastHookSample) Interlocked.Increment(ref _missedStreak);
-        else _missedStreak = 0;
+        /* 先看这一拍钩子计数有没有动：动了就清账；没动就记下"从什么时候开始漏"。 */
+        if (hookCount == _lastHookSample)
+        {
+            Interlocked.Increment(ref _missedStreak);
+            if (_missedSinceMs == 0) _missedSinceMs = nowMs;
+        }
+        else
+        {
+            _missedStreak = 0;
+            _missedSinceMs = 0;
+        }
 
         bool usable = ShouldUseRawFallback(hookCount, _lastHookSample, _hookSeenAtMs, nowMs,
                                            out bool hookJustMoved);
@@ -1048,15 +1134,22 @@ public sealed partial class HotkeyEngine : IDisposable
             _hookSeenAtMs = nowMs;
             _lastHookSample = hookCount;
             _missedStreak = 0;
+            _missedSinceMs = 0;
             if (RawFallbackActive)
             {
                 CoreLog.Info("键盘钩子恢复，热键交还给它");
                 RawFallbackActive = false;
+                KeyboardHook.TraceNote($"raw-fallback OFF: 钩子恢复，hookCount={hookCount}");
             }
             return false;
         }
 
-        if (!usable || _missedStreak < 3)
+        /* 「漏了多久」而不是「漏了几个」（2026-12-02 修）：泵线程 2ms 一拍，
+         * Raw Input 直接进界面线程 —— 用户隔一会儿回来的第一串键很容易跑到泵前面，
+         * 旧判据"连漏 3 个"当场成立，弹「键盘钩子 10 秒没收到按键」。
+         * 真被摘掉的钩子是**永远**不动，多等这 1 秒不损失什么。 */
+        long missedFor = _missedSinceMs == 0 ? 0 : nowMs - _missedSinceMs;
+        if (!usable || missedFor < MissedGraceMs)
         {
             _lastHookSample = hookCount;
             return false;
@@ -1069,6 +1162,12 @@ public sealed partial class HotkeyEngine : IDisposable
             RawFallbackActive = true;
             CoreLog.Warn($"键盘钩子已经 {RawFallbackQuietMs / 1000} 秒没收到任何按键，改由 Raw Input 触发热键" +
                          "（远程桌面 / 注入输入时是正常的）");
+            /* 明文留痕：用户看到"改用 Raw Input"提示的这一刻，把当时的数字写下来 ——
+             * 加密日志里翻不到，而这几个数就能分出"真被摘"还是"判据误伤"。 */
+            KeyboardHook.TraceNote(
+                $"raw-fallback ON: hookCount={hookCount} lastSample={_lastHookSample} " +
+                $"missed={_missedStreak} missedForMs={nowMs - _missedSinceMs} quietMs={nowMs - _hookSeenAtMs} " +
+                $"native={HookNativeMode} installed={HookInstalled}");
 
             /* 光靠 Raw Input 只能"触发"，**吞不掉**按键 —— 用户按住触发键时，
              * 前台会继续收到这个键（长按 Tab 就一直跳焦点）。
@@ -1084,7 +1183,7 @@ public sealed partial class HotkeyEngine : IDisposable
         }
 
         Interlocked.Increment(ref _rawFedCount);
-        OnKeyEvent(vk, down, injected: false);
+        OnKeyEvent(vk, down, injectLevel: -1);
         return true;
     }
 
@@ -1162,6 +1261,9 @@ public sealed partial class HotkeyEngine : IDisposable
     /// <summary>钩子句柄是否非零（诊断用）。</summary>
     public bool HookInstalled => _hook.HookInstalled;
 
+    /// <summary>键盘钩子当前是否由 iphook.dll（原生）接管。诊断/日志用。</summary>
+    public bool HookNativeMode => _hook.NativeMode;
+
     /// <summary>本进程当前有没有在装钩子（宿主模式下为 false）。</summary>
     public bool HookOwned => _hook.IsRunning;
 
@@ -1232,7 +1334,7 @@ public sealed partial class HotkeyEngine : IDisposable
     public MacroPlayer? MacroPlayer { get; set; }
 
     /// <summary>直接喂一个按键给状态机（不经过真实钩子），用于自检。</summary>
-    public bool SimulateKey(int vk, bool down) => OnKeyEvent(vk, down, injected: false);
+    public bool SimulateKey(int vk, bool down) => OnKeyEvent(vk, down, injectLevel: -1);
 
     /// <summary>
     /// 仅供自检 / 探针：把注入的按键也当作真实按键处理。

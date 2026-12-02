@@ -953,7 +953,10 @@ public static partial class SelfTest
         CheckEqual("笔尖接在采样点后面", withTail.Count, 2);
         CheckEqual("笔尖坐标就是光标坐标", $"{(int)withTail[^1].X},{(int)withTail[^1].Y}", "0,12");
         live.Add(0, 20);
-        CheckEqual("收下新采样点后笔尖清掉、不重复画", live.Build().Count, 2);
+        /* 画用点列是 1px 门槛（WG2 PathView 的口径），所以这三个点都会进画面，
+         * 再经 ≤128 点的一轮切角 → 5 个点。 */
+        CheckEqual("收下新采样点后笔尖清掉、不重复画", live.Build().Count, 6);
+        CheckEqual("末尾就是新采样点", $"{(int)live.Build()[^1].X},{(int)live.Build()[^1].Y}", "0,20");
         live.Add(20, 20);
         /* 照抄 WG2：≤128 点恒定切角，没有开关。这一笔只有 3 个点，切完会变多。 */
         Check("采样点会自动切角（≤128 点恒定平滑）",

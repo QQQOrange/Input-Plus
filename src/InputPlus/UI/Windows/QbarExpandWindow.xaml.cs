@@ -195,7 +195,12 @@ public partial class QbarExpandWindow : Window, IComponentConnector
 					TimeKey = TimeOf(qbarSearchHit.Day, today)
 				});
 			}
-			((DispatcherObject)this).Dispatcher.Invoke((Action)(() =>
+			/* ★ 2026-11-30：这里原来是**同步** Invoke —— 后台搜索线程会一直阻塞，
+			 * 等界面线程把结果画完才继续。界面忙的时候，搜索结果显示得越来越慢，
+			 * 而且 UI 与线程池之间形成了"互相等"的结构（极端情况下就是一次僵死）。
+			 * 下面本来就有 `seq == _seq` 的代次校验，天然允许丢帧：
+			 * 改成 BeginInvoke 投递即走，过期结果到了自然被那个判断丢掉。 */
+			((DispatcherObject)this).Dispatcher.BeginInvoke((Action)(() =>
 			{
 				if (seq == _seq)
 				{

@@ -158,6 +158,21 @@ public sealed partial class AppHost
             /* 用户已经明确要离开管理员模式：下次再提权时重新提示一遍边界。 */
             Core.App.ElevationNotice.ResetForTest();
             CoreLog.Warn("用户选择以普通权限重启（" + detail + "）");
+
+            /* 等到新进程真拿到单实例锁再退。理由和 RestartSelfForHookRecovery 一样：
+             * 我们的退出链（网盘同步 / 索引 / UIA·COM）要 4~7 秒，新进程等不到就会
+             * 自己退掉，接着我们也退完 —— 用户看到的是"点了重启，程序就没了"。
+             * 2026-11-30 14:05 的自动退出就是这个形状。 */
+            if (!WaitHandover(TimeSpan.FromSeconds(25)))
+            {
+                Core.ElevationHelper.CancelMediumRestartOnce();
+                CoreLog.Warn("新进程没有接手（25 秒内没拿到单实例锁）：取消这次重启，继续以当前权限运行");
+                ReviveAfterFailedRestart(previousRunAsAdmin);
+                Notify(Loc.T("重启没成功，已取消：程序继续运行"));
+                return false;
+            }
+            CoreLog.Info("新进程已接手单实例锁，旧进程退出");
+
             _dispatcher.BeginInvoke(() => ExitApp());
             return true;
         }

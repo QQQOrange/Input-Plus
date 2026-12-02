@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -70,7 +70,9 @@ public sealed partial class GestureOverlayWindow : Window
     private bool _firstPaintPending;
 
     /// <summary>重绘最小间隔（<c>B/X.cs:119</c>：距上次画满 16ms 才重来一次）。</summary>
-    private const int PaintIntervalMs = 16;
+    /* 重绘节流原来是 16ms。WG2 的轨迹是「每个点都重建几何」（A/U.cs 的 A(int) 里直接调 F()），
+     * 没有节流；这里照抄 —— 换来的是线头永远贴着手，不会出现「一段一段跳」。 */
+    private const int PaintIntervalMs = 0;
 
     /* ── 「空一帧再藏」─────────────────────────────────────────────
      *
@@ -187,6 +189,18 @@ public sealed partial class GestureOverlayWindow : Window
 
         byte A(double factor)
             => (byte)Math.Clamp(Math.Round(color.A * factor * opacity), 0, 255);
+
+        /* 三支笔的线帽 / 转角照抄 WG2 的 PathView.xaml.cs（以及 A/U.cs 里的 GDI+ Pen）：
+         *   StartLineCap = Round, EndLineCap = Round, LineJoin = Round。
+         * WG2 的圆看起来是圆的，这三行占一半功劳；我们之前用的是 WPF 默认
+         * （平头 + 尖角 Miter），20px 一个采样点，每个拐角都露棱 —— 画圆就成了
+         * "一段段线段拼起来"。 */
+        foreach (System.Windows.Shapes.Path path in new[] { Trail, TrailBorder, TrailShadow })
+        {
+            path.StrokeStartLineCap = PenLineCap.Round;
+            path.StrokeEndLineCap = PenLineCap.Round;
+            path.StrokeLineJoin = PenLineJoin.Round;
+        }
 
         TrailMainSet(color, A(1.0), width);
         TrailBorder.Stroke = new SolidColorBrush(Color.FromArgb(A(0.75), 0xFF, 0xFF, 0xFF));

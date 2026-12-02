@@ -44,6 +44,152 @@ public sealed partial class HotkeyEngine
         return false;
     }
 
+    // ─────────────────────── 原生钩子的吞键表 ───────────────────────
+
+    /// <summary>
+    /// 组合键 → 原生吞键表的 16 位修饰键掩码（bit1=Ctrl bit2=Shift bit4=Alt bit8=Win）。
+    ///
+    /// 掩码的语义是"**在这一态下**才吞"：
+    ///   caps_a            → 0x0001（只在没按修饰键时吞）
+    ///   caps_ctrl_k       → 0x0002（只在按住 Ctrl 时吞）
+    ///   caps_ctrl_shift_k → 0x0008（Ctrl+Shift 的修饰键位值 = 1|2 = 3，1&lt;&lt;3）
+    ///   caps_lalt_q       → 0x0010（Alt 的位值 = 4，1&lt;&lt;4）
+    /// 解析不出来 → 0xFFFF（整键都吞：宁可多吞，也不能把按键漏给前台）。
+    /// </summary>
+    internal static int SwallowMaskForCombo(string combo)
+    {
+        var parsed = KeyName.ParseCombo(combo);
+        if (parsed is not { Key.Length: > 0 } p) return 0xFFFF;
+        return 1 << ((int)p.Mods & 0xF);
+    }
+
+    private int _swallowPushBusy;
+
+    /// <summary>
+    /// 排一次"重推吞键表"。**必须异步** —— 调用点有的在钩子回调路径上
+    /// （`_layerActive` 的 setter 就可能由 `KeyEvents` 触发），在那里遍历几十条绑定
+    /// 会把回调拖长，正是这套原生钩子要躲开的东西。
+    ///
+    /// 用 `_swallowPushBusy` 去重：连续进层/退层只排一次，表总是按**最新状态**重算。
+    /// </summary>
+    private void ScheduleSwallowTablePush()
+    {
+        if (!_hook.NativeMode)
+        {
+            return;
+        }
+        if (Interlocked.Exchange(ref _swallowPushBusy, 1) == 1)
+        {
+            return;
+        }
+        try
+        {
+            _queue.Post(() =>
+            {
+                Interlocked.Exchange(ref _swallowPushBusy, 0);
+                try { PushSwallowTableToNative(); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "推吞键表"); }
+            });
+        }
+        catch (Exception ex)
+        {
+            Interlocked.Exchange(ref _swallowPushBusy, 0);
+            CoreLog.Swallow(ex, "排吞键表");
+        }
+    }
+
+    /// <summary>
+    /// 把"当前状态下要吞哪些键"编成表推给原生钩子。
+    ///
+    /// 表 = 触发键 ∪ 当前层绑定的键 ∪ 当前层的子层键。
+    ///
+    /// 原生模式下 C# 的 `KeyEvent` 返回值**被忽略**，这张表就是唯一的吞键依据 ——
+    /// 漏一个键就会漏给前台（按 Caps+A，前台照样收到 a）。所以宁可多算几个，
+    /// 也不能少：多吞的后果是"某个键失灵"，少吞的后果是"屏幕上多出一个字母"。
+    /// </summary>
+    private void PushSwallowTableToNative()
+    {
+        if (!_hook.NativeMode)
+        {
+            return;
+        }
+
+        var s = _settings();
+
+        /* 收集 vk → 修饰键掩码。
+         *
+         * 掩码的位约定与原生层一致：1=Ctrl 2=Shift 4=Alt 8=Win（就是 KeyModifiers 的值）。
+         * 为什么不能只收 vk：层里绑了 `caps_a` 之后，按 Ctrl+A 会被一起吞掉 ——
+         * 用户看到的是"进了层，Ctrl+C / Ctrl+V 全没了"。AutoHotkey 的热键表
+         * 本来就是 vk × 修饰键 的二维结构，这里补上同一维度。 */
+        var masks = new Dictionary<int, int>();
+
+        void Add(string name, int mask)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return;
+            int? vk = KeyName.VkOf(name);
+            if (vk is not (> 0 and <= 255)) return;
+            masks[vk.Value] = masks.TryGetValue(vk.Value, out int old) ? (old | mask) : mask;
+        }
+
+        // 1) 触发键本身一定要吞（而且不看修饰键）：否则 CapsLock 会真切大小写、Tab 会真跳焦点
+        foreach (var t in s.Triggers)
+        {
+            Add(t.Key, 0xFFFF);
+        }
+
+        // 2) 当前层的绑定键：按组合键自带的修饰键决定"哪一态吞"
+        if (_layerActive)
+        {
+            var layer = s.Layers.FirstOrDefault(l => l.Id == _activeLayer);
+            if (layer != null)
+            {
+                foreach (var b in layer.Keys)
+                {
+                    string combo = b?.Combo ?? "";
+                    if (combo.Length == 0) continue;
+
+                    var parsed = KeyName.ParseCombo(combo);
+                    if (parsed is { Key.Length: > 0 } p)
+                    {
+                        /* 组合键带修饰键：只吞那一态。
+                         * 例：caps_ctrl_k → 只吞"按住 Ctrl 时的 K"，裸 K 放行。 */
+                        Add(p.Key, SwallowMaskForCombo(combo));
+                    }
+                    else
+                    {
+                        /* 解析不出来（旧数据 / 特殊写法）：退回"整键都吞"，
+                         * 宁可多吞一个也不要漏给前台。 */
+                        int at = combo.LastIndexOf('_');
+                        Add(at >= 0 ? combo[(at + 1)..] : combo, 0xFFFF);
+                    }
+                }
+
+                // 子层键是"前缀"，必须无条件吞
+                foreach (var sub in layer.EffectiveSubLayers)
+                {
+                    if (!string.IsNullOrWhiteSpace(sub.Key) && !sub.Key.Contains('_'))
+                    {
+                        Add(sub.Key, 0xFFFF);
+                    }
+                }
+            }
+        }
+
+        NativeHook.PushSwallowTable(masks, enable: true);
+
+        /* 明文留痕：排查"触发键没被吞"时，要同时看到**名字**和**解析结果** ——
+         * 只有 vk 列表的话，分不清"配置里没有这个名字"和"名字解析不出来"。
+         * 顺带把设置整体的形状打出来：实测运行实例里 Triggers 只有 1 条，
+         * 而磁盘配置有 3 条，得先分清是"设置不完整"还是"字段被过滤"。 */
+        var layerShapes = string.Join("|", s.Layers.Take(4).Select(l => $"L{l.Id}:{l.Keys.Count}k"));
+        KeyboardHook.TraceNote(
+            $"swallow-table: triggers={s.Triggers.Count}[{string.Join(",", s.Triggers.Select(t => t.Key))}] " +
+            $"layers={s.Layers.Count}[{layerShapes}] " +
+            $"vks=[{string.Join(",", masks.Select(kv => "0x" + kv.Key.ToString("X2") + ":0x" + kv.Value.ToString("X4")))}] " +
+            $"layerActive={_layerActive} activeLayer={_activeLayer}");
+    }
+
     /// <summary>拼"子层键 + 修饰键 + 键"的 combo ID。</summary>
     private static string ComboForSubLayer(string subKey, KeyModifiers mods, string keyName)
         => KeyName.BuildComboEx(mods, subKey + "_" + keyName);

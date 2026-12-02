@@ -238,7 +238,19 @@ public static class WindowService
             if (SetForegroundWindow(hwnd)) return true;
 
             BringWindowToTop(hwnd);
-            ShowWindowAsync(hwnd, SW_RESTORE);
+
+            /* ★ 只对**最小化**的窗口做 SW_RESTORE；最大化的窗口一个字都别碰。
+             *
+             * 为什么：`SW_RESTORE` 的语义是"还原成普通窗口"—— 对一个最大化的窗口调用它，
+             * 结果就是**取消最大化**。而这里的目的只是"抢前台"，跟窗口大小毫无关系。
+             *
+             * 2026-11-30 现场（用户连续触发右上角「通知」手势）：
+             *   第一次触发时目标窗口就是前台，第 228 行直接 return，一切正常；
+             *   第二次触发时焦点已经被通知中心抢走，SetForegroundWindow 失败，
+             *   于是掉到这条兜底路径 —— 一句无条件的 SW_RESTORE 就把用户最大化的
+             *   窗口打回了普通窗口。用户看到的是"触发通知，窗口自己缩小了"，
+             *   而动作本身跟窗口状态没有任何关系。 */
+            if (IsIconic(hwnd)) ShowWindowAsync(hwnd, SW_RESTORE);
             return SetForegroundWindow(hwnd);
         }
         catch
@@ -315,6 +327,41 @@ public static class WindowService
     public static bool ForegroundIs(IntPtr hwnd) =>
         hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd;
 
+    /// <summary>
+    /// "够用就好"的抢前台：**只调一次 SetForegroundWindow，绝不 AttachThreadInput**（v1.7.53）。
+    ///
+    /// 为什么单独做一条：<see cref="ForceForeground"/> 的第二级会把**我们线程的输入队列**
+    /// 和前台程序的挂在一起再抢。前台是 Electron/WPS 这类正忙的程序时，
+    /// `AttachThreadInput` 本身就能卡几秒；而那几秒里两边线程共享输入队列，
+    /// **键盘和鼠标一起停**——现场就是「在 DeepSeekRuntime 里唤出附加菜单，
+    /// 接下来几秒所有按键都没反应」。
+    ///
+    /// 这条只碰一次 API：成功就拿到键盘焦点（Esc/数字键可用），
+    /// 失败就认了（菜单照样能用鼠标点、点外面也照样收），**绝不拿输入队列去换焦点**。
+    /// </summary>
+    public static bool SetForegroundSimple(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+        if (GetForegroundWindow() == hwnd) return true;
+        try { if (SetForegroundWindow(hwnd) && GetForegroundWindow() == hwnd) return true; }
+        catch { }
+
+        /* 前台锁拒绝时的第二条（v1.7.56）：SwitchToThisWindow。
+         *
+         * 它就是 Alt+Tab 走的那条系统路径：**不合并输入队列**、不需要 AttachThreadInput，
+         * 后台进程也能用。现场「打开文件所在位置」资源管理器是开出来了，但排在
+         * DeepSeekRuntime 后面 —— 用户眼里就是"根本没打开"。 */
+        try
+        {
+            SwitchToThisWindow(hwnd, true);
+            return GetForegroundWindow() == hwnd;
+        }
+        catch { return false; }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern void SwitchToThisWindow(IntPtr hwnd, bool altTab);
+
     /// <summary>临时把前台锁定超时置 0 抢焦点，随后还原（最后手段）。</summary>
     private static readonly object ForegroundUnlockGate = new();
 
@@ -378,6 +425,19 @@ public static class WindowService
     {
         if (hwnd == IntPtr.Zero) return;
         ShowWindowAsync(hwnd, IsZoomed(hwnd) ? SW_RESTORE : 3 /*SW_MAXIMIZE*/);
+    }
+
+    /// <summary>
+    /// 只最大化：已经最大化的窗口**保持原样**。
+    ///
+    /// 和 <see cref="ToggleMaximize"/> 的区别只有一行，但语义完全不同：
+    /// 手势"最大化"要的是"把它最大化"，不是"反过来"。误触时前者无副作用，
+    /// 后者会把用户正在用的最大化窗口打回普通窗口。
+    /// </summary>
+    public static void MaximizeOnly(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || IsZoomed(hwnd)) return;
+        ShowWindowAsync(hwnd, 3 /*SW_MAXIMIZE*/);
     }
 
     public static void Close(IntPtr hwnd)
@@ -619,10 +679,65 @@ public static class WindowService
     /// 这个方法是**同步**的（in-proc 那条最多等 3 秒），调用方负责放到后台线程，
     /// 并在 5 秒没返回时给"网络位置无响应"的提示。
     /// </summary>
+    /// <summary>
+    /// 「打开位置」的单飞闸。
+    ///
+    /// 为什么必须有：这条路径里有一步是**不可取消**的 shell COM 调用
+    /// （`SHOpenFolderAndSelectItems` / `SHParseDisplayName`）。调用方 3 秒后会放弃，
+    /// 但那条 STA 线程还卡在 shell 里出不来 —— 每点一次就多一条。连点几次之后
+    /// 系统里攒着一堆阻塞在 COM 里的线程，资源被吃掉，表现就是"鼠标点不动、
+    /// 过很久才缓过来"（2026-11-30 现场：附加菜单「打开文件位置」连点）。
+    /// 这里只放行一次，后来的直接返回提示，不再往 shell 里塞新请求。
+    ///
+    /// ★ v1.7.40：闸门改成**带过期的租约**。老实现是一个 <c>int</c>，
+    /// 只有 <c>finally</c> 能清 —— 而这条链里偏偏有"永远不返回"的 shell 调用。
+    /// 一旦撞上，这个标记就永远是 1：之后每次点「打开文件位置」都只得到
+    /// "上一次还没结束"，功能**整个会话**都不再工作（用户说的"根本不生效"）。
+    /// 租约到期（默认 20 秒）自动放行，最坏情况是"这次又卡住一次"，不会砖化会话。
+    /// </summary>
+    private static long _revealLeaseUntilTicks;
+
+    /// <summary>租约时长：超过它还没回来，就允许下一次尝试（不再无限期挡住）。</summary>
+    private const int RevealLeaseMs = 20_000;
+
     public static RevealOutcome RevealInForeground(string path, bool openFolderOnly)
     {
+        long now = Environment.TickCount64;
+        long until = Interlocked.Read(ref _revealLeaseUntilTicks);
+        if (until != 0 && now < until)
+            return new RevealOutcome(false, false, true, "", "", "上一次「打开位置」还没结束");
+
+        /* 0 = 没有租约。<c>TickCount64</c> 是可回绕的毫秒数，0 恰好只在启动那一拍出现，
+         * 这里用"到期时间 + 1"当占位，躲开那个边界。 */
+        Interlocked.Exchange(ref _revealLeaseUntilTicks, now + RevealLeaseMs + 1);
+        try { return RevealInForegroundCore(path, openFolderOnly); }
+        finally { Interlocked.Exchange(ref _revealLeaseUntilTicks, 0); }
+    }
+
+    private static RevealOutcome RevealInForegroundCore(string path, bool openFolderOnly)
+    {
         RevealTarget target;
-        try { target = RevealPath.Plan(path, openFolderOnly); }
+        try
+        {
+            /* ★ 路径探测加**硬超时**。
+             *
+             * `RevealPath.Plan` 里是一串同步的 File.Exists / Directory.Exists /
+             * GetFileAttributes —— 在本地盘上是微秒级，但目标落在**网络位置 / 掉线的
+             * 映射盘 / 睡眠中的移动硬盘**时，每一个调用都可能卡住十几秒（SMB 超时）。
+             *
+             * 2026-11-30 现场：附加菜单点「打开文件位置」之后整整 11 秒没有任何日志，
+             * 紧接着就是「键盘钩子已经 10 秒没收到任何按键」—— 低级钩子回调一旦被
+             * 拖过系统阈值（默认 300ms）就会被静默摘掉，用户看到的是"鼠标左右键失灵"。
+             * 调用方当时把整段放进了 Task.Run，但 Task.Run 只保证"不占 UI 线程"，
+             * 挡不住这种同步 IO 把一条线程连同钩子状态一起拖死。
+             *
+             * 1.5 秒足够覆盖任何健康的本地路径；超时就直接判"不可达"，
+             * 绝不为了打开一个文件夹把输入系统搭进去。 */
+            var plan = Task.Run(() => RevealPath.Plan(path, openFolderOnly));
+            if (!plan.Wait(1500))
+                return new RevealOutcome(false, false, true, "", "", "解析路径超时（网络位置或睡眠中的磁盘？）");
+            target = plan.Result;
+        }
         catch (Exception ex)
         {
             CoreLog.Swallow(ex, "打开位置：解析路径");
@@ -680,10 +795,24 @@ public static class WindowService
 
             if (!ok) continue;
 
-            /* 置前仍然交给原来那套异步等待：explorer 冷启动要几百毫秒，
-             * 在这里同步等会把调用方（动作队列 / 后台线程）堵住。 */
-            string leaf = RevealPath.LeafOf(target.Select ? target.Path : target.Folder);
-            Task.Run(() => WaitAndActivateFolder(before, leaf));
+            /* ★ v1.7.58：**"调用返回成功"不等于"窗口真的开了"**。
+             *
+             * 现场：提权时走 `Shell.Application` / 中继，`TryStartMediumRaw` 只要把命令
+             * 写进管道就返回 true；中继那头没执行、或者 explorer 在提权上下文里被系统
+             * 直接丢掉，都表现为"结果=OK，但一个窗口都没有"。
+             * 这里等 1.2 秒看有没有**新的**资源管理器窗口；没有就判这条通道失败，
+             * 继续下一条（下一条是直接起 explorer —— 提权下窗口会带高完整性，但至少看得见）。 */
+            string expectLeaf = RevealPath.LeafOf(target.Select ? target.Path : target.Folder);
+            bool appeared = WaitForNewExplorerWindow(before, expectLeaf, 1200);
+            if (!appeared)
+            {
+                lastWhy = "通道返回成功，但 1.2 秒内没有出现新的资源管理器窗口";
+                CoreLog.Warn($"[打开位置] {RevealStrategy.Name(channel)} 返回成功但没窗口，换下一条");
+                continue;
+            }
+
+            /* 置前这件事不再做轮询（v1.7.57 删掉了，它就是冻结源）；窗口开出来就够了。 */
+            CoreLog.Info("[打开位置] 已发出：" + argumentLine);
 
             CoreLog.Info($"[打开位置] 通道 {RevealStrategy.Name(channel)}（提权={(elevated ? "是" : "否")}）" +
                          $"目录={target.Folder} 选中={(target.Select ? target.Path : "否")}" +
@@ -693,6 +822,43 @@ public static class WindowService
 
         CoreLog.Warn($"[打开位置] 三条通道全部失败：{lastWhy}");
         return new RevealOutcome(false, true, target.WentUp, target.Folder, "", lastWhy);
+    }
+
+    /// <summary>当前有几扇资源管理器窗口（不抛异常）。</summary>
+    internal static int ExplorerWindowCount()
+    {
+        try { return SnapshotExplorerWindows().Count; }
+        catch { return 0; }
+    }
+
+    /// <summary>等窗口数超过 <paramref name="baseline"/>（最多 <paramref name="timeoutMs"/> 毫秒）。</summary>
+    internal static bool WaitExplorerWindowCountAbove(int baseline, int timeoutMs)
+    {
+        long until = Environment.TickCount64 + Math.Max(0, timeoutMs);
+        while (true)
+        {
+            if (ExplorerWindowCount() > baseline) return true;
+            if (Environment.TickCount64 >= until) return false;
+            try { System.Threading.Thread.Sleep(60); } catch { return false; }
+        }
+    }
+
+    /// <summary>等一个新出现的资源管理器窗口（最多 <paramref name="timeoutMs"/> 毫秒）。</summary>
+    private static bool WaitForNewExplorerWindow(HashSet<IntPtr> before, string leaf, int timeoutMs)
+    {
+        long until = Environment.TickCount64 + Math.Max(0, timeoutMs);
+        while (true)
+        {
+            try
+            {
+                foreach (IntPtr h in SnapshotExplorerWindows())
+                    if (!before.Contains(h)) return true;
+            }
+            catch { }
+
+            if (Environment.TickCount64 >= until) return false;
+            try { System.Threading.Thread.Sleep(60); } catch { return false; }
+        }
     }
 
     /// <summary>
@@ -792,31 +958,45 @@ public static class WindowService
     ///   · <b>复用已有窗口</b>：explorer 把现成的窗口导航到新路径（不开新窗），
     ///     此时按标题里的文件夹名认人 —— 认不出就**不动**，
     ///     宁可没置前，也不要切到不相干的窗口上。
+    ///
+    /// ── ★ v1.7.40：这曾经是一台**抢前台的绞肉机** ──────────────────
+    ///
+    /// 现场（用户原话）：「点了『打开文件位置』之后，**鼠标就失灵，一段时间后才好**」。
+    ///
+    /// 老实现是 `while (3 秒内) { 每 70ms 试一次; 每 4 轮 ForceForeground(allowUnlockTimeout: true) }`：
+    ///   · 3 秒里最多 40 多轮，每轮都 `EnumWindows` + 逐个跨进程 `GetWindowText` 再 `SetForegroundWindow`；
+    ///   · 每第 4 轮还会**临时把全局的「前台锁定超时」改成 0**，然后广播
+    ///     `WM_SETTINGCHANGE` 给桌面上每一个窗口（`ForceForegroundUnlocking`）；
+    ///   · 于是这几秒里桌面一直在被改名/被广播/被换前台 —— 用户这时候点任何东西，
+    ///     焦点都在动，点击落到刚被换走/换来的窗口上，看起来就是**鼠标死了**。
+    ///
+    /// 现在：**只试 3 次**，间隔递增（120 / 240 / 480ms，总共不到 1 秒），
+    /// 一次都不碰全局设置；而且**用户手正按着鼠标键时干脆不抢** ——
+    /// 他要的是点东西，不是让我们的资源管理器窗口蹦到前面来。
+    /// 置前失败只记一行日志：Explorer 自己起来已经把结果给用户了。
     /// </summary>
     private static void WaitAndActivateFolder(HashSet<IntPtr> before, string leaf, int timeoutMs = 3000)
     {
-        long deadline = Environment.TickCount64 + timeoutMs;
+        int[] delays = { 120, 240, 480 };
         int tries = 0;
         bool warnedNewWindow = false;
+        long deadline = Environment.TickCount64 + timeoutMs;
 
-        /* 两种目标（新窗口 / 复用的窗口）都**在循环里重试**。
-         *
-         * 曾经只在循环结束后做一次标题匹配 —— 结果很看运气：
-         * explorer 正忙的时候那一次 SetForegroundWindow 被拒，就彻底放弃了，
-         * 用户看到的就是"有时在前台、有时在后台"。
-         *
-         * 另外 ForceForeground(allowUnlockTimeout: true) 会临时改全局的前台锁定
-         * 超时并广播 WM_SETTINGCHANGE，代价明显，不能每 70ms 试一次：
-         * 前几轮用普通方式，之后每 4 轮才动一次"强制解锁"。 */
-        while (Environment.TickCount64 < deadline)
+        foreach (int delay in delays)
         {
+            if (Environment.TickCount64 >= deadline) break;
+            Thread.Sleep(delay);
+
+            /* 用户正在点东西（任意鼠标键按着）：这一拍**绝不**换前台。
+             * 换前台会把他的点击从"他要点的那个窗口"上挪走 —— 手感上就是鼠标失灵。 */
+            if (IsAnyMouseButtonDown()) return;
+
             tries++;
-            bool hard = tries % 4 == 0;
 
             foreach (var h in SnapshotExplorerWindows())
             {
                 if (before.Contains(h)) continue;
-                if (ForceForeground(h, allowUnlockTimeout: hard))
+                if (SetForegroundSimple(h))      // v1.7.54：只调一次，绝不 AttachThreadInput
                 {
                     CoreLog.Info($"[打开文件夹] 新窗口已置前（0x{h.ToInt64():X}，第 {tries} 次尝试）");
                     return;
@@ -835,15 +1015,13 @@ public static class WindowService
                     if (!string.Equals(w.ClassName, ExplorerWindowClass, StringComparison.OrdinalIgnoreCase))
                         continue;
                     if (!w.Title.Contains(leaf, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (ForceForeground(w.Handle, allowUnlockTimeout: hard))
+                    if (SetForegroundSimple(w.Handle))
                     {
                         CoreLog.Info($"[打开文件夹] 复用窗口已置前：{w.Title}（第 {tries} 次尝试）");
                         return;
                     }
                 }
             }
-
-            Thread.Sleep(70);
         }
 
         var titles = EnumerateTopLevel()
@@ -851,8 +1029,21 @@ public static class WindowService
             .Select(w => w.Title)
             .ToList();
 
-        CoreLog.Warn($"[打开文件夹] 没能置前（{timeoutMs}ms 内试了 {tries} 次；" +
+        CoreLog.Warn($"[打开文件夹] 没能置前（试了 {tries} 次；" +
                      $"现有资源管理器窗口：{(titles.Count == 0 ? "无" : string.Join(" | ", titles))}）");
+    }
+
+    /// <summary>
+    /// 任意鼠标键此刻是不是按着（左/右/中）。
+    ///
+    /// 用在"抢前台"这种会动焦点地方：用户手按着键的时候换前台，
+    /// 他这一下点击就落到别的窗口上了。
+    /// </summary>
+    private static bool IsAnyMouseButtonDown()
+    {
+        static bool Down(int vk)
+            => (InputPlus.Core.Interop.NativeMethods.GetAsyncKeyState(vk) & 0x8000) != 0;
+        try { return Down(0x01) || Down(0x02) || Down(0x04); } catch { return false; }
     }
 
     // ================= 打开网址 / 文件，并把目标窗口带到前台 =================
@@ -961,7 +1152,7 @@ public static class WindowService
                     loggedNew = true;
                     CoreLog.Info($"[打开{kindName}] 新窗口出现：{w.Display}（{w.ExeName}）");
                 }
-                if (ForceForeground(w.Handle, allowUnlockTimeout: hard))
+                if (SetForegroundSimple(w.Handle))
                 {
                     CoreLog.Info($"[打开{kindName}] 新窗口已置前（{w.Display}，第 {tries} 次尝试）");
                     return;
@@ -977,7 +1168,7 @@ public static class WindowService
                 foreach (var w in windows)
                 {
                     if (!SameExeName(w.ExeName, expectedName)) continue;
-                    if (ForceForeground(w.Handle, allowUnlockTimeout: hard))
+                    if (SetForegroundSimple(w.Handle))
                     {
                         CoreLog.Info($"[打开{kindName}] 复用窗口已置前：{w.Display}（第 {tries} 次尝试）");
                         return;

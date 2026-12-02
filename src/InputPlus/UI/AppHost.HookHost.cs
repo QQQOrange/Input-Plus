@@ -28,9 +28,6 @@ public sealed partial class AppHost
     /// <summary>钩子自检连续失败次数。</summary>
     private int _probeFailures;
 
-    /// <summary>自动重启正在进行的标记（探针与流量两条路可能同时进来，只放行一次）。</summary>
-    private int _restartInFlight;
-
     /// <summary>本次运行是否已经尝试过"重启自己救钩子"。</summary>
     private bool _selfRestartTried;
 
@@ -118,6 +115,9 @@ public sealed partial class AppHost
     /// <summary>已经重装过几次（一场会话最多两次，避免无限重装刷日志）。</summary>
     private int _hookHeals;
 
+    /// <summary>流量对比的单飞闸：同一时刻只允许一轮，且那一轮在后台线程。</summary>
+    private int _hookTrafficBusy;
+
     /// <summary>
     /// 按流量比对，发现"钩子已经被系统摘掉"就重装。
     ///
@@ -135,8 +135,33 @@ public sealed partial class AppHost
         {
             Interval = TimeSpan.FromSeconds(3),
         };
-        _hookWatch.Tick += (_, _) => CheckHookTraffic();
+        _hookWatch.Tick += (_, _) => PumpHookTraffic();
         _hookWatch.Start();
+    }
+
+    /// <summary>
+    /// 把「流量对比」这一轮丢到后台线程去跑 —— **界面线程只负责踢一脚**。
+    ///
+    /// ★ 这是另一个"无端卡一下"的现场来源，2026-11-30 修。
+    /// 原来 Tick 里直接调 <see cref="CheckHookTraffic"/>，而它这条路往下会走到：
+    ///   · <c>Engine.RestartHook()</c> —— 卸载 + 重装低级钩子，内部还要 Join 等钩子线程，最坏 3 秒；
+    ///   · <c>_hookHost.Kill()</c> + <c>Engine.Start(installHook: true)</c> —— 杀进程再装钩子；
+    ///   · <c>SendHookHostCommand("REHOOK")</c> —— 管道写。
+    /// 这些全跑在 DispatcherTimer（也就是界面线程）上，于是"判定钩子被摘"的那一刻，
+    /// 整个界面冻住几秒 —— 用户看到的是"软件无端卡一下"，而且越是在打字/调参数时越明显。
+    ///
+    /// 现在：Tick 只做一次 CAS 就返回（纳秒级），重活在后台跑，同一时刻只允许一轮。
+    /// <see cref="Notify"/> 内部会把 Toast 调度回界面线程，从后台调用是安全的。
+    /// </summary>
+    private void PumpHookTraffic()
+    {
+        if (Interlocked.CompareExchange(ref _hookTrafficBusy, 1, 0) != 0) return;
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            try { CheckHookTraffic(); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "钩子流量检查"); }
+            finally { Interlocked.Exchange(ref _hookTrafficBusy, 0); }
+        });
     }
 
     /// <summary>
@@ -185,111 +210,43 @@ public sealed partial class AppHost
     }
 
     /// <summary>
-    /// 钩子在这个进程里救不回来时，重启自己。
+    /// 【已永久停用】历史入口：钩子救不回来时"重启自己"。
     ///
-    /// 背景（实测）：同一个时刻，跑了几分钟的主进程里新装的钩子一个事件都收不到，
-    /// 而新起一个进程装的钩子立刻就能收到 —— 这是进程级的故障，进程内怎么重装都没用。
-    /// 用户看到的现象是"长按 Tab 一直跳焦点"（兜底能触发但吞不掉按键）。
+    /// ★ 2026-11-30 硬闸：方法体只剩一条日志，**永远不启动新进程、不退出本进程**。
     ///
-    /// 约束：
-    ///   · 只在普通运行时做（诊断/自检模式绝不重启）；
-    ///   · 每次运行最多一次，且 15 分钟内不重复（用数据目录里的时间戳文件防抖），
-    ///     否则一旦环境持续异常就会无限重启。
+    /// 为什么整个拔掉而不是调参：用户的原话是"经常在我调整参数的时候自动重启，
+    /// 一定要彻底断绝"。而这类"自愈式重启"的判据（钩子一段时间收不到键）本身就会误报 ——
+    /// 管理员权限、安全软件、远程桌面、一次系统卡顿、甚至用户切走一会儿，
+    /// 都能让"钩子失效"成立。判错的代价是**用户正在编辑的设置/手势/脚本直接消失**，
+    /// 这个代价换不回"热键马上能用"，所以判断权一律交回用户。
+    ///
+    /// 钩子真坏了有兜底：探针分支会把热键切给 Raw Input；
+    /// 真要换权限/重启，设置页有明确的「以普通权限重启」按钮 —— 由用户按，不由程序猜。
     /// </summary>
     private void RestartSelfForHookRecovery(bool force = false)
     {
-        try
+        CoreLog.Warn("拒绝了「自动重启以恢复钩子」的请求：本版本不会自行重启进程"
+            + (force ? "（force 也不例外）" : ""));
+    }
+
+    /// <summary>
+    /// 等新进程真正接手（拿到单实例互斥体）。
+    ///
+    /// 为什么不"拉起就退"：本程序的退出链（网盘同步 / Rust 索引 / UIA·COM 收尾）
+    /// 实测要 4~7 秒，而新进程启动后立刻抢互斥体、默认只等 1.2 秒 ——
+    /// 判成"已有实例"就自己退掉，紧接着旧进程退完，**两个都没了**。
+    /// 2026-11-30 14:05 的现场：新进程 14:05:17 退出，旧进程 14:05:21 才退完，
+    /// 用户看到的就是"软件莫名其妙自己关了、托盘也没了"。
+    /// </summary>
+    private static bool WaitHandover(TimeSpan budget)
+    {
+        long deadline = Environment.TickCount64 + (long)budget.TotalMilliseconds;
+        while (Environment.TickCount64 < deadline)
         {
-            if (Core.CliFlags.IsDiagnostic(Environment.GetCommandLineArgs().Skip(1)))
-            {
-                CoreLog.Warn("诊断模式下不自动重启（避免打断诊断）");
-                return;
-            }
-
-            /* 用户正在某个对话框里（录手势、各种确认框）就先别动：自动重启会把
-             * 没保存的东西一起收掉 —— 2026-11-29 现场就是"刚录完一条手势、
-             * 还没点保存，窗口没了"。等它关掉，下一轮探针再来；
-             * 用户自己点「以普通权限重启」（force）不受这条限制。 */
-            if (!force && AnyOwnedDialogOpen())
-            {
-                CoreLog.Warn("钩子需要以普通权限重启，但当前有对话框开着：等它关掉再试");
-                SetProbeInterval(TimeSpan.FromSeconds(5));
-                return;
-            }
-
-            /* 两条触发路径（探针失败 / 流量漏键）可能同时进来，只放行一次。 */
-            if (Interlocked.Exchange(ref _restartInFlight, 1) != 0) return;
-
-            string stamp = System.IO.Path.Combine(Core.AppPaths.DataDir, "hook-self-restart.txt");
-            if (!force) try
-            {
-                if (System.IO.File.Exists(stamp) &&
-                    DateTime.Now - System.IO.File.GetLastWriteTime(stamp) < TimeSpan.FromMinutes(15))
-                {
-                    CoreLog.Warn("15 分钟内已经自动重启过一次，这次不再重启（避免循环）");
-                    return;
-                }
-                System.IO.File.WriteAllText(stamp, DateTime.Now.ToString("O"));
-            }
-            catch { /* 写不了时间戳就不做防抖，按"本次运行最多一次"限制 */ }
-
-            /* 过了上面所有闸门才算"这一次真的去重启"：被对话框挡下来那次不算，
-             * 下一轮探针还要能再来。 */
-            _selfRestartTried = true;
-
-            var exe = Environment.ProcessPath;
-            if (string.IsNullOrEmpty(exe)) return;
-
-            var args = string.Join(" ", Environment.GetCommandLineArgs().Skip(1));
-            CoreLog.Warn($"键盘钩子已失效且无法在进程内恢复，自动重启程序以恢复（{exe} {args}）");
-
-            var psi = new System.Diagnostics.ProcessStartInfo(exe)
-            {
-                UseShellExecute = false,
-                WorkingDirectory = AppContext.BaseDirectory,
-            };
-
-            /* 管理员权限下钩子反复装不上：必须真正降低完整性级别重启。
-             * 直接 Process.Start 只会继承当前管理员令牌，CLP_SKIP_ELEVATE
-             * 只是阻止新进程再次提权，并不能降权。交给普通权限的 explorer 拉起，
-             * 并带 --noelevate，避免新进程按设置再次 UAC。 */
-            bool wasElevated = Core.ElevationHelper.IsElevated;
-            if (wasElevated)
-            {
-                string? shellExe = Environment.ProcessPath;
-                if (string.IsNullOrEmpty(shellExe)) return;
-
-                /* ⚠ 以前这里是
-                 *     Process.Start("explorer.exe", $"\"{shellExe}\" --noelevate")
-                 * —— explorer.exe 只认"要打开的那一个对象"，后面那颗 `--noelevate`
-                 * 它当成第二个路径去解析，解析不出来就打开默认文件夹（**文档**），
-                 * 目标程序根本没起来；紧接着这边已经 ExitApp()。用户看到的就是
-                 * "软件莫名其妙自己退出了，还弹出文档文件夹"（2026-11-29 现场）。
-                 *
-                 * 现在参数改成落地一次性标记（新进程启动时自己读，见 ElevationHelper），
-                 * explorer 只负责把 exe 干净地拉起来；拿不到新进程就**绝不退出** ——
-                 * 钩子坏着也比整个程序没了强。 */
-                try { SingleInstance.Release(); } catch { }
-                Core.ElevationHelper.RequestMediumRestartOnce();
-                if (!Core.App.HookHostLauncher.TryLaunchViaExplorer(shellExe, out string detail))
-                {
-                    Core.ElevationHelper.CancelMediumRestartOnce();
-                    CoreLog.Warn($"以普通权限重启失败（{detail}）：继续以当前权限运行，钩子失效期间热键靠 Raw Input 触发");
-                    Notify(Loc.T("键盘钩子失效了，热键暂时用不了：可以继续用，也可以稍后重启程序恢复"));
-                    return;
-                }
-                CoreLog.Warn($"当前是管理员权限：{detail}（下一次启动按普通权限跑）");
-                _dispatcher.BeginInvoke(() => ExitApp());
-                return;
-            }
-
-            foreach (var a in Environment.GetCommandLineArgs().Skip(1)) psi.ArgumentList.Add(a);
-            try { SingleInstance.Release(); } catch { }
-            System.Diagnostics.Process.Start(psi);
-
-            _dispatcher.BeginInvoke(() => ExitApp());
+            if (SingleInstance.IsHeldByAnotherProcess()) return true;
+            Thread.Sleep(200);
         }
-        catch (Exception ex) { CoreLog.Warn("自动重启失败：" + ex.Message); }
+        return SingleInstance.IsHeldByAnotherProcess();
     }
 
     /// <summary>
@@ -320,8 +277,23 @@ public sealed partial class AppHost
     /// 启动钩子宿主进程并等它 READY（最多 2.5 秒）。
     /// 详见 <see cref="Core.HookHost"/>：宿主是最小进程，不受本进程 GC 停顿影响。
     /// </summary>
-    /// <summary>给宿主发一条管理命令（宿主连上来后按序写入）。</summary>
-    private void SendHookHostCommand(string command) => _hookHostCommands.Enqueue(command);
+    /// <summary>发给宿主的管理命令（CAPTURE 1/0 之类）队列里最多留这么多条。</summary>
+    /// <remarks>
+    /// 为什么要有上限：注入是**每按一次键**都要下沉的，一旦宿主那边没在收
+    /// （连接抖动、控制线程卡住），无界队列会把命令一直吞下去，而
+    /// <c>TryForward</c> 照样返回"成功" —— 表现就是手势动作、别名回删、
+    /// 平滑滚动全部静默失效（2026-11-30 现场）。超过上限直接返回 false，
+    /// 让调用方立刻改走本进程 SendInput。
+    /// </remarks>
+    private const int HookHostCommandLimit = 32;
+
+    /// <summary>给宿主发一条管理命令（宿主连上来后按序写入）。false = 队列已堵，别再往里塞。</summary>
+    private bool SendHookHostCommand(string command)
+    {
+        if (_hookHostCommands.Count >= HookHostCommandLimit) return false;
+        _hookHostCommands.Enqueue(command);
+        return true;
+    }
 
     /// <summary>
     /// 宿主的控制通道（本进程是服务端，宿主是客户端）。
@@ -442,6 +414,9 @@ public sealed partial class AppHost
                              * 否则退出时 Kill 不掉、会留下孤儿占着管道。 */
                             var hello = line.Split('	');
                             _hookHostElevated = hello.Length > 1 && hello[1] == "1";
+                            /* 同步给注入路由：宿主同级 ⇒ 下沉没有意义（见 ElevationState.ResolveRoute）。
+                             * HELLO 正常在接上 SendLine 之前到达，这里补一次是为了宿主重启后的新身份。 */
+                            Core.App.InjectionBridge.HostElevated = _hookHostElevated == true;
                             if (hello.Length > 2 && int.TryParse(hello[2], out int hostPid) && hostPid > 0)
                             {
                                 _hookHostPid = hostPid;
@@ -494,11 +469,15 @@ public sealed partial class AppHost
                             CoreLog.Warn("钩子宿主报告：钩子没有生效，改由主进程安装");
                             hookFailed.Set();
 
-                            /* 启动阶段由 StartHookHost 立即回退，不再排队重启；
-                             * 只有宿主运行中才走权限自愈。 */
+                            /* 2026-11-30：**不再自动重启**。
+                             * 用户正在用电脑（比如拖设置页的滑杆）时窗口突然消失再出来，
+                             * 代价远大于收益；钩子没生效照样有 Raw Input 接管热键。
+                             * 要降权重启，设置里已有「以普通权限重启」这个明确入口。 */
                             if (_hookHostReady && Core.ElevationHelper.IsElevated && !_selfRestartTried)
                             {
-                                _dispatcher.BeginInvoke(() => RestartSelfForHookRecovery());
+                                _selfRestartTried = true;
+                                CoreLog.Warn("钩子宿主报告钩子没生效：热键改由 Raw Input 兜底，不自动重启");
+                                Notify(Loc.T("键盘钩子没生效：热键暂时走 Raw Input 兜底，需要时可在设置里「以普通权限重启」。"));
                             }
                             continue;
                         }
@@ -598,15 +577,19 @@ public sealed partial class AppHost
                     /* 中继模式：钩子**不**交给宿主（它看不见提升窗口的输入），
                      * 只把"发送输入"这条腿接到宿主的控制管道上。
                      * 返回值 false 是有意的：调用方据此让本进程继续装钩子。 */
+                    Core.App.InjectionBridge.HostElevated = _hookHostElevated == true;
                     Core.App.InjectionBridge.SendLine = cmd =>
                     {
-                        SendHookHostCommand(cmd);
-                        return true;
+                        /* 队列满了 = 宿主没在收，这条命令根本没交出去。
+                         * 必须如实返回 false，让 InputSender 立刻自己 SendInput ——
+                         * 返回 true 却没人执行，就是"手势触发了、功能没生效"。 */
+                        return SendHookHostCommand(cmd);
                     };
                     CoreLog.Info($"注入中继已就绪（PID={hostPidText}）："
                                  + (_hookHostElevated == false
                                      ? "宿主为普通权限，注入由它代发"
-                                     : "⚠ 宿主也是提升的，UIPI 边界与主进程相同（注入仍可用，只是没有降权）"));
+                                     : "⚠ 宿主也是提升的：与主进程同一完整性级别，"
+                                       + "注入改由本进程直接发送（不走下沉）"));
                     return false;
                 }
 
@@ -742,10 +725,39 @@ public sealed partial class AppHost
         });
     }
 
+    /// <summary>
+    /// "钩子改走 Raw Input" 的提示 —— **延迟 5 秒再决定要不要说**。
+    ///
+    /// 2026-12-02 现场两次（17:24:30 / 18:57:18）都是同一个剧本：判据触发 →
+    /// 立刻重装 → 16~18ms 后钩子就恢复了。这种抖动用户根本感觉不到，
+    /// 弹一条"键盘钩子收不到按键"只会让人以为软件坏了。真持续坏了才值得说。
+    /// </summary>
+    private void NotifyRawFallbackDeferred()
+    {
+        if (_degradedNotified) return;
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            await System.Threading.Tasks.Task.Delay(5000).ConfigureAwait(false);
+            if (!Engine.RawFallbackActive) return;      // 已经自己恢复了，别说
+            _ = _dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_degradedNotified) return;
+                _degradedNotified = true;
+                Notify(Loc.T("键盘钩子收不到按键，已改用 Raw Input 触发热键：热键能用，但被吞的键仍会传给当前程序"));
+            }));
+        });
+    }
+
     private void ProbeHookOnce(string why, bool verbose = false)
     {
         /* 宿主模式下本进程没有钩子，探针无意义。交接过程中同理。 */
         if (_hookHostReady || _hookHandover) return;
+
+        /* 探针窗口的两条基线：Raw Input 和钩子各记一份（下面 !ok 那段要用）。
+         * 刻意用局部变量而不是 _lastRawCount —— 那是 CheckHookTraffic 的账，
+         * 在这里改它会打乱那边的增量计算，把"钩子摘掉"误判成"没按键"。 */
+        long rawBase = Interlocked.Read(ref _rawKeyCount);
+        long hookBase = Engine.KeyEventCount;
 
         try
         {
@@ -770,6 +782,57 @@ public sealed partial class AppHost
                              "（前台是管理员窗口时是正常的），本次不重装");
                 return;
             }
+
+            /* ★ 注入没回声 ≠ 钩子坏了 —— 先问 Raw Input 这条独立通路（2026-12-01）。
+             *
+             * 现场：SendInput 在内核层被丢掉（火绒的输入防护），Engine.ProbeHook
+             * 于是恒返回 false。旧逻辑据此判"钩子坏了"→ 重装 → 复验还是 false →
+             * 一路走到注入熔断 + 反复重装；而钩子其实一直在正常工作，
+             * 手工按键和 Raw Input 都看得见。这是典型的"拿被掐断的信号做体检"。
+             *
+             * Raw Input 和低级钩子是完全独立的两条通路，拿它做对照才有意义：
+             *   · 钩子这两秒也收到过键   → 钩子好的，注入被挡而已，不重装
+             *   · Raw 也没收到键         → 这段时间根本没人打字，注入失败证明不了任何事
+             *   · Raw 有、钩子零         → 钩子真被摘了，才轮到下面重装
+             */
+            if (!ok)
+            {
+                long rawDelta = Interlocked.Read(ref _rawKeyCount) - rawBase;
+                long hookDelta = Engine.KeyEventCount - hookBase;
+
+                /* 明文留痕：这条判定是"用户看到'钩子没收到按键'提示"的唯一来源，
+                 * 而它的日志原来是加密的 —— 用户问"为什么老提示"时什么都看不到。
+                 * 有 --trace 时这里会写进 logs\keys-trace.log：
+                 *   ok=False inconclusive=… hookΔ=0 rawΔ=7 → 就是真没收到
+                 *   hookΔ=0 rawΔ=0 → 只是这段时间没人按键（不该提示） */
+                Core.Input.KeyboardHook.TraceNote(
+                    $"probe-fail: {why} ok={ok} inconclusive={inconclusive} " +
+                    $"hookΔ={hookDelta} rawΔ={rawDelta} failures={_probeFailures + 1} " +
+                    $"native={(Engine.HookNativeMode ? "yes" : "no")} installed={Engine.HookInstalled}");
+
+                if (hookDelta > 0)
+                {
+                    CoreLog.Info($"钩子自检没有回声，但探针期间钩子收到了 {hookDelta} 个按键：" +
+                                 $"钩子是好的，注入被挡而已，本次不重装（{why}）");
+                    _probeFailures = 0;
+                    if (!verbose && _probeTimer?.Interval != TimeSpan.FromSeconds(60))
+                        SetProbeInterval(TimeSpan.FromSeconds(60));
+                    return;
+                }
+
+                if (rawDelta == 0)
+                {
+                    CoreLog.Info($"钩子自检没有回声，探针期间 Raw Input 也没有事件：" +
+                                 $"这段时间没人按键，无法判定钩子状态，本轮不重装（{why}）");
+                    if (!verbose && _probeTimer?.Interval != TimeSpan.FromSeconds(60))
+                        SetProbeInterval(TimeSpan.FromSeconds(60));
+                    return;
+                }
+
+                CoreLog.Warn($"钩子自检失败，且 Raw Input 收到 {rawDelta} 个按键而钩子 0 个：" +
+                             $"钩子确实被摘掉了（{why}）");
+            }
+
             if (ok)
             {
                 _probeFailures = 0;
@@ -798,14 +861,20 @@ public sealed partial class AppHost
                 return;
             }
 
-            /* 管理员权限下连钩子都收不到键，而同一台机器上**普通权限**的 --hooktest 是 6/6 正常
-             * （用户实测）—— 这种情况不该再折腾重装，直接换成普通权限重启一次。
-             * 这是唯一"零操作"的自救路径：用户不用去设置里关管理员模式。 */
+            /* ★ 2026-11-30：这里**不再自动重启**。
+             *
+             * 原来的逻辑是"管理员权限下钩子收不到键 → 降权重启一次"。问题是探针本身会误判
+             * （SetWindowsHookEx 返回 0、注入键被前台窗口过滤、用户正在拖设置页的滑杆……），
+             * 一天里连着把程序重启了好几次 —— 用户正在调参数，窗口啪一下没了又出来。
+             *
+             * 而且重启并不"必要"：上面那条 Raw Input 兜底已经把热键接过去了
+             * （日志里的"改由 Raw Input 触发热键"），重装钩子也会继续按 60 秒一轮重试。
+             * 所以改成：**记录 + 提示一次**，把重启权还给用户（设置里已有「以普通权限重启」）。 */
             if (Core.ElevationHelper.IsElevated && !_selfRestartTried)
             {
-                CoreLog.Warn("管理员权限下钩子收不到按键（普通权限下同一台机器是正常的），改用普通权限重启");
-                RestartSelfForHookRecovery();
-                return;
+                _selfRestartTried = true;
+                CoreLog.Warn("管理员权限下钩子收不到按键：热键已由 Raw Input 兜底，不再自动重启（需要时请在设置里手动重启为普通权限）");
+                Notify(Loc.T("键盘钩子被系统摘掉了：热键暂时走 Raw Input 兜底。若长期不恢复，可在设置里「以普通权限重启」。"));
             }
 
             CoreLog.Warn($"钩子自检失败（{why}，连续第 {_probeFailures} 次）：收不到自己注入的按键" +
@@ -899,19 +968,27 @@ public sealed partial class AppHost
         if (_rawSinceHook < 6) return;
         if (now - _hookSilentSince < 3000) return;
 
+        /* 明文留痕（同 ProbeHookOnce 那段）：这条是"钩子被拦了"提示的前置判定。 */
+        Core.Input.KeyboardHook.TraceNote(
+            $"traffic-mismatch: rawSinceHook={_rawSinceHook} heals={_hookHeals} " +
+            $"rawΔ={rawDelta} hookΔ={hookDelta} native={(Engine.HookNativeMode ? "yes" : "no")} " +
+            $"installed={Engine.HookInstalled}");
+
         /* 只在"真实硬件按键被漏"时重装，而且一场会话最多两次：
          * 远程桌面 / 注入工具的按键根本进不了钩子，但它们不算进这里（不是物理设备）。 */
         if (_hookHeals >= 2)
         {
             /* 重装两次都救不回来。管理员模式下这基本只剩一个解释：这台机器上
-             * "提升进程装全局低级钩子"被安全软件掐了（杀软/输入法的键盘保护、
-             * 某些 EDR 都这么干）—— 进程内换多少次钩子都没用，只有真正降到
-             * 普通权限重启才能恢复。这里自动做掉，而不是让热键一直"按了没反应"。
-             * 防抖有两层：_selfRestartTried（本次运行一次）+ 15 分钟时间戳。 */
+             * "提升进程装全局低级钩子"被安全软件掐了（杀软/输入法的键盘保护、某些 EDR 都这么干）。
+             *
+             * 2026-11-30：**不再自动降权重启** —— 一天之内它把程序重启了好几次，
+             * 有两次正好发生在用户拖设置页滑杆的时候。Raw Input 已经接管热键，
+             * 要不要降权重启交给用户（设置里的「以普通权限重启」）。 */
             if (Core.ElevationHelper.IsElevated && !_selfRestartTried)
             {
-                CoreLog.Warn("管理员模式下低级键盘钩子连续漏掉物理按键（重装两次仍无效，多半被安全软件拦了提升进程的全局钩子），以普通权限自动重启");
-                _dispatcher.BeginInvoke(() => RestartSelfForHookRecovery());
+                _selfRestartTried = true;
+                CoreLog.Warn("管理员模式下键盘钩子连续漏掉物理按键（重装两次无效）：已切 Raw Input 兜底，不自动重启");
+                Notify(Loc.T("键盘钩子被拦了：热键暂时走 Raw Input 兜底，需要时可在设置里「以普通权限重启」。"));
             }
 
             _rawSinceHook = 0;

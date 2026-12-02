@@ -89,6 +89,16 @@ public sealed partial class ActionContext
     public void RequestGestureMenu(string menuId) => GestureMenuRequested?.Invoke(menuId);
     public void RequestOpenClipboardHistory() => ClipboardHistoryRequested?.Invoke();
     public void RequestReload() => ReloadRequested?.Invoke();
+
+    /// <summary>
+    /// 请求退出整个程序（托盘 → 退出那条路，会落盘/收尾）。
+    ///
+    /// 2026-12-02 加：用户要一个"全局退出"热键（Caps+Backspace）。走这条请求而不是
+    /// 在动作里直接 `Shutdown()`，是因为退出要经过 AppHost 的统一收尾
+    /// （保存设置、统计、卸载钩子、关玻璃层）。
+    /// </summary>
+    public void RequestQuit() => QuitRequested?.Invoke();
+    public event Action? QuitRequested;
     public void RequestToggleEnabled() => ToggleEnabledRequested?.Invoke();
     public void RequestScreenshot() => ScreenshotRequested?.Invoke();
 

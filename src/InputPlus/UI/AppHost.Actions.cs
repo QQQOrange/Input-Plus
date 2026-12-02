@@ -73,8 +73,19 @@ public sealed partial class AppHost
     internal static bool ShouldSuppressToast(int quietDepth, string message)
         => quietDepth > 0 && !(message ?? "").TrimStart().StartsWith('✗');
 
-    public bool InvokeAction(string action, string arg)
-    {
+    /// <summary>
+    /// 把动作排到**动作队列**上执行（v1.7.39）。
+    ///
+    /// 为什么要有这一条：附加菜单的点击回调以前是**在界面线程上**直接跑动作的
+    /// （`Closed` → `InvokeAction`）。动作只要有一处同步等待（shell、COM、网络盘），
+    /// 卡的就不只是那个按钮 —— 整个界面线程一起停，菜单窗口画不出来、也收不掉，
+    /// 用户看到的是"卡住了、鼠标左右键都没反应"（2026-11-30 现场）。
+    ///
+    /// 队列就是热键那条路用的执行线程（单线程 STA），动作在两个入口上的语义完全一致。
+    /// </summary>
+    public void PostAction(string action, string arg) => _queue.Post(() => InvokeAction(action, arg));
+
+    public bool InvokeAction(string action, string arg)    {
         _notifiedInCall = false;
 
         bool ok;

@@ -30,7 +30,7 @@ public static partial class SelfTest
             && ElevationState.RouteFor(false) == InjectionRoute.InProcess,
             $"提升={routeElevated}, 普通={routeNormal}");
 
-        /* 2. 两个"必须压过下沉"的例外。*/
+        /* 2. 三个"必须压过下沉"的例外。*/
         bool resolved =
                ElevationState.ResolveRoute(true, false, true) == InjectionRoute.HookHost      // 正常下沉
             && ElevationState.ResolveRoute(true, false, false) == InjectionRoute.InProcess    // 中继不在 → 自己发
@@ -38,6 +38,19 @@ public static partial class SelfTest
             && ElevationState.ResolveRoute(false, false, true) == InjectionRoute.InProcess;   // 本来就没提升
 
         Check("注入路由：目标提升或中继缺失时压过下沉", resolved);
+
+        /* 2b. 宿主和主进程同级（宿主也提升）时**不下沉**。
+         *
+         * 这条是 2026-11-30 现场修出来的：宿主经 ShellExecute 拉起来也是提升的，
+         * 那条控制管道一卡，下沉命令就全堆在队列里、TryForward 还报成功 ——
+         * 手势动作 / 别名回删 / 平滑滚动一起静默失效。同级下沉没有任何 UIPI 收益，
+         * 只多一条失败路径。 */
+        bool sameLevel =
+               ElevationState.ResolveRoute(true, false, true, hookHostElevated: true) == InjectionRoute.InProcess
+            && ElevationState.ResolveRoute(true, false, true, hookHostElevated: false) == InjectionRoute.HookHost
+            && ElevationState.ResolveRoute(false, false, true, hookHostElevated: false) == InjectionRoute.InProcess;
+
+        Check("注入路由：宿主与主进程同级时改由本进程直接发送", sameLevel);
 
         /* 3. 边界的定义：只有"普通权限 → 提升窗口"才注定失败。
          * 提升的我们往普通窗口发是高 → 低，UIPI 不管。 */

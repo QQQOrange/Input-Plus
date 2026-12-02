@@ -76,6 +76,9 @@ public sealed class HookWatchdog : IDisposable
     private readonly System.Windows.Threading.DispatcherTimer _timer;
     private int _failures;
 
+    /// <summary>重装单飞闸：重装跑在后台线程，同一时刻只允许一次。</summary>
+    private int _restarting;
+
     public HookWatchdog(Core.Input.HotkeyEngine engine, System.Windows.Threading.Dispatcher dispatcher,
         Action<string> notify)
     {
@@ -103,18 +106,35 @@ public sealed class HookWatchdog : IDisposable
         }
         _failures++;
         if (_failures < 2) return;
-        try
+
+        /* ★ 2026-11-30：**重装钩子绝不能在界面线程上做**。
+         *
+         * 本方法跑在 DispatcherTimer（界面线程），而 RestartHook 往下会走
+         * KeyboardHook 的 `thread.Join(3000)` —— 钩子真的挂掉时这里能把整个界面
+         * 冻住最多 3 秒，每 2 秒还探一次。用户的描述就是"软件会无端卡一下"。
+         * 重装本身不碰任何 WPF 对象，完全可以放到后台线程；界面线程只做判断就返回。
+         *
+         * 单飞闸防止上一轮还没装完又叠一轮（那会装出两个钩子）。 */
+        if (System.Threading.Interlocked.CompareExchange(ref _restarting, 1, 0) != 0) return;
+        _ = System.Threading.Tasks.Task.Run(() =>
         {
-            _engine.RestartHook();
-            RecoveryCount++;
-            _failures = 0;
-            CoreLog.Warn($"键盘钩子已自动重装（第 {RecoveryCount} 次）");
-            _notify("键盘钩子已自动恢复");
-        }
-        catch (Exception ex)
-        {
-            CoreLog.Error("恢复钩子失败", ex);
-        }
+            try
+            {
+                _engine.RestartHook();
+                RecoveryCount++;
+                CoreLog.Warn($"键盘钩子已自动重装（第 {RecoveryCount} 次）");
+                _notify("键盘钩子已自动恢复");
+            }
+            catch (Exception ex)
+            {
+                CoreLog.Error("恢复钩子失败", ex);
+            }
+            finally
+            {
+                _failures = 0;
+                System.Threading.Interlocked.Exchange(ref _restarting, 0);
+            }
+        });
     }
 
     public void Dispose() => _timer.Stop();

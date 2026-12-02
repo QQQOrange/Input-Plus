@@ -20,35 +20,73 @@ namespace InputPlus.UI;
 /// 为什么失败时**不静默**：用户明明白白点了一下按钮。什么都不发生的话，
 /// 他会以为是功能坏了；所以识别失败一律给一句人话，并给出下一步
 /// （收藏 → 手动选文件；打开位置 → 打开这个程序所在的目录）。
+///
+/// ── v1.7.39：界面线程一步都不许占 ─────────────────────────────
+///
+/// 现场（2026-11-30）：附加菜单里点「打开文件所在位置」之后，`app.log` 停在
+/// `动作：attachMenu` 一行，`%TEMP%\inputplus-favorite.log` 连 `reveal:` 都没写出来 ——
+/// 也就是说**决定还没做出来就卡住了**，紧接着整个软件不响应、鼠标左右键点哪都没反应。
+///
+/// 老代码在这条路径上有两件不该在界面线程上做的事：
+///   ① `AnchorCanHoldFile()`：取进程名要 `OpenProcess` + `QueryFullProcessImageName`；
+///   ② `ForegroundFiles.GetOrRefreshAsync()`：要抢一把和"后台扫描"共用的锁，
+///      而扫描那半边在锁里做 `File.Exists`（网络盘掉线 = 十几秒起）。
+/// 任何一件慢下来，卡的都不是"这一个按钮"，而是整个界面线程 —— 菜单窗口画不出来、
+/// 也收不掉，用户看到的当然就是"卡住了、鼠标也没反应"。
+///
+/// 现在这里只有两件事在界面线程上做：**抄下锚点句柄**（无锁）+ **派一个后台任务**。
+/// 其余（进程名、类名、扫描、路径探测、启动资源管理器）全在后台线程，
+/// 界面线程再也不会被这条链路拖住。
 /// </summary>
 public sealed partial class AppHost
 {
     /// <summary>
     /// 「收藏当前文件」：识别 → 落库 → 提示。
     ///
-    /// 连续点两下只会跑一次识别（<see cref="ForegroundFiles.GetOrRefreshAsync"/> 里
+    /// 连续点两下只会跑一次识别（<see cref="ForegroundFiles.GetOrRefreshAsync(IntPtr,int,System.Threading.CancellationToken)"/> 里
     /// 800ms 缓存 + 单飞），第二下直接命中同一份结果。
     /// </summary>
     public void BeginFavoriteForegroundFile()
     {
-        /* 桌面 / 资源管理器 / 任务栏：这不是"某个程序打开了文件"。
-         * 星标那条路不受影响（它收藏的是文件夹/桌面本身），这里只挡"收藏当前文件"。 */
-        if (!AnchorCanHoldFile())
+        /* 锚点在**调用线程**上抄走就够（无锁读），进程名/类名这类跨进程查询
+         * 全部留给后台 —— 见类注释里的 2026-11-30 现场。 */
+        IntPtr anchor;
+        int anchorPid;
+        try { ForegroundFiles.TryGetAnchor(out anchor, out anchorPid); }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "收藏当前文件：取锚点");
+            Notify(Loc.T("这里没有正在打开的文件"));
+            return;
+        }
+
+        if (anchor == IntPtr.Zero)
         {
             Notify(Loc.T("这里没有正在打开的文件"));
             return;
         }
 
-        /* 识别**同步发起**：GetOrRefreshAsync 在锁里就把"菜单弹出前的锚点"读走了，
-         * 扫描随后在后台跑。丢进 Task.Run 再调的话，锚点可能已经被
-         * OnMiddleMenuClosed 清掉 —— 那时问出来的前台是我们自己的菜单窗口，
-         * 认到的永远是 InputPlus.exe。 */
+        _ = Task.Run(() => FavoriteForegroundFileCore(anchor, anchorPid));
+    }
+
+    /// <summary>收藏那条链的后台主体。所有会碰盘/碰别人进程的事都在这里。</summary>
+    private void FavoriteForegroundFileCore(IntPtr anchor, int anchorPid)
+    {
+        /* 桌面 / 资源管理器 / 任务栏：这不是"某个程序打开了文件"。
+         * 星标那条路不受影响（它收藏的是文件夹/桌面本身），这里只挡"收藏当前文件"。 */
+        if (!CanHoldFile(anchor))
+        {
+            FavoriteTrace.Write($"favorite: 拒绝（锚点不是可能开着文件的窗口）anchor=0x{anchor.ToInt64():X}");
+            _ = _dispatcher.BeginInvoke(new Action(() => Notify(Loc.T("这里没有正在打开的文件"))));
+            return;
+        }
+
         Task<ForegroundFileResult> pending;
-        try { pending = ForegroundFiles.GetOrRefreshAsync(); }
+        try { pending = ForegroundFiles.GetOrRefreshAsync(anchor, anchorPid); }
         catch (Exception ex)
         {
             CoreLog.Error("收藏当前文件：无法发起识别", ex);
-            Notify(Loc.T("没找到它打开的文件，请手动选一个"));
+            _ = _dispatcher.BeginInvoke(new Action(() => Notify(Loc.T("没找到它打开的文件，请手动选一个"))));
             return;
         }
 
@@ -111,24 +149,53 @@ public sealed partial class AppHost
     /// </summary>
     public void BeginRevealForegroundFile()
     {
-        /* 同上：桌面上点这一条什么也不该发生（菜单里它本来就是灰的）。 */
-        if (!AnchorCanHoldFile())
+        /* ★ 这个函数跑在**界面线程**上（菜单点击 → InvokeAction → 动作）。
+         * 所以它只做三件事：抄锚点、记一行 trace、派后台任务。
+         * 任何"可能要等"的东西都不许出现在这三步里。 */
+        IntPtr anchor;
+        int anchorPid;
+        bool anchored;
+        try
         {
-            FavoriteTrace.Write($"reveal: 拒绝（锚点不是可能开着文件的窗口）anchor=0x{ActionAnchor().ToInt64():X} " +
-                                $"proc={ForegroundWatcher.ProcessNameOf(ActionAnchor())} class={WindowService.ClassNameOf(ActionAnchor())}");
+            anchored = ForegroundFiles.TryGetAnchor(out anchor, out anchorPid);
+            if (!anchored) anchor = NativeMethods.GetForegroundWindow();
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "打开位置：取锚点");
+            anchor = IntPtr.Zero;
+            anchorPid = 0;
+        }
+
+        if (anchor == IntPtr.Zero)
+        {
             Notify(Loc.T("这里没有正在打开的文件"));
             return;
         }
 
         bool folderOnly = FileLocationMode.IsOpenFolderOnly(Settings.OpenFileLocationMode);
 
-        /* 锚点必须在调用线程上就读走（扫之前的窗口/进程才是"用户在看的东西"）。 */
-        IntPtr anchor = ActionAnchor();
-        int anchorPid = PidOf(anchor);
+        /* 界面线程上只留这一条排队日志（CoreLog 是入队，不碰磁盘）。 */
+        CoreLog.Info($"[打开位置] 点击：锚点=0x{anchor.ToInt64():X} 只开目录={folderOnly}");
+
+        _ = Task.Run(() => RevealForegroundCore(anchor, anchorPid, folderOnly));
+    }
+
+    /// <summary>「打开位置」的后台主体：识别 → 决策 → 交给 <see cref="WindowService"/>。</summary>
+    private void RevealForegroundCore(IntPtr anchor, int anchorPid, bool folderOnly)
+    {
+        if (!CanHoldFile(anchor))
+        {
+            FavoriteTrace.Write($"reveal: 拒绝（锚点不是可能开着文件的窗口）anchor=0x{anchor.ToInt64():X} " +
+                                $"proc={ForegroundWatcher.ProcessNameOf(anchor)} class={WindowService.ClassNameOf(anchor)}");
+            _ = _dispatcher.BeginInvoke(new Action(() => Notify(Loc.T("这里没有正在打开的文件"))));
+            return;
+        }
+
         string anchorProc = ForegroundWatcher.ProcessNameOf(anchor);
 
         Task<ForegroundFileResult> pending;
-        try { pending = ForegroundFiles.GetOrRefreshAsync(); }
+        try { pending = ForegroundFiles.GetOrRefreshAsync(anchor, anchorPid); }
         catch (Exception ex)
         {
             CoreLog.Error("打开位置：无法发起识别", ex);
@@ -140,7 +207,18 @@ public sealed partial class AppHost
             ForegroundFileResult result;
             try
             {
-                result = await pending.ConfigureAwait(false);
+                /* 识别本身有预算（ForegroundFileProbe 内部 ~1s）。这里再加一道硬上限：
+                 * 识别再怎么卡，也不能让"点了没反应"变成"点了等一分钟"。 */
+                Task finishedScan = await Task.WhenAny(pending, Task.Delay(2500)).ConfigureAwait(false);
+                if (!ReferenceEquals(finishedScan, pending))
+                {
+                    FavoriteTrace.Write("reveal: 识别超时（2.5 秒），按没认出文件处理");
+                    result = ForegroundFileResult.Fail(ForegroundFileOutcome.Timeout, "识别超时");
+                }
+                else
+                {
+                    result = await pending.ConfigureAwait(false);
+                }
             }
             catch (Exception ex)
             {
@@ -235,28 +313,6 @@ public sealed partial class AppHost
         });
     }
 
-    /// <summary>窗口所属进程号（0 = 拿不到）。</summary>
-    private static int PidOf(IntPtr hwnd)
-    {
-        if (hwnd == IntPtr.Zero) return 0;
-        try
-        {
-            NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
-            return (int)pid;
-        }
-        catch { return 0; }
-    }
-
-    /// <summary>
-    /// 这次动作该对着哪个窗口：菜单锚点优先（菜单弹出前那个窗口），
-    /// 没有锚点（比如把动作绑到键上、根本没弹菜单）就用当前前台。
-    /// </summary>
-    private static IntPtr ActionAnchor()
-    {
-        IntPtr anchor = ForegroundFiles.AnchorHwnd;
-        return anchor != IntPtr.Zero ? anchor : NativeMethods.GetForegroundWindow();
-    }
-
     /// <summary>
     /// 锚点窗口是不是"可能开着文件"的那类窗口（v1.5.4）。
     ///
@@ -265,10 +321,11 @@ public sealed partial class AppHost
     /// 之前缺这道门，桌面上点中键 → 菜单用了上一个程序（欧路词典）的类名 →
     /// 条目是亮的 → 点下去扫别人、扫不到 → 弹出"选择要定位的文件"，
     /// 默认目录还是那个程序的安装目录。用户看到的完全是莫名其妙的一幕。
+    ///
+    /// ★ 只许在**后台线程**上调用（v1.7.39）：里面要取进程名（OpenProcess）与类名。
     /// </summary>
-    private static bool AnchorCanHoldFile()
+    private static bool CanHoldFile(IntPtr hwnd)
     {
-        IntPtr hwnd = ActionAnchor();
         if (hwnd == IntPtr.Zero) return false;
 
         string proc = ForegroundWatcher.ProcessNameOf(hwnd);

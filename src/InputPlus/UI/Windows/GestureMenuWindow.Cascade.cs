@@ -85,6 +85,12 @@ public partial class GestureMenuWindow
     private NativeMethods.POINT _lastCursor;
     private bool _hasLastCursor;
 
+    /* ★ 刚弹出来的那一拍不认悬停（v1.7.48）：菜单在**光标处**弹出，光标天生压在某一行上，
+     * 那一行要是文件夹，悬停轮询会立刻替用户展开一级 —— 用户什么都没做，右边已经炸开一张卡。
+     * 必须等光标真的动过（≥6 DIP）才武装。 */
+    private bool _hoverArmed;
+    private NativeMethods.POINT _openCursor;
+
     // 当前指着的那一行 + 已经停了多久
     private GestureMenuEntry? _hoverEntry;
     private int _hoverLevel = -1;
@@ -117,6 +123,9 @@ public partial class GestureMenuWindow
 
         foreach (GestureMenuEntry entry in _entries) entry.SetLevel(0);
         CascadeHost.SetRect(MainCard, new Rect(0, 0, 0, 0));
+
+        /* 一级同理：12 条封顶也还是可能超出小屏，统一按工作区收口。 */
+        ItemList.MaxHeight = CardHeightCap();
 
         AutomationProperties.SetName(ItemList, Loc.T("第 1 级菜单"));
         AutomationProperties.SetHelpText(ItemList,
@@ -178,6 +187,8 @@ public partial class GestureMenuWindow
         }
 
         Reflow();
+        Core.Windows.MenuTrace.Write($"expand: 「{entry.Title}」→ 第 {level.Index + 1} 级（{entry.Children.Count} 条）" +
+                                     (focusChild ? " · 键盘" : " · 悬停"));
         if (focusChild)
         {
             // 键盘/箭头按钮展开：把悬停判定让开，别让"鼠标在别处"把刚开的面板收掉。
@@ -232,6 +243,32 @@ public partial class GestureMenuWindow
         return false;
     }
 
+    /// <summary>
+    /// 一张卡片**最多显示这么多行**，多出来的走滚动（v1.7.49）。
+    ///
+    /// 为什么不是"工作区减 140"：v1.7.48 那条上限在 1920×1080 DIP 的屏上算出 940 DIP，
+    /// 一个 80 条子目录的文件夹就会长出一张 **87% 屏高** 的不透明 Topmost 板子 ——
+    /// 点它上面的空白：既不是行、也不会关菜单，用户看到的就是"鼠标点哪都没反应"。
+    /// 菜单不是列表浏览器，12 行足够看清结构；要更多就滚动。
+    ///
+    /// 行高 24 是 XAML 里 MenuRow 的 MinHeight（见 GestureMenuWindow.xaml）。
+    /// </summary>
+    private const int MaxVisibleRows = 12;
+
+    private const double RowHeightDip = 24;
+
+    /// <summary>一张卡片最高能有多高（DIP）：行数上限与工作区取小。</summary>
+    private static double CardHeightCap()
+    {
+        double rows = MaxVisibleRows * RowHeightDip + 8;   // 8 = 上下内边距
+        try
+        {
+            Rect work = SystemParameters.WorkArea;
+            return Math.Min(rows, Math.Max(200, work.Height - 140));
+        }
+        catch { return rows; }
+    }
+
     /// <summary>造一张新的层级卡片（样式全部来自 XAML 的 Menu.Card / SubMenuRow）。</summary>
     private MenuLevel CreateLevel(int index, GestureMenuEntry owner)
     {
@@ -251,6 +288,12 @@ public partial class GestureMenuWindow
         };
         ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(list, ScrollBarVisibility.Auto);
+        /* ★ 一张卡片**不许长过工作区**（v1.7.48）。
+         * 现场：菜单是 SizeToContent，某一级里一个目录有 80 个子文件夹时，
+         * 卡片高 80×24≈1920 DIP，整扇窗跟着变成满屏的 Topmost 窗口 ——
+         * 点哪里都被它吃掉，用户看到的就是"鼠标左右键失效，按 Esc 才好"。 */
+        list.MaxHeight = CardHeightCap();
+        list.PreviewMouseLeftButtonDown += OnEntryMouseDown;
         list.PreviewMouseLeftButtonUp += OnEntryClick;
 
         AutomationProperties.SetName(list, Loc.F("第 {0} 级菜单", index + 1));
@@ -486,15 +529,179 @@ public partial class GestureMenuWindow
 
     private void OnHoverTick(object? sender, EventArgs e)
     {
+        /* 先看物理左键的按下/抬起（v1.7.41），再做悬停判定。
+         *
+         * 为什么点击要自己轮询：WPF 的鼠标消息是**递进窗口**的 —— 任何一层把这一对
+         * 按下/抬起吃掉（全局低级钩子抢先、别的程序抢了鼠标捕获、窗口没拿到前台、
+         * 分层窗口命中判定为透明），菜单就**永远收不到点击**，而悬停（纯几何命中）
+         * 照旧好用。用户看到的就是"移上去会展开，点下去一点反应都没有"。
+         * 系统键状态 + 光标位置不经过消息队列，这条路径不会再被谁吃掉。 */
+        try { PollPhysicalClick(); }
+        catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：点击轮询"); }
+        /* 滚动、图标到位、行高变化都可能让卡片矩形变一点；40ms 一拍顺手刷新，
+         * 比在每个可能的变更点各埋一次更不容易漏。 */
+        PublishHitSnapshot();
         try { EvaluateHover(); }
         catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：悬停判定"); }
     }
 
+    /* ── 点击轮询（v1.7.41）──────────────────────────────────────────
+     *
+     * 和 WPF 的 OnEntryMouseDown/OnEntryClick **各管各的**，靠 _lastHandledClickTick 去重：
+     * 谁先认下这一下，另一个就闭嘴。WPF 那条路是主路（快、带完整的路由语义），
+     * 这条路是保底（消息根本不来时唯一还能用的路径）。 */
+    private bool _pollPrevDown;
+    private bool _pollPressValid;
+    private int _pollPressLevel = -1;
+    private GestureMenuEntry? _pollPressEntry;
+    private bool _pollPressArrow;
+    private NativeMethods.POINT _pollPressAt;
+
+    private void PollPhysicalClick()
+    {
+        if (!_ready || _closing || _committed || !IsVisible)
+        {
+            _pollPrevDown = false;
+            _pollPressValid = false;
+            return;
+        }
+        if (_levels.Count == 0) return;
+
+        bool down = IsPhysicalLeftButtonDown();
+        bool wasDown = _pollPrevDown;
+        /* 低位的含义是"上次问过之后按下过一次"：两拍之间完成的一次快点击
+         * （按下到抬起 < 40ms）只靠高位会整下丢掉。 */
+        bool latched = (NativeMethods.GetAsyncKeyState(0x01) & 0x0001) != 0;
+        _pollPrevDown = down;
+
+        if (down == wasDown)
+        {
+            if (!down && latched && !wasDown) FastClick();
+            return;
+        }
+
+        if (down)
+        {
+            _pollPressValid = false;
+            if (!NativeMethods.GetCursorPos(out NativeMethods.POINT p)) return;
+            MenuLevel? level = LevelContaining(p);
+            if (level == null) return;                       // 按在链外：这一下不是给菜单的
+            if (!TryEntryAt(level, p, out ListBoxItem? row, out GestureMenuEntry? entry) || entry == null) return;
+            _pollPressValid = true;
+            _pollPressLevel = level.Index;
+            _pollPressEntry = entry;
+            _pollPressAt = p;
+            _pollPressArrow = IsOverExpandButton(row, p);
+            Core.Windows.MenuTrace.Write($"down: 「{entry.Title}」第{level.Index + 1}级 箭头={_pollPressArrow}（轮询）");
+            return;
+        }
+
+        TryActivatePressed(measureSlop: true);
+    }
+
+    /// <summary>两拍之间就完成的一次点击：按下已经过去，只能按"现在光标在哪"记账。</summary>
+    private void FastClick()
+    {
+        if (!NativeMethods.GetCursorPos(out NativeMethods.POINT p)) return;
+        MenuLevel? level = LevelContaining(p);
+        if (level == null) return;
+        if (!TryEntryAt(level, p, out ListBoxItem? row, out GestureMenuEntry? entry) || entry == null) return;
+        _pollPressValid = true;
+        _pollPressLevel = level.Index;
+        _pollPressEntry = entry;
+        _pollPressAt = p;
+        _pollPressArrow = IsOverExpandButton(row, p);
+        Core.Windows.MenuTrace.Write($"down: 「{entry.Title}」第{level.Index + 1}级（轮询·快点击）");
+        TryActivatePressed(measureSlop: false);
+    }
+
+    /// <summary>轮询侧的执行出口：位移判定 → 去重 → 展开 / 执行。</summary>
+    private void TryActivatePressed(bool measureSlop)
+    {
+        if (!_pollPressValid) return;
+        _pollPressValid = false;
+        GestureMenuEntry entry = _pollPressEntry!;
+        MenuLevel? level = _levels.Find(l => l.Index == _pollPressLevel);
+        if (level == null) return;
+
+        long now = Environment.TickCount64;
+        if (now - Interlocked.Read(ref _lastHandledClickTick) < 400) return;  // WPF 已经处理过
+
+        if (measureSlop && NativeMethods.GetCursorPos(out NativeMethods.POINT up))
+        {
+            int dx = up.X - _pollPressAt.X, dy = up.Y - _pollPressAt.Y;
+            if (!Core.Gestures.MenuClickPolicy.ShouldActivate(true, dx, dy))
+            {
+                Core.Windows.MenuTrace.Write($"up: 拖动了 {dx},{dy}px → 不当作点击（轮询）");
+                return;
+            }
+        }
+
+        Interlocked.Exchange(ref _lastHandledClickTick, now);
+        Core.Windows.MenuTrace.Write($"up: 激活「{entry.Title}」第{level.Index + 1}级 箭头={_pollPressArrow}" +
+                                     (IsActive ? "（轮询）" : "（轮询·窗口没在前台）"));
+        if (_pollPressArrow) OpenChildLevel(level, entry, focusChild: true);
+        else Activate(level, entry);
+    }
+
+    /// <summary>光标这个点落在哪一级卡片上；落在链外返回 null。</summary>
+    private MenuLevel? LevelContaining(NativeMethods.POINT screen)
+    {
+        foreach (MenuLevel level in _levels)
+        {
+            if (ContainsScreenPoint(level.Card, screen)) return level;
+        }
+        return null;
+    }
+
+    /// <summary>这一下是不是按在行尾的 ▸ 上（触屏/精确展开入口）。</summary>
+    private static bool IsOverExpandButton(ListBoxItem row, NativeMethods.POINT screen)
+    {
+        try
+        {
+            System.Windows.Point local = row.PointFromScreen(new System.Windows.Point(screen.X, screen.Y));
+            DependencyObject? node = row.InputHitTest(local) as DependencyObject;
+            while (node != null && !ReferenceEquals(node, row))
+            {
+                if (node is System.Windows.Controls.Button b && (b.Tag as string) == "expand") return true;
+                node = System.Windows.Media.VisualTreeHelper.GetParent(node);
+            }
+        }
+        catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：判箭头"); }
+        return false;
+    }
+
+    /// <summary>
+    /// 物理左键此刻是不是按着（0x01 = VK_LBUTTON，取的是**系统**状态）。
+    ///
+    /// 和 <c>Mouse.LeftButton</c> 的区别就是"会不会卡死"：WPF 那个是消息流推出来的
+    /// 缓存值，一次抬起丢了就永远是 Pressed；这个每 40ms 重新问系统一遍，
+    /// 只要人真松手了，下一拍就恢复。
+    /// </summary>
+    private static bool IsPhysicalLeftButtonDown()
+        => (NativeMethods.GetAsyncKeyState(0x01) & 0x8000) != 0;
+
     /// <summary>一次悬停判定（每 40ms 一次）。</summary>
     private void EvaluateHover()
-    {
-        if (!_hoverEnabled || !_ready || _closing || _committed || !IsVisible) return;
+    {        if (!_hoverEnabled || !_ready || _closing || _committed || !IsVisible) return;
         if (_levels.Count == 0) return;
+
+        /* ★ 左键按着的时候**不判定悬停**（v1.7.39）。
+         *
+         * 用户现场：「鼠标移上去它展开子文件夹；我点这一行想打开它，结果逻辑乱了」。
+         * 其中一半的原因就在这一拍：按下之后菜单还在按悬停继续开新卡片 ——
+         * 卡片一动，光标底下的东西就换了，于是"按下的是 A、抬起的成了 B"。
+         *
+         * 按住期间冻结层级，松手之后（抬起已经被 OnEntryClick 处理完）再继续判定。
+         * 这不是延迟问题：150ms 的展开延时照旧，只是不在"按着"的时候生效。
+         *
+         * ★ v1.7.40：判据换成**系统真相**（GetAsyncKeyState），不再用 WPF 的
+         * <c>Mouse.LeftButton</c>。后者是"我们自己的消息流"推出来的静态状态：
+         * 一次抬起被吃掉（低级钩子抢先 / 别的程序抢了鼠标捕获 / 前台切换），
+         * 它就**永远停在 Pressed**，于是悬停从此全灭 —— 用户看到的是
+         * "移上去再也不展开二级菜单了"，而且只有重开菜单才可能好。
+         * 系统的键状态不会这样卡住：真松开的下一秒它就回来了。 */
+        if (IsPhysicalLeftButtonDown()) return;
 
         long now = Environment.TickCount64;
         if (now < _settleUntil) return;
@@ -506,6 +713,14 @@ public partial class GestureMenuWindow
             _keyboardMode = false;
         _lastCursor = cursor;
         _hasLastCursor = true;
+
+        /* ★ 光标还没动过：不判悬停（v1.7.48，见 _hoverArmed）。
+         * 菜单在光标处弹出，光标天生压在一行上；不挡这一拍，悬停会立刻替用户展开一级。 */
+        if (!_hoverArmed)
+        {
+            if (Math.Abs(cursor.X - _openCursor.X) + Math.Abs(cursor.Y - _openCursor.Y) < 6) return;
+            _hoverArmed = true;
+        }
 
         if (_keyboardMode) return;
 
@@ -657,7 +872,10 @@ public partial class GestureMenuWindow
         CascadeHost.UpdateLayout();
 
         Rect work = WorkAreaInWindow();
-        double listMax = Math.Max(140, work.Height - 44);
+        /* Reflow 会重算每条列表的 MaxHeight —— 12 行上限必须在这里再夹一次，
+         * 否则 SetupBaseLevel / CreateLevel 里设的上限会被"工作区减 44"整个盖掉
+         * （v1.7.49 之前就是这样：上限形同虚设）。 */
+        double listMax = Math.Min(Math.Max(140, work.Height - 44), CardHeightCap());
         double minTop = work.Top + 2;
 
         MenuLevel root = _levels[0];
@@ -699,6 +917,43 @@ public partial class GestureMenuWindow
             ? $"层级={_levels.Count}"
             : $"层级={_levels.Count} 二级={_levels[1].Card.ActualWidth:0.#}x{_levels[1].Card.ActualHeight:0.#} "
               + $"top={_levels[1].MarginTopForTest:0.#} 窗口右沿={Left + ActualWidth:0.#}";
+
+        /* 布局变了 → 卡片矩形也变了。钩子线程据此判"点在菜单里还是外面"，
+         * 这里少发一版就会按旧位置判定（点在新卡片上会被当成"点外面"关掉菜单）。 */
+        PublishHitSnapshot();
+    }
+
+    /// <summary>
+    /// 把当前各张卡片的屏幕矩形发布给钩子线程（物理像素，直接问 WPF 要，
+    /// 这样 200% DPI / 多屏混缩放下也不用自己做换算）。
+    ///
+    /// 这个函数只在界面线程上跑，且**只做点查询 + 数组分配**，不碰 IO、不碰锁。
+    /// </summary>
+    private void PublishHitSnapshot()
+    {
+        try
+        {
+            if (!IsVisible || _levels.Count == 0) return;
+
+            var rects = new double[_levels.Count * 4];
+            for (int i = 0; i < _levels.Count; i++)
+            {
+                FrameworkElement card = _levels[i].Card;
+                if (card.ActualWidth <= 0 || card.ActualHeight <= 0) continue;
+
+                Point tl = card.PointToScreen(new Point(0, 0));
+                Point br = card.PointToScreen(new Point(card.ActualWidth, card.ActualHeight));
+                rects[i * 4 + 0] = tl.X;
+                rects[i * 4 + 1] = tl.Y;
+                rects[i * 4 + 2] = br.X;
+                rects[i * 4 + 3] = br.Y;
+            }
+            MenuSession.Publish(new MenuHitSnapshot(rects));
+        }
+        catch (Exception ex)
+        {
+            InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：发布命中矩形");
+        }
     }
 
     /// <summary>父卡片里，打开下一级的那一行距离卡片顶部的 DIP（会自动夹进卡片范围）。</summary>
@@ -1009,8 +1264,7 @@ public partial class GestureMenuWindow
     }
 
     /// <summary>自检用：等价于点了一下某一行（走和真实点击同一条 <see cref="Activate"/>）。</summary>
-    internal void ClickForTest(int level, int index)
-    {
+    internal void ClickForTest(int level, int index)    {
         if (level < 0 || level >= _levels.Count) return;
         if (index < 0 || index >= _levels[level].List.Items.Count) return;
         if (_levels[level].List.Items[index] is GestureMenuEntry entry) Activate(_levels[level], entry);
@@ -1032,6 +1286,20 @@ public partial class GestureMenuWindow
 
     /// <summary>渲染 / 自检用：展开固定文件夹的第一页（同步版，出图与断言都靠它）。</summary>
     internal FrameworkElement? OpenFolderPeekForRender(int index) => OpenSubMenuForRender(index);
+
+    /// <summary>
+    /// 自检 / 诊断用：按"悬停到这一行"的规则展开下一级（不经过真鼠标）。
+    /// 这台机器上别的程序会把光标夹住（ClipCursor / 热角抢前台），靠移光标测交互必然飘。
+    /// </summary>
+    internal void HoverForTest(int level, int index)
+    {
+        GestureMenuEntry? entry = EntryForTest(level, index);
+        MenuLevel? owner = _levels.Find(l => l.Index == level);
+        if (entry == null || owner == null) return;
+
+        if (entry.CanExpand) OpenChildLevel(owner, entry, focusChild: false);
+        else CloseLevelsAbove(level);
+    }
 
     /// <summary>一级卡片在面板里的父级定位（自检里读 Margin.Top 的替代）。</summary>
     private sealed class MenuLevel
@@ -1057,3 +1325,8 @@ public partial class GestureMenuWindow
         internal double MarginTopForTest => Outer.Y + Card.Margin.Top;
     }
 }
+
+
+
+
+

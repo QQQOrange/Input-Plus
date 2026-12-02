@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Net;
 using System.Net.Http;
@@ -211,12 +211,31 @@ public partial class QbarSettingsView : UserControl
         ListCountSlider.Value = _host.Settings.Qbar.ListCount;
         RecentCountSlider.Value = _host.Settings.Qbar.RecentCount;
         UpdateRecentCountLabel();
-        PanelOpacitySlider.Value = double.TryParse(_host.Settings.Qbar.PanelOpacity, out double panelOpacity)
-            ? Math.Clamp(panelOpacity, 0.3, 1.0) * 100
-            : 96;
-        BlurStrengthSlider.Value = Math.Clamp(_host.Settings.Qbar.BlurStrength, 0, 100);
-        UpdateBlurStrengthLabel();
-        UpdatePanelOpacityLabel();
+        /* 面板不透明度 / 背景模糊两个滑杆已删除（2026-11-30）。
+         * 原因：这两档在真机上怎么拖都看不出区别 —— 观感由系统亚克力那层决定，
+         * 而它在 Win11 26H1 上已退化成"填一块实心浅色"，WPF 那层薄雾叠上去
+         * 肉眼分不出来。参数改成固定值，见 QbarOptions.FixedPanelOpacity /
+         * FixedBlurStrength；界面不再摆"调了也没用"的旋钮。 */
+        /* 面板材质：默认 / 液态磨砂（原生 D3D11 玻璃层）。 */
+        bool liquid = _host.Settings.Qbar.IsLiquid;
+        MaterialLiquid.IsChecked = liquid;
+        MaterialDefault.IsChecked = !liquid;
+        RefreshLiquidPanel();
+        LiquidBlurSlider.Value = Math.Clamp(_host.Settings.Qbar.LiquidBlur * 100.0, 30, 300);
+        LiquidTintSlider.Value = Math.Clamp(_host.Settings.Qbar.LiquidTint, 0, 100);
+        LiquidRimSlider.Value = Math.Clamp(_host.Settings.Qbar.LiquidRim, 0, 100);
+        /* 2026-11-30 补的那一组（透明度 / 折射 / 色散 / 色彩）。 */
+        LiquidOpacitySlider.Value = Math.Clamp(_host.Settings.Qbar.LiquidOpacity, 20, 100);
+        LiquidFrostSlider.Value = Math.Clamp(_host.Settings.Qbar.LiquidFrost, 0, 100);
+        LiquidRefractionSlider.Value = Math.Clamp(_host.Settings.Qbar.LiquidRefraction, 0, 100);
+        LiquidChromaSlider.Value = Math.Clamp(_host.Settings.Qbar.LiquidChroma, 0, 100);
+        /* 饱和度 / 亮度两项已经并进"材质档位"（由预设决定），界面不再单独给滑杆 ——
+         * 它们不是"调一点就好看"的东西，摆出来只会让人以为没生效。 */
+        SelectLiquidPreset(_host.Settings.Qbar.LiquidPreset);
+        LiquidAdaptSlider.Value = Math.Clamp(_host.Settings.Qbar.LiquidAdapt, 0, 100);
+        LiquidShadowSlider.Value = Math.Clamp(_host.Settings.Qbar.LiquidShadow, 0, 100);
+        LiquidLensSlider.Value = Math.Clamp(_host.Settings.Qbar.LiquidLens, 0, 100);
+        UpdateLiquidLabels();
         FontSizeSlider.Value = _host.Settings.Qbar.TextFontSize;
         UpdateFontPreview();
         ShowIconsBox.IsChecked = _host.Settings.Qbar.ShowIcons;
@@ -1176,8 +1195,9 @@ public partial class QbarSettingsView : UserControl
     ///
     /// 和「常规」页那个开关是同一份设置（<c>Global.RunAsAdmin</c>），也走同一条重启链路；
     /// 这里只是把它挪到用户真正会踩到的地方，省得他自己去翻设置。
-    /// 管理员模式下若钩子反而收不到按键，程序自己会带 <c>--noelevate</c> 降回普通权限重启
-    /// （见 AppHost.RestartSelfForHookRecovery），所以这个按钮不会把键盘搞死。
+    /// 管理员模式下若钩子反而收不到按键，**程序自己不会重启**（自愈式重启已停用，
+    /// 见 AppHost.RestartSelfForHookRecovery 的说明）：热键改走 Raw Input 兜底，
+    /// 要退回普通权限由用户在这里或设置页点「以普通权限重启」。
     /// </summary>
     private void OnElevateForAttachMenu(object sender, RoutedEventArgs e)
     {
@@ -1193,7 +1213,8 @@ public partial class QbarSettingsView : UserControl
             Loc.T("会以管理员身份重新启动 InputPlus（弹一次 UAC 授权）。\n\n") +
             Loc.T("这样做之后：微信这类以管理员运行的程序里也能唤出附加菜单；\n") +
             Loc.T("取词会自动改用普通权限代理执行，其余功能不受影响。\n\n") +
-            Loc.T("如果管理员模式下键盘反而不灵，程序会自己退回普通权限重启。\n\n现在就重启吗？"),
+            Loc.T("如果管理员模式下键盘反而不灵，热键会改走 Raw Input 兜底；要退回普通权限，\n") +
+            Loc.T("请在这里或设置页点「以普通权限重启」（本版本不会自行重启）。\n\n现在就重启吗？"),
             Loc.T("以管理员身份重启"), DialogKind.Warn, okText: Loc.T("现在重启"));
         if (!ok) return;
 
@@ -1419,47 +1440,229 @@ public partial class QbarSettingsView : UserControl
         _host.SaveSettings();
     }
 
+    /// <summary>
+    /// 「面板材质」切换：默认 / 液态磨砂。
+    ///
+    /// 为什么切完要作废窗口：WPF 的 <c>AllowsTransparency</c>（分层窗口）在建 HWND 之前就得定，
+    /// 运行期改不了；而液态磨砂必须分层、默认主题必须不分层（系统亚克力要求非分层）。
+    /// 所以这里只写设置，然后把现有 Qbar 窗口关掉 —— 下次唤出时 AppHost 按新主题重建。
+    /// </summary>
+    private void OnMaterialChanged(object sender, RoutedEventArgs e)
+    {
+        /* 可见性跟开关走，和"要不要写设置"是两件事：
+         * 先刷界面（哪怕当前是初始化、不该写设置），再决定写不写。 */
+        RefreshLiquidPanel();
+        if (_host == null || _suppress) return;
+        string want = MaterialLiquid.IsChecked == true ? "liquid" : "default";
+        if (string.Equals(_host.Settings.Qbar.Material, want, StringComparison.OrdinalIgnoreCase)) return;
+        _host.Settings.Qbar.Material = want;
+        _host.SaveSettings();
+        _host.InvalidateQbarWindow();
+    }
+
+    /// <summary>
+    /// 液态专属参数区跟着"面板材质"开关显示 / 隐藏。
+    ///
+    /// 为什么必须隐藏：这一整块（档位、不透明度、染色、磨砂、折射、色散、边缘光、
+    /// 自适应、投影、透镜）对"默认"材质**完全无效** —— 默认主题走 WPF 面板 + 系统亚克力，
+    /// 压根不读这些值。摆在上面只会让人以为"调了没反应"。
+    /// 2026-11-30 现场：用户选着"默认"，拖了半天液态滑杆，得出的结论是"参数坏了"。
+    /// </summary>
+    private void RefreshLiquidPanel()
+    {
+        if (LiquidPanel == null) return;
+        LiquidPanel.Visibility = MaterialLiquid.IsChecked == true
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
     private void OnAppearanceChanged(object sender, RoutedEventArgs e)
     {
         if (_host == null || _suppress) return;
-        _host.Settings.Qbar.ListCount = (int)ListCountSlider.Value;
-        _host.Settings.Qbar.RecentCount = (int)RecentCountSlider.Value;
-        UpdateRecentCountLabel();
 
-        /* 面板不透明度按 0.3~1 的字符串存（老配置里就是这个格式）。
-         * 面板只有一套材质，这个值就是材质的浓度倍率 —— 磨砂时是亮度层浓度，
-         * 没磨砂时是底色 alpha，两条路共用。 */
-        _host.Settings.Qbar.PanelOpacity =
-            (PanelOpacitySlider.Value / 100.0).ToString("0.##");
-        UpdatePanelOpacityLabel();
-        _host.Settings.Qbar.BlurStrength = (int)Math.Round(BlurStrengthSlider.Value);
-        UpdateBlurStrengthLabel();
-        _host.Settings.Qbar.TextFontSize = FontSizeSlider.Value;
-        _host.Settings.Qbar.ShowIcons = ShowIconsBox.IsChecked == true;
-        _host.Settings.Qbar.SwitchToEnglishOnOpen = ImeOnOpenBox.IsChecked == true;
-        _host.Settings.Qbar.SwitchBackOnEngine = ImeBackBox.IsChecked == true;
-        UpdateFontPreview();
+        /* ★ 只写"动的那一个控件"自己那一项。
+         *
+         * 这个处理器在 XAML 里挂了 5 个滑杆 + 3 个勾选框（见「面板材质」那一块）。
+         * 以前它每次都把**全部**外观字段从控件读一遍写回设置 —— 于是任何一个控件
+         * 动一下，其余控件"此刻滑杆停在哪"就被当成用户意图覆盖进设置。
+         * 2026-11-30 现场：13:47 的备份里「背景模糊」还是 50，14:04 用户打开设置页
+         * 之后落盘的那份变成 0（「面板不透明度」同时被写成 0.3 = 滑杆下界），
+         * Qbar 面板立刻从磨砂变成不透明底 —— 用户以为"磨砂效果被改没了"，
+         * 其实是另一次控件事件把滑杆位置写进了设置。
+         *
+         * 现在按 sender 分流：谁动写谁，没动的字段一个字都不碰。 */
+        switch (sender)
+        {
+            case Slider s when ReferenceEquals(s, ListCountSlider):
+                _host.Settings.Qbar.ListCount = (int)s.Value;
+                break;
+
+            case Slider s when ReferenceEquals(s, RecentCountSlider):
+                _host.Settings.Qbar.RecentCount = (int)s.Value;
+                UpdateRecentCountLabel();
+                break;
+
+            case Slider s when ReferenceEquals(s, LiquidBlurSlider):
+                _host.Settings.Qbar.LiquidBlur = Math.Clamp(s.Value / 100.0, 0.3, 3.0);
+                UpdateLiquidLabels();
+                break;
+
+            case Slider s when ReferenceEquals(s, LiquidTintSlider):
+                _host.Settings.Qbar.LiquidTint = (int)Math.Round(s.Value);
+                UpdateLiquidLabels();
+                break;
+
+            case Slider s when ReferenceEquals(s, LiquidRimSlider):
+                _host.Settings.Qbar.LiquidRim = (int)Math.Round(s.Value);
+                UpdateLiquidLabels();
+                break;
+
+            /* ---- 2026-11-30 补的透明度 / 光学 / 色彩组 ---- */
+            case Slider s when ReferenceEquals(s, LiquidOpacitySlider):
+                _host.Settings.Qbar.LiquidOpacity = (int)Math.Round(s.Value);
+                UpdateLiquidLabels();
+                break;
+
+            case Slider s when ReferenceEquals(s, LiquidFrostSlider):
+                _host.Settings.Qbar.LiquidFrost = (int)Math.Round(s.Value);
+                break;
+
+            case Slider s when ReferenceEquals(s, LiquidRefractionSlider):
+                _host.Settings.Qbar.LiquidRefraction = (int)Math.Round(s.Value);
+                break;
+
+            case Slider s when ReferenceEquals(s, LiquidChromaSlider):
+                _host.Settings.Qbar.LiquidChroma = (int)Math.Round(s.Value);
+                break;
+
+            case Slider s when ReferenceEquals(s, LiquidAdaptSlider):
+                _host.Settings.Qbar.LiquidAdapt = (int)Math.Round(s.Value);
+                break;
+
+            case Slider s when ReferenceEquals(s, LiquidShadowSlider):
+                _host.Settings.Qbar.LiquidShadow = (int)Math.Round(s.Value);
+                break;
+
+            case Slider s when ReferenceEquals(s, LiquidLensSlider):
+                _host.Settings.Qbar.LiquidLens = (int)Math.Round(s.Value);
+                break;
+
+            case Slider s when ReferenceEquals(s, FontSizeSlider):
+                _host.Settings.Qbar.TextFontSize = s.Value;
+                UpdateFontPreview();
+                break;
+
+            case CheckBox c when ReferenceEquals(c, ShowIconsBox):
+                _host.Settings.Qbar.ShowIcons = c.IsChecked == true;
+                break;
+
+            case CheckBox c when ReferenceEquals(c, ImeOnOpenBox):
+                _host.Settings.Qbar.SwitchToEnglishOnOpen = c.IsChecked == true;
+                break;
+
+            case CheckBox c when ReferenceEquals(c, ImeBackBox):
+                _host.Settings.Qbar.SwitchBackOnEngine = c.IsChecked == true;
+                break;
+
+            default:
+                /* 认不出是谁：宁可什么都不写，也不要把一堆滑杆位置当成用户意图存下去。 */
+                return;
+        }
+
         _host.SaveSettings();
+        /* 正开着的 Qbar 立刻按新参数重画（以前只有"下次唤起"才读到新值，
+         * 拖动时画面一动不动 —— 用户直接判成"参数坏了"）。 */
+        _host.RefreshQbarGlass();
     }
 
-    /// <summary>「背景模糊」的实时读数。0 = 关掉系统亚克力。</summary>
-    private void UpdateBlurStrengthLabel()
+    /// <summary>加载界面期间为 true：这时 RadioButton 的 Checked 也会触发，别让它回头去写设置。</summary>
+    private bool _loadingLiquidPreset;
+
+    /// <summary>
+    /// 把「材质档位」的单选按钮设成当前值。**不触发** <see cref="ApplyLiquidPreset"/>：
+    /// 加载界面只是"显示当前设置"，不该回头去写设置（那会把用户已经微调过的滑杆冲掉）。
+    /// </summary>
+    private void SelectLiquidPreset(string? key)
     {
-        if (BlurStrengthValue == null) return;
-        int blur = (int)Math.Round(BlurStrengthSlider.Value);
-        BlurStrengthValue.Text = blur <= 0
-            ? Loc.T("当前 0：不开系统亚克力，只留底色")
-            : Loc.F("当前 {0}", blur);
+        _loadingLiquidPreset = true;
+        try
+        {
+            switch ((key ?? "regular").Trim().ToLowerInvariant())
+            {
+                case "thin": LiquidPresetThin.IsChecked = true; break;
+                case "thick": LiquidPresetThick.IsChecked = true; break;
+                default: LiquidPresetRegular.IsChecked = true; break;
+            }
+            UpdateLiquidPresetNote();
+        }
+        finally { _loadingLiquidPreset = false; }
     }
 
-    /// <summary>「面板不透明度」的实时读数。</summary>
-    private void UpdatePanelOpacityLabel()
+    /// <summary>
+    /// 当前档位的一句话性格说明。
+    ///
+    /// 为什么要有：三套的差别全是数字（染色 0/30/52、折射 40/16/26……），
+    /// 光看三个单选按钮，用户切完只知道"变了"，不知道"该不该变"。
+    /// 这一行就是让他知道自己在看哪一档、以及那一档是为什么场合准备的。
+    /// </summary>
+    private void UpdateLiquidPresetNote()
     {
-        /* 换算成实际的亮度层 alpha：100% 就是 Files 原值（亮压白 44% / 暗压黑 64%），
-         * 写出来免得用户以为还是"越往右越不透明"那种老口径。 */
-        double density = Math.Clamp(PanelOpacitySlider.Value / 100.0, 0.3, 1.0);
-        PanelOpacityValue.Text = Loc.F("当前 {0}%（亮度层 {1:P0} / {2:P0}）",
-            (int)Math.Round(PanelOpacitySlider.Value), 0.44 * density, 0.64 * density);
+        if (LiquidPresetNote == null) return;
+        LiquidPresetNote.Text = LiquidPresetThin.IsChecked == true
+            ? Loc.T("薄雾玻璃：染色 30%、折射 16、色散 1.0。偏毛玻璃，浅色壁纸上文字更稳。")
+            : LiquidPresetThick.IsChecked == true
+                ? Loc.T("厚玻璃：染色 52%、磨砂 58%、折射 26。压得最实，适合深色或花哨的壁纸。")
+                : Loc.T("清透液态：0 染色、0 磨砂，靠强折射 40 + 色散 6.0 撑起厚度。最接近参考 demo。");
+    }
+
+    private void OnLiquidPresetChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loadingLiquidPreset || _host == null) return;
+        string key = LiquidPresetThin.IsChecked == true ? "thin"
+                   : LiquidPresetThick.IsChecked == true ? "thick"
+                   : "regular";
+        ApplyLiquidPreset(key);
+    }
+
+    /// <summary>
+    /// 换档：把该档的整套参数一次写进设置，并把滑杆刷成同样的值。
+    ///
+    /// 为什么换档要覆盖滑杆：预设和滑杆必须是**同一份真相**。否则会出现
+    /// "选了常规档、但染色还是薄档留下的 30%"，用户看到的是两套参数拌在一起的
+    /// 四不像 —— 而且他根本不知道是谁在起作用。
+    /// </summary>
+    private void ApplyLiquidPreset(string key)
+    {
+        var p = Core.Glass.LiquidPresets.For(key);
+        var q = _host.Settings.Qbar;
+        q.LiquidPreset = key;
+        q.LiquidTint = p.Tint;
+        q.LiquidFrost = p.Frost;
+        q.LiquidRefraction = p.Refraction;
+        q.LiquidChroma = p.Chroma;
+        q.LiquidRim = p.Rim;
+        q.LiquidShadow = p.Shadow;
+
+        LiquidTintSlider.Value = p.Tint;
+        LiquidFrostSlider.Value = p.Frost;
+        LiquidRefractionSlider.Value = p.Refraction;
+        LiquidChromaSlider.Value = p.Chroma;
+        LiquidRimSlider.Value = p.Rim;
+        LiquidShadowSlider.Value = p.Shadow;
+        UpdateLiquidLabels();
+        UpdateLiquidPresetNote();
+        _host.SaveSettings();
+        _host.RefreshQbarGlass();
+    }
+
+    /// <summary>液态磨砂参数的实时读数。</summary>
+    private void UpdateLiquidLabels()
+    {
+        if (LiquidBlurValue == null) return;
+        LiquidBlurValue.Text = Loc.F("当前 {0:P0}", LiquidBlurSlider.Value / 100.0);
+        LiquidTintValue.Text = Loc.F("当前 {0}%（雾的厚度）", (int)Math.Round(LiquidTintSlider.Value));
+        if (LiquidOpacityValue != null)
+            LiquidOpacityValue.Text = Loc.F("当前 {0}%（越低越透）", (int)Math.Round(LiquidOpacitySlider.Value));
     }
 
     /// <summary>

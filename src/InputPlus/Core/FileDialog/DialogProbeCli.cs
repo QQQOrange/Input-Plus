@@ -64,6 +64,28 @@ internal static class DialogProbeCli
             sb.AppendLine("没有发现 #32770 顶层窗口。先打开一个「另存为 / 打开文件」对话框，再跑这条命令。");
         }
 
+        /* ★ 2026-12-02：把**前台窗口**也照出来，不管它是什么类名。
+         *
+         * 用户报「浮层不出现在火绒的添加文件窗口上」。如果那个窗口不是 #32770
+         * （Qt 自绘的选择器就不是），上面这段只会写"0 个"，一点线索都没有。
+         * 这一段会把前台窗口的类名、子控件清单、判型全打出来 ——
+         * 下次把火绒那个窗口开着跑一次 `--dialogprobe`，就能直接看到它到底长什么样。 */
+        try
+        {
+            nint fg = Interop.NativeMethods.GetForegroundWindow();
+            if (fg != IntPtr.Zero)
+            {
+                sb.AppendLine();
+                sb.AppendLine("=== 前台窗口（不论类名） ===");
+                sb.AppendLine(DialogProbe.ClassifyAndDescribe(fg));
+            }
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine();
+            sb.AppendLine("前台窗口探测失败：" + ex.Message);
+        }
+
         return sb.ToString().TrimEnd();
     }
 

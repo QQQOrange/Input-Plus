@@ -1,3 +1,7 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
 namespace InputPlus.Core.FileDialog;
 
 /// <summary>
@@ -47,20 +51,39 @@ public static class DialogClassifier
             bool hasNotifySink = DialogProbe.HasClass(children, "CtrlNotifySink");
             bool hasDuiView = DialogProbe.HasClass(children, "DUIViewWndClassName");
 
-            if ((hasDirectUi || hasShellView) && (hasNotifySink || hasShellView || hasDuiView))
+            /* ★ 2026-12-02：再加一道闸 —— **必须真的有一个文件名输入框**。
+             *
+             * 现场（用户报的）：浮层跑到别的窗口上。那些窗口是 DirectUI 画的任务框 /
+             * 安装器提示 / 某些程序的"确认"面板，同样带 DirectUIHWND + CtrlNotifySink，
+             * 光看视图类分不出来。而真正的文件对话框一定有：
+             *   Edit  id=0x047C（文件名输入框）
+             *   Static id=0x0442 文本「文件名(&N):」
+             * 本机 Win11 24H2 的 IFileDialog 实测两样都在（--dialogprobe 可以看到）。
+             *
+             * 不满足就**往下掉**，不在这里 return：文件夹选择器（IFileOpenDialog +
+             * FOS_PICKFOLDERS）也是 DirectUI + SHELLDLL_DefView，但没有文件名框 ——
+             * 它应该由下面 c) 的 SysTreeView32/ShellNameSpace 分支接住。 */
+            bool hasFileNameBox =
+                children.Any(c => string.Equals(c.ClassName, "Edit", StringComparison.OrdinalIgnoreCase) && c.Visible)
+                || children.Any(c => string.Equals(c.ClassName, "Static", StringComparison.OrdinalIgnoreCase)
+                                     && (c.ControlId == 0x0442 || (c.Text ?? "").Contains("文件名")));
+
+            if (hasFileNameBox && (hasDirectUi || hasShellView) && (hasNotifySink || hasShellView || hasDuiView))
             {
                 string which = hasNotifySink ? "CtrlNotifySink"
                     : (hasShellView ? "SHELLDLL_DefView" : "DUIViewWndClassName");
                 return new DialogClassification(DialogKind.FileDialog, DialogFamily.VistaDialog,
-                    $"#32770 且含 DirectUIHWND + {which}（Vista+ 通用文件对话框）");
+                    $"#32770 且含 DirectUIHWND + {which} + 文件名框（Vista+ 通用文件对话框）");
             }
 
-            if (hasDirectUi)
+            if (hasDirectUi && !hasFileNameBox && !DialogProbe.HasClass(children, "ShellNameSpace Control", "SysTreeView32"))
             {
-                /* 只有 DirectUIHWND：DirectUI 画的任务对话框、错误框、某些安装器提示。
-                 * **绝不能挂浮层** —— 它没有文件名输入框，回填无处可去。 */
+                /* 只有 DirectUIHWND、没有文件名框、也没有导航树：DirectUI 画的任务对话框、
+                 * 错误框、安装器提示。**绝不能挂浮层** —— 它没有文件名输入框，回填无处可去。
+                 * （文件夹选择器同样是 DirectUI 但没有文件名框，它靠下面的导航树分支接住，
+                 *   所以这里必须把它排除掉，否则文件夹选择器会变成 Unknown。） */
                 return new DialogClassification(DialogKind.Unknown, DialogFamily.Unknown,
-                    "#32770 + DirectUIHWND 但没有文件视图/通知汇（任务对话框或消息框，不挂浮层）");
+                    "#32770 + DirectUIHWND 但没有文件名框（任务对话框或消息框，不挂浮层）");
             }
 
             // b) 老式 GetOpenFileName：文件名组合框（ComboBoxEx32）里套一个 Edit。

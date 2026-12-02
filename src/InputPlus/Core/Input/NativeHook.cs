@@ -1,0 +1,470 @@
+using System.Runtime.InteropServices;
+
+namespace InputPlus.Core.Input;
+
+/// <summary>
+/// `iphook.dll` 的 P/Invoke 封装 —— InputPlus 的原生低级键盘钩子。
+///
+/// ## 为什么需要它
+///
+/// `KeyboardHook.cs` 那套是用 C# 装的，跑在托管层。GC 的 stop-the-world 一停，
+/// 低级钩子回调就赶不上 Windows 给的 300ms 预算，系统直接把钩子摘掉。
+/// 2026-12-02 现场：文件索引重建把主进程压到 170%~320% CPU，Alt 的 KEYUP 丢掉，
+/// 系统认为 Alt 一直按着，用户在键盘上按什么都是 Alt 组合键 —— "键盘失灵"。
+///
+/// 原生层没有 GC，回调实测 0.3 微秒，跟 C# 那边的 1.86 毫秒差三个数量级。
+///
+/// ## 用法（双轨：原生优先，不可用就退回 C#）
+///
+/// ```csharp
+/// if (NativeHook.TryStart())
+/// {
+///     // 走原生：用 Drain 取事件，用 PushSwallowTable 下发吞键策略
+/// }
+/// else
+/// {
+///     // 原生不可用（dll 缺失 / 装不上）→ 沿用 KeyboardHook.cs，行为完全不变
+/// }
+/// ```
+///
+/// ## 线程约定
+///
+/// * `Drain` 可以在任意线程调，但只该有一个线程在取（SPSC 队列）
+/// * `PushSwallowTable` / `SetSwallowEnabled` 随时可调，内部是原子位操作
+/// * 钩子回调**绝不**进 C#，所有交互都是 C# 主动拉
+/// </summary>
+internal static class NativeHook
+{
+    private const string Dll = "iphook.dll";
+
+    /// <summary>与 Rust 侧 `HookEvent` 一一对应，32 字节。</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct HookEvent
+    {
+        public ulong Seq;
+        public uint Vk;
+        public uint Down;
+        public int Level;
+        public uint Flags;
+        public ulong TimeNs;
+    }
+
+    /// <summary>事件队列容量（与 Rust 的 RING_CAP 一致）。</summary>
+    public const int RingCapacity = 1024;
+
+    // ── 生命周期 ──
+    [DllImport(Dll)] private static extern int iphook_start();
+    [DllImport(Dll)] private static extern int iphook_stop();
+    [DllImport(Dll)] private static extern int iphook_is_running();
+    [DllImport(Dll)] private static extern int iphook_hook_installed();
+    [DllImport(Dll)] private static extern int iphook_rearm();
+    [DllImport(Dll)] private static extern ulong iphook_rearms();
+    [DllImport(Dll)] private static extern int iphook_force_strip();
+    [DllImport(Dll)] private static extern ulong iphook_stripped();
+    [DllImport(Dll)] private static extern ulong iphook_os_stripped();
+
+    // ── 事件流 ──
+    [DllImport(Dll)] private static extern uint iphook_drain([Out] HookEvent[] buffer, uint cap);
+    [DllImport(Dll)] private static extern uint iphook_pending();
+    [DllImport(Dll)] private static extern ulong iphook_dropped();
+    [DllImport(Dll)] private static extern void iphook_ring_clear();
+
+    // ── 统计 ──
+    [DllImport(Dll)] private static extern ulong iphook_event_count();
+    [DllImport(Dll)] private static extern ulong iphook_down_count();
+    [DllImport(Dll)] private static extern ulong iphook_up_count();
+    [DllImport(Dll)] private static extern ulong iphook_max_callback_ns();
+    [DllImport(Dll)] private static extern ulong iphook_avg_callback_ns();
+    [DllImport(Dll)] private static extern void iphook_reset_stats();
+
+    // ── 吞键决策表 ──
+    [DllImport(Dll)] private static extern void iphook_swallow_enabled(int on);
+    [DllImport(Dll)] private static extern void iphook_swallow_set(uint vk, int on);
+    [DllImport(Dll)] private static extern void iphook_swallow_set_mods(uint vk, uint mask);
+    [DllImport(Dll)] private static extern void iphook_swallow_clear();
+    [DllImport(Dll)] private static extern ulong iphook_swallowed_count();
+
+    // ── 修饰键卡住自动释放 ──
+    [DllImport(Dll)] private static extern uint iphook_phys_mods();
+    [DllImport(Dll)] private static extern ulong iphook_auto_released();
+    [DllImport(Dll)] private static extern void iphook_set_release_after_ms(uint ms);
+    [DllImport(Dll)] private static extern uint iphook_release_mods_now();
+
+    private static bool _started;
+    private static readonly HookEvent[] DrainBuffer = new HookEvent[256];
+
+    /// <summary>原生钩子当前是否可用（启动成功且句柄在手）。</summary>
+    public static bool IsActive => _started && iphook_is_running() != 0 && iphook_hook_installed() != 0;
+
+    /// <summary>
+    /// 尝试启动原生钩子。返回 false 表示这条路走不通 —— 调用方应当**原样沿用**
+    /// 现有的 C# 钩子，不要因为这里失败而改变任何行为。
+    /// </summary>
+    public static bool TryStart()
+    {
+        if (_started)
+        {
+            return IsActive;
+        }
+
+        try
+        {
+            int rc = iphook_start();
+            if (rc != 0)
+            {
+                CoreLog.Warn($"[原生钩子] 启动失败，rc={rc}，沿用 C# 钩子");
+                return false;
+            }
+            _started = true;
+            Array.Clear(LastMask);
+            /* 显式把"按时间强拆修饰键"关掉：默认值必须是关的（Rust 侧也是 0）。
+             * 按时间猜"人手松了"必然误伤长按修饰键的操作（按住 Shift 拖鼠标选字、
+             * 按住 Alt 悬停菜单），2026-12-02 现场就是"一用鼠标选区就断"。 */
+            try { iphook_set_release_after_ms(0); } catch { /* 旧 dll 没有这个导出 */ }
+            return IsActive;
+        }
+        catch (DllNotFoundException)
+        {
+            CoreLog.Info("[原生钩子] 未找到 iphook.dll，沿用 C# 钩子");
+            return false;
+        }
+        catch (EntryPointNotFoundException ex)
+        {
+            CoreLog.Warn("[原生钩子] iphook.dll 版本不匹配：" + ex.Message + "，沿用 C# 钩子");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "启动原生钩子");
+            return false;
+        }
+    }
+
+    /// <summary>停止原生钩子。幂等。</summary>
+    public static void Stop()
+    {
+        if (!_started)
+        {
+            return;
+        }
+        try
+        {
+            iphook_swallow_clear();
+            Array.Clear(LastMask);
+            iphook_stop();
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "停止原生钩子");
+        }
+        finally
+        {
+            _started = false;
+        }
+    }
+
+    /// <summary>
+    /// 取走一批事件，返回实际取到的条数（0 表示这次没有）。
+    /// 缓冲区是静态复用的，调用方拿到的是**副本**语义：用完即弃，别持有。
+    /// </summary>
+    public static int Drain(out HookEvent[] buffer, int max = 256)
+    {
+        buffer = DrainBuffer;
+        if (!IsActive)
+        {
+            return 0;
+        }
+        int cap = Math.Min(max, DrainBuffer.Length);
+        try
+        {
+            return (int)iphook_drain(DrainBuffer, (uint)cap);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "drain 原生事件");
+            return 0;
+        }
+    }
+
+    /// <summary>队列里还有多少条待取。</summary>
+    public static uint Pending()
+    {
+        try { return iphook_pending(); } catch { return 0; }
+    }
+
+    /// <summary>队列满丢弃的累计条数。持续增长说明 drain 不够勤。</summary>
+    public static ulong Dropped()
+    {
+        try { return iphook_dropped(); } catch { return 0; }
+    }
+
+    /// <summary>清掉当前积压（接管/恢复之前用）。</summary>
+    public static void ClearRing()
+    {
+        try { iphook_ring_clear(); } catch { /* 预期内 */ }
+    }
+
+    // ── 吞键策略下发 ──
+
+    /// <summary>
+    /// 把"哪些 vk、在哪些修饰键组合下要吞"推给原生层 —— **只翻转变化的位**。
+    ///
+    /// 以前的写法是"关总闸 → 清空整表 → 逐位重填 → 开总闸"。那中间每一个 vk
+    /// 都有一小段"谁都能过"的窗口：层切得勤的时候（连按 Caps+键）就会偶发漏键。
+    ///
+    /// 2026-12-02 又加了修饰键维度（照 AutoHotkey 的 vk × 修饰键表）：
+    /// 只按 vk 判断会把"层里绑了 a"错当成"任何情况按 a 都吞"，于是层里的
+    /// Ctrl+C、Shift+方向键也被吃掉 —— 用户看到的是"进了层快捷键全没了"。
+    /// </summary>
+    public static void PushSwallowTable(IReadOnlyCollection<int> vks, bool enable)
+    {
+        var masks = new Dictionary<int, int>(vks.Count);
+        foreach (int vk in vks)
+        {
+            if (vk is >= 0 and <= 255) masks[vk] = 0xFFFF;
+        }
+        PushSwallowTable(masks, enable);
+    }
+
+    /// <summary>vk → 16 位修饰键掩码（bit1=Ctrl bit2=Shift bit4=Alt bit8=Win）。</summary>
+    public static void PushSwallowTable(IReadOnlyDictionary<int, int> vkMasks, bool enable)
+    {
+        if (!_started)
+        {
+            return;
+        }
+        try
+        {
+            for (int vk = 0; vk < 256; vk++)
+            {
+                int want = vkMasks.TryGetValue(vk, out int m) ? (m & 0xFFFF) : 0;
+                if (want == LastMask[vk]) continue;
+                SetMask(vk, want);
+                LastMask[vk] = want;
+            }
+            iphook_swallow_enabled(enable ? 1 : 0);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "下发吞键表");
+            /* 下发失败就 fail-open：宁可少吞一个键，也不能让键盘卡住。 */
+            try { iphook_swallow_clear(); Array.Clear(LastMask); } catch { /* 预期内 */ }
+        }
+    }
+
+    /// <summary>
+    /// 写单个 vk 的掩码。dll 是旧版（没有 `iphook_swallow_set_mods` 导出）时
+    /// 退化成"有这个键就吞"，行为与加维度之前一致 —— 老 dll 也得能用。
+    /// </summary>
+    private static void SetMask(int vk, int mask)
+    {
+        if (!_modsUnsupported)
+        {
+            try
+            {
+                iphook_swallow_set_mods((uint)vk, (uint)mask);
+                return;
+            }
+            catch (EntryPointNotFoundException)
+            {
+                _modsUnsupported = true;
+                CoreLog.Warn("[原生钩子] 这个 iphook.dll 不支持修饰键维度，退回按 vk 整键吞");
+            }
+        }
+        iphook_swallow_set((uint)vk, mask != 0 ? 1 : 0);
+    }
+
+    private static bool _modsUnsupported;
+
+    /// <summary>上一次真正推下去的掩码（做差分用）。</summary>
+    private static readonly int[] LastMask = new int[256];
+
+    /// <summary>只开关总闸，不动表内容（层内切子层时用）。</summary>
+    public static void SetSwallowEnabled(bool enable)
+    {
+        if (!_started)
+        {
+            return;
+        }
+        try { iphook_swallow_enabled(enable ? 1 : 0); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "切换吞键总闸"); }
+    }
+
+    /// <summary>
+    /// 让原生层把键盘钩子原地重装一遍。返回 false = 投不进去（线程不在）。
+    ///
+    /// 为什么要重装：低级钩子被系统静默摘掉之后句柄仍然非零，没有任何 API 能查出来。
+    /// 定期"先卸再装"是唯一可靠的兜底，而且必须发生在**装钩子的那条线程**上 ——
+    /// 这件事只有原生层自己能做到。
+    /// </summary>
+    public static bool Rearm()
+    {
+        if (!_started) return false;
+        try
+        {
+            ulong before = OsStripped();
+            bool ok = iphook_rearm() == 0;
+            if (ok)
+            {
+                /* 重装是投递给钩子线程异步做的，所以过 60ms 再看计数：
+                 * 如果这次"卸旧钩子"拿到了 ERROR_INVALID_HOOK_HANDLE，说明系统
+                 * 早就把它摘了（AHK hook.cpp:4132 的判据）。这是**确认**，不是推断 —— 
+                 * 写进可解密的日志，下次再问"为什么掉钩子"就有据可查。 */
+                _ = System.Threading.Tasks.Task.Delay(60).ContinueWith(_ =>
+                {
+                    ulong after = OsStripped();
+                    if (after > before)
+                    {
+                        CoreLog.Warn($"[原生钩子] 系统已把键盘钩子摘掉（累计 {after} 次）—— 本次巡检已原地重装并恢复");
+                        KeyboardHook.TraceNote($"os-strip: count={after}");
+                    }
+                }, System.Threading.Tasks.TaskScheduler.Default);
+            }
+            return ok;
+        }
+        catch (EntryPointNotFoundException) { return false; }   // 旧 dll
+        catch (Exception ex) { CoreLog.Swallow(ex, "重装原生钩子"); return false; }
+    }
+
+    /// <summary>
+    /// 系统/第三方摘钩的**确认**次数（判据：卸钩时 `ERROR_INVALID_HOOK_HANDLE`）。
+    ///
+    /// 和 <see cref="Rearms"/> 的区别：那个是"我们重装了几次"，这个是"其中几次发现
+    /// 钩子早就不在链上了"。后者才是"钩子被摘"的铁证。
+    /// </summary>
+    public static ulong OsStripped()
+    {
+        try { return iphook_os_stripped(); } catch { return 0; }
+    }
+
+    /// <summary>累计原地重装次数（诊断用：正常应该缓慢增长）。</summary>
+    public static ulong Rearms()
+    {
+        try { return iphook_rearms(); } catch { return 0; }
+    }
+
+    /// <summary>
+    /// **诊断用**：把键盘钩子静默摘掉（卸掉但句柄保持非零）。
+    ///
+    /// 这就是"被系统/安全软件摘钩"之后的样子 —— 任何 API 都查不出来，
+    /// 只能靠"收不到事件"发现。配合 `CLP_HOOK_STRIP_AFTER=<秒>` 可以
+    /// 完整复现：摘钩 → 判据触发 → 重装 → 恢复。
+    /// </summary>
+    public static bool ForceStrip()
+    {
+        if (!_started) return false;
+        try { return iphook_force_strip() == 0; }
+        catch (EntryPointNotFoundException) { return false; }   // 旧 dll
+        catch (Exception ex) { CoreLog.Swallow(ex, "强制摘钩"); return false; }
+    }
+
+    /// <summary>人为摘钩次数（诊断用）。</summary>
+    public static ulong Stripped()
+    {
+        try { return iphook_stripped(); } catch { return 0; }
+    }
+
+    public static ulong SwallowedCount()
+    {
+        try { return iphook_swallowed_count(); } catch { return 0; }
+    }
+
+    // ── 修饰键 ──
+
+    /// <summary>物理层判定为"按着"的修饰键位掩码（bit0=LCTRL … bit7=RWIN）。</summary>
+    public static uint PhysicalModifiers()
+    {
+        try { return iphook_phys_mods(); } catch { return 0; }
+    }
+
+    /// <summary>累计自动释放次数。</summary>
+    public static ulong AutoReleased()
+    {
+        try { return iphook_auto_released(); } catch { return 0; }
+    }
+
+    /// <summary>卡住阈值（毫秒）；0 = 关掉自动释放。</summary>
+    public static void SetReleaseAfterMs(uint ms)
+    {
+        try { iphook_set_release_after_ms(ms); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "设置卡键释放阈值"); }
+    }
+
+    /// <summary>立刻补发一次抬起，返回释放了几个。</summary>
+    public static uint ReleaseModifiersNow()
+    {
+        try { return iphook_release_mods_now(); } catch { return 0; }
+    }
+
+    // ── 统计 ──
+
+    public static ulong EventCount()
+    {
+        try { return iphook_event_count(); } catch { return 0; }
+    }
+
+    public static ulong MaxCallbackNs()
+    {
+        try { return iphook_max_callback_ns(); } catch { return 0; }
+    }
+
+    public static ulong AvgCallbackNs()
+    {
+        try { return iphook_avg_callback_ns(); } catch { return 0; }
+    }
+
+    /// <summary>
+    /// 只探测 dll 能否加载、导出是否齐全，**不装钩子**。
+    ///
+    /// 给 `--diag` 用：诊断进程自己已经装了一个键盘钩子，不该再往链上挂第二个。
+    /// 这个方法只回答"这台机器上这条路走不走得通"。
+    /// </summary>
+    public static (bool Loadable, string Detail) ProbeLoadable()
+    {
+        try
+        {
+            /* 直接调一次导出，而不是 NativeLibrary.TryLoad("iphook.dll")。
+             *
+             * 区别很致命：单文件发布时 native dll 是**嵌在 exe 里**、运行时解压到
+             * 临时目录再由 .NET 的 DllImport 解析器找到的；`NativeLibrary.TryLoad`
+             * 按标准 DLL 搜索路径找，压根不认那个解压目录 —— 于是明明打进去了，
+             * 探测却报"找不到 iphok.dll"（实测踩过）。
+             *
+             * 走 DllImport 就和真正启动时是同一条解析路径，探到的结果才有意义。 */
+            int running = iphook_is_running();
+            return (true, Dll + " 可加载（关键导出齐全，当前 running=" + running + "）");
+        }
+        catch (DllNotFoundException)
+        {
+            return (false, "找不到 " + Dll + "（没构建，或没随程序发布）");
+        }
+        catch (EntryPointNotFoundException ex)
+        {
+            return (false, Dll + " 版本不匹配：" + ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
+    /// <summary>一行给人看的原生钩子状态，塞进日志/诊断用。</summary>
+    public static string Describe()
+    {
+        if (!_started)
+        {
+            return "原生钩子：未启用";
+        }
+        try
+        {
+            return $"原生钩子：运行中={IsActive} 事件={EventCount()} 吞键={SwallowedCount()} "
+                 + $"物理修饰键=0x{PhysicalModifiers():X} 自动释放={AutoReleased()} "
+                 + $"重装={Rearms()} 丢弃={Dropped()} "
+                 + $"回调最长={MaxCallbackNs() / 1000.0:F2}us 平均={AvgCallbackNs() / 1000.0:F2}us";
+        }
+        catch (Exception ex)
+        {
+            return "原生钩子：状态读取失败（" + ex.Message + "）";
+        }
+    }
+}

@@ -13,8 +13,51 @@ namespace InputPlus.Core.Input;
 /// </summary>
 public static class InputSender
 {
-    /// <summary>注入事件附加标记，钩子里用 dwExtraInfo 判断。</summary>
-    public static readonly IntPtr InjectionTag = new(0x434C5021); // "CLP!"
+    /// <summary>
+    /// 注入事件标记的低 32 位 —— 魔数 "CLP!"，用来认出"这条是我们发的"。
+    ///
+    /// ★ 2026-12-01 借 AutoHotkey 的 <c>KEY_IGNORE_LEVEL(level)</c> 升成值域：
+    /// 高 32 位放 <see cref="SendLevel"/>，低 32 位保持这个魔数不变。
+    ///
+    /// 为什么值域比布尔强（AHK 的原话，keyboard_mouse.cpp:1103）：
+    /// "use KEY_IGNORE except when SendLevel is non-zero (since that would
+    ///  indicate that the script probably wants to trigger a hotkey)"。
+    /// 一条布尔只能表达"是我发的/不是"，表达不了"是我发的，但这一条该被热键看见"。
+    /// 现在自检探针（<see cref="LevelSelfTest"/>）既能带标记被认出来，
+    /// 又不会被当成用户按键 —— 这正是旧版非得用"完全裸奔的 TapUntagged"绕过去的原因。
+    /// </summary>
+    public const uint InjectionTagBits = 0x434C5021; // "CLP!"
+
+    /// <summary>裸标记（level 0）—— 保留旧名字，等价于 <c>TagOf(0)</c>。</summary>
+    public static readonly IntPtr InjectionTag = new(InjectionTagBits);
+
+    /// <summary>
+    /// 自检 / 探针专用 level。钩子认得它：既不吞，也不当成用户按键。
+    /// </summary>
+    public const int LevelSelfTest = 0xFF;
+
+    /// <summary>
+    /// 当前注入层（0 = 普通动作）。仿 AHK v2 的 <c>SendLevel</c>。
+    ///
+    /// 调用方在发"应该被热键看见"的注入时把临时抬到 1，发完复原。
+    /// 钩子那侧按 <see cref="LevelOf"/> 取回来比较。
+    /// </summary>
+    public static int SendLevel { get; set; }
+
+    /// <summary>把 level 编进标记：高 32 位 level，低 32 位魔数。</summary>
+    public static IntPtr TagOf(int level)
+        => new((((long)(level & 0xFF)) << 32) | InjectionTagBits);
+
+    /// <summary>
+    /// 认出本程序的标记并取回 level；不是本程序的标记返回 -1。
+    ///
+    /// 只认低 32 位：高 32 位是 level，旧版本注入的事件 level=0 也能照旧认出来。
+    /// </summary>
+    public static int LevelOf(IntPtr extra)
+    {
+        long v = extra.ToInt64();
+        return (uint)(v & 0xFFFFFFFFL) == InjectionTagBits ? (int)((v >> 32) & 0xFF) : -1;
+    }
 
     private static readonly int InputSize = System.Runtime.InteropServices.Marshal.SizeOf<INPUT>();
 
@@ -250,7 +293,8 @@ public static class InputSender
         if (!ElevationState.Elevated) return false;
 
         bool receiverElevated = ElevationState.ForegroundIsElevated();
-        var route = ElevationState.ResolveRoute(true, receiverElevated, InjectionBridge.IsLive);
+        var route = ElevationState.ResolveRoute(true, receiverElevated, InjectionBridge.IsLive,
+                                               InjectionBridge.HostElevated);
         if (route != InjectionRoute.HookHost) return false;
 
         bool ok = InjectionBridge.TryForward(inputs);
@@ -379,7 +423,7 @@ public static class InputSender
                     wScan = unicode ? (ushort)vk : scan,
                     dwFlags = flags,
                     time = 0,
-                    dwExtraInfo = InjectionTag,
+                    dwExtraInfo = TagOf(SendLevel),
                 },
             },
         };
@@ -520,6 +564,26 @@ public static class InputSender
     }
 
     /// <summary>账上还有几笔"注入后没回来"的记录（诊断用）。</summary>
+    /// <summary>
+    /// 整个"待回声"账本的条数（所有键加总）。
+    ///
+    /// 给诊断用：自检探针（<see cref="LevelSelfTest"/>）**不应该**让这个数字增长 ——
+    /// 它带的是探针专用 level，钩子认出来直接放行，连销账都不会走。
+    /// 如果跑完一轮自检这个数涨了，说明 level 语义没生效。
+    /// </summary>
+    public static int PendingEchoTotal
+    {
+        get
+        {
+            lock (InjectedGate)
+            {
+                int total = 0;
+                foreach (var q in InjectedPending.Values) total += q.Count;
+                return total;
+            }
+        }
+    }
+
     public static int PendingEchoCount(int vk)
     {
         lock (InjectedGate)
@@ -675,10 +739,16 @@ public static class InputSender
     }
 
     /// <summary>
-    /// 敲一个**不带本程序标记**的键（dwExtraInfo = 0）。
+    /// 敲一个**绕过 <see cref="Send"/> 的重发护栏**的键，给钩子自检用。
     ///
-    /// 只给"钩子自检"用：普通注入带 <see cref="InjectionTag"/>，会被钩子当成
-    /// "自己发的"放行 —— 那样探不到"钩子到底还能不能收键"。
+    /// 2026-12-01 改：标记从"裸的 0"升级成 <see cref="LevelSelfTest"/>。
+    /// 以前只能靠"不带任何标记"让钩子别把它当用户输入，代价是钩子完全认不出这是探针；
+    /// 现在带一个专属 level，钩子既能认出"这是我们自己发的"（因此不吞、不进层、不动账本），
+    /// 又能确认事件真的走到了钩子链上 —— 两个需求终于不打架了。
+    ///
+    /// 它仍然**不走 <see cref="Send"/>**：那个出口在启动静默期会 `return true` 但一个事件都不发，
+    /// 拿它做自检会得到恒假的阴性（2026-12-01 那次 `--diag` 报 0/6 就是这么来的）。
+    ///
     /// 自检键固定用 F24（0x87）：常规程序不认这个键，按下去不会有副作用。
     /// </summary>
     public static bool TapUntagged(int vk)
@@ -686,7 +756,7 @@ public static class InputSender
         if (DryRun) return false;
 
         var down = KeyInput(vk, up: false);
-        down.U.ki.dwExtraInfo = IntPtr.Zero;     // 关键：不带标记
+        down.U.ki.dwExtraInfo = TagOf(LevelSelfTest);   // 探针专用 level：认得出来，但不当用户输入
         if (SendInput(1, new[] { down }, InputSize) == 0)
         {
             LastInjectError = Marshal.GetLastWin32Error();
@@ -696,7 +766,7 @@ public static class InputSender
         System.Threading.Thread.Sleep(12);
 
         var upInput = KeyInput(vk, up: true);
-        upInput.U.ki.dwExtraInfo = IntPtr.Zero;
+        upInput.U.ki.dwExtraInfo = TagOf(LevelSelfTest);
         if (SendInput(1, new[] { upInput }, InputSize) == 0)
         {
             LastInjectError = Marshal.GetLastWin32Error();
@@ -806,7 +876,7 @@ public static class InputSender
                     dy = dy,
                     mouseData = vk switch { 0x05 => 1u, 0x06 => 2u, _ => 0u },
                     dwFlags = flag | position,
-                    dwExtraInfo = InjectionTag,
+                    dwExtraInfo = TagOf(SendLevel),
                 },
             },
         };
@@ -909,6 +979,47 @@ public static class InputSender
             /* 无论如何都要把 Ctrl 抬起来：漏掉这一下，用户会看到
              * "程序像是一直按着 Ctrl"，随后点什么都变成快捷键。 */
             Send(VK.Control, ctrlScan, up: true);
+        }
+    }
+
+    /// <summary>
+    /// 发一个**带扫描码**的组合键：修饰键依次按下 → 主键按下/抬起 → 修饰键逆序抬起。
+    /// 没有任何修饰键时就是一个普通按键（同样带扫描码）。
+    ///
+    /// 为什么「自定义按键」必须走这一条：<see cref="WithModifiers"/> 那条路 wScan 全是 0，
+    /// 而 Chromium（Chrome / Edge）、Qt（微信 4.x）、一批 Electron 壳程序在处理快捷键时
+    /// 会看扫描码 —— 留 0 的合成按键有被**直接忽略**的风险（<see cref="CopyChord"/> 的
+    /// 注释里记着同一条现场的"复制收不到"）。用户报的「手势命中了、屏幕上还提示了，
+    /// 浏览器里的标签页却没关」就是这种形状：程序收到了事件，但当成"不完整的快捷键"丢了。
+    ///
+    /// 每个键单独一次 SendInput + 间隔：塞在同一次里，有的程序会漏掉后半截
+    /// （Ctrl 按下但 W 没到，表现同样是"什么都没发生"）。
+    /// </summary>
+    public static void ChordScanned(IReadOnlyList<int>? modifiers, int vk, int gapMs = 5)
+    {
+        if (vk == 0) return;
+
+        var mods = new List<int>(4);
+        if (modifiers != null)
+            foreach (int m in modifiers)
+                if (m != 0 && !mods.Contains(m)) mods.Add(m);
+
+        void One(int key, bool up)
+        {
+            Send(KeyInput(key, up, unicode: false, scan: ScanOf(key)));
+            if (gapMs > 0) Thread.Sleep(gapMs);
+        }
+
+        foreach (int m in mods) One(m, up: false);
+        try
+        {
+            One(vk, up: false);
+            One(vk, up: true);
+        }
+        finally
+        {
+            /* 无论如何都要把修饰键抬起来：漏掉这一下，用户会觉得"程序像是一直按着 Ctrl"。 */
+            for (int i = mods.Count - 1; i >= 0; i--) One(mods[i], up: true);
         }
     }
 
@@ -1302,7 +1413,7 @@ public static class InputSender
                 {
                     mouseData = unchecked((uint)(notches * 120)),
                     dwFlags = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL,
-                    dwExtraInfo = InjectionTag,
+                    dwExtraInfo = TagOf(SendLevel),
                 },
             },
         };
@@ -1329,7 +1440,7 @@ public static class InputSender
                 {
                     mouseData = unchecked((uint)delta),
                     dwFlags = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL,
-                    dwExtraInfo = InjectionTag,
+                    dwExtraInfo = TagOf(SendLevel),
                 },
             },
         };
@@ -1343,7 +1454,7 @@ public static class InputSender
             type = INPUT_MOUSE,
             U = new InputUnion
             {
-                mi = new MOUSEINPUT { dwFlags = right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN, dwExtraInfo = InjectionTag },
+                mi = new MOUSEINPUT { dwFlags = right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN, dwExtraInfo = TagOf(SendLevel) },
             },
         };
         var up = new INPUT
@@ -1351,7 +1462,7 @@ public static class InputSender
             type = INPUT_MOUSE,
             U = new InputUnion
             {
-                mi = new MOUSEINPUT { dwFlags = right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP, dwExtraInfo = InjectionTag },
+                mi = new MOUSEINPUT { dwFlags = right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP, dwExtraInfo = TagOf(SendLevel) },
             },
         };
         Send(down, up);
@@ -1398,7 +1509,7 @@ public static class InputSender
                         VK.WheelRight => 120u,
                         _ => 0u,
                     },
-                    dwExtraInfo = InjectionTag,
+                    dwExtraInfo = TagOf(SendLevel),
                 },
             },
         };
@@ -1442,7 +1553,7 @@ public static class InputSender
                 {
                     dwFlags = flag,
                     mouseData = vk switch { 0x05 => 1u, 0x06 => 2u, _ => 0u },
-                    dwExtraInfo = InjectionTag,
+                    dwExtraInfo = TagOf(SendLevel),
                 },
             },
         };
@@ -1510,7 +1621,7 @@ public static class InputSender
             type = INPUT_MOUSE,
             U = new InputUnion
             {
-                mi = new MOUSEINPUT { dx = dx, dy = dy, dwFlags = 0x0001 /*MOVE*/, dwExtraInfo = InjectionTag },
+                mi = new MOUSEINPUT { dx = dx, dy = dy, dwFlags = 0x0001 /*MOVE*/, dwExtraInfo = TagOf(SendLevel) },
             },
         };
         Send(input);

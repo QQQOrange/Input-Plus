@@ -80,15 +80,27 @@ internal static class ElevationState
     /// <summary>
     /// 结合目标窗口与宿主可用性算出实际走哪条路。
     ///
-    /// 两个例外必须压过 <see cref="RouteFor"/>：
+    /// 三个例外必须压过 <see cref="RouteFor"/>：
     ///   1) **目标窗口是提升的**：普通权限的宿主必然被 UIPI 拦掉（低 → 高），
     ///      而提升的我们直接送是高 → 高，是允许的 —— 只能本进程发；
-    ///   2) **宿主没就绪**：没处下沉，退回本进程。
+    ///   2) **宿主没就绪**：没处下沉，退回本进程；
+    ///   3) **宿主和我们同一完整性级别**（宿主也报"提升"）：下沉既没有 UIPI 收益
+    ///      （高 → 低本来就允许），又平白多一条"管道堵住就全丢"的失败路径 ——
+    ///      **必须**本进程直接发。
+    ///
+    /// 第 3 条是 2026-11-30 的现场修出来的：管理员模式下宿主经 ShellExecute 拉起来
+    /// 也是提升的，日志里那句「⚠ 宿主也是提升的」就是这种形态；而那条控制管道
+    /// 一旦卡住（宿主没在收、或者连接抖动期间），下沉命令全部堆在无界队列里，
+    /// <c>TryForward</c> 照样返回成功 —— 于是**手势动作、别名回删、平滑滚动全部静默失效**，
+    /// 唯独绕过 <c>Send</c> 的 <see cref="Core.Input.InputSender.CopyChord"/> 还好用
+    /// （现场表现：别名只粘贴、不回删触发词）。
     /// </summary>
-    internal static InjectionRoute ResolveRoute(bool selfElevated, bool receiverElevated, bool hookHostLive)
+    internal static InjectionRoute ResolveRoute(bool selfElevated, bool receiverElevated, bool hookHostLive,
+                                                bool hookHostElevated = false)
     {
         if (receiverElevated) return InjectionRoute.InProcess;
         if (!hookHostLive) return InjectionRoute.InProcess;
+        if (selfElevated && hookHostElevated) return InjectionRoute.InProcess;
         return RouteFor(selfElevated);
     }
 

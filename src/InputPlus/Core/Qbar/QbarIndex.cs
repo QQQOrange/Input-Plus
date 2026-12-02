@@ -66,8 +66,17 @@ internal static class QbarIndex
      * 为什么：每次 commit 都要**合并段**，而合并是纯 CPU 的。原来只要索引里有流量
      * （任何目录在写文件），就每 2 秒提交一次 —— 段永远在合并，主进程常驻 1.5 个核
      * 以上，钩子回调和滚动帧定时器只能排队，用户看到的就是"整个软件都卡"。
-     * 索引不是实时视图：新文件晚 15 秒能被搜到完全可以接受，CPU 被打满不可以。 */
-    private const int CommitIntervalMs = 15000;
+     * 索引不是实时视图：新文件晚 15 秒能被搜到完全可以接受，CPU 被打满不可以。
+     *
+     * 15s → 60s（2026-12-02 真机复现）：上面这条推理对**单次** commit 成立，
+     * 但漏了"段"这一层。每次 commit 都会在索引里多出一个段，而
+     * `LogMergePolicy` 的 `min_num_segments` 默认是 8 —— 只要 watcher 持续有
+     * 事件（全盘 C:\ + D:\ 上任何程序写文件都算），15 秒一个段，两分钟就攒够
+     * 8 个段，合并线程从头到尾不停。实测常驻实例 CPU 呈周期性尖峰
+     * （0% → 5.4 个核 → 0%，约 30 秒一轮），段数在 14~20 之间震荡，永远收敛不了。
+     * 60 秒一个段把段的产生速率压到四分之一，合并才追得上写入。
+     * 代价：新文件最晚 1 分钟可搜（原 15 秒）。拿"晚 45 秒"换"不再周期性吃 5 个核"。 */
+    private const int CommitIntervalMs = 60000;
 
     /// <summary>按时间提交时至少要有这么多条待提交，否则继续攒（防止空转提交）。</summary>
     private const int MinDocsForTimedCommit = 200;
@@ -374,6 +383,18 @@ internal static class QbarIndex
         Volatile.Write(ref _starting, 1);
         try
         {
+            /* ★ 启动后先让 15 秒。
+             *
+             * 索引起来就要吃 2~6 个核 + 10MB/s 磁盘（校准 + tantivy 段合并），
+             * 而钩子、托盘、首屏、Qbar 都在启动那几秒初始化 —— 撞在一起用户的第一印象
+             * 就是"这软件一开就卡"（2026-12-02 现场）。晚 15 秒开始，搜索晚 15 秒可用，
+             * 但这 15 秒里前台是干净的。
+             *
+             * 只让一次：_started 保证 Start() 每个进程只走一遍。 */
+            var tokenEarly = Volatile.Read(ref _cts)?.Token ?? CancellationToken.None;
+            for (int i = 0; i < 150 && !tokenEarly.IsCancellationRequested; i++) Thread.Sleep(100);
+            if (tokenEarly.IsCancellationRequested) { Volatile.Write(ref _starting, 0); return; }
+
             var token = Volatile.Read(ref _cts)?.Token ?? CancellationToken.None;
             IndexState? state = ReadState();
             bool stateOk = state != null

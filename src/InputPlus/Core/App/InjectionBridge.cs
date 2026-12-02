@@ -29,8 +29,20 @@ internal static class InjectionBridge
     /// <summary>
     /// 主进程侧：把一行命令交给宿主控制管道。为 null 表示"下沉通道没接上"。
     /// 由 AppHost 在宿主 READY 之后接上，在宿主退出/重启时断开。
+    ///
+    /// **返回 false 必须当真的失败处理**：调用方（<see cref="InputSender"/>）
+    /// 会立刻改走本进程 SendInput。返回 true 却没人消费是最坏的形态 ——
+    /// 2026-11-30 的现场就是这样：命令全堆在队列里，手势和别名静默失效。
     /// </summary>
     internal static Func<string, bool>? SendLine { get; set; }
+
+    /// <summary>
+    /// 宿主的完整性级别是否和我们相同（宿主自报"提升"）。
+    ///
+    /// 相同就没有下沉的价值（高 → 低本来就允许 SendInput），只剩"管道堵住就丢"的风险，
+    /// 见 <see cref="ElevationState.ResolveRoute"/>。
+    /// </summary>
+    internal static bool HostElevated { get; set; }
 
     /// <summary>下沉通道是否在线。</summary>
     internal static bool IsLive
@@ -48,12 +60,14 @@ internal static class InjectionBridge
     internal static void Detach()
     {
         SendLine = null;
+        HostElevated = false;
     }
 
     /// <summary>仅供自检：重置计数与通道。</summary>
     internal static void ResetForTest()
     {
         SendLine = null;
+        HostElevated = false;
         ForwardedCount = 0;
         ForwardFailedCount = 0;
     }

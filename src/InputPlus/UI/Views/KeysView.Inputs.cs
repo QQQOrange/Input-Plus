@@ -394,7 +394,11 @@ public partial class KeysView : UserControl
             {
                 string? title = t.IsCompletedSuccessfully ? t.Result : null;
 
-                Dispatcher.Invoke(() =>
+                /* ★ 2026-11-30：同步 Invoke → BeginInvoke。
+                 * 同步版本会让取标题的后台线程一直等界面画完；下面本来就会用
+                 * FindInCurrentLayer(CurrentCombo()) 重新取一次当前绑定，
+                 * 所以晚到/过期都不影响正确性，投递即走就行。 */
+                Dispatcher.BeginInvoke(() =>
                 {
                     FetchTitleButton.IsEnabled = true;
 

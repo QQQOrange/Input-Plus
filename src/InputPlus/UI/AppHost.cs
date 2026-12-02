@@ -352,12 +352,7 @@ public sealed partial class AppHost : IDisposable
             try { SettingsStore.RequestSave(Settings); } catch { }
         };
 
-        Engine.RawFallbackDegraded += () => _dispatcher.BeginInvoke(() =>
-        {
-            if (_degradedNotified) return;
-            _degradedNotified = true;
-            Notify(Loc.T("键盘钩子收不到按键，已改用 Raw Input 触发热键：热键能用，但被吞的键仍会传给当前程序"));
-        });
+        Engine.RawFallbackDegraded += () => _dispatcher.BeginInvoke(new Action(NotifyRawFallbackDeferred));
 
         Context.QbarRequested += engineKey =>
             _dispatcher.BeginInvoke(() => ShowQbar(EnginePrefill(engineKey)));
@@ -374,6 +369,8 @@ public sealed partial class AppHost : IDisposable
         Context.HelpRequested += () => _dispatcher.BeginInvoke(() => ShowMainWindow("help"));
         Context.ClipboardHistoryRequested += () => _dispatcher.BeginInvoke(() => ShowClipboardHistory());
         Context.ReloadRequested += () => _dispatcher.BeginInvoke(() => ReloadAll());
+        /* 「退出软件」动作（默认 Caps+Backspace）：和托盘 → 退出走同一条收尾路径。 */
+        Context.QuitRequested += () => _dispatcher.BeginInvoke(() => ExitApp());
         Context.ToggleEnabledRequested += () => _dispatcher.BeginInvoke(() => ToggleEnabled());
         Context.ScreenshotRequested += () => _dispatcher.BeginInvoke(() => Context.Screenshot());
         Context.MacrosRequested += () => _dispatcher.BeginInvoke(() => ShowMainWindow("macros"));

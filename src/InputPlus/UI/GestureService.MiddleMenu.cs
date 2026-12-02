@@ -122,6 +122,99 @@ public sealed partial class GestureService
     // ───────────────────────── 挂点 ─────────────────────────
 
     /// <summary>
+    /// 附加菜单会话的鼠标闸门（v1.7.49）。
+    ///
+    /// 为什么需要它：菜单的关闭一直只挂在 <c>Deactivated</c> 上（"别人把前台抢走"）。
+    /// 但下面四种情况根本不会产生前台变化 —— 菜单于是永久驻留、Topmost 盖住半屏，
+    /// 而它盖住的那一下点击也跟着消失：
+    ///   · 菜单自己没抢到前台（ForceForeground 被前台锁拒过，日志里两次）；
+    ///   · 点击被钩子吞掉后补发失败（底下窗口什么都没收到）；
+    ///   · 点在菜单自己的空白/投影上（那是我们的窗口，不会触发"失去前台"）；
+    ///   · 点了任务栏这种"不换前台"的地方。
+    /// 这里改用**纯几何**判一次：在卡片上 → 放行给 WPF；在卡片外 → 收菜单，
+    /// 这一下原样交给底下程序（用户不会觉得"点了没反应"）。
+    ///
+    /// 规矩：不吞、不阻塞、不碰 WPF。返回 true 只表示"这一下已经决断，别再进手势逻辑"，
+    /// 调用方仍然会把事件放行给系统。
+    /// </summary>
+    internal bool MiddleMenuSessionPass(int vk, bool down, bool injected)
+    {
+        /* 最常见的一拍就是"菜单没开"：这条不进日志，否则日常点击会把诊断文件刷满。 */
+        if (injected || !MenuSession.IsOpen) return false;
+
+        bool menuButton = IsMenuButton(vk);
+        bool stuck = MenuSession.UiStuck;
+        bool hasGeometry = MenuSession.HasGeometry;
+        bool hasCursor = NativeMethods.GetCursorPos(out NativeMethods.POINT pt);
+        bool inside = hasGeometry && hasCursor && MenuSession.Hit(pt.X, pt.Y);
+
+        switch (DecideMenuGate(injected: false, sessionOpen: true, uiStuck: stuck,
+                               isMenuButton: menuButton, down: down,
+                               hasGeometry: hasGeometry && hasCursor, pointInside: inside))
+        {
+            case MenuGateDecision.CloseAndPass:
+                Core.Windows.MenuTrace.Write($"outside: ({pt.X},{pt.Y}) 不在卡片上 → 收菜单，这一下放行");
+                MiddleMenuClose();
+                return true;
+
+            case MenuGateDecision.PassThrough:
+                return true;
+
+            default:
+                return GateSkip(vk, down,
+                    stuck ? "ui-stuck" : menuButton ? "menu-button" : "no-geometry");
+        }
+    }
+
+    /// <summary>闸门放行时说明理由（同一理由 1 秒最多一行），排查"点外面为什么不收"用。</summary>
+    private bool GateSkip(int vk, bool down, string why)
+    {
+        long now = Environment.TickCount64;
+        if (!string.Equals(why, _gateSkipLast, StringComparison.Ordinal) || now - _gateSkipLoggedAt > 1000)
+        {
+            _gateSkipLast = why;
+            _gateSkipLoggedAt = now;
+            Core.Windows.MenuTrace.Write($"gate: 放行（{why}）vk=0x{vk:X2} down={down}");
+        }
+        return false;
+    }
+
+    private long _gateSkipLoggedAt;
+    private string _gateSkipLast = "";
+
+    /* ── 闸门判决（纯函数，自检直接喂）──────────────────────────────
+     *
+     * 为什么把它独立出来：这段逻辑决定"这一下点击归菜单还是归底下那个程序"，
+     * 是整个附加菜单最要紧的一条规则，必须在自检里被逐条钉住。
+     * 真正的调用点是 MiddleMenuSessionPass（它负责读实时状态 + 执行收窗）。
+     */
+    internal enum MenuGateDecision
+    {
+        /// <summary>不归闸门管：照旧往下走（手势 / 改键 / 补发）。</summary>
+        Skip,
+        /// <summary>归闸门管：放行这一下，不进手势。</summary>
+        PassThrough,
+        /// <summary>点在卡片外：先收菜单，这一下照样放行给底下程序。</summary>
+        CloseAndPass,
+    }
+
+    internal static MenuGateDecision DecideMenuGate(
+        bool injected, bool sessionOpen, bool uiStuck, bool isMenuButton,
+        bool down, bool hasGeometry, bool pointInside)
+    {
+        if (injected || !sessionOpen) return MenuGateDecision.Skip;
+        /* 界面线程已经死了：停止接管任何键，别把"菜单卡了"升级成"鼠标卡了"。 */
+        if (uiStuck) return MenuGateDecision.Skip;
+        /* 中键/侧键留给"再按一次关掉"那条路（它要连按下带抬起一起吞）。 */
+        if (isMenuButton) return MenuGateDecision.Skip;
+        /* 几何还没发布：宁可走老路，也别乱判"点在外面"。 */
+        if (!hasGeometry) return MenuGateDecision.Skip;
+
+        if (!down) return pointInside ? MenuGateDecision.PassThrough : MenuGateDecision.Skip;
+        return pointInside ? MenuGateDecision.PassThrough : MenuGateDecision.CloseAndPass;
+    }
+
+    /// <summary>
     /// 菜单正开着时又来了中键：按下就关掉，按下与抬起都吞。
     ///
     /// 为什么抬起也要吞：按下被吞之后如果抬起漏给系统，前台程序会收到一个没有配对的
@@ -138,6 +231,11 @@ public sealed partial class GestureService
         if (down)
         {
             MiddleMenuClose();
+            /* 这一下是"关菜单"，不是"点一下"：把上一次的 arm 清掉。
+             * 不清的话，抬起会走 MiddleMenuOnSwallowedUp，拿着旧记录（Takeable=true）
+             * 把菜单**又打开**——用户看到的就是"按中键关不掉"（2026-12-01 实测复现）。 */
+            _middleTap = default;
+            Interlocked.Exchange(ref _replayClickOnUpVk, 0);
             Interlocked.Exchange(ref _swallowUpVk, vk);
         }
         return true;
@@ -397,10 +495,34 @@ public sealed partial class GestureService
          * 这些都不该占着钩子线程做。 */
         Ui(() =>
         {
+            var swOpen = System.Diagnostics.Stopwatch.StartNew();
             /* 残留引用就地清掉：上一次窗口如果在关闭过程中抛过异常（见 GestureMenuWindow.SafeClose
              * 的注释），Closed 没跑到，_middleMenu 就永远是旧值 —— 之后每次中键都从这里早退，
              * 用户看到的就是「附加菜单此后再也不弹了」。判 IsVisible 必须在界面线程（WPF 对象不能跨线程碰）。 */
-            if (_middleMenu is { IsVisible: true }) return;
+            if (_middleMenu is { IsVisible: true } previous)
+            {
+                if (!previous.IsClosing)
+                {
+                    /* 键盘唤出：再按一次 = 收起（v1.7.49）。
+                     * 以前这里直接 return，热键按第二下什么都不发生 ——
+                     * 用户只能去点菜单里的一行，或者永远留着。 */
+                    if (fromKeyboard)
+                    {
+                        CoreLog.Info("[中键菜单] 唤出键再按一次 → 收起");
+                        Core.Windows.MenuTrace.Write("toggle: 热键再按 → 收起");
+                        MenuSession.Close(previous.SessionGeneration);
+                        try { previous.DismissFromOutside(); }
+                        catch (Exception ex) { CoreLog.Swallow(ex, "中键菜单：热键收起"); }
+                    }
+                    return;
+                }
+
+                /* 2026-11-30 现场的另一半：窗口已经进了关闭流程，却还留在屏上
+                 * （Topmost、盖住一切点击）。这不是"菜单还开着"，是残骸 ——
+                 * 强行藏掉再开一份新的，总比让用户以为整个软件卡死了强。 */
+                CoreLog.Warn("[中键菜单] 上一份菜单停在关闭流程里且仍然可见，强制收掉后重开");
+                try { previous.ForceDismiss(); } catch (Exception ex) { CoreLog.Swallow(ex, "中键菜单：清理残骸"); }
+            }
             _middleMenu = null;
             /* 「收藏当前文件 / 打开文件所在位置」的锚点必须在 Show() **之前**记：
              * 菜单一上屏，前台就变成我们自己了，之后再问"前台是哪个程序"只会问出 InputPlus。
@@ -444,6 +566,7 @@ public sealed partial class GestureService
                 cachedHit && _host.IsPinnedFile(cachedFile!.Path));
 
             ForegroundFiles.BeginSession(anchor, (int)anchorPid);
+            long tProbe = swOpen.ElapsedMilliseconds;
 
             GestureMenuDef? def;
             try { def = MiddleMenuPolicy.Build(settings, MiddleMenuHistory(), MiddleMenuUrlTitles(settings), foregroundState); }
@@ -452,17 +575,35 @@ public sealed partial class GestureService
                 CoreLog.Swallow(ex, "中键菜单：拼菜单");
                 return;
             }
+            long tBuild = swOpen.ElapsedMilliseconds;
             if (def == null || def.Items.Count == 0) return;
 
             /* 收藏星标的上下文必须在**建窗之前**抓：窗口一 Show，前台就变成我们自己了，
              * 之后再去问"用户在看哪个程序"只会问出 InputPlus.exe。 */
             var favorite = MiddleMenuFavoriteTarget(settings, fromKeyboard);
+            long tFav = swOpen.ElapsedMilliseconds;
 
             try
             {
                 var win = new GestureMenuWindow(def, ActionCatalog.TitleOf, favorite);
                 win.Closed += (_, _) => OnMiddleMenuClosed(win);
+                /* 目录没打开时必须说一句：菜单可能已经按"已交给资源管理器"关掉了
+                 * （见 JumpToFolderAsync 的 700ms 硬时限），此时红字没地方写 ——
+                 * 走宿主那条提示出口，用户至少知道"没开成，原因是……"。 */
+                win.FolderOpenFailed += why =>
+                {
+                    try { _host.Notify(Loc.F("没能打开文件夹：{0}", why)); }
+                    catch (Exception ex) { CoreLog.Swallow(ex, "附加菜单：提示打开失败"); }
+                };
                 _middleMenu = win;
+                /* 会话开关必须先于 Show()：Show 到 Loaded 之间钩子已经在收事件了，
+                 * 那时几何还没发布（HasGeometry=false），闸门会按老路放行 —— 安全。 */
+                win.SessionGeneration = MenuSession.Open();
+                /* v1.7.52：会话级第二条鼠标钩子**先关掉**。
+                 * 用户实测 1.7.51 出现"所有按键失效"，而这是那一版唯一新加进输入链的东西；
+                 * 闸门本身跑在引擎钩子上，没有它也能收菜单（只是少了"引擎钩子被摘"那条兜底）。
+                 * 等定位清楚再决定要不要放回来。 */
+                // StartOutsideHook();
                 win.Show();
 
                 /* 拿到键盘焦点：Esc / 1..9 / ↑↓ 全靠它。
@@ -475,8 +616,54 @@ public sealed partial class GestureService
                  * 这里复用仓库里那套三级阶梯（热键唤出 Qbar 用的同一个函数），
                  * 默认只走前两级，不改任何全局系统设置。 */
                 var handle = new System.Windows.Interop.WindowInteropHelper(win).Handle;
-                if (handle != IntPtr.Zero && !WindowService.ForceForeground(handle))
-                    CoreLog.Warn("[中键菜单] 抢前台失败：Esc / 数字键可能按不到");
+                /* ★ v1.7.53：这里**只用一次 SetForegroundWindow**，不再走三级阶梯。
+                 *
+                 * 现场（12-01 11:12）：在 DeepSeekRuntime（Electron）里唤出附加菜单，
+                 * 接下来**几秒**键盘鼠标全都没反应。根因是 ForceForeground 的第二级：
+                 * 它把**我们线程的输入队列**和前台线程 AttachThreadInput 到一起再抢前台；
+                 * Electron 正忙时这一句本身就卡几秒，而那几秒两边共享输入队列 ——
+                 * 键盘和鼠标一起停。
+                 *
+                 * 代价：抢不到前台时 Esc/数字键不管用（菜单照样能用鼠标点、点外面照样收）。
+                 * 这个交换划算：绝不拿整机输入去换一个键盘焦点。 */
+                if (handle != IntPtr.Zero && !WindowService.SetForegroundSimple(handle) && !win.IsActive)
+                    CoreLog.Info("[中键菜单] 没抢到前台（不挂输入队列）：Esc/数字键这次不可用，鼠标照常");
+
+                /* 分段计时（v1.7.53）：下次再有人说"唤出之后卡几秒"，这一行直接指出卡在哪一段。 */
+                CoreLog.Info($"[中键菜单] 开菜单耗时：探测+锚点={tProbe}ms 拼菜单={tBuild - tProbe}ms " +
+                             $"收藏上下文={tFav - tBuild}ms 建窗+上屏+抢前台={swOpen.ElapsedMilliseconds - tFav}ms " +
+                             $"总计={swOpen.ElapsedMilliseconds}ms");
+
+                /* v1.7.52：监视线程先关掉（同上，先排除嫌疑）。
+                 * 它只装了前台 WinEvent + 一个 250ms 的 ping，不碰输入，
+                 * 但在"按键全失效"没查清之前，宁可用最保守的组合。 */
+                // MenuSupervisor.EnsureStarted(OnMenuSupervisorForeground);
+
+                /* 第三条独立关闭路径（v1.7.49）：前台巡检。
+                 *
+                 * 前两条是 Deactivated 和钩子里的几何判定。这一条专门覆盖
+                 * "钩子被系统摘掉"（2026-12-01 09:33:20 实测发生过）和
+                 * "前台确实换了、但 WPF 没收到 WA_INACTIVE" 两种情形。
+                 * 只在前台**换成别的进程**时才动手，而且菜单自己的窗口一律不认。 */
+                Interlocked.Exchange(ref _menuForegroundAtOpen, NativeMethods.GetForegroundWindow().ToInt64());
+                StartMenuWatch(win, handle, new IntPtr(Interlocked.Read(ref _menuForegroundAtOpen)));
+
+                /* 窗口到底有没有真的激活（v1.7.39）。没激活时**第一下点击**
+                 * 会被系统拿去"激活窗口"，菜单收不到 —— 用户体感就是"点了没反应"，
+                 * 而紧接着悬停轮询补一记展开，看着像是"点它反而展开了"。
+                 * 这一行日志能把这两种情况分开：IsActive=False 就是没拿到激活。 */
+                CoreLog.Info($"[中键菜单] 已弹出：IsActive={win.IsActive} IsVisible={win.IsVisible} " +
+                             $"（{def.Items.Count} 条，fromKeyboard={fromKeyboard}）");
+
+                /* 故障注入（只在排查/验收时用）：把界面线程故意卡住，
+                 * 验证"界面死住时钩子会 fail-open、监视线程会判卡死"。 */
+                if (int.TryParse(Environment.GetEnvironmentVariable("INPUTPLUS_MENU_STALL_MS"), out int stallMs)
+                    && stallMs > 0)
+                {
+                    CoreLog.Warn($"[附加菜单] 故障注入：界面线程卡 {stallMs}ms");
+                    Core.Windows.MenuTrace.Write($"stall: 界面线程卡 {stallMs}ms（故障注入）");
+                    System.Threading.Thread.Sleep(stallMs);
+                }
 
                 /* 预热：不等用户点就先扫一次。点了才扫的话，第一次点击要等 800ms
                  * （WPS/浏览器句柄多的时候真会等满）。返回值到了就**原地**补到菜单上：
@@ -727,6 +914,9 @@ public sealed partial class GestureService
     private void OnMiddleMenuClosed(GestureMenuWindow win)
     {
         _middleMenu = null;
+        MenuSession.Close(win.SessionGeneration);
+        StopMenuWatch();
+        StopOutsideHook();
 
         try
         {
@@ -743,14 +933,30 @@ public sealed partial class GestureService
             if (picked == null) return;   // Esc / 点别处 / 再按中键：什么都不执行
 
             /* 和「弹出菜单：xxx」那条动作走同一个出口：菜单里的条目就是一个普通的动作 id + 参数，
-             * 没有第二套执行路径。 */
-            try { _host.InvokeAction(picked.Action, picked.Arg); }
-            catch (Exception ex) { CoreLog.Swallow(ex, "中键菜单动作"); }
+             * 没有第二套执行路径。
+             *
+             * ★ v1.7.39：这里改成**排队**执行（PostAction），不再在界面线程上直接跑。
+             * 现场：点了「打开文件所在位置」之后整个软件卡住 —— `Closed` 事件里同步执行动作，
+             * 动作里任何一次同步等待都会把界面线程连锅端，菜单窗口留在屏上收不掉，
+             * 用户看到的就是"卡住了、鼠标左右键也没反应"。
+             * 排到动作队列之后，界面线程在这条路径上只做一次入队（微秒级）；
+             * 动作自己慢也好、卡也好，都只影响它自己那条线程。 */
+            try
+            {
+                CoreLog.Info($"[附加菜单] 点击：action={picked.Action} arg={picked.Arg}（排队执行）");
+                _host.PostAction(picked.Action, picked.Arg);
+            }
+            catch (Exception ex)
+            {
+                CoreLog.Swallow(ex, "中键菜单动作");
+            }
         }
         finally
         {
             /* 锚点在这里才作废。上面两条出口（星标 / 顶部那两条入口）都可能**立刻**再做一次识别，
-             * 而识别的锚点就是"菜单弹出之前那个窗口" —— 清早了，问出来的只会是菜单自己。 */
+             * 而识别的锚点就是"菜单弹出之前那个窗口" —— 清早了，问出来的只会是菜单自己。
+             * v1.7.39：EndSession 会**留一份 5 秒的副本**给排队后才起跑的动作用，
+             * 所以"排队"和"锚点作废"这两件事不再互相打架。 */
             ForegroundFiles.EndSession();
         }
     }
@@ -764,6 +970,223 @@ public sealed partial class GestureService
             catch (Exception ex) { CoreLog.Swallow(ex, "关闭中键菜单"); }
         });
     }
+
+    /* ── 前台巡检（v1.7.49，第三条独立关闭路径）─────────────────────
+     * 为什么不用 DispatcherTimer：那玩意和菜单窗口同生共死 —— UI 线程一卡，
+     * 巡检自己先死了，正好在最需要它的时候缺席（Qbar 那边就是 DispatcherTimer）。
+     * 这里用 ThreadPool 定时器：它只看 Win32 句柄，不碰任何 WPF 对象，
+     * 真要收窗时再用 Ui() 派回界面线程。
+     */
+    private System.Threading.Timer? _menuWatch;
+    private int _menuWatchGen;
+
+    private void StartMenuWatch(GestureMenuWindow win, IntPtr self, IntPtr foregroundAtOpen)
+    {
+        StopMenuWatch();
+        int gen = Interlocked.Increment(ref _menuWatchGen);
+        long shownAt = Environment.TickCount64;
+        int selfPid = Environment.ProcessId;
+
+        _menuWatch = new System.Threading.Timer(_ =>
+        {
+            try
+            {
+                if (Volatile.Read(ref _menuWatchGen) != gen) return;
+                if (Environment.TickCount64 - shownAt < 420) return;   // 给 Show/唤醒一拍宽限
+
+                IntPtr fg = NativeMethods.GetForegroundWindow();
+                if (fg == IntPtr.Zero || fg == self || fg == foregroundAtOpen) return;
+
+                NativeMethods.GetWindowThreadProcessId(fg, out uint pid);
+                if (pid == (uint)selfPid) return;   // 还是自家窗口（设置页等）：不算"点别处"
+
+                /* 只收一次：把代号推进，后续拍子自然早退。 */
+                if (Interlocked.CompareExchange(ref _menuWatchGen, gen + 1, gen) != gen) return;
+                CoreLog.Warn("[附加菜单] 前台已换成别的程序、菜单却还在 → 巡检收窗");
+                Core.Windows.MenuTrace.Write("watch: 前台换了 → 收菜单");
+                Ui(() =>
+                {
+                    try { win.DismissFromOutside(); }
+                    catch (Exception ex) { CoreLog.Swallow(ex, "附加菜单：巡检收窗"); }
+                });
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "附加菜单：前台巡检"); }
+        }, null, 450, 150);
+    }
+
+    private void StopMenuWatch()
+    {
+        System.Threading.Timer? t = _menuWatch;
+        _menuWatch = null;
+        if (t != null) { try { t.Dispose(); } catch { } }
+        Interlocked.Increment(ref _menuWatchGen);   // 让在飞的那一拍作废
+    }
+
+    /* ── 会话级鼠标钩子（v1.7.51）────────────────────────────────────
+     *
+     * 为什么还要一条：闸门跑在**引擎那条**鼠标钩子上。可那条钩子会：
+     *   · 在 --hookhost（非中继）模式下根本不在本进程 → 闸门永不执行；
+     *   · 被系统摘掉（2026-12-01 09:33:20 实测）或 CLP_NO_MOUSE_HOOK=1 → 同样失效。
+     * 所以菜单开着的那几秒里，自己再养一条 mouseOnly 钩子当"点外面"的观察员。
+     * 它**只观察、不吞**任何事件（MouseDownEvent 是纯通知），用完就停。
+     * Stop() 内部会 Join 钩子线程，绝不能放在界面线程上做 —— 一律扔线程池。
+     */
+    private InputPlus.Core.Input.KeyboardHook? _menuOutsideHook;
+    private volatile bool _wantOutsideHook;
+    private bool _outsideHookSubscribed;
+
+    private void StartOutsideHook()
+    {
+        _wantOutsideHook = true;
+        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                if (!_wantOutsideHook) return;
+                InputPlus.Core.Input.KeyboardHook hook =
+                    _menuOutsideHook ??= new InputPlus.Core.Input.KeyboardHook
+                    {
+                        /* 引擎钩子被 CLP_NO_MOUSE_HOOK 关掉时，这一条**照样要装** ——
+                         * 它是"引擎没了还能不能收菜单"这条验收的被测对象。 */
+                        IgnoreNoMouseHookSwitch = true,
+                    };
+                if (!_outsideHookSubscribed)
+                {
+                    hook.MouseDownEvent += OnMenuOutsideMouseDown;
+                    _outsideHookSubscribed = true;
+                }
+                if (!hook.IsRunning) hook.Start(mouseOnly: true);
+                /* 起完发现菜单已经关了：立刻还回去，别留一条没人用的钩子。 */
+                if (!_wantOutsideHook) hook.Stop();
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "附加菜单：会话级鼠标钩子"); }
+        });
+    }
+
+    private void StopOutsideHook()
+    {
+        _wantOutsideHook = false;
+        InputPlus.Core.Input.KeyboardHook? hook = _menuOutsideHook;
+        if (hook == null) return;
+        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try { if (!_wantOutsideHook && hook.IsRunning) hook.Stop(); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "附加菜单：停会话级鼠标钩子"); }
+        });
+    }
+
+    /// <summary>
+    /// 会话级钩子：任何键按下都先看一眼（**钩子线程**）。
+    /// 只判定、只投递关闭，不吞事件 —— 这一下照旧交给底下那个程序。
+    /// </summary>
+    private void OnMenuOutsideMouseDown(int x, int y, int mouseMessage)
+    {
+        try
+        {
+            if (!MenuSession.IsOpen || MenuSession.UiStuck) return;
+            if (!MenuSession.HasGeometry) return;
+
+            GestureMenuWindow? win = _middleMenu;
+            if (win == null) return;
+
+            if (MenuSession.Hit(x, y))
+            {
+                /* 中键在卡片上 = 「再按一次关掉」。引擎钩子活着时这条由
+                 * MiddleMenuSwallowWhileOpen 办；引擎钩子被关掉/被摘掉时，
+                 * 只剩这一条能兜住（否则菜单只能用鼠标点外面或 Esc 关）。 */
+                if (mouseMessage == WM_MBUTTONDOWN) CloseFromSessionHook(win, "middle-on-card");
+                return;
+            }
+
+            CloseFromSessionHook(win, $"outside({x},{y})");
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "附加菜单：会话钩子判定"); }
+    }
+
+    private const int WM_MBUTTONDOWN = 0x0207;
+
+    /// <summary>会话钩子判"该收了"：先落闸，再让界面线程走正常关窗。</summary>
+    private void CloseFromSessionHook(GestureMenuWindow win, string why)
+    {
+        MenuSession.Close();     // 先落闸：下一拍不再按旧几何判
+        Core.Windows.MenuTrace.Write($"outside(hook): {why} → 收菜单");
+        Ui(() =>
+        {
+            try { win.DismissFromOutside(); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "附加菜单：会话钩子收窗"); }
+        });
+    }
+
+    /* ── 异步抢前台 + 监视线程（v1.7.50）─────────────────────────── */
+
+    /// <summary>
+    /// 弹菜单那一刻的前台窗口：监视线程据此判断"前台是不是真的换了"。
+    /// 存成 long 用 Interlocked 读写 —— 监视线程读、界面线程写，
+    /// IntPtr 不能标 volatile，这样至少保证读到的是完整的一版。
+    /// </summary>
+    private long _menuForegroundAtOpen;
+
+    /// <summary>
+    /// 把"抢前台"挪出界面线程。
+    ///
+    /// 那几步（AttachThreadInput / BringWindowToTop / SetForegroundWindow / SetFocus）
+    /// 在前台程序正忙时会**同步等对方**。压在界面线程上，菜单就是"画出来了但点不动、
+    /// 收不掉"——v1.7.39 和 v1.7.40 两次现场都是这条。抢到之后再把键盘焦点补回去。
+    /// </summary>
+    private static void ActivateMenuAsync(GestureMenuWindow win, IntPtr handle)
+    {
+        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+        {
+            bool ok;
+            try { ok = WindowService.ForceForeground(handle); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "中键菜单：异步抢前台"); return; }
+
+            if (!ok)
+            {
+                CoreLog.Warn("[中键菜单] 抢前台失败：Esc / 数字键可能按不到");
+                return;
+            }
+
+            /* 键盘焦点只能在界面线程上补（跨线程 SetFocus 不生效）。 */
+            System.Windows.Application? app = System.Windows.Application.Current;
+            if (app == null) return;
+            try
+            {
+                app.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    try { win.FocusItemsForInput(); }
+                    catch (Exception ex) { CoreLog.Swallow(ex, "中键菜单：补键盘焦点"); }
+                }));
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "中键菜单：补键盘焦点（派发）"); }
+        });
+    }
+
+    /// <summary>
+    /// 监视线程报"前台换了"（**在监视线程上**调用，不许碰 WPF）。
+    /// 只有"换成别的进程、而且不是打开菜单时那个窗口"才收 ——
+    /// 这条路径不依赖 Deactivated，也不依赖界面线程活着（收窗那一下除外）。
+    /// </summary>
+    private void OnMenuSupervisorForeground(IntPtr fg)
+    {
+        if (fg == IntPtr.Zero || !MenuSession.IsOpen) return;
+
+        NativeMethods.GetWindowThreadProcessId(fg, out uint pid);
+        if (pid == (uint)Environment.ProcessId) return;   // 自家窗口（设置页等）
+        if (fg.ToInt64() == Interlocked.Read(ref _menuForegroundAtOpen)) return;   // 还是原来那个程序：没换
+
+        GestureMenuWindow? win = _middleMenu;
+        if (win == null) return;
+
+        CoreLog.Warn("[附加菜单] 监视线程：前台已换 → 收窗");
+        Core.Windows.MenuTrace.Write("supervisor: 前台换了 → 收菜单");
+        Ui(() =>
+        {
+            try { win.DismissFromOutside(); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "附加菜单：监视线程收窗"); }
+        });
+    }
+
     // ── 临时诊断（INPUTPLUS_ATTACH_DIAG=1 时才写）：排查"鼠标唤不出"断在哪一步 ──
 
 

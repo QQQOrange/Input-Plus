@@ -672,35 +672,19 @@ public sealed partial class HotkeyEngine
                 return false;               // 没命中 → 空格照常输入
             }
 
-            /* ★ 2026-11-29：纯 ASCII 触发词**回退到 v1.5.8.1 的展开路径**。
+            /* ★ 2026-11-30：纯 ASCII 触发词的"退路"放在下面 give-up 分支里（不在这里提前劫持）。
              *
-             * 用户报：「通过全角符号、在输入法里面输入符号，然后按空格触发别名」这个功能
-             * 最近几版突然没了，让我找回旧版本。
+             * 为什么要退路：用户报「通过全角符号、在输入法里输入符号、然后按空格触发别名」
+             * 这个功能没了。查 git：v1.5.8.1 的空格分支只有三行（命中就回删+打内容，没有组字判定）；
+             * v1.6 加了组字判定，其中一个"组字处理不了就放弃"的出口是**唯一一个
+             * 命中了却什么都不做**的分支 —— 中文输入法下最常见，用户看到的就是"功能没了"。
              *
-             * 查 git：v1.5.8.1（16f2bc5）的空格分支只有三行 ——
-             *   `MatchSpan` 命中就 `ExpandSnippet(ready)`，即「按触发词长度回删 + 打内容」，
-             *   然后吞掉空格。**没有任何组字判定**。
-             * v1.6（e7141bd，"输入法不再被改"）在这条路上加了回读控件文本、组字检测、
-             * 以及一个"组字处理不了就放弃"的分支。那个分支是全链路里**唯一一个
-             * "触发词明明命中了、却什么都不做"** 的出口，而中文输入法下它偏偏最常见
-             * （读不到控件文本、又没有 IMM 上下文）—— 于是 `；mail` + 空格 变成
-             * "什么都没发生"，正是用户说的"这个功能没了"。
-             *
-             * 为什么纯 ASCII 可以放心走老路：触发词全由键盘字符组成，屏幕上那串
-             * 要么在控件里、要么在输入法的组字串里，而**一个 Backspace 吃一个**
-             * （组字中的退格删的是拼音）。删够触发词长度之后屏幕上一定干净 ——
-             * 三种情况（已上屏 / 还在组字 / 根本没组字）都成立，v1.5.8.1 用了很久。
-             * 含汉字的触发词**不能**这么办：屏幕上几个字和敲了几个键对不上，
-             * 那种继续走下面的组字判定（取消组字 + 只回删前缀，或者干脆不吞空格）。
+             * ⚠ 但也不能像 v1.7.33 那样把所有 ASCII 触发词**整体**绕回老路（现场 2026-11-30 13:04：
+             * 记事本里打 `；ipdv` + 空格，老路发 5 个退格全被输入法吃掉（删的是拼音），
+             * 屏幕上那个全角 `；` 还在，展开的内容反而落进了组字串 —— 前=[；] 后=[；]，正文一个字都没上）。
+             * 所以：**能取消组字就走精确路径**（取消组字 + 只回删前缀），
+             * 只有在"连组字都处理不了"时才退回老路。
              */
-            if (SnippetMatcher.IsAsciiOnly(ready.Value.Snippet.Trigger))
-            {
-                if (SnippetDebugOn)
-                    CoreLog.Info($"[片段DBG] ASCII 触发词走 v1.5.8.1 路径：{ready.Value.Snippet.Trigger}" +
-                                 $" 删除={ready.Value.ConsumedLength}");
-                ExpandSnippet(ready.Value);           // 与 v1.5.8.1 逐字一致：composing=false
-                return true;                          // 吞掉这次空格
-            }
 
             /* 输入法正在组字（中文/拼音模式）：触发词的字母还在输入法里，
              * 屏幕上只有前缀那一个字。交给展开逻辑"取消组字、只删 1 个字"，
@@ -715,13 +699,29 @@ public sealed partial class HotkeyEngine
 
             if (composing && !CanHandleImeComposition())
             {
-                /* 读不到控件文本、也没有 IMM 上下文：这次展开没有任何安全做法
-                 * （既算不出该删几个字，也不能取消组字），而**绝不能**退回去发 Esc ——
-                 * 微信 / QQ 用 Esc 关当前对话窗口。空格照常交给输入法（不吞），
-                 * 用户看到的还是 `;lsdv` 被提交成字，而不是"空格没反应"。 */
+                /* 读不到控件文本、也没有 IMM 上下文：精确路径（取消组字 + 只回删前缀）
+                 * 走不了，也**绝不能**退回去发 Esc —— 微信 / QQ 用 Esc 关当前对话窗口。
+                 *
+                 * 这时候看触发词的形状决定退路（v1.7.33 只在这里退，不提前劫持）：
+                 *   · 纯 ASCII 触发词（`;mail` / `；mail`）：退回 v1.5.8.1 的
+                 *     "按触发词长度回删 + 打内容"。键盘字符一个退格吃一个，
+                 *     删够长度之后屏幕上是干净的 —— 比"什么都不做"强；
+                 *   · 含汉字：屏幕上几个字和敲了几个键对不上，删多少都是猜的，
+                 *     保持原来的放弃（不吞空格，让输入法照常提交）。 */
+                TraceSnippetGiveUp(ready.Value.Snippet, composition);
+
+                if (SnippetMatcher.IsAsciiOnly(ready.Value.Snippet.Trigger))
+                {
+                    if (SnippetDebugOn)
+                        CoreLog.Info($"[片段DBG] 组字处理不了 + ASCII 触发词（{ready.Value.Snippet.Trigger}）" +
+                                     $"→ 退回 v1.5.8.1：回删 {ready.Value.ConsumedLength} 再打内容");
+                    _snippetBuffer.Reset();
+                    ExpandSnippet(ready.Value);       // composing=false，与 v1.5.8.1 逐字一致
+                    return true;                      // 吞掉这次空格
+                }
+
                 if (SnippetDebugOn)
                     CoreLog.Info($"[片段DBG] 组字且无可用手段（{ForegroundProcess ?? "-"}）→ 不吞空格，放弃展开");
-                TraceSnippetGiveUp(ready.Value.Snippet, composition);
                 _snippetBuffer.Reset();
                 return false;
             }

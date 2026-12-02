@@ -329,6 +329,13 @@ public partial class App : Application
             return;
         }
 
+        /* --glass-diag：「液态磨砂」体检 —— dll 能不能加载、能不能出图、换参数画面变不变。 */
+        if (Core.CliFlags.Has(e.Args, "--glass-diag"))
+        {
+            Environment.Exit(Core.Glass.GlassCli.Run());
+            return;
+        }
+
         /* --qbar-command：只解析命令（不执行），排「敲了关键字没反应」。 */
         if (Core.CliFlags.Has(e.Args, "--qbar-command"))
         {
@@ -813,14 +820,7 @@ public partial class App : Application
              * 卡住的：新版本一启动就退出了，配置里什么都没变。 */
             CoreLog.Info("数据目录已重定向（" + AppPaths.DataDir + "）：跳过单实例检查");
         }
-        else if (!SingleInstance.TryAcquire(out bool running,
-                     // 提权/更新交接时旧进程可能还在收尾，给足时间；普通“再开一次”不该干等 6 秒。
-                     e.Args.Any(a => a.Equals("--elevated", StringComparison.OrdinalIgnoreCase)
-                                     || a.Equals("--updated", StringComparison.OrdinalIgnoreCase))
-                         /* 交接预算 15 秒（v1.7.15 从 6 秒放宽）：提权重启时旧进程的退出链
-                          * 上有 UIA/COM、Rust 索引 dll、WinForms 托盘一串 native 收尾，
-                          * 6 秒并不保险；等不到就会"两个都没了"（见 AppHost.ExitApp 的注释）。 */
-                         ? 15000 : 1200))
+        else if (!SingleInstance.TryAcquire(out bool running, HandoverWaitMs(e.Args)))
         {
             CoreLog.Info("已有实例在运行，唤醒它并退出");
             SingleInstance.ActivateExisting();
@@ -944,8 +944,43 @@ public partial class App : Application
             StartupPassword.MirrorTo(settings.Security);
         }
 
+        /* 临时诊断：附加菜单到底有没有画到屏幕上（见 UI/MenuPaintDiag.cs）。
+         *
+         * ★ 必须在 `Host.Start()` **之前**分流。理由（2026-11-30 实测）：Host.Start()
+         * 会拉起钩子宿主、抢注册热键、跟已在跑的实例打交道 —— 诊断进程一起来就把
+         * 用户正在用的那份程序的主窗口叫到前台，两边抢前台，于是自己的窗口拿不到激活，
+         * 第一下点击被系统拿去"激活窗口"，测出来全是假红。
+         * 这边只建一个菜单窗，不碰宿主、不碰钩子。 */
+        if (e.Args.Any(a => a.Equals("--menu-diag", StringComparison.OrdinalIgnoreCase) ||
+                            a.StartsWith("--menu-diag=", StringComparison.OrdinalIgnoreCase)))
+        {
+            Dispatcher.BeginInvoke(new Action(UI.MenuPaintDiag.Start),
+                DispatcherPriority.ApplicationIdle);
+            return;
+        }
+
         Host = new AppHost(settings, Dispatcher);
+
+        /* --trace 必须**在 Host.Start() 之前**打开。
+         *
+         * 钩子选的是原生还是托管、鼠标钩子线程的 tid、第一次吞键表下发了什么 ——
+         * 全发生在 Start() 里。以前这里是 Start() 之后才开追踪，那几行因此永远
+         * 写不进明文 trace；排查"按键没反应 / 鼠标失灵"时最先要看的就是它们。 */
+        if (e.Args.Any(a => a.Equals("--trace", StringComparison.OrdinalIgnoreCase)))
+        {
+            Host.EnableKeyTrace();
+        }
+
         Host.Start();
+
+        /* 实机验收：点附加菜单外面必须收（见 UI/MenuPaintDiag.StartLive）。
+         * 必须在 Host.Start() 之后 —— 它要走真实路径 InvokeAction("attachMenu")。 */
+        if (e.Args.Any(a => a.Equals("--menu-live-test", StringComparison.OrdinalIgnoreCase)))
+        {
+            Dispatcher.BeginInvoke(new Action(UI.MenuPaintDiag.StartLive),
+                DispatcherPriority.ApplicationIdle);
+            return;
+        }
 
         /* 临时诊断：量手势覆盖层的上屏延迟（见 UI/GestureOverlayDiag.cs）。 */
         if (e.Args.Any(a => a.Equals("--gesture-overlay-diag", StringComparison.OrdinalIgnoreCase)))
@@ -1166,6 +1201,50 @@ public partial class App : Application
         Host?.Notify("出错了：" + e.Exception.Message);
     }
 
+    /// <summary>
+    /// 单实例互斥体要等多久才判定"真的已有实例在跑"。
+    ///
+    /// **为什么需要一个"交接预算"**：本程序的自动重启（钩子自愈 / 切换提权）是
+    /// "旧进程拉起新进程 → 旧进程退出"。旧进程的退出链上挂着网盘同步、Rust 索引、
+    /// UIA/COM 收尾，实测要 4~7 秒；而新进程几乎是同一步就启动、立刻去抢单实例互斥体。
+    /// 用默认的 1.2 秒去等，必然判成"已有实例在运行"→ 新进程自己退掉，
+    /// 紧接着旧进程也退完 —— **两个都没了**，用户看到的就是"软件莫名其妙自己关了"
+    /// （2026-11-30 14:05 现场：新进程 14:05:17 退出，旧进程 14:05:21 才退完）。
+    ///
+    /// 判据不能只看 `--elevated`：借用 explorer 降权启动时 **explorer 不转发参数**
+    /// （它会把多出来的参数当第二个路径去打开），所以新进程命令行里什么都没有。
+    /// 真正可靠的证据是"交接标记"：旧进程拉起新进程之前一定会写
+    /// `restart-medium.once`，这个文件就是"我是被交接出来的"的凭据。
+    /// 普通双击启动时它不存在（或早已过期），所以不会白等 20 秒。
+    ///
+    /// ★ 2026-11-30：这里**删掉了 `hook-self-restart.txt` 那条判据**。
+    /// 那个标记由"钩子自愈自动重启"写入，而那条重启路径已经整体停用
+    /// （见 AppHost.RestartSelfForHookRecovery）。留着它的唯一效果是：
+    /// 数据目录里只要还躺着一份 1 分钟内的旧文件，用户下一次**正常双击**
+    /// 就会被判成"交接出来的"，在单实例互斥体上空等 20 秒 ——
+    /// 表现是"双击图标没反应，过半天才出来"。
+    /// </summary>
+    private static int HandoverWaitMs(string[] args)
+    {
+        const int Normal = 1200;
+        const int Handover = 20000;
+
+        if (args.Any(a => a.Equals("--elevated", StringComparison.OrdinalIgnoreCase)
+                          || a.Equals("--updated", StringComparison.OrdinalIgnoreCase)))
+            return Handover;
+
+        try
+        {
+            string marker = Core.ElevationHelper.MediumRestartMarkerPath;
+            if (System.IO.File.Exists(marker)
+                && DateTime.Now - System.IO.File.GetLastWriteTime(marker) < TimeSpan.FromMinutes(2))
+                return Handover;
+        }
+        catch { /* 读不到标记就按普通启动处理，最多多等 1.2 秒 */ }
+
+        return Normal;
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         /* 阶段日志：退出卡死时（2026-11-26 的现场：托盘点了退出，进程挂成
@@ -1216,3 +1295,4 @@ public partial class App : Application
         base.OnExit(e);
     }
 }
+

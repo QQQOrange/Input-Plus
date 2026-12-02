@@ -28,11 +28,11 @@
          老版本线停在 5.15.x（KeyboardEnhance），所以 1.0 不是"倒退"而是新品牌的第一版；
          设置文件里 Global.LastVersion 记录的旧号回退逻辑仍然按字符串比较，
          不会把 5.15.0 当成"比 1.0 新"。 -->
-    <Version>1.7.33</Version>
-    <FileVersion>1.7.33</FileVersion>
+    <Version>1.7.68</Version>
+    <FileVersion>1.7.68</FileVersion>
     <!-- AssemblyVersion 必须跟 <Version> 一致：UpdateService.CurrentVersion 读的是
          Assembly.GetName().Version（三段式），漏改的话发布包会自己弹一次「发现新版本」。 -->
-    <AssemblyVersion>1.7.33</AssemblyVersion>
+    <AssemblyVersion>1.7.68</AssemblyVersion>
     <!-- 不要把源码 commit 拼进 ProductVersion。
          默认行为会生成 "4.5.0+2c574eb…"，而发布时那个 commit 通常**还没包含**
          本次改动（先构建、后提交），用户看文件属性会以为装的是旧版。
@@ -127,6 +127,14 @@
          产物 target\release\ipidx.dll 会被这里拷到输出目录与发布目录。
          单文件发布时由 IncludeNativeLibrariesForSelfExtract 一起打包。 -->
     <Content Include="$(MSBuildThisFileDirectory)..\ipidx\target\release\ipidx.dll" Link="ipidx.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)..\ipidx\target\release\ipidx.dll')" />
+    <!-- 「液态磨砂」玻璃层（Rust cdylib，src/ipglass）：DXGI 桌面复制 + Dual Kawase 模糊 + HLSL 合成。
+         缺这个 dll 不报错 —— Qbar 会退回默认材质（见 Core/Glass/LiquidGlass.cs 的 Available）。 -->
+    <Content Include="$(MSBuildThisFileDirectory)..\ipglass\target\release\ipglass.dll" Link="ipglass.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)..\ipglass\target\release\ipglass.dll')" />
+
+    <!-- 原生低级键盘钩子（src/iphook）。**可选依赖**：文件不存在也照样构建，
+         运行时 NativeHook.TryStart() 返回 false，自动沿用 C# 那套钩子。
+         为什么不做成硬性依赖：钩子这条路必须能退，退不了就是"整个键盘用不了"。 -->
+    <Content Include="$(MSBuildThisFileDirectory)..\iphook\target\release\iphook.dll" Link="iphook.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)..\iphook\target\release\iphook.dll')" />
   </ItemGroup>
 
   <ItemGroup>
@@ -167,4 +175,21 @@
     <Error Condition="'$(Configuration)' == 'Release'" Text="Release 构建需要 ipidx.dll（Rust 侧文件索引内核）。请在 src\ipidx 下执行 cargo build --release。" />
   </Target>
 
+  <!-- 「液态磨砂」的原生层（src/ipglass）。和 ipidx 不同，它是"可选"的：
+       没有它程序照跑。但**发布时**缺了它会静默退化成一块没有背景的透明板 ——
+       用户看到的是"每一个磨砂参数都没反应、三档材质一模一样"（2026-12-02 现场），
+       比直接构建失败难查一百倍。所以 Release 下和 ipidx 一样硬拦。 -->
+  <Target Name="EnsureIpGlassNative" BeforeTargets="Build" Condition="!Exists('$(MSBuildThisFileDirectory)..\ipglass\target\release\ipglass.dll')">
+    <Message Importance="high" Text="缺少 ipglass.dll：先在 src\ipglass 下跑 cargo build --release（见 BUILD.md）。" />
+    <Error Condition="'$(Configuration)' == 'Release'" Text="Release 构建需要 ipglass.dll（Qbar「液态磨砂」原生玻璃层）。请在 src\ipglass 下执行 cargo build --release。" />
+  </Target>
+
 </Project>
+
+
+
+
+
+
+
+

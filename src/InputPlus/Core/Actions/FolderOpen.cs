@@ -162,9 +162,46 @@ internal static class FolderOpen
         return Launch(target, NewWindow ? "/n," + Quote(target) : Quote(target));
     }
 
-    /// <summary>真正把 explorer 拉起来；<c>CreateProcess</c> 失败要如实报出来。</summary>
+    /// <summary>
+    /// 真正把 explorer 拉起来；<c>CreateProcess</c> 失败要如实报出来。
+    ///
+    /// ── 提权时必须"借 shell 之手"（v1.7.39）────────────────────────
+    ///
+    /// 现场：输入法/软件以**管理员身份**运行，点附加菜单里的文件夹 —— 资源管理器
+    /// 一点反应都没有（菜单里的红字也没有，因为 CreateProcess 成功了）。
+    /// 原因：explorer.exe 从提权进程里 CreateProcess 出来会带上高完整性令牌，
+    /// 而桌面上那个（普通权限的）资源管理器不会接管它，用户看到的就是"点了没开"。
+    ///
+    /// 和「打开文件所在位置」走同一套：先让 HookHostLauncher 以**普通权限**去起
+    /// explorer，起不来才退回直接启动（非提权时本来就该走这条路）。
+    /// </summary>
     private static LaunchResult Launch(string target, string arguments)
     {
+        if (InputPlus.Core.App.ElevationState.Elevated)
+        {
+            int before = WindowService.ExplorerWindowCount();
+            try
+            {
+                if (InputPlus.Core.App.HookHostLauncher.TryStartMediumRaw("explorer.exe", arguments, out string whyShell))
+                {
+                    /* ★ v1.7.59：中继只要把命令写进管道就返回 true —— 和「打开文件位置」
+                     * 那次一模一样：结果说成功，窗口一个都没有。这里等 1.2 秒数窗口。 */
+                    if (WindowService.WaitExplorerWindowCountAbove(before, 1200))
+                        return LaunchResult.Done(target);
+
+                    CoreLog.Warn($"[打开文件夹] 中继返回成功但没出现窗口（目标 {target}），改为直接启动");
+                }
+                else
+                {
+                    CoreLog.Warn($"[打开文件夹] 借 shell 之手失败：{whyShell}（目标 {target}），改为直接启动");
+                }
+            }
+            catch (Exception ex)
+            {
+                CoreLog.Swallow(ex, "打开文件夹：借 shell 之手");
+            }
+        }
+
         try
         {
             var psi = new ProcessStartInfo("explorer.exe")

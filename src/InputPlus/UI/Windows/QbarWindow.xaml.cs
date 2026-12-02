@@ -302,7 +302,14 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private int _imeRetry;
 
-	private string _imeLoggedMode = "";
+	/// <summary>这一局要的输入法目标态："en" / "zh" / ""（不干预）。</summary>
+	private string _imeTarget = "";
+
+	/// <summary>这一局已经按了几下 Shift（最多 3 下，之后停手）。</summary>
+	private int _imeTaps;
+
+	/// <summary>上一次写进日志的输入法说明（同一句只写一次）。</summary>
+	private string _imeNote = "";
 
 	private DispatcherTimer? _imeTimer;
 
@@ -358,7 +365,12 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private const string FooterDefaultText = "↑↓ 选择    Enter 执行    Tab 补全    Esc 关闭";
 
-	private nint _hwnd;
+	/// <summary>
+	/// 本窗口的句柄。**UI 线程写，鼠标钩子线程读**（OnGlobalMouseDown 判"点在面板外面"），
+	/// 所以必须是 volatile —— 否则钩子线程可能一直读到 0，表现是"点外面关不掉面板"。
+	/// 和 <see cref="_glassHwnd"/> 一个口径：后台线程只读缓存，不问 WPF 要句柄。
+	/// </summary>
+	private volatile nint _hwnd;
 
 	private DispatcherTimer? _focusTimer;
 
@@ -387,6 +399,87 @@ public partial class QbarWindow : Window, IComponentConnector
 	private bool _wasForeground;
 
 	private SolidColorBrush? _panelBrush;
+
+	/// <summary>「液态磨砂」的原生玻璃层句柄（0 = 没启用/创建失败）。</summary>
+	private IntPtr _glass;
+
+	/// <summary>
+	/// 玻璃层挂靠的那个窗口句柄。**只在 UI 线程写，渲染线程只读。**
+	///
+	/// 为什么要单独缓存一个 IntPtr：`new WindowInteropHelper(this).Handle` 的 getter
+	/// 内部会 `VerifyAccess()` —— 它属于 DispatcherObject 的领地，从后台线程碰就抛
+	/// `InvalidOperationException: 调用线程无法访问此对象`。
+	/// 2026-11-30 现场（事件日志 1026 / CLR20r3）：
+	/// `WindowInteropHelper.get_Handle() ← SyncGlassRectLocked() ← GlassLoop()`，
+	/// 出图线程每 16ms 问一次窗口句柄，撞上窗口正在创建/重开的那一刻就抛，
+	/// 裸 Thread 上没人接这个异常 → **整个进程当场消失**。
+	/// 用户看到的是「调着参数软件自己重启了」；其实就是崩了。
+	/// 缓存成 IntPtr 之后，渲染线程只碰 Win32，不碰任何 WPF 对象。
+	/// </summary>
+	private volatile IntPtr _glassHwnd;
+
+	/// <summary>出图线程吞掉的异常次数（只用于限流写日志，不参与任何逻辑）。</summary>
+	private int _glassLoopErrors;
+
+	/* ---------- 界面线程 → 渲染线程的单向"意图"通道 ----------
+	 *
+	 * 原生层（Create/Attach/SetParams/SetVisible/SetRect/Render/Destroy）**不是线程安全的**，
+	 * 所以历史上所有调用都塞在 _glassLock 里。问题是界面线程也在拿这把锁：
+	 * 渲染线程一帧要抓屏 + 6+5 级 Kawase + 回读贴图（几毫秒到几十毫秒），
+	 * 界面线程排队等它 —— 用户感受就是"唤起/收起/调磨砂参数时，啪一下卡住"。
+	 *
+	 * 现在的分工：
+	 *   · 界面线程：只把**算好的数值**写进下面这些字段 + 置一个 volatile 标记，零锁、零原生调用；
+	 *   · 渲染线程：每拍自己消费标记，所有原生调用都在它自己手里串行完成。
+	 * 这样那把锁就退化成"渲染线程自己的互斥"，界面线程永远不会再等它。
+	 */
+	private volatile bool _glassParamsDirty;
+	private volatile bool _glassWantVisible;
+	private volatile bool _glassVisibleNow;
+
+	/// <summary>
+	/// 待应用的材质。界面线程**换引用**，渲染线程读 <c>[0]</c>。
+	///
+	/// 为什么包一层数组：<see cref="Core.Glass.LiquidGlass.MaterialDesc"/> 有 28 个 float，
+	/// 直接赋值一个值类型字段不是原子的，渲染线程会读到"一半新一半旧"（抽半帧）。
+	/// 换引用是原子的，旧数组在被 GC 回收前始终是完整一致的一份快照。
+	/// </summary>
+	private volatile Core.Glass.LiquidGlass.MaterialDesc[] _glassMat = new[]
+	{
+		new Core.Glass.LiquidGlass.MaterialDesc
+		{
+			Blur = 1f, RadiusPx = 12f, Saturation = 1f, Contrast = 1f,
+			Brightness = 0.05f, Opacity = 1f, AdaptTh = 0.55f, AdaptW = 0.25f,
+			LightX = 0.9455f, LightY = -0.76f,
+		},
+	};
+
+	/// <summary>
+	/// 玻璃层的出图线程（**不是** DispatcherTimer）。
+	///
+	/// 为什么必须离开界面线程：一拍里要做"抓屏 → 6+5 级 Kawase → 合成 → 回读贴图"，
+	/// 放 DispatcherTimer 上就等于占着 UI 线程干活，刷新率被界面拖到十几帧 ——
+	/// 背后内容一动，玻璃要几十上百毫秒才跟上（2026-11-30 现场："有延迟"）。
+	/// 现在独立线程跑到 60fps，界面线程完全不参与。
+	/// </summary>
+	private System.Threading.Thread? _glassThread;
+
+	/// <summary>玻璃层是否该出图（收起时 false，线程继续挂着但不干活）。</summary>
+	private volatile bool _glassRunning;
+
+	/// <summary>
+	/// 面板刚弹出时"必须画"的帧数（见 GlassLoop 里的冻结逻辑）。
+	///
+	/// 为什么需要：手一停才画的策略会在"刚唤起、用户正移动鼠标"的那一刻
+	/// 一帧都不出 —— 玻璃窗口连第一帧都没有，面板就是空的。所以每次显示放行 3 帧。
+	/// </summary>
+	private int _glassWarmFrames;
+
+	/// <summary>原生层不是线程安全的：设置矩形 / 参数 / 渲染 / 销毁 全走这把锁。</summary>
+	private readonly object _glassLock = new();
+
+	/// <summary>连续渲染失败次数：抓屏在锁屏/远程桌面下会失败，连续几次就整层退化成默认材质。</summary>
+	private int _glassFailures;
 
 	private string _styleStamp = "";
 
@@ -429,8 +522,27 @@ public partial class QbarWindow : Window, IComponentConnector
 		}
 	}
 
-	public QbarWindow(AppHost host)
+	public QbarWindow(AppHost host) : this(host, false)
 	{
+	}
+
+	/// <param name="layered">
+	/// 「液态磨砂」主题必须走分层窗口（WPF 的 <c>AllowsTransparency</c>）：面板底板要真的透，
+	/// 才能看见下面那层原生玻璃；而系统亚克力（默认主题）要求**非**分层窗口。
+	/// 两者互斥，所以由创建方按当前主题决定 —— AppHost.EnsureQbar 里就是这么传的，
+	/// 用户切主题时窗口会被重建一次（关闭 → 下次唤出按新参数新建）。
+	/// </param>
+	public QbarWindow(AppHost host, bool layered)
+	{
+		_host = host;
+		InitializeComponent();
+		if (layered)
+		{
+			/* 必须赶在窗口句柄创建之前设：WPF 在 Show() 时才建 HWND，
+			 * 之后再改这个属性会抛 InvalidOperationException。 */
+			AllowsTransparency = true;
+			Background = System.Windows.Media.Brushes.Transparent;
+		}
 		//IL_013d: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0148: Unknown result type (might be due to invalid IL or missing references)
 		//IL_014d: Unknown result type (might be due to invalid IL or missing references)
@@ -438,8 +550,6 @@ public partial class QbarWindow : Window, IComponentConnector
 		//IL_017b: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0180: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0193: Expected Obj, but got Unknown
-		_host = host;
-		InitializeComponent();
 		Deactivated += OnDeactivated;
 		Activated += (object? _, EventArgs _) =>
 		{
@@ -463,6 +573,15 @@ public partial class QbarWindow : Window, IComponentConnector
 			ApplyPanelClip(e.NewSize);
 		};
 		ApplyPanelClip(Panel.RenderSize);
+		/* 液态磨砂那一层**故意不订阅** LocationChanged / SizeChanged。
+		 *
+		 * 原来这里是 `LocationChanged += (_, _) => SyncGlassRect();`，
+		 * 而 SyncGlassRect 会 `lock (_glassLock)` 去推原生矩形 ——
+		 * 那把锁正被渲染线程持着做抓屏+模糊，于是 UI 线程每次移动/改高度都排队等它：
+		 * 现场感受就是"调一下参数，界面无端卡一下"。
+		 *
+		 * 渲染线程本来就每 16ms 自己重新 GetWindowRect（见 GlassLoop 里的注释），
+		 * 事件这条线纯属重复，而且是最贵的那条。删掉它，玻璃照样跟手，界面不再等锁。 */
 		_suggestTimer = new DispatcherTimer
 		{
 			Interval = TimeSpan.FromMilliseconds(250L)
@@ -504,38 +623,105 @@ public partial class QbarWindow : Window, IComponentConnector
 		}
 	}
 
-	private bool ApplyImePreference(bool force = false)
+	private bool ApplyImePreference()
 	{
 		try
 		{
-			if (_chip == null)
+			/* ★ v1.7.63：这两个开关改成「先读状态 → 该按才按 → 按完回读」。
+			 *
+			 * v1.7.60~62 的写法是「开面板就无条件按一下 Shift，按过就记成已完成」。
+			 * 2026-12-01 18:00 的现场日志里两个坑同时出现：
+			 *   ① 面板刚 Show 出来那一刻还不是前台窗口，`[注入#3] shift↓ shift↑`
+			 *      落到了用户上一个程序身上 —— 人家的输入法被切走，面板自己还是中文；
+			 *   ② 按过就把 `_imeShiftedEnglish` 置真，之后再也不会重试，
+			 *      于是「勾了等于没勾」，两个开关看上去全失效。
+			 *
+			 * 现在的规则：
+			 *   · 面板不是前台窗口 → 一按都不按（等抢到焦点再来，见 FocusInputNow 的重试）；
+			 *   · 先读回真实中/英态（ImeSwitch.Read），已经对上了就收工，**不重复按**；
+			 *   · 对不上才按一下 Shift，然后排队回读；最多按 3 次，之后停手并写清日志。
+			 */
+			bool wantEnglish = _host.Settings.Qbar.SwitchToEnglishOnOpen && _chip == null;
+			bool wantChinese = !wantEnglish && _chip != null && _host.Settings.Qbar.SwitchBackOnEngine;
+			if (!wantEnglish && !wantChinese)
 			{
-				if (!InputMethod.GetIsInputMethodEnabled((DependencyObject)(object)Input))
-				{
-					InputMethod.SetIsInputMethodEnabled((DependencyObject)(object)Input, value: true);
-				}
+				/* 两个开关都没管这条路径：不碰输入法。 */
+				_imeTarget = "";
+				_imeTaps = 0;
+				_imeKey = "keep";
+				_imeAt = DateTime.UtcNow;
 				return true;
 			}
-			string want = "zh:" + _chip.Key;
-			if (!force && _imeKey == want && (DateTime.UtcNow - _imeAt).TotalMilliseconds < 800.0)
+
+			string target = wantEnglish ? "en" : "zh";
+			if (!string.Equals(_imeTarget, target, StringComparison.Ordinal))
 			{
+				/* 换目标（开面板 / 认出引擎 / 去掉标签）＝一局新的，重按次数清零。 */
+				_imeTarget = target;
+				_imeTaps = 0;
+			}
+
+			IntPtr panel = ImePanelHandle();
+			if (panel == IntPtr.Zero || !WindowService.ForegroundIs(panel))
+			{
+				/* 这一按只会按到别人身上 —— 宁可等，也不乱切用户的输入法。 */
+				NoteIme("面板还不是前台窗口，先不按 Shift（拿到焦点再按）");
+				return false;
+			}
+
+			Core.Input.ImeSwitch.State state = Core.Input.ImeSwitch.Read(panel);
+			bool reached = wantEnglish
+				? state == Core.Input.ImeSwitch.State.English
+				: state == Core.Input.ImeSwitch.State.Chinese;
+			if (reached)
+			{
+				_imeKey = target;
+				_imeAt = DateTime.UtcNow;
+				_imeTaps = 0;
 				return true;
 			}
+
+			/* 刚按过就是一个「回读窗口」：输入法切态是异步的，这一瞬间读到的还是老值，
+			 * 连着按会在中/英之间来回抖。定时器排队回读时也走这一道，
+			 * 所以这里**没有**「强制跳过等待」的旁路。 */
+			if (_imeKey == target && (DateTime.UtcNow - _imeAt).TotalMilliseconds < 220.0)
+			{
+				return false;
+			}
+
+			if (state == Core.Input.ImeSwitch.State.Unknown && _imeTaps >= 1)
+			{
+				/* 读不到（TSF 输入法没有 IMM 上下文）：按一次就收手 —— 回读不可靠就没法核对，
+				 * 再按只会在中/英之间瞎抖。 */
+				NoteIme("读不到输入法状态（TSF），已按过一次 Shift，不再重按");
+				_imeKey = target;
+				_imeAt = DateTime.UtcNow;
+				return true;
+			}
+
+			if (_imeTaps >= 3)
+			{
+				NoteIme($"按了 3 次 Shift 还是没切到{(wantEnglish ? "英文" : "中文")}（回读={Core.Input.ImeSwitch.Describe(state)}），停手");
+				_imeKey = target;
+				_imeAt = DateTime.UtcNow;
+				return true;
+			}
+
 			InputMethod.SetIsInputMethodEnabled((DependencyObject)(object)Input, value: true);
-			if (!_host.Settings.Qbar.SwitchBackOnEngine)
+			if (!Core.Input.ImeSwitch.TapShift())
 			{
-				return Done(ok: true);
+				/* 一个事件都没发出去（启动静默期 / 注入被挡）：这次不算数 ——
+				 * 不占「最多按 3 次」的额度，也不记「刚按过」的回读窗口，
+				 * 让排队重试隔一会儿再来。否则开面板正好撞上程序刚启动那两秒，
+				 * 这个开关就整局失效了（2026-12-01 现场：注入=False ×3 之后停手）。 */
+				CoreLog.Info("[Qbar] 输入法：这一次没发出去（静默期 / 注入失败），稍后重试");
+				return false;
 			}
-			return Done(ShiftImeTo(chinese: true));
-			bool Done(bool ok)
-			{
-				if (ok)
-				{
-					_imeKey = want;
-					_imeAt = DateTime.UtcNow;
-				}
-				return ok;
-			}
+			_imeTaps++;
+			_imeKey = target;
+			_imeAt = DateTime.UtcNow;
+			CoreLog.Info($"[Qbar] 按 Shift → {(wantEnglish ? "英文" : "中文")}（第 {_imeTaps} 次，按前={Core.Input.ImeSwitch.Describe(state)}）");
+			return false;   /* 交给排队回读（120ms 后按真实状态判成败） */
 		}
 		catch (Exception ex)
 		{
@@ -544,50 +730,36 @@ public partial class QbarWindow : Window, IComponentConnector
 		}
 	}
 
-	private bool ShiftImeTo(bool chinese)
+	/// <summary>面板窗口句柄 —— 输入法的 IMM 上下文挂在这个窗口上。</summary>
+	private IntPtr ImePanelHandle()
 	{
-		InputMethod.SetPreferredImeState((DependencyObject)(object)Input, InputMethodState.On);
-		InputMethod current = InputMethod.Current;
-		if (current == null)
-		{
-			return false;
-		}
-		if (current.ImeState != InputMethodState.On)
-		{
-			current.ImeState = InputMethodState.On;
-		}
-		ImeConversionModeValues imeConversionMode = current.ImeConversionMode;
-		bool flag = (imeConversionMode & ImeConversionModeValues.Native) != 0;
-		bool flag2 = (imeConversionMode & ImeConversionModeValues.Alphanumeric) != 0;
-		string text = imeConversionMode.ToString();
-		if (_imeLoggedMode != text)
-		{
-			_imeLoggedMode = text;
-			CoreLog.Info("[Qbar] IME 当前=" + text + "，目标=" + (chinese ? "中文" : "英文"));
-		}
-		if (chinese ? flag : flag2)
-		{
-			return true;
-		}
-		if (!flag && !flag2)
-		{
-			return false;
-		}
-		InputSender.Tap(16);
 		try
 		{
-			ImeConversionModeValues imeConversionModeValues = (chinese ? ImeConversionModeValues.Native : ImeConversionModeValues.Alphanumeric);
-			InputMethod.SetPreferredImeConversionMode((DependencyObject)(object)Input, imeConversionModeValues);
-			current.ImeConversionMode = imeConversionModeValues;
+			if (_hwnd != IntPtr.Zero)
+			{
+				return _hwnd;
+			}
+			_hwnd = new WindowInteropHelper(this).Handle;
+			return _hwnd;
 		}
 		catch
 		{
+			return IntPtr.Zero;
 		}
-		return true;
 	}
 
-	private void QueueImePreference(int delayMs = 140)
+	/// <summary>同一句输入法说明只写一次日志（抢焦点期间会连着重试好几次）。</summary>
+	private void NoteIme(string note)
 	{
+		if (string.Equals(_imeNote, note, StringComparison.Ordinal))
+		{
+			return;
+		}
+		_imeNote = note;
+		CoreLog.Info("[Qbar] " + note);
+	}
+
+	private void QueueImePreference(int delayMs = 140)	{
 		_imeRetry = 0;
 		StartImeTimer(delayMs);
 	}
@@ -615,8 +787,10 @@ public partial class QbarWindow : Window, IComponentConnector
 			}
 			if (IsVisible)
 			{
-				_imeApplied = ApplyImePreference(force: true);
-				if (!_imeApplied && _imeRetry++ < 5)
+				_imeApplied = ApplyImePreference();
+				/* 重试 10 次（≈2.6s）：要能扛过 AppHost 那 2 秒注入静默期 ——
+			 * 用户在开机后立刻按热键唤出面板时，第一次注入一定被静默期吃掉。 */
+			if (!_imeApplied && _imeRetry++ < 10)
 				{
 					StartImeTimer(250);
 				}
@@ -652,7 +826,7 @@ public partial class QbarWindow : Window, IComponentConnector
 			}
 			if (IsVisible)
 			{
-				_imeApplied = ApplyImePreference(force: true);
+				_imeApplied = ApplyImePreference();
 			}
 		};
 		_imeVerify.Start();
@@ -1072,7 +1246,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		try
 		{
 			Color color = ((string.IsNullOrWhiteSpace(qbar.PanelColor) || qbar.PanelColor.Equals("auto", StringComparison.OrdinalIgnoreCase)) ? ThemePanelColor() : ParseColor(qbar.PanelColor));
-			string text = $"{qbar.AccentColor}|{color}|{qbar.PanelOpacity}|{qbar.BlurStrength}|{qbar.TextFontSize}|{qbar.LineHeight}|{qbar.ListCount}|{ThemeStamp()}";
+			string text = $"{qbar.AccentColor}|{color}|{InputPlus.Core.Settings.QbarOptions.FixedPanelOpacity}|{InputPlus.Core.Settings.QbarOptions.FixedBlurStrength}|{qbar.TextFontSize}|{qbar.LineHeight}|{qbar.ListCount}|{ThemeStamp()}";
 			if (!(text == _styleStamp))
 			{
 				_styleStamp = text;
@@ -1096,8 +1270,28 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private void ApplyPanelTint()
 	{
-		bool flag = _host.Settings.Qbar.BlurStrength > 0;
-		double num = (double.TryParse(_host.Settings.Qbar.PanelOpacity, out var result) ? Math.Clamp(result, 0.3, 1.0) : 0.96);
+		if (LiquidMaterial)
+		{
+			/* 液态磨砂：底色交给下面那层原生玻璃，WPF 只画字和边框。
+			 *
+			 * ⚠ 底板**不能**用 Transparent：分层窗口（AllowsTransparency）的命中测试
+			 * 是按像素 alpha 走的，alpha=0 的地方鼠标事件直接穿过去 —— 表现就是
+			 * "面板拖不动、只能点到文字"（2026-11-30 现场）。留 1/255 的 alpha：
+			 * 肉眼看不见，但这一片是可命中的。 */
+			var hit = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
+			hit.Freeze();
+			TintFill.Background = hit;
+			Panel.Background = Brushes.Transparent;
+			ApplyAccent();
+			return;
+		}
+
+		/* 浓度 / 模糊都是**固定值**（QbarOptions.Fixed*）。
+		 * 界面上的两个滑杆 2026-11-30 删掉了：真机上怎么拖都看不出区别
+		 * （观感由系统亚克力那层决定，而它在 Win11 26H1 上退化成了实心浅色）。 */
+		bool flag = InputPlus.Core.Settings.QbarOptions.FixedBlurStrength > 0;
+		double num = Math.Clamp(InputPlus.Core.Settings.QbarOptions.FixedPanelOpacity,
+			InputPlus.Core.Settings.QbarOptions.MinPanelOpacity, 1.0);
 		byte a = (flag ? ((byte)Math.Round(Math.Clamp(0.7 * num, 0.15, 1.0) * 255.0)) : byte.MaxValue);
 		_panelBrush = new SolidColorBrush(Color.FromArgb(a, _panelColor.R, _panelColor.G, _panelColor.B));
 		((Freezable)_panelBrush).Freeze();
@@ -1118,7 +1312,9 @@ public partial class QbarWindow : Window, IComponentConnector
 			nint handle = new WindowInteropHelper(this).Handle;
 			if (handle != IntPtr.Zero)
 			{
-				bool flag = _host.Settings.Qbar.BlurStrength > 0;
+				/* 液态磨砂下**必须**把系统亚克力关掉：它会往客户区填一块实心浅色，
+				 * 正好盖住下面那层玻璃（本机 26H1 上就是这样，肉眼像"面板不透"）。 */
+				bool flag = InputPlus.Core.Settings.QbarOptions.FixedBlurStrength > 0 && !LiquidMaterial;
 				EnableAccent(handle, flag ? 4 : 0, flag ? AccentGradient() : 0u);
 			}
 		}
@@ -1164,6 +1360,426 @@ public partial class QbarWindow : Window, IComponentConnector
 		ApplyAccent();
 	}
 
+	// ---------------- 「液态磨砂」原生玻璃层 ----------------
+
+	/// <summary>当前是否走液态磨砂（且窗口确实是分层窗口 —— 不是就说明建窗时选的是默认主题）。</summary>
+	private bool LiquidMaterial => _host.Settings.Qbar.IsLiquid && AllowsTransparency;
+
+	/// <summary>玻璃的染色（AARRGGBB）：alpha 决定"雾"的厚度，色相跟面板主色走。</summary>
+	private uint GlassTint()
+	{
+		const byte alpha = 0x38;      // 22%：比"实心板"透，又不至于让字飘起来
+		Color c = _panelColor;
+		return ((uint)alpha << 24) | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
+	}
+
+	/// <summary>建玻璃层并接到当前窗口下面。失败就什么都不做（面板退回默认材质，只是不透）。</summary>
+	private void EnsureGlass()
+	{
+		if (!LiquidMaterial) return;
+
+		/* 句柄只在这里（UI 线程）取一次并存下来。后面所有原生调用、尤其是渲染线程，
+		 * 一律用缓存值 —— 绝不再在后台 new WindowInteropHelper(this)。 */
+		IntPtr hwnd = new WindowInteropHelper(this).Handle;
+		if (hwnd == IntPtr.Zero) return;
+		_glassHwnd = hwnd;
+
+		/* 参数一律由 UI 线程算成**纯数值**（读设置对象图是 UI 线程的活），
+		 * 真正的 SetParams 由渲染线程在锁内执行。 */
+		RequestGlassParams();
+
+		if (_glass != IntPtr.Zero)
+		{
+			/* 复用上次那层（收起时只是隐藏）：**一次锁都不拿**。
+			 * 显示和参数都由渲染线程在下一拍（≤25ms）消费，界面线程写完两个字段就返回。 */
+			_glassWantVisible = true;
+			_glassWarmFrames = 3;
+			StartGlassLoop();
+			return;
+		}
+		if (!Core.Glass.LiquidGlass.Available)
+		{
+			CoreLog.Warn("液态磨砂：找不到 ipglass.dll，本次按默认材质显示");
+			return;
+		}
+
+		IntPtr g = Core.Glass.LiquidGlass.Create();
+		if (g == IntPtr.Zero)
+		{
+			CoreLog.Warn("液态磨砂：原生层创建失败：" + Core.Glass.LiquidGlass.LastError(IntPtr.Zero));
+			return;
+		}
+		/* 首次创建仍要拿一次锁：挂接 / 设参数 / 首次显示必须和渲染线程串行，
+		 * 否则渲染线程可能在 Attach 完成前就开始 Render 一个半成品。
+		 * 这条路只在"第一次显示"走一次，不在交互热路径上。 */
+		lock (_glassLock)
+		{
+			_glass = g;
+			Core.Glass.LiquidGlass.AttachQbar(g, hwnd);
+			ApplyGlassParams(g);
+			_glassParamsDirty = false;
+			SyncGlassRectLocked();
+			Core.Glass.LiquidGlass.SetVisible(g, true);
+			_glassVisibleNow = true;
+		}
+		_glassWantVisible = true;
+		_glassWarmFrames = 3;
+		StartGlassLoop();
+		_glassFailures = 0;
+	}
+
+	/// <summary>起出图线程（幂等）。</summary>
+	private void StartGlassLoop()
+	{
+		_glassRunning = true;
+		if (_glassThread != null) return;
+		_glassThread = new System.Threading.Thread(GlassLoop)
+		{
+			IsBackground = true,
+			Name = "ipglass-render",
+			/* **Normal，不是 AboveNormal。** 这个循环每 16ms 醒一次、干活几毫秒，
+			 * 提到 AboveNormal 只会跟界面线程抢核：用户打字、拖窗口、改参数时
+			 * 那些"无端卡一下"里，有一部分就是被它顶掉的。
+			 * 60fps 的出图在 Normal 下照样跑满，墙钟由 Sleep(16) 决定，不由优先级决定。 */
+			Priority = System.Threading.ThreadPriority.Normal,
+		};
+		_glassThread.Start();
+	}
+
+	/// <summary>
+	/// 出图循环：约 60fps。
+	///
+	/// 每帧都抓一次；原生层自己会在"这一拍桌面没有新帧"时跳过模糊与合成
+	/// （AcquireNextFrame 超时直接返回上一帧），所以空闲时几乎不花 GPU，
+	/// 一旦背后有东西动，下一拍（16ms）就带上来了。
+	/// </summary>
+	private void GlassLoop()
+	{
+		while (true)
+		{
+			/* ★★ 这个 try/catch 是**硬要求**，不要为了"干净"把它删掉。
+			 *
+			 * 本方法跑在一条裸 Thread 上（IsBackground，没有 SynchronizationContext，
+			 * 也没有任何 Dispatcher 兜底）。异常一旦逃出这个循环，就是进程级的
+			 * AppDomain.UnhandledException → 进程直接被 CLR 结束：
+			 * 事件日志里就是 1026 + Application Error 0xe0434352 + WER CLR20r3。
+			 * 用户完全看不到错误框，只看到"软件啪一下没了，然后又冒出来"。
+			 *
+			 * 一帧玻璃画不出来，代价应该是一帧不好看；不该是整个程序陪葬。 */
+			try
+			{
+				if (!_glassRunning)
+				{
+					/* 收起状态下仍要消费"隐藏"这个意图：界面线程只写了
+					 * _glassWantVisible = false 就返回了（见 HideGlass），
+					 * 真正的 SetVisible 在这里做。 */
+					ApplyGlassVisibility();
+					System.Threading.Thread.Sleep(25);
+					continue;
+				}
+				if (_glass == IntPtr.Zero) { System.Threading.Thread.Sleep(25); continue; }
+
+				/* ★ 手一停才出图 —— 但**位置每拍都要同步**。
+				 *
+				 * 玻璃每出一帧就要调一次 UpdateLayeredWindow，ULW 会让 DWM 把这块
+				 * （置顶 + 分层 + 824×447）重新合成一遍；鼠标压在上面时，光标和背景
+				 * 抢同一条合成路径 —— 实测玻璃在跑时 34% 的鼠标移动卡 ≥50ms。
+				 * 先降 30fps、再降 11fps 都只是减轻；真正干净的是**用户在操作时一帧都不出**：
+				 * 面板里是一张静止的磨砂背景，手一停马上恢复 30fps 的"活的"模糊。
+				 *
+				 * ⚠ 2026-12-02 修：以前这一拍连 `SyncGlassRectLocked()` 一起跳过了。
+				 * 拖动 Qbar 时鼠标一直在动（idle < 500ms），于是玻璃窗口**停在拖动起点**，
+				 * 屏幕上就是"原来的位置留着一个弹窗形状的图"，直到面板收起才跟着消失。
+				 * 现在窗口每拍都对一次矩形：移动分层窗口只是 DWM 挪一块已有的表面，
+				 * 比 ULW 便宜两个数量级 —— 该省的是"出图"，不是"跟着走"。 */
+				bool busy = Core.Input.InputSafety.SystemIdleMs < 500;
+				if (_glassWarmFrames > 0)
+				{
+					_glassWarmFrames--;
+					busy = false;      // 刚唤起的那几帧必须真出图，否则面板里是空的
+				}
+
+				int rc = 0;
+				lock (_glassLock)
+				{
+					if (_glass == IntPtr.Zero) continue;
+
+					/* 消费界面线程留下的意图（参数 / 可见性）。界面线程从不在这里等锁。 */
+					if (_glassParamsDirty)
+					{
+						_glassParamsDirty = false;
+						ApplyGlassParams(_glass);
+					}
+					if (_glassWantVisible != _glassVisibleNow)
+					{
+						Core.Glass.LiquidGlass.SetVisible(_glass, _glassWantVisible);
+						_glassVisibleNow = _glassWantVisible;
+					}
+
+					/* **每拍都对一次矩形**，不靠 SizeChanged/LocationChanged 事件。
+					 * Qbar 是 SizeToContent=Height：内容一变高度就变，事件与我们的绘制
+					 * 谁先谁后不确定；等事件的那几十毫秒里，玻璃还是旧高度 ——
+					 * 屏幕上就是"上半截有玻璃、下半截没有"（点一下才统一）。
+					 * GetWindowRect 是微秒级调用，按 60fps 问完全无所谓。
+					 *
+					 * 注意这里只碰 Win32 + 原生层，用的是缓存的 _glassHwnd ——
+					 * 绝不在这里 new WindowInteropHelper(this)（那是 DispatcherObject 的地盘）。 */
+					SyncGlassRectLocked();
+					if (!busy) rc = Core.Glass.LiquidGlass.Render(_glass);
+				}
+
+				if (busy)
+				{
+					/* 30ms 而不是 120ms：拖动是"面板 15ms 动一次、玻璃 30ms 跟一次"，
+					 * 最多差两帧，肉眼看不出来；120ms 会留下一条明显的滞后带。 */
+					System.Threading.Thread.Sleep(30);
+					continue;
+				}
+
+				if (rc >= 0)
+				{
+					_glassFailures = 0;
+				}
+				else if (++_glassFailures >= 30)
+				{
+					/* 抓屏失败（锁屏 / 远程桌面 / 驱动重置）连着来 30 帧就整层撤掉，
+					 * 面板退回默认材质 —— 宁可不好看，也不能是一块黑底。 */
+					CoreLog.Warn($"液态磨砂：连续 {_glassFailures} 帧抓不到桌面，退回默认材质");
+					StopGlass();
+					continue;
+				}
+				/* 空闲时 30fps。用户一动手，上面的冻结分支就把整帧省掉了 —— 所以这里
+				 * 不再需要"忙时降到 11fps"那套自适应。 */
+				System.Threading.Thread.Sleep(33);
+			}
+			catch (Exception ex)
+			{
+				/* 限流记日志：第一次、前三次、之后每 200 次一条，别把日志刷爆。 */
+				int n = System.Threading.Interlocked.Increment(ref _glassLoopErrors);
+				if (n <= 3 || n % 200 == 0)
+					CoreLog.Warn($"液态磨砂出图线程异常（已吞掉，继续出图，累计 {n} 次）：{ex.GetType().Name}: {ex.Message}");
+				System.Threading.Thread.Sleep(200);
+			}
+		}
+	}
+
+	/// <summary>
+	/// 把**界面线程算好的**材质一次性推给原生层。
+	///
+	/// 为什么不再在这里读设置：本方法只由渲染线程调用，而 `_host.Settings.Qbar`
+	/// 是界面线程正在编辑的活对象图（拖滑杆时每一 tick 都在改）。
+	/// 在这里读它会撞上"读到半更新状态"，甚至枚举正在变动的集合。
+	/// 所以：界面线程用 <see cref="RequestGlassParams"/> 算好后放进 <see cref="_glassMat"/>，
+	/// 这里只做一次 SetMaterial。调用方必须已持有 <see cref="_glassLock"/>。
+	/// </summary>
+	private void ApplyGlassParams(IntPtr g)
+	{
+		if (g == IntPtr.Zero) return;
+		Core.Glass.LiquidGlass.SetMaterial(g, _glassMat[0]);
+	}
+
+	/// <summary>
+	/// 设置页拖「液态磨砂」参数时调用：把最新设置重新算成一份材质推给原生层。
+	///
+	/// 为什么需要：参数只在 <see cref="EnsureGlass"/>（每次唤起）里读一次。
+	/// 以前设置页拖滑杆只改设置对象，正开着的 Qbar 画面纹丝不动 ——
+	/// 用户拖半天看不到变化，很自然会判定"参数是坏的"。
+	/// 这里只是重算一份数值并置脏，真正的 SetMaterial 由渲染线程下一拍执行，
+	/// 界面线程不拿锁、不等原生。
+	/// </summary>
+	public void RefreshGlassAppearance()
+	{
+		if (!IsVisible) return;
+		if (!LiquidMaterial) return;
+		RequestGlassParams();
+	}
+
+	/// <summary>
+	/// 界面线程调用：把当前设置算成一整份材质，换掉 <see cref="_glassMat"/> 的引用就返回。
+	/// **不拿锁、不碰原生层** —— 调参数、唤起面板都不再等渲染帧。
+	///
+	/// 用「数组换引用」而不是直接写一个值类型字段：MaterialDesc 有 28 个 float，
+	/// 直接赋值不是原子的，渲染线程可能读到"一半新一半旧"。换引用是原子的，
+	/// 旧数组被 GC 回收前一直是完整一致的一份快照。
+	/// </summary>
+	private void RequestGlassParams()
+	{
+		var q = _host.Settings.Qbar;
+		double dpi = 1.0;
+		/* DPI 只能在这里问（VisualTreeHelper 是 UI 线程的活），算成半径一起带走。 */
+		try { dpi = VisualTreeHelper.GetDpi(this).DpiScaleX; } catch { }
+
+		Color tint = _panelColor;
+
+		/* 单位换算：滑杆 0~100 → 着色器真正吃的量。
+		 *   · 折射 100 → refr_strength 80（面板边缘把背景掰弯的像素数上限）
+		 *   · 色散 100 → chroma 12
+		 *   · 边缘高光 100 → highlight 1.2
+		 *   · 投影 100 → shadow_strength 0.6
+		 * 每一条都对应着色器里一个真正参与运算的量（不是"存了但没人读"），
+		 * 见 src/ipglass/src/shaders.rs 的 PS_COMPOSE。 */
+		float refr = (float)Math.Clamp(q.LiquidRefraction / 100.0 * 80.0, 0.0, 80.0);
+
+		/* 预设打底：Saturation / Brightness / Contrast / Grain / InnerShadow / Border* /
+		 * Sheen / 投影半径 / 投影偏移 这些**不由滑杆控制** —— 它们是"这一档玻璃的性格"，
+		 * 拆成滑杆既没人会调，也容易调成四不像。滑杆只覆盖真正需要微调的几项。 */
+		var preset = Core.Glass.LiquidPresets.For(q.LiquidPreset);
+
+		var m = new Core.Glass.LiquidGlass.MaterialDesc
+		{
+			TintR = tint.R / 255f,
+			TintG = tint.G / 255f,
+			TintB = tint.B / 255f,
+			TintOpacity = (float)Math.Clamp(q.LiquidTint / 100.0, 0.0, 1.0),
+
+			Blur = (float)Math.Clamp(q.LiquidBlur, 0.3, 3.0),
+			Frost = (float)Math.Clamp(q.LiquidFrost / 100.0, 0.0, 1.0),
+			RadiusPx = (float)(8.0 * dpi),
+
+			Saturation = (float)(preset.Saturation / 100.0),
+			Brightness = (float)(preset.Brightness / 100.0),
+			Contrast = (float)preset.Contrast,
+			Grain = (float)preset.Grain,
+
+			RefrStrength = refr,
+			/* 带宽不能比强度小太多，否则折射只作用在最外面一两个像素上，肉眼看不见。 */
+			RefrBand = Math.Max(8f, refr),
+			Chroma = (float)Math.Clamp(q.LiquidChroma / 100.0 * 12.0, 0.0, 12.0),
+			Highlight = (float)Math.Clamp(q.LiquidRim / 100.0 * 1.2, 0.0, 2.0),
+
+			InnerShadow = (float)preset.InnerShadow,
+			BorderIntensity = (float)preset.BorderIntensity,
+			BorderWidth = (float)preset.BorderWidth,
+			/* 参考实现 GlassEdgeConfig：bevel_scale 0.6、fresnel_exp 2.5（之前是 0.10 / 1.8） */
+			Bevel = 0.6f,
+			FresnelExp = 2.5f,
+			Sheen = (float)preset.Sheen,
+
+			/* 光从右上打下来（屏幕坐标 y 向下，所以纵向取负）：
+			 * 上边沿亮、下边沿暗，这是"玻璃有厚度"最便宜的一条线索。 */
+			LightX = 0.9455f,
+			LightY = -0.3256f,
+			/* 液态波动：原生的 render() 看到它 > 0 就每帧重画（以前是死的）。 */
+			Liquid = 0f,
+
+			Opacity = (float)Math.Clamp(q.LiquidOpacity / 100.0, 0.2, 1.0),
+			Adapt = (float)Math.Clamp(q.LiquidAdapt / 100.0, 0.0, 1.0),
+			AdaptTh = 0.55f,
+			AdaptW = 0.25f,
+
+			/* 投影：玻璃窗口四周各留了 64px 边距专门画它。
+			 * 100 / 100 × 0.6 = 0.60，正好是 Regular 档的 shadow_strength。 */
+			ShadowStrength = (float)Math.Clamp(q.LiquidShadow / 100.0 * 0.6, 0.0, 0.6),
+			ShadowRadius = (float)preset.ShadowRadius,
+			ShadowOffsetY = (float)preset.ShadowOffsetY,
+
+			/* 透镜默认 0（和参考实现一致）；拖起来才有"凸透镜"感。 */
+			LensAmount = (float)Math.Clamp(q.LiquidLens / 100.0, 0.0, 1.0),
+
+			/* 2026-12-02：这三项是照参考实现 GlassEdgeConfig 的默认值补的，
+			 * 之前**整个没搬**（等于 bevel_tilt=1、sat_pop=0.35），是"不像液态玻璃"
+			 * 最主要的两个原因：法线坡度少 2.6 倍、边缘饱和提升少 4 倍。 */
+			ShadowOffsetX = 0f,
+			BevelTilt = 2.6f,
+			SatPop = 1.4f,
+
+			/* 第二轮：参照实现的 GlassEdgeConfig 默认值补的 16 项边缘光学。
+			 * 圆角曲率、内阴影倍率、前后向收束、镜面指数、唇线、环境轮廓、
+			 * 第二盏灯、面板主光角、鼠标高光 —— 之前整套没搬。 */
+			SquirclePower = 2.0f,
+			EdgeShadow = 0.45f,
+			FrontSpread = 1.0f,
+			BackSpread = 1.0f,
+			FrontAmt = 1.0f,
+			BackAmt = 0.85f,
+			SpecularExp = 40f,
+			SpecularAmt = 1.05f,
+			Lip = 0.16f,
+			AmbientRim = 0.55f,
+			Light2AngleDeg = 161f,
+			Light2Amt = 0f,
+			PanelRimAngle = 135f,
+			PanelBrSpread = 1f,
+			PanelBrSmooth = 1f,
+			CursorGlow = 0f,
+			/* glow 谐波：参考默认全 0（phase 0.5 / edge0 0.5 / edge1 -0.5），乘数恒为 1 */
+			GlowWeight = 0f,
+			GlowPhase = 0.5f,
+			GlowEdge0 = 0.5f,
+			GlowEdge1 = -0.5f,
+			GlowBias = 0f,
+			GlowAnim = 0f,
+		};
+
+		var box = new Core.Glass.LiquidGlass.MaterialDesc[1];
+		box[0] = m;
+		_glassMat = box;
+		_glassParamsDirty = true;
+	}
+
+	/// <summary>渲染线程调用：把"期望可见"落地（收起状态下由 GlassLoop 负责调）。</summary>
+	private void ApplyGlassVisibility()
+	{
+		if (_glassWantVisible == _glassVisibleNow) return;
+		lock (_glassLock)
+		{
+			if (_glass == IntPtr.Zero) return;
+			Core.Glass.LiquidGlass.SetVisible(_glass, _glassWantVisible);
+			_glassVisibleNow = _glassWantVisible;
+		}
+	}
+
+	/// <summary>
+	/// 把窗口的物理像素矩形同步给玻璃层（DPI 150% 时 DIP × 1.5）。
+	///
+	/// **线程契约**：本方法只碰 Win32 + 原生层，**不碰任何 WPF 对象**，所以渲染线程可以安全直调。
+	/// 窗口句柄来自 <see cref="_glassHwnd"/>（UI 线程写的缓存）——
+	/// 这里绝不能出现 `new WindowInteropHelper(this).Handle`，那会在后台线程抛
+	/// `InvalidOperationException`，把整个进程打死（2026-11-30 的崩溃现场就是这么来的）。
+	/// 调用方必须已持有 <see cref="_glassLock"/>。
+	/// </summary>
+	private void SyncGlassRectLocked()
+	{
+		if (_glass == IntPtr.Zero) return;
+		IntPtr hwnd = _glassHwnd;
+		if (hwnd == IntPtr.Zero) return;
+		if (!NativeMethods.GetWindowRect(hwnd, out NativeMethods.RECT r)) return;
+		Core.Glass.LiquidGlass.SetRect(_glass, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+	}
+
+	/// <summary>
+	/// 收起：停出图 + 请求隐藏。**界面线程零锁、零原生调用。**
+	///
+	/// 真正的 SetVisible 由渲染线程在下一拍（≤25ms）执行，见 GlassLoop 的 !_glassRunning 分支。
+	/// 以前这里是 `lock (_glassLock) SetVisible(false)` —— 渲染线程正在那一帧里抓屏时，
+	/// 界面线程就得排队等它，收起面板那一下就是"啪"的一顿。
+	/// </summary>
+	private void HideGlass()
+	{
+		_glassRunning = false;
+		_glassWantVisible = false;
+	}
+
+	/// <summary>
+	/// 整层撤掉（渲染连续失败 / 换主题）。低频路径，保留锁：Destroy 必须和渲染严格串行。
+	/// </summary>
+	private void StopGlass()
+	{
+		_glassRunning = false;
+		_glassWantVisible = false;
+		lock (_glassLock)
+		{
+			if (_glass != IntPtr.Zero)
+			{
+				Core.Glass.LiquidGlass.SetVisible(_glass, false);
+				Core.Glass.LiquidGlass.Destroy(_glass);
+				_glass = IntPtr.Zero;
+			}
+			_glassVisibleNow = false;
+			_glassParamsDirty = false;
+		}
+	}
+
 	protected override void OnSourceInitialized(EventArgs e)
 	{
 		base.OnSourceInitialized(e);
@@ -1174,6 +1790,9 @@ public partial class QbarWindow : Window, IComponentConnector
 		nint handle = new WindowInteropHelper(this).Handle;
 		if (handle != IntPtr.Zero)
 		{
+			/* 窗口句柄一有就缓存：出图线程靠这个值调 GetWindowRect，
+			 * 它自己**不能**去问 WPF 要句柄（会抛跨线程异常，见 _glassHwnd 的注释）。 */
+			_glassHwnd = handle;
 			int windowLong = NativeMethods.GetWindowLong(handle, -20);
 			NativeMethods.SetWindowLong(handle, -20, windowLong | 0x80);
 			WindowChrome.EnableRounded(this);
@@ -1354,6 +1973,10 @@ public partial class QbarWindow : Window, IComponentConnector
 			Input.Focus();
 			Keyboard.Focus(Input);
 			RefreshBackdrop();
+			/* 松手之后立刻出一帧：拖动期间为了不拖慢光标一直没出图（见 GlassLoop 的
+			 * busy 分支），玻璃停在"最后一张旧背景"上。松手这一下正是用户盯着看的时候，
+			 * 让它马上换成新位置的画面，别等 500ms 的空闲判定。 */
+			_glassWarmFrames = 1;
 		}
 	}
 
@@ -1461,6 +2084,12 @@ public partial class QbarWindow : Window, IComponentConnector
 		_imeApplied = false;
 		_imeKey = "";
 		_imeAt = DateTime.MinValue;
+		/* 新一局：目标与重按次数清空。否则「上一局已经按过一次」的记账会让这一次
+		 * 一次都不按（v1.7.60~62 的 `_imeShiftedEnglish` 就是这个毛病）。 */
+		_imeTarget = "";
+		_imeTaps = 0;
+		_imeNote = "";
+		_imeRetry = 0;
 		ApplyStyle();
 		ClearChip();
 		ResetFilterChip();
@@ -1491,6 +2120,8 @@ public partial class QbarWindow : Window, IComponentConnector
 		_openedAt = DateTime.Now;
 		AttachEscInterceptor();
 		StartOutsideWatch();
+		/* 位置在 Show + Place 之后才定下来，玻璃层要在这一刻才拿得到正确矩形。 */
+		EnsureGlass();
 		string text = prefill ?? "";
 		SetInputText(text);
 		if (text.Length > 0 && TryMakeChip() && _chip != null)
@@ -1506,8 +2137,8 @@ public partial class QbarWindow : Window, IComponentConnector
 		Input.Focus();
 		Keyboard.Focus(Input);
 		Input.CaretIndex = Input.Text.Length;
-		_imeApplied = false;
-		_imeKey = "";
+		/* `_imeKey` / `_imeAt` 故意**不清**：那是「刚才按过一下、正等回读」的账。
+		 * 清掉会让紧接着的这次判定再按一下 —— 中/英各按一次等于什么都没做。 */
 		if (IsActive)
 		{
 			_imeApplied = ApplyImePreference();
@@ -1624,6 +2255,7 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	protected override void OnClosed(EventArgs e)
 	{
+		StopGlass();
 		_closing = true;
 		DetachEscInterceptor();
 		StopFocusTimer();
@@ -1650,6 +2282,8 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	public void HideQbar()
 	{
+		/* 收起只隐藏玻璃层，不销毁：下次唤起省掉"建 D3D 设备 + 建桌面复制会话"的百来毫秒。 */
+		HideGlass();
 		if (!IsVisible || _closing)
 		{
 			return;

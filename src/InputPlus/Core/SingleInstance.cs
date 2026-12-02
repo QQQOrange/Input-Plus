@@ -66,7 +66,19 @@ public static class SingleInstance
                 _owned = created;
                 if (created) return true;
 
-                // 已存在：可能是刚重启的旧实例，等它退出
+                /* 名字已存在**不等于**有人在用。
+                 * `new Mutex(true, name, out created)` 在对象已存在时忽略"初始拥有"请求，
+                 * 而对象可能只是一个别人留着句柄、但没人持有的空壳（我们的进程正在退出、
+                 * 或上一个实例刚 Release 完还没退）。这时候直接判"已有实例"会让新进程
+                 * 白退一次 —— 交接场景下就是"两个都没了"。
+                 * 用 WaitOne(0) 问一句"现在真有人持有吗"，才问得准。 */
+                try
+                {
+                    if (_mutex.WaitOne(0)) { _owned = true; return true; }
+                }
+                catch (AbandonedMutexException) { _owned = true; return true; }
+
+                // 真的有人在跑：可能是刚重启的旧实例，等它退出
                 if (Environment.TickCount64 >= deadline)
                 {
                     alreadyRunning = true;
@@ -156,9 +168,47 @@ public static class SingleInstance
         }
     }
 
-    public static void Release()
+    /// <summary>
+    /// 互斥体现在是不是**被别的进程持有**（不含本进程）。
+    ///
+    /// 给"重启交接"用：旧进程拉起新进程之后，靠这个判断新进程有没有真的活下来、
+    /// 有没有拿到单实例锁。拿不到结论就当"没有" —— 交接失败时旧进程必须继续跑，
+    /// 绝不能两个都退掉（2026-11-30 那次"软件自己关了"就是这么来的）。
+    /// </summary>
+    public static bool IsHeldByAnotherProcess()
     {
-        // 退出/交接时先把唤醒监听停掉；否则新实例会与旧监听共享同名事件，
+        Mutex? probe = null;
+        try
+        {
+            if (!Mutex.TryOpenExisting(EffectiveMutexName, out probe)) return false;   // 对象都不存在 → 没人持有
+            try
+            {
+                if (probe.WaitOne(0))
+                {
+                    /* 能拿到 = 没人在用（对象只是还没被回收）。立刻还回去。 */
+                    try { probe.ReleaseMutex(); } catch { }
+                    return false;
+                }
+                return true;
+            }
+            catch (AbandonedMutexException)
+            {
+                /* 持有者已经死了：互斥体归我们，但进程已经不在了。 */
+                try { probe.ReleaseMutex(); } catch { }
+                return false;
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            /* 另一完整性级别的实例持有：算"有人在跑"。 */
+            return true;
+        }
+        catch { return false; }
+        finally { probe?.Dispose(); }
+    }
+
+    public static void Release()
+    {        // 退出/交接时先把唤醒监听停掉；否则新实例会与旧监听共享同名事件，
         // 出现“第二次启动时窗口有时出来、有时不出来”。
         StopWakeListener();
         try
