@@ -17,6 +17,7 @@ internal static class Program
 
     // ---------------- ipglass ----------------
 
+    /// <summary>字段顺序**必须**和 src/ipglass/src/lib.rs 的 MaterialDesc 完全一致（末尾对齐）。</summary>
     [StructLayout(LayoutKind.Sequential)]
     private struct MaterialDesc
     {
@@ -28,7 +29,14 @@ internal static class Program
         public float Sheen, LightX, LightY, Liquid;
         public float Opacity, Adapt, AdaptTh, AdaptW;
         public float ShadowStrength, ShadowRadius, ShadowOffsetY;
-        public float LensAmount;
+        public float LensAmount, ShadowOffsetX, BevelTilt, SatPop;
+        public float SquirclePower, EdgeShadow, FrontSpread, BackSpread;
+        public float FrontAmt, BackAmt, SpecularExp, SpecularAmt;
+        public float Lip, AmbientRim, Light2AngleDeg, Light2Amt;
+        public float PanelRimAngle, PanelBrSpread, PanelBrSmooth, CursorGlow;
+        public float GlowWeight, GlowPhase, GlowEdge0, GlowEdge1, GlowBias, GlowAnim;
+        public float Light1Amt, LightHeight, GrainAmt, SheenAmt;
+        public float TblFill, LensPower, LensA, LensB, LensC, LensD, CursorSize, SmoothRefr;
     }
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
@@ -410,51 +418,60 @@ internal static class Program
 
     // ---------------- 材质 ----------------
 
+    /// <summary>参考**运行期**那一套（liquidDX11 glass_config.inc），与 LiquidRuntime.cs 同源。</summary>
     private static MaterialDesc Base() => new MaterialDesc
     {
-        TintR = 0.17f, TintG = 0.17f, TintB = 0.21f, TintOpacity = 0f,
-        Blur = 1.0f, Frost = 0f, RadiusPx = 12f, Saturation = 1.0f,
-        Brightness = 0.05f, Contrast = 1.04f, Grain = 0.010f, RefrStrength = 40f,
-        RefrBand = 40f, Chroma = 6f, Highlight = 1.0f, InnerShadow = 0.14f,
-        BorderIntensity = 0.20f, BorderWidth = 1.4f, Bevel = 0.10f, FresnelExp = 1.8f,
-        Sheen = 0.40f, LightX = 0.65f, LightY = -0.76f, Liquid = 0f,
-        Opacity = 1.0f, Adapt = 0f, AdaptTh = 0.55f, AdaptW = 0.25f,
-        ShadowStrength = 0.6f, ShadowRadius = 46f, ShadowOffsetY = 16f, LensAmount = 0f,
+        TintR = 0.16f, TintG = 0.16f, TintB = 0.20f, TintOpacity = 0.306f,
+        Blur = 1.0f, Frost = 1.0f, RadiusPx = 12f, Saturation = 1.35f,
+        Brightness = 0.05f, Contrast = 1.04f, Grain = 0.010f, RefrStrength = 24.49f,
+        RefrBand = 24.49f, Chroma = 30f, Highlight = 0.485f, InnerShadow = 0.14f,
+        BorderIntensity = 0.20f, BorderWidth = 1.4f, Bevel = 1.0f, FresnelExp = 2.551f,
+        Sheen = 0.40f, LightX = -0.7826f, LightY = -0.6239f, Liquid = 0f,  // 探针里关掉液态波动：它会每帧改画面，噪声底从 1.0 涨到 1.9
+        Opacity = 1.0f, Adapt = 0f, AdaptTh = 0.60f, AdaptW = 0.30f,
+        ShadowStrength = 0.046f, ShadowRadius = 46f, ShadowOffsetY = 16f, LensAmount = 1.0f,
+        ShadowOffsetX = 0f, BevelTilt = 0.5f, SatPop = 1.439f,
+        SquirclePower = 2.0f, EdgeShadow = 2.0f, FrontSpread = 4.305f, BackSpread = 3.417f,
+        FrontAmt = 1.332f, BackAmt = 2.281f, SpecularExp = 62.42f, SpecularAmt = 1.071f,
+        Lip = 0.6f, AmbientRim = 2.0f, Light2AngleDeg = 130.4f, Light2Amt = 0.490f,
+        PanelRimAngle = 330.6f, PanelBrSpread = 4.377f, PanelBrSmooth = 4.0f, CursorGlow = 0f,
+        GlowWeight = 0.388f, GlowPhase = 1.089f, GlowEdge0 = 0.102f, GlowEdge1 = -0.571f,
+        GlowBias = 0f, GlowAnim = 0.857f,
+        Light1Amt = 0.474f, LightHeight = 0.2f, GrainAmt = 4.0f, SheenAmt = 1.056f,
+        TblFill = 2.0f, LensPower = 4.0f, LensA = 1.505f, LensB = 2.020f,
+        LensC = 2.143f, LensD = 3.214f, CursorSize = 40f, SmoothRefr = 0f,
     };
 
     private static MaterialDesc Thin() { MaterialDesc m = Base(); ApplyPreset(ref m, "thin"); return m; }
     private static MaterialDesc Regular() { MaterialDesc m = Base(); ApplyPreset(ref m, "regular"); return m; }
     private static MaterialDesc Thick() { MaterialDesc m = Base(); ApplyPreset(ref m, "thick"); return m; }
 
-    // 与 InputPlus/Core/Glass/LiquidPresets.cs + QbarWindow.RequestGlassParams 的映射保持一致
+    /// <summary>
+    /// 与 InputPlus/Core/Glass/LiquidPresets.cs 一致：7 个主参数三档共用运行期值，
+    /// 只有亮度/颗粒/内阴影/描边/sheen/投影半径/偏移按 kMaterials 各走各的。
+    /// </summary>
     private static void ApplyPreset(ref MaterialDesc m, string key)
     {
+        m.TintOpacity = 0.31f; m.Frost = 1.0f; m.RefrStrength = 24.8f; m.RefrBand = 24.8f;
+        m.Chroma = 30.08f; m.Highlight = 0.48f; m.Saturation = 1.35f; m.ShadowStrength = 0.048f;
         switch (key)
         {
             case "thin":
-                m.TintOpacity = 0.24f; m.Frost = 0.20f; m.RefrStrength = 11.2f; m.RefrBand = 11.2f;
-                m.Chroma = 0.96f; m.Highlight = 0.384f; m.Saturation = 1.65f; m.Brightness = 0.06f;
-                m.ShadowStrength = 0.084f; m.ShadowRadius = 26f; m.ShadowOffsetY = 8f;
-                m.Grain = 0.012f; m.InnerShadow = 0.10f; m.BorderIntensity = 0.16f;
-                m.BorderWidth = 1.2f; m.Sheen = 0.42f;
+                m.Brightness = 0.05f; m.Grain = 0.012f; m.InnerShadow = 0.12f;
+                m.BorderIntensity = 0.18f; m.Sheen = 0.45f;
+                m.ShadowRadius = 28f; m.ShadowOffsetY = 9f;
                 break;
             case "thick":
-                m.TintOpacity = 0.62f; m.Frost = 0.80f; m.RefrStrength = 24f; m.RefrBand = 24f;
-                m.Chroma = 1.68f; m.Highlight = 0.552f; m.Saturation = 1.50f; m.Brightness = 0.03f;
-                m.ShadowStrength = 0.27f; m.ShadowRadius = 52f; m.ShadowOffsetY = 20f;
-                m.Grain = 0.016f; m.InnerShadow = 0.24f; m.BorderIntensity = 0.32f;
-                m.BorderWidth = 2.0f; m.Sheen = 0.60f;
+                m.Brightness = 0.04f; m.Grain = 0.008f; m.InnerShadow = 0.16f;
+                m.BorderIntensity = 0.22f; m.Sheen = 0.50f;
+                m.ShadowRadius = 52f; m.ShadowOffsetY = 20f;
                 break;
             default:
-                m.TintOpacity = 0.0f; m.Frost = 0.0f; m.RefrStrength = 40f; m.RefrBand = 40f;
-                m.Chroma = 6f; m.Highlight = 1.08f; m.Saturation = 1.0f; m.Brightness = 0.05f;
-                m.ShadowStrength = 0.6f; m.ShadowRadius = 46f; m.ShadowOffsetY = 16f;
-                m.Grain = 0.010f; m.InnerShadow = 0.14f; m.BorderIntensity = 0.20f;
-                m.BorderWidth = 1.4f; m.Sheen = 0.40f;
+                m.Brightness = 0.05f; m.Grain = 0.010f; m.InnerShadow = 0.14f;
+                m.BorderIntensity = 0.20f; m.Sheen = 0.40f;
+                m.ShadowRadius = 46f; m.ShadowOffsetY = 16f;
                 break;
         }
     }
-
     // ---------------- 主流程 ----------------
 
     private static void Main(string[] args)
@@ -504,8 +521,10 @@ internal static class Program
             {
                 ("★ 对照（同参数重跑）", baseMat),
                 ("tint 0→100", Mut(baseMat, (ref MaterialDesc m) => { m.TintOpacity = 1.0f; })),
-                ("frost 0→100", Mut(baseMat, (ref MaterialDesc m) => { m.Frost = 1.0f; })),
+                ("frost 关", Mut(baseMat, (ref MaterialDesc m) => { m.Frost = 0f; })),
                 ("blur 1.0→3.0", Mut(baseMat, (ref MaterialDesc m) => { m.Blur = 3.0f; })),
+                ("blur 1.0→0.3", Mut(baseMat, (ref MaterialDesc m) => { m.Blur = 0.3f; })),
+                ("refr 80", Mut(baseMat, (ref MaterialDesc m) => { m.RefrStrength = 80f; m.RefrBand = 80f; })),
                 ("opacity 100→20", Mut(baseMat, (ref MaterialDesc m) => { m.Opacity = 0.2f; })),
                 ("refraction 0", Mut(baseMat, (ref MaterialDesc m) => { m.RefrStrength = 0f; m.RefrBand = 8f; })),
                 ("chroma 0", Mut(baseMat, (ref MaterialDesc m) => { m.Chroma = 0f; })),
@@ -524,6 +543,11 @@ internal static class Program
                 ("sheen 2", Mut(baseMat, (ref MaterialDesc m) => { m.Sheen = 2f; })),
                 ("light dir 翻转", Mut(baseMat, (ref MaterialDesc m) => { m.LightX = -0.65f; m.LightY = 0.76f; })),
                 ("radius 40", Mut(baseMat, (ref MaterialDesc m) => { m.RadiusPx = 40f; })),
+                ("tbl_fill 0", Mut(baseMat, (ref MaterialDesc m) => { m.TblFill = 0f; })),
+                ("light1 0", Mut(baseMat, (ref MaterialDesc m) => { m.Light1Amt = 0f; })),
+                ("lens 关", Mut(baseMat, (ref MaterialDesc m) => { m.LensAmount = 0f; })),
+                ("liquid 16", Mut(baseMat, (ref MaterialDesc m) => { m.Liquid = 16f; })),
+                ("bevel_tilt 2.6", Mut(baseMat, (ref MaterialDesc m) => { m.BevelTilt = 2.6f; })),
                 ("liquid 开", Mut(baseMat, (ref MaterialDesc m) => { m.Liquid = 1f; })),
             };
 

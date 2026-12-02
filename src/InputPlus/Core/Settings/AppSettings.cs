@@ -1333,37 +1333,32 @@ public sealed class QbarOptions
     public string LiquidPreset { get; set; } = "regular";
 
     /// <summary>
-    /// 「液态磨砂」的模糊强度倍率（0.3~3.0，1 = 默认）。乘在 Kawase 的半个纹素偏移上：
-    /// 3 就是"糊得更开"，0.5 是"轻薄"。只影响原生玻璃层，默认主题不读它。
-    ///
-    /// 上限从 4.0 收到 3.0：原生侧现在按参考实现换算成 `amt * 0.7` 再夹到 [0.25, 2.2]
-    /// （backdrop.cpp:153），4.0 和 3.0 出来的 spread 都顶在 2.2 上，多出来的那段是死区。
+    /// 「液态磨砂」的模糊强度倍率（0.3~3.0，1 = 参考默认）。
+    /// 1.0 = spread 1.0 + 6 级金字塔 + 90% heavy；往下拖减层数，往上只加 spread（上限 2.2）。
     /// </summary>
     public double LiquidBlur { get; set; } = 1.0;
 
-    /// <summary>「液态磨砂」的染色浓度（0~100，默认 0 = 完全不染色，Regular 档）。</summary>
-    public int LiquidTint { get; set; } = 0;
+    /// <summary>「液态磨砂」的染色浓度（0~100，默认 31 = 参考运行期 tint_opacity 0.306）。</summary>
+    public int LiquidTint { get; set; } = 31;
 
     /// <summary>
-    /// 「液态磨砂」的边缘高光强度（0~100，默认 83）。
-    ///
-    /// 这一项喂给的是**基于法线的边缘光**（Fresnel + 斜切 + 镜面），
-    /// 不再是以前那条固定 1.6px 白线。映射是 `highlight = 值/100 × 1.2`，
-    /// 83 → 1.0，正好是参考实现 Regular 材质的 highlight。
+    /// 「液态磨砂」的边缘高光强度（0~100，默认 40 → highlight 0.485，参考运行期）。
+    /// 喂给的是**基于法线的边缘光**（Fresnel + 斜切 + 镜面 + lip/ambient_rim），
+    /// 不再是以前那条固定 1.6px 白线。
     /// </summary>
-    public int LiquidRim { get; set; } = 83;
+    public int LiquidRim { get; set; } = 40;
 
-    /// <summary>磨砂强度（0~100，默认 0；Regular 档不磨砂，靠折射撑观感）。</summary>
-    public int LiquidFrost { get; set; } = 0;
+    /// <summary>磨砂（边缘霜面增益，0~100，默认 100 = 参考那套"整条边缘带都霜"）。</summary>
+    public int LiquidFrost { get; set; } = 100;
 
     /// <summary>
-    /// 折射强度（0~100，默认 50 → 40px）。玻璃边缘把背景"掰弯"的幅度。
-    /// **这是液态感的主要来源** —— 调到 0 就会立刻退回"蒙了层毛玻璃的平板"。
+    /// 折射强度（0~100，默认 31 → refr_strength 24.49px，参考运行期）。
+    /// 玻璃边缘把背景"掰弯"的幅度 —— **液态感的主要来源**。
     /// </summary>
-    public int LiquidRefraction { get; set; } = 50;
+    public int LiquidRefraction { get; set; } = 31;
 
-    /// <summary>色散（0~100，默认 50 → chroma 6.0）。边缘那圈彩虹，Regular 档开得比较足。</summary>
-    public int LiquidChroma { get; set; } = 50;
+    /// <summary>色散（0~100，默认 94 → chroma 30；上限 32，参考运行期正好 30）。</summary>
+    public int LiquidChroma { get; set; } = 94;
 
     /// <summary>
     /// 整体不透明度（20~100，默认 100）。100 = 面板实心，越小越能看见桌面。
@@ -1387,21 +1382,17 @@ public sealed class QbarOptions
     public int LiquidAdapt { get; set; } = 0;
 
     /// <summary>
-    /// 投影强度（0~100，默认 100 → strength 0.60）。面板下面那一圈柔和的黑影 ——
-    /// 它决定面板"浮不浮得起来"。Regular 档的投影是**最重的**（参考实现 .60 / 46 / 16）。
-    ///
-    /// 以前玻璃层是**没有投影**的：这层是独立的置顶窗口，WPF 那套阴影画不到它身上。
-    /// 现在原生侧把窗口四周各留了 64px 边距，阴影就画在那块里。
+    /// 投影强度（0~100，默认 8 → shadow_strength 0.046，参考运行期）。
+    /// 参考的投影很轻 —— 面板主要靠边缘光定形，不靠投影。
+    /// 玻璃层是独立的置顶窗口，WPF 那套阴影画不到它身上；原生侧在窗口四周留了 64px 边距画它。
     /// </summary>
-    public int LiquidShadow { get; set; } = 100;
+    public int LiquidShadow { get; set; } = 8;
 
     /// <summary>
-    /// 透镜压缩（0~100，默认 **0 = 关闭**）。中心轻微放大、越靠边越还原，像一块凸透镜。
-    ///
-    /// 默认关着是**故意的**：参考实现里 `lens_amount` 的默认值也是 0，
-    /// 只有 demo 里手动开启。想试把它拖起来就行 —— 拖到 100 中心会明显"鼓"起来。
+    /// 透镜压缩（0~100，默认 100 = 开，参考运行期 lens_amount 1.0）。
+    /// 中心轻微放大、越靠边越还原，像一块凸透镜；曲线用参考的 power 4 + a/b/c/d。
     /// </summary>
-    public int LiquidLens { get; set; } = 0;
+    public int LiquidLens { get; set; } = 100;
 
     /// <summary>
     /// Qbar 面板材质的**固定参数**（界面已不再暴露，2026-11-30）。

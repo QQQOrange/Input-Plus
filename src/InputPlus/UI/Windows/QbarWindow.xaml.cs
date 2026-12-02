@@ -450,7 +450,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		{
 			Blur = 1f, RadiusPx = 12f, Saturation = 1f, Contrast = 1f,
 			Brightness = 0.05f, Opacity = 1f, AdaptTh = 0.55f, AdaptW = 0.25f,
-			LightX = 0.9455f, LightY = -0.76f,
+			LightX = -0.7826f, LightY = -0.6239f,
 		},
 	};
 
@@ -1598,7 +1598,7 @@ public partial class QbarWindow : Window, IComponentConnector
 	/// 界面线程调用：把当前设置算成一整份材质，换掉 <see cref="_glassMat"/> 的引用就返回。
 	/// **不拿锁、不碰原生层** —— 调参数、唤起面板都不再等渲染帧。
 	///
-	/// 用「数组换引用」而不是直接写一个值类型字段：MaterialDesc 有 28 个 float，
+	/// 用「数组换引用」而不是直接写一个值类型字段：MaterialDesc 有 40 个 float，
 	/// 直接赋值不是原子的，渲染线程可能读到"一半新一半旧"。换引用是原子的，
 	/// 旧数组被 GC 回收前一直是完整一致的一份快照。
 	/// </summary>
@@ -1610,105 +1610,120 @@ public partial class QbarWindow : Window, IComponentConnector
 		try { dpi = VisualTreeHelper.GetDpi(this).DpiScaleX; } catch { }
 
 		Color tint = _panelColor;
+		/* 预设打底：Saturation / Contrast / Grain / InnerShadow / Border* / Sheen /
+		 * 投影半径 / 投影偏移 —— 这 9 项参考运行期**不覆盖**，仍按三档各走各的；
+		 * 其余 7 项（染色/饱和/折射/色散/高光/投影/磨砂）三档共用运行期那一套。 */
+		var preset = Core.Glass.LiquidPresets.For(q.LiquidPreset);
+		/* 参考的 SetAppearance(1)（浅色外观）：三档 tint 一律换近白、brightness 提到 0.34。
+		 * 不搬的话浅色主题是"深色染色 + 低亮度"，比参考暗一档。 */
+		bool lightAppearance = IsLightColor(tint);
+		float tintR = lightAppearance ? 0.95f : tint.R / 255f;
+		float tintG = lightAppearance ? 0.96f : tint.G / 255f;
+		float tintB = lightAppearance ? 0.99f : tint.B / 255f;
+		float brightness = lightAppearance ? 0.34f : (float)(preset.Brightness / 100.0);
 
 		/* 单位换算：滑杆 0~100 → 着色器真正吃的量。
-		 *   · 折射 100 → refr_strength 80（面板边缘把背景掰弯的像素数上限）
-		 *   · 色散 100 → chroma 12
-		 *   · 边缘高光 100 → highlight 1.2
-		 *   · 投影 100 → shadow_strength 0.6
-		 * 每一条都对应着色器里一个真正参与运算的量（不是"存了但没人读"），
-		 * 见 src/ipglass/src/shaders.rs 的 PS_COMPOSE。 */
-		float refr = (float)Math.Clamp(q.LiquidRefraction / 100.0 * 80.0, 0.0, 80.0);
+		 *   · 折射 100 → refr_strength 80      · 色散 100 → chroma 32（参考运行期 30）
+		 *   · 边缘高光 100 → highlight 1.2     · 投影 100 → shadow_strength 0.6
+		 * 每一条都对应 PS_COMPOSE 里一个真正参与运算的量。 */
+		float refr = (float)Core.Glass.LiquidRuntime.FromPercent(q.LiquidRefraction, 80.0);
 
-		/* 预设打底：Saturation / Brightness / Contrast / Grain / InnerShadow / Border* /
-		 * Sheen / 投影半径 / 投影偏移 这些**不由滑杆控制** —— 它们是"这一档玻璃的性格"，
-		 * 拆成滑杆既没人会调，也容易调成四不像。滑杆只覆盖真正需要微调的几项。 */
-		var preset = Core.Glass.LiquidPresets.For(q.LiquidPreset);
+		/* 光方向按参考 (sinθ, -cosθ)，θ=308.6°。 */
+		var (lx, ly) = Core.Glass.LiquidRuntime.LightDir();
 
 		var m = new Core.Glass.LiquidGlass.MaterialDesc
 		{
-			TintR = tint.R / 255f,
-			TintG = tint.G / 255f,
-			TintB = tint.B / 255f,
+			TintR = tintR,
+			TintG = tintG,
+			TintB = tintB,
 			TintOpacity = (float)Math.Clamp(q.LiquidTint / 100.0, 0.0, 1.0),
 
 			Blur = (float)Math.Clamp(q.LiquidBlur, 0.3, 3.0),
+			/* 磨砂 = 乘在 erUse 上的**增益**（1.0 = 整条边缘带都霜），不再是整块均匀的模糊量 */
 			Frost = (float)Math.Clamp(q.LiquidFrost / 100.0, 0.0, 1.0),
 			RadiusPx = (float)(8.0 * dpi),
 
 			Saturation = (float)(preset.Saturation / 100.0),
-			Brightness = (float)(preset.Brightness / 100.0),
+			Brightness = brightness,
 			Contrast = (float)preset.Contrast,
 			Grain = (float)preset.Grain,
 
 			RefrStrength = refr,
 			/* 带宽不能比强度小太多，否则折射只作用在最外面一两个像素上，肉眼看不见。 */
 			RefrBand = Math.Max(8f, refr),
-			Chroma = (float)Math.Clamp(q.LiquidChroma / 100.0 * 12.0, 0.0, 12.0),
-			Highlight = (float)Math.Clamp(q.LiquidRim / 100.0 * 1.2, 0.0, 2.0),
+			Chroma = (float)Core.Glass.LiquidRuntime.FromPercent(q.LiquidChroma, Core.Glass.LiquidRuntime.ChromaMax),
+			Highlight = (float)Core.Glass.LiquidRuntime.FromPercent(q.LiquidRim, 1.2),
 
 			InnerShadow = (float)preset.InnerShadow,
 			BorderIntensity = (float)preset.BorderIntensity,
 			BorderWidth = (float)preset.BorderWidth,
-			/* 参考实现 GlassEdgeConfig：bevel_scale 0.6、fresnel_exp 2.5（之前是 0.10 / 1.8） */
-			Bevel = 0.6f,
-			FresnelExp = 2.5f,
+			/* GlassEdgeConfig 运行期：bevel_scale 1.0、fresnel_exp 2.551 */
+			Bevel = (float)Core.Glass.LiquidRuntime.BevelScale,
+			FresnelExp = (float)Core.Glass.LiquidRuntime.FresnelExp,
 			Sheen = (float)preset.Sheen,
 
-			/* 光从右上打下来（屏幕坐标 y 向下，所以纵向取负）：
-			 * 上边沿亮、下边沿暗，这是"玻璃有厚度"最便宜的一条线索。 */
-			LightX = 0.9455f,
-			LightY = -0.3256f,
-			/* 液态波动：原生的 render() 看到它 > 0 就每帧重画（以前是死的）。 */
-			Liquid = 0f,
+			/* 光走向量按参考：light_x = sinθ、light_y = -cosθ（θ=308.6°，运行期 light_intensity 0.474） */
+			LightX = lx,
+			LightY = ly,
+			/* 液态波动：参考运行期 mat_flow = 16，一开就把整块背景慢慢晃起来 */
+			Liquid = (float)Core.Glass.LiquidRuntime.Flow,
 
 			Opacity = (float)Math.Clamp(q.LiquidOpacity / 100.0, 0.2, 1.0),
 			Adapt = (float)Math.Clamp(q.LiquidAdapt / 100.0, 0.0, 1.0),
-			AdaptTh = 0.55f,
-			AdaptW = 0.25f,
+			AdaptTh = 0.60f,
+			AdaptW = 0.30f,
 
-			/* 投影：玻璃窗口四周各留了 64px 边距专门画它。
-			 * 100 / 100 × 0.6 = 0.60，正好是 Regular 档的 shadow_strength。 */
-			ShadowStrength = (float)Math.Clamp(q.LiquidShadow / 100.0 * 0.6, 0.0, 0.6),
+			/* 投影：玻璃窗口四周各留了 64px 边距专门画它。 */
+			ShadowStrength = (float)Core.Glass.LiquidRuntime.FromPercent(q.LiquidShadow, 0.6),
 			ShadowRadius = (float)preset.ShadowRadius,
 			ShadowOffsetY = (float)preset.ShadowOffsetY,
 
-			/* 透镜默认 0（和参考实现一致）；拖起来才有"凸透镜"感。 */
+			/* 透镜：参考运行期是开着的（lens_amount 1.0 / power 4 / a~d 1.505·2.020·2.143·3.214） */
 			LensAmount = (float)Math.Clamp(q.LiquidLens / 100.0, 0.0, 1.0),
 
-			/* 2026-12-02：这三项是照参考实现 GlassEdgeConfig 的默认值补的，
-			 * 之前**整个没搬**（等于 bevel_tilt=1、sat_pop=0.35），是"不像液态玻璃"
-			 * 最主要的两个原因：法线坡度少 2.6 倍、边缘饱和提升少 4 倍。 */
 			ShadowOffsetX = 0f,
-			BevelTilt = 2.6f,
-			SatPop = 1.4f,
+			BevelTilt = (float)Core.Glass.LiquidRuntime.BevelTilt,
+			SatPop = (float)Core.Glass.LiquidRuntime.SatPop,
 
-			/* 第二轮：参照实现的 GlassEdgeConfig 默认值补的 16 项边缘光学。
-			 * 圆角曲率、内阴影倍率、前后向收束、镜面指数、唇线、环境轮廓、
-			 * 第二盏灯、面板主光角、鼠标高光 —— 之前整套没搬。 */
+			/* 边缘光学：全部取运行期那一套（以前取的是结构体默认值，差得挺远） */
 			SquirclePower = 2.0f,
-			EdgeShadow = 0.45f,
-			FrontSpread = 1.0f,
-			BackSpread = 1.0f,
-			FrontAmt = 1.0f,
-			BackAmt = 0.85f,
-			SpecularExp = 40f,
-			SpecularAmt = 1.05f,
-			Lip = 0.16f,
-			AmbientRim = 0.55f,
-			Light2AngleDeg = 161f,
-			Light2Amt = 0f,
-			PanelRimAngle = 135f,
-			PanelBrSpread = 1f,
-			PanelBrSmooth = 1f,
-			CursorGlow = 0f,
-			/* glow 谐波：参考默认全 0（phase 0.5 / edge0 0.5 / edge1 -0.5），乘数恒为 1 */
-			GlowWeight = 0f,
-			GlowPhase = 0.5f,
-			GlowEdge0 = 0.5f,
-			GlowEdge1 = -0.5f,
-			GlowBias = 0f,
-			GlowAnim = 0f,
+			EdgeShadow = (float)Core.Glass.LiquidRuntime.EdgeShadow,
+			FrontSpread = (float)Core.Glass.LiquidRuntime.FrontSpread,
+			BackSpread = (float)Core.Glass.LiquidRuntime.BackSpread,
+			FrontAmt = (float)Core.Glass.LiquidRuntime.FrontAmt,
+			BackAmt = (float)Core.Glass.LiquidRuntime.BackAmt,
+			SpecularExp = (float)Core.Glass.LiquidRuntime.SpecularExp,
+			SpecularAmt = (float)Core.Glass.LiquidRuntime.SpecularAmt,
+			Lip = (float)Core.Glass.LiquidRuntime.Lip,
+			AmbientRim = (float)Core.Glass.LiquidRuntime.AmbientRim,
+			Light2AngleDeg = (float)Core.Glass.LiquidRuntime.Light2AngleDeg,
+			Light2Amt = (float)Core.Glass.LiquidRuntime.Light2Intensity,
+			PanelRimAngle = (float)Core.Glass.LiquidRuntime.PanelRimAngle,
+			PanelBrSpread = (float)Core.Glass.LiquidRuntime.PanelBrSpread,
+			PanelBrSmooth = (float)Core.Glass.LiquidRuntime.PanelBrSmooth,
+			CursorGlow = (float)Core.Glass.LiquidRuntime.CursorGlow,
+
+			/* glow 谐波：运行期是开着的（weight .388 / anim .857），一圈会呼吸的轮廓光 */
+			GlowWeight = (float)Core.Glass.LiquidRuntime.GlowWeight,
+			GlowPhase = (float)Core.Glass.LiquidRuntime.GlowPhase,
+			GlowEdge0 = (float)Core.Glass.LiquidRuntime.GlowEdge0,
+			GlowEdge1 = (float)Core.Glass.LiquidRuntime.GlowEdge1,
+			GlowBias = (float)Core.Glass.LiquidRuntime.GlowBias,
+			GlowAnim = (float)Core.Glass.LiquidRuntime.GlowAnim,
+
+			/* 第三轮补的 12 项：之前这些量在着色器里是写死的或干脆没有 */
+			Light1Amt = (float)Core.Glass.LiquidRuntime.LightIntensity,
+			LightHeight = (float)Core.Glass.LiquidRuntime.LightHeight,
+			GrainAmt = (float)Core.Glass.LiquidRuntime.GrainAmt,
+			SheenAmt = (float)Core.Glass.LiquidRuntime.SheenAmt,
+			TblFill = (float)Core.Glass.LiquidRuntime.TblFill,
+			LensPower = (float)Core.Glass.LiquidRuntime.LensPower,
+			LensA = (float)Core.Glass.LiquidRuntime.LensA,
+			LensB = (float)Core.Glass.LiquidRuntime.LensB,
+			LensC = (float)Core.Glass.LiquidRuntime.LensC,
+			LensD = (float)Core.Glass.LiquidRuntime.LensD,
+			CursorSize = (float)Core.Glass.LiquidRuntime.CursorSize,
+			SmoothRefr = 0f,
 		};
 
 		var box = new Core.Glass.LiquidGlass.MaterialDesc[1];

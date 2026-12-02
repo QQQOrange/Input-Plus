@@ -110,6 +110,30 @@ internal static class LiquidGlass
         public float GlowEdge1;
         public float GlowBias;
         public float GlowAnim;
+
+        /* ── 2026-12-02 第三轮：参考里还有、之前整段没搬的 12 项 ──
+         * 默认值见 <see cref="LiquidRuntime"/>（glass_config.inc 运行期值）。*/
+        /// <summary>第一盏灯的强度（参考 light_intensity 0.474）。</summary>
+        public float Light1Amt;
+        /// <summary>光源高度（参考 light_height 0.2）。</summary>
+        public float LightHeight;
+        /// <summary>颗粒倍率（参考 grain_amt 4.0；着色器里是 grain×0.3×该值）。</summary>
+        public float GrainAmt;
+        /// <summary>sheen 倍率（参考 sheen_amt 1.056）。</summary>
+        public float SheenAmt;
+        /// <summary>边缘内侧亮带（参考 tbl_fill 2.0）。</summary>
+        public float TblFill;
+        /// <summary>透镜幂（参考 lens_power 4.0）。</summary>
+        public float LensPower;
+        /// <summary>透镜曲线 a/b/c/d（参考 1.505 / 2.020 / 2.143 / 3.214）。</summary>
+        public float LensA;
+        public float LensB;
+        public float LensC;
+        public float LensD;
+        /// <summary>鼠标高光半径（参考 cursor_size 40）。</summary>
+        public float CursorSize;
+        /// <summary>折射平滑（参考 smooth_refraction 0 = 关）。</summary>
+        public float SmoothRefr;
     }
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]

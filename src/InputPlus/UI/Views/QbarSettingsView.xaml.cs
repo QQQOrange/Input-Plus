@@ -1608,11 +1608,14 @@ public partial class QbarSettingsView : UserControl
     private void UpdateLiquidPresetNote()
     {
         if (LiquidPresetNote == null) return;
+        /* 2026-12-02 第三轮：三档的 7 个"主参数"现在共用参考**运行期**那一套
+         * （liquidDX11 一开跑，SetGlobalMaterial 就把 kMaterials 表盖掉了），
+         * 所以三档只剩亮度/颗粒/内阴影/描边/sheen/投影这几项很细的性格差。 */
         LiquidPresetNote.Text = LiquidPresetThin.IsChecked == true
-            ? Loc.T("薄雾玻璃：染色 30%、折射 16、色散 1.0。偏毛玻璃，浅色壁纸上文字更稳。")
+            ? Loc.T("薄雾玻璃：颗粒最粗（0.012）、投影最近（28/9）。三档的主参数相同，差别只在这一层。")
             : LiquidPresetThick.IsChecked == true
-                ? Loc.T("厚玻璃：染色 52%、磨砂 58%、折射 26。压得最实，适合深色或花哨的壁纸。")
-                : Loc.T("清透液态：0 染色、0 磨砂，靠强折射 40 + 色散 6.0 撑起厚度。最接近参考 demo。");
+                ? Loc.T("厚玻璃：亮度更低（0.04）、内阴影与描边最重、投影最远（52/20）。")
+                : Loc.T("常规（参考默认）：内阴影 0.14、投影 46/16。三档的染色/折射/色散/边缘光都取参考运行期的值。");
     }
 
     private void OnLiquidPresetChanged(object sender, RoutedEventArgs e)

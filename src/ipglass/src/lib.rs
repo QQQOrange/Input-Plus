@@ -79,6 +79,12 @@ struct ComposeParams {
     glow0: [f32; 4],
     /// glow 谐波：bias / anim / pad / pad（参考默认 0.0 / 0.0）
     glow1: [f32; 4],
+    /// 2026-12-02 第三轮补齐：x=light1_amt y=light_height z=grain_amt w=sheen_amt
+    mat12: [f32; 4],
+    /// x=tbl_fill y=lens_power z=cursor_size w=smooth_refraction
+    mat13: [f32; 4],
+    /// x=lens_a y=lens_b z=lens_c w=lens_d
+    mat14: [f32; 4],
 }
 
 impl Default for ComposeParams {
@@ -86,26 +92,33 @@ impl Default for ComposeParams {
         Self {
             uv_origin: [0.0; 2],
             uv_scale: [1.0; 2],
-            tint: [0.17, 0.17, 0.21, 0.30],
+            /* ★ 2026-12-02 第三轮：默认值改成参考**运行期**那一套
+             * （liquidDX11 `src/app/config/glass_config.inc` 的 GlassConfig 默认值，
+             *  每帧由 main.cpp:373-398 的 SetGlobalMaterial / SetEdgeConfig 灌进去）。
+             * 之前这里抄的是 kMaterials[] 表和 GlassEdgeConfig 结构体默认值 —— 那两张表
+             * 在参考里**跑起来就被覆盖了**，所以"数值全对上、观感还是不一样"。 */
+            tint: [0.16, 0.16, 0.20, 0.306],
             rect_px: [1.0, 1.0],
             radius_px: 12.0,
-            blur_mix: 0.28,
-            mat0: [1.65, 0.05, 1.04, 0.012],
-            mat1: [16.0, 20.0, 1.0, 0.42],
-            mat2: [0.12, 0.18, 1.4, 0.10],
-            mat3: [1.8, 0.45, 0.65, -0.76],
-            mat4: [0.0, 0.0, 1.0, 0.0],
-            mat5: [0.55, 0.25, 0.0, 0.0],
-            mat6: [0.08, 28.0, 9.0, 0.0],
-            mat7: [0.55, 0.0, 2.6, 1.4],
-            /* 参考实现 GlassEdgeConfig 的默认值 */
-            mat8: [2.0, 0.45, 1.0, 1.0],
-            mat9: [1.0, 0.85, 40.0, 1.05],
-            mat10: [0.16, 0.55, 161.0, 0.0],
-            mat11: [135.0, 1.0, 1.0, 0.0],
+            blur_mix: 1.0,
+            mat0: [1.35, 0.05, 1.04, 0.010],
+            mat1: [24.49, 24.49, 30.0, 0.485],
+            mat2: [0.14, 0.20, 1.4, 1.0],
+            mat3: [2.551, 0.40, -0.7826, -0.6239],
+            mat4: [0.0, 16.0, 1.0, 0.0],
+            mat5: [0.60, 0.30, 0.0, 0.0],
+            mat6: [0.046, 46.0, 16.0, 1.0],
+            mat7: [1.0, 0.0, 0.5, 1.439],
+            mat8: [2.0, 2.0, 4.305, 3.417],
+            mat9: [1.332, 2.281, 62.42, 1.071],
+            mat10: [0.6, 2.0, 130.4, 0.490],
+            mat11: [330.6, 4.377, 4.0, 0.0],
             cursor: [0.0; 4],
-            glow0: [0.0, 0.5, 0.5, -0.5],
-            glow1: [0.0, 0.0, 0.0, 0.0],
+            glow0: [0.388, 1.089, 0.102, -0.571],
+            glow1: [0.0, 0.857, 0.0, 0.0],
+            mat12: [0.474, 0.2, 4.0, 1.056],
+            mat13: [2.0, 4.0, 40.0, 0.0],
+            mat14: [1.505, 2.020, 2.143, 3.214],
         }
     }
 }
@@ -196,6 +209,28 @@ pub struct MaterialDesc {
     pub glow_edge1: f32,
     pub glow_bias: f32,
     pub glow_anim: f32,
+    /* ── 2026-12-02 第三轮：参考 GlassEdgeConfig 里还有、之前整段没搬的 12 项 ── */
+    /// 第一盏灯的强度（参考 `light_intensity` 0.474，每帧乘在 DirLight 上）。
+    pub light1_amt: f32,
+    /// 光源高度（参考 `light_height` 0.2，决定镜面高光的方向）。
+    pub light_height: f32,
+    /// 颗粒倍率（参考 `grain_amt` 4.0；公式是 grain × 0.3 × grain_amt）。
+    pub grain_amt: f32,
+    /// sheen 倍率（参考 `sheen_amt` 1.056）。
+    pub sheen_amt: f32,
+    /// 边缘内侧亮带（参考 `tbl_fill` 2.0）——加在 fresR 上的那一圈光。
+    pub tbl_fill: f32,
+    /// 透镜幂（参考 `lens_power` 4.0）。
+    pub lens_power: f32,
+    /// 透镜曲线 a/b/c/d（参考 1.505 / 2.020 / 2.143 / 3.214）。
+    pub lens_a: f32,
+    pub lens_b: f32,
+    pub lens_c: f32,
+    pub lens_d: f32,
+    /// 鼠标高光半径（参考 `cursor_size` 40）。
+    pub cursor_size: f32,
+    /// 折射平滑（参考 `smooth_refraction` 0 = 关）。
+    pub smooth_refr: f32,
 }
 
 impl Default for MaterialDesc {
@@ -205,7 +240,8 @@ impl Default for MaterialDesc {
             tint_rgb: [d.tint[0], d.tint[1], d.tint[2]],
             tint_opacity: d.tint[3],
             blur: 1.0,
-            frost: d.blur_mix,
+            // 磨砂增益（乘在 erUse 上）：参考运行期是 1.0，即"整条边缘带都霜"。
+            frost: 1.0,
             radius_px: 12.0,
             saturation: d.mat0[0],
             brightness: d.mat0[1],
@@ -223,41 +259,53 @@ impl Default for MaterialDesc {
             sheen: d.mat3[1],
             light_x: d.mat3[2],
             light_y: d.mat3[3],
-            liquid: 0.0,
-            opacity: 1.0,
-            adapt: 0.0,
-            adapt_th: 0.55,
-            adapt_w: 0.25,
-            shadow_strength: 0.08,
-            shadow_radius: 28.0,
-            shadow_offset_y: 9.0,
-            lens_amount: 0.0,
-            /* 参考实现 GlassEdgeConfig 的默认值 */
-            shadow_offset_x: 0.0,
-            bevel_tilt: 2.6,
-            sat_pop: 1.4,
-            squircle_power: 2.0,
-            edge_shadow: 0.45,
-            front_spread: 1.0,
-            back_spread: 1.0,
-            front_amt: 1.0,
-            back_amt: 0.85,
-            specular_exp: 40.0,
-            specular_amt: 1.05,
-            lip: 0.16,
-            ambient_rim: 0.55,
-            light2_angle_deg: 161.0,
-            light2_amt: 0.0,
-            panel_rim_angle: 135.0,
-            panel_br_spread: 1.0,
-            panel_br_smooth: 1.0,
-            cursor_glow: 0.0,
-            glow_weight: 0.0,
-            glow_phase: 0.5,
-            glow_edge0: 0.5,
-            glow_edge1: -0.5,
-            glow_bias: 0.0,
-            glow_anim: 0.0,
+            liquid: d.mat4[1],
+            opacity: d.mat4[2],
+            adapt: d.mat4[3],
+            adapt_th: d.mat5[0],
+            adapt_w: d.mat5[1],
+            shadow_strength: d.mat6[0],
+            shadow_radius: d.mat6[1],
+            shadow_offset_y: d.mat6[2],
+            lens_amount: d.mat6[3],
+            shadow_offset_x: d.mat7[1],
+            bevel_tilt: d.mat7[2],
+            sat_pop: d.mat7[3],
+            squircle_power: d.mat8[0],
+            edge_shadow: d.mat8[1],
+            front_spread: d.mat8[2],
+            back_spread: d.mat8[3],
+            front_amt: d.mat9[0],
+            back_amt: d.mat9[1],
+            specular_exp: d.mat9[2],
+            specular_amt: d.mat9[3],
+            lip: d.mat10[0],
+            ambient_rim: d.mat10[1],
+            light2_angle_deg: d.mat10[2],
+            light2_amt: d.mat10[3],
+            panel_rim_angle: d.mat11[0],
+            panel_br_spread: d.mat11[1],
+            panel_br_smooth: d.mat11[2],
+            cursor_glow: d.mat11[3],
+            glow_weight: d.glow0[0],
+            glow_phase: d.glow0[1],
+            glow_edge0: d.glow0[2],
+            glow_edge1: d.glow0[3],
+            glow_bias: d.glow1[0],
+            glow_anim: d.glow1[1],
+            /* 第三轮补的 12 项，默认同样取参考运行期 */
+            light1_amt: d.mat12[0],
+            light_height: d.mat12[1],
+            grain_amt: d.mat12[2],
+            sheen_amt: d.mat12[3],
+            tbl_fill: d.mat13[0],
+            lens_power: d.mat13[1],
+            cursor_size: d.mat13[2],
+            smooth_refr: d.mat13[3],
+            lens_a: d.mat14[0],
+            lens_b: d.mat14[1],
+            lens_c: d.mat14[2],
+            lens_d: d.mat14[3],
         }
     }
 }
@@ -271,6 +319,7 @@ impl MaterialDesc {
             self.tint_opacity.clamp(0.0, 1.0),
         ];
         p.radius_px = self.radius_px.clamp(0.0, 64.0);
+        /* 磨砂增益（乘在 erUse 上），不再是"整块均匀的模糊量"。 */
         p.blur_mix = self.frost.clamp(0.0, 1.0);
         p.mat0 = [
             self.saturation.clamp(0.0, 2.0),
@@ -278,17 +327,19 @@ impl MaterialDesc {
             self.contrast.clamp(0.5, 2.0),
             self.grain.clamp(0.0, 0.12),
         ];
+        /* chroma 上限从 12 放到 32：参考运行期是 30，原来那道上限让它永远追不上。 */
         p.mat1 = [
             self.refr_strength.clamp(0.0, 80.0),
             self.refr_band.clamp(1.0, 80.0),
-            self.chroma.clamp(0.0, 12.0),
+            self.chroma.clamp(0.0, 32.0),
             self.highlight.clamp(0.0, 2.0),
         ];
         p.mat2 = [
             self.inner_shadow.clamp(0.0, 1.0),
             self.border_intensity.clamp(0.0, 1.0),
             self.border_width.clamp(0.5, 8.0),
-            self.bevel.clamp(0.02, 0.5),
+            /* bevel_scale 参考运行期是 1.0（结构体默认 0.6），上限放到 1.5 */
+            self.bevel.clamp(0.02, 1.5),
         ];
         p.mat3 = [
             self.fresnel_exp.clamp(0.5, 6.0),
@@ -298,7 +349,8 @@ impl MaterialDesc {
         ];
         p.mat4 = [
             0.0,
-            self.liquid.clamp(0.0, 1.0),
+            /* 液态波动：参考 SetLiquidFlow 的夹取范围就是 0~24，运行期默认 16。 */
+            self.liquid.clamp(0.0, 24.0),
             self.opacity.clamp(0.05, 1.0),
             self.adapt.clamp(0.0, 1.0),
         ];
@@ -314,17 +366,17 @@ impl MaterialDesc {
             self.shadow_offset_y.clamp(-40.0, 40.0),
             self.lens_amount.clamp(0.0, 1.0),
         ];
-        /* mat7.y/z/w 是 2026-12-02 补的三项（照参考实现 GlassEdgeConfig 的默认值）：
-         *   y = shadow_off_x、z = bevel_tilt、w = sat_pop。
+        /* mat7.y/z/w：shadow_off_x / bevel_tilt / sat_pop。
          * mat7.x 留给 base_mix（compose 时按模糊滑杆算），这里不碰。 */
         p.mat7[1] = self.shadow_offset_x.clamp(-40.0, 40.0);
         p.mat7[2] = self.bevel_tilt.clamp(0.0, 6.0);
         p.mat7[3] = self.sat_pop.clamp(0.0, 4.0);
         p.mat8 = [
             self.squircle_power.clamp(2.0, 8.0),
-            self.edge_shadow.clamp(0.0, 2.0),
-            self.front_spread.clamp(0.2, 4.0),
-            self.back_spread.clamp(0.2, 4.0),
+            self.edge_shadow.clamp(0.0, 4.0),
+            /* 参考运行期 front/back_spread = 430.5 / 341.7 × 0.01 = 4.305 / 3.417 */
+            self.front_spread.clamp(0.2, 8.0),
+            self.back_spread.clamp(0.2, 8.0),
         ];
         p.mat9 = [
             self.front_amt.clamp(0.0, 2.0),
@@ -334,14 +386,15 @@ impl MaterialDesc {
         ];
         p.mat10 = [
             self.lip.clamp(0.0, 1.0),
-            self.ambient_rim.clamp(0.0, 2.0),
+            self.ambient_rim.clamp(0.0, 4.0),
             self.light2_angle_deg,
             self.light2_amt.clamp(0.0, 2.0),
         ];
         p.mat11 = [
             self.panel_rim_angle,
-            self.panel_br_spread.clamp(0.05, 4.0),
-            self.panel_br_smooth.clamp(0.3, 4.0),
+            /* 参考运行期 panel_br_spread 437.7×0.01=4.377、smooth 400×0.01=4.0 */
+            self.panel_br_spread.clamp(0.05, 8.0),
+            self.panel_br_smooth.clamp(0.3, 8.0),
             self.cursor_glow.clamp(0.0, 2.0),
         ];
         p.glow0 = [
@@ -351,6 +404,25 @@ impl MaterialDesc {
             self.glow_edge1,
         ];
         p.glow1 = [self.glow_bias.clamp(-1.0, 1.0), self.glow_anim, 0.0, 0.0];
+        /* 第三轮补的 12 项 */
+        p.mat12 = [
+            self.light1_amt.clamp(0.0, 3.0),
+            self.light_height.clamp(0.01, 4.0),
+            self.grain_amt.clamp(0.0, 8.0),
+            self.sheen_amt.clamp(0.0, 3.0),
+        ];
+        p.mat13 = [
+            self.tbl_fill.clamp(0.0, 4.0),
+            self.lens_power.clamp(0.1, 12.0),
+            self.cursor_size.clamp(2.0, 400.0),
+            self.smooth_refr.clamp(0.0, 1.0),
+        ];
+        p.mat14 = [
+            self.lens_a.clamp(-8.0, 8.0),
+            self.lens_b.clamp(0.0, 8.0),
+            self.lens_c.clamp(0.0, 16.0),
+            self.lens_d.clamp(0.0, 16.0),
+        ];
     }
 }
 
@@ -913,10 +985,13 @@ impl Glass {
         self.draw_fullscreen(&self.desktop.srv, &self.soft, self.ps_up.as_ref(), None);
     }
 
-    /// 模糊倍率 → 金字塔层数（2~6）。按 log 分布，让滑杆上半段也真的有用。
+    /// 模糊倍率 → 金字塔层数。
+    ///
+    /// 参考的桌面模糊固定 6 级降 + 5 级升（`RunBlur`），所以 **1.0 必须给 6 级**；
+    /// 往下拖才减层（0.3 → 2 级），往上不再加（spread 已经到 2.2 了）。
     fn blur_levels(&self) -> usize {
         let amt = self.blur_amt.clamp(0.3, 3.0);
-        let l = 2.0 + 4.0 * (amt / 0.3).log2() / 10.0f32.log2();
+        let l = 6.0 + 3.0 * (amt / 1.0).log2();
         (l.round() as usize).clamp(2, DOWN_LEVELS)
     }
 
@@ -1416,20 +1491,21 @@ pub extern "C" fn ipglass_set_params(g: *mut Glass, tint_argb: u32, blur: f32, r
 
 /// 模糊倍率 → Kawase 的半个纹素偏移。
 ///
-/// 参考实现是 `spread = amt * 0.7`，再夹到 [0.25, 2.2]（`backdrop.cpp:153`）。
-/// 以前我们直接把倍率当 spread 用（0.3~4.0），1.0 就比参考糊 40%，
-/// 拖到 3 以上整块背景直接化成一团色雾 —— 这也是"怎么调都不好看"的一条。
+/// 参考实现的**桌面**模糊是 `RunBlur`：`blur_spread_ = 1.0f` 写死（`backdrop.cpp:243`），
+/// 那条 `amt * 0.7` 是给 UI 模糊用的（`BlurUI`）。所以这里 1.0 必须还原成 1.0，
+/// 以前乘 0.7 等于"默认就比参考清 30%"。
 fn spread_of(blur: f32) -> f32 {
-    (blur * 0.7).clamp(0.25, 2.2)
+    blur.clamp(0.25, 2.2)
 }
 
-/// 模糊滑杆（0.3~3.0）→ heavy / soft 的基础混合权重（0.25~1.0）。
+/// 模糊滑杆（0.3~3.0）→ heavy / soft 的基础混合权重。
 ///
-/// 这条曲线是"模糊强度"滑杆真正看得见的原因：以前合成阶段拿**磨砂**当这个权重，
-/// 磨砂=0 的档位（Regular）拖模糊滑杆，画面几乎一动不动。
+/// 参考运行期 `mat_blur = 1.0`，即 **100% heavy**（`SetGlobalMaterial` 把三档的
+/// blur_mix 全设成 1.0）。这里只给到 **0.90** 而不是 1.0，是为了给"磨砂"滑杆留
+/// 10% 的余量 —— 到 1.0 的话 frost 再加也被 saturate 吃掉，磨砂滑杆会变成死滑杆
+/// （probe 实测差 1.09/255，等于没接线）。0.90 与 1.0 的观感差在噪声底附近。
 fn base_mix(blur_amt: f32) -> f32 {
-    let t = ((blur_amt.clamp(0.3, 3.0) - 0.3) / 2.7).clamp(0.0, 1.0);
-    (0.25 + 0.75 * t.powf(0.6)).clamp(0.0, 1.0)
+    (blur_amt.clamp(0.3, 3.0) / 1.0).powf(0.85).clamp(0.0, 0.90)
 }
 
 /// 设置整套材质。托管侧每次参数变化调一次即可（内部只记字段，不重建资源）。

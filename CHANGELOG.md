@@ -1,3 +1,53 @@
+## v1.7.69 — 液态磨砂：整套换成 liquidDX11 的**运行期**配置（第三轮）
+
+### 现场
+v1.7.68 把 `kMaterials` / `GlassEdgeConfig` 的数值一项项搬完了，观感还是不像参考 demo：
+太清、太灰、投影过重，边上没有那条亮带，光也不是从左上打过来的。
+
+### 根因：抄错了一层
+参考有两层数：
+
+| 层 | 位置 | 谁在用 |
+|---|---|---|
+| 静态表 | `glass.cpp:264-271` 的 `kMaterials[]`、`glass.h:130-168` 的结构体默认值 | 只有初始化时 |
+| 运行期 | `app/config/glass_config.inc` 的 `GlassConfig` | **每帧** `SetGlobalMaterial()` / `SetEdgeConfig()`，把上面那层盖掉 |
+
+我们抄的是第一层。被覆盖的正好是我们当作"参考值"的那 7 项（blur / tint / saturation /
+refraction / chroma / highlight / shadow），以及几乎全部边缘参数。
+
+### 改法（全量）
+1. shader 补齐 `tbl_fill`、`lens`（power + a/b/c/d）、`light1_amt`、`light_height`、
+   `grain_amt`、`sheen_amt`、`cursor_size`、`smooth_refraction`；常量缓冲加 mat12~mat14。
+2. 磨砂重新绑回**边缘因子** `erUse`（越靠边越霜），不再是整块均匀的常数。
+3. 法线差分回 e=1.5，去掉折射的"到边截断"（参考允许把面板外的背景折进来）。
+4. 光方向改回 `(sinθ, -cosθ)`，θ=308.6°。之前写成 `(cosθ, sinθ)`，整盏灯转了 90°。
+5. 色散上限 12 → 32（运行期 30，夹在 12 永远追不上）。
+6. 模糊默认 = 参考：spread 1.0 + 6 级金字塔 + 90% heavy（之前 0.7 / 4 级 / 58%；留 10% 余量是为了不让磨砂滑杆变成死滑杆）。
+7. 三档预设 = 运行期 7 项（三档共用）+ kMaterials 剩下 9 项（各档自己的性格）。
+8. 默认值集中到新的 `Core/Glass/LiquidRuntime.cs`，原生侧 `MaterialDesc::default()` 同步。
+9. 浅色外观按参考 `SetAppearance(1)`：tint 换近白 (0.95/0.96/0.99)、brightness 提到 0.34。
+
+### 验证
+- `--glass-diag`：rc=0，换参数中心像素会变。
+- `tools\glass-probe`（噪声底 1.03/255）：
+
+| 参数 | 面板平均差 | 面板最大差 |
+|---|---|---|
+| tint 0→100 | 71.3 | 95 |
+| opacity 100→20 | 95.6 | 129 |
+| brightness .3 | 43.8 | 56 |
+| blur 1.0→0.3 | 45.9 | 124 |
+| bevel_tilt 2.6 | 15.5 | 157 |
+| tbl_fill 0 | 2.4 | 19 |
+| light1 0 | 3.5 | 36 |
+| lens 关 | 3.4 | 28 |
+| 三档两两 | 1.2~1.5 | 6 |
+
+### 代价
+- 默认观感变了：染色 30.6%、饱和 1.35、投影从 0.60 掉到 0.046、边缘多一圈 tbl_fill 亮带、
+  背景比以前糊得多（参考本来就这样）。
+- 三档切换现在几乎看不出差别 —— 参考运行期本来就把三档抹平了，见 DECISIONS 的 D14-02。
+- 顺手修了 `tools\glass-probe\run.ps1` 的 `$root` 少算一级（跑到 `tools\src\ipglass` 去了）。
 ## v1.7.65 — 鼠标不跟手：玻璃层每帧一次 UpdateLayeredWindow，和光标抢 DWM
 
 ### 现场（12-02 12:47，1.7.64）

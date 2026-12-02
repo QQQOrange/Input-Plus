@@ -1,7 +1,7 @@
 # build ipglass -> build probe -> copy dll -> run
 # ASCII only: Windows PowerShell 5.1 reads BOM-less UTF-8 as ANSI.
 $ErrorActionPreference = "Stop"
-$root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+$root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
 
 Push-Location (Join-Path $root 'src\ipglass')
 try { cargo build --release } finally { Pop-Location }

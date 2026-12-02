@@ -748,4 +748,58 @@
 - **代价**：把 `home` 绑成动作的人，按**小键盘**上的 Home 位会触发 `numpad7` 的绑定。
   物理上那就是小键盘 7，与 AHK 一致。
 - **验证**：`cargo test` 4 项（新增 `numpad_normalization` 6 条断言）全过。
+## D14 液态磨砂第三轮：抄"运行期"，不抄源码默认表（2026-12-02）
 
+**起因**：v1.7.68 把 `kMaterials[]` 和 `GlassEdgeConfig` 结构体默认值一项项搬完了，
+用户仍然说"跟参考 demo 不像"。逐项核对的结论是**抄错了一层**。
+
+liquidDX11 里有两层数值：
+
+1. 静态表：`kMaterials[]`（glass.cpp:264-271）+ `GlassEdgeConfig` 的成员默认值（glass.h:130-168）；
+2. 运行期配置：`app/config/glass_config.inc` 的 `GlassConfig` 默认值 —— `main.cpp:373-398`
+   **每帧**用 `SetGlobalMaterial()` / `SetEdgeConfig()` 把第 1 层盖掉。
+
+其中被覆盖的包括我们当作"参考值"的那 7 项（blur_mix / tint_opacity / saturation /
+refr_strength / refr_band / chroma / highlight / shadow_strength），以及几乎全部边缘参数
+（bevel_scale、lip、ambient_rim、bevel_tilt、front/back_spread、panel 角度、tbl_fill、lens…）。
+
+### D14-01 默认值只有一个来源：`Core/Glass/LiquidRuntime.cs`
+- **决定**：新增 `LiquidRuntime`，逐字段照抄 `glass_config.inc`；`LiquidPresets` 与
+  `QbarWindow.RequestGlassParams` 都从它取值。原生侧 `MaterialDesc::default()` 同步改成同一套。
+- **理由**：两处各写一份必然漂移；这次漂移的代价是"参数看起来全对、观感全不对"。
+- **代价**：改口径要动两个文件（托管 + Rust），好在字段名一一对应。
+
+### D14-02 三档预设 = 运行期 7 项 + kMaterials 剩下 9 项
+- **决定**：Tint/Frost/Refraction/Chroma/Rim/Saturation/Shadow 三档共用运行期值；
+  Brightness/Contrast/Grain/InnerShadow/BorderIntensity/BorderWidth/Sheen/ShadowRadius/
+  ShadowOffsetY 仍按 Thin/Regular/Thick 各自取值。
+- **理由**：参考运行期就是这样 —— `SetGlobalMaterial` 把三档抹平，剩下的差异只有那 9 项。
+- **代价**：三档切换现在几乎看不出差别（probe 实测面板平均差 1.2~1.5/255）。
+  想要"看得出区别"，只能在那 9 项上故意拉开，那就不再是逐字复刻。
+
+### D14-03 磨砂重新绑回边缘因子，模糊回到参考口径
+- **决定**：`Frost` 滑杆改成**乘在 erUse 上的增益**（1.0 = 整条边缘带都霜）；
+  `blur` 1.0 = spread 1.0 + 6 级金字塔 + 100% heavy；`spread_of` 不再乘 0.7。
+- **理由**：参考的"磨砂"是 `frost = erUse`（越靠边越霜），`blur_mix` 是材质标量，
+  运行期固定 1.0。我们之前把磨砂当成了整块均匀的模糊量，又让模糊滑杆去补那 0.7 的差。
+- **代价**：默认背景比以前糊得多（参考本来就这样）；磨砂=0 不再等于"不糊"。
+
+### D14-04 shader 补齐 tbl_fill / lens / light1_amt / light_height / grain_amt / sheen_amt / cursor_size / smooth_refraction
+- **决定**：`shaders.rs` 按 `PS_Glass` 逐行补齐这 8 项；`ComposeParams` 加 mat12~mat14 三个 float4 槽。
+- **理由**：`tbl_fill`（边缘内侧亮带）和 `lens`（透镜压缩）是参考面板"厚"的主要来源，
+  之前整段没有；`light1_amt` 0.474 也让边缘光弱了一半多。
+- **代价**：常量缓冲从 18 槽涨到 21 槽（336 B），仍在 D3D11 的 4096 B 限制内。
+
+### D14-05 光方向改回 (sinθ, -cosθ)，色散上限放到 32
+- **决定**：`LiquidRuntime.LightDir()` 用 θ=308.6° 算 `(sin, -cos)`；`chroma` 夹取上限 12 → 32，
+  滑杆 100% = 32。
+- **理由**：之前写的是 `(cosθ, sinθ)`，等于把整盏灯转了 90°（亮的是右端而不是左上）；
+  色散运行期是 30，夹在 12 时滑杆拉满也只有参考的 40%。
+- **代价**：色散拉满比以前刺眼（参考就是这个量级）。
+
+### 验证（tools\glass-probe，2026-12-02 21:2x）
+- 噪声底 1.03/255；`tint` 71.3、`brightness` 43.8、`opacity` 95.6、`bevel_tilt` 15.5、
+  `blur 1.0→0.3` 45.9 —— 这些是"该大"的项，都大。
+- 边缘类：`tbl_fill 0` 2.38、`light1 0` 3.46、`lens 关` 3.44（最大差 19~28）—— 只在边缘带，平均值天然小。
+- 三档两两 1.2~1.5 —— 见 D14-02 的代价。
+- `--glass-diag` rc=0，换参数中心像素会变。
