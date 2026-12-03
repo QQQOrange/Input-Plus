@@ -103,6 +103,23 @@ internal static class NativeHook
     [DllImport(Dll)] private static extern uint iphook_release_mods_now();
 
     private static bool _started;
+
+    /// <summary>
+    /// 还有几个 <see cref="KeyboardHook"/> 实例在用这条原生钩子（引用计数）。
+    ///
+    /// **为什么必须有**：iphook 是**进程级单例**（Rust 侧一个全局状态），而
+    /// <see cref="KeyboardHook"/> 可以被实例化多条（引擎一条、手势模块自建一条）。
+    /// 2026-12-03 现场：手势模块改成"复用引擎的鼠标钩子"之后，把它自建那条
+    /// Dispose 掉 → `KeyboardHook.Stop()` 里那句 `NativeHook.Stop()` 把**整个进程**
+    /// 的原生钩子停了；而引擎那条的 `_nativeMode` 仍为 true，它以为自己还在跑。
+    /// 结果是"启动约 2 秒后键盘彻底失灵，直到看门狗十几秒后重装"——
+    /// 用户看到的正是"一启动就开 Qbar，怎么打都没反应；过一会儿别的程序又能用"。
+    ///
+    /// 语义：谁 TryStart 成功谁持有一份引用，Stop 只减自己那一份，
+    /// 减到 0 才真的停。多减不会压成负数（钳到 0）。
+    /// </summary>
+    private static int _refs;
+
     private static readonly HookEvent[] DrainBuffer = new HookEvent[256];
 
     /// <summary>原生钩子当前是否可用（启动成功且句柄在手）。</summary>
@@ -132,6 +149,8 @@ internal static class NativeHook
     {
         if (_started)
         {
+            /* 已经有别人在用：只加一份引用，绝不重复 iphook_start。 */
+            Interlocked.Increment(ref _refs);
             return IsActive;
         }
 
@@ -144,6 +163,7 @@ internal static class NativeHook
                 return false;
             }
             _started = true;
+            Interlocked.Exchange(ref _refs, 1);   // 首启：记第一份引用
             Array.Clear(LastMask);
             /* 显式把"按时间强拆修饰键"关掉：默认值必须是关的（Rust 侧也是 0）。
              * 按时间猜"人手松了"必然误伤长按修饰键的操作（按住 Shift 拖鼠标选字、
@@ -175,6 +195,12 @@ internal static class NativeHook
         {
             return;
         }
+
+        /* 引用计数：还有人（引擎/手势/其它 KeyboardHook 实例）在用时只减自己那份。
+         * 漏了这一句的表现见 _refs 的注释：停掉一条实例，整个进程的键盘失灵。 */
+        int left = Interlocked.Decrement(ref _refs);
+        if (left > 0) return;
+        if (left < 0) Interlocked.Exchange(ref _refs, 0);
         try
         {
             iphook_swallow_clear();
@@ -188,6 +214,7 @@ internal static class NativeHook
         finally
         {
             _started = false;
+            Interlocked.Exchange(ref _refs, 0);
         }
     }
 

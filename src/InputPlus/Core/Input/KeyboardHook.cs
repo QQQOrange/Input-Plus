@@ -43,6 +43,19 @@ public sealed class KeyboardHook : IDisposable
     // 原生接管的只有键盘：鼠标钩子仍然由本类装，因为原生库里没有鼠标那套
     // （手势、滚轮分流、设备识别全在 C# 侧）。
     private volatile bool _nativeMode;
+
+    /// <summary>
+    /// 这条实例是不是**自己**把进程级的 iphook 启起来的。
+    ///
+    /// iphook 是进程级单例，而 KeyboardHook 可以有多个实例（引擎一条、手势模块自建一条）。
+    /// 2026-12-03 现场：手势那条在改"复用引擎鼠标钩子"之后被 Dispose，
+    /// `Stop()` 里无条件的 `NativeHook.Stop()` 把**整个进程**的原生钩子停了，
+    /// 引擎那条 `_nativeMode` 仍为 true、毫不知情 —— 表现为"启动 2 秒后键盘全哑，
+    /// 十几秒后看门狗重装才恢复"，用户看到的正是"一启动就开 Qbar 怎么打都没反应"。
+    ///
+    /// 规矩：谁 TryStart 成功谁负责 Stop，别的实例一律不许替它停。
+    /// </summary>
+    private volatile bool _ownsNative;
     private Thread? _nativePump;
 
     private readonly HookProc _proc;          // 必须保存引用，防止被 GC
@@ -597,6 +610,7 @@ public sealed class KeyboardHook : IDisposable
         }
 
         _nativeMode = true;
+        _ownsNative = true;      // 记下"是我启的"：只有我能停（见 _ownsNative 的说明）
         _running = true;
 
         /* K2：Win 组合键被吞后补一次 Ctrl，别让开始菜单弹出来。
@@ -1560,7 +1574,13 @@ public sealed class KeyboardHook : IDisposable
 
             try { _nativePump?.Join(1000); } catch (Exception ex) { CoreLog.Swallow(ex, "停原生泵线程"); }
             _nativePump = null;
-            NativeHook.Stop();
+            /* ★ 只有"启它的人"才能停它。别的实例（例如手势那条自建钩子）走到这里，
+             * 一旦无条件 Stop，就会把引擎正在用的进程级原生钩子一起停掉 —— 见 _ownsNative。 */
+            if (_ownsNative)
+            {
+                _ownsNative = false;
+                NativeHook.Stop();
+            }
             _watchdog?.Dispose();
             _watchdog = null;
             /* 兜底：线程自己没卸掉的句柄在这里补卸 */
