@@ -24,6 +24,13 @@ public sealed class ForegroundWatcher : IDisposable
 {
     private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
     private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+
+    /// <summary>
+    /// "跳过本进程窗口的事件"。**故意不用它** —— 见 <see cref="Start"/> 里的说明：
+    /// 带上它，本进程窗口成为前台时我们收不到通知，`Current` 会一直停在别的程序上，
+    /// 所有"前台是不是我自己"的判据都跟着失效。留这个常量只为让下一个人看到
+    /// "这不是漏了，是拿掉了"。
+    /// </summary>
     private const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
     private const int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
@@ -49,8 +56,34 @@ public sealed class ForegroundWatcher : IDisposable
         if (_hook != IntPtr.Zero) return true;
 
         _proc = OnWinEvent;
+        /* ★ 2026-12-03：这里**不能**再带 `WINEVENT_SKIPOWNPROCESS`。
+         *
+         * 那个标志的意思是"跳过本进程的窗口产生的事件"。当初加它只是省一次无用的回调，
+         * 代价却是**本进程窗口成为前台时我们永远不知道**：`Current` 会一直停在上一个
+         * 别的程序上。Qbar 现场就是这样 —— 面板明明是前台，每条诊断都写着
+         * `fg=mydouyin.exe own=0`，于是所有"前台是不是我自己"的判据
+         * （`HotkeyEngine.OwnWindowInputMode`、以及整整一条"自家窗口时改走 Raw Input"
+         * 的兜底通道）**全是死代码**，一次都没生效过。
+         *
+         * 为什么选"去掉标志"而不是"保留标志 + 再加一条直接信号"
+         * （Qbar / 设置页在激活时主动告诉引擎"自己在前台"）：
+         *   · 直接信号要改的地方是 N 个窗口 × 2 条路径（激活/失活），
+         *     而漏掉任何一个窗口的表现都是"那个窗口里键全丢"—— 这个 bug 我们已经
+         *     修过三次了，不该再靠"记得在每个窗口里都调一下"来保证正确；
+         *   · 监听本身是系统主动通知，多收一条自己的事件代价接近零（Qbar 一次会话
+         *     只有几次前台切换，不是按键级热路径）；
+         *   · 一条通路只有一个事实来源，排查时 `fg=inputplus.exe` 直接可见 ——
+         *     而不是"某个窗口忘了发信号所以看起来像没切"。
+         *
+         * 下游唯一要照顾的是"层规则按进程名匹配"：本进程名 `inputplus.exe` 一般不在
+         * 用户的规则里，最坏结果是切回基础层，而且 AppHost.OnForegroundChanged 里
+         * 对"前台是自己"做了显式早退（不动叠加层、不弹提示），见那里的说明。
+         *
+         * `WINEVENT_OUTOFCONTEXT` 必须保留：回调要投递到我们自己的消息循环，
+         * 用 INCONTEXT 会让系统在目标线程的上下文里等我们返回，等于把前台切换
+         * 和我们这条链绑死（我们一卡，用户切窗口就卡）。 */
         _hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
-            IntPtr.Zero, _proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            IntPtr.Zero, _proc, 0, 0, WINEVENT_OUTOFCONTEXT);
 
         if (_hook == IntPtr.Zero)
         {

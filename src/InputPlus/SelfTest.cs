@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
@@ -417,6 +417,13 @@ public static partial class SelfTest
         T(nameof(TestAliasSpaceSwallow), TestAliasSpaceSwallow);
         T(nameof(TestSnippetSpaceArmRules), TestSnippetSpaceArmRules);
         T(nameof(TestSnippetLeftoverHeal), TestSnippetLeftoverHeal);
+
+        /* 2026-12-03 第三次返工：Qbar 弹窗里用别名。
+         * 就地展开 + "引擎让出片段展开"那道闸门（`--only=QbarSnippet`）。 */
+        Section("Qbar 里用别名");
+        T(nameof(TestQbarSnippetScopeGate), TestQbarSnippetScopeGate);
+        T(nameof(TestQbarSnippetInlineExpand), TestQbarSnippetInlineExpand);
+        T(nameof(TestQbarSnippetEngineYield), TestQbarSnippetEngineYield);
 
         Section("启动密码");
         T(nameof(TestStartupPassword), TestStartupPassword);

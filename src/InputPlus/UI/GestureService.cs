@@ -421,6 +421,14 @@ public sealed partial class GestureService : IDisposable
     /// </summary>
     public bool TryShareEngineMouseHook()
     {
+        /* ★ 2026-12-03 关掉（回归）：这条"复用"会 Dispose 掉自建钩子，而 iphook 是
+         * 进程级单例 —— 现场表现为 Qbar 打开约 0.5 秒后键盘钩子彻底收不到按键
+         * （`[钩子看护] installed=True eventCount=0`，用户打的字全丢）。
+         * 参照计数/所有权已经加上了，但这条路径一旦出错代价太大（整个键盘失灵），
+         * 宁可多留一条 WH_MOUSE_LL，也不拿输入链冒险。要重开必须先在真机上
+         * 证明"复用之后 eventCount 仍在增长"。 */
+        return false;
+#if false
         if (!_ownsHook || _gestureHook == null) return false;
         try
         {
@@ -450,6 +458,7 @@ public sealed partial class GestureService : IDisposable
             CoreLog.Swallow(ex, "切换到共享鼠标钩子");
             return false;
         }
+#endif
     }
 
     /// <summary>

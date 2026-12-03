@@ -289,7 +289,7 @@ public sealed partial class AppHost : IDisposable
                                 Environment.TickCount64));
                         }
                     }
-                    Engine.FeedFromRaw(vk, down);
+                    Engine.FeedFromRaw(vk, down, physical);
                 }
             };
             StartHookTrafficWatch();
@@ -777,6 +777,29 @@ public sealed partial class AppHost : IDisposable
          * 所以放在下面的"层没变就返回"之前。 */
         Engine.ForegroundProcess = process;
 
+        /* ★ 2026-12-03：前台换成**我们自己的窗口**（Qbar / 设置页 / 吐司 / 附加菜单）时，
+         * 只更新 ForegroundProcess，**不动叠加层**。
+         *
+         * 为什么需要这一格：`ForegroundWatcher` 原来带着 `WINEVENT_SKIPOWNPROCESS`，
+         * 本进程窗口成为前台时根本不通知（于是 `OwnWindowInputMode` 恒为 false，
+         * 那条"自家窗口时改走 Raw Input"的兜底通道是死代码）。去掉那个标志后，
+         * 打开 Qbar 会真的收到一条 `inputplus.exe` 的前台变更。
+         *
+         * 如果照旧往下走，后果是两个用户能直接看到的毛病：
+         *   · 用户在 IDE（配了叠加层 3）里唤起 Qbar，`AppLayerRules.Match("inputplus.exe")`
+         *     必然不命中 → `AppLayerId` 被清成 0 → 弹一次「已回到基础层」，
+         *     关掉面板又弹一次「已切到第 3 层」。一次打字两个吐司，纯噪声；
+         *   · 更要命的是叠加层状态被反复重置，用户"按住 Caps 再唤出面板"时
+         *     手里的层和在 IDE 里不一样了。
+         *
+         * 所以"自己在前台"只表示**焦点被面板拿走了**，不代表用户换了工作程序 ——
+         * 叠加层保持原样（也就是保持它在此前那个程序里的状态），面板关掉后
+         * 前台回到那个程序时也不会再触发一次无谓的切换。 */
+        if (HotkeyEngine.IsOwnProcess(process))
+        {
+            return;
+        }
+
         int layer = AppLayerRules.Match(Settings.Global.AppLayers, process);
         if (layer == Engine.AppLayerId) return;
 
@@ -804,6 +827,28 @@ public sealed partial class AppHost : IDisposable
 
     private void ApplyStartupSetting()
     {
+        /* ★ 2026-12-03：数据目录被重定向（`INPUTPLUS_DATA` / `--selftest`）时**一行都不许动**。
+         *
+         * 自启项是**跟着 exe 路径**走的：`StartupManager.NeedsRepair` 看到任务指向的不是
+         * 当前这个 exe 就重建，而"当前这个 exe"在一台机器上完全可能是
+         * `...\bin\Release\...\InputPlus.exe` 或某个沙箱里的副本。
+         *
+         * 现场（2026-12-03，我自己踩的）：拿沙箱副本跑一次 e2e，用户的
+         * `InputPlus` 计划任务就被改指向测试 exe —— 之后开机自启起的是构建产物，
+         * 一旦那份 bin 被清理，用户的开机自启就变成一个指不到文件的死任务。
+         * 这类"测试顺便改了用户系统状态"的副作用最难查（日志里只有一行
+         * 「开机自启：使用计划任务」，看起来完全正常）。
+         *
+         * 判据用 `DataDirIsRedirected`：它同时覆盖 `--selftest` 的一次性目录和
+         * `INPUTPLUS_DATA` 指定的沙箱，而用户正常使用（含便携版）两者都不成立。
+         * 注意连 `MigrateLegacyValue()` 也要跳过 —— 它写的是 HKCU\...\Run，
+         * 同样属于"用户系统状态"。 */
+        if (AppPaths.DataDirIsRedirected)
+        {
+            CoreLog.Info("开机自启：数据目录被重定向（沙箱/自检），本次不读取也不改写自启项");
+            return;
+        }
+
         /* 先清理改名前的旧自启项。
          *
          * 软件从 CapsLock+ 改名后，老用户的机器上可能还留着一条指向

@@ -11,8 +11,13 @@ namespace InputPlus.Core.Input;
 public sealed partial class HotkeyEngine
 {
     /* DEBUG-SNIP：`CLP_SNIPDBG=1` 时把片段判定的每一步写进日志。
-     * 只在排查"别名为什么不展开"时打开，平时零开销（一次静态读）。 */
-    private static readonly bool SnippetDebugOn =
+     * 只在排查"别名为什么不展开"时打开，平时零开销（一次静态读）。
+     *
+     * 2026-12-03 排查期间这里曾临时改成"默认打开 + 500 行预算"（现场查不出来，
+     * 只能先把每一步都抓下来）。根因定位完（钩子静默 + 兜底延迟补喂 + 前台进程名
+     * 取不到自己）之后回到环境变量门控 —— 默认开着的诊断在用户机器上是噪声，
+     * 而且每次按键都要多拼一行字符串。 */
+    private static bool SnippetDebugOn =>
         Environment.GetEnvironmentVariable("CLP_SNIPDBG") == "1";
 
     private string SnippetModsText()
@@ -621,6 +626,27 @@ public sealed partial class HotkeyEngine
     /// <returns>true = 这次按键已被片段展开消费，调用方应吞掉它。</returns>
     private bool ObserveSnippet(AppSettings s, int vk, bool spaceSwallowedByTable)
     {
+        /* ⓿ 弹出层正在自己展开（Qbar 的就地替换，见 <see cref="SnippetScope"/>）：
+         * 引擎这条链**整条让开**。
+         *
+         * 这一格必须在所有判断之前 —— 包括"有没有配别名"那一段。原因有两条：
+         *   ① 用户一条别名都没配时也要能走到这里：Qbar 打开期间我们照样要把
+         *      可能残留的预装吞空格撤掉、把缓冲清干净，否则关了面板之后
+         *      第一次按空格还在替一条早就不该管的触发词挨刀；
+         *   ② 它只关"片段"这一件事。触发键、层、改键、手势在本函数之外，
+         *      一个都不受影响 —— 用户在 Qbar 里照样能用全套快捷键。
+         *
+         * 为什么每次按键都 disarm 而不只在进入接管态时做一次：armed 是"下一颗空格归我"，
+         * 而 Qbar 里用户随时可能按空格。这里多做一次幂等调用（本来就已撤掉时直接返回），
+         * 换来"绝不可能出现'空格被原生层吞掉却没进 TextBox'"—— 那会让就地展开彻底失效，
+         * 因为 TextChanged 永远等不到那颗空格。 */
+        if (SnippetScope.ExpandedByPopup)
+        {
+            _snippetBuffer.Reset();
+            DisarmSnippetSpace("片段展开由弹出层接管（Qbar 就地替换）");
+            return false;
+        }
+
         /* ① 一条别名都没配：立刻返回。
          *
          * 这一段在**每个按键**上都会跑，是"打字不涩"的前提：

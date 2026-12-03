@@ -1280,6 +1280,12 @@ public partial class App : Application
         try { InputPlus.Core.Input.InputSafety.ReleaseAll(); } catch { }
         CoreLog.Info("[退出] 按键抬起已补发");
 
+        /* "片段展开由 Qbar 接管"那道闸门也要复位：它是一个进程级静态计数，
+         * 万一某次关闭路径漏了 Exit（异常、窗口被渲染线程拆掉），
+         * 退出前不归零的话，下一次启动虽然是从零开始，但**同一次会话里**
+         * 重开窗口会叠到 2 层、Hide 只退一层 —— 闸门就永远关不上了。 */
+        try { InputPlus.Core.Input.SnippetScope.Reset(); } catch { }
+
         /* 索引线程是后台线程，让它自己收尾更干净：把已经扫到的部分落盘，
          * 下次启动就不用从头来。给不了时间也无所谓 —— 下次自己重建。 */
         try { Core.Qbar.QbarIndex.Stop(); } catch { }

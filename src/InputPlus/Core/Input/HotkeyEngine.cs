@@ -80,6 +80,62 @@ public sealed partial class HotkeyEngine : IDisposable
     /// </summary>
     public string ForegroundProcess { get; set; } = "";
 
+    /// <summary>
+    /// 前台是不是 we 自己（Qbar / 设置页 / 各种自家弹窗）。
+    ///
+    /// **为什么需要它**：2026-12-03 现场，用户一打开 Qbar 就发现所有按键都到不了引擎
+    /// （`[钩子看护] installed=True eventCount=0`：钩子挂在链上、泵也在跑，系统就是不回调）；
+    /// 同一时刻 Raw Input 却把按键全收到了。这不是"钩子被摘"，是这条链在自家窗口
+    /// 前台时压根不投递 —— 我们没法从用户态让系统恢复投递，只能换一条已经证明能用的通道。
+    ///
+    /// 判据用进程名而不是窗口句柄：Qbar、设置页、吐司是不同 HWND，但都属于本进程。
+    /// 空串（还不知道前台是谁）按"不是自己"处理，保持原有行为。
+    /// </summary>
+    internal bool OwnWindowInputMode
+    {
+        get
+        {
+            string fg = ForegroundProcess;
+            if (fg.Length == 0) return false;
+            return fg.Equals(SelfProcessName, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
+    /// 本进程的 exe 文件名（小写，含 .exe）。取不到就用 `inputplus.exe` 兜底。
+    ///
+    /// 抽成静态属性是因为它有两类调用方：<see cref="OwnWindowInputMode"/>（每个按键判一次）
+    /// 和 <see cref="InputPlus.UI.AppHost"/> 的前台回调（判断"前台是我自己"要不要动叠加层）。
+    /// 两边必须用同一个名字 —— 各自拼一份的话，"自己"的判据会漂移，
+    /// 表现是前半段认得出、后半段认不出。
+    /// </summary>
+    internal static string SelfProcessName => _ownProcessName ??= OwnProcessName();
+
+    private static string? _ownProcessName;
+
+    private static string OwnProcessName()
+    {
+        try
+        {
+            string? path = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(path)) return Path.GetFileName(path).ToLowerInvariant();
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "取本进程名"); }
+        return "inputplus.exe";
+    }
+
+    /// <summary>
+    /// 这个进程名是不是**我们自己**（Qbar / 设置页 / 吐司 / 附加菜单……）。
+    ///
+    /// 为什么需要它而不直接比 `OwnWindowInputMode`：那个属性读的是"当前前台"，
+    /// 而调用方（<see cref="InputPlus.UI.AppHost"/> 的前台回调）手上拿的是**这一次事件带来的**
+    /// 进程名，两者在切换的瞬间并不相等。用事件里的那个值判，才不会把
+    /// "从自己切到别人"误判成"切到自己"。
+    /// </summary>
+    internal static bool IsOwnProcess(string? process)
+        => !string.IsNullOrEmpty(process)
+           && process.Equals(SelfProcessName, StringComparison.OrdinalIgnoreCase);
+
     /* ---- 双击动作：任意键连按两次触发一个动作 ---- */
     private Dictionary<int, string>? _gestureMap;
     private string _gestureStamp = "";
@@ -556,6 +612,51 @@ public sealed partial class HotkeyEngine : IDisposable
     /// 注入的按键不抛（否则测试页会被自己的动作刷屏）。
     /// </summary>
     public event Action? SnippetUsed;
+
+    /// <summary>
+    /// 弹出层（Qbar）要**在自己的输入框里就地展开**片段：引擎这条链让开。
+    ///
+    /// 与 <see cref="SnippetScope.Enter"/> 配对使用：闸门负责"之后的每个按键都不再判片段"，
+    /// 本方法负责"进入那一刻的现场收尾"，缺一不可：
+    ///   · 缓冲里可能还留着进面板之前打的半截触发词，不清掉的话退出面板后
+    ///     第一次按空格会拿它去匹配（表现是"在记事本里莫名其妙展开了一次"）；
+    ///   · 排着队的展开要作废，否则它会在面板弹出后的几十毫秒里执行，
+    ///     往 Qbar 的搜索框里发退格 —— 用户看到的是"刚打开面板，框里的字自己没了"；
+    ///   · **原生层的预装吞空格必须现在就撤**。这一条最要命：`_snippetSpaceArmed`
+    ///     一旦还在，用户在 Qbar 里按的那颗空格会被 iphook 在原生层直接吃掉，
+    ///     连 TextBox 都收不到 —— 就地展开靠 TextChanged，永远等不到它。
+    ///     （`SetSwallowExtraVk` 是同步写表，所以撤了就是真的撤了。）
+    /// </summary>
+    public void YieldSnippetToPopup()
+    {
+        try
+        {
+            _snippetBuffer.Reset();
+            _snippetPending = null;
+            DisarmSnippetSpace("片段展开交给 Qbar 就地替换");
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "让出片段展开"); }
+    }
+
+    /// <summary>
+    /// 记一次"别名被用了"（使用次数 + 防抖保存）。
+    ///
+    /// 抽成公开方法是为了让 Qbar 的就地展开和引擎的注入展开**共用同一份记账**：
+    /// 「哪些别名设了却从来没用过」这张表要能反映真实使用情况，
+    /// 而 Qbar 里的展开同样是一次真实使用。两条路各写一份的话，
+    /// 迟早会出现"在 Qbar 里用了一百次，列表里还写着从未使用"。
+    /// </summary>
+    public void NoteSnippetUsed(Snippet hit)
+    {
+        if (hit == null) return;
+        try
+        {
+            hit.UseCount++;
+            hit.LastUsed = DateTime.Now;
+            SnippetUsed?.Invoke();
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "记录别名使用次数"); }
+    }
 
     /// <summary>
     /// 按键拦截器（可选）。返回 true = "这个键我处理了，别再往下走"。
@@ -1178,8 +1279,22 @@ public sealed partial class HotkeyEngine : IDisposable
     public bool FeedFromRaw(int vk, bool down)
         => FeedFromRaw(vk, down, _hook.KeyEventCount, Environment.TickCount64);
 
-    internal bool FeedFromRaw(int vk, bool down, long hookCount, long nowMs)
+    /// <summary>
+    /// Raw Input 来的一颗键。<paramref name="physical"/> = 不是我们/别的程序注入的
+    /// （由 Raw Input 的 `KeyObserved` 判定）。
+    ///
+    /// 自家窗口那条通道只认物理键：我们展开别名时会注入一长串字符与退格，
+    /// 那些事件会**回到** Raw Input —— 混进片段缓冲就等于自己吃自己的输出。
+    /// </summary>
+    public bool FeedFromRaw(int vk, bool down, bool physical)
+        => FeedFromRaw(vk, down, _hook.KeyEventCount, Environment.TickCount64, physical);
+
+    internal bool FeedFromRaw(int vk, bool down, long hookCount, long nowMs, bool physical = true)
     {
+        /* 自家窗口那一路只吃物理键（见 FeedFromRaw(vk,down,physical) 的说明）。
+         * 别的路径保持原样：远程桌面里"每个键都是注入的"，那一路不能按物理键过滤。 */
+        if (OwnWindowInputMode && !physical) return false;
+
         /* ---- 宿主模式：本进程**一个键都不许喂** ----
          *
          * 钩子、吞键判定、层状态全在宿主进程里，动作由宿主通过管道转发过来。
@@ -1235,12 +1350,29 @@ public sealed partial class HotkeyEngine : IDisposable
             return false;
         }
 
+        /* ★ 自家窗口在前台：钩子可能一个键都收不到（Qbar 现场，2026-12-03）。
+         *
+         * 现场数据：`[钩子看护] installed=True eventCount=0` —— 钩子挂在链上、
+         * 泵心跳也在跑，系统就是不回调；同一时刻 Raw Input 把 `;ipdv` 全收到了。
+         * 这不是"被摘"，我们也没法让系统恢复投递，所以这里**不等 10 秒静默期**，
+         * 直接把这条已经证明能用的通道接上，否则用户一开 Qbar 就等于把键盘交给空气。
+         *
+         * 不会重复喂：钩子真在工作时，下一颗键会让 `hookCount` 动 → 上面那段
+         * `hookJustMoved` 立刻把兜底关掉并丢弃这颗 raw 键，两边只留一条。 */
+        if (OwnWindowInputMode && !RawFallbackActive)
+        {
+            RawFallbackActive = true;
+            CoreLog.Warn($"[钩子] 自家窗口在前台（{ForegroundProcess}）而钩子没有计数：改由 Raw Input 驱动");
+        }
+
         /* 「漏了多久」而不是「漏了几个」（2026-12-02 修）：泵线程 2ms 一拍，
          * Raw Input 直接进界面线程 —— 用户隔一会儿回来的第一串键很容易跑到泵前面，
          * 旧判据"连漏 3 个"当场成立，弹「键盘钩子 10 秒没收到按键」。
          * 真被摘掉的钩子是**永远**不动，多等这 1 秒不损失什么。 */
         long missedFor = _missedSinceMs == 0 ? 0 : nowMs - _missedSinceMs;
-        if (!usable || missedFor < MissedGraceMs)
+        /* 自家窗口那一格不看静默期：钩子在那里的表现不是"慢半拍"而是"彻底没有"，
+         * 等那 1 秒毫无意义（用户已经开始打字了）。 */
+        if ((!usable || missedFor < MissedGraceMs) && !OwnWindowInputMode)
         {
             _lastHookSample = hookCount;
             return false;

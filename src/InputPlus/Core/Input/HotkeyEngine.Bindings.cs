@@ -532,14 +532,10 @@ public sealed partial class HotkeyEngine
         int expected = _snippetBuffer.ContentGeneration;
         _snippetPending = null;
 
-        /* 使用统计：只在内存里加，落盘交给调用方（AppHost 的防抖保存）。 */
-        try
-        {
-            hit.UseCount++;
-            hit.LastUsed = DateTime.Now;
-            SnippetUsed?.Invoke();
-        }
-        catch (Exception ex) { CoreLog.Swallow(ex, "记录别名使用次数"); }
+        /* 使用统计：只在内存里加，落盘交给调用方（AppHost 的防抖保存）。
+         * 走公开方法是为了和 Qbar 的就地展开共用同一份记账 —— 两条路各写一份的话，
+         * 迟早出现"在 Qbar 里用了一百次，列表里还写着从未使用"。 */
+        NoteSnippetUsed(hit);
 
         /* 删几个字符由**命中的触发词**决定，不由缓冲长度决定：
          *   · 精确匹配时 ConsumedLength == Trigger.Length，删除数与改造前逐字一致；

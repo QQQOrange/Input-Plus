@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.ComponentModel;
@@ -294,6 +294,73 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private bool _suppressTextChanged;
 
+	/// <summary>
+	/// 本窗口是否已经打开过 <see cref="SnippetScope"/> 那道闸门（"片段展开由我负责"）。
+	///
+	/// 为什么要记一个 bool 而不是"打开就 Enter、关掉就 Exit"：
+	/// `Open()` 会被重入（淡出动画还没播完用户又唤出一次，走 `ReopenFromFade`），
+	/// 只靠 Enter 计数会多进一层、而 Hide 只退一层 —— 闸门永久卡在打开状态，
+	/// 关掉面板之后**别处再也不会展开别名**，用户没有任何办法自己恢复。
+	/// 有了这个 bool，进出永远成对（多调一次 Release 也不会把计数压负，见 SnippetScope.Exit）。
+	/// </summary>
+	private bool _snippetScopeHeld;
+
+	/// <summary>
+	/// 用户最近一次按下"分隔符空格"的时刻（<see cref="Environment.TickCount64"/> 毫秒，0 = 没有）。
+	///
+	/// 为什么记**时刻**而不是一个 bool 标志：现场实测（`CLP_QBTEXT=1`）这颗空格前后的事件顺序
+	/// 完全不受我们控制 ——
+	///   · 输入法组字时，`e.Key = ImeProcessed / e.ImeProcessedKey = Space`，
+	///     而这时 `Input.Text` **已经**包含正在组字的字母；
+	///   · 空格按下之后，控件里的文本会先回到"只有前缀"的样子再补全
+	///     （日志：`…）。；ipdv`（空格按下）→ `…）。；` → `…）。；ipdv`），
+	///     中间那一条不带触发词，判不出东西；
+	///   · 提交那一下**不保证**产生一次 TextChanged。
+	///
+	/// ⚠ 别把"文本里偶尔多出来的那一个 `；`"当成输入法行为：那是**下一轮的 `;` 已经落进去了**
+	/// （2026-12-03 复核：每轮之间的孤立空格 + 前缀字符都是下一轮打进来的，不是本轮空格变的）。
+	/// 这条注释之前写错过一次，留着这句提醒免得下一个人再顺着错的前提去推。
+	///
+	/// 一个"读到就清掉"的 bool 在这种乱序里必然被某条早到的路径吃掉（实测就是这样：
+	/// 明明置真了，5ms 后的 TextChanged 读到的却是 false）。换成"在最近 N 毫秒内按过分隔符"
+	/// 之后，**任何一次**文本变化落在窗口里都能重新判一次，谁先谁后都无所谓。
+	/// 时间窗过期自然失效，不需要谁负责清理。
+	/// </summary>
+	private long _snippetSeparatorAtMs;
+
+	/// <summary>
+	/// 这颗分隔符是不是"按下时输入法正在组字"（见 <see cref="_snippetSeparatorAtMs"/>）。
+	///
+	/// 为什么两种情形要分开定时间窗：组字时**主次会颠倒** —— 空格先到（`PreviewKeyDown`
+	/// 立刻派发），输入法那边的组字串要等应用把界面线程腾出来才提交，实测能拖到 **2 秒**之后
+	/// （日志：空格 41.473 时文本还只有 `；`，字母 43.484 才落进控件）。
+	/// 不组字时空格是真落进 TextBox 的，几百毫秒足够，窗口开长了只会增加误触。
+	/// </summary>
+	private bool _snippetSeparatorViaIme;
+
+	/// <summary>
+	/// 这颗分隔符还算"刚刚按下的"吗（见 <see cref="_snippetSeparatorAtMs"/>）。
+	///
+	/// 两个时间窗，理由见 <see cref="_snippetSeparatorViaIme"/>：
+	///   · 不组字：800ms —— 用户打完触发词按空格，后面几十毫秒内就判完了；
+	///   · 组字中：2500ms —— 必须能盖住"输入法把提交拖到两秒后"这种颠倒。
+	///
+	/// 无论哪个窗口，**判定本身仍然严格**（尾部必须是一条合法触发词 + 词边界），
+	/// 所以窗口放宽带来的只是"晚一点才生效"，不是"更容易误触发"。
+	/// </summary>
+	private bool SnippetSeparatorFresh
+	{
+		get
+		{
+			long at = _snippetSeparatorAtMs;
+			if (at == 0) return false;
+
+			long age = Environment.TickCount64 - at;
+			if (age < 0) return false;      // 时钟回拨：宁可这次不展开
+			return age <= (_snippetSeparatorViaIme ? 2500 : 800);
+		}
+	}
+
 	private bool _imeApplied;
 
 	private string _imeKey = "";
@@ -554,6 +621,42 @@ public partial class QbarWindow : Window, IComponentConnector
 		Activated += (object? _, EventArgs _) =>
 		{
 			FocusInputNow();
+			/* ★ 2026-12-03：闸门必须**跟着激活状态**走，不能只挂在 `Open()` 上。
+			 *
+			 * 现场（`artifacts/qbar-snippet/lead2.txt`）：面板打开 1.8 秒后失活一次
+			 * （前台→ inputplus.exe，自己另一个窗口），`OnDeactivated` 走 `HideQbar`
+			 * → `ReleaseSnippetScope()`；但那一刻正在播 90ms 淡出动画（`_closing == true`），
+			 * `HideQbar` 在 `if (!IsVisible || _closing) return;` 处**提前返回、窗口没隐藏**。
+			 * 随后用户把面板点回来（`SetForegroundWindow`），**不经过 `Open()`**，
+			 * 于是闸门再也没重新打开 —— 引擎和就地展开两条路同时生效，
+			 * 日志里就是多出来的那一跳 `片段展开：;ipdv → 390 字，删除 5/5 字`，
+			 * 用户看到的是正文被展开两遍（390 → 780）。
+			 *
+			 * `HoldSnippetScope()` 自己带 `_snippetScopeHeld` 幂等保护，而 `Activated`
+			 * 在面板每次回到前台都会触发（包括抢前台重试成功那一次），
+			 * 多调一次没有代价 —— 这是"闸门挂在可见性/激活状态上"该有的兜底。 */
+			HoldSnippetScope();
+		};
+		/* 与上面 `Activated → HoldSnippetScope()` **配对的那一半**：窗口真的不可见了就放手。
+		 *
+		 * 为什么必须补这一行（否则上面那行会造出一个新的"闸门卡住"）：`HideQbar` 的淡出是
+		 * 90ms 的动画，`_closing == true` 期间窗口**仍然可见、仍然能被点回来**。
+		 * 于是存在这条路径：
+		 *   ① 失活 → `HideQbar` → `ReleaseSnippetScope()` + 开始淡出（窗口还看得见）；
+		 *   ② 用户在淡出播完之前把面板点回来 → `Activated` → `HoldSnippetScope()`（闸门又开）；
+		 *   ③ 淡出的 `Completed` 到点，仍然 `Hide()` —— 窗口隐藏了，可闸门刚从第 ② 步被打开。
+		 * 结果：面板已经不在，闸门却开着，引擎在**所有程序**里都不再展开别名，
+		 * 而用户没有任何办法自己恢复（重启才行）。这比"多展开一次"严重得多。
+		 *
+		 * 判据用 `IsVisible` 而不是"Hide 那几行代码"：谁把窗口弄没了都算（淡出完成、
+		 * 主题重建、被系统隐藏），一处覆盖全部。`ReleaseSnippetScope` 幂等，
+		 * 与 `HideQbar` 里那次重复调用没有代价。 */
+		IsVisibleChanged += (object? _, DependencyPropertyChangedEventArgs e) =>
+		{
+			if (e.NewValue is false)
+			{
+				ReleaseSnippetScope();
+			}
 		};
 		PreviewKeyDown += OnWindowKeyDown;
 		Results.SelectionChanged += (object _, SelectionChangedEventArgs _) =>
@@ -850,9 +953,51 @@ public partial class QbarWindow : Window, IComponentConnector
 		_imeVerify.Start();
 	}
 
-	private void BeginForceFocus()
+	/// <summary>
+	/// 打开后再补一次"抢前台"（延迟到 <paramref name="delayMs"/> 之后）。
+	///
+	/// 现场：面板打开约半秒后前台被抢走（打字那一刻 `GetForegroundWindow()` 已经是
+	/// explorer.exe），按键全进了桌面。主重试循环 20×20ms ≈ 400ms 就停，来不及。
+	/// 只在"还开着但前台不是它"时动手，抢到就不再抢。
+	/// </summary>
+	private void ScheduleRefocus(int delayMs)
 	{
-		//IL_005b: Unknown result type (might be due to invalid IL or missing references)
+		/* 必须在**后台线程**上跑：现场那次抢前台失败，正是因为 UI 线程被
+		 * "启动同步（本地备份 + WebDAV 上传）"占着，DispatcherTimer 一次都没滴答。
+		 * 后台线程只管 Win32 抢前台，不碰 UI。 */
+		try
+		{
+			var th = new System.Threading.Thread(() =>
+			{
+				try
+				{
+					for (int i = 0; i < 20; i++)
+					{
+						System.Threading.Thread.Sleep(200);
+						if (_closing) return;
+						nint h = _hwnd;
+						if (h == IntPtr.Zero) return;
+						if (WindowService.ForegroundIs(h)) return;
+						WindowService.ForceForeground(h, allowUnlockTimeout: true);
+						if (WindowService.ForegroundIs(h))
+						{
+							CoreLog.Info($"Qbar：后台复抢前台成功（{(i + 1) * 200}ms）");
+							return;
+						}
+					}
+					CoreLog.Warn("Qbar：后台复抢前台 4 秒未成功（前台锁定 / 权限更高的窗口占着）");
+				}
+				catch (Exception ex) { CoreLog.Swallow(ex, "Qbar 后台复抢前台"); }
+			});
+			th.IsBackground = true;
+			th.Name = "Qbar.Refocus";
+			th.Start();
+		}
+		catch (Exception ex) { CoreLog.Swallow(ex, "Qbar 复抢调度"); }
+	}
+
+	private void BeginForceFocus()
+	{		//IL_005b: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0060: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0073: Expected Obj, but got Unknown
 		try
@@ -904,7 +1049,13 @@ public partial class QbarWindow : Window, IComponentConnector
 			StopFocusTimer();
 			return;
 		}
-		if (++_focusTries > 20)
+		/* ★ 2026-12-03 现场：20 次 × 20ms ≈ 400ms 的窗口太短。
+		 *
+		 * 用户在**启动同步**（本地备份 + WebDAV 上传，UI 线程被占）那一刻唤出 Qbar，
+		 * 定时器整个 400ms 都挤不进去，前台被桌面拿走 —— 之后用户打的字全进桌面，
+		 * 搜索框一个字都收不到，看着就是"别名完全不触发"。
+		 * 拉到 200 次（≈4 秒）：同步一放开就补抢，抢到就停（`ForegroundIs` 那条早退）。 */
+		if (++_focusTries > 200)
 		{
 			StopFocusTimer();
 			CoreLog.Warn("Qbar 抢前台失败（前台锁定或被权限更高的程序占着），已放弃");
@@ -939,6 +1090,16 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private void OnDeactivated(object? sender, EventArgs e)
 	{
+		/* ★ 2026-12-03 诊断：面板刚打开就被抢前台时，这里能直接说出"被谁抢的"。
+		 * 现场 21:02 那一次，打字时前台已经是 explorer.exe，但日志里没有任何线索
+		 * 指向是哪一步丢的 —— 加这一行，下次现场一看就知道。 */
+		try
+		{
+			nint fg = NativeMethods.GetForegroundWindow();
+			CoreLog.Info($"Qbar 失活：{(int)(DateTime.Now - _openedAt).TotalMilliseconds}ms，" +
+						 $"前台→ {InputPlus.Core.Windows.ForegroundWatcher.ProcessNameOf(fg)}");
+		}
+		catch (Exception ex) { CoreLog.Swallow(ex, "Qbar 失活诊断"); }
 		if (ShouldHideOnDeactivate((int)(DateTime.Now - _openedAt).TotalMilliseconds))
 		{
 			HideQbar();
@@ -2126,6 +2287,18 @@ public partial class QbarWindow : Window, IComponentConnector
 		{
 			ReopenFromFade();
 		}
+
+		/* ★ 2026-12-03：一打开就告诉引擎"片段展开归我"。
+		 *
+		 * 必须在 Show/抢焦点**之前**：面板一出现用户就开始打字，闸门要是晚一步，
+		 * 那几颗键会先进引擎的片段缓冲（引擎此时还以为前台是上一个程序），
+		 * 下一个空格就可能两边各展开一次。放在这里最早，也最省事。 */
+		HoldSnippetScope();
+
+		/* 新一局：上一局残留的"刚按过分隔符"作废（用户可能是在组字中途关掉了面板）。 */
+		_snippetSeparatorAtMs = 0;
+		_snippetSeparatorViaIme = false;
+
 		_imeApplied = false;
 		_imeKey = "";
 		_imeAt = DateTime.MinValue;
@@ -2185,6 +2358,12 @@ public partial class QbarWindow : Window, IComponentConnector
 		Input.Focus();
 		Keyboard.Focus(Input);
 		Input.CaretIndex = Input.Text.Length;
+		/* ★ 2026-12-03 现场：面板打开后约半秒，前台会被别的东西抢回去
+		 * （日志实证：打字那一刻 `GetForegroundWindow()` 是 explorer.exe，
+		 * 按键全进了桌面，搜索框一个字都没收到，用户以为"别名不触发"）。
+		 * `BeginForceFocus` 的重试 20×20ms ≈ 400ms 就停了，正好差这一点。
+		 * 这里再补两次延迟复抢，只在"窗口还开着、但前台已经不是它"时动手。 */
+		ScheduleRefocus(0);
 		/* `_imeKey` / `_imeAt` 故意**不清**：那是「刚才按过一下、正等回读」的账。
 		 * 清掉会让紧接着的这次判定再按一下 —— 中/英各按一次等于什么都没做。 */
 		if (IsActive)
@@ -2378,6 +2557,9 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	protected override void OnClosed(EventArgs e)
 	{
+		/* 窗口真的被拆掉（换主题重建、程序退出）：闸门无论如何都要还回去。
+		 * HideQbar 已经还过一次也没关系 —— ReleaseSnippetScope 是幂等的。 */
+		ReleaseSnippetScope();
 		StopGlass();
 		_closing = true;
 		DetachEscInterceptor();
@@ -2405,6 +2587,14 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	public void HideQbar()
 	{
+		/* ★ 2026-12-03：面板一收起就把片段展开**还回引擎**。
+		 *
+		 * 必须放在下面那条 `!IsVisible || _closing` 早退**之前**：
+		 * 淡出动画期间 `_closing == true`，那时再调一次 HideQbar（失活、点外面、
+		 * Esc 三条路都可能连着重入）会直接返回 —— 闸门就卡在打开状态，
+		 * 用户回到记事本打 `;ipdv ` 也再不会展开，而这看起来完全像"别名坏了"。 */
+		ReleaseSnippetScope();
+
 		/* 收起只隐藏玻璃层，不销毁：下次唤起省掉"建 D3D 设备 + 建桌面复制会话"的百来毫秒。 */
 		HideGlass();
 		if (!IsVisible || _closing)
@@ -2711,6 +2901,53 @@ public partial class QbarWindow : Window, IComponentConnector
 		//IL_00f8: Unknown result type (might be due to invalid IL or missing references)
 		//IL_00fb: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0125: Expected I4, but got Unknown
+
+		/* ★ 2026-12-03：空格 = 别名的分隔符，必须在**输入法之后、文本框之前**处理。
+		 *
+		 * 为什么不能只靠 TextChanged（见 TryExpandSnippetInPlace 的 separatorPending）：
+		 * 现场实测 `CLP_QBTEXT=1` 抓到的文本变化是
+		 *   `；ipdv`  →  （下一轮开始）`；ipdv；`
+		 * —— 中间那颗空格**一个字符都没落进控件**（中文输入法把它拿去提交组字了）。
+		 * 也就是说"等文本里出现空格再展开"这条路在真机上永远等不到。
+		 *
+		 * ⚠ 但也**不能**在组字期间把它拦下来：那一下是输入法用来提交候选的，
+		 * 拦掉等于把用户的拼音卡在半空（实测现场：面板里留下一串
+		 * `i'p'dv';'i'pd'v` 的残骸，第二轮直接乱掉）。
+		 * 所以分两种情况：
+		 *   · 没在组字 → 当场展开并吞掉这一颗空格（干净，屏幕上连空格都不会闪一下）；
+		 *   · 正在组字 → 只记一笔"用户按了分隔符"，让输入法照常提交；
+		 *     等提交完成（TextChanged 里 _imeComposing 已经变 false）再按落屏的文本判一次。
+		 *
+		 * 三个前提：无修饰键（Ctrl+Space / Alt+Space 是别人的）、空格键、
+		 * 命中才 Handled（没命中就把键原样交下去，用户打空格不受影响）。 */
+		if (IsSeparatorKey(e) && Keyboard.Modifiers == ModifierKeys.None)
+		{
+			/* 不管后面走哪条路，先把"刚刚按过分隔符"记下来 ——
+			 * 输入法提交/文本收敛那一刻可能不再有 TextChanged，
+			 * 只有靠这个时间窗，后面任意一次文本变化都能重新判一次。
+			 * 同时记下"按的那一刻是不是在组字"：那决定这个窗口要多长
+			 * （组字时主次会颠倒，提交可能晚上两秒，见 SnippetSeparatorFresh）。 */
+			_snippetSeparatorAtMs = Environment.TickCount64;
+			_snippetSeparatorViaIme = _imeComposing;
+
+			if (QbarTextDebugOn)
+			{
+				CoreLog.Info($"[Qbar按键] 空格 key={e.Key}({(int)e.Key}) ime={e.ImeProcessedKey}({(int)e.ImeProcessedKey}) " +
+							 $"组字={_imeComposing} 文本=[{Escaped(Input.Text)}]");
+			}
+
+			/* 没在组字 → 当场展开并吞掉这一颗空格（屏幕上连空格都不会闪一下）。
+			 * 正在组字 → **绝不拦**：那一下是输入法用来提交候选的，
+			 * 拦掉等于把用户的拼音卡在半空（实测现场：面板里留下一串
+			 * `i'p'dv';'i'pd'v` 的残骸，下一轮直接乱掉）。
+			 * 让输入法照常提交，等文本落定后的那一次 TextChanged 再判。 */
+			if (!_imeComposing && TryExpandSnippetInPlace(separatorPending: true))
+			{
+				e.Handled = true;
+				return;
+			}
+		}
+
 		if ((int)e.Key == 59 && (int)Keyboard.Modifiers == 2)
 		{
 			PinSelected();
@@ -3115,8 +3352,214 @@ public partial class QbarWindow : Window, IComponentConnector
 				_pendingQueryAfterComposition = true;
 				return;
 			}
+			/* ★ 2026-12-03：就地展开别名。
+			 *
+			 * 为什么挂在 TextChanged 上、而不是只在 OnInputKeyDown 里拦空格：
+			 * TextChanged 是"文字已经落进控件之后"的时点 —— 中文输入法组字期间
+			 * TextBox 里根本没有那几个字母，组字提交之后才有，所以这里天然绕开了
+			 * "组字串算不算屏幕上的字"这个问题（引擎那条链为了处理它写了上百行）。
+			 * 而且天然幂等：每次文本变化都重新判一次，展开完就再也匹配不上。
+			 *
+			 * 两条路都走同一个判定（见 TryExpandSnippetInPlace）：
+			 *   · 尾部真的带着空格（粘贴 / 输入法把空格一起提交上来）；
+			 *   · 或者刚才那颗空格被输入法拿去提交了组字（见 `_snippetSeparatorAtMs`）。
+			 *
+			 * 展开成功时方法内部已经排好了查询，这里直接 return —— 再排一遍
+			 * 等于把文件索引问两次（Qbar 的查询是要走磁盘的）。 */
+			if (TryExpandSnippetInPlace(SnippetSeparatorFresh))
+			{
+				return;
+			}
 			ScheduleQuery();
 			ScheduleSuggestions();
+		}
+	}
+
+	// ---------------- 就地展开别名（2026-12-03） ----------------
+
+	/// <summary>
+	/// `CLP_QBTEXT=1` 时把搜索框每次文本变化摊开写进日志（见 <see cref="TryExpandSnippetInPlace"/>）。
+	///
+	/// 只在排查"面板里别名为什么不展开"时打开；默认关，钩子上/每次按键都不花时间
+	/// （一次静态环境变量读，和 `CLP_SNIPDBG` 同一套做法）。
+	/// </summary>
+	private static bool QbarTextDebugOn => _qbarTextDebug == 1;
+
+	private static readonly int _qbarTextDebug =
+		Environment.GetEnvironmentVariable("CLP_QBTEXT") == "1" ? 1 : 0;
+
+	/// <summary>日志里把换行/制表符折成可见的转义，免得一行日志被正文切断。</summary>
+	private static string Escaped(string? s)
+		=> (s ?? "").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
+
+	/// <summary>
+	/// 这一次按键是不是"空格"。
+	///
+	/// 为什么要看两个字段：输入法接管的时候 WPF 会把 <c>e.Key</c> 报成
+	/// <see cref="Key.ImeProcessed"/>，真正的键在 <c>e.ImeProcessedKey</c> 里。
+	/// 只看 `e.Key == Key.Space` 会漏掉整整一半场景 —— 而中文输入法下
+	/// **默认就是**被接管的那一半（这也是这次现场踩到的坑）。
+	/// </summary>
+	private static bool IsSeparatorKey(KeyEventArgs e)
+		=> e.Key == Key.Space
+		   || (e.Key == Key.ImeProcessed && e.ImeProcessedKey == Key.Space);
+
+	/// <summary>
+	/// 打开"片段展开由我负责"的进程级闸门，并让引擎把现场收干净。
+	/// 只在 <see cref="Open"/> 里调，进出由 <see cref="_snippetScopeHeld"/> 保证成对。
+	/// </summary>
+	private void HoldSnippetScope()
+	{
+		if (_snippetScopeHeld)
+		{
+			return;
+		}
+		try
+		{
+			SnippetScope.Enter();
+			_snippetScopeHeld = true;
+
+			/* 光开闸门不够：引擎那边可能已经攒了半截触发词、排着一次展开、
+			 * 或者把空格预装进了原生吞键表（见 HotkeyEngine.YieldSnippetToPopup）。
+			 * 尤其是最后一条 —— 不撤的话用户在搜索框里按的空格会被 iphook 吃掉，
+			 * TextBox 根本收不到，就地展开永远等不到那个分隔符。 */
+			_host.Engine.YieldSnippetToPopup();
+		}
+		catch (Exception ex) { CoreLog.Swallow(ex, "Qbar 接管片段展开"); }
+	}
+
+	/// <summary>
+	/// 关闭闸门（幂等）。<see cref="HideQbar"/> / <see cref="OnClosed"/> 两条路都调 ——
+	/// 它们在同一次关闭里都会跑，重复调用必须无害。
+	/// </summary>
+	private void ReleaseSnippetScope()
+	{
+		if (!_snippetScopeHeld)
+		{
+			return;
+		}
+		_snippetScopeHeld = false;
+		try { SnippetScope.Exit(); }
+		catch (Exception ex) { CoreLog.Swallow(ex, "Qbar 交回片段展开"); }
+	}
+
+	/// <summary>
+	/// 在搜索框里**就地**展开别名：把「触发词 + 分隔符」整段换成片段正文。
+	///
+	/// 为什么这件事必须在 Qbar 里做，而不是继续靠引擎那条链
+	/// （钩子 → 物理键缓冲 → 回删 → 剪贴板/Unicode 注入）：
+	/// 用户报的那次现场里，**这条链在 Qbar 前台时整条是断的**——
+	/// 系统不给我们投递低级键盘钩子的回调（`installed=True eventCount=0`，
+	/// 而同一时刻 Raw Input 把 `;ipdv` 全收到了），引擎只能靠 Raw Input 兜底，
+	/// 而兜底要等 1 秒静默期、还要"事后补喂"，于是那串键会晚两三秒才倒进缓冲，
+	/// 展开发生在用户已经接着打别的东西之后。用户看到的就是"没反应 + 之后乱掉"。
+	///
+	/// 而 Qbar 的输入框是**本进程的 WPF TextBox** —— 文本就在手上。
+	/// 就地做一次字符串手术：不装钩子、不 SendInput、不问输入法、不猜删几个字符。
+	///
+	/// 匹配规则**复用** <see cref="SnippetMatcher.MatchSpan"/>，不另写一套：
+	/// 全角折叠、大小写不敏感、最长优先、词边界这几条必须和引擎逐字一致，
+	/// 否则同一个触发词在 Qbar 里能触发、在记事本里不能（或者反过来），
+	/// 用户没法理解，也没法自己排查。
+	///
+	/// @return true = 这次文本变化已经被展开消费（调用方不要再排查询）
+	/// </summary>
+	/// <param name="separatorPending">
+	/// true = 分隔符还**没有**落进控件（走 <see cref="OnInputKeyDown"/> 那条路：
+	/// 用户刚按下空格，我们抢先处理并把这一下挡掉）。false = 文本尾部已经带着分隔符。
+	///
+	/// 两个入口并存是现场逼出来的：`CLP_QBTEXT=1` 抓到的证据是
+	/// `；；ipdv` → `；；ipdv；`（下一轮开始），**中间那颗空格一个字符都没落进控件** ——
+	/// 输入法把它吃掉了。只在 TextChanged 里判定的话，这条路永远等不到分隔符。
+	/// </param>
+	private bool TryExpandSnippetInPlace(bool separatorPending = false)
+	{
+		try
+		{
+			if (_chip != null)
+			{
+				return false;      // 胶囊模式：输入框里不是正文，别名不该在这儿展开
+			}
+			if (Input.IsReadOnly)
+			{
+				return false;
+			}
+
+			string text = Input.Text ?? "";
+			if (text.Length == 0)
+			{
+				/* 空搜索框：连"尾巴"都没有，别去问匹配器。
+				 * 注意这里**不**用 `text.Length < 2` 之类的经验值 —— 触发词最短可以只有一个
+				 * 符号（`;`），长度判据只能有一个来源，就是 SnippetMatcher。 */
+				return false;
+			}
+
+			/* 判定完全交给纯函数（<see cref="SnippetInlineExpand"/>）：
+			 * 它复用 SnippetMatcher 的那一套规则，并被 `--selftest` 逐条钉住。
+			 * 这里只负责"把结果写回控件"这几件只有界面才能做的事。 */
+			InlineSnippetResult? result = SnippetInlineExpand.TryApply(
+				text, _host.Settings.Global.Snippets, _host.Settings.Hotstring, separatorPending);
+
+			/* DEBUG-QBTEXT：`CLP_QBTEXT=1` 时把"这一次判定的输入是什么、为什么没中"写出来。
+			 * 平时零开销（一次静态读）。现场只靠用户描述分不清三种情况：
+			 * 文字压根没进控件（钩子/输入法）、进了但尾部不是分隔符（输入法把空格拿去提交组字）、
+			 * 还是进了也匹配不上（前缀/词边界/正文为空）。这一行能把它们分开。 */
+			if (QbarTextDebugOn)
+			{
+				CoreLog.Info($"[Qbar文本] 文本=[{Escaped(text)}] 待分隔符={(separatorPending ? 1 : 0)} " +
+							 $"组字={_imeComposing} 胶囊={(_chip != null ? 1 : 0)} 只读={(Input.IsReadOnly ? 1 : 0)} " +
+							 $"条目={_host.Settings.Global.Snippets?.Count ?? -1} " +
+							 $"命中={(result == null ? "否" : result.Value.Trigger)}");
+			}
+
+			if (result == null)
+			{
+				return false;
+			}
+
+			/* 替换时必须用 _suppressTextChanged 包住：那一道闸的语义是
+			 * "这是程序自己改的文本，别当成用户输入"。不包的话会重入 OnInputChanged，
+			 * 拿我们刚写进去的正文再判一次 —— 正文里完全可能又以待触发的形式结尾。
+			 *
+			 * 写法上直接整段写 `Text`（而不是"选中触发词再替换"）。两种写法都试过，
+			 * 在同一个 e2e 脚本下的表现没有可分辨的差别 —— 不要拿"哪种更稳"来选，
+			 * 那个差异测不出来（真正决定成败的是输入法的提交时机，见 _snippetSeparatorAtMs）。
+			 * 选整段写的理由只有一条：写进去的就是纯函数算出来的那一份，
+			 * 不需要再让调用方去复核"控件里现在到底是什么"，少一处可能漂移的中间状态。 */
+			_suppressTextChanged = true;
+			try
+			{
+				Input.Text = result.Value.Text;
+
+				/* 光标必须落到末尾 —— 用户的下一个动作就是接着看/接着改这段正文。
+				 * 不额外调 `Focus()`：面板自己有一套"谁该有焦点"的调度
+				 * （BeginForceFocus / ScheduleRefocus / ApplyImePreference），
+				 * 从这里再插一手只会和它们打架，而实测也证明不了它更稳。 */
+				Input.CaretIndex = result.Value.Text.Length;
+			}
+			finally
+			{
+				_suppressTextChanged = false;
+			}
+
+			/* 记账走引擎那一份（使用次数 + 防抖保存），不在这里另写一套。 */
+			_host.Engine.NoteSnippetUsed(result.Value.Snippet);
+
+			CoreLog.Info($"[Qbar] 片段展开：{result.Value.Trigger} → " +
+						 $"{result.Value.Snippet.Text?.Length ?? 0} 字（就地替换，不走注入）");
+
+			/* 文本已经落定，查询要按新内容重跑一次（TextChanged 被上面那道闸挡住了）。 */
+			ScheduleQuery();
+			ScheduleSuggestions();
+			return true;
+		}
+		catch (Exception ex)
+		{
+			/* 展开失败绝不能影响打字：文本原样留着，用户最多看到"这条别名没展开"。
+			 * 抛出去的话 TextChanged 的调用方是 WPF 的输入管线，异常会直接冒到
+			 * Dispatcher 的未处理异常上 —— 那是整个进程消失。 */
+			CoreLog.Swallow(ex, "Qbar 就地展开别名");
+			return false;
 		}
 	}
 
@@ -3140,6 +3583,15 @@ public partial class QbarWindow : Window, IComponentConnector
 		if (_pendingQueryAfterComposition)
 		{
 			_pendingQueryAfterComposition = false;
+			/* 组字提交的这一刻，文本才**第一次**真的落进控件。两件事要在这里补：
+			 *   · 有些输入法会把分隔空格连同候选一起提交（TextChanged 发生在
+			 *     `_imeComposing == true` 期间，被上面挡掉了）；
+			 *   · 用户按的那颗分隔符空格被输入法拿去**提交**了（见 _snippetSeparatorAtMs），
+			 *     屏幕上不会有空格，但触发词已经落屏 —— 这正是真机上的常态。 */
+			if (TryExpandSnippetInPlace(SnippetSeparatorFresh))
+			{
+				return;
+			}
 			ScheduleQuery();
 			ScheduleSuggestions();
 		}
