@@ -681,6 +681,34 @@ public static class NativeMethods
     [DllImport("user32.dll")]
     public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
 
+    /// <summary>取设备能力。平滑滚动用 <c>index = 116 (VREFRESH)</c> 读主屏刷新率。</summary>
+    [DllImport("gdi32.dll")]
+    public static extern int GetDeviceCaps(IntPtr hdc, int index);
+
+    /// <summary>系统攒下的鼠标轨迹点（G4 补点用）。</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSEMOVEPOINT
+    {
+        public int X;
+        public int Y;
+        public uint Time;
+        public IntPtr ExtraInfo;
+    }
+
+    /// <summary>取"屏幕坐标"的轨迹点（与钩子给的是同一个坐标系）。</summary>
+    public const int GMMP_USE_DISPLAY_POINTS = 1;
+
+    /// <summary>
+    /// 把系统缓冲里最近的一串鼠标轨迹点取出来（G4，对照 WGestures 2 `A/F.cs:311-342`）。
+    ///
+    /// 高回报率鼠标（1000Hz）在系统里会被合并成一次 `WM_MOUSEMOVE`，
+    /// 钩子只能看到"起点→终点"一跳；这个 API 能把中间被合并掉的那些点取回来。
+    /// 返回取到的条数（**按时间倒序**：`[0]` 是最新的），0 = 没有。
+    /// </summary>
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern int GetMouseMovePointsEx(
+        uint cbSize, ref MOUSEMOVEPOINT ptIn, [Out] MOUSEMOVEPOINT[] ptOut, int nBufPoints, uint resolution);
+
     [DllImport("gdi32.dll")]
     public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
 
@@ -753,7 +781,19 @@ public static class NativeMethods
     [DllImport("advapi32.dll", SetLastError = true)]
     public static extern bool DuplicateTokenEx(IntPtr existing, int access, IntPtr attrs, int impLevel, int tokenType, out IntPtr newToken);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    /// <summary>
+    /// 带超时的 SendMessage。
+    ///
+    /// ★ 2026-12-03：补 <c>SetLastError = true</c>。
+    ///
+    /// 少了它，<see cref="InputSender.IsForegroundHigherIntegrity"/> 读到的
+    /// <c>Marshal.GetLastWin32Error()</c> 是**上一次别的 API** 留下的残值 ——
+    /// 那个函数整条判据就是"返回 0 且 LastError == 5（拒绝访问）"，
+    /// 错误码不是这个 API 自己写的，判据就只是碰运气：
+    /// 前台明明是管理员窗口，也可能因为上一条残留错误码不是 5 而判成"能注入"，
+    /// 于是 SendInput 静默丢键，用户看到的是"别名/手势在那个窗口里没反应"。
+    /// </summary>
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
 
     [DllImport("dxva2.dll", SetLastError = true)]

@@ -13,6 +13,7 @@ using InputPlus.Core.Actions;
 using InputPlus.Core.Gestures;
 using InputPlus.Core.Input;
 using InputPlus.Core.Interop;
+using InputPlus.Core.Memory;
 using InputPlus.Core.Settings;
 using InputPlus.Core.Windows;
 using InputPlus.UI.Windows;
@@ -38,6 +39,24 @@ public sealed partial class GestureService : IDisposable
 
     private GestureOverlayWindow? _overlay;
     private DispatcherTimer? _poll;
+
+    /* ── 覆盖层的空闲关闭 ────────────────────────────────────────────
+     *
+     * 覆盖层是**全屏透明分层窗口**：4K@200% 下 WPF 要准备三块 3840×2160×4 的缓冲
+     * （实测 3 × 31.64 MB），常驻预热一次就整场会话不再释放。
+     *
+     * 上游 WGestures 2（A/T.cs 的构造函数）在启动时就把轨迹窗建好并 Show 一次，
+     * 本程序原先照抄了这个"常驻"策略。但上游是前台型程序，本程序是托盘常驻，
+     * 用户可能一整天只划两三笔 —— 这笔常驻开销不划算。
+     *
+     * 现在的策略：**首次起手时建窗（懒建）+ 隐藏后 3 分钟没有新轨迹就关掉**。
+     * 绘制路径、图层、几何全部沿用上游（A/U.cs 三层笔 + Chaikin 切角），
+     * 只有"窗口活多久"这一件事和上游不同，且关掉之后再起手会按同一条路径重建。
+     * 键位/手势识别逻辑完全不受影响。
+     */
+    private readonly IdleReclaimer _overlayIdle;
+    private const string OverlayIdleKey = "gesture-overlay";
+    private static readonly TimeSpan OverlayIdleTimeout = TimeSpan.FromMinutes(3);
 
     /// <summary>覆盖层看门狗（见 <see cref="OnOverlayGuard"/>）：100ms 兜一次底。</summary>
     private DispatcherTimer? _overlayGuard;
@@ -102,8 +121,18 @@ public sealed partial class GestureService : IDisposable
 
     /* 上一次跑判定时记到第几个点。形状比的是整笔轨迹，v5.13 起再没有“方向串变没变”
      * 这种便宜的判据了，于是按点数节流：每多记 3 个点（约 6px）才进一次引擎，
-     * 跟手又不至于让 8ms 的轮询每一下都跑一遍 DP。 */
+     * 跟手又不至于让 8ms 的轮询每一下都跑一遍 DP。
+     *
+     * 2026-12-03 起再加一道时间闸（见 _lastPreviewAt）：采点改由钩子驱动之后
+     * 点密度跟着鼠标回报率走，光按点数节流会变成每拍都判。 */
     private int _previewCount;
+
+    /// <summary>边画边判的最近一次时刻（TickCount64），配合 <see cref="PreviewIntervalMs"/> 限频。</summary>
+    private long _lastPreviewAt;
+    private const int PreviewIntervalMs = 20;
+
+    /// <summary>这一笔是否已经越过"起手门限"（G6）。越线那一刻才判一次"是不是拖拽"。</summary>
+    private bool _startGateCrossed;
 
     /* ── 多步手势（v1.5.0） ────────────────────────────────────────
      * 按住触发键不放，一步接一步地做：画一笔 → 停一下 → 再画一笔 →
@@ -252,6 +281,9 @@ public sealed partial class GestureService : IDisposable
      * 这里自己装一颗**只装鼠标**的钩子，和宿主/引擎互不影响。 */
     private KeyboardHook? _gestureHook;
 
+    /// <summary>这颗钩子是不是我们自己装的（G5：复用引擎钩子时为 false，不能 Dispose/Restart）。</summary>
+    private bool _ownsHook = true;
+
     /* 手势动作执行后的抑制窗：动作里可能再发鼠标键（“点击中键”之类），
      * 那些注入不能被当成新手势的开头。 */
     private long _gestureSuppressUntil;
@@ -350,6 +382,10 @@ public sealed partial class GestureService : IDisposable
         _linger = new DispatcherTimer(DispatcherPriority.Background, dispatcher);
         _fade = new DispatcherTimer(DispatcherPriority.Background, dispatcher);
 
+        /* 空闲关闭也必须在界面线程上建：关闭的是 WPF 窗口，
+         * 从钩子线程的 Dispatcher 上触发会永远不响（同上面两个定时器的理由）。 */
+        _overlayIdle = new IdleReclaimer(dispatcher);
+
         /* 附加菜单的键盘唤出：设置一变就重注册（用户改完组合键立刻生效），
          * 启动时先按当前设置注册一次。 */
         _host.SettingsChanged += ApplyMiddleHotkey;
@@ -373,6 +409,50 @@ public sealed partial class GestureService : IDisposable
     internal KeyboardHook? Hook => _gestureHook;
 
     /// <summary>
+    /// G5（2026-12-03）：引擎的鼠标钩子装好之后，把自建的那条换掉。
+    ///
+    /// 为什么不在 <see cref="Attach"/> 里直接判定：启动顺序是
+    /// `Gestures.Attach()`（AppHost.cs:165）**先于** `Engine.Start(installHook:)`（:497），
+    /// 那一刻引擎钩子还没装，`MouseHookInstalled` 一定是 false。
+    /// 所以由外部在钩子起来之后调一次（AppHost 的启动善后定时器里，幂等）。
+    ///
+    /// hook-host 模式下引擎钩子在**另一个进程**，本进程这条永远装不上 →
+    /// 这里会直接返回，保留自建的那条（那正是它存在的理由）。
+    /// </summary>
+    public bool TryShareEngineMouseHook()
+    {
+        if (!_ownsHook || _gestureHook == null) return false;
+        try
+        {
+            var shared = _host.Engine?.Hook;
+            if (shared is not { MouseHookInstalled: true } || ReferenceEquals(shared, _gestureHook))
+                return false;
+
+            KeyboardHook old = _gestureHook;
+            old.GestureButtonEvent -= OnButton;
+            old.GestureWheelEvent -= OnWheel;
+            old.KeySeen -= OnKeySeen;
+            old.MouseMoveEvent -= OnMouseMoveSample;
+            old.Dispose();
+
+            _gestureHook = shared;
+            _ownsHook = false;
+            shared.GestureButtonEvent += OnButton;
+            shared.GestureWheelEvent += OnWheel;
+            shared.KeySeen += OnKeySeen;
+            shared.MouseMoveEvent += OnMouseMoveSample;
+
+            CoreLog.Info("[手势] 已复用引擎的鼠标钩子（少一条 WH_MOUSE_LL，键盘旁观也接上了）");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "切换到共享鼠标钩子");
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 钩子自愈：鼠标钩子没装成功（被别的钩子挤掉、桌面临时不可用）时重装。
     /// 平滑滚动复用这条钩子，钩子没了它也就静默失效 —— 表现正是"开了没效果"。
     /// </summary>
@@ -380,7 +460,9 @@ public sealed partial class GestureService : IDisposable
     {
         try
         {
-            if (_gestureHook is { MouseHookInstalled: false }) _gestureHook.Restart();
+            /* G5：只有自己装的钩子才允许 Restart —— 复用引擎那颗时它有自己的看门狗，
+             * 从这里再 Restart 一次会把引擎的键盘钩子一起拆掉重装。 */
+            if (_ownsHook && _gestureHook is { MouseHookInstalled: false }) _gestureHook.Restart();
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "重装手势鼠标钩子"); }
     }
@@ -389,7 +471,38 @@ public sealed partial class GestureService : IDisposable
     {
         try
         {
-            _gestureHook = new KeyboardHook();
+            /* ★ G5（2026-12-03）：**本机模式下复用引擎那颗鼠标钩子**。
+             *
+             * `WH_MOUSE_LL` 是全局单点资源：以前手势服务自己又装了一颗，于是每次
+             * 鼠标移动要走两遍托管回调、每次点击要被两条链各判一次 ——
+             * 而两条链的优先级顺序（手势在前、改键在后）恰好等于单条链里的既有顺序，
+             * 合起来不改变任何判定结果，只是少一次往返。
+             *
+             * 什么时候必须自建：hook-host 模式下真正的钩子在**另一个进程**里，
+             * 本进程这颗是没装过的空壳（`MouseHookInstalled == false`）——
+             * 订阅它等于一条手势也收不到。所以先问一句"引擎的钩子在本进程装上了吗"。
+             *
+             * 顺带把多步手势的按键步修好了：自建的那颗是 `mouseOnly`，
+             * 连键盘句柄都没有，`KeySeen` 永远不触发（详见 KeyboardHook 原生泵那段）。
+             * 复用引擎钩子之后键盘事件也一并接上。 */
+            _ownsHook = false;
+            try
+            {
+                var shared = _host.Engine?.Hook;
+                if (shared is { MouseHookInstalled: true })
+                {
+                    _gestureHook = shared;
+                }
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "复用引擎鼠标钩子"); }
+
+            if (_gestureHook == null)
+            {
+                _gestureHook = new KeyboardHook();
+                _ownsHook = true;
+                _gestureHook.Start(mouseOnly: true);
+            }
+
             _gestureHook.GestureButtonEvent += OnButton;
             _gestureHook.GestureWheelEvent += OnWheel;
             _gestureHook.KeySeen += OnKeySeen;
@@ -397,7 +510,6 @@ public sealed partial class GestureService : IDisposable
              * 只挂 60ms 轮询的话，手快一点就整个跳过 6px 的进入窗口 ——
              * 用户看到的是"有时候得慢慢再滑一下才触发"。 */
             _gestureHook.MouseMoveEvent += OnMouseMoveSample;
-            _gestureHook.Start(mouseOnly: true);
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "安装手势鼠标钩子"); }
 
@@ -436,11 +548,16 @@ public sealed partial class GestureService : IDisposable
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "老动作换成正式动作"); }
 
-        /* 覆盖层预热：第一笔手势不该为「建窗 + 首次上屏」付 30ms 的账。
-         * 这里在空闲优先级先建好、显示一次再藏起来，之后每笔起手都是纯绘制。
-         * 见 GestureOverlayWindow 与 GestureService.EnsureOverlay 的注释。 */
-        try { Ui(() => EnsureOverlay().WarmUp()); }
-        catch (Exception ex) { CoreLog.Swallow(ex, "预热手势覆盖层"); }
+        /* ★ 2026-12-03：**不再开机预热覆盖层**（v1.7.82）。
+         *
+         * 以前这里会 `EnsureOverlay().WarmUp()`：建一个全屏透明窗、显示一次、再藏起来，
+         * 换来"第一笔手势省 30ms"。代价是整场会话常驻三块 4K 位图 —— 实测
+         * 提交 +64 MB、专用工作集 +45 MB，而用户可能一整天只划两三笔。
+         *
+         * 现在改为：第一次真的起手时由 EnsureOverlay() 懒建（30–60 ms，只付一次），
+         * 隐藏 3 分钟后由 IdleReclaimer 关闭并回收（见字段注释）。
+         * 绘制与识别路径与上游 WGestures 2 完全一致，改的只是窗口生命周期。 */
+
 
         /* 看门狗从起手那一刻就该在跑：它要能兜住"抬起丢了"和"收尾漏了一次"这两种情况。 */
         try { Ui(() => StartOverlayGuard()); }
@@ -492,7 +609,9 @@ public sealed partial class GestureService : IDisposable
                 _gestureHook.GestureWheelEvent -= OnWheel;
                 _gestureHook.KeySeen -= OnKeySeen;
                 _gestureHook.MouseMoveEvent -= OnMouseMoveSample;
-                _gestureHook.Dispose();
+                /* G5：复用引擎钩子时**绝不能 Dispose** —— 那是引擎的键盘+鼠标钩子，
+                 * 拆掉等于把整个改键/层/宏一起废掉（还要等下次 Restart 才回来）。 */
+                if (_ownsHook) _gestureHook.Dispose();
                 _gestureHook = null;
             }
         }
@@ -527,6 +646,9 @@ public sealed partial class GestureService : IDisposable
             }
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "注销手势热键"); }
+        /* 先撤倒计时再关窗：否则定时器可能已经排在队列里，
+         * 服务都 Dispose 了还回来摸一次 _overlay（会把整个服务钉在内存里）。 */
+        try { _overlayIdle.CancelAll(); } catch (Exception ex) { CoreLog.Swallow(ex, "停覆盖层空闲倒计时"); }
         try { _overlay?.Close(); } catch (Exception ex) { CoreLog.Swallow(ex, "关闭手势覆盖层"); }
     }
 
@@ -1124,11 +1246,17 @@ public sealed partial class GestureService : IDisposable
                 _activeInjected = injected;
                 _previewTitle = "";
                 _previewCount = 0;
+                _lastPreviewAt = 0;   // 起手立刻允许跑第一次判定
                 _vk = vk;
                 _points.Clear();
                 _start = new GestureMath.Pt(px, py);
                 _last = _start;
                 _points.Add(_start);
+                /* 采样环从"此刻"开始算：按下之前攒的点不属于这一笔（见 _moveRing）。 */
+                _moveRead = Volatile.Read(ref _moveWrite);
+                _startGateCrossed = false;
+                _lastPushX = (int)px;
+                _lastPushY = (int)py;   // G4：补点的起点基准
                 _appPath = app;
                 _targetWindow = targetWindow;
                 /* 起笔在开始菜单/搜索上：先记下来，等指针真动起来再收（见 MaybeDismissShell）。
@@ -1474,6 +1602,11 @@ public sealed partial class GestureService : IDisposable
                 _start = new GestureMath.Pt(px, py);
                 _last = _start;
                 _points.Add(_start);
+                /* 采样环从"此刻"开始算：按下之前攒的点不属于这一笔（见 _moveRing）。 */
+                _moveRead = Volatile.Read(ref _moveWrite);
+                _startGateCrossed = false;
+                _lastPushX = (int)px;
+                _lastPushY = (int)py;   // G4：补点的起点基准
                 var recordOpts = _host.Settings.GestureOptions;
                 _tracker = new GesturePattern.Tracker(recordOpts.ActivationDistance, recordOpts.TurnTolerance, recordOpts.MaxTurnDistance);
                 _tracker.Start(px, py);
@@ -1894,11 +2027,20 @@ public sealed partial class GestureService : IDisposable
     /// 而钩子回调里多做一百微秒都会让鼠标发飘。这里只做两次写入 + 一次 BeginInvoke，
     /// 并且用 <see cref="_edgeSamplePending"/> 把连发的高频移动**折成一次** ——
     /// 一帧之内的十几次移动结果都一样（判定看的是"现在在哪"）。
+    ///
+    /// ★ 2026-12-03：**正在画手势时，这里还会把每一个移动点写进环形缓冲**
+    /// （见 <see cref="_moveRing"/>）。边缘判定可以"只看现在在哪"，笔画采样不行 ——
+    /// 采样点丢一个，形状就变一点，而那正是"手快一点就认不出来"的来源。
     /// </summary>
     private void OnMouseMoveSample(int x, int y)
     {
         try
         {
+            /* 笔画采样：钩子每来一个移动点就记一个（O(1)，无锁，见 _moveRing）。
+             * 不加这个判断的话，空闲时也在空转着写 —— 移动事件是整机最高频的事件之一。
+             * G4：跳得远的时候先问一次系统缓冲，把被合并掉的中间点补回来。 */
+            if (Volatile.Read(ref _active)) BackfillAndPush(x, y);
+
             Volatile.Write(ref _edgeSampleX, x);
             Volatile.Write(ref _edgeSampleY, y);
             if (Interlocked.Exchange(ref _edgeSamplePending, 1) != 0) return;
@@ -1921,6 +2063,148 @@ public sealed partial class GestureService : IDisposable
             }));
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "边角手势采样排队"); }
+    }
+
+    /* ── 笔画采样环（2026-12-03）────────────────────────────────────────
+     *
+     * 现场症状：**画得快一点，同一笔手势时灵时不灵**；慢慢画反而稳。
+     *
+     * 根因是采点方式：轨迹点一直由 8ms 的 `DispatcherTimer`（<see cref="OnPoll"/>）
+     * 主动去问 `GetCursorPos`。三条损失叠在一起：
+     *   ① 定时器在**界面线程**上，而且优先级是 Render —— 设置页重排、Qbar 出图、
+     *      覆盖层重绘都会把它挤后；实测卡一下就是 40~120ms，手快时这一段里
+     *      指针已经走过 200~500px，整段形状直接被跳过；
+     *   ② 定时器只会晚不会早，系统一忙，8ms 变成 30ms 是常态，采样点密度掉到 1/4；
+     *   ③ 一旦掉点，一笔里剩下的点数变少，`(s, θ)` 曲线被拉直 ——
+     *      引擎那边按弧长积分算出来的距离就对不上模板，判未识别。
+     *
+     * 对照 WGestures 2：它的点**全部来自鼠标钩子的移动事件**（A/D.cs:207 入队、
+     * 引擎线程消费），并且用 `GetMouseMovePointsEx` 把驱动攒下的历史点补回来
+     * （A/D.cs:169-186，一次最多 64 点）。钩子事件是"每动一下就来一次"，
+     * 不依赖任何定时器，所以它没有这个问题。
+     *
+     * 这里做同一件事，但更省：钩子回调里只把 (x, y) 写进一个定长环，
+     * 界面线程每拍把"上一次消费之后新来的"全部按顺序取走。定长环 + 单生产者，
+     * 不需要锁（钩子回调里加锁就是自找 LowLevelHooksTimeout）。
+     */
+    private const int MoveRingCap = 2048;          // 必须是 2 的幂
+
+    private readonly int[] _moveRing = new int[MoveRingCap * 2];
+    /// <summary>已写入的采样点数（只有钩子线程写，单调递增）。</summary>
+    private int _moveWrite;
+    /// <summary>已消费到的序号（只有界面线程写）。</summary>
+    private int _moveRead;
+
+    /// <summary>钩子线程：记一个移动点。单生产者，写完再发布序号。</summary>
+    private void PushMoveSample(int x, int y)
+    {
+        int w = _moveWrite;
+        int at = (w & (MoveRingCap - 1)) * 2;
+        _moveRing[at] = x;
+        _moveRing[at + 1] = y;
+        /* 发布。Release 写 + 读侧的 Acquire 读，保证对面看到序号时数据已经写好。
+         * 用 Volatile 而不是 Interlocked：生产者只有一个（钩子线程），
+         * Interlocked 在这条每毫秒都要跑好几次的路径上是白花。 */
+        Volatile.Write(ref _moveWrite, w + 1);
+    }
+
+    /* ── G4：把系统攒下的、被驱动合并掉的轨迹点补回来（2026-12-03）─────────
+     *
+     * 对照 WGestures 2：`A/D.cs:169-186` 在钩子回调里调 `GetMouseMovePointsEx`，
+     * 一次取最多 64 点、按 32px 过滤。它解决的是：1000Hz 鼠标在系统里被合并成
+     * 一次 `WM_MOUSEMOVE` 时，钩子只能看到"起点→终点"一跳，中间那些点从来没出现过。
+     *
+     * 这里只在一跳特别大（> 80px）时才去问一次，并且只接受**落在这一跳直线附近**的点
+     * （`|prev→p| + |p→cur| <= |prev→cur| * 1.15 + 8`）：
+     *   · 合并点本来就在那条直线上，这条判据不会误杀；
+     *   · 系统缓冲里更早的、属于上一段轨迹的点会被它挡掉 —— 那种点混进来会把形状带歪，
+     *     比少几个点严重得多。
+     * 一次最多补 8 个，够还原一段快甩的弧度。 */
+    private int _lastPushX, _lastPushY;
+    private long _lastBackfillAt;
+    private readonly NativeMethods.MOUSEMOVEPOINT[] _backfillBuf = new NativeMethods.MOUSEMOVEPOINT[16];
+
+    private void BackfillAndPush(int x, int y)
+    {
+        int px = _lastPushX, py = _lastPushY;
+        int dx = x - px, dy = y - py;
+        long jump2 = (long)dx * dx + (long)dy * dy;
+
+        /* 只在"跳得远 + 距上次补点过了 50ms"时才问系统。 */
+        if (jump2 > 80L * 80L && Environment.TickCount64 - _lastBackfillAt > 50)
+        {
+            _lastBackfillAt = Environment.TickCount64;
+            TryBackfill(px, py, x, y);
+        }
+
+        PushMoveSample(x, y);
+        _lastPushX = x;
+        _lastPushY = y;
+    }
+
+    private void TryBackfill(int px, int py, int x, int y)
+    {
+        try
+        {
+            var seed = new NativeMethods.MOUSEMOVEPOINT { X = x, Y = y, Time = 0, ExtraInfo = IntPtr.Zero };
+            int n = NativeMethods.GetMouseMovePointsEx(
+                (uint)Marshal.SizeOf<NativeMethods.MOUSEMOVEPOINT>(),
+                ref seed, _backfillBuf, _backfillBuf.Length,
+                NativeMethods.GMMP_USE_DISPLAY_POINTS);
+            if (n <= 1) return;
+
+            double total = Math.Sqrt((double)((long)(x - px) * (x - px) + (long)(y - py) * (y - py)));
+            if (total <= 0) return;
+
+            /* 缓冲是**倒序**（[0] 最新）。从最老的开始走，跳过最新那个（就是当前点）。 */
+            int added = 0;
+            for (int i = n - 1; i >= 1 && added < 8; i--)
+            {
+                int bx = _backfillBuf[i].X, by = _backfillBuf[i].Y;
+                double a = Math.Sqrt((double)((long)(bx - px) * (bx - px) + (long)(by - py) * (by - py)));
+                double b = Math.Sqrt((double)((long)(x - bx) * (x - bx) + (long)(y - by) * (y - by)));
+                if (a + b > total * 1.15 + 8) continue;      // 不在这一跳上：丢掉
+                if (a < 3) continue;                          // 和上一个点重合：丢掉
+                PushMoveSample(bx, by);
+                added++;
+            }
+        }
+        catch { /* 补点是纯增益，取不到就当没这回事 */ }
+    }
+
+    /// <summary>
+    /// 界面线程：把钩子记下的新采样点按顺序并进轨迹。
+    ///
+    /// <paramref name="last"/> 是"上一次接受的最后一个点"，2px 门槛和它比 ——
+    /// 与轮询那条路的门限完全一致，所以有钩子时和没钩子时形状口径不会变。
+    /// 落后超过一整圈就只取最近一圈：那时候旧点已经不在用户刚才那条线上了。
+    /// </summary>
+    private int DrainMoveSamples(List<GestureMath.Pt> into, ref GestureMath.Pt last)
+    {
+        int w = Volatile.Read(ref _moveWrite);
+        int read = _moveRead;
+        /* 落后超过一整圈就只取最近一圈。
+         * 这里用 Cap-1 而不是 Cap：正好落后一整圈时，"最老那一格"和
+         * "钩子下一次要写的那一格"是同一个槽位，读它就有机会读到半新半旧的
+         * (x,y)（x 是新的、y 还是旧的）。少读一格就没有这个窗口，代价可以忽略。 */
+        if (w - read > MoveRingCap - 1) read = w - (MoveRingCap - 1);
+
+        int added = 0;
+        for (; read < w; read++)
+        {
+            int at = (read & (MoveRingCap - 1)) * 2;
+            int x = _moveRing[at];
+            int y = _moveRing[at + 1];
+            double dx = x - last.X, dy = y - last.Y;
+            if (dx * dx + dy * dy < 4) continue;   // 2px 一处
+            last = new GestureMath.Pt(x, y);
+            into.Add(last);
+            added++;
+            _tracker?.Move(x, y);
+        }
+
+        _moveRead = w;
+        return added;
     }
 
     /// <summary>
@@ -2116,6 +2400,8 @@ public sealed partial class GestureService : IDisposable
     private void ResetActive()
     {
         GestureTrace.Write($"ResetActive tracking={IsTracking} activeSince={_activeSince} lastMove={_lastMoveAt} points={_points.Count}");
+        /* G1：作废还在路上的预判结果 —— 否则它回投时会把标签重新贴到一笔已经收掉的轨迹上。 */
+        Interlocked.Increment(ref _previewGen);
         Interlocked.Exchange(ref _swallowUpVk, 0);
         Interlocked.Exchange(ref _replayClickOnUpVk, 0);
         lock (_gate)
@@ -2281,28 +2567,63 @@ public sealed partial class GestureService : IDisposable
         int vk;
         string app;
         int minMove = Settings().GestureOptions.MinMove;
+        int startGate = Settings().GestureOptions.EffectiveMinMove;
+        int dragTimeout = Settings().GestureOptions.StartDragTimeoutMs;
         int timeoutMs = Math.Clamp(Settings().GestureOptions.StartTimeoutMs, 100, 3000);
         List<GestureMath.Pt>? snapshot = null;
         double extent = 0;
         lock (_gate)
         {
             if (!_active) return;
+            long now = Environment.TickCount64;
+
+            /* ★ 先把钩子这一拍之间记下的所有移动点按顺序吃掉（2026-12-03）。
+             *
+             * 顺序很重要：钩子给的这些点**比 CursorPos() 更早**，先并进来再补
+             * "此刻的位置"，轨迹的时间顺序才对。掉了这一步就等于还在用 8ms 轮询 ——
+             * 界面一忙就丢一段形状（见 _moveRing 的注释）。 */
+            int drained = DrainMoveSamples(_points, ref _last);
+            add = drained > 0;
+            if (add) _lastMoveAt = now;
+
             extent = GestureMath.Extent(_points);
             double dx = px - _last.X, dy = py - _last.Y;
-            add = dx * dx + dy * dy >= 4;   // 2px 一处，够画圆也够省内存
-            long now = Environment.TickCount64;
-            if (add)
+            if (dx * dx + dy * dy >= 4)   // 2px 一处，够画圆也够省内存
             {
+                add = true;
                 _last = new GestureMath.Pt(px, py);
                 _points.Add(_last);
                 _lastMoveAt = now;
+                _ = _tracker?.Move(px, py);
             }
-            if (add) _ = _tracker?.Move(px, py);
 
             /* 多步手势：停 300ms 就算"这一步做完了"，把这一小段切出来存成一步。
              * 单笔手势不进来 —— 它的整条轨迹还要原样比形状。 */
             if (_multiExpected && !add && now - _lastMoveAt >= StepPauseMs)
                 CloseStepLocked(px, py, minMove);
+
+            /* ── G6（2026-12-03）：起手门限 + "判拖拽"闸 ────────────────────
+             *
+             * 门限：`max(20, MinMove)`。WG2 里 20px 是常量（`A/H.cs:97`），
+             * 与可调的采样间隔是两件事；用户把最小识别距离调到 10 的时候，
+             * 这 20px 就是挡住手抖误触的那道墙。
+             *
+             * 判拖拽（WG2 `A/H.cs:85` 的 StartDragTimeout，默认关闭见选项注释）：
+             * 越过门限的那一刻，如果**按下已经过去很久**，说明用户是在拖东西、
+             * 只是先按住停了一下 —— 取消手势并补发点击，别把拖拽变成手势。 */
+            if (!_startGateCrossed && extent >= startGate)
+            {
+                _startGateCrossed = true;
+                if (dragTimeout > 0 && now - _activeSince > dragTimeout)
+                {
+                    AttachDiag($"  -> 起手越过门限用了 {now - _activeSince}ms > {dragTimeout}ms：判为拖拽，不收笔");
+                    int dragVk = _vk;
+                    ResetActive();
+                    Interlocked.Exchange(ref _swallowUpVk, dragVk);
+                    Interlocked.Exchange(ref _replayClickOnUpVk, dragVk);
+                    return;
+                }
+            }
 
             pattern = _tracker?.Pattern ?? "";
             tooManySegments = pattern.Length >= GestureSegmentLimit;
@@ -2311,11 +2632,18 @@ public sealed partial class GestureService : IDisposable
                 && GestureMath.Extent(_points) < minMove;
             vk = _vk;
             app = _appPath;
-            /* 每多记 3 个点判一次：画一条直线时也不会只在起手那一下判过一次。
-             * 长度门槛由 UpdatePreview / TryImmediate 自己按 MinMove 卡。 */
-            if (_points.Count - _previewCount >= 3)
+            /* 边画边判的节流：**至少 3 个新点、且距上一次判定满 20ms**。
+             *
+             * 以前只有"3 个新点"这一条 —— 那是因为点本来就稀（8ms 轮询 + 2px 门槛，
+             * 快画时一拍才一两个点）。2026-12-03 起点改成钩子给的（见 _moveRing），
+             * 密度跟着鼠标回报率走，一条快笔可以在 8ms 里进来十几个点；
+             * 只按点数触发就等于每拍都跑一遍"整条轨迹重新 RDP + 18° 合并 + 几十条候选 DP"，
+             * 界面线程被自己的预判吃满，反而丢掉手势 —— 加时间闸把它压回原来的频率。
+             * 20ms ≈ 50fps，人眼看着仍是连续的。 */
+            if (_points.Count - _previewCount >= 3 && now - _lastPreviewAt >= PreviewIntervalMs)
             {
                 _previewCount = _points.Count;
+                _lastPreviewAt = now;
                 snapshot = new List<GestureMath.Pt>(_points);
             }
         }
@@ -2371,69 +2699,123 @@ public sealed partial class GestureService : IDisposable
         if (Settings().GestureOptions.ShowPath)
             _overlay?.AddPoint(px, py);
 
-        /* 画到能认出来就先显示名称，并且随形状变化实时换；
+        /* G1（2026-12-03）：预判（"现在最像哪条" + "够不够立即执行"）搬到后台线程。
+         * 见 QueuePreview —— 这里只投递，不在界面线程上跑 DP。
          * 真正命中/松手时再用最终名称覆盖（名字和轨迹一起留到点，见 ShowLabel）。 */
-        if (snapshot is not null) UpdatePreview(vk, app, snapshot, px, py);
-
-        /* 这一条开了「识别手势立即执行」：这一笔刚够像某条手势就直接执行，
-         * 不再等鼠标抬起。覆盖层只显示最终手势名。 */
-        if (snapshot is not null && TryImmediate(vk, app, snapshot, px, py)) return;
+        if (snapshot is not null) QueuePreview(vk, app, snapshot, px, py);
     }
 
-    private void UpdatePreview(int vk, string app, List<GestureMath.Pt> points, double px, double py)
+    /* ── G1/G2：后台预判（2026-12-03）────────────────────────────────────
+     *
+     * 改之前：OnPoll（界面线程，8ms 一拍）里直接 `PickStroke` + `TryImmediate`，
+     * 每次都要
+     *     DrawnPath（整条轨迹 RDP + 归一化 + 18° 合并）
+     *   + 几十条候选的 DP
+     * 各跑 2~4 遍。轨迹一长（几百个点），单次就是几十毫秒 —— 界面线程被自己的
+     * 预判吃满，采样定时器掉拍，反过来又丢手势点。这就是"画得越长越卡、越卡越认不出"。
+     *
+     * 对照 WGestures 2：它的识别在**引擎线程**上（`A/m.cs:478` 起），
+     * 钩子只负责入队（`A/D.cs:207`），界面（overlay）由另一条路径驱动。
+     *
+     * 现在：
+     *   · 界面线程只在"有新点 + 距上次满 20ms"时复制一份快照（G2），投一个后台任务；
+     *   · 后台线程跑完 PickStroke + MatchImmediate，把**结论**（标题/命中/分数）回投；
+     *   · 回投时用代号（generation）比对：过期的结论直接丢，绝不会拿旧结论去执行。
+     *   · 上一轮还在算的时候不再投新的（`_previewBusy`）—— 队列永远只有一个元素，
+     *     天然就是"最新值优先"，不需要额外队列。
+     *
+     * 注意：**动作执行仍然在界面线程**（ApplyImmediate），这里只搬计算。
+     */
+    private int _previewBusy;
+    private int _previewGen;
+
+    private void QueuePreview(int vk, string app, List<GestureMath.Pt> points, double px, double py)
     {
-        var opts = Settings().GestureOptions;
-        if (GestureMath.Extent(points) < opts.MinMove) return;
+        if (Interlocked.CompareExchange(ref _previewBusy, 1, 0) != 0) return;
+        int gen = Interlocked.Increment(ref _previewGen);
 
-        var hit = PickStroke(Settings(), vk, app, points, opts).Hit;
-        if (hit == null)
+        var settings = Settings();
+        var opts = settings.GestureOptions;
+        System.Threading.ThreadPool.UnsafeQueueUserWorkItem(_ =>
         {
-            if (_previewTitle.Length == 0) return;
-            _previewTitle = "";
-            Ui(() => _overlay?.HideLabelOnly());
-            return;
-        }
+            MouseGesture? preview = null;
+            MouseGesture? immediate = null;
+            double score = 1;
+            try
+            {
+                if (GestureMath.Extent(points) >= opts.MinMove)
+                {
+                    preview = PickStroke(settings, vk, app, points, opts).Hit;
+                    var (ih, isc) = MatchImmediate(settings, vk, app, points, opts);
+                    if (ih != null) { immediate = ih; score = isc; }
+                }
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "后台手势预判"); }
+            finally
+            {
+                Interlocked.Exchange(ref _previewBusy, 0);
+            }
 
-        string title = hit.Title(ActionCatalogTitle(hit));
-        if (title == _previewTitle) return;
-        _previewTitle = title;
-        Ui(() =>
-        {
-            var overlay = EnsureOverlay();
-            overlay.ShowPassive();
-            /* 认出来的这一刻轨迹换成「已识别」色（WG2 是 A/T.cs:130 一次性切色）。 */
-            overlay.MarkRecognized();
-            overlay.ShowLabel(title, px, py, keepTrail: true);
-        });
+            /* 回投。代号在界面线程侧比对，过期直接丢。 */
+            Ui(() =>
+            {
+                try
+                {
+                    if (gen != Volatile.Read(ref _previewGen)) return;
+                    /* 标题在**界面线程**上算：它要读动作目录与语言包，
+                     * 不是纯计算 —— 不该在后台线程碰。 */
+                    string? title = preview?.Title(ActionCatalogTitle(preview));
+                    ApplyPreviewTitle(title, px, py);
+                    if (immediate != null) ApplyImmediate(vk, immediate, score, px, py);
+                }
+                catch (Exception ex) { CoreLog.Swallow(ex, "应用后台预判结果"); }
+            });
+        }, null);
     }
 
     /// <summary>
-    /// 画到已经能唯一确定一条「立即执行」手势时，不再等鼠标抬起。
-    /// 只在 OnPoll 里调用（界面线程）。
+    /// 把后台算好的"现在最像哪条"落到覆盖层上（G1）。**只在界面线程调用**。
     /// </summary>
-    private bool TryImmediate(int vk, string app, List<GestureMath.Pt> points, double px, double py)
+    private void ApplyPreviewTitle(string? title, double px, double py)
     {
-        var opts = Settings().GestureOptions;
-        if (GestureMath.Extent(points) < opts.MinMove) return false;
-
-        lock (_gate)
+        if (string.IsNullOrEmpty(title))
         {
-            if (!_active || _vk != vk) return false;
+            if (_previewTitle.Length == 0) return;
+            _previewTitle = "";
+            _overlay?.HideLabelOnly();
+            return;
         }
 
-        var strokes = Candidates(Settings(), vk, app, includeWheel: false)
+        if (title == _previewTitle) return;
+        _previewTitle = title;
+
+        var overlay = EnsureOverlay();
+        overlay.ShowPassive();
+        /* 认出来的这一刻轨迹换成「已识别」色（WG2 是 A/T.cs:130 一次性切色）。 */
+        overlay.MarkRecognized();
+        overlay.ShowLabel(title, px, py, keepTrail: true);
+    }
+
+    /// <summary>
+    /// 「立即执行」那一档的匹配（G1，纯计算、可在后台线程跑）。
+    ///
+    /// 从 <see cref="TryImmediate"/> 里原样抽出来的：候选分桶、只留 `Immediate`、
+    /// 更严的阈值、通配只认形状。**不做任何状态判断、不执行动作** ——
+    /// 那些留在 <see cref="ApplyImmediate"/>（界面线程）。
+    /// </summary>
+    private static (MouseGesture? Hit, double Score) MatchImmediate(
+        AppSettings settings, int vk, string app, List<GestureMath.Pt> points, GestureOptions opts)
+    {
+        if (GestureMath.Extent(points) < opts.MinMove) return (null, 1);
+
+        var strokes = Candidates(settings, vk, app, includeWheel: false)
             .Where(g => g.Kind == "stroke")
             .ToList();
-        if (strokes.Count == 0) return false;
+        if (strokes.Count == 0) return (null, 1);
         foreach (var g in strokes) g.EnsurePattern();
 
-        /* 画到 ↑ 时如果还配了 ↑→，现在执行就会把长手势永远截断。
-         * 等这一笔不再像任何"更长候选的前一段"，才算能确定 —— 判据按形状比，
-         * 见 GestureEngine.AwaitsLonger。 */
-        /* v1.7.8 全抄 WG2：没有"等更长"这条闸。WG2 边画边判，长手势靠默认不立即执行来区分。 */
-
         strokes = strokes.Where(g => g.Immediate).ToList();
-        if (strokes.Count == 0) return false;
+        if (strokes.Count == 0) return (null, 1);
 
         var scoped = strokes.Where(g => !string.IsNullOrWhiteSpace(g.AppPath)).ToList();
         var global = strokes.Where(g => string.IsNullOrWhiteSpace(g.AppPath)).ToList();
@@ -2462,7 +2844,21 @@ public sealed partial class GestureService : IDisposable
             }
         }
 
+        return (hit, score);
+    }
+
+    /// <summary>
+    /// 把后台算出来的"立即执行"落到状态上并执行动作（G1）。**只在界面线程调用**。
+    /// 判定条件与抽取前一模一样：状态可能已经被抬起/超时抢先改掉。
+    /// </summary>
+    private bool ApplyImmediate(int vk, MouseGesture hit, double score, double px, double py)
+    {
         if (hit == null) return false;
+
+        lock (_gate)
+        {
+            if (!_active || _vk != vk) return false;
+        }
 
         /* 先记下“这次抬起要吞”，再复核状态：抬起可能刚好抢先跑完 Finish。 */
         Interlocked.Exchange(ref _swallowUpVk, vk);
@@ -2500,6 +2896,8 @@ public sealed partial class GestureService : IDisposable
     private void Finish(bool execute, string? keepOverlayFor = null)
     {
         GestureTrace.Write($"Finish execute={execute} keep={keepOverlayFor} tracking={IsTracking}");
+        /* G1：作废在路上的预判结果（见 ResetActive 的同一条）。 */
+        Interlocked.Increment(ref _previewGen);
         bool recording;
         lock (_gate) recording = IsRecording;
         List<GestureMath.Pt> points;
@@ -2671,7 +3069,7 @@ public sealed partial class GestureService : IDisposable
         }
         else
         {
-            /* 未识别：轨迹和「未识别」两个字一起变灰，留一小会儿再消失（v1.7.12 恢复）。
+            /* 未识别：轨迹和「未识别」两个字一起变灰，留一小会儿再消失（v1.7.17 恢复）。
              *
              * v1.7.8 曾按 WG2 把这段删干净（A/T.cs:115-119 只把轨迹清空、红点收掉，
              * 屏幕上什么都不留）。问题是用户**分不清**"没认出来"和"根本没触发" ——
@@ -2745,6 +3143,15 @@ public sealed partial class GestureService : IDisposable
     private void Execute(MouseGesture g, double px, double py)
     {
         if (string.IsNullOrWhiteSpace(g.Action)) return;
+
+        /* 使用次数：去重时"保留最有用的那一条"就靠它（见 GestureIdentity.RemoveDuplicates）。
+         *
+         * 记在这里，因为 Execute 是**所有执行路径的唯一出口**：松手命中（FinishHit）、
+         * 立即执行（ImmediateHit）、组合手势（TryChord）最后都走到这一行；
+         * 记在识别处会把"认出来但因为限流/暂停没执行"也算成用过。
+         * 只在内存里 +1，落盘交给既有的保存时机（退出/改设置），不额外写盘。 */
+        g.UseCount++;
+        g.LastUsed = DateTime.Now;
         string action = g.Action;
         string arg = g.Arg;
         /* 老配置里可能残留上一个动作的参数（例如从 sendKeys 换成“直接搜索”）。
@@ -2957,10 +3364,31 @@ public sealed partial class GestureService : IDisposable
     private static List<MouseGesture> Candidates(AppSettings settings, int vk, string app, bool includeWheel, bool includeChords = false)
     {
         var list = new List<MouseGesture>();
-        foreach (var g in settings.Gestures)
+
+        /* ★ 2026-12-03：遍历前先取快照（ToArray），别再直接 foreach 活集合。
+         *
+         * `settings.Gestures` 是界面线程随时会改的 List：用户在设置页里加一条手势、
+         * 删一条、拖一下顺序，都会改它的版本号。而这个方法有 8 个调用点，
+         * 其中 <see cref="PickStroke"/> 是**手势预判**这条路 —— 它在钩子回调里跑，
+         * 和界面线程是两个线程。直接 foreach 一个正在被改的 List，会抛
+         * <c>InvalidOperationException: Collection was modified</c>；
+         * 预判里抛异常的表现不是"报错"，而是这一笔手势直接断掉（用户看到的是
+         * "某个手势偶尔不生效"，而且只在打开设置页的时候复现）。
+         *
+         * 快照只多一次几十项的数组分配（手势是十几个到几十个的量级），
+         * 换来的是"改配置期间手势照旧可用"。 */
+        foreach (var g in settings.Gestures.ToArray())
         {
-            if (!g.Enabled) continue;
-            if (!includeChords && g.Chord.Length > 0) continue;   // 组合手势只在按住时点第二键触发
+            /* `g == null` 不是防御性编程的摆设：`List<T>.ToArray()` **本身**也不是原子的
+             * —— 它先读 `_size` 再拷数组，而界面线程的 `RemoveAt` 会先把 `_size` 减一、
+             * 再把尾槽置成 `default(T)`（也就是 null）。两个线程正好卡在这两步之间时，
+             * 拷出来的数组里就会有一个 null 槽位。
+             * 引用读取是原子的，所以最坏只会读到 null，不会读到"半截对象"——
+             * 容忍它一代而过，比让这一笔手势直接抛 NullReferenceException 强。
+             * （自检 TestGestureCandidatesSnapshot 就是这么把这个形状压出来的：
+             *   修之前 4000 次预判里 1400+ 次抛异常。） */
+            if (g == null || !g.Enabled) continue;
+            if (!includeChords && (g.Chord?.Length ?? 0) > 0) continue;   // 组合手势只在按住时点第二键触发
             if (GestureButtons.ToVk(g.Button) != vk) continue;
             if (!includeWheel && g.Kind == "wheel") continue;
             if (g.Kind == "stroke")
@@ -3518,8 +3946,61 @@ public sealed partial class GestureService : IDisposable
         }
 
         _overlay = new GestureOverlayWindow();
-        _overlay.Closed += (_, _) => _overlay = null;
+
+        /* Closed 一定要把字段置空：EnsureOverlay 靠它判断"要不要重建"。
+         * 空闲关闭走的就是 Close()，不置空的话下一次起手会拿到一个已销毁的窗口
+         * （Show 抛 ObjectDisposedException，而它会被 Ui() 吞掉 —— 表现是"手势从此不显示"）。 */
+        _overlay.Closed += (_, _) =>
+        {
+            _overlayIdle.Cancel(OverlayIdleKey);
+            _overlay = null;
+        };
+
+        /* 可见性就是"用没用"的信号：
+         *   · 显示 → 取消倒计时（正在用，别关）；
+         *   · 隐藏 → 重新开始 3 分钟倒计时（一笔画完，等下一笔）。
+         * 覆盖层内部的"空一帧再藏"、淡出、看门狗补藏都会落到 Hide()，
+         * 所以在这里挂一次就能覆盖全部收起路径，不用逐个 Show/Hide 调用点去改。 */
+        _overlay.IsVisibleChanged += (_, e) =>
+        {
+            try
+            {
+                if (e.NewValue is true) _overlayIdle.Cancel(OverlayIdleKey);
+                else ArmOverlayIdle();
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "覆盖层空闲计时"); }
+        };
         return _overlay;
+    }
+
+    /// <summary>开始/重置"覆盖层空闲倒计时"（隐藏后调用）。</summary>
+    private void ArmOverlayIdle()
+        => _overlayIdle.Arm(OverlayIdleKey, OverlayIdleTimeout, CloseIdleOverlay);
+
+    /// <summary>
+    /// 空闲到点：把覆盖层关掉，把 3 块整屏位图还给系统。
+    ///
+    /// 安全阀：正在画（<see cref="IsTracking"/>）就不关 —— 倒计时理论上不会在
+    /// 显示期间跑到（显示时就 Cancel 了），但"抬起丢了"这类异常路径下
+    /// 窗口可能一直留着可见，宁可不关也不能把用户正在画的一笔打断。
+    /// 这种情况下不重新 Arm：等这一笔真正收起时 IsVisibleChanged 会再 Arm 一次。
+    /// </summary>
+    private void CloseIdleOverlay()
+    {
+        if (IsTracking) return;
+
+        GestureOverlayWindow? overlay = _overlay;
+        if (overlay == null) return;
+
+        try
+        {
+            overlay.Close();                         // Closed 里会把 _overlay 置空
+            MemoryTrimmer.AfterHeavyWindowClosed("手势覆盖层");
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "空闲关闭手势覆盖层");
+        }
     }
 
     /// <summary>没有轨迹的一次性触发（角落手势、角落 + 滚轮）：只闪一下名字。</summary>
@@ -3629,7 +4110,8 @@ public sealed partial class GestureService : IDisposable
     /// <summary>
     /// 没有匹配到任何手势时的反馈：轨迹和「未识别」两个字一起变灰，留一小会儿再消失。
     ///
-    /// **v1.7.12 恢复**。v1.7.8 为了"完全照抄 WG2"把这段删了（WG2 的收尾只有两句：
+    /// **v1.7.17 恢复**（提交 <c>9be3dbb</c>；旧注释写成 v1.7.12，已订正）。
+    /// v1.7.8 为了"完全照抄 WG2"把这段删了（WG2 的收尾只有两句：
     /// 轨迹清空、红点收掉，什么都不留）。删掉之后用户看到的是"画完凭空消失"，
     /// 根本分不清是"没认出来"还是"根本没触发" —— 用户明确要求加回来。
     ///
@@ -3653,11 +4135,26 @@ public sealed partial class GestureService : IDisposable
     /// <summary>
     /// 「未识别」在屏幕上停留多久。
     ///
-    /// 历史：最初 120ms（用户当时的要求是"只保留灰色一瞬间就消失"），
-    /// 但那个时长"轨迹闪一下就没了"，看不出发生了什么。v1.7.12 把它放回可读的
-    /// 500ms —— 足够看清"未识别"三个字，又不至于在屏幕上占位。
+    /// 历史（git 实证，行号见 <c>docs/analysis-gesture-2026-12-03.md</c> A.4）：
+    ///   · v1.0.0（<c>8bc9380</c>）= 120ms —— 用户当时要的是"灰色只留一瞬间"，
+    ///     但实际观感是"轨迹闪一下就没了"，看不出发生过什么；
+    ///   · v1.2.4（<c>04b6470</c>）= 整段删掉（"完全照抄 WG2"，未命中时屏幕上什么都不留）；
+    ///   · **v1.7.17（<c>9be3dbb</c>）= 500ms** —— 恢复「变灰 + 未识别」。早先注释写的
+    ///     "v1.7.12"，实际落值为 500 的那个提交是 v1.7.17，这里订正。
+    ///   · **本版 = 250ms**：用户反馈"轨迹变灰后停留太久"。
+    ///
+    /// 为什么是 250 而不是更小：
+    ///   · 与 <see cref="HitLabelLingerMs"/>（命中后名称停留 250ms）对称 ——
+    ///     "认出来"和"没认出来"的反馈同一档，用户不会觉得失败提示比成功提示还赖着；
+    ///   · 上游 WGestures 2 对"未命中"是 **0 停留**（<c>A/T.cs:115-130</c>，同帧清空），
+    ///     所以 500 是本项目独有的增量，缩到 250 只是收掉一半增量，不是照抄上游；
+    ///   · 120 试过，"闪一下看不出"（上面 v1.0.0 那条），所以不取更小。
+    ///
+    /// 注意：这条路径**没有淡出动画** —— <see cref="ShowUnrecognized"/> →
+    /// <c>HideOverlay(250)</c> → 到点 <c>Clear()</c> 硬清空。所以"停留久"完全由这个
+    /// 常量决定，调它不需要动动画。
     /// </summary>
-    internal const int UnrecognizedFlashMs = 500;
+    internal const int UnrecognizedFlashMs = 250;
 
     /// <summary>未识别的停留毫秒数（保留 <paramref name="opts"/> 参数是为了不动调用点与自检签名）。</summary>
     internal static int UnrecognizedHoldMs(GestureOptions opts) => UnrecognizedFlashMs;

@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Threading;
 using InputPlus.Core;
 using InputPlus.Core.Actions;
+using InputPlus.Core.Gestures;
 using InputPlus.Core.Input;
 using InputPlus.Core.Localization;
 using InputPlus.Core.Qbar;
@@ -68,6 +69,47 @@ public sealed partial class AppHost
 
     private bool _settingsNotifyPending;
     private bool _settingsNotifyQueued;
+
+    /// <summary>「已合并 N 条重复手势」这条提示本进程是否已经弹过（一次运行最多弹一条）。</summary>
+    private bool _gestureMergeNotified;
+
+    /// <summary>
+    /// 合并重复手势（同签名 + 形状 ≤2%），**保留使用次数最多的那条**，然后保存。
+    ///
+    /// 挂在这里的原因：<see cref="GestureIdentity.RemoveDuplicates"/> 以前只在启动的
+    /// <c>GestureDefaults.Ensure</c> 里跑，导入 / 恢复 / 同步 / 手势页保存都不跑 ——
+    /// 所以"一次运行里后加进来的重复项"会一直留到下次完整重启，这期间用户画那条
+    /// 手势永远只命中列表靠前的那条（现场：右键 ↓ 一簇四条只有一条能响）。
+    ///
+    /// 语义：
+    /// <list type="bullet">
+    ///   <item>只改内存，合并之后调 <see cref="SaveSettings"/> 落盘。落盘走的是既有
+    ///         <c>SettingsStore</c> 路径 —— 它每次保存都先把上一代主文件轮换成
+    ///         <c>settings.json.bak</c>，所以**合并前的状态天然有备份**，不另造一套。</item>
+    ///   <item>提示只弹一条（<c>_gestureMergeNotified</c> 闸门），且只在真删了东西时弹；
+    ///         <paramref name="announce"/> = false 时由调用方自己把数字拼进它那条提示里。</item>
+    ///   <item>幂等：没有重复项时返回 0，不保存、不弹提示、不写噪音日志。</item>
+    /// </list>
+    /// </summary>
+    /// <param name="reason">日志里标明这一遍是谁触发的（"启动" / "重新加载配置" / "手势页保存"）。</param>
+    /// <param name="announce">true = 由本方法弹提示（一次运行最多一条）。</param>
+    /// <returns>合并（删掉）的条数。</returns>
+    public int MergeDuplicateGestures(string reason, bool announce = true)
+    {
+        int merged = GestureDedupe.Merge(Settings, reason);
+        if (merged <= 0) return 0;
+
+        /* 先保存再提示：保存会顺带把合并前那一代轮换成 .bak，
+         * 用户后悔时还有得救（.bak 就是"合并前"）。 */
+        SaveSettings();
+
+        if (announce && !_gestureMergeNotified)
+        {
+            _gestureMergeNotified = true;
+            Notify(Loc.F("已合并 {0} 条重复手势（保留使用次数最多的）", merged));
+        }
+        return merged;
+    }
 
     /// <summary>把待保存的设置立刻落盘（退出、备份、切换加密前调用）。</summary>
     public void FlushSettings()
@@ -214,21 +256,17 @@ public sealed partial class AppHost
     /// </summary>
     public void TrimWorkingSet()
     {
-        try
-        {
-            /* 先做一次"压缩 + 回收"。
-             * 只调 SetProcessWorkingSetSize 是没用的：页面对象还活着，
-             * 系统把页面换出去、下次访问立刻又全换回来，内存数字也不会降。
-             * 这里是一次性动作（60 秒空闲 / 收进托盘），阻塞几十毫秒可以接受。 */
-            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
-            GC.WaitForPendingFinalizers();
-            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
-
-            using var p = System.Diagnostics.Process.GetCurrentProcess();
-            Native.TrimWorkingSet(p.Handle);
-            CoreLog.Info($"已回收工作集，当前 {p.WorkingSet64 / 1024 / 1024} MB");
-        }
-        catch (Exception ex) { CoreLog.Swallow(ex, "回收工作集"); }
+        /* ★ v1.7.79：**不再收缩工作集**。
+         *
+         * 现场（12-03 10:11）：索引刚按需打开，私有内存 732MB；启动 60 秒的定时器
+         * 把工作集打到 3MB（日志"732 MB → 3 MB"）。紧接着的输入全部要硬缺页，
+         * 而磁盘正被索引写满 —— 键盘钩子 37 颗物理按键被系统摘掉，
+         * 附加菜单里的点击也丢了。用户看到的就是"点收藏卡住 + 键鼠失灵几秒"。
+         *
+         * 现在真正的内存回收是"索引空闲释放"（关 writer、放映射），
+         * 那是把内存真的还给系统；这里这种"把活页换出去"只会制造缺页风暴。
+         * 保留方法只为兼容调用点，实际什么都不做。 */
+        CoreLog.Info("工作集收缩已停用（会制造缺页风暴，内存交给索引空闲释放）");
     }
 
     /// <summary>把指定层恢复成默认（按键映射页的「恢复本页默认设置」用它）。</summary>
@@ -390,6 +428,12 @@ public sealed partial class AppHost
     {
         Settings = SettingsStore.Load();
         ResetIncompleteCustomKeys();
+        /* 恢复备份 / 云端同步 / 「重新加载配置」都会走到这里 —— 这几条路径以前
+         * 完全不碰 <see cref="GestureIdentity.RemoveDuplicates"/>，于是"恢复一份带
+         * 重复项的旧配置"之后，重复项会陪跑一整个会话。在这里收拾，并且必须在
+         * 下面刷新界面之前（各页面按此刻的列表建模）。
+         * announce:false —— 结果拼进最后那条「配置已重新加载」，不弹两条。 */
+        int mergedGestures = MergeDuplicateGestures("重新加载配置", announce: false);
         ThemeManager.Apply(ThemeManager.Parse(Settings.Global.Theme));
         /* 字体跟主题一样是"改一项、全软件跟着变"的全局外观，重新载入配置时
          * 必须一起刷回应用级资源，否则「重新加载配置」会把用户选的字体丢掉。 */
@@ -426,7 +470,11 @@ public sealed partial class AppHost
         _qbar?.InvalidateStyle();
         _main?.ReloadFromSettings();
         SettingsChanged?.Invoke();
-        Notify("配置已重新加载");
+        /* 合并过就把数字说出来：这条提示是用户唯一的"我哪条手势没了"的告知渠道
+         * （细节在 logs\app.log 的「[手势] 去重：删…留…」行里）。 */
+        Notify(mergedGestures > 0
+            ? Loc.F("配置已重新加载，已合并 {0} 条重复手势（保留使用次数最多的）", mergedGestures)
+            : "配置已重新加载");
     }
 
 }

@@ -79,9 +79,22 @@ internal static class MenuSession
         if (Volatile.Read(ref _open) != 0) _snapshot = snapshot;
     }
 
-    /// <summary>收会话：只有**自己那一份**才收得掉（generation=0 表示强制收）。</summary>
+    /// <summary>
+    /// 收会话：只有**自己那一份**才收得掉。
+    ///
+    /// ★ 2026-12-03：`generation == 0` 不再解释成"强制收"。
+    ///
+    /// 现场：菜单窗口如果在拿到代号**之前**就走完关闭流程（构造里抛异常、Show 之前被收），
+    /// `SessionGeneration` 还是默认 0；那一句 `Close(0)` 会把**下一份**刚开好的会话一起收掉。
+    /// 会话一关，钩子就不再对菜单 fail-open，鼠标事件掉进手势/层逻辑被吞 ——
+    /// 用户看到的是"菜单还在屏上，但星标点不动、整个鼠标像死了"。
+    /// 强制收现在只能走无参的 <see cref="Close()"/>，语义显式，不会再被 0 误触发。
+    /// </summary>
     public static void Close(int generation)
     {
+        /* 0 = 强制收（历史约定，ProcessExit / 自检直接用）。
+         * 窗口自己的关闭路径**必须**传真实代号：见 GestureMenuWindow.SafeClose 里对
+         * 「代号还是 0」的处理 —— 那种窗口根本没拿到会话，不该去关别人的。 */
         if (generation != 0 && Volatile.Read(ref _generation) != generation) return;
         Volatile.Write(ref _open, 0);
         _snapshot = null;

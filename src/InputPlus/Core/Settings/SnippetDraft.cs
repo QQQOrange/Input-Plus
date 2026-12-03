@@ -118,7 +118,8 @@ public static class SnippetDraft
             if (!SnippetMatcher.IsValidTrigger(candidate)) return "";
         }
 
-        /* ⑥ 查重：折叠后**逐字**相等才算撞名（`;Mail` 与 `;mail` 是两条）。 */
+        /* ⑥ 查重：折叠 + 大小写不敏感之后相等就算撞名
+         * （`;Mail` 与 `;mail` 在输入上等价，见 SnippetMatcher.SameTrigger）。 */
         var others = (existing ?? Enumerable.Empty<Snippet>()).Where(x => x != null).ToList();
         if (!Conflicts(candidate, others)) return candidate;
 
@@ -185,13 +186,20 @@ public static class SnippetDraft
         };
     }
 
-    /// <summary>两个触发词是否撞名：折叠后逐字相等（区分大小写）。</summary>
+    /// <summary>两个触发词是否撞名：折叠 + ASCII 大小写不敏感之后相等就算（见 SnippetMatcher.SameTrigger）。</summary>
     private static bool Conflicts(string candidate, List<Snippet> existing)
     {
-        string folded = SnippetMatcher.Fold(candidate);
+        /* ★ 2026-12-03：判重改用 **SnippetMatcher.SameTrigger**（全角折叠 + 大小写不敏感），
+         * 与匹配层共用同一个判据。
+         *
+         * 为什么必须改：匹配层现在不分大小写，`;Mail` 与 `;mail` **在输入上等价**，
+         * 同时存在时只有一条能命中（等长时"大小写完全一致"的那条优先）。
+         * 如果这里还按"逐字相等"判撞名，界面就会允许用户建一条
+         * **自己永远打不到**的别名 —— 用户看到的不是"撞名提示"，而是"这条别名不生效"。
+         * 两套判据各写一份必然漂移，所以统一走 SnippetMatcher。 */
         foreach (var s in existing)
         {
-            if (string.Equals(folded, SnippetMatcher.Fold(s.Trigger), StringComparison.Ordinal)) return true;
+            if (SnippetMatcher.SameTrigger(candidate, s.Trigger)) return true;
         }
         return false;
     }

@@ -21,14 +21,18 @@
 //! C# 侧靠两条路取数据：`iphook_drain` 拿事件，各种 `iphook_*` 拿统计。
 
 use std::panic::catch_unwind;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 
-use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HINSTANCE, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
-    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+    CreateEventW, GetCurrentThread, GetCurrentThreadId, SetEvent, SetThreadPriority,
+    WaitForSingleObject, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
@@ -127,6 +131,71 @@ static WRITE_IDX: AtomicU64 = AtomicU64::new(0);
 static READ_IDX: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
+/* ── 唤醒事件（K1，2026-12-03）─────────────────────────────────────────
+ *
+ * 现场：宿主（C#）那侧的事件泵以前是 `Thread.Sleep(2)` 空转 —— 每秒 500 次唤醒，
+ * 一个常驻托盘程序整夜开着笔记本，这就是白白多出来的唤醒次数与电量。
+ *
+ * 这里给一个自动重置的事件对象：`push_event` 写完就 `SetEvent`，
+ * 宿主用 `iphook_wait` 阻塞等。没有按键时**一个唤醒都没有**。
+ *
+ * 事件句柄是进程级的、懒创建：第一个 `iphook_wait` 调用时建。
+ * 用 `AtomicIsize` 存是为了让钩子回调里读它时不需要锁 —— 钩子回调里
+ * 任何锁都是自找 `LowLevelHooksTimeout`。
+ */
+static WAKE: AtomicIsize = AtomicIsize::new(0);
+
+/// 取（或建）唤醒事件。0 = 建不出来（宿主退回 Sleep 轮询）。
+fn wake_handle() -> isize {
+    let existing = WAKE.load(Ordering::Acquire);
+    if existing != 0 {
+        return existing;
+    }
+    unsafe {
+        if let Ok(h) = CreateEventW(None, false.into(), false.into(), PCWSTR::null()) {
+            let raw = h.0 as isize;
+            /* 竞态（极少）：两个线程同时进来会各建一个。收一个、关掉多余的。 */
+            return match WAKE.compare_exchange(0, raw, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => raw,
+                Err(winner) => {
+                    let _ = CloseHandle(h);
+                    winner
+                }
+            };
+        }
+    }
+    0
+}
+
+#[inline]
+fn wake_pump() {
+    let h = WAKE.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = SetEvent(HANDLE(h as *mut std::ffi::c_void));
+        }
+    }
+}
+
+/// 等一个按键事件（阻塞，直到有事件或超时）。
+///
+/// 返回：0 = 有事件（去 drain），1 = 超时，2 = 没有事件对象（宿主自己 Sleep）。
+///
+/// **只能在消费线程上调**，钩子线程永远不该阻塞在这里。
+#[no_mangle]
+pub extern "C" fn iphook_wait(timeout_ms: u32) -> u32 {
+    let h = wake_handle();
+    if h == 0 {
+        return 2;
+    }
+    let r = unsafe { WaitForSingleObject(HANDLE(h as *mut std::ffi::c_void), timeout_ms) };
+    if r == WAIT_OBJECT_0 {
+        0
+    } else {
+        1
+    }
+}
+
 #[inline]
 fn push_event(vk: u32, down: bool, level: i32, flags: u32, time_ns: u64) {
     let w = WRITE_IDX.load(Ordering::Relaxed);
@@ -146,6 +215,8 @@ fn push_event(vk: u32, down: bool, level: i32, flags: u32, time_ns: u64) {
         (*p).time_ns = time_ns;
     }
     WRITE_IDX.store(w + 1, Ordering::Release);
+    /* 发布之后再唤醒：对面看到事件时数据一定已经写好了（Release/Acquire 配对）。 */
+    wake_pump();
 }
 
 // ───────────────────── 吞键决策表（C# 下发，原生侧执行） ─────────────────────
@@ -159,6 +230,61 @@ fn push_event(vk: u32, down: bool, level: i32, flags: u32, time_ns: u64) {
 
 static SWALLOW_ENABLED: AtomicBool = AtomicBool::new(false);
 static SWALLOWED_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// 被我们吞过**按下**的键（256 位图，一个 u64 装 64 个 vk）。
+///
+/// 为什么需要：吞键表是按"当前状态"算的，层一退出就要重算，于是
+/// "按下时被吞、抬起时已经不在表里"的键会漏出一颗没有按下的抬起。
+/// 记事本无感，但开始菜单/游戏/远程桌面会当真：最典型的就是
+/// "按住 Caps 按 Win，先松 Caps 再松 Win" —— 那颗漏出去的 Win 抬起
+/// 会把开始菜单弹出来，用户看到的就是"已经吞了怎么还弹"。
+///
+/// C# 那边的 `_swallowedUp` 在原生模式下帮不上忙（原生模式下 C# 的返回值被忽略），
+/// 所以这份账必须在钩子自己手里。抬起时查一次、顺手销账。
+static SWALLOWED_DOWN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+#[inline]
+fn mark_swallowed_down(vk: u32) {
+    if vk < 256 {
+        SWALLOWED_DOWN[(vk / 64) as usize].fetch_or(1u64 << (vk % 64), Ordering::Relaxed);
+    }
+}
+
+/// 这个键的"按下"是不是被我们吞过？**顺手销账**（一颗按下只对应一颗抬起）。
+#[inline]
+fn take_swallowed_down(vk: u32) -> bool {
+    if vk >= 256 {
+        return false;
+    }
+    let w = (vk / 64) as usize;
+    let bit = 1u64 << (vk % 64);
+    SWALLOWED_DOWN[w].fetch_and(!bit, Ordering::Relaxed) & bit != 0
+}
+
+/// 最终的吞/放决定：**抬起只看"这一颗按下有没有被我们吞过"**，表只决定按下那一侧。
+///
+/// 为什么不能只信表（2026-12-02 现场，1.7.72 把键鼠卡死）：
+/// 表是按"当前修饰键状态"算的，抬起到来时状态可能已经变了。典型场景：
+/// 按住 Caps 进层 → 按住 Shift 按 A（`caps_a` 是"无修饰键时吞"，所以 A 按下放行、
+/// 前台收到 A）→ 先松 Shift 再松 A（状态回到 0，表命中）→ **A 的抬起被吞**。
+/// 前台从此认为 A 一直按着：要么一直自动重复，要么后续按键全变成 A 的组合。
+///
+/// 反过来（按下吞了、抬起没吞）也要补：层退出后表里已经没这个键了，
+/// 那颗抬起会漏给前台，前台收到一颗"没有按下的抬起"。
+#[inline]
+fn finalize_swallow(vk: u32, down: bool, level: i32, by_table: bool) -> bool {
+    if level >= 0 {
+        return by_table;      // 注入事件：should_swallow 已经一律放行
+    }
+    if down {
+        if by_table {
+            mark_swallowed_down(vk);
+        }
+        by_table
+    } else {
+        take_swallowed_down(vk)
+    }
+}
 
 /// 修饰键维度：每个 vk 一张 16 位掩码，bit N 表示"按住第 N 种修饰键组合时要吞"。
 ///
@@ -196,8 +322,33 @@ fn mods_state() -> u32 {
     s
 }
 
+/// 这个物理键位**自己**对应的修饰键状态位（0 = 不是修饰键）。
+///
+/// 用途只有一个：判断"要不要吞"时把它从当前修饰键状态里剔掉。
+/// 2026-12-02 现场：按住 Caps 进层后按 Win（层里绑的是附加菜单），
+/// 菜单弹出来了，开始菜单也跟着弹。根因是 `PHYS_MODS` 在 `should_swallow`
+/// 之前就已经把"Win 按下了"记进去，于是查表拿到的是 Ctrl/Shift/Alt/Win
+/// **含自己** 的那一态 —— 表里 `caps_win` 记的是"没有修饰键时吞"（mask 0x0001），
+/// 含自己之后状态变成 8，`0x0001 & (1<<8)` = 0，于是这一票放行了。
+/// 抬起时反过来（先清位再查表）又会被吞 —— 结果是"按下漏、抬起吞"，
+/// 系统看到一次没有按下的抬起，照样把开始菜单弹出来。
 #[inline]
-fn should_swallow(vk: u32, level: i32) -> bool {
+fn mod_self_index(bit: u32) -> u32 {
+    if bit & (MOD_LCTRL | MOD_RCTRL) != 0 {
+        1
+    } else if bit & (MOD_LSHIFT | MOD_RSHIFT) != 0 {
+        2
+    } else if bit & (MOD_LALT | MOD_RALT) != 0 {
+        4
+    } else if bit & (MOD_LWIN | MOD_RWIN) != 0 {
+        8
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn should_swallow(vk: u32, level: i32, self_bit: u32) -> bool {
     // 自己注入的一律放行：吞了会让 C# 那边的回声账本永远销不掉。
     if level >= 0 {
         return false;
@@ -207,7 +358,9 @@ fn should_swallow(vk: u32, level: i32) -> bool {
     }
     let (word, shift) = swallow_word(vk);
     let mask = (SWALLOW_MODS[word].load(Ordering::Relaxed) >> shift) & 0xFFFF;
-    mask & (1u64 << mods_state()) != 0
+    // 修饰键自己按下/抬起时，不能把它自己算进"当前按住哪些修饰键"。
+    let state = mods_state() & !mod_self_index(self_bit);
+    mask & (1u64 << state) != 0
 }
 
 // ───────────────────── 物理修饰键表 + 卡住自动释放 ─────────────────────
@@ -300,6 +453,53 @@ fn release_modifiers(mods: u32) {
             SendInput(&[inp], std::mem::size_of::<INPUT>() as i32);
         }
     }
+}
+
+/* ── Win 组合键"伪装"（K2，2026-12-03）──────────────────────────────
+ *
+ * 现象：把 `Win+X` 这类组合吞掉之后，用户松手时**开始菜单还是弹出来了**。
+ *
+ * 根因：系统判断"这一下 Win 是不是单按"看的是 Win 按下期间有没有被别的键修饰过。
+ * 我们把 `X` 吞掉了，系统那边就是"只按了 Win、然后松开" —— 于是照单按处理。
+ * AutoHotkey 的解法（`hook.cpp:2024-2056` 的 `sDisguiseNextMenu`）是：
+ * 在 `CallNextHookEx` **之前**注入一次 Ctrl 按下+抬起，让系统认为 Win 被修饰过。
+ * 它有一段注释专门说"必须在 CallNextHookEx 之前注入才有效"。
+ *
+ * 这里照做，但加两道闸：
+ *   · 只在**真的吞掉了一颗键、且当前有 Win 按着**时才做；
+ *   · 250ms 内只做一次 —— 按住不放会自动重复发 down，每次都注入就是每秒几百个
+ *     假 Ctrl，前台程序会看到一串莫名其妙的修饰键事件。
+ */
+static DISGUISE: AtomicBool = AtomicBool::new(false);
+static LAST_DISGUISE_MS: AtomicU64 = AtomicU64::new(0);
+
+fn disguise_win_combo() {
+    let now_ms = now_ns() / 1_000_000;
+    let last = LAST_DISGUISE_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(last) < 250 {
+        return;
+    }
+    LAST_DISGUISE_MS.store(now_ms, Ordering::Relaxed);
+
+    let mut down = INPUT::default();
+    down.r#type = INPUT_KEYBOARD;
+    down.Anonymous.ki = KEYBDINPUT {
+        wVk: VIRTUAL_KEY(0x11), // VK_CONTROL
+        dwExtraInfo: INJECTION_TAG as usize,
+        ..Default::default()
+    };
+    let mut up = down;
+    up.Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
+
+    unsafe {
+        /* 一次 SendInput 发两条：中间不会被别的输入插进来。 */
+        SendInput(&[down, up], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn iphook_disguise_enabled(on: i32) {
+    DISGUISE.store(on != 0, Ordering::Relaxed);
 }
 
 fn watchdog_body() {
@@ -424,13 +624,16 @@ unsafe extern "system" fn ll_keyboard(code: i32, wparam: WPARAM, lparam: LPARAM)
             /* 物理修饰键表：只认非注入事件。注入来的 Ctrl/Alt 不代表人的手按着。
              * 中立 VK_SHIFT/CONTROL/MENU 先按扫描码归一成左右键（见 normalize_vk），
              * 否则部分驱动/远程桌面下修饰键状态永远记不到。 */
+            /* 这一键**自己**的修饰键位：查吞键表时要把它从"当前按住哪些修饰键"里剔掉。
+             * 不剔的话，Win/Ctrl/Alt 这些键在层里永远吞不掉（见 mod_self_index）。 */
+            let self_bit = mod_bit(normalize_vk(kb.vkCode, kb.scanCode, extended));
+
             if level < 0 {
-                let bit = mod_bit(normalize_vk(kb.vkCode, kb.scanCode, extended));
-                if bit != 0 {
+                if self_bit != 0 {
                     if down {
-                        PHYS_MODS.fetch_or(bit, Ordering::Relaxed);
+                        PHYS_MODS.fetch_or(self_bit, Ordering::Relaxed);
                     } else {
-                        PHYS_MODS.fetch_and(!bit, Ordering::Relaxed);
+                        PHYS_MODS.fetch_and(!self_bit, Ordering::Relaxed);
                     }
                 }
                 LAST_ACTIVITY_NS.store(t0, Ordering::Relaxed);
@@ -458,9 +661,21 @@ unsafe extern "system" fn ll_keyboard(code: i32, wparam: WPARAM, lparam: LPARAM)
              * 先算出来再入队 —— 入队那条记录要带上"这次吞没吞"，
              * 否则 `--trace` 只能看到按键、看不到按键被谁吃掉了，
              * 而"按了没反应"最需要的恰恰是这一位。 */
-            swallow = should_swallow(vk_for_swallow, level);
+            swallow = should_swallow(vk_for_swallow, level, self_bit);
+            swallow = finalize_swallow(vk_for_swallow, down, level, swallow);
             if swallow {
                 SWALLOWED_COUNT.fetch_add(1, Ordering::Relaxed);
+
+                /* K2：吞掉的是 Win 组合键 → 补一次 Ctrl 伪装，别让开始菜单弹出来。
+                 * `self_bit == 0` = 这颗键本身不是修饰键（Win 按下/抬起不走这条路，
+                 * 那条由 C# 的层逻辑自己处理）。必须在返回吞之前做，见函数注释。 */
+                if down
+                    && self_bit == 0
+                    && DISGUISE.load(Ordering::Relaxed)
+                    && (PHYS_MODS.load(Ordering::Relaxed) & (MOD_LWIN | MOD_RWIN)) != 0
+                {
+                    disguise_win_combo();
+                }
             }
 
             /* 入队给 C# 消费。**即使这一条要被吞掉也要入队** ——
@@ -495,6 +710,14 @@ const WM_APP_STRIP: u32 = 0x8000 + 2;
 
 fn install_hook() -> Option<windows::Win32::UI::WindowsAndMessaging::HHOOK> {
     unsafe {
+        /* 重装（含看门狗修复性重装）时把"按下被吞"的账清掉。
+         *
+         * 重装前后很可能有按键正处于按下状态，而它那一颗抬起在钩子缺席时已经丢了 ——
+         * 账留着就会在**下一次**抬起时误吞（前台认为键一直按着）。
+         * 清掉之后最坏是漏一颗"没有按下的抬起"，比卡住键盘好得多。 */
+        for w in SWALLOWED_DOWN.iter() {
+            w.store(0, Ordering::Relaxed);
+        }
         let hmod = GetModuleHandleW(None).unwrap_or_default();
         match SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard), Some(HINSTANCE(hmod.0)), 0) {
             Ok(h) => Some(h),
@@ -927,6 +1150,9 @@ pub extern "C" fn iphook_swallow_clear() {
     for w in SWALLOW_MODS.iter() {
         w.store(0, Ordering::Relaxed);
     }
+    for w in SWALLOWED_DOWN.iter() {
+        w.store(0, Ordering::Relaxed);
+    }
     SWALLOW_ENABLED.store(false, Ordering::Relaxed);
 }
 
@@ -1016,6 +1242,77 @@ mod tests {
         assert_eq!((SWALLOW_MODS[w2].load(Ordering::Relaxed) >> sh2) & 0xFFFF, 0xFFFF);
         let (w3, sh3) = swallow_word(0x41);
         assert_eq!((SWALLOW_MODS[w3].load(Ordering::Relaxed) >> sh3) & 0xFFFF, 1);
+        iphook_swallow_clear();
+    }
+
+    /// 2026-12-02 现场：按住 Caps 进层后按 Win（层里绑的是附加菜单），
+    /// 附加菜单弹了，开始菜单也跟着弹。
+    ///
+    /// 根因：钩子在查吞键表**之前**就把"Win 按下了"记进了 PHYS_MODS，
+    /// 于是 `caps_win`（mask 0x0001 = 没有修饰键时吞）查到的状态是 8，
+    /// `0x0001 & (1<<8)` = 0 → 放行。抬起时反过来先清位再查表 → 又被吞。
+    /// "按下漏、抬起吞"在系统看来就是一次真实释放，开始菜单照样弹。
+    #[test]
+    fn modifier_key_swallows_itself() {
+        iphook_swallow_clear();
+        iphook_swallow_enabled(1);
+        iphook_swallow_set_mods(0x5B, 0x0001); // caps_win
+
+        // 按下：物理表已经把自己记上了
+        PHYS_MODS.store(MOD_LWIN, Ordering::Relaxed);
+        assert!(should_swallow(0x5B, -1, MOD_LWIN), "Win 按下必须被吞");
+
+        // 抬起：物理表已经把自己清掉
+        PHYS_MODS.store(0, Ordering::Relaxed);
+        assert!(should_swallow(0x5B, -1, MOD_LWIN), "Win 抬起也必须被吞");
+
+        // 别的修饰键一起按着 = 另一个组合，不该吞
+        PHYS_MODS.store(MOD_LWIN | MOD_LCTRL, Ordering::Relaxed);
+        assert!(!should_swallow(0x5B, -1, MOD_LWIN), "Ctrl+Win 是另一个组合");
+        PHYS_MODS.store(0, Ordering::Relaxed);
+
+        // 非修饰键不受影响：caps_shift_a 在按住 Shift 时仍然要吞
+        iphook_swallow_set_mods(0x41, 0x0004);
+        PHYS_MODS.store(MOD_LSHIFT, Ordering::Relaxed);
+        assert!(should_swallow(0x41, -1, 0), "Shift+A 命中 caps_shift_a");
+        PHYS_MODS.store(0, Ordering::Relaxed);
+        iphook_swallow_clear();
+    }
+
+    /// 按下被吞过的键，抬起也要吞 —— 就算那会儿层已经退出、表里已经没有它。
+    #[test]
+    fn swallowed_down_is_sticky_for_its_up() {
+        iphook_swallow_clear();
+        assert!(!take_swallowed_down(0x5B));
+        mark_swallowed_down(0x5B);
+        assert!(take_swallowed_down(0x5B));
+        assert!(!take_swallowed_down(0x5B), "一颗按下只对应一颗抬起");
+        // 邻居不能被牵连
+        mark_swallowed_down(0x5C);
+        assert!(!take_swallowed_down(0x5B));
+        assert!(take_swallowed_down(0x5C));
+        iphook_swallow_clear();
+    }
+
+    /// 1.7.72 把键鼠卡死的现场：
+    /// 按住 Shift 按 A（`caps_a` 只吞"无修饰键"那一态，所以 A 的按下被放行），
+    /// 先松 Shift 再松 A —— 抬起到来时状态回到 0，表命中，于是**抬起被吞**，
+    /// 前台从此认为 A 一直按着（一直重复 / 后续按键全变成 A 的组合）。
+    #[test]
+    fn up_is_swallowed_only_if_down_was() {
+        iphook_swallow_clear();
+
+        // 按下：表说放行（Shift 还按着）
+        assert!(!finalize_swallow(0x41, true, -1, false), "按下放行就该真的放行");
+        // 抬起：表说吞（Shift 已经松开）—— 但按下没吞过，必须放行
+        assert!(!finalize_swallow(0x41, false, -1, true), "没吞过按下，绝不吞抬起");
+
+        // 按下吞过 → 抬起也吞
+        assert!(finalize_swallow(0x41, true, -1, true));
+        assert!(finalize_swallow(0x41, false, -1, false), "按下吞过，抬起必须补吞");
+
+        // 注入事件照表走（should_swallow 对注入一律 false）
+        assert!(!finalize_swallow(0x41, false, 0, false));
         iphook_swallow_clear();
     }
 }

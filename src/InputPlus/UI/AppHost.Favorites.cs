@@ -38,7 +38,13 @@ public sealed partial class AppHost
         Task<ForegroundFileResult>? openFileTask = null;
         if (target.Source is FavoriteSource.Application or FavoriteSource.Unknown or FavoriteSource.Browser)
         {
-            try { openFileTask = ForegroundFiles.GetOrRefreshAsync(); }
+            /* ★ v1.7.79：这条**绝不能在界面线程上发起**。
+             * `GetOrRefreshAsync()` 要抢一把和后台扫描共用的锁，而扫描那半边在锁里做
+             * File.Exists（网络盘掉线 = 十几秒）。v1.7.39 给「打开文件所在位置」修过
+             * 同一个坑，收藏这条漏了 —— 点星标的那一刻界面线程卡住，对话框要等十几秒
+             * 才出来，用户看到的就是"点收藏卡住"。
+             * 丢进线程池：失败也只影响"顺手收那个文件"这条附加信息，不影响主流程。 */
+            try { openFileTask = Task.Run(() => ForegroundFiles.GetOrRefreshAsync()); }
             catch (Exception ex) { CoreLog.Swallow(ex, "收藏：发起识别"); }
         }
 
@@ -77,6 +83,13 @@ public sealed partial class AppHost
                 }
 
                 bool ok = win.ShowDialog() == true;
+
+                /* 对话框关掉顺手回收：它自己会加载图标（favicon / shell 图标）
+                 * 与一套新的字体度量，属于"贵但偶发"的窗口 ——
+                 * 和手势覆盖层、文件对话框浮层走同一个收尾（见 MemoryTrimmer）。 */
+                try { Core.Memory.MemoryTrimmer.AfterHeavyWindowClosed("收藏对话框"); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "收藏：关窗后回收内存"); }
+
                 if (!ok) return;
 
                 /* 用户走的是"顺手收那个文件"这条 —— 和菜单那条入口完全同一条落地路径。 */

@@ -553,8 +553,17 @@ public sealed partial class HotkeyEngine
     /// 保守的那条底线没变：被引擎吞掉的键（触发键/手势/替换层/改键/层内）
     /// 仍然不参与拼接 —— 只是从"清空"改成了"标记不可信"。
     /// </summary>
+    /// <param name="spaceSwallowedByTable">
+    /// **这一颗空格在 C# 看到它之前**就已经被原生吞键表吞掉了（见 HotkeyEngine.SpaceArm.cs）。
+    ///
+    /// 为什么必须由调用方传进来、不能在这里读 <c>_snippetSpaceArmed</c>：
+    /// 原生泵拿到的事件是**已经发生完**的（Rust 侧先查表吞/放，再入队给 C#），
+    /// 而这个函数里会做一些可能 disarm 的事（换焦点会清缓冲并撤掉预装）。
+    /// 用"此刻的 armed"去判"刚才那一下吞没吞"，正好会在换窗口那一次判错，
+    /// 于是那颗空格被吞掉却没人补发 —— 用户打不出空格。
+    /// </param>
     /// <returns>true = 这次按键已被片段展开消费，调用方应吞掉它。</returns>
-    private bool ObserveSnippet(AppSettings s, int vk)
+    private bool ObserveSnippet(AppSettings s, int vk, bool spaceSwallowedByTable)
     {
         /* ① 一条别名都没配：立刻返回。
          *
@@ -564,6 +573,7 @@ public sealed partial class HotkeyEngine
         if (all == null || all.Count == 0)
         {
             _snippetBuffer.Reset();
+            DisarmSnippetSpace("没有任何别名配置");
             return false;
         }
 
@@ -578,6 +588,7 @@ public sealed partial class HotkeyEngine
         if (list.Count == 0)
         {
             _snippetBuffer.Reset();
+            DisarmSnippetSpace("没有符合前缀的别名");
             return false;
         }
 
@@ -603,6 +614,7 @@ public sealed partial class HotkeyEngine
         if (vk is 0x08 or 0x2E && IsImeComposing(vk))
         {
             _snippetBuffer.MarkUntrusted();
+            DisarmSnippetSpace("组字中的编辑键（缓冲已不可信）");
             return false;
         }
 
@@ -635,19 +647,29 @@ public sealed partial class HotkeyEngine
                 _mirrorLatchGen = genBefore;
                 TextMirrorReadsForTest++;
                 if (TextMirror.TryReadTail(SnippetMatcher.MaxBuffer, out string mirror) && mirror.Length > 0)
+                {
                     ApplyMirror(list, SnippetMatcher.Trim(mirror));
+                    /* 回读是**权威**的：缓冲被换成控件里的真实文本之后，
+                     * "下一颗空格要不要预装吞掉"必须按新内容重算 —— 否则会出现
+                     * "arm 是按旧缓冲装的、展开判定却按新缓冲命中"的错位。 */
+                    RefreshSnippetSpaceArming(s, list, opt);
+                }
             }
         }
 
         /* ⑤ 空格触发：打完触发词**再按空格**才替换（默认）。 */
         if (opt.ExpandOnSpace && vk == 0x20)
         {
+            /* ★ 2026-12-03（v2）：这一颗空格**已经**被原生吞键表处置过了（见 SpaceArm）。
+             * 下面所有分支都要回答同一个问题："既然它没落屏，我该展开、还是把它还回去"。 */
+            bool spaceSwallowed = spaceSwallowedByTable;
+
             var ready = SnippetMatcher.MatchSpan(list, _snippetBuffer.Snapshot(), ForegroundProcess);
             if (SnippetDebugOn)
             {
                 CoreLog.Info($"[片段DBG] 空格判定：buf=[{_snippetBuffer.Snapshot()}] trusted={_snippetBuffer.Trusted} " +
                              $"命中={(ready == null ? "null" : ready.Value.Snippet.Trigger)} " +
-                             $"删除数={(ready == null ? -1 : ready.Value.ConsumedLength)}");
+                             $"删除数={(ready == null ? -1 : ready.Value.ConsumedLength)} armed={spaceSwallowed}");
             }
             bool fromImeComposition = false;
             if (ready == null && physicalBeforeMirror.Length > 0)
@@ -665,11 +687,18 @@ public sealed partial class HotkeyEngine
 
             if (ready == null)
             {
+                /* ★ 2026-12-03（v2）：armed 却没用上，那颗空格**必须还回去**。
+                 *
+                 * 具体补发在 `OnKeyEventCore` 的外框里做（"返回 false ⇒ 没认领 ⇒ 补一颗"），
+                 * 不在这里做 —— 补发点只允许有一个，散在各处就一定会漏掉某条早退路径，
+                 * 而漏掉的表现是"空格失灵"。这里只负责把预装撤掉。 */
+                DisarmSnippetSpace("预装后按了空格，但缓冲区没有命中");
+
                 /* 空格是硬边界：这句话到此为止，下一个 token 从零开始。
                  * 以前这里只是清空，现在同样是清空 —— 但清空之后
                  * 下次判定会先回读控件文本，所以"屏幕上有、缓冲里没有"也不会漏。 */
                 _snippetBuffer.Reset();
-                return false;               // 没命中 → 空格照常输入
+                return false;               // 没命中 → 空格照常输入（外框会补发）
             }
 
             /* ★ 2026-11-30：纯 ASCII 触发词的"退路"放在下面 give-up 分支里（不在这里提前劫持）。
@@ -697,6 +726,23 @@ public sealed partial class HotkeyEngine
                              || CompositionCarriesTrigger(composition, ready.Value.Snippet)
                              || SnippetLooksSwallowedByIme(ready.Value.Snippet);
 
+            /* ★ 2026-12-03（v2）：命中但**没有预装**（armed 缺失），在原生模式下意味着
+             * 那颗空格已经落到前台了。这不是常态 —— arm 与这里的判定用的是同一个判据
+             * （`SnippetMatcher.MatchSpan`），而且 arm 在每个字符/退格/回读之后都会重算。
+             * 可能是：设置刚被重载、预装下发失败、或者命中来自回读文本而物理缓冲没命中。
+             *
+             * 这时**照旧展开**（用户要的是内容），但删除数仍然只到 consumedLength ——
+             * 屏幕末尾可能留下一个空格。留一条 Warn 让现场可查，
+             * 绝不为了抹掉那个空格去多删一个字符（那正是上一版的错）。 */
+            if (!spaceSwallowed && !SwallowEffective)
+            {
+                CoreLog.Warn($"[片段] 命中 {ready.Value.Snippet.Trigger} 但空格没有预装（原生模式）—— " +
+                             $"这次展开后可能留下一个空格；删除数仍按 consumed={ready.Value.ConsumedLength}（不多删正文）");
+            }
+
+            /* 预装的使命到此结束：命中就展开，下一颗空格重新从零判断。 */
+            DisarmSnippetSpace("预装后按了空格且命中，交给展开");
+
             if (composing && !CanHandleImeComposition())
             {
                 /* 读不到控件文本、也没有 IMM 上下文：精确路径（取消组字 + 只回删前缀）
@@ -716,19 +762,22 @@ public sealed partial class HotkeyEngine
                         CoreLog.Info($"[片段DBG] 组字处理不了 + ASCII 触发词（{ready.Value.Snippet.Trigger}）" +
                                      $"→ 退回 v1.5.8.1：回删 {ready.Value.ConsumedLength} 再打内容");
                     _snippetBuffer.Reset();
-                    ExpandSnippet(ready.Value);       // composing=false，与 v1.5.8.1 逐字一致
-                    return true;                      // 吞掉这次空格
+                    ExpandSnippet(ready.Value, spaceSwallowedByTable: spaceSwallowed);   // composing=false，与 v1.5.8.1 一致
+                    return true;                      // 吞掉这次空格（原生模式下由预装表执行）
                 }
 
                 if (SnippetDebugOn)
-                    CoreLog.Info($"[片段DBG] 组字且无可用手段（{ForegroundProcess ?? "-"}）→ 不吞空格，放弃展开");
+                    CoreLog.Info($"[片段DBG] 组字且无可用手段（{ForegroundProcess ?? "-"}）→ 放弃展开");
                 _snippetBuffer.Reset();
+
+                /* 放弃展开 = 这一颗空格我们不要了：返回 false，外框会把它补发给前台
+                 * （输入法因此仍能收到那一下提交，用户的组字串不会挂在半空）。 */
                 return false;
             }
 
             if (SnippetDebugOn && composing)
                 CoreLog.Info($"[片段DBG] 空格命中且组字串=[{composition}] → 取消组字（IMM32）后展开");
-            ExpandSnippet(ready.Value, composing, composition.Length);
+            ExpandSnippet(ready.Value, composing, composition.Length, spaceSwallowedByTable: spaceSwallowed);
             return true;                    // 通知调用方把这次空格吞掉
         }
 
@@ -764,8 +813,19 @@ public sealed partial class HotkeyEngine
         }
 
         /* ⑦ 编辑键：删就真的删，移就只移 —— 都不清空缓冲。 */
-        if (vk == 0x08) { _snippetBuffer.Apply(TextEventKind.DeleteBack); return false; }
-        if (vk == 0x2E) { _snippetBuffer.Apply(TextEventKind.DeleteForward); return false; }
+        if (vk == 0x08)
+        {
+            _snippetBuffer.Apply(TextEventKind.DeleteBack);
+            /* 退格会改变尾部 → "下一颗空格要不要预装吞掉"必须跟着变（见 SpaceArm）。 */
+            RefreshSnippetSpaceArming(s, list, opt);
+            return false;
+        }
+        if (vk == 0x2E)
+        {
+            _snippetBuffer.Apply(TextEventKind.DeleteForward);
+            RefreshSnippetSpaceArming(s, list, opt);
+            return false;
+        }
 
         switch (vk)
         {
@@ -787,6 +847,13 @@ public sealed partial class HotkeyEngine
         }
 
         _snippetBuffer.Apply(TextEventKind.Insert, ch.Value);
+
+        /* ★ 2026-12-03（v2）：每打进一个可打印字符就重算"下一颗空格要不要预装吞掉"。
+         *
+         * 这是新机制的核心：不再猜"那颗空格上不上屏"，而是让它在原生层**根本不落屏**
+         * （见 HotkeyEngine.SpaceArm.cs）。命中的那一刻就是 arm 的时刻 ——
+         * 用户在 `;ipdv` 之后按空格，那一下在 C# 看到事件之前就已经被吞了。 */
+        RefreshSnippetSpaceArming(s, list, opt);
 
         /* ⚠ 这里**不碰**用户的输入语言。
          *
@@ -837,9 +904,8 @@ public sealed partial class HotkeyEngine
     /// </summary>
     private void ApplyMirror(List<Snippet> list, string mirror)
     {
-        /* 读回来的是窗口标题（Chromium/Electron 的 hwndFocus 就是顶层窗口）：
-         * 这不是用户打的字，灌进缓冲只会把一份对的缓冲冲坏。 */
-        if (TextMirror.LooksLikeWindowTitle(mirror)) return;
+        /* 窗口标题已经被 TextMirror.TryReadTail 在出口拦掉了（读回标题 = 读不到），
+         * 所以走到这里的 mirror 一定是正文。 */
 
         /* 什么时候"读到的就是真理"：
          *   · 缓冲是空的 —— 没有别的可依据；
@@ -964,6 +1030,12 @@ public sealed partial class HotkeyEngine
                 CoreLog.Info($"[片段DBG] 换输入框 {_snippetFocusHwnd}(顶层 {_snippetFocusRoot}) " +
                              $"→ {focus}(顶层 {root})，清空片段缓冲");
             _snippetBuffer.Reset();
+
+            /* ★ 2026-12-03（v2）：换控件 = 换了一段正文，刚预装的那颗空格不该再替旧缓冲挨刀。
+             * 漏了这一条的表现：在 A 框打完 `;ipdv`、点到 B 框、按空格 → 空格被原生层吞掉、
+             * 而缓冲区已经清空 ⇒ 不命中 ⇒ 走"补发"那条路（能救回来，但多一次注入；
+             * 更糟的是如果补发也失败，用户在 B 框里就打不出空格了）。 */
+            DisarmSnippetSpace("换输入框");
         }
 
         _snippetFocusHwnd = focus;
@@ -1146,6 +1218,71 @@ public sealed partial class HotkeyEngine
         }
     }
 
+    /// <summary>IME_CMODE_NATIVE：输入法处于中文（本地语言）模式。</summary>
+    private const uint CmodeNative = 0x0001;
+
+    /// <summary>
+    /// 前台焦点的输入法是不是在**中文模式**（1 = 是、0 = 英数模式、-1 = 读不到）。
+    ///
+    /// 只用于**诊断**，不参与任何判定 —— 这一点很重要，别拿它去决定"删几个"：
+    ///   · 它能回答一个我们至今只能靠猜的问题：`组字=False` 的那一次展开，
+    ///     屏幕上到底是 `;ipdv`（字母上屏了），还是只有 `；` + 输入法里的拼音。
+    ///     后者意味着那 5 下退格被输入法当成"删拼音"吃掉了，
+    ///     触发符号留在屏幕上 —— 与"少发了一次退格"在日志里长得一模一样。
+    ///   · 但它**不是**"有组字串"的证据：搜狗等输入法的中/英切换是输入法内部的，
+    ///     处在中文模式时字母照样可能直接上屏。拿它当判定依据会删错。
+    ///
+    /// 为什么读得到：Chromium / TSF 程序里 `ImmGetCompositionString(GCS_COMPSTR)`
+    /// 是空的（组字串不在输入上下文里），但**转换模式**在同一个上下文里始终可读。
+    /// </summary>
+    private static int ImeNativeMode()
+    {
+        IntPtr fg = IntPtr.Zero;
+        IntPtr focus = IntPtr.Zero;
+        try
+        {
+            fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return -1;
+
+            uint tid = GetWindowThreadProcessId(fg, out _);
+            if (tid != 0)
+            {
+                var info = new GUITHREADINFO
+                {
+                    cbSize = System.Runtime.InteropServices.Marshal.SizeOf<GUITHREADINFO>(),
+                };
+                if (GetGUIThreadInfo(tid, ref info)) focus = info.hwndFocus;
+            }
+
+            int onFocus = NativeModeOn(focus);
+            if (onFocus >= 0) return onFocus;
+            return focus != fg ? NativeModeOn(fg) : -1;
+        }
+        catch { return -1; }
+    }
+
+    private static int NativeModeOn(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return -1;
+
+        IntPtr imc = IntPtr.Zero;
+        try
+        {
+            imc = ImmGetContext(hwnd);
+            if (imc == IntPtr.Zero) return -1;
+            if (!ImmGetConversionStatus(imc, out uint conversion, out _)) return -1;
+            return (conversion & CmodeNative) != 0 ? 1 : 0;
+        }
+        catch { return -1; }
+        finally
+        {
+            if (imc != IntPtr.Zero)
+            {
+                try { ImmReleaseContext(hwnd, imc); } catch { /* 释放失败不影响判定 */ }
+            }
+        }
+    }
+
     /// <summary>
     /// 组字串里是不是正在拼这条触发词 —— 也就是"触发词的字母还没上屏"。
     ///
@@ -1155,8 +1292,12 @@ public sealed partial class HotkeyEngine
     /// </summary>
     private static bool CompositionCarriesTrigger(string composition, Snippet hit)
     {
-        string f = SnippetMatcher.Fold(SnippetMatcher.Trim(composition));
-        string t = SnippetMatcher.Fold(hit.Trigger ?? "");
+        /* 大小写不敏感（2026-12-03）：`;IPDV` 打出来时组字串里是 `ipdv`，
+         * 而旧写法按 Ordinal 比，`;IPDV`.EndsWith("ipdv") 是 false ——
+         * 于是"字母还在输入法里"这件事认不出来，展开时按 5 个字符去删，
+         * 删掉的是拼音，屏幕上的触发符号留了下来。 */
+        string f = SnippetMatcher.LowerAscii(SnippetMatcher.Fold(SnippetMatcher.Trim(composition)));
+        string t = SnippetMatcher.LowerAscii(SnippetMatcher.Fold(hit.Trigger ?? ""));
         if (f.Length == 0 || t.Length == 0) return false;
         return t.EndsWith(f, StringComparison.Ordinal) || f.Contains(t);
     }
@@ -1319,9 +1460,8 @@ public sealed partial class HotkeyEngine
             if (!TextMirror.TryReadTail(SnippetMatcher.MaxBuffer, out string tail) || tail.Length == 0)
                 return false;
 
-            /* 标题栏文字不是"屏幕上的正文"：拿它判"触发词没上屏"会把
-             * 一次正常的展开误判成组字，最后只删 1 个字（`;ipdv` 留在原地）。 */
-            if (TextMirror.LooksLikeWindowTitle(tail)) return false;
+            /* 标题栏文字不是"屏幕上的正文"（`TryReadTail` 已经拦掉了），
+             * 拿它判"触发词没上屏"会把一次正常的展开误判成组字。 */
 
             string foldedTail = SnippetMatcher.Fold(SnippetMatcher.Trim(tail));
             string foldedTrigger = SnippetMatcher.Fold(trigger);
@@ -1398,8 +1538,7 @@ public sealed partial class HotkeyEngine
         try
         {
             return TextMirror.TryReadTail(SnippetMatcher.MaxBuffer, out string tail)
-                   && tail.Length > 0
-                   && !TextMirror.LooksLikeWindowTitle(tail);
+                   && tail.Length > 0;
         }
         catch { return false; }
     }

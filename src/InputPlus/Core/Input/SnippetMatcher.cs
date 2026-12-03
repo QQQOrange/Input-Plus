@@ -15,8 +15,17 @@ namespace InputPlus.Core.Input;
 ///      于是 `email` 不会在 `myemail` 里被触发；
 ///   ② 只认**非字母数字开头**的触发词（`;mail`、`/sig`）——
 ///      正常打字几乎不会出现这种前缀；
-///   ③ 完全大小写敏感 —— `;Mail` 和 `;mail` 是两条不同的片段，
-///      避免用户以为自己只配了一条。
+///   ③ 字母大小写**不**敏感（2026-12-03 起）—— `;IPDV` 能触发 `;ipdv`。
+///
+///      ⚠ 这一条是**行为变更，不是修回退**。从 4.5.41 初版到 2026-12-03，
+///      这里一直是"完全大小写敏感"（原注释写的是「`;Mail` 和 `;mail` 是两条不同的片段」，
+///      `git log -S "OrdinalIgnoreCase" -- SnippetMatcher.cs` 在该文件历史上零命中）。
+///      用户现在要求"大写也能触发"，所以语义改成不敏感；为了不把老配置里
+///      真的并存的大小写两条变成"看运气"，同时定下取舍顺序（见 <see cref="MatchSpan"/>）：
+///        · 最长优先（更具体的触发词赢）；
+///        · 等长时**大小写完全一致**的那条优先；
+///        · 仍然并列 → 配置列表里靠前的。
+///      长度不受影响（ASCII 大小写折叠是 1:1），所以"删几个字符"的算法一个字都没动。
 /// </summary>
 public static class SnippetMatcher
 {
@@ -156,6 +165,48 @@ public static class SnippetMatcher
     }
 
     /// <summary>
+    /// 只把 ASCII 大写字母折成小写，**别的字符一个都不碰**。
+    ///
+    /// 为什么不直接把大小写不敏感塞进 <see cref="Fold(char)"/>：
+    /// Fold 同时被前缀判定、显示、以及 `<see cref="Fold(string)"/>` 的长度假设用着
+    /// （`ConsumedLength` 就是它的长度）。在那里改语义会波及其他三条路径，
+    /// 而这件需求只是"比较时不分大小写" —— 所以单独一个函数，只在比较处用。
+    ///
+    /// 只做 ASCII：`Ä`/`ä`、`İ`/`i` 这类要按文化规则折，折不好反而会把
+    /// 两条本来不同的触发词并成一条；触发词的前缀必须是半角符号，
+    /// 实际会走到这里的只有 `[A-Za-z]`。
+    /// </summary>
+    public static char LowerAscii(char c) => c is >= 'A' and <= 'Z' ? (char)(c + 32) : c;
+
+    /// <summary>整串 ASCII 小写（见 <see cref="LowerAscii(char)"/>）。长度恒等于入参长度。</summary>
+    public static string LowerAscii(string? s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        var sb = new System.Text.StringBuilder(s.Length);
+        foreach (char c in s) sb.Append(LowerAscii(c));
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 触发词的**判重键**：全角折叠 + ASCII 小写。
+    ///
+    /// 这个键只能用来判"是不是同一条触发词"，**不能**用来显示或算长度以外的运算。
+    /// 匹配层和"新建别名时判撞名"必须用同一个键，否则会漂移成两套判据 ——
+    /// 那种漂移的表现是"界面允许你建这条，但打出来永远命中另一条"（死条目）。
+    /// </summary>
+    public static string TriggerKey(string? trigger) => LowerAscii(Fold(trigger));
+
+    /// <summary>
+    /// 两条触发词算不算"同一条"（对用户来说是同一个输入）。
+    ///
+    /// 2026-12-03 起匹配层大小写不敏感，所以 `;mail` 与 `;Mail` 在**输入上等价**：
+    /// 同时存在时只有一条能命中（等长取"大小写完全一致"的那条，见 MatchSpan）。
+    /// 因此判撞名也必须用这个函数 —— 否则界面会允许创建一条永远轮不到的别名。
+    /// </summary>
+    public static bool SameTrigger(string? a, string? b)
+        => string.Equals(TriggerKey(a), TriggerKey(b), StringComparison.Ordinal);
+
+    /// <summary>
     /// 触发词是否以任一前缀开头（折叠后比较）。
     /// 前缀列表为空 = 没配前缀，任何触发词都算通过。
     /// </summary>
@@ -228,16 +279,25 @@ public static class SnippetMatcher
     /// <see cref="SnippetMatch.ConsumedLength"/> 取的是折叠后触发词的长度。
     /// 折叠是 1:1 的（见 <see cref="Fold(char)"/>），所以它恒等于 `Trigger.Length`，
     /// 精确匹配时删除数与改造前完全一致 —— 这是 R3 的来源。
+    ///
+    /// ★ 2026-12-03 起匹配本身**不分大小写**（`;IPDV` 命中 `;ipdv`）。
+    /// ASCII 大小写折叠同样是 1:1，长度不变，所以"删几个字符"的算法不受影响。
     /// </summary>
     public static SnippetMatch? MatchSpan(IEnumerable<Snippet>? snippets, string buffer, string? process)
     {
         if (snippets == null || string.IsNullOrEmpty(buffer)) return null;
 
         Snippet? best = null;
+        int bestLen = 0;
+        bool bestExact = false;
 
         /* 缓冲区里是**物理键**折出来的字符，触发词是用户按屏上字符写的，
-         * 两边都折一遍才能对上（中文输入法里 `、` 与 `\` 是同一个键）。 */
+         * 两边都折一遍才能对上（中文输入法里 `、` 与 `\` 是同一个键）。
+         *
+         * 比大小写不敏感用的是**另一份** ASCII 小写形式（<see cref="LowerAscii(string)"/>），
+         * 不动 `folded` 本身 —— 下面判"大小写完全一致"要拿原始大小写来比。 */
         string folded = Fold(buffer);
+        string lower = LowerAscii(folded);
 
         foreach (var s in snippets)
         {
@@ -246,7 +306,7 @@ public static class SnippetMatcher
 
             string ft = Fold(s.Trigger);
             if (ft.Length == 0) continue;
-            if (!folded.EndsWith(ft, StringComparison.Ordinal)) continue;
+            if (!lower.EndsWith(LowerAscii(ft), StringComparison.Ordinal)) continue;
 
             int start = folded.Length - ft.Length;
             /* 词边界：触发词左边紧挨着字母/数字就**不算**（"my;mail" 是在一个词中间，
@@ -257,10 +317,60 @@ public static class SnippetMatcher
              * （见 HotkeyEngine.NoteSnippetFocus），而不是放宽这里的判据。 */
             if (start > 0 && IsWordChar(folded[start - 1])) continue;
 
-            // 多个触发词同时命中时取最长的（更具体的优先）
-            if (best == null || s.Trigger.Length > best.Trigger.Length) best = s;
+            /* 这一条是不是"大小写完全一致"（只影响等长候选之间的取舍）。 */
+            bool exact = string.CompareOrdinal(folded, start, ft, 0, ft.Length) == 0;
+
+            /* 取舍顺序（2026-12-03 改成大小写不敏感之后必须有这一条，否则
+             * 同时配了 `;mail` 与 `;Mail` 的用户会看到"谁能命中看运气"）：
+             *   ① 更长的触发词优先（`;mail` 比 `;m` 具体）；
+             *   ② 等长时**大小写完全一致**的那条优先 —— 用户怎么写的就命中哪条，
+             *      结果可预测，而且老配置里并存的大小写两条仍然各自可达；
+             *   ③ 仍然并列 → 列表里靠前的（配置顺序就是用户的心智顺序）。
+             * 不写随机/哈希顺序的任何依赖：同一份配置每次必须给出同一个答案。 */
+            bool better;
+            if (best == null) better = true;
+            else if (ft.Length != bestLen) better = ft.Length > bestLen;
+            else if (exact != bestExact) better = exact;
+            else better = false;                 // 同级并列：保留先遇到的那条
+
+            if (better)
+            {
+                best = s;
+                bestLen = ft.Length;
+                bestExact = exact;
+            }
         }
+
+        /* 删除数 = 折叠后触发词的长度。折叠与 ASCII 大小写折叠都是 1:1 的
+         * （见 Fold(char) / LowerAscii(char)），所以它恒等于屏幕上真实字符数 ——
+         * 大小写不敏感**没有**改变"删几个字符"。 */
         return best == null ? null : new SnippetMatch(best, Fold(best.Trigger).Length);
+    }
+
+    /// <summary>
+    /// 尾巴上"确实看得见的触发词"有几个字符：取触发词最长的、又是尾巴后缀的那个前缀
+    /// （0 = 尾巴根本没有触发词的一部分）。
+    ///
+    /// 用途：展开前先问一句"屏幕上到底有几个字属于这条触发词"。
+    /// 为什么不能直接用计划值（触发词长度）：字母可能还在输入法的组字串里、
+    /// 或只上屏了一半，那时屏幕上的字符数**少于**触发词长度，照计划删就会
+    /// 删进用户的正文。反过来，只看这一条也绝不会多删：返回的每一个字符
+    /// 都是**在尾巴上看见的**。
+    ///
+    /// 大小写不敏感（`;IPDV` 的残留也认），与匹配层同一套规则。
+    /// </summary>
+    public static int ObservedTailLength(string? foldedTail, string? foldedTrigger)
+    {
+        string tail = LowerAscii(foldedTail);
+        string trigger = LowerAscii(foldedTrigger);
+        if (tail.Length == 0 || trigger.Length == 0) return 0;
+
+        int max = Math.Min(tail.Length, trigger.Length);
+        for (int k = max; k >= 1; k--)
+        {
+            if (tail.EndsWith(trigger[..k], StringComparison.Ordinal)) return k;
+        }
+        return 0;
     }
 
     /// <summary>
@@ -280,14 +390,17 @@ public static class SnippetMatcher
         var hit = Match(snippets, buffer, process);
         if (hit == null) return false;
 
-        string fh = Fold(hit.Trigger);
+        /* 大小写不敏感（2026-12-03）：`;M` 也是 `;mail` 的前缀。 */
+        string fh = LowerAscii(Fold(hit.Trigger));
+        int hitLen = Fold(hit.Trigger).Length;
 
         foreach (var s in snippets)
         {
             if (s == null || !s.Enabled || !IsValidTrigger(s.Trigger)) continue;
             if (!AllowedIn(s, process)) continue;
-            if (s.Trigger.Length <= hit.Trigger.Length) continue;
-            if (Fold(s.Trigger).StartsWith(fh, StringComparison.Ordinal)) return true;
+            string fs = Fold(s.Trigger);
+            if (fs.Length <= hitLen) continue;
+            if (LowerAscii(fs).StartsWith(fh, StringComparison.Ordinal)) return true;
         }
         return false;
     }

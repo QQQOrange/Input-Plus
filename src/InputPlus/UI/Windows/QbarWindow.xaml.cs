@@ -573,6 +573,24 @@ public partial class QbarWindow : Window, IComponentConnector
 			ApplyPanelClip(e.NewSize);
 		};
 		ApplyPanelClip(Panel.RenderSize);
+
+		/* ★ 2026-12-03：容器生成完之后**再补一次行配色**。
+		 *
+		 * `ApplyRowPalette()` 是靠遍历 `Results` 里**已经实例化**的 TextBlock 来上色的
+		 * （按字号挑三档前景色）。而 `Results` 开了虚拟化
+		 * （`VirtualizationMode=Recycling` + `ScrollUnit=Pixel`）：`ApplyResults` 里
+		 * 那次调用发生时容器常常一个都还没生成，等于什么都没染 —— 行就用回
+		 * DataTemplate 上的默认前景色。这正好解释"刚弹出来 UI 不对、一打字就正常"：
+		 * 打字会重新走一次 ApplyResults，那时容器已经在了。
+		 *
+		 * 挂 StatusChanged 之后，每次容器（重新）生成都会再染一遍，
+		 * 滚动、换页、改窗口高度这些"回收再生成"的路径也一并覆盖。 */
+		Results.ItemContainerGenerator.StatusChanged += (object? _, EventArgs __) =>
+		{
+			if (Results.ItemContainerGenerator.Status != GeneratorStatus.ContainersGenerated) return;
+			try { ApplyRowPalette(); }
+			catch (Exception ex) { CoreLog.Swallow(ex, "行配色（容器生成后）"); }
+		};
 		/* 液态磨砂那一层**故意不订阅** LocationChanged / SizeChanged。
 		 *
 		 * 原来这里是 `LocationChanged += (_, _) => SyncGlassRect();`，
@@ -1390,8 +1408,13 @@ public partial class QbarWindow : Window, IComponentConnector
 
 		if (_glass != IntPtr.Zero)
 		{
-			/* 复用上次那层（收起时只是隐藏）：**一次锁都不拿**。
-			 * 显示和参数都由渲染线程在下一拍（≤25ms）消费，界面线程写完两个字段就返回。 */
+			/* 复用上次那层（收起时只是隐藏）：界面线程不拿锁、不等原生 ——
+			 * 显示与参数由渲染线程下一拍（≤25ms）消费。
+			 *
+			 * 这里只**非阻塞地**把矩形对一次：窗口刚被 Place 挪过、高度也变了，
+			 * 早一拍对齐就能少一帧"文字在左、底板在右"。抢不到锁就交给渲染线程
+			 * （它每帧都会同步矩形），界面线程一秒都不等。 */
+			TrySyncGlassRectNow();
 			_glassWantVisible = true;
 			_glassWarmFrames = 3;
 			StartGlassLoop();
@@ -2108,7 +2131,10 @@ public partial class QbarWindow : Window, IComponentConnector
 		ApplyStyle();
 		ClearChip();
 		ResetFilterChip();
-		QbarIndex.Start();
+		/* 只是打开面板：**不要**在这里唤醒文件索引（v1.7.75）。
+		 * 绝大多数时候用户是来查别名/剪贴板/词条的，为了这个把 300MB 索引打开
+		 * 等于把"按需"又变回常驻。真正搜文件时（StartFileQuery）才 Start()。 */
+		QbarIndex.Arm();
 		WindowService.InvalidateWindowSearchCache();
 		if (!IsVisible)
 		{
@@ -2160,7 +2186,82 @@ public partial class QbarWindow : Window, IComponentConnector
 		}
 		QueueImePreference(120);
 		RefreshBackdrop();
+
+		/* ★ 2026-12-03：**先把这一帧的布局结算掉，再开始动画**。
+		 *
+		 * `SizeToContent=Height` 的高度是"内容量出来的"，而内容是在
+		 * `Show()` 之后才填进去的（`RunQuery` → `ApplyResults`）。以前这里直接
+		 * `PlayShowAnimation()` 收尾：窗口先用上一局的旧高度出图，等到下一个布局
+		 * 周期才把高度改过来 —— 用户看到的就是"弹出来只有上半截，打字之后才齐"。
+		 * 打字的每一次 TextChanged 都会重排一次，所以"一打字就正常"。
+		 *
+		 * `UpdateLayout()` 是同步的：它会在本函数返回前把窗口按新内容重新量一遍，
+		 * 于是**第一个真正呈现出去的帧**就是最终形状，不再有那一下跳。
+		 * 顺带把行配色补上（见 ApplyRowPalette：它只染已经实例化出来的 TextBlock，
+		 * 首次弹出时虚拟化容器还没生成，早一步调用等于什么都没染）。 */
+		SettleFirstFrame();
+
 		PlayShowAnimation();
+	}
+
+	/// <summary>
+	/// 弹出前把首帧结算到位：窗口高度、面板裁剪、行配色、容器实例化。
+	///
+	/// 只在 <see cref="Open"/> 里调用一次（界面线程）。任何一步失败都不该影响弹出，
+	/// 所以逐段 try —— 它只是"让第一帧更正确"，不是功能本身。
+	/// </summary>
+	private void SettleFirstFrame()
+	{
+		try
+		{
+			/* 窗口级重排：SizeToContent=Height 在这里结算成最终高度。
+			 * 调两次是故意的：第一次让 ItemsControl 的虚拟化容器生成，
+			 * 第二次让"容器生成后列表自己量出来的高度"再传回窗口。 */
+			double before = ActualHeight;
+			UpdateLayout();
+			Results.UpdateLayout();
+			UpdateLayout();
+
+			/* 这一行是给"弹出时高度不对"留的证据：差值就是以前那一帧用旧高度出图的
+			 * 高度差。正常应该很小（同一局反复唤起）；如果经常几十像素，说明又有人
+			 * 在 Show 之后才往列表里塞东西 —— 直接顺着这条日志查。 */
+			double after = ActualHeight;
+			if (Math.Abs(after - before) > 1.0)
+			{
+				CoreLog.Info($"[Qbar] 首帧高度 {before:0} → {after:0}（这一段以前是用旧高度出图的）");
+			}
+		}
+		catch (Exception ex) { CoreLog.Swallow(ex, "Qbar 首帧：窗口重排"); }
+
+		try { ApplyPanelClip(Panel.RenderSize); }
+		catch (Exception ex) { CoreLog.Swallow(ex, "Qbar 首帧：面板裁剪"); }
+
+		try { ApplyRowPalette(); }
+		catch (Exception ex) { CoreLog.Swallow(ex, "Qbar 首帧：行配色"); }
+
+		/* 高度刚刚才定下来 —— 玻璃层要按**最终**矩形再对一次。
+		 * EnsureGlass() 在 RunQuery 之前就调过了，那时窗口还是旧高度：
+		 * 液态磨砂主题下"底板比面板短一截"就是这么来的（下一拍才被渲染线程纠回来）。 */
+		try { TrySyncGlassRectNow(); }
+		catch (Exception ex) { CoreLog.Swallow(ex, "Qbar 首帧：玻璃矩形"); }
+
+		try { Panel.InvalidateVisual(); }
+		catch (Exception ex) { CoreLog.Swallow(ex, "Qbar 首帧：重绘"); }
+	}
+
+	/// <summary>
+	/// 尽力**立刻**把玻璃层矩形对齐到当前窗口（界面线程）。
+	///
+	/// `TryEnter(…, 0)`：渲染线程正在抓屏+模糊时抢不到锁就放弃 ——
+	/// 它自己下一拍会 `GetWindowRect`，最多晚 25ms；界面线程绝不在这里等锁。
+	/// </summary>
+	private void TrySyncGlassRectNow()
+	{
+		if (_glass == IntPtr.Zero) return;
+		if (!Monitor.TryEnter(_glassLock)) return;
+		try { SyncGlassRectLocked(); }
+		catch (Exception ex) { CoreLog.Swallow(ex, "同步玻璃矩形"); }
+		finally { Monitor.Exit(_glassLock); }
 	}
 
 	public void OpenForRender(string keyword, string? tail = null)
@@ -2900,7 +3001,12 @@ public partial class QbarWindow : Window, IComponentConnector
 			IReadOnlyList<string> readOnlyList2;
 			try
 			{
-				readOnlyList2 = await SuggestionEngines.Create(engine, max).QueryAsync(keyword, cts.Token);
+				/* v1.7.86：把自定义联想的模板/Referer/Cookie 一起带进去。
+				 * 每次查询都从设置现取，用户改完设置不用重启。 */
+				SuggestEngineConfig cfg = SuggestEngineConfig.From(_host.Settings);
+				cfg.Engine = engine;
+				cfg.Max = max;
+				readOnlyList2 = await SuggestionEngines.Create(cfg).QueryAsync(keyword, cts.Token);
 			}
 			catch
 			{

@@ -48,9 +48,27 @@ public sealed partial class HotkeyEngine
         if (injectLevel == InputSender.LevelSelfTest) return false;
 
         bool injected = injectLevel >= 0;
-        bool swallowed = OnKeyEventCore(vk, down, injected);
+
+        /* ★ K4（2026-12-03）：SendLevel 分级透传。
+         *
+         * AHK 的 `#InputLevel` 允许"某个 SendLevel 之上的注入事件也能触发热键"，
+         * 用来做"宏里再触发一条热键"而不会自激。本项目以前只有 0（普通注入）
+         * 和 255（自检探针）两档，中间是空的 —— 于是宏里发出去的键永远触发不了热键。
+         *
+         * 这里补上中间档：`InputSender.AcceptInjectedLevel`（默认 0 = 关闭，行为不变）
+         * 设成 N 之后，level ≥ N 且 ≥1 的注入事件**参与热键判定**。
+         * 一条硬限制：这类事件**永不吞**（返回 false）—— 吞掉自己注入的键
+         * 等于把 SendInput 那条路掐断，前台会收到半截输入。原生的吞键表也一律
+         * 放行注入事件（`should_swallow` 里 `level >= 0 → false`），两边一致。
+         */
+        bool syntheticPhysical = injected
+            && injectLevel >= 1
+            && injectLevel >= InputSender.AcceptInjectedLevel
+            && InputSender.AcceptInjectedLevel > 0;
+
+        bool swallowed = OnKeyEventCore(vk, down, injected && !syntheticPhysical);
         LogMouseEvent(vk, down, injected, swallowed ? LastDecision : null, _echoNote);
-        return swallowed;
+        return injected ? false : swallowed;
     }
 
     /// <summary>本次事件被判定成"注入回声"时的日志备注（只在诊断日志里用）。</summary>
@@ -65,13 +83,72 @@ public sealed partial class HotkeyEngine
     /// </summary>
     private const int MouseEchoCopyMs = 300;
 
+    /// <summary>
+    /// 按键判定的**外框**：只负责一件事 —— "预装的空格被吞掉了，引擎到底认不认领它"。
+    ///
+    /// 原生钩子的顺序是：Rust 侧**先查表决定吞/放**，再把事件入队给 C# 的泵。
+    /// 所以等我们开始判定时，那颗空格**已经**被吞掉（或者已经放行）了，改不了。
+    /// 于是"不许让用户打不出空格"这条底线只能落在这里，用一个统一的口子兜：
+    ///
+    ///   · 引擎返回 true（层/改键/片段…… 谁认领都算）→ 这颗空格有人负责，不补；
+    ///   · 引擎返回 false（放行）→ 前台根本没收到它（原生表吃了），**必须补发一颗**；
+    ///   · 判定中途抛异常 → 按"没认领"处理，也补一颗（宁可多一个空格，不能少一个）。
+    ///
+    /// 为什么必须只有**这一个**补发点：补发散落在各个 return 分支里，就一定会有人漏；
+    /// 而漏掉的那一条表现是"空格失灵"。集中在这里之后，`ObserveSnippet` 里
+    /// 那些"放弃展开"的分支连想都不用想 —— 它们 return false，外框自动把空格还回去。
+    /// </summary>
     private bool OnKeyEventCore(int vk, bool down, bool injected)
+    {
+        /* 这一颗按键到达**之前**的预装状态。要用"之前"的值，不能用处理完之后的：
+         * 判定过程中会发生换焦点（清缓冲 + 撤预装）、按别的键（撤预装）……
+         * 拿此刻的 armed 去回答"刚才那一下吞没吞"，正好会在换窗口那一次判反。 */
+        bool spaceSwallowedByTable = down && vk == VkSpace && _snippetSpaceArmed;
 
+        /* 看门狗在这里再看一眼：界面线程被卡住时 DispatcherTimer 不会滴答
+         * （宿主进程的 Timer 也可能被调度挤开），而"下一颗空格"可能正好落在这段时间里。
+         * 只看不补：如果这颗按键本身就是空格，它已经被原生表处置完了，
+         * 上面那个 `spaceSwallowedByTable` 才是判据，这里只负责把状态清干净。 */
+        CheckSnippetSpaceWatchdog();
+
+        bool swallowed = false;
+        try
+        {
+            swallowed = OnKeyEventCoreInner(vk, down, injected, spaceSwallowedByTable);
+        }
+        finally
+        {
+            if (spaceSwallowedByTable && !swallowed)
+            {
+                ReinjectSnippetSpace("预装的空格被原生表吞掉，但引擎没有认领它");
+            }
+        }
+        return swallowed;
+    }
+
+    /// <param name="spaceSwallowedByTable">
+    /// 这一颗空格进来之前是否已经被原生吞键表预装吞掉（见 <see cref="ArmSnippetSpace"/>）。
+    /// 只用于诊断日志；"要不要补发"由外框按返回值判，不看这个参数。
+    /// </param>
+    private bool OnKeyEventCoreInner(int vk, bool down, bool injected, bool spaceSwallowedByTable)
     {
         /* 每次判定先清空"上次为什么吞"，探针（--probe-key）读的就是它。
          * 只有吞键才写，放行留空。 */
         LastDecision = null;
         _echoNote = null;
+
+        /* ---- ★ disarm 清单第 ① 条：按下任何**非空格**键就撤掉预装 ----
+         *
+         * armed 的语义是"下一颗空格归我"。用户一旦按了别的键，下一颗空格是不是还跟着
+         * 那条触发词就说不准了（可能就是空格、也可能先打别的）。
+         * 这条放在所有分支之前：暂停、捕获模式、钩子不可用、注入熔断…… 每一条早退
+         * 都不能带走一颗被吞掉的空格。
+         *
+         * 只认**非注入**事件：我们自己注入的字符（改键目标键、展开正文）不该来回折腾这张表。 */
+        if (down && !injected && vk != VkSpace)
+        {
+            DisarmSnippetSpace("按下了非空格键");
+        }
 
         /* 系统音量条是 Explorer 自己画的，拦不到窗口；只要看到用户按了
          * 音量键，就记下“音量条刚出现”，亮度 OSD 会据此上移避让。 */
@@ -190,6 +267,33 @@ public sealed partial class HotkeyEngine
 
         var settings = _settings();
 
+        /* ---- 0.1 弹出物独占键鼠（附加菜单）：层暂停，但**只放行、不吞** ----
+         *
+         * 从层里唤出附加菜单时，触发键通常还按着（Caps+某键 = 层里绑的「附加菜单」），
+         * 也就是 `_layerActive == true`。层的语义是"按住触发键 = 键盘鼠标全交给这一层"：
+         * 层里没绑定的键一律吞掉（原生模式下连 iphook 的吞键表里都有）。
+         * 于是菜单一弹出来就**点不动、按不动** —— 星标/行/卡片外全是"点了没反应"，
+         * Esc/↑↓/回车/数字键也进不来；用户看到的就是"启用了附加菜单之后键鼠有时失灵"，
+         * 而"有时"正好对应"这次是从层里唤出的"。
+         *
+         * 这里把闸门打开期间的**非触发键**全部原样放行（返回 false）：
+         *   · 菜单拿得到鼠标点击与 Esc/方向键/数字键；
+         *   · 层内绑定一张都不执行（这本来就是"菜单接管了交互"的语义）。
+         *
+         * 触发键例外：它的按下/抬起必须照常处理 —— 否则 `_triggerHeld` 会永远为真，
+         * 菜单关掉之后层还"按着"，整台机器的键继续被吞，比原问题更糟。
+         * 只用一个 IsTrigger 判断而不是"当前会话的触发键"，是为了让新的触发键按下
+         * 也走正常路径（否则它会漏给系统，把 CapsLock 真切一下）。 */
+        if (PopupPassthroughApplies(PopupInputGate.IsOpen, IsTrigger(settings, vk)))
+        {
+            LastDecision = "弹出物独占键鼠";
+            /* 菜单开着期间键鼠**全部放行**，可原生吞键表那边并不会因为菜单开了就
+             * 放过空格（预装是独立的一位）。不撤掉的话，用户在菜单里按空格会被吞掉
+             * 而没人补发 —— 菜单里空格是很常用的确认/翻页键。 */
+            DisarmSnippetSpace("弹出物独占键鼠");
+            return false;
+        }
+
         /* ---- 0.2 钩子吞不住键：完全不介入 ----
          *
          * 这是"Tab 一直往后跳 + 松开后层卡住"的兜底：
@@ -199,6 +303,7 @@ public sealed partial class HotkeyEngine
         if (SwallowUnavailable)
         {
             if (_triggerHeld || _layerActive) ResetTriggerState("钩子不可用");
+            DisarmSnippetSpace("钩子已经吞不住键");
             return false;
         }
 
@@ -220,6 +325,9 @@ public sealed partial class HotkeyEngine
         if (InputSender.InjectionBlocked)
         {
             if (_triggerHeld || _layerActive) ResetTriggerState("注入熔断");
+            /* ★ 熔断期间**绝不能**继续预装吞空格：那时候补发不出去（SendInput 被丢），
+             * "不命中就补一颗"这条安全底线失效 —— armed 一旦留下就是真·空格失灵。 */
+            DisarmSnippetSpace("注入熔断（补发不出去）");
             return false;
         }
 
@@ -293,6 +401,10 @@ public sealed partial class HotkeyEngine
              * 但屏幕上的字（以及用户接下来可能按的退格）仍然成立。
              * 清空会把"打完触发键再改错字"的路彻底堵死。 */
             _snippetBuffer.MarkUntrusted();
+            /* 预装同理必须撤：触发键的按下/抬起走的是完全另一条路，
+             * 下一颗空格绝不会再由片段逻辑接手。极端情形下触发键本身**就是**空格
+             * （用户可以这么配），那就更不能让预装表替我们吞它。 */
+            DisarmSnippetSpace("这个键被配成了触发键");
             // 按下和抬起都吞掉：短按的原功能由 OnTriggerUp 里补发，
             // 长按则彻底不发出。这样不会污染系统的按键状态。
             if (down) OnTriggerDown(settings, vk, wasPhysicallyDown);
@@ -394,16 +506,37 @@ public sealed partial class HotkeyEngine
             if (_ctrlDown || _laltDown || _lwinDown || _rwinDown)
             {
                 _snippetBuffer.MarkUntrusted();
+
+                /* ★ 2026-12-03（v2）：disarm 清单第 ② 条 —— **带修饰键的键一律撤掉预装**。
+                 *
+                 * 这一条不是第 ① 条的重复：修饰键的按下会走第 ① 条（非空格键），
+                 * 但**空格本身也可以被修饰**（Ctrl+Space / Alt+Space / Win+Space 都有系统语义：
+                 * 输入法切换、窗口菜单、输入法选择）。这类空格根本不进片段判定，
+                 * 却会被预装表吞掉 —— 那三个系统功能就全废了。所以只要看到
+                 * "带修饰键的键"，就先撤掉预装，宁可这次别名不展开。 */
+                DisarmSnippetSpace("带修饰键的键（不参与片段判定）");
+
                 if (SnippetDebugOn)
                     CoreLog.Info($"[片段DBG] vk=0x{vk:X2} 带修饰键 mods={SnippetModsText()}，跳过片段观察");
             }
-            else if (ObserveSnippet(settings, vk))
+            else if (ObserveSnippet(settings, vk, spaceSwallowedByTable))
             {
                 /* 空格触发了片段展开：这个空格不能送到前台 ——
                  * 否则前台会多出一个空格，而 ExpandSnippet 按触发词长度回删，
                  * 会把空格连同触发词的最后一个字母一起删掉，留下残字。
-                 * 记进 _swallowedUp，抬起也一并吞掉。 */
-                _swallowedUp.TryAdd(vk, 0);
+                 * 记进 _swallowedUp，抬起也一并吞掉。
+                 *
+                 * ★ 2026-12-03：只有**吞键真的算数**时才记这一笔。
+                 *
+                 * 原生钩子（iphook）模式下 `KeyEvent` 的返回值被丢弃
+                 * （见 KeyboardHook.StartNativePump），键已经在 Rust 侧按静态表
+                 * 放行给前台了 —— 这里再返回 true 只是自我安慰。此时还往
+                 * `_swallowedUp` 记一笔，就会让**抬起**被误判成"补吞"，
+                 * 台账里多出一条永远结不掉的账（下一次空格抬起的语义也被牵连）。
+                 *
+                 * 原生模式下这颗空格由**预装吞键表**真正吞掉（见 HotkeyEngine.SpaceArm.cs），
+                 * 不再是"漏给前台、再靠多删一个字符补回来"。 */
+                if (SwallowEffective) _swallowedUp.TryAdd(vk, 0);
                 return SwallowFor("别名展开，这个字符被吞掉");
             }
 
@@ -419,6 +552,9 @@ public sealed partial class HotkeyEngine
         /* 层内按键一律被接管：缓冲不再可信，但**不清空** ——
          * 层里做完动作回到普通输入时，屏幕上那几个字还在。 */
         _snippetBuffer.MarkUntrusted();
+        /* 层模式同理：按键走的是层内绑定/整键吞掉那条路，片段逻辑根本不会被调用，
+         * 预装留着就是"有一颗空格会被吞掉却没人管"（层里空格也可能有绑定）。 */
+        DisarmSnippetSpace("进入层模式，按键交给层处理");
         if (!down ? OnKeyUpInLayer(vk, device) : OnKeyDownInLayer(vk, wasPhysicallyDown, device))
             return SwallowFor("层模式内（触发键按住中）");
         return false;

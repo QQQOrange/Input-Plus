@@ -139,7 +139,17 @@ public sealed partial class HotkeyEngine
         }
 
         // 2) 当前层的绑定键：按组合键自带的修饰键决定"哪一态吞"
-        if (_layerActive)
+        //
+        // ⚠ 2026-12-02 撤回"触发键一按下就预推层内绑定"：
+        // 菜单这类动作会在动作队列上同步阻塞，而撤表也是排队推的 ——
+        // 结果层内绑定（含鼠标键）在菜单开着时一直留在原生表里，C# 却已经不在层里，
+        // 点击/按键被原生吞掉又没人处理：星标点不动、点外面菜单不关、全程键鼠失灵。
+        // 宁可留"进层那颗键偶尔漏一次"的小毛病，也不能把整台机器的输入锁死。
+        //
+        // ⚠ v1.7.80：附加菜单开着时（PopupInputGate）**整段都不推**。
+        // 这是上一条的根源修复：只要菜单还开着，层内绑定就不该出现在原生表里 ——
+        // 否则 C# 这边就算放行，按键也已经在 iphook 那一层被吞掉了。
+        if (_layerActive && !PopupInputGate.IsOpen)
         {
             var layer = s.Layers.FirstOrDefault(l => l.Id == _activeLayer);
             if (layer != null)
@@ -176,6 +186,21 @@ public sealed partial class HotkeyEngine
             }
         }
 
+        /* ★ 2026-12-03（v2）：把"预装吞空格"并进表。
+         *
+         * 别名展开在原生钩子下不能靠 C# 的返回值吞键（`KeyboardHook.StartNativePump`
+         * 丢弃返回值），也不能靠"删多一个字符"去补那个漏出去的触发空格 ——
+         * 中文输入法会把那个空格拿去提交组字，屏幕上是 5 个字却删了 6 个，
+         * 多出来的一个是从用户正文里吃的（用户实测：多删一个字符）。
+         *
+         * 现在改成"让它根本不落屏"：缓冲区尾巴命中一条触发词时，引擎把
+         * VK_SPACE 以 0xFFFF（任何修饰键状态都吞）预装进这张表；
+         * 不命中/处理不了时补发一颗真实空格。详见 HotkeyEngine.SpaceArm.cs。
+         *
+         * 这里必须把字段并进**全量推表**：层进出、菜单开关、设置变化都会重推，
+         * 漏了这一步就会把 armed 的那一位冲掉 —— 表现是"有时候展开后多一个空格"。 */
+        MergeSwallowExtra(masks, Volatile.Read(ref _swallowExtraVk));
+
         NativeHook.PushSwallowTable(masks, enable: true);
 
         /* 明文留痕：排查"触发键没被吞"时，要同时看到**名字**和**解析结果** ——
@@ -187,6 +212,7 @@ public sealed partial class HotkeyEngine
             $"swallow-table: triggers={s.Triggers.Count}[{string.Join(",", s.Triggers.Select(t => t.Key))}] " +
             $"layers={s.Layers.Count}[{layerShapes}] " +
             $"vks=[{string.Join(",", masks.Select(kv => "0x" + kv.Key.ToString("X2") + ":0x" + kv.Value.ToString("X4")))}] " +
+            $"extraVk=0x{Volatile.Read(ref _swallowExtraVk):X2} " +
             $"layerActive={_layerActive} activeLayer={_activeLayer}");
     }
 

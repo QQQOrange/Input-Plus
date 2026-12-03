@@ -38,6 +38,14 @@ jobs:
         run: cargo build --release
         working-directory: src/ipidx
 
+      - name: 编原生玻璃层（ipglass.dll）
+        run: cargo build --release
+        working-directory: src/ipglass
+
+      - name: 编原生键盘钩子（iphook.dll）
+        run: cargo build --release
+        working-directory: src/iphook
+
       - name: 读取版本号（必须与标签一致）
         id: ver
         shell: pwsh

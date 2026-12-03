@@ -207,8 +207,14 @@ public sealed partial class GestureService
         if (uiStuck) return MenuGateDecision.Skip;
         /* 中键/侧键留给"再按一次关掉"那条路（它要连按下带抬起一起吞）。 */
         if (isMenuButton) return MenuGateDecision.Skip;
-        /* 几何还没发布：宁可走老路，也别乱判"点在外面"。 */
-        if (!hasGeometry) return MenuGateDecision.Skip;
+        /* 几何还没发布：**放行**给我们的窗口，不要往下走。
+         *
+         * 以前这里是 Skip（"走老路"），而老路上菜单开着时还会 fail-open 一次；
+         * 但只要中间任何一条判断（会话代号、层状态）出岔子，这一下就会掉进
+         * 手势/层逻辑被吞掉 —— 菜单明明在屏上，星标却点不动。
+         * 几何没量到时"点在外面"的概率远低于"点在我们窗口上"（用户刚唤出菜单就会点），
+         * 所以这里取"一定放行"：最坏情况是点外面时菜单不立刻收，用户再点一下即可。 */
+        if (!hasGeometry) return MenuGateDecision.PassThrough;
 
         if (!down) return pointInside ? MenuGateDecision.PassThrough : MenuGateDecision.Skip;
         return pointInside ? MenuGateDecision.PassThrough : MenuGateDecision.CloseAndPass;
@@ -583,9 +589,10 @@ public sealed partial class GestureService
             var favorite = MiddleMenuFavoriteTarget(settings, fromKeyboard);
             long tFav = swOpen.ElapsedMilliseconds;
 
+            GestureMenuWindow? win = null;
             try
             {
-                var win = new GestureMenuWindow(def, ActionCatalog.TitleOf, favorite);
+                win = new GestureMenuWindow(def, ActionCatalog.TitleOf, favorite);
                 win.Closed += (_, _) => OnMiddleMenuClosed(win);
                 /* 目录没打开时必须说一句：菜单可能已经按"已交给资源管理器"关掉了
                  * （见 JumpToFolderAsync 的 700ms 硬时限），此时红字没地方写 ——
@@ -604,6 +611,13 @@ public sealed partial class GestureService
                  * 闸门本身跑在引擎钩子上，没有它也能收菜单（只是少了"引擎钩子被摘"那条兜底）。
                  * 等定位清楚再决定要不要放回来。 */
                 // StartOutsideHook();
+
+                /* ★ v1.7.80：Show() **之前**接管键鼠。
+                 *
+                 * 层里唤出菜单时触发键还按着，层会"没绑定也吞" —— 菜单上的点击与
+                 * Esc/数字键全部失效（用户报的"键鼠有时失灵 + 星标点不动"）。
+                 * 闸门一开，引擎把层暂停；窗口关闭（任何一条路径）时自动归还。 */
+                win.TakeInputExclusive();
                 win.Show();
 
                 /* 拿到键盘焦点：Esc / 1..9 / ↑↓ 全靠它。
@@ -695,6 +709,9 @@ public sealed partial class GestureService
             catch (Exception ex)
             {
                 _middleMenu = null;
+                /* 已经 take 过键鼠闸门：Show() 抛异常时 Closed 不会来，
+                 * 必须在这里归还，否则层会一直停着（按键不进层，像是"失灵"）。 */
+                try { win?.ForceDismiss(); } catch { /* 半成品窗口，尽力而为 */ }
                 CoreLog.Error("中键菜单弹出失败", ex);
             }
         });
@@ -924,6 +941,18 @@ public sealed partial class GestureService
              * 和其它动作一样走宿主那条出口，菜单窗自己不认识 Settings/SaveSettings。 */
             if (win.FavoriteRequested)
             {
+                /* ★ 2026-12-03：先把触发键会话**结束**，再弹收藏对话框。
+                 *
+                 * 菜单是从层里唤出的时候（按住 Caps → 菜单），关掉菜单只会让闸门"恢复"
+                 * 层，而层里没绑定的键（**包括鼠标左键**）一律吞掉。收藏对话框一出来，
+                 * 用户在对话框里点按钮、点输入框，全被层吞掉 —— 体感就是"点了收藏之后
+                 * 鼠标左右键失灵好几秒"，直到松手或 30 秒看门狗踢掉层。
+                 *
+                 * 对话框是独立焦点的模态交互，层留着没有任何意义，所以这里直接清会话。
+                 * 其它分支（点行执行动作）保持原样：那是"按住触发键连续操作"的正常用法。 */
+                try { _host.Engine.ExitLayerForPopup("收藏对话框接管键鼠"); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "收藏：结束触发键会话"); }
+
                 try { _host.BeginFavoriteCapture(win.Favorite ?? FavoriteTarget.Empty); }
                 catch (Exception ex) { CoreLog.Swallow(ex, "附加菜单：收藏"); }
                 return;
@@ -944,6 +973,12 @@ public sealed partial class GestureService
             try
             {
                 CoreLog.Info($"[附加菜单] 点击：action={picked.Action} arg={picked.Arg}（排队执行）");
+
+                /* 记一次热度：下次弹菜单时这一条会往前排（见 FavoriteUsage）。
+                 * 放在执行之前——用户点了就算用过，动作本身失败与否不影响"他想要它"。 */
+                try { FavoriteUsage.Record(picked.Arg); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "附加菜单：记录收藏热度"); }
+
                 _host.PostAction(picked.Action, picked.Arg);
             }
             catch (Exception ex)

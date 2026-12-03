@@ -77,19 +77,33 @@ internal static class GestureImport
 
             sb.AppendLine($"替换后：{settings.Gestures.Count} 条手势");
 
-            /* 启动时 GestureDefaults.Ensure 会按"同按钮 + 同方向串"去重，
-             * 这里先把会被它吃掉的条目点出来，免得用户以为导入丢了。 */
-            var dupes = settings.Gestures
-                .Select(g => (g, sig: GestureIdentity.Signature(g)))
-                .GroupBy(x => x.sig, StringComparer.OrdinalIgnoreCase)
-                .Where(grp => grp.Count() > 1)
+            /* 导入当场就把重复项收掉，别只提示"启动时会保留第一条"。
+             *
+             * 以前这里只是打印一行警告、导入当场不删（旧注释原话），于是在"导入后、
+             * 重启前"这段时间重复项并存，用户画那条手势永远只命中列表靠前的那条 ——
+             * 现场就是右键 ↓ 一簇四条（粘贴 / 粘贴并 Enter / 系统设置 / 刷新）只有一条能响。
+             *
+             * 判据与启动时完全同一套（同签名 + 形状 ≤2%，见 GestureIdentity.SameShape）。
+             * 排序按 UseCount：导入来的条目次数都是 0，所以实际等于"留排在前面的"，
+             * 与旧行为一致；真正起作用的是下面那次保存 —— 它会把上一代（导入前）的
+             * 主文件轮换成 settings.json.bak，用户后悔时还找得回来。 */
+            var beforeMerge = settings.Gestures
+                .Select(g => (g.Id, Name: g.Title()))
                 .ToList();
-            if (dupes.Count > 0)
+            int merged = GestureDedupe.Merge(settings, "导入手势表", oncePerSnapshot: false);
+            if (merged > 0)
             {
+                var keptIds = settings.Gestures
+                    .Select(g => g.Id)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
                 sb.AppendLine();
-                sb.AppendLine("注意：下面这些条目触发方式完全相同，启动时只会保留第一条：");
-                foreach (var grp in dupes)
-                    sb.AppendLine("  " + string.Join(" / ", grp.Select(x => x.g.Name)));
+                sb.AppendLine($"合并重复手势：{merged} 条（同签名 + 形状 ≤2%，保留使用次数最多的那条）");
+                foreach (var (id, name) in beforeMerge.Where(x => !keptIds.Contains(x.Id)))
+                    sb.AppendLine($"  合并掉：{name}（明细见 logs\\app.log 的「[手势] 去重：删…留…」）");
+            }
+            else
+            {
+                sb.AppendLine("没有重复手势需要合并");
             }
 
             sb.AppendLine();

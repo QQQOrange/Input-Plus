@@ -41,14 +41,24 @@ public sealed class SmoothScrollService : IDisposable
 
     /// <summary>
     /// 帧间隔（毫秒）。照上游：原版是**vblank 对齐**（`D3DKMTWaitForVerticalBlankEvent` + `Sleep(2)`），
-    /// 拿不到 vblank 时退到 `Sleep(15)`。这里取 16ms（≈60Hz）而不是以前的 8ms：
+    /// 拿不到 vblank 时退到 `Sleep(15)`。这里取 16ms（≈60Hz）而不是 8ms：
     ///
     /// 同一段 360ms 的动画，8ms 要切 45 帧、每帧位移只有 2~5 单位，而 Windows 的经典控件
     /// （EDIT / ListBox / 老 listview）是 `delta / 120` 的**整数除法**，小于 120 的全丢 ——
     /// 帧切得越细，丢得越干净，用户看到的就是"滚轮没反应"。16ms 把每帧位移做大一倍，
     /// 再叠加 OnWheel 里的"经典控件直接放行"，才不会出现"平滑了但滚不动"。
+    ///
+    /// ★ 2026-12-03：16 从"硬编码"变成**上限**。真正的帧间隔按显示器刷新率算
+    /// （见 <see cref="FrameIntervalNow"/>）：60Hz → 16ms（与以前完全一致），
+    /// 120/144/165Hz → 8/7/6ms。以前统一 16ms，在 144Hz 屏上一段 360ms 的动画
+    /// 只能切 22 帧，肉眼是"台阶"而不是"滑动" —— 这才是高刷屏上"不够丝滑"的真原因。
+    /// 下限 6ms：再快就既超出刷新率、又把每帧位移压到经典控件的整数除法会丢的量级。
     /// </summary>
-    private const int FrameIntervalMs = 16;
+    private const int FrameIntervalMs = 16;      // 上限（60Hz）
+    private const int FrameIntervalMinMs = 6;    // 下限（≈165Hz）
+
+    private int _frameInterval = FrameIntervalMs;
+    private long _frameIntervalProbedAt;
 
     // ---- 正在跑的动画（全部在 _gate 里改）----
     private readonly List<ScrollPulse> _pulses = new();
@@ -117,10 +127,32 @@ public sealed class SmoothScrollService : IDisposable
     /* ── 目标窗口解析（按 HWND 缓存，照上游 FUN_140069ba0） ──────────
      * 上游不是查前台窗口，而是 `GetCursorPos + WindowFromPoint`：Win10 起默认
      * "悬停滚动非活动窗口"，滚轮去的是**指针下**那个窗口，不是前台那个。
-     * 解析结果按 HWND 缓存，句柄不变就不重新 OpenProcess。 */
+     * 解析结果按 HWND 缓存，句柄不变就不重新 OpenProcess。
+     *
+     * ★ 2026-12-03：**程序路径的解析搬出钩子回调**（S1）。
+     *
+     * 换窗口后的第一格滚轮，以前要在回调里走完
+     * `GetAncestor` + `GetWindowThreadProcessId` + `OpenProcess` + `QueryFullProcessImageNameW`。
+     * 上游 SmoothScroll 也是这么干的，而这是它自己最明确的一处性能风险
+     * （反编译 FUN_14005bc60 里唯一会碰内核的路径）。低级钩子回调超过
+     * `LowLevelHooksTimeout`（默认 300ms）就会被系统静默摘钩 —— 为了一个
+     * 只在换窗口时才会走的分支冒这个风险不值得。
+     *
+     * 现在：类名（`GetClassName`，不跨进程、微秒级）照旧就地取；
+     * 程序路径交给线程池异步解析，结果进 `AppPathByHwnd`。
+     * 解析没完成的那一格**原样放行**（fail-open），下一格就有答案了 ——
+     * 换窗口后的第一格不平滑，比"整台机器滚一格卡一下"划算得多。 */
     private static IntPtr _targetHwnd;
     private static string _targetClass = "";
     private static string _targetApp = "";
+    /// <summary>false = 程序路径还没解析出来（见上面那段）。</summary>
+    private static bool _targetAppReady;
+
+    /// <summary>HWND → 程序完整路径。异步解析写、钩子线程读。</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, string> AppPathByHwnd = new();
+
+    /// <summary>正在解析的 HWND（去重，避免连滚十几格排十几个工作项）。</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, byte> AppResolving = new();
 
     /* ── 规则快照 ─────────────────────────────────────────────
      * 以前每格 `rules.ToArray()` —— 钩子回调里每格一次分配，GC 一抖就顶到摘钩线。
@@ -187,6 +219,14 @@ public sealed class SmoothScrollService : IDisposable
     public void Attach(KeyboardHook? hook)
     {
         if (hook == null || ReferenceEquals(_hook, hook)) return;
+        /* G5（2026-12-03）：换钩子时先把旧的退订掉。
+         * 以前只改 `_hook` 字段、不退订 —— 手势服务把自建钩子换成引擎钩子之后，
+         * 旧的（已 Dispose）对象上还挂着 OnWheel，等于一个不回收的引用；
+         * 更糟的是如果旧钩子还活着，一次滚轮会被处理两遍。 */
+        if (_hook != null)
+        {
+            try { _hook.ScrollWheelEvent -= OnWheel; } catch { }
+        }
         _hook = hook;
         hook.ScrollWheelEvent -= OnWheel;
         hook.ScrollWheelEvent += OnWheel;
@@ -262,6 +302,14 @@ public sealed class SmoothScrollService : IDisposable
          * 不是给前台那个 —— 以前按前台判规则，双窗口下会套错程序例外。 */
         ResolveTarget();
         string app = _targetApp;
+
+        /* 程序路径是**异步**解析的（S1：回调里绝不 OpenProcess），所以换窗口后的
+         * 第一格 `app` 还是空串。这里**按"没有程序例外"处理**、照常平滑 ——
+         * 与改造前逐字一致：`IsSystemProgram("")` 是 false、规则表也查不到，
+         * 走的就是最普通的那条路。真正的 System32 闸在第二格起生效。
+         *
+         * 为什么不在这里 fail-open 放行：那样"换窗口后的第一格永远不平滑"，
+         * 而经典控件那道闸（类名，不跨进程）本来就已经在回调里挡着了。 */
 
         /* ① 上游那条硬闸：`%System32%` 下的程序一律**不排队、不吞、直接放行**
          *    （伪代码 FUN_14005bc60 里整段排队代码都在 `if 路径.find(":\\Windows\\System32\\") == npos`
@@ -447,6 +495,7 @@ public sealed class SmoothScrollService : IDisposable
         {
             _targetClass = target.Class;
             _targetApp = target.App;
+            _targetAppReady = true;
             _targetHwnd = new IntPtr(1);
             return;
         }
@@ -458,23 +507,71 @@ public sealed class SmoothScrollService : IDisposable
         }
         catch { /* 拿不到就按"没有目标"处理，后面所有闸都会放行 */ }
 
-        if (hwnd == _targetHwnd && _targetClass.Length != 0) return;
+        if (hwnd != _targetHwnd || _targetClass.Length == 0)
+        {
+            _targetHwnd = hwnd;
+            /* 类名不跨进程，就地取；程序路径要 OpenProcess，交给后台（见字段区注释）。 */
+            _targetClass = ClassOf(hwnd);
+            _targetApp = "";
+            _targetAppReady = false;
+        }
 
-        _targetHwnd = hwnd;
-        _targetClass = ClassOf(hwnd);
+        if (_targetAppReady) return;
 
-        /* 程序路径要从**根窗口**取：WindowFromPoint 给的是最深的子窗口，
-         * 子窗口的 pid 与根窗口一致，但 GetAncestor 更稳（有的控件是跨进程的）。 */
-        string app = "";
+        if (hwnd == IntPtr.Zero)
+        {
+            /* 指针底下什么都没有（桌面空白）：没有程序例外可言，直接算已知。 */
+            _targetApp = "";
+            _targetAppReady = true;
+            return;
+        }
+
+        if (AppPathByHwnd.TryGetValue(hwnd, out string? cached))
+        {
+            _targetApp = cached;
+            _targetAppReady = true;
+            return;
+        }
+
+        QueueAppResolve(hwnd);   // 这一格先用"未知"（放行），下一格就有答案
+    }
+
+    /// <summary>
+    /// 线程池上解析"窗口 → 程序完整路径"，结果进 <see cref="AppPathByHwnd"/>。
+    ///
+    /// 用 `UnsafeQueueUserWorkItem` 而不是 `Task.Run`：这里不需要流动执行上下文，
+    /// 也不需要同步上下文 —— 少一次捕获就是少一次分配，而它会在每次换窗口时触发。
+    /// </summary>
+    private static void QueueAppResolve(IntPtr hwnd)
+    {
+        if (!AppResolving.TryAdd(hwnd, 0)) return;
         try
         {
-            IntPtr root = NativeMethods.GetAncestor(hwnd, 2 /* GA_ROOT */);
-            if (root == IntPtr.Zero) root = hwnd;
-            uint pid = NativeMethods.GetWindowThreadProcessId(root, out _);
-            app = WindowService.GetProcessPath(pid);
+            System.Threading.ThreadPool.UnsafeQueueUserWorkItem(static state =>
+            {
+                IntPtr w = (IntPtr)state!;
+                try
+                {
+                    /* 程序路径要从**根窗口**取：WindowFromPoint 给的是最深的子窗口，
+                     * 子窗口的 pid 与根窗口一致，但 GetAncestor 更稳（有的控件是跨进程的）。 */
+                    IntPtr root = NativeMethods.GetAncestor(w, 2 /* GA_ROOT */);
+                    if (root == IntPtr.Zero) root = w;
+                    uint pid = NativeMethods.GetWindowThreadProcessId(root, out _);
+                    string app = WindowService.GetProcessPath(pid) ?? "";
+                    if (AppPathByHwnd.Count > 512) AppPathByHwnd.Clear();   // 简单上限，够了
+                    AppPathByHwnd[w] = app;
+                }
+                catch { }
+                finally
+                {
+                    AppResolving.TryRemove(w, out _);
+                }
+            }, hwnd);
         }
-        catch { }
-        _targetApp = app;
+        catch
+        {
+            AppResolving.TryRemove(hwnd, out _);
+        }
     }
 
     /// <summary>仅供自检：给定目标窗口的类名/程序路径，跳过真实 HWND 解析。</summary>
@@ -574,6 +671,8 @@ public sealed class SmoothScrollService : IDisposable
         _targetHwnd = IntPtr.Zero;      // 例外表变了，缓存的解析结果也可能过期
         _targetClass = "";
         _targetApp = "";
+        _targetAppReady = false;
+        AppPathByHwnd.Clear();
     }
 
     /// <summary>在快照上找这个程序的例外（无分配）。</summary>
@@ -614,16 +713,57 @@ public sealed class SmoothScrollService : IDisposable
     private void StartTimerLocked(long now)
     {
         if (_timer != null) return;
-        _nextFrameTick = now + FrameIntervalMs;
+        _frameInterval = FrameIntervalNow();
+        _nextFrameTick = now + _frameInterval;
         ScrollClock.RaiseResolution();
-        /* 一次性定时器，每帧自己排下一帧（见 Tick）。
+        /* 常驻一个定时器，只 `Change` 不重建（2026-12-03）。
          *
-         * 迟到的旧回调不会踩坏新的定时器：Enqueue 永远是"先加一段、再建定时器"，
-         * 所以"队列空 + 定时器非空"这个组合不会出现 —— 迟到的回调看到队列空时
-         * 那个定时器只可能是它自己那一代，Dispose 掉是安全的；看到队列非空则只会
-         * 给当前定时器多排一帧，而位移是按绝对时间算的，多一帧也不会算错。 */
+         * 以前每段动画都 `new Timer(...)`、跑完 `Dispose()`：一次滚轮就在线程池上
+         * 排一次工作项、建一个内核定时器对象、再拆掉。滚轮是整机最高频的事件，
+         * 连滚十几格就是十几次建/拆 —— 全是纯开销，而定时器本身没有任何状态。
+         *
+         * 现在 Timer 跟着服务活：第一次用到时建一个（`Timeout.Infinite` 不自转），
+         * 之后只 `Change`。`_pulses.Count == 0` 时 `Change(Infinite)` 停表，
+         * 并把 1ms 定时器精度还回去（见 StopTimerLocked）。 */
         _timer = new Timer(static state => ((SmoothScrollService)state!).Tick(), this,
-            FrameIntervalMs, Timeout.Infinite);
+            Timeout.Infinite, Timeout.Infinite);
+        _timer.Change(_frameInterval, Timeout.Infinite);
+    }
+
+    /// <summary>
+    /// 当前显示器刷新率对应的帧间隔（毫秒，clamp 到 <see cref="FrameIntervalMinMs"/>..<see cref="FrameIntervalMs"/>）。
+    ///
+    /// 只探一次并按"换过显示器"重探：`GetDeviceCaps(VREFRESH)` 是每段动画起手时的
+    /// 一次 GDI 调用，放在钩子回调外面（`StartTimerLocked` 由 `Enqueue` 调，仍在钩子线程上，
+    /// 所以结果缓存起来，只在第一次或分辨率/主屏变化后才再问一次）。
+    /// 拿不到（返回 0/1 = "未知"或"默认"）就按 60Hz。
+    /// </summary>
+    private int FrameIntervalNow()
+    {
+        /* 每 10 秒最多问一次：`StartTimerLocked` 在钩子线程上跑，
+         * 而 `GetDC(NULL)` 是一次 GDI 调用 —— 不能每段动画都问。 */
+        long now = ScrollClock.NowMs;
+        if (_frameIntervalProbedAt != 0 && now - _frameIntervalProbedAt < 10_000)
+            return _frameInterval;
+        _frameIntervalProbedAt = now == 0 ? 1 : now;
+
+        int refresh = 0;
+        try
+        {
+            IntPtr hdc = NativeMethods.GetDC(IntPtr.Zero);
+            if (hdc != IntPtr.Zero)
+            {
+                refresh = NativeMethods.GetDeviceCaps(hdc, 116 /* VREFRESH */);
+                NativeMethods.ReleaseDC(IntPtr.Zero, hdc);
+            }
+        }
+        catch { }
+
+        if (refresh < 20) refresh = 60;            // 0/1 = 未知/默认
+        if (refresh > 360) refresh = 60;           // 驱动乱报
+        int ms = (int)Math.Round(1000.0 / refresh);
+        _frameInterval = Math.Clamp(ms, FrameIntervalMinMs, FrameIntervalMs);
+        return _frameInterval;
     }
 
     private void Tick()
@@ -650,13 +790,13 @@ public sealed class SmoothScrollService : IDisposable
             }
             else
             {
-                /* 节拍自校正：下一帧排在上一个目标时刻 + 8ms，而不是"从现在起 8ms"。
+                /* 节拍自校正：下一帧排在上一个目标时刻 + 帧间隔，而不是"从现在起 N ms"。
                  * 后者会把每次回调的延迟一路累加（定时器只会晚不会早），
                  * 表现是整体越来越慢、帧间距忽长忽短 —— 这正是"看着在动但就是不丝滑"。
                  * 落后超过一整帧就别补了（连发只会让画面更抖），重新对齐。 */
                 long now = ScrollClock.NowMs;
-                _nextFrameTick += FrameIntervalMs;
-                if (_nextFrameTick <= now) _nextFrameTick = now + FrameIntervalMs;
+                _nextFrameTick += _frameInterval;
+                if (_nextFrameTick <= now) _nextFrameTick = now + _frameInterval;
                 int delay = (int)Math.Max(1, _nextFrameTick - now);
                 _timer?.Change(delay, Timeout.Infinite);
             }
@@ -756,10 +896,13 @@ public sealed class SmoothScrollService : IDisposable
         Environment.GetEnvironmentVariable("CLP_SCROLL_TRACE") == "1";
     private static int _traceLines;
 
+    /// <summary>
+    /// 停表（队列空了 / 挂起 / 关开关）。**不 Dispose 定时器** —— 它是常驻的（见 StartTimerLocked），
+    /// 只把下一次触发推到无限远。`Dispose` 里才真正拆。
+    /// </summary>
     private void StopTimerLocked()
     {
-        _timer?.Dispose();
-        _timer = null;
+        _timer?.Change(Timeout.Infinite, Timeout.Infinite);
         ScrollClock.DropResolution();
     }
 
@@ -863,7 +1006,13 @@ public sealed class SmoothScrollService : IDisposable
 
     public void Dispose()
     {
-        lock (_gate) FlushLocked();
+        lock (_gate)
+        {
+            FlushLocked();
+            /* 常驻定时器到这里才拆（见 StartTimerLocked 的注释）。 */
+            _timer?.Dispose();
+            _timer = null;
+        }
         if (_hook != null)
         {
             _hook.ScrollWheelEvent -= OnWheel;

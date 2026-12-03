@@ -40,8 +40,12 @@ use tantivy::tokenizer::{LowerCaser, NgramTokenizer, RemoveLongFilter, TextAnaly
 use tantivy::indexer::{IndexWriterOptions, LogMergePolicy, NoMergePolicy};
 use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term, Order};
 
-/// 落盘 schema 版本。字段布局一变就加一，老索引会被整体重建（`state.json` 里也记一份）。
-pub const SCHEMA_VERSION: u32 = 2;
+/// 落盘 schema 版本。字段布局 / 索引进阶一变就加一，老索引会被整体重建（`state.json` 里也记一份）。
+///
+/// v3（2026-12-03）：ngram 字段从 `WithFreqsAndPositions` 降到 `Basic`，
+/// 并关掉 fieldnorms。**必须升版本**：老索引是按带位置的布局写的，
+/// 新代码用 `Basic` 去读会拿到错的 postings 布局，不重建就是"搜出来全是错的结果"。
+pub const SCHEMA_VERSION: u32 = 3;
 
 const TOKENIZER_NGRAM: &str = "cjk_ngram";
 
@@ -338,12 +342,28 @@ fn escape_json(s: &str) -> String {
 
 // ─────────────────────────── schema ───────────────────────────
 
+/// ngram 字段的索引选项。
+///
+/// ★ 2026-12-03（T1）：`WithFreqsAndPositions` → `Basic`，并显式关掉 fieldnorms。
+///
+/// 为什么这两样在 ngram 上是**纯浪费**：
+///   · `NgramTokenizer` 把每个 token 的 `position` 恒置 0
+///     （`third_party/tantivy/src/tokenizer/ngram_tokenizer.rs:168`），
+///     所以 `.pos` 文件里写的位置信息**永远没人读** —— `PhraseQuery` 在 ngram 上
+///     必然 0 命中，本文件 `gram_query` 的注释也写了这一点；
+///   · fieldnorms 存的是"文档长度"，供 BM25 归一化用；而本项目的打分全在 C# 的
+///     `QbarNameScore`，索引层只负责取候选窗口 —— 那个长度值不会进入任何公式。
+///
+/// 代价与收益：`.pos` 通常占 `.idx` 的 1~3 倍，480 MB 量级的索引预计降到一半上下；
+/// 建索引时也少写一遍位置。查询侧必须同步改成 `Basic`（见 `gram_query`），
+/// 否则在"字段没有频率"的 postings 上按 `WithFreqs` 读会报错。
 fn ngram_options() -> TextOptions {
     TextOptions::default()
         .set_indexing_options(
             TextFieldIndexing::default()
                 .set_tokenizer(TOKENIZER_NGRAM)
-                .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+                .set_index_option(IndexRecordOption::Basic)
+                .set_fieldnorms(false),
         )
         .set_stored()
 }
@@ -564,7 +584,14 @@ fn gram_query(field: Field, text: &str) -> Option<Box<dyn Query>> {
         0 => None,
         1 => {
             let t = terms.into_iter().next().unwrap();
-            Some(Box::new(TermQuery::new(t, IndexRecordOption::WithFreqs)))
+            /* ★ 2026-12-03（T2）：`WithFreqs` → `Basic`。
+             *
+             * 这一层只回答"哪些文档包含这组 2-gram"，真正的相关性排序在 C# 的
+             * `QbarNameScore` 里。按 `WithFreqs` 读等于让 tantivy 再算一遍 BM25 ——
+             * 而 ngram 上的词频只说明"这个字出现得多"，跟"这个文件名更像用户要找的"
+             * 没有关系，纯属白算；而且字段已经按 `Basic` 建（见 `ngram_options`），
+             * 继续按 `WithFreqs` 读会拿错布局。 */
+            Some(Box::new(TermQuery::new(t, IndexRecordOption::Basic)))
         }
         _ => {
             let clauses: Vec<(Occur, Box<dyn Query>)> = terms
@@ -572,7 +599,7 @@ fn gram_query(field: Field, text: &str) -> Option<Box<dyn Query>> {
                 .map(|t| {
                     (
                         Occur::Must,
-                        Box::new(TermQuery::new(t, IndexRecordOption::WithFreqs)) as Box<dyn Query>,
+                        Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>,
                     )
                 })
                 .collect();
@@ -1024,8 +1051,13 @@ pub unsafe extern "C" fn ipidx_open(dir_ptr: *const u8, dir_len: usize) -> i32 {
          * 稳定吃满 4 个核、整个进程像在空转。**合并线程数不是"越省越好"，
          * 它要和写入量匹配；写得多就得给合并留够手。**
          *
-         * 内存是**每线程**额度：2 × 64 MB = 128 MB 总额，是改造前 256 MB 的一半。
-         * 不要再往下砍：段越小合并越频繁，省下来的内存会换成更高的 CPU。 */
+         * 内存是**每线程**额度：2 × 32 MB = 64 MB 总额。
+         *
+         * ★ 2026-12-03：从 64 MB/线程降到 32 MB/线程（两个 writer 合计 256 MB → 128 MB）。
+         * 之所以敢往下砍：同一天修掉了正文索引"每 1.5 秒提交一次"的微段风暴
+         * （见 ContentIndex.IncrCommitIntervalMs）—— 段不再碎，合并频率随之下降，
+         * 省下来的缓冲不会换成更高的 CPU。一次性增量最多 200 条文档，32 MB 绰绰有余。
+         * 再往下（16 MB）没有实测依据，先不动。 */
         let writer_options = IndexWriterOptions::builder()
             .num_worker_threads(2)
             /* 合并线程 4 → 2。合并是纯 CPU 的，而这条路径上的用户事件
@@ -1034,7 +1066,7 @@ pub unsafe extern "C" fn ipidx_open(dir_ptr: *const u8, dir_len: usize) -> i32 {
              * （2026-11-25 试过 1，段数在 100~345 之间震荡，反而更糟），
              * 又不会像默认的 2 + 4 = 6 条那样把整机按住。 */
             .num_merge_threads(2)
-            .memory_budget_per_thread(64 * 1024 * 1024)
+            .memory_budget_per_thread(32 * 1024 * 1024)
             .build();
         let writer = match index.writer_with_options(writer_options) {
             Ok(w) => w,
@@ -1064,6 +1096,11 @@ pub unsafe extern "C" fn ipidx_open(dir_ptr: *const u8, dir_len: usize) -> i32 {
         let reader = match index
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
+            /* T4（2026-12-03）：解压块缓存 100 → 256。
+             * 结果页一次取回 12~50 条，而 docstore 是按 16KB 块解压的 ——
+             * 默认 100 块/段在段数多、结果分散时命中率很低，同一条路径上会
+             * 反复解压同一块。256 块 × 16KB × 段数 的额外内存完全可接受。 */
+            .doc_store_cache_num_blocks(256)
             .try_into()
         {
             Ok(r) => r,
@@ -1781,7 +1818,7 @@ fn run_fuzzy(spec: &SearchSpec, limit: usize) -> String {
             }
             parts.term_clauses.push(Box::new(TermQuery::new(
                 Term::from_field_text(f.name, &c.to_string()),
-                IndexRecordOption::WithFreqs,
+                IndexRecordOption::Basic,
             )));
         }
     }
@@ -1841,6 +1878,16 @@ struct StatsOut {
     files: u64,
     dirs: u64,
     bytes: u64,
+    /// 已删但还没被合并掉的文档数（T3）。
+    ///
+    /// 为什么要有这个数：`delete_term` 只写 `.del` 位图，**磁盘要等到 merge 才回收**；
+    /// 而本项目为了避开合并内存爆掉，把 `del_docs_ratio_before_merge` 保持在 1.0
+    /// （= 不按删除比例触发合并，见 `ipidx_open` 里的注释）。两者叠加的结果是
+    /// "删了很多文件，索引目录一点也不变小"，从外面完全看不出来。
+    /// 把这个数交给 C#，状态行就能明确说"可压缩"，而不是让用户猜。
+    deleted: u64,
+    /// 存活率（0~100，整数百分比）。低于 70 就值得提示压缩。
+    live_percent: u32,
     #[serde(default)]
     error: String,
 }
@@ -1867,6 +1914,18 @@ pub unsafe extern "C" fn ipidx_stats() -> IpIdxBuf {
             .unwrap_or(0) as u64;
         let dirs = docs.saturating_sub(files);
         let bytes = dir_size(&engine.dir);
+        /* 已删条数 = Σ 各段 num_deleted_docs（T3，见 StatsOut 的字段注释）。 */
+        let deleted: u64 = searcher
+            .segment_readers()
+            .iter()
+            .map(|s| s.num_deleted_docs() as u64)
+            .sum();
+        let total = docs.saturating_add(deleted);
+        let live_percent = if total == 0 {
+            100
+        } else {
+            (docs.saturating_mul(100) / total) as u32
+        };
         serde_json::to_string(&StatsOut {
             ok: true,
             schema_version: SCHEMA_VERSION,
@@ -1876,6 +1935,8 @@ pub unsafe extern "C" fn ipidx_stats() -> IpIdxBuf {
             files,
             dirs,
             bytes,
+            deleted,
+            live_percent,
             error: String::new(),
         })
         .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"{e}\"}}"))
@@ -1964,7 +2025,10 @@ fn content_schema() -> (Schema, ContentFields) {
     body_options = body_options.set_indexing_options(
         TextFieldIndexing::default()
             .set_tokenizer(TOKENIZER_BODY)
-            .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+            /* 正文也是 ngram（2..3），同一个理由：position 恒 0、fieldnorms 没人读。
+             * 正文索引比文件名索引大一个量级，这里省下来的绝对量更多（T1）。 */
+            .set_index_option(IndexRecordOption::Basic)
+            .set_fieldnorms(false),
     );
     // 注意：不 set_stored()。正文本身不落 store —— 存了等于索引体积翻倍，
     // 而摘要只需要"命中那一段"，那是回读原文算出来的（C# 侧 LRU 缓存）。
@@ -2199,7 +2263,7 @@ pub unsafe extern "C" fn ipidx_content_open(dir_ptr: *const u8, dir_len: usize) 
             /* 注释原本写着"1 merge"，代码却一直是上游默认的 4 —— 这次把两边对齐。
              * 正文段的合并比文件名索引更贵，所以合并线程取 1（文件名那边是 2）。 */
             .num_merge_threads(1)
-            .memory_budget_per_thread(64 * 1024 * 1024)
+            .memory_budget_per_thread(32 * 1024 * 1024)
             .build();
         let writer = match index.writer_with_options(body_options) {
             Ok(w) => w,
@@ -2214,6 +2278,7 @@ pub unsafe extern "C" fn ipidx_content_open(dir_ptr: *const u8, dir_len: usize) 
         let reader = match index
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
+            .doc_store_cache_num_blocks(256)   // T4，同 ipidx_open
             .try_into()
         {
             Ok(r) => r,

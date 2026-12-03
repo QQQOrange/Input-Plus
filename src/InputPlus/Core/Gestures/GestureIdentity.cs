@@ -93,13 +93,27 @@ public static class GestureIdentity
     }
 
     /// <summary>
-    /// 清掉历史配置里的重复项，保留最早出现的一条。
+    /// 清掉历史配置里的重复项，**保留最有用的那一条**（不再"谁排前面留谁"）。
     ///
     /// 判断"重复"要两层：**触发方式相同**（签名一致）**且形状也相同**。
     /// 只看签名会误删真手势：签名里的笔画部分用的是方向串，而"↓→"这种串
     /// 只记了先往下再往右，不记比例 —— 于是「关闭」（小拐角）和「休眠」
     /// （大 L 形）会撞成一个签名，被当成重复删掉一条，用户看到的就是
     /// "导入进来的手势少了一个"。形状差得开就都留着，交给识别引擎按距离分。
+    ///
+    /// **排序规则（本版改动）**：同一冲突组里
+    ///   ① <see cref="MouseGesture.UseCount"/> 大的留下 —— 那是用户真在用的那条；
+    ///   ② 次数相同才退回"列表靠前"（旧行为，老配置里 UseCount 全是 0 时表现不变）。
+    ///
+    /// 为什么改成这样：旧实现只认"列表靠前"，等于**随机**。用户实际在用的往往是
+    /// 被删掉的那条（导入顺序、补回内置手势的顺序都跟使用习惯无关），症状就是
+    /// "我以前明明能用，现在按了没反应，而且手势列表里它没了"。
+    ///
+    /// 每删一条都写一行 <c>CoreLog.Info</c>（删了谁 / 留了谁 / 各自用过几次）：
+    /// 这条路径以前是静默的，用户只能看到结果、看不到原因。
+    ///
+    /// 返回值 = 删掉的条数（调用方语义不变：&gt;0 表示"表被改过，需要保存"）。
+    /// 幂等：同一份表连跑两次，第二次返回 0。
     /// </summary>
     public static int RemoveDuplicates(List<MouseGesture> gestures)
     {
@@ -110,22 +124,71 @@ public static class GestureIdentity
         foreach (var g in gestures)
         {
             if (g == null) continue;
-            var twin = kept.FirstOrDefault(k => SameTrigger(k, g));
-            if (twin != null && SameShape(twin, g))
+
+            int twinAt = kept.FindIndex(k => SameTrigger(k, g) && SameShape(k, g));
+            if (twinAt < 0)
             {
-                /* 说清楚删了哪一条：这条路径在启动时静默跑，用户只会发现
-                 * "我那条手势没了"，日志里得能找到原因。 */
-                CoreLog.Info($"[手势] 「{g.Name}」和「{twin.Name}」画法一样（{twin.Button} {twin.Pattern}），只保留排在前面的「{twin.Name}」");
-                removed++;
+                kept.Add(g);
                 continue;
             }
-            kept.Add(g);
+
+            var twin = kept[twinAt];
+            if (g.UseCount > twin.UseCount)
+            {
+                /* 后加的那条用过更多次 → 换它上场，把先前留下的那条删掉。
+                 * 位置也换掉（保留下标）：同一组里后面再来的条目继续和"胜者"比。 */
+                kept[twinAt] = g;
+                removed++;
+                LogRemoval(twin, g, "它用得更多");
+            }
+            else
+            {
+                removed++;
+                LogRemoval(g, twin, g.UseCount == twin.UseCount ? "次数相同，它排在前面" : "它用得更多");
+            }
         }
 
         if (removed == 0) return 0;
         gestures.Clear();
         gestures.AddRange(kept);
         return removed;
+    }
+
+    /// <summary>
+    /// 记一条"删了谁 / 留了谁 / 各自用过几次"。
+    ///
+    /// 这条去重路径会在启动、导入、恢复、手势页保存后跑；
+    /// 以前只写一行"只保留排在前面的"，用户看到手势消失时日志里查不出原因。
+    /// 现在每一条被删的都能对上号，包括"为什么是它被删"。
+    /// </summary>
+    private static void LogRemoval(MouseGesture dropped, MouseGesture kept, string why)
+    {
+        CoreLog.Info($"[手势] 去重：删「{dropped.Title()}」（用过 {dropped.UseCount} 次）" +
+                     $"，留「{kept.Title()}」（用过 {kept.UseCount} 次）" +
+                     $" —— {TriggerText(kept)}，{why}");
+
+        /* 留下的是"关掉的那条"、删的是"开着的那条"：规则照旧执行（次数说了算），
+         * 但这大概率不是用户想要的结果，日志里标一句，排查时不用再猜。 */
+        if (!kept.Enabled && dropped.Enabled)
+            CoreLog.Warn($"[手势] 去重：留下的「{kept.Title()}」当前是关闭状态，被删的「{dropped.Title()}」原本是开启的 —— 这一笔现在不会触发");
+    }
+
+    /// <summary>把触发方式说成人话（日志 / 提示用）：<c>[全局] 笔画 right ↓</c>。</summary>
+    private static string TriggerText(MouseGesture g)
+    {
+        string where = string.IsNullOrWhiteSpace(g.AppPath)
+            ? "全局"
+            : System.IO.Path.GetFileNameWithoutExtension(g.AppPath);
+        string trigger = (g.Kind ?? "stroke").Trim().ToLowerInvariant() switch
+        {
+            "stroke" => $"笔画 {g.Button}{(string.IsNullOrEmpty(g.Chord) ? "" : "+" + g.Chord)} {g.Pattern}",
+            "corner" => $"角落 {g.Corner}",
+            "hotcorner" => $"热角 {g.Corner}",
+            "wheel" => $"滚轮 {g.Wheel}",
+            "edgewheel" => $"贴边滚轮 {g.Edge}/{g.Wheel}",
+            _ => g.Kind ?? ""
+        };
+        return $"[{where}] {trigger}";
     }
 
     /// <summary>触发方式是否完全一样（作用目标 + 类型 + 起手键 + 组合键 + 笔画方向串）。</summary>

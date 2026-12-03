@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using InputPlus.Core.Input;
+using InputPlus.Core.Memory;
 using InputPlus.Core.Settings;
 using InputPlus.Core.Suggestions;
 using InputPlus.UI.Windows;
@@ -20,6 +21,33 @@ namespace InputPlus.Core.FileDialog;
 /// 只做"编排"：不直接碰 Win32 细节（找窗口/取边框在 Watcher 与 DialogNative），
 /// 不直接碰 UI 细节（浮层自己的键盘、定位在 FileDialogBarWindow），
 /// 不直接碰回填细节（在 DialogBackfill）。这样每一层都能单独测。
+///
+/// ## 触发条件与作用范围（唯一的真相，改行为先改这里）
+///
+/// **作用范围（只认这三个条件同时成立）**
+///   1. 目标是 `#32770` 且判型为 `FileDialog` / `FolderDialog`
+///      （判据见 <see cref="DialogClassifier"/>：Vista 家族必须同时有文件名框 +
+///       视图类；文件夹选择器必须有导航树 **且** 有确认按钮）；
+///   2. 总开关 <c>FileDialogBar.Enabled</c> 开、该类别的类型开关开；
+///   3. 目标进程不在 <c>DisabledProcesses</c> 里。
+///   不满足就**一个字节都不动**：不建窗、不装钩子、不挂浮层。
+///
+/// **显示（ShowOnAppear = true 时）**
+///   · 对话框出现（SHOW/兜底轮询/前台切换）且**已经到前台** → 显示；
+///   · 出现时还不是前台 → 120ms × 6 的短重试，谁先到位谁显示；
+///   · 判型为 Unknown → 150ms × 4 的短重试（窗口可能还没建完，见 ScheduleClassifyRetry）；
+///   · ShowOnAppear = false（热键模式）→ 只有热键 / 浮条自己的输入框能叫出来。
+///
+/// **隐藏（六条，任何一条命中都收）**
+///   · 对话框销毁 / 隐藏（Watcher 的 Destroyed）；
+///   · 前台离开这个对话框（不是我们自己的窗口）；
+///   · 前台换成另一个不该挂浮层的对话框；
+///   · 回填成功 / 在资源管理器里定位成功；
+///   · 用户按 Esc / 点浮条上的关闭；
+///   · 总开关关闭 / 本程序自己的窗口到前台（HideForOwnWindow）。
+///
+/// **不显示的地方（刻意不做）**：explorer 窗口（CabinetWClass）、任务对话框、
+/// 安装器/进度框、DirectUI 画的提示框 —— 它们没有"选文件"这个语义。
 ///
 /// 生命周期：AppHost 启动时 <see cref="Start"/>，设置变化时 <see cref="Apply"/>，
 /// 退出时 <see cref="Dispose"/>。
@@ -49,6 +77,25 @@ public sealed class FileDialogBarService : IDisposable
 
     /* 「对话框出现了但还不是前台」的短重试：120ms 一次，最多 6 次。 */
     private DispatcherTimer? _appearRetryTimer;
+
+    /* 「判型是 Unknown」的短重试：150ms 一次，最多 4 次（见 ScheduleClassifyRetry）。 */
+    private DispatcherTimer? _classifyRetryTimer;
+
+    /* ── 浮层的空闲关闭 ────────────────────────────────────────────
+     *
+     * 浮层很小（720×44 DIP），但它是**本进程第一个画中文的 WPF 窗口**：
+     * 第一次 Show + UpdateLayout 会把 msyh.ttc、StaticCache、字形缓存和 D3D 设备
+     * 全部拉起来，实测提交 +54 MB。原先是开机就预热（为了"第一个对话框不卡"），
+     * 结果一整天可能只开两三次对话框的用户，也要为它常驻这 54 MB。
+     *
+     * 现在：第一个对话框出现时才建窗（30–50 ms，被 OnAppeared 的 120ms 重试窗口吃掉），
+     * 隐藏后 2 分钟没有再次出现就关掉并回收。
+     * 选 2 分钟而不是更短：文件操作的典型节奏是"选完这个、接着开下一个"，
+     * 两分钟内基本都会复用，不会反复重建；超过两分钟基本就是换任务了。
+     */
+    private readonly IdleReclaimer _barIdle;
+    private const string BarIdleKey = "file-dialog-bar";
+    private static readonly TimeSpan BarIdleTimeout = TimeSpan.FromMinutes(2);
     private bool _navigating;
     private int _chipBusy;
 
@@ -78,6 +125,9 @@ public sealed class FileDialogBarService : IDisposable
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _search = new DialogSearchProvider(settings);
+
+        /* 空闲关闭要关的是 WPF 窗口，定时器必须绑界面线程（见 IdleReclaimer 的类注释）。 */
+        _barIdle = new IdleReclaimer(dispatcher);
     }
 
     /// <summary>当前是否已启用（监听在跑）。</summary>
@@ -153,6 +203,8 @@ public sealed class FileDialogBarService : IDisposable
         _fallbackTimer = null;
         _appearRetryTimer?.Stop();
         _appearRetryTimer = null;
+        _classifyRetryTimer?.Stop();
+        _classifyRetryTimer = null;
 
         UnregisterHotkey();
 
@@ -170,19 +222,10 @@ public sealed class FileDialogBarService : IDisposable
 
     // ---------------- Watcher → Classifier → Bar ----------------
 
-    /// <summary>
-    /// 预热浮层窗口（启动空闲时调，可重复调）。失败只记日志 —— 预热不是功能前提。
-    /// </summary>
-    public void WarmUp()
-    {
-        try
-        {
-            if (!_started) return;
-            if (!_settings().FileDialogBar.Enabled) return;
-            EnsureBar().WarmUp();
-        }
-        catch (Exception ex) { CoreLog.Swallow(ex, "预热文件对话框浮层（服务层）"); }
-    }
+    /* 2026-12-03：删掉了 public 的 WarmUp()。
+     * 它唯一的用途是"开机空闲时把浮层建好"，而这正是本次要去掉的 54 MB 常驻开销。
+     * 删掉而不是留着不用：留着就会有人在下一次"启动好像有点慢"时又把它调回来。
+     * 首次对话框的建窗现在由 OnAppeared → ShowBar → EnsureBar 按需完成（30–50 ms）。 */
 
     private void OnAppeared(DialogWindowInfo info)
     {
@@ -203,43 +246,126 @@ public sealed class FileDialogBarService : IDisposable
             {
                 DialogTrace.Write($"不挂浮层：{reason}");
                 CoreLog.Info($"[文件对话框] 不挂浮层：{info.ProcessName} {info.ClassName} —— {reason}");
+
+                /* ★ v1.7.80：判型只是"窗口此刻长什么样"的一张快照。
+                 *
+                 * 对话框刚 SHOW 的那一拍常常还没建完：Vista 对话框的文件名框（Edit /
+                 * Static 0x0442）往往晚几十毫秒才出现，这时候判成 Unknown 并不代表它
+                 * 永远不是文件对话框。以前这里直接放弃，而 watcher 已经把它记进
+                 * "已跟踪"、兜底轮询从此不会再碰它 —— 这一次出现就永远没有浮层，
+                 * 用户看到的就是"有时候有、有时候没有"（同样的对话框，快慢不同）。
+                 *
+                 * 只对 Unknown 重试：类型开关关着 / 进程被禁用是稳定结论，不重试。 */
+                if (classification.Kind == DialogKind.Unknown) ScheduleClassifyRetry(info);
                 return;
             }
 
-            /* 同一时刻只有一个"当前对话框"。新对话框出现时旧的那个要么已经关了，
-             * 要么退到后台 —— 两种情况都不该继续显示旧浮层。 */
-            if (_current != null && _current.Hwnd != info.Hwnd)
-                HideBar("切换对话框");
-
-            if (_sessionHiddenHwnd == info.Hwnd && _sessionHiddenHwnd != 0)
-            {
-                CoreLog.Info("[文件对话框] 本对话框已选『仅本次隐藏』，跳过");
-                return;
-            }
-
-            _current = info;
-            _classification = classification;
-
-            CoreLog.Info($"[文件对话框] 候选：{info.ProcessName} pid={info.ProcessId} " +
-                         $"类型={classification.Kind}/{classification.Family} 标题=\"{info.Title}\"");
-
-            if (!options.ShowOnAppear) return;
-            if (!IsForegroundWindow(info.Hwnd))
-            {
-                /* SHOW 常常比"切到前台"早一步到：以前这里只是等下一个前台事件，
-                 * 万一那个事件先到过（或丢了），浮层就永远不出现 —— 就是"有时候有、有时候没有"。
-                 * 现在挂一个短重试：最多 6 次 × 120ms，谁先到位谁显示。 */
-                CoreLog.Info("[文件对话框] 不是前台窗口，等切到前台再显示（挂 120ms 重试）");
-                ScheduleAppearRetry(info);
-                return;
-            }
-
-            ShowBar(info, classification, takeKeyboard: false);
+            AttachAndShow(info, classification, options);
         }
         catch (Exception ex)
         {
             CoreLog.Swallow(ex, "处理文件对话框出现");
         }
+    }
+
+    /// <summary>
+    /// 「判型是 Unknown」时的短重试：150ms 一拍、最多 4 拍。
+    ///
+    /// 只解决"窗口还没建完"这一种情况：一旦判出类型就立刻按正常流程挂浮层，
+    /// 判型结果与稳定结论（未知）都到此为止 —— 不做无限轮询。
+    /// </summary>
+    private void ScheduleClassifyRetry(DialogWindowInfo info)
+    {
+        try
+        {
+            _classifyRetryTimer?.Stop();
+            var timer = new DispatcherTimer(DispatcherPriority.Input, _dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(150),
+            };
+            int tries = 0;
+            timer.Tick += (_, _) =>
+            {
+                void Finish()
+                {
+                    timer.Stop();
+                    if (ReferenceEquals(_classifyRetryTimer, timer)) _classifyRetryTimer = null;
+                }
+
+                if (++tries > 4 || !_started || info.Hwnd == 0 || !DialogNative.IsWindow(info.Hwnd))
+                {
+                    Finish();
+                    return;
+                }
+
+                var options = _settings().FileDialogBar;
+                if (!options.Enabled) { Finish(); return; }
+                if (_bar is { IsOpen: true } && _bar.DialogHandle == info.Hwnd) { Finish(); return; }
+
+                var classification = Classify(info);
+                if (classification.Kind == DialogKind.Unknown)
+                {
+                    /* 还没建完：下一拍再看。这一行只在真的重试过时才出现，
+                     * 现场"有时候不出现"能靠它一眼确认。 */
+                    DialogTrace.Write($"重试判型 {tries}/4 hwnd=0x{info.Hwnd:X} → 仍是 Unknown（{classification.Reason}）");
+                    return;
+                }
+
+                Finish();
+                DialogTrace.Write($"重试判型 {tries}/4 hwnd=0x{info.Hwnd:X} → {classification.Kind}/{classification.Family}（{classification.Reason}）");
+                if (!DialogPolicy.ShouldAttach(info, classification, options.Enabled, options.Types,
+                        options.DisabledProcesses, out string why))
+                {
+                    DialogTrace.Write($"不挂浮层（重试后）：{why}");
+                    return;
+                }
+
+                AttachAndShow(info, classification, options);
+            };
+            _classifyRetryTimer = timer;
+            timer.Start();
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "安排对话框判型重试");
+        }
+    }
+
+    /// <summary>
+    /// 判型通过之后的落地：同一时刻只留一个"当前对话框"，按显示策略挂浮层。
+    /// （从 <see cref="OnAppeared"/> 拆出来，好让判型重试走**同一条**落地路径。）
+    /// </summary>
+    private void AttachAndShow(DialogWindowInfo info, DialogClassification classification, FileDialogBarOptions options)
+    {
+        /* 同一时刻只有一个"当前对话框"。新对话框出现时旧的那个要么已经关了，
+         * 要么退到后台 —— 两种情况都不该继续显示旧浮层。 */
+        if (_current != null && _current.Hwnd != info.Hwnd)
+            HideBar("切换对话框");
+
+        if (_sessionHiddenHwnd == info.Hwnd && _sessionHiddenHwnd != 0)
+        {
+            CoreLog.Info("[文件对话框] 本对话框已选『仅本次隐藏』，跳过");
+            return;
+        }
+
+        _current = info;
+        _classification = classification;
+
+        CoreLog.Info($"[文件对话框] 候选：{info.ProcessName} pid={info.ProcessId} " +
+                     $"类型={classification.Kind}/{classification.Family} 标题=\"{info.Title}\"");
+
+        if (!options.ShowOnAppear) return;
+        if (!IsForegroundWindow(info.Hwnd))
+        {
+            /* SHOW 常常比"切到前台"早一步到：以前这里只是等下一个前台事件，
+             * 万一那个事件先到过（或丢了），浮层就永远不出现 —— 就是"有时候有、有时候没有"。
+             * 现在挂一个短重试：最多 6 次 × 120ms，谁先到位谁显示。 */
+            CoreLog.Info("[文件对话框] 不是前台窗口，等切到前台再显示（挂 120ms 重试）");
+            ScheduleAppearRetry(info);
+            return;
+        }
+
+        ShowBar(info, classification, takeKeyboard: false);
     }
 
     private void OnDestroyed(nint hwnd)
@@ -251,6 +377,9 @@ public sealed class FileDialogBarService : IDisposable
             _reShowTimer = null;
             _appearRetryTimer?.Stop();
             _appearRetryTimer = null;
+            /* 判型重试也是给"这一个窗口"排的：它没了就没有可判的对象。 */
+            _classifyRetryTimer?.Stop();
+            _classifyRetryTimer = null;
             if (_current != null && _current.Hwnd == hwnd)
             {
                 _current = null;
@@ -329,6 +458,7 @@ public sealed class FileDialogBarService : IDisposable
 
     private FileDialogBarWindow EnsureBar()
     {
+        _barIdle.Cancel(BarIdleKey);          // 又要用了：先停掉"闲置就关"的倒计时
         if (_bar != null) return _bar;
 
         var bar = new FileDialogBarWindow();
@@ -343,6 +473,15 @@ public sealed class FileDialogBarService : IDisposable
         bar.FolderChipDismissed += OnFolderChipDismissed;
         bar.FolderPicked += OnFolderPicked;
         bar.ActionRequested += OnQuickSwitchAction;
+
+        /* 窗口被关掉（空闲回收 / 服务释放）时把字段置空：
+         * EnsureBar 靠这个字段判断重建，不清就会把已销毁的窗口交出去。 */
+        bar.Closed += (_, _) =>
+        {
+            _barIdle.Cancel(BarIdleKey);
+            if (ReferenceEquals(_bar, bar)) _bar = null;
+        };
+
         _bar = bar;
         return bar;
     }
@@ -360,6 +499,36 @@ public sealed class FileDialogBarService : IDisposable
         catch (Exception ex) { CoreLog.Swallow(ex, "本程序窗口到前台时收起浮条"); }
     }
 
+    /// <summary>开始/重置"浮层空闲倒计时"（每次收起后调用）。</summary>
+    private void ArmBarIdle()
+        => _barIdle.Arm(BarIdleKey, BarIdleTimeout, CloseIdleBar);
+
+    /// <summary>
+    /// 空闲到点：把浮层窗口关掉，让字体/字形缓存与窗口资源有机会被回收。
+    ///
+    /// 两个安全阀：
+    ///   · 窗口正在显示（<see cref="FileDialogBarWindow.IsOpen"/>）就不关 —— 理论上
+    ///     隐藏时才计时，但"显示后没走 HideBar"的异常路径宁可放过一次；
+    ///   · 关完把 <c>_bar</c> 置空，下次 <see cref="EnsureBar"/> 会重新建一个。
+    /// </summary>
+    private void CloseIdleBar()
+    {
+        FileDialogBarWindow? bar = _bar;
+        if (bar == null) return;
+        if (bar.IsOpen) return;
+
+        try
+        {
+            bar.Close();
+            _bar = null;
+            MemoryTrimmer.AfterHeavyWindowClosed("文件对话框浮层");
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "空闲关闭文件对话框浮层");
+        }
+    }
+
     private void HideBar(string reason)
     {
         try
@@ -374,6 +543,12 @@ public sealed class FileDialogBarService : IDisposable
             if (_bar == null || !_bar.IsOpen) return;
             _bar.HideBar();
             CoreLog.Info("[文件对话框] 浮层隐藏：" + reason);
+
+            /* 收起之后开始计时：2 分钟内没有再弹出就关窗（见字段注释）。
+             * 放在这里而不是 ShowBar 的 finally：浮层的"隐藏"路径有六七条
+             * （Esc / 回填成功 / 对话框销毁 / 前台离开 / 切到本程序窗口…），
+             * 它们最终都走 HideBar，挂在这一处才不会漏。 */
+            ArmBarIdle();
         }
         catch (Exception ex)
         {
@@ -1300,6 +1475,10 @@ public sealed class FileDialogBarService : IDisposable
         _disposed = true;
 
         Stop();
+
+        /* 先撤倒计时：它在界面线程上排队，服务都释放了还回来摸一次 _bar，
+         * 会把整个服务对象钉在内存里。 */
+        try { _barIdle.CancelAll(); } catch (Exception ex) { CoreLog.Swallow(ex, "停浮层空闲倒计时"); }
 
         if (_bar != null)
         {

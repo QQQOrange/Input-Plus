@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using InputPlus.Core.Input;
 using InputPlus.Core.Settings;
 
 namespace InputPlus;
@@ -56,9 +57,17 @@ public static partial class SelfTest
         CheckEqual("草稿：连号全部占满后取 10",
             SnippetDraft.SuggestTrigger("mail", SemiPrefixes, Existing(many.ToArray())), ";mail10");
 
-        /* ⑨ 大小写敏感：;Mail 存在时 ;mail 不算撞名 */
-        CheckEqual("草稿：大小写不同不算撞名",
-            SnippetDraft.SuggestTrigger("mail", SemiPrefixes, Existing(";Mail")), ";mail");
+        /* ⑨ 大小写不同**算**撞名（2026-12-03 改）：
+         *    匹配层大小写不敏感之后，`;mail` 与 `;Mail` 在输入上等价，
+         *    同时存在也只有一条能命中。所以草稿要避开已有的大小写变体，
+         *    否则用户建出来的是一条**永远打不到**的别名（死条目）。
+         *    判据是 SnippetMatcher.SameTrigger，与匹配层共用。 */
+        CheckEqual("草稿：大小写变体算撞名，自动加后缀",
+            SnippetDraft.SuggestTrigger("mail", SemiPrefixes, Existing(";Mail")), ";mail2");
+        CheckEqual("草稿：全角前缀也算同一条",
+            SnippetDraft.SuggestTrigger("mail", SemiPrefixes, Existing("；mail")), ";mail2");
+        Check("草稿：SameTrigger 不拿长度开玩笑",
+            !SnippetMatcher.SameTrigger(";mail", ";mai"));
 
         /* ⑩ 首尾空白 */
         CheckEqual("草稿：首尾空白被去掉", SnippetDraft.SuggestTrigger("  mail  ", SemiPrefixes, NoSnippets()), ";mail");

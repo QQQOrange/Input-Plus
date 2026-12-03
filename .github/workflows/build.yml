@@ -38,6 +38,14 @@ jobs:
         run: cargo build --release
         working-directory: src/ipidx
 
+      - name: 编原生玻璃层（ipglass.dll）
+        run: cargo build --release
+        working-directory: src/ipglass
+
+      - name: 编原生键盘钩子（iphook.dll）
+        run: cargo build --release
+        working-directory: src/iphook
+
       - name: 原生层自测
         run: cargo test
         working-directory: src/ipidx
@@ -74,6 +82,14 @@ jobs:
       - name: 编原生索引内核（ipidx.dll）
         run: cargo build --release
         working-directory: src/ipidx
+
+      - name: 编原生玻璃层（ipglass.dll）
+        run: cargo build --release
+        working-directory: src/ipglass
+
+      - name: 编原生键盘钩子（iphook.dll）
+        run: cargo build --release
+        working-directory: src/iphook
 
       - name: 发布单文件（win11-x64）
         run: >

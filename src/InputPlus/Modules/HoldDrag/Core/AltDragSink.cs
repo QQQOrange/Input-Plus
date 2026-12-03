@@ -131,6 +131,22 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 	private int _updaterate;
 
 	/// <summary>
+	/// 本次拖拽里 `WM_SYNCPAINT` 连续超时的次数（H1，2026-12-03）。
+	///
+	/// `WriteWindow` 在 `AsyncWindowPos` 分支写完窗口后会同步等一次 `WM_SYNCPAINT`
+	/// （上限 120ms），目的是让"重窗口"别把 WM_MOVE 队列堆成一串、松手后还在滑。
+	/// 但目标窗口已经卡死时，这个等待就变成**每帧 120ms 的纯损失** ——
+	/// 低级钩子回调被拖过摘钩线，整台机器的鼠标都跟着排队。
+	/// 连续三次都等不到就直接放弃这一项（本次拖拽内不再等），
+	/// 卡死的窗口本来也画不出什么，让它自己慢慢消化更安全。
+	/// </summary>
+	private int _syncPaintMisses;
+
+	/// <summary>本次拖拽已经写了几帧（H2：首帧必写，见抽帧那段）。</summary>
+	private int _dragWrites;
+	private const int SyncPaintMaxMisses = 3;
+
+	/// <summary>
 	/// hooks.c:3768 / hooks.c:4040 的 state.moving == DRAG_WAIT：起手那一刻不跟手，
 	/// 要等光标离开按下点超过 DragOutThresholdPx 才「解锁」开始移动窗口。
 	/// DragThreshold 默认 1，但只对「本来就贴着屏幕边」的窗口生效，所以日常感觉不到延迟。
@@ -857,8 +873,12 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 				{
 					rate = 1;
 				}
+				/* H2（2026-12-03）：**起拖后的第一帧必写**。
+				 * 原版 `_updaterate = (n+1) % rate` 在 rate=2 时会把第一个移动事件抽掉，
+				 * 用户"按下 → 立刻动"的那一刻窗口要先等一个事件才动，慢窗口上更明显。
+				 * 只对首帧破一次例，后面的抽帧节奏与原版逐字一致。 */
 				_updaterate = (_updaterate + 1) % rate;
-				write = _updaterate == 0;
+				write = _updaterate == 0 || _dragWrites == 0;
 				if (!write && cfg.RezTimer == 3 && eventTime != _lastEventTime)
 				{
 					write = true;
@@ -874,6 +894,7 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 					{
 						MoveMouse(cfg, pt);
 					}
+					_dragWrites++;   // H2：首帧豁免只看"这一次拖拽写过没有"
 				}
 				catch (Exception ex)
 				{
@@ -1212,6 +1233,8 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 		// 会稳定读回 0，所以体检自带"起手读到按下才武装"的闸（见 HealthCheckLostUp），
 		// 不会把正常拖动掐掉。
 		_updaterate = 0;
+		_syncPaintMisses = 0;   // H1：新的一次拖拽重新给三次机会
+		_dragWrites = 0;        // H2：首帧必写
 		// hooks.c:3768 / 4040：起手这一刻该不该先「按住不动」（DRAG_WAIT）。
 		_dragWait = ShouldDragWait(cfg, action, num2);
 		StartMoveTimer();
@@ -1497,7 +1520,23 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 			// hooks.c:1508-1567 的 MOVEASYNC：整块投递给目标窗口，写完再补一次 WM_SYNCPAINT。
 			uint flags = moveOnly ? Native.MOVEASYNC : (Native.RESIZEFLAGS | Native.SWP_ASYNCWINDOWPOS);
 			moved = Native.SetWindowPos(_hwnd, IntPtr.Zero, x, y, w, h, flags);
-			Native.SendMessageTimeoutW(_hwnd, Native.WM_SYNCPAINT, IntPtr.Zero, IntPtr.Zero, 0u, 120u, out var _);
+			/* H1（2026-12-03）：连续三次同步重绘都等不到就不再等 —— 见 _syncPaintMisses。 */
+			if (_syncPaintMisses < SyncPaintMaxMisses)
+			{
+				nint painted = Native.SendMessageTimeoutW(_hwnd, Native.WM_SYNCPAINT, IntPtr.Zero, IntPtr.Zero, 0u, 120u, out var _);
+				if (painted == IntPtr.Zero)
+				{
+					_syncPaintMisses++;
+					if (_syncPaintMisses == SyncPaintMaxMisses)
+					{
+						Log.Info("按住拖拽：目标窗口连续 " + SyncPaintMaxMisses + " 帧等不到 WM_SYNCPAINT，本次拖拽不再等（避免钩子回调被拖过摘钩线）");
+					}
+				}
+				else if (_syncPaintMisses > 0)
+				{
+					_syncPaintMisses = 0;   // 又同步上了：计数归零
+				}
+			}
 		}
 		else
 		{

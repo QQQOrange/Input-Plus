@@ -248,6 +248,7 @@ public partial class QbarSettingsView : UserControl
            免得滑杆位置和真实请求参数对不上。 */
         SuggestEnabledBox.IsChecked = _host.Settings.Qbar.SuggestEnabled;
         SelectSuggestEngine(_host.Settings.Qbar.SuggestEngine);
+        LoadSuggestCustom();
         SuggestMaxSlider.Value = Math.Clamp(_host.Settings.Qbar.SuggestMax, 1, 10);
         SuggestTimeoutSlider.Value = Math.Clamp(_host.Settings.Qbar.SuggestTimeoutMs, 200, 5000);
         SuggestCacheSlider.Value = Math.Clamp(_host.Settings.Qbar.SuggestCacheMinutes, 0, 1440);
@@ -1722,6 +1723,7 @@ public partial class QbarSettingsView : UserControl
         if (_host == null || _suppress) return;
         string raw = (SuggestEngineBox.SelectedItem as ComboBoxItem)?.Tag as string ?? SuggestionEngines.Auto;
         _host.Settings.Qbar.SuggestEngine = SuggestionEngines.Normalize(raw);
+        UpdateSuggestCustomVisibility();
         _host.SaveSettings();
     }
 
@@ -1787,14 +1789,143 @@ public partial class QbarSettingsView : UserControl
     private void SelectSuggestEngine(string? configured)
     {
         if (SuggestEngineBox == null) return;
+        /* 按 Tag 选中，不按索引：v1.7.87 往下拉里插了四项，索引会整体后移，
+         * 按索引写等于每加一个引擎就要改一次这里（漏改就会指到别人身上）。 */
         string engine = SuggestionEngines.Normalize(configured);
-        SuggestEngineBox.SelectedIndex = engine switch
+        bool matched = false;
+        foreach (object item in SuggestEngineBox.Items)
         {
-            SuggestionEngines.Baidu => 1,
-            SuggestionEngines.Google => 2,
-            SuggestionEngines.Bing => 3,
-            _ => 0,
+            if (item is not ComboBoxItem row) continue;
+            if (!string.Equals(row.Tag as string, engine, StringComparison.OrdinalIgnoreCase)) continue;
+            SuggestEngineBox.SelectedItem = row;
+            matched = true;
+            break;
+        }
+        if (!matched) SuggestEngineBox.SelectedIndex = 0;
+        UpdateSuggestCustomVisibility();
+    }
+
+    /// <summary>
+    /// 自定义联想面板的显隐 + 回显（v1.7.86）。
+    ///
+    /// 只在选中「自定义接口」时出现：这一组字段对内置引擎没有任何意义，
+    /// 常驻显示会让"跟随当前引擎"的用户以为自己漏配了什么。
+    /// </summary>
+    private void LoadSuggestCustom()
+    {
+        if (SuggestCustomUrlBox == null) return;
+        _suppress = true;
+        try
+        {
+            QbarOptions q = _host.Settings.Qbar;
+            SuggestCustomUrlBox.Text = q.SuggestCustomUrl ?? "";
+            SuggestCustomRefererBox.Text = q.SuggestCustomReferer ?? "";
+            SuggestCustomCookieBox.Text = q.SuggestCustomCookie ?? "";
+            SuggestCustomPathBox.Text = q.SuggestCustomJsonPath ?? "";
+        }
+        finally { _suppress = false; }
+
+        UpdateSuggestCustomVisibility();
+    }
+
+    private void UpdateSuggestCustomVisibility()
+    {
+        if (SuggestCustomPanel == null) return;
+        string engine = (SuggestEngineBox?.SelectedItem as ComboBoxItem)?.Tag as string ?? SuggestionEngines.Auto;
+        SuggestCustomPanel.Visibility = SuggestionEngines.Normalize(engine) == SuggestionEngines.Custom
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 预设：一键把"地址 + Referer + 空路径"填进四个框（v1.7.87）。
+    ///
+    /// 为什么要有：自定义那四个框对普通用户就是一张白纸，绝大多数人不知道
+    /// 该填什么、填了也不知道对不对。给四条现成的，等于把"能用的起点"直接摊开；
+    /// 填进去之后仍然可以改（比如换 Referer、补 JSON 路径）。
+    /// </summary>
+    private void OnSuggestCustomPreset(object sender, SelectionChangedEventArgs e)
+    {
+        if (_host == null || _suppress) return;
+        string tag = (SuggestCustomPreset?.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+        (string Url, string Referer) preset = tag switch
+        {
+            "bilibili" => ("https://s.search.bilibili.com/main/suggest?term={q}", "https://www.bilibili.com"),
+            "taobao" => ("https://suggest.taobao.com/sug?code=utf-8&q={q}", "https://www.taobao.com/"),
+            "wikipedia" => ("https://zh.wikipedia.org/w/api.php?action=opensearch&format=json&limit=8&search={q}", ""),
+            "youtube" => ("https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q={q}", ""),
+            _ => ("", ""),
         };
+        if (preset.Url.Length == 0) return;
+
+        _suppress = true;
+        try
+        {
+            SuggestCustomUrlBox.Text = preset.Url;
+            SuggestCustomRefererBox.Text = preset.Referer;
+            SuggestCustomPathBox.Text = "";
+        }
+        finally { _suppress = false; }
+
+        OnSuggestCustomChanged(SuggestCustomUrlBox, null!);
+        SuggestCustomStatus.Text = Loc.T("已填入预设，点「测试」验证一下。");
+    }
+
+    /// <summary>自定义联想的四个字段：改一个字就落盘（和这一页其它控件同一套写法）。</summary>
+    private void OnSuggestCustomChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_host == null || _suppress) return;
+        QbarOptions q = _host.Settings.Qbar;
+        q.SuggestCustomUrl = SuggestCustomUrlBox.Text?.Trim() ?? "";
+        q.SuggestCustomReferer = SuggestCustomRefererBox.Text?.Trim() ?? "";
+        q.SuggestCustomCookie = SuggestCustomCookieBox.Text?.Trim() ?? "";
+        q.SuggestCustomJsonPath = SuggestCustomPathBox.Text?.Trim() ?? "";
+        _host.SaveSettings();
+    }
+
+    /// <summary>
+    /// 「测试」：拿当前输入真跑一次，把结果写在按钮右边。
+    ///
+    /// 为什么必须有这个按钮：联想接口的失败全是静默的（返回空），
+    /// 没有它用户只会看到"选了自定义、打字没反应"，然后来问"是不是坏了"。
+    /// </summary>
+    private async void OnSuggestCustomTest(object sender, RoutedEventArgs e)
+    {
+        if (_host == null) return;
+
+        string keyword = "天气";
+        string url = SuggestCustomUrlBox.Text?.Trim() ?? "";
+        if (!CustomSuggestionProvider.IsUsableTemplate(url))
+        {
+            SuggestCustomStatus.Text = Loc.T("模板不可用：必须是 http/https，并且包含 {q}");
+            return;
+        }
+
+        SuggestCustomStatus.Text = Loc.T("正在测试…");
+        try
+        {
+            var cfg = new SuggestEngineConfig
+            {
+                Engine = SuggestionEngines.Custom,
+                Max = 5,
+                CustomUrl = url,
+                CustomReferer = SuggestCustomRefererBox.Text?.Trim() ?? "",
+                CustomCookie = SuggestCustomCookieBox.Text?.Trim() ?? "",
+                CustomJsonPath = SuggestCustomPathBox.Text?.Trim() ?? "",
+            };
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            (bool ok, int count, string first, long ms) =
+                await SuggestionEngines.ProbeAsync(cfg, keyword, cts.Token);
+
+            SuggestCustomStatus.Text = ok
+                ? Loc.F("成功：{0} 条 / {1}ms / 首条「{2}」", count, ms, first)
+                : Loc.F("没取到词（{0}ms）。接口不通、需要登录/签名，或模板参数不对。", ms);
+        }
+        catch (Exception ex)
+        {
+            SuggestCustomStatus.Text = Loc.T("测试失败：") + ex.Message;
+        }
     }
 
     /// <summary>

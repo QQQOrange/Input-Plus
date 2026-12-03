@@ -113,6 +113,9 @@ cbuffer Params : register(b0) {
     float4 mat12;       // x=light1_amt y=light_height z=grain_amt w=sheen_amt
     float4 mat13;       // x=tbl_fill y=lens_power z=cursor_size w=smooth_refraction
     float4 mat14;       // x=lens_a y=lens_b z=lens_c w=lens_d
+    /* L1（2026-12-03）：x = 输出旋转代码（0 = 不旋转 / 1 = 90° / 2 = 180° / 3 = 270°）。
+     * 只加在**末尾**，前面每一个 float4 的偏移都不变 —— 加在中间会让所有 #define 错位。 */
+    float4 mat15;
 };
 
 Texture2D    t0 : register(t0);   // heavy（完整 Kawase 链）
@@ -186,6 +189,21 @@ SamplerState s0 : register(s0);
 #define LENS_B      mat14.y
 #define LENS_C      mat14.z
 #define LENS_D      mat14.w
+/* L1：输出旋转（0 = 恒等，1..3 = 90/180/270）。见 main() 里的 rotUv。 */
+#define ROT         mat15.x
+
+/* 显示空间 uv → 桌面纹理 uv。
+ *
+ * 只有当显示器被旋转（竖屏 / 平板模式）时才不等于恒等 —— 那时 Desktop Duplication
+ * 给回来的帧是**未旋转**的，必须自己转回来，否则面板里是横过来的桌面内容。
+ * 0 次旋转时整段被编译器消掉，热路径一条指令都不多。
+ * 映射推导：把源图顺时针转 N×90°，显示上 (dx,dy) 对应的源纹理坐标如下。 */
+float2 rotUv(float2 d) {
+    if (ROT < 0.5)  return d;                                  // 不旋转
+    if (ROT < 1.5)  return float2(d.y, 1.0 - d.x);              // 90°
+    if (ROT < 2.5)  return float2(1.0 - d.x, 1.0 - d.y);        // 180°
+    return float2(1.0 - d.y, d.x);                              // 270°
+}
 
 float sdRoundRect(float2 p, float2 hs, float r) {
     float2 q = abs(p) - hs + r;
@@ -280,10 +298,16 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
     /* ---- 法线：SDF 的梯度，整片玻璃的光学全靠它。
      * 差分步长照参考实现取 1.5px（第三轮从 5.0 改回来）：
-     * 5px 是把"对角线折角"糊开换平顺，代价是整块玻璃的斜面变缓、边缘光发散。 */
+     * 5px 是把"对角线折角"糊开换平顺，代价是整块玻璃的斜面变缓、边缘光发散。
+     *
+     * L5（2026-12-03）：中心差分改**前向差分**，复用上面已经算好的 d。
+     * 一次像素的 SDF 求值从 4 次降到 2 次（整段 main 从 6 次降到 4 次），
+     * 而 squircle 模式下每次求值含两次 pow —— 这是本像素着色器里最贵的一块。
+     * 代价：梯度取样点从 p 变成 p+e/2，法线**平移 0.75px**（幅度不变、方向不变），
+     * 边缘光/折射因此最多挪不到一个像素。视觉上在噪声底，probe 可复核。 */
     const float e = 1.5;
-    float dx = sdRoundRect(p + float2(e, 0.0), hs, r) - sdRoundRect(p - float2(e, 0.0), hs, r);
-    float dy = sdRoundRect(p + float2(0.0, e), hs, r) - sdRoundRect(p - float2(0.0, e), hs, r);
+    float dx = sdRoundRect(p + float2(e, 0.0), hs, r) - d;
+    float dy = sdRoundRect(p + float2(0.0, e), hs, r) - d;
     float2 nrm = normalize(float2(dx, dy) + 1e-5);
 
     float refScale = clamp(44.0 / max(sizeMin, 6.0), 0.35, 1.7);
@@ -340,11 +364,22 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
     float2 baseUv = uv_origin + winUv * uv_scale + uvOff;
 
+
     /* ---- 色散：三通道分开采样（照参考 `nrm * erUse * chroma * refScale / desktop`）。
      * 之前的 `(0.3 + 0.7*erUse) * 0.00038` 是为了在 chroma 只有 1~6 时还能看见，
      * 现在色散的上限放到 32（参考运行期 30），不再需要那套放大。 */
     float2 cdir = clamp(nrm * erUse * CHROMA * refScale * pxToUv,
                         -uv_scale * 0.05, uv_scale * 0.05);
+
+    /* L1：把显示空间 uv 转到纹理空间（ROT == 0 时是空操作）。
+     * 三个采样点的方向向量 cdir 也要跟着转 —— 旋转是仿射的，
+     * 所以只需要转一次 baseUv+cdir，差值就是转过的方向，
+     * 下面 baseUv ± cdir 就等价于 rot(d0 ± cdir)。 */
+    if (ROT > 0.5) {
+        float2 d1 = rotUv(baseUv + cdir);
+        baseUv = rotUv(baseUv);
+        cdir   = d1 - baseUv;
+    }
     float  frost = erUse * max(FROST_GAIN, 0.0);
     float3 B;
     B.r = sampleGlass(baseUv + cdir, frost, rblur, pxToUv).r;

@@ -59,7 +59,14 @@ internal sealed class IndexStats
     [JsonPropertyName("files")] public long Files { get; set; }
     [JsonPropertyName("dirs")] public long Dirs { get; set; }
     [JsonPropertyName("bytes")] public long Bytes { get; set; }
+    /// <summary>已删但未被合并掉的文档数（T3）。磁盘要等 merge 才回收。</summary>
+    [JsonPropertyName("deleted")] public long Deleted { get; set; }
+    /// <summary>存活率百分比（100 = 没有垃圾）。低于 70 值得提示"压缩索引"。</summary>
+    [JsonPropertyName("live_percent")] public int LivePercent { get; set; } = 100;
     [JsonPropertyName("error")] public string Error { get; set; } = "";
+
+    /// <summary>要不要提示"索引可压缩"：删除占比够高，且绝对量不是零头。</summary>
+    public bool ShouldSuggestCompact => Deleted >= 2000 && LivePercent < 70;
 }
 
 /// <summary>索引层写入的一条文档。</summary>

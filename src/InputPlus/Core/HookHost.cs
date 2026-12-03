@@ -340,6 +340,13 @@ internal static class HookHost
                 {
                     settings = SettingsStore.Load();
                     ApplyForeground(foreground.Current);
+
+                    /* ★ 2026-12-03（v2）：配置换了就必须撤掉"预装吞空格"。
+                     * 触发词表可能整条被删掉/改掉，而那张原生吞键表里还留着
+                     * "吞 VK_SPACE"—— 下一颗空格会被吞掉、而新的配置根本不知道怎么处理它。
+                     * 引擎里还有一层对象比对兜底，但那是"下一次按键才生效"，这里立刻生效。 */
+                    engine.NotifySettingsReloaded();
+
                     Trace("已重读配置");
                     if (Environment.TickCount64 - lastReloadLog > 5000)
                     {

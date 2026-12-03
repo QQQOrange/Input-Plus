@@ -141,6 +141,35 @@ public partial class GestureMenuWindow : Window
         catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：登记自家窗口"); }
     }
 
+    /* 键鼠闸门（PopupInputGate）：由调用方在 Show() 之前 TakeInputExclusive 打开，
+     * 关窗/强藏时这里归还 —— **必须配对**（漏还一次，层就永远暂停）。 */
+    private bool _gateHeld;
+
+    /// <summary>
+    /// 接管键鼠（附加菜单专属）。必须在 <c>Show()</c> **之前**调：
+    /// 附加菜单多半是在层里唤出的（按住 Caps → 按层里的「附加菜单」），
+    /// 触发键这时还按着 → 层仍激活 → 层里"没绑定的键一律吞"会把菜单上的
+    /// 每一次点击、每一个键都吃掉（星标点不动、点外面不关、Esc/数字键没反应）。
+    /// 闸门一开，引擎把层暂停，键鼠原样放行；窗口关掉时自动归还。
+    /// </summary>
+    internal void TakeInputExclusive() => HoldPopupGate();
+
+    private void HoldPopupGate()
+    {
+        if (_gateHeld) return;
+        _gateHeld = true;
+        try { InputPlus.Core.Input.PopupInputGate.Enter(); }
+        catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：接管键鼠"); }
+    }
+
+    private void ReleasePopupGate()
+    {
+        if (!_gateHeld) return;
+        _gateHeld = false;
+        try { InputPlus.Core.Input.PopupInputGate.Exit(); }
+        catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：归还键鼠"); }
+    }
+
     private void UnregisterOwnWindow()
     {
         try
@@ -153,6 +182,10 @@ public partial class GestureMenuWindow : Window
             }
         }
         catch { /* 窗口没了，句柄本来就取不到 */ }
+
+        /* 窗口没了 = 菜单不再需要独占键鼠。放在 finally 之外也要执行，
+         * 所以不写在上面那个 try 里（句柄取不到时照样要还）。 */
+        ReleasePopupGate();
     }
 
     /// <summary>这个顶层窗口是不是我们此刻开着的附加菜单（手势引擎据此放行鼠标）。</summary>
@@ -235,6 +268,10 @@ public partial class GestureMenuWindow : Window
         SetupBaseLevel();
 
         Deactivated += OnDeactivated;
+
+        /* 星标的兜底出口（v1.7.74）：只要抬起落在星标矩形里就提交，
+         * 不依赖 ButtonBase 的"按下必须到达按钮"这个前提。见 CommitFavorite 的注释。 */
+        PreviewMouseLeftButtonUp += OnWindowPreviewLeftUp;
 
         // 先把 HWND 建出来：没有它就没有 PresentationSource，
         // 也就拿不到"物理像素 → DIP"的换算矩阵（和 QbarWindow 一个做法）。
@@ -432,7 +469,12 @@ public partial class GestureMenuWindow : Window
         _closing = true;
         /* 会话先落闸：钩子线程下一拍就不再把这颗键当成"菜单的"，
          * 免得窗口已经进关闭流程、外面还按旧几何吞点击。 */
-        MenuSession.Close(SessionGeneration);
+        /* 代号为 0 说明这份窗口没拿到会话（构造/Show 之前就出错）：
+         * 此时**不能**调 Close(0) —— 那是强制收，会把下一份刚开好的菜单会话一起收掉，
+         * 于是新菜单还在屏上、会话却已关闭，钩子不再 fail-open，星标点不动、鼠标像死了。 */
+        if (SessionGeneration > 0) MenuSession.Close(SessionGeneration);
+        /* 键鼠闸门也先还：Close() 万一卡住，Closed 不会来，层就会一直停着。 */
+        ReleasePopupGate();
         try { StopHoverPump(); } catch { /* 窗口都没了 */ }
         try { Close(); }
         catch (InvalidOperationException) { /* 已经在关闭流程里：WPF 自己收尾 */ }
@@ -457,7 +499,10 @@ public partial class GestureMenuWindow : Window
     /// </summary>
     internal void ForceDismiss()
     {
-        MenuSession.Close(SessionGeneration);
+        /* 代号为 0 = 这份窗口没拿到会话（异常路径）；此时用强制收，别把会话留在"开着"。 */
+        if (SessionGeneration > 0) MenuSession.Close(SessionGeneration);
+        else MenuSession.Close();
+        ReleasePopupGate();
         try { StopHoverPump(); } catch { }
         _closing = true;
         try { if (IsVisible) Hide(); } catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：强制藏窗"); }
@@ -711,16 +756,98 @@ public partial class GestureMenuWindow : Window
     private void OnFavoriteClick(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
+        CommitFavorite();
+    }
+
+    /// <summary>
+    /// 星标提交（**唯一出口**）：Button.Click 与窗口级兜底都走这里。
+    ///
+    /// ★ 2026-12-03：星标"点了完全没反应"，而同一份菜单里的行是好的。
+    /// 行那条路走的是 <c>ListBox.PreviewMouseLeftButtonUp</c>（只要抬起就能干活），
+    /// 星标走的是 <c>Button.Click</c> —— 它要求**按下那一下**真的到过按钮上
+    /// （ButtonBase 靠按下时的鼠标捕获决定要不要触发 Click）。
+    /// 现场日志里抬起到了、按下没到，于是行能点、星标永远点不动。
+    ///
+    /// 兜底放在窗口级 PreviewMouseLeftButtonUp：只要抬起落在星标矩形里就提交，
+    /// 不再依赖 ButtonBase 的捕获状态。_committed 是幂等的，两条路不会各执行一次。
+    /// </summary>
+    private void CommitFavorite()
+    {
         if (_committed || _favorite == null) return;
 
         _committed = true;
         Selected = null;
         FavoriteRequested = true;
+        Core.Windows.MenuTrace.Write("star: 提交收藏 → 关菜单，交给宿主弹收藏对话框");
 
         ArmCloseGuard();
 
         try { DialogResult = true; }
         catch (InvalidOperationException) { SafeClose(); }
+    }
+
+    /// <summary>
+    /// 星标兜底：窗口级抬起。判据 = "指针确实在星标上"。
+    ///
+    /// 为什么不用 <c>Button.Click</c>：见 <see cref="CommitFavorite"/> 的注释。
+    /// 这里用 IsMouseOver + 几何两种判据取或 —— 悬停在本进程窗口里是可靠的
+    /// （鼠标移动事件照常到达），几何判据再兜一层 4 DIP 的抖动容差。
+    /// </summary>
+    private void OnWindowPreviewLeftUp(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left) return;
+        if (_committed || _closing || _favorite == null) return;
+        if (FavoriteButton.Visibility != Visibility.Visible) return;
+
+        bool over;
+        try
+        {
+            over = FavoriteButton.IsMouseOver || IsOverFavoriteButton(e.GetPosition(this));
+        }
+        catch (Exception ex)
+        {
+            InputPlus.Core.CoreLog.Swallow(ex, "附加菜单：星标命中判定");
+            over = false;
+        }
+
+        Core.Windows.MenuTrace.Write($"star: window-up over={over} committed={_committed} closing={_closing}");
+        if (!over) return;
+
+        e.Handled = true;
+        CommitFavorite();
+    }
+
+    private bool IsOverFavoriteButton(Point windowPoint)
+    {
+        Point origin = FavoriteButton.TranslatePoint(new Point(0, 0), this);
+        if (double.IsNaN(origin.X) || double.IsNaN(origin.Y)) return false;
+        if (FavoriteButton.ActualWidth <= 0 || FavoriteButton.ActualHeight <= 0) return false;
+
+        var rect = new Rect(origin, new Size(FavoriteButton.ActualWidth, FavoriteButton.ActualHeight));
+        rect.Inflate(4, 4);      // 18×18 很小，给手指/鼠标一两像素的容差
+        return rect.Contains(windowPoint);
+    }
+
+    /// <summary>自检用：星标中心（窗口坐标）。</summary>
+    internal Point FavoriteButtonCenterForTest()
+    {
+        Point origin = FavoriteButton.TranslatePoint(new Point(0, 0), this);
+        return new Point(origin.X + FavoriteButton.ActualWidth / 2,
+                         origin.Y + FavoriteButton.ActualHeight / 2);
+    }
+
+    /// <summary>
+    /// 自检用：把"窗口级抬起"按窗口坐标喂进去（不造真实鼠标事件）。
+    /// 走的是和 <see cref="OnWindowPreviewLeftUp"/> 完全相同的判定与提交路径。
+    /// </summary>
+    internal bool SimulateWindowLeftUpForTest(Point windowPoint)
+    {
+        if (_committed || _closing || _favorite == null) return false;
+        if (FavoriteButton.Visibility != Visibility.Visible) return false;
+        if (!IsOverFavoriteButton(windowPoint)) return false;
+
+        CommitFavorite();
+        return true;
     }
 
     /// <summary>

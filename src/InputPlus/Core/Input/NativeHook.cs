@@ -69,6 +69,15 @@ internal static class NativeHook
     [DllImport(Dll)] private static extern ulong iphook_dropped();
     [DllImport(Dll)] private static extern void iphook_ring_clear();
 
+    /// <summary>
+    /// 阻塞等一个按键事件（K1）。返回 0 = 有事件、1 = 超时、2 = 没有事件对象。
+    ///
+    /// 原生侧在 <c>push_event</c> 里 <c>SetEvent</c>，所以"没有按键时一个唤醒都没有"。
+    /// 以前宿主泵是 <c>Thread.Sleep(2)</c> 空转 —— 每秒 500 次唤醒、整夜常驻，
+    /// 在笔记本上就是白白多出来的耗电。
+    /// </summary>
+    [DllImport(Dll)] private static extern uint iphook_wait(uint timeoutMs);
+
     // ── 统计 ──
     [DllImport(Dll)] private static extern ulong iphook_event_count();
     [DllImport(Dll)] private static extern ulong iphook_down_count();
@@ -83,6 +92,9 @@ internal static class NativeHook
     [DllImport(Dll)] private static extern void iphook_swallow_set_mods(uint vk, uint mask);
     [DllImport(Dll)] private static extern void iphook_swallow_clear();
     [DllImport(Dll)] private static extern ulong iphook_swallowed_count();
+
+    /// <summary>K2：Win 组合键被吞后补一次 Ctrl 伪装（见 <see cref="SetDisguise"/>）。</summary>
+    [DllImport(Dll)] private static extern void iphook_disguise_enabled(int on);
 
     // ── 修饰键卡住自动释放 ──
     [DllImport(Dll)] private static extern uint iphook_phys_mods();
@@ -192,6 +204,36 @@ internal static class NativeHook
         try { return iphook_pending(); } catch { return 0; }
     }
 
+    /// <summary>
+    /// 阻塞等一个按键事件（K1）。true = 等到了（或有超时之外的返回），false = 超时。
+    ///
+    /// dll 里没有 <c>iphook_wait</c>（旧 dll）时返回 false 并由调用方退回 Sleep ——
+    /// 这条路径必须是"退得回去"的：钩子宿主是个可选依赖，缺了照样要能跑。
+    /// </summary>
+    public static bool WaitForEvent(int timeoutMs)
+    {
+        if (!IsActive) return false;
+        try
+        {
+            uint rc = iphook_wait((uint)Math.Max(1, timeoutMs));
+            /* 0 = 有事件；1 = 超时；2 = 原生侧没有事件对象（极旧 dll / 创建失败）。 */
+            return rc == 0;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _waitUnsupported = true;
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>原生 dll 不提供 <c>iphook_wait</c>（旧版）—— 泵要退回 Sleep 轮询。</summary>
+    private static volatile bool _waitUnsupported;
+    public static bool WaitUnsupported => _waitUnsupported;
+
     /// <summary>队列满丢弃的累计条数。持续增长说明 drain 不够勤。</summary>
     public static ulong Dropped()
     {
@@ -279,7 +321,9 @@ internal static class NativeHook
     /// <summary>上一次真正推下去的掩码（做差分用）。</summary>
     private static readonly int[] LastMask = new int[256];
 
-    /// <summary>只开关总闸，不动表内容（层内切子层时用）。</summary>
+    /// <summary>
+    /// 只开关总闸，不动表内容（层内切子层时用）。
+    /// </summary>
     public static void SetSwallowEnabled(bool enable)
     {
         if (!_started)
@@ -288,6 +332,49 @@ internal static class NativeHook
         }
         try { iphook_swallow_enabled(enable ? 1 : 0); }
         catch (Exception ex) { CoreLog.Swallow(ex, "切换吞键总闸"); }
+    }
+
+    /// <summary>自检用：拦下"单键掩码直写"，用来证明 arm/disarm 真的改了原生表。</summary>
+    internal static Action<int, int>? SwallowMaskWriterForTest { get; set; }
+
+    /// <summary>
+    /// 立刻把某个 vk 的掩码写进原生表（**同步**，顺带同步差分表）。
+    ///
+    /// 为什么不能只排一次 <see cref="PushSwallowTable(IReadOnlyDictionary{int,int}, bool)"/>：
+    /// 那条路是给"层/绑定变化"用的，投给动作队列（界面线程）异步执行。
+    /// 而"预装吞空格"（见 <c>HotkeyEngine.SpaceArm</c>）必须在**下一颗空格到来之前**
+    /// 落地 —— 用户打完 `;ipdv` 立刻按空格时，排队的那次下发很可能还没跑，
+    /// 于是这颗空格漏到前台，展开后屏幕上就多一个空格。
+    ///
+    /// `iphook_swallow_set_mods` 只是一次原子写，代价可以忽略。
+    /// 差分表 <see cref="LastMask"/> 一起更新：全量推表时就不会把它当"已对齐"而漏写回来。
+    ///
+    /// 返回 false = 原生库没启动（或写失败）。调用方据此决定要不要留痕。
+    /// </summary>
+    public static bool SetSwallowMaskNow(int vk, int mask)
+    {
+        int want = mask & 0xFFFF;
+
+        /* 自检探针放在"是否启动"之前：自检进程里原生库通常没有启动，
+         * 而用例要证明的正是"引擎有没有按预期改表"，不是 dll 装没装。 */
+        if (SwallowMaskWriterForTest is { } spy)
+        {
+            if (vk is >= 0 and <= 255) spy(vk, want);
+            return true;
+        }
+
+        if (!_started || vk is < 0 or > 255) return false;
+        try
+        {
+            SetMask(vk, want);
+            LastMask[vk] = want;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "直写吞键掩码");
+            return false;
+        }
     }
 
     /// <summary>
@@ -394,6 +481,21 @@ internal static class NativeHook
     public static uint ReleaseModifiersNow()
     {
         try { return iphook_release_mods_now(); } catch { return 0; }
+    }
+
+    /// <summary>
+    /// Win 组合键被吞掉后补一次 Ctrl 伪装（K2）。
+    ///
+    /// 不开的话：绑了 `Win+X` 这类键、吞掉之后松手时**开始菜单照样弹出来**
+    /// （系统认为用户只按了 Win）。开了之后由原生层在吞键那一刻注入一对 Ctrl，
+    /// 只影响"真的吞掉了 Win 组合"这一条路径 —— 没吞就一个事件都不发。
+    /// 旧 dll 没有这个导出，`EntryPointNotFoundException` 静默忽略。
+    /// </summary>
+    public static void SetDisguise(bool on)
+    {
+        try { iphook_disguise_enabled(on ? 1 : 0); }
+        catch (EntryPointNotFoundException) { /* 旧 dll：没有伪装这一项，忽略 */ }
+        catch (Exception ex) { CoreLog.Swallow(ex, "设置 Win 键伪装"); }
     }
 
     // ── 统计 ──

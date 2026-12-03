@@ -312,7 +312,11 @@ internal static class AltDragCore
 		{
 			entry.Restore = false;
 		}
-		if (alt.OriginMaximized || Native.IsZoomed(hwnd))
+		/* H4（2026-12-03）：贴边窗口（Win10/11 AeroSnap）也要走"还原尺寸"这条路。
+		 * 系统贴边之后 `showCmd` 仍是 SW_SHOWNORMAL、`IsZoomed` 返回 false ——
+		 * 只判最大化的话，拖一个贴边到半屏的窗口时抓点会跳、拖出来大小也不对。
+		 * 与 AltSnap `hooks.c:2280` 的 `was_snapped || IsZoomed(...)` 同构。 */
+		if (alt.OriginMaximized || Native.IsZoomed(hwnd) || Native.IsWindowSnapped(hwnd))
 		{
 			alt.OffsetX = (int)((double)(pt.X - wnd.Left) / (double)Math.Max(1, wnd.Width) * (double)alt.OriginWidth);
 			alt.OffsetY = (int)((double)(pt.Y - wnd.Top) / (double)Math.Max(1, wnd.Height) * (double)alt.OriginHeight);

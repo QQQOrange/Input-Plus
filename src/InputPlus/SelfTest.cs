@@ -32,6 +32,16 @@ public static partial class SelfTest
 
     private static int _failed;
 
+    /// <summary>
+    /// 被闸门挡下、**按设计**没跑的用例数（不算失败）。
+    ///
+    /// 为什么要单独记：闸门拦下破坏性用例是它的**目的**，不是缺陷。
+    /// 以前用 `Check(..., false, ...)` 表达"跳过"，于是带 `INPUTPLUS_DATA` 跑自检
+    /// （便携版用户 / 部署脚本的隔离方式）会得到 21/1、进程 rc=1 —— 部署门被误红。
+    /// 红了一次两次之后，这个门就会被所有人忽略，那才是真的危险。
+    /// </summary>
+    private static int _skipped;
+
     private static readonly StringBuilder Log = new();
 
     /// <summary>
@@ -122,7 +132,9 @@ public static partial class SelfTest
         Log.AppendLine();
         if (SubsetMode)
             Log.AppendLine($"（子集模式 --only={_only}：执行 {_ran} 个用例方法，跳过其余）");
-        Log.AppendLine($"==== 通过 {_passed} 项，失败 {_failed} 项 ====");
+        Log.AppendLine($"==== 通过 {_passed} 项，失败 {_failed} 项"
+                       + (_skipped > 0 ? $"，按设计跳过 {_skipped} 项" : "")
+                       + " ====");
         WriteReport();
         return _failed == 0 ? 0 : 1;
     }
@@ -230,6 +242,9 @@ public static partial class SelfTest
         T(nameof(TestWg2Layer), TestWg2Layer);
         T(nameof(TestWg2Plus), TestWg2Plus);
         T(nameof(TestGestureListOrder), TestGestureListOrder);
+        /* 后台线程改手势列表 + 钩子线程预判：遍历活集合会抛"集合已修改"（2026-12-03）。 */
+        T(nameof(TestGestureCandidatesSnapshot), TestGestureCandidatesSnapshot);
+
         /* 滚轮手势（v1.5.9.1）在 300382d 那一版还不存在 —— 回滚手势代码时
          * 连同它的自测一起摘掉了，这里不留空洞。 */
 
@@ -239,6 +254,7 @@ public static partial class SelfTest
         T(nameof(TestRevealFallback), TestRevealFallback);
         T(nameof(TestAttachMenuLayout), TestAttachMenuLayout);
         T(nameof(TestAttachMenuSession), TestAttachMenuSession);
+        T(nameof(TestMiddleMenuFavoriteStar), TestMiddleMenuFavoriteStar);
         T(nameof(TestMiddleMenuSupervisor), TestMiddleMenuSupervisor);
         T(nameof(TestMiddleMenuGate), TestMiddleMenuGate);
         T(nameof(TestAttachMenuLifecycle), TestAttachMenuLifecycle);
@@ -274,6 +290,18 @@ public static partial class SelfTest
         T(nameof(TestLegacyIconPathRevival), TestLegacyIconPathRevival);
         T(nameof(TestSearchSiteDedupe), TestSearchSiteDedupe);
 
+        Section("联想解析");
+        T(nameof(TestLenientSuggestParser), TestLenientSuggestParser);
+
+        Section("收藏排序与兜底");
+        T(nameof(TestFavoriteHeat), TestFavoriteHeat);
+        T(nameof(TestFavoriteDraftNeverBlank), TestFavoriteDraftNeverBlank);
+
+        Section("内存与回收");
+        T(nameof(TestIdleReclaimer), TestIdleReclaimer);
+        T(nameof(TestLruCache), TestLruCache);
+        T(nameof(TestIndexHousekeeping), TestIndexHousekeeping);
+
         Section("表达式求值");
         T(nameof(TestEvaluator), TestEvaluator);
 
@@ -299,6 +327,7 @@ public static partial class SelfTest
         Section("开机自启");
         T(nameof(TestStartupModeDecision), TestStartupModeDecision);
         T(nameof(TestStartupTaskXml), TestStartupTaskXml);
+        T(nameof(TestStartupTaskRepairDecision), TestStartupTaskRepairDecision);
         T(nameof(TestStartupTaskCommands), TestStartupTaskCommands);
 
         Section("取词代理");
@@ -380,6 +409,14 @@ public static partial class SelfTest
         T(nameof(TestSnippetBuffer), TestSnippetBuffer);
         T(nameof(TestSnippetSpan), TestSnippetSpan);
         T(nameof(TestSnippetStreamEngine), TestSnippetStreamEngine);
+
+        /* 2026-12-03 这一批：别名大小写不敏感 + "屏幕上到底删几个字"。
+         * 与上面三组分开命名，是为了能单独跑 `--only=Alias`。 */
+        T(nameof(TestAliasCase), TestAliasCase);
+        T(nameof(TestAliasDeletePlan), TestAliasDeletePlan);
+        T(nameof(TestAliasSpaceSwallow), TestAliasSpaceSwallow);
+        T(nameof(TestSnippetSpaceArmRules), TestSnippetSpaceArmRules);
+        T(nameof(TestSnippetLeftoverHeal), TestSnippetLeftoverHeal);
 
         Section("启动密码");
         T(nameof(TestStartupPassword), TestStartupPassword);
@@ -584,6 +621,7 @@ public static partial class SelfTest
         T(nameof(TestTwoContinuousKeysIndependent), TestTwoContinuousKeysIndependent);
         T(nameof(TestTriggerRecovery), TestTriggerRecovery);
         T(nameof(TestSubLayerWindowLayout), TestSubLayerWindowLayout);
+        T(nameof(TestPopupInputGate), TestPopupInputGate);
 
         Section("宏");
         T(nameof(TestMacroRecorder), TestMacroRecorder);
@@ -712,6 +750,17 @@ public static partial class SelfTest
     {
         bool ok = EqualityComparer<T>.Default.Equals(actual, expected);
         Check(name, ok, ok ? null : $"期望 {expected}，实际 {actual}");
+    }
+
+    /// <summary>
+    /// 记一条"**按设计跳过**"：不计入失败，但报告里必须留下痕迹（否则读报告的人
+    /// 会以为这一组用例静默消失了）。
+    /// </summary>
+    private static void Skip(string name, string detail)
+    {
+        FlushSection();
+        _skipped++;
+        Log.AppendLine($"  [SKIP] {name}{(detail.Length == 0 ? "" : "  → " + detail)}");
     }
 
     /// <summary>

@@ -1407,7 +1407,53 @@
                             <ComboBoxItem Content="{loc:T '百度'}" Tag="baidu" />
                             <ComboBoxItem Content="{loc:T '谷歌'}" Tag="google" />
                             <ComboBoxItem Content="{loc:T '必应'}" Tag="bing" />
+                            <ComboBoxItem Content="{loc:T '搜狗'}" Tag="sogou" />
+                            <ComboBoxItem Content="{loc:T '360'}" Tag="360" />
+                            <ComboBoxItem Content="{loc:T '淘宝'}" Tag="taobao" />
+                            <ComboBoxItem Content="{loc:T '维基百科'}" Tag="wikipedia" />
+                            <ComboBoxItem Content="{loc:T 'DuckDuckGo'}" Tag="ddg" />
+                            <ComboBoxItem Content="{loc:T 'YouTube'}" Tag="youtube" />
+                            <ComboBoxItem Content="{loc:T '自定义接口'}" Tag="custom" />
                         </ComboBox>
+
+                        <!-- 自定义联想（v1.7.86）：只在选中「自定义接口」时显示。
+                             只支持 GET + 无鉴权的接口；需要签名的（知乎/抖音）填了也不会通，
+                             所以下面这段说明必须写清楚边界，别让人以为是"什么网站都能加"。 -->
+                        <StackPanel x:Name="SuggestCustomPanel" Visibility="Collapsed" Margin="0,10,0,0">
+                            <TextBlock Text="{loc:T '快速填入（选一个预设，四个框自动填好，可再改）'}"
+                                       Style="{StaticResource Text.Tertiary}" Margin="0,0,0,4" />
+                            <ComboBox x:Name="SuggestCustomPreset" Style="{StaticResource ComboBox.Base}"
+                                      SelectionChanged="OnSuggestCustomPreset">
+                                <ComboBoxItem Content="{loc:T '— 选择预设 —'}" Tag="" />
+                                <ComboBoxItem Content="B 站" Tag="bilibili" />
+                                <ComboBoxItem Content="淘宝" Tag="taobao" />
+                                <ComboBoxItem Content="维基百科" Tag="wikipedia" />
+                                <ComboBoxItem Content="YouTube" Tag="youtube" />
+                            </ComboBox>
+                            <TextBlock Text="{loc:T '自定义联想接口（只支持 GET、无需登录签名的接口；需要签名的知乎/抖音不支持）'}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                            <TextBox x:Name="SuggestCustomUrlBox" Style="{StaticResource TextBox.Base}"
+                                     TextChanged="OnSuggestCustomChanged"
+                                     ToolTip="{loc:T '例如：https://s.search.bilibili.com/main/suggest?term={q}'}" />
+                            <TextBlock Text="{loc:T 'Referer（可选，B 站/淘宝这类看来源页的站点需要）'}"
+                                       Style="{StaticResource Text.Tertiary}" Margin="0,8,0,4" />
+                            <TextBox x:Name="SuggestCustomRefererBox" Style="{StaticResource TextBox.Base}"
+                                     TextChanged="OnSuggestCustomChanged" />
+                            <TextBlock Text="{loc:T 'Cookie（可选，只存本地、只发给上面这个域名）'}"
+                                       Style="{StaticResource Text.Tertiary}" Margin="0,8,0,4" />
+                            <TextBox x:Name="SuggestCustomCookieBox" Style="{StaticResource TextBox.Base}"
+                                     TextChanged="OnSuggestCustomChanged" />
+                            <TextBlock Text="{loc:T 'JSON 路径（可选；留空 = 自动从返回里找词，例如 result.tag[].name）'}"
+                                       Style="{StaticResource Text.Tertiary}" Margin="0,8,0,4" />
+                            <TextBox x:Name="SuggestCustomPathBox" Style="{StaticResource TextBox.Base}"
+                                     TextChanged="OnSuggestCustomChanged" />
+                            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                <Button Content="{loc:T '测试'}" Style="{StaticResource Button.Ghost}"
+                                        Padding="14,5" Click="OnSuggestCustomTest" />
+                                <TextBlock x:Name="SuggestCustomStatus" Style="{StaticResource Text.Tertiary}"
+                                           VerticalAlignment="Center" Margin="10,0,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,14,0,6">
                             <TextBlock Text="{loc:T '显示条数'}" Style="{StaticResource Text.Secondary}" VerticalAlignment="Center" />
                             <TextBlock x:Name="SuggestMaxValue" Style="{StaticResource Text.Tertiary}"

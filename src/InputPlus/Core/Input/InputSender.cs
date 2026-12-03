@@ -44,6 +44,16 @@ public static class InputSender
     /// </summary>
     public static int SendLevel { get; set; }
 
+    /// <summary>
+    /// 注入事件参与热键判定的最低 level（K4，2026-12-03）。
+    ///
+    /// 0 = 关闭（默认，行为与以前完全一致：注入事件一律不触发热键）。
+    /// 设成 N（≥1）之后，`SendLevel ≥ N` 的注入事件会被当成"物理按键"参与热键判定
+    /// ——这就是 AutoHotkey `#InputLevel` 的语义，用来让宏内部再触发一条热键。
+    /// 这类事件**永不吞**（见 HotkeyEngine.OnKeyEvent），否则会把 SendInput 那条路掐断。
+    /// </summary>
+    public static int AcceptInjectedLevel { get; set; }
+
     /// <summary>把 level 编进标记：高 32 位 level，低 32 位魔数。</summary>
     public static IntPtr TagOf(int level)
         => new((((long)(level & 0xFF)) << 32) | InjectionTagBits);
@@ -201,11 +211,22 @@ public static class InputSender
     }
 
 
-    private static bool Send(params INPUT[] inputs)
+    private static bool Send(params INPUT[] inputs) => SendCount(inputs) == inputs.Length;
+
+    /// <summary>
+    /// 与 <see cref="Send"/> 走**完全同一条路径**，只是带回"真的插进输入队列的事件条数"。
+    ///
+    /// 为什么需要（2026-12-03）：别名展开要连按 N 次退格，而老代码发了不看
+    /// （`Send` 返回的 bool 从来没人接）。于是"屏幕上真的少了几个字"没有任何事实可依 ——
+    /// %TEMP% 里那行「删除=5」记的是**计划值**，不是实际值；0 条或部分插入
+    /// 也照样写成"删了 5 个"。这正是"别名展开了、触发符号还留在屏幕上"这类现场
+    /// 无法定案的原因：日志说删了，屏幕说没删，而两边都没错。
+    /// </summary>
+    private static int SendCount(INPUT[] inputs)
     {
         if (BeforeSendForTest is { } probe) probe();
 
-        if (inputs.Length == 0 || DryRun) return true;
+        if (inputs.Length == 0 || DryRun) return inputs.Length;
 
         if (DateTime.Now < QuietUntil)
         {
@@ -214,7 +235,7 @@ public static class InputSender
                 _quietBlockLogged = true;
                 CoreLog.Warn("[注入] 启动静默期内拦下一次注入（可能是这次启动的杂键来源）");
             }
-            return true;
+            return inputs.Length;
         }
 
         /* 管理员模式先把这批事件下沉给普通权限的钩子宿主（见
@@ -243,7 +264,7 @@ public static class InputSender
             {
                 Block($"SendInput 发不出去（错误 {LastInjectError}）");
             }
-            return false;
+            return (int)sent;
         }
 
         LastInjectError = 0;
@@ -278,7 +299,7 @@ public static class InputSender
             catch { }
         }
 
-        return true;
+        return (int)sent;
     }
 
     /// <summary>
@@ -451,6 +472,16 @@ public static class InputSender
         0x2C => true,                           // PrintScreen
         _ => false,
     };
+
+    /// <summary>
+    /// 自检用：替换 <see cref="TapAll"/> 的"真实注入"，返回**真的插进去的按键对数**。
+    ///
+    /// 为什么需要它：`DryRun` 下 <see cref="SendCount"/> 直接返回 `inputs.Length`（装全成功），
+    /// 于是"少发 → 补发一次"那条安全路径在自检里永远走不到、也永远测不到。
+    /// 有了这个缝，用例可以让第一次只成功 `times-2`、第二次成功剩余，
+    /// 断言"补发**只做一次**、总请求数对得上"。
+    /// </summary>
+    internal static Func<int, int, int>? TapAllForTest { get; set; }
 
     /// <summary>按下或抬起一个虚拟键。</summary>
     /// <summary>
@@ -886,21 +917,48 @@ public static class InputSender
     }
 
     /// <summary>敲击一个虚拟键 N 次（等同于 SendInput {Left 5}）。</summary>
-    public static void Tap(int vk, int times)
+    public static void Tap(int vk, int times) => TapAll(vk, times);
+
+    /// <summary>
+    /// **一次** SendInput 敲 N 下同一个键，返回真的插进输入队列的"按键对数"。
+    ///
+    /// 为什么别名展开要一次发完，而不是"发一下、睡 20ms、再发一下"：
+    ///   · 顺序有保证 —— 10 条事件连续插进系统输入队列，用户在这 100ms 里
+    ///     按下的键不可能插到我们第 3 个和第 4 个退格中间；
+    ///   · 不会"发一半" —— 一次调用只有一个返回值，`sent / 2` 就是落地了几下，
+    ///     记账终于能写实际值（见 <see cref="SendCount"/>）；
+    ///   · 少 4 次线程睡眠，动作队列（界面线程）不会被这 100ms 卡住，用户随后
+    ///     敲的键不会被延后处理。
+    ///
+    /// 为什么不会更糟：目标程序收到的仍然是 N 组"按下 + 抬起"，
+    /// 虚拟键码、扫描码、扩展键标志逐条与 <see cref="Tap(int)"/> 生成的一模一样，
+    /// 只是不再分批。系统对同一批 SendInput 的事件是**按顺序逐条投递**的，
+    /// 不存在"合并成一次"。
+    /// </summary>
+    public static int TapAll(int vk, int times)
     {
-        if (times <= 0) return;
+        if (times <= 0) return 0;
+
+        /* 自检用：拦在"真的要发"之前，能构造"只插进去一部分"这种真机上极难复现的情形。
+         * 不能拿 DryRun 顶替 —— 干跑时 SendCount 直接返回 inputs.Length（假装全成功），
+         * 于是"少发 → 补发"那条分支在自检里永远走不到。 */
+        if (TapAllForTest is { } spy) return Math.Clamp(spy(vk, times), 0, times);
+
         if (IsMouseVk(vk))
         {
+            /* 鼠标键必须分开发：同一个 SendInput 里发完的点击会被 Explorer / Chromium
+             * 当成合成事件（见 TapMouseWithHold 的说明）。 */
             for (int i = 0; i < times; i++) Tap(vk);
-            return;
+            return times;
         }
+
         var arr = new INPUT[times * 2];
         for (int i = 0; i < times; i++)
         {
             arr[i * 2] = KeyInput(vk, false);
             arr[i * 2 + 1] = KeyInput(vk, true);
         }
-        Send(arr);
+        return SendCount(arr) / 2;
     }
 
     /// <summary>这个虚拟键码是不是鼠标按键（左/右/中/侧 1/侧 2）。</summary>

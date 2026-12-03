@@ -756,6 +756,32 @@ internal static class Native
 	[DllImport("user32.dll", SetLastError = true)]
 	internal static extern bool IsZoomed(nint hWnd);
 
+	/// <summary>
+	/// 窗口是否被**系统贴边**（Win10/11 的 AeroSnap / 半屏 / 四分之一屏）。
+	///
+	/// H4（2026-12-03），对应 AltSnap `unfuck.h:1620-1635` 的 `IsWindowSnapped`：
+	/// Win32 没有这个 API，只能自己判 —— 贴边之后 `GetWindowPlacement().showCmd`
+	/// 仍然是 `SW_SHOWNORMAL`（不是 MAXIMIZE），但实际矩形与 `rcNormalPosition` 不同。
+	/// 少了这一条，拖一个"贴边到左半屏"的窗口时不会按"还原尺寸"处理，
+	/// 抓点位置和拖出来的大小都会跳一下。
+	///
+	/// 留 4px 容差：DWM 不可见边框在各版本上差 1~2px，严格不等会误判普通窗口。
+	/// </summary>
+	internal static bool IsWindowSnapped(nint hwnd)
+	{
+		if (!GetWindowRect(hwnd, out RECT rect)) return false;
+		WINDOWPLACEMENT pl = new WINDOWPLACEMENT
+		{
+			length = Marshal.SizeOf(typeof(WINDOWPLACEMENT))
+		};
+		if (!GetWindowPlacement(hwnd, ref pl)) return false;
+		if (pl.showCmd == SW_MAXIMIZE) return false;
+		if (pl.rcNormalPosition.Width <= 0 || pl.rcNormalPosition.Height <= 0) return false;
+		int dw = Math.Abs(rect.Width - pl.rcNormalPosition.Width);
+		int dh = Math.Abs(rect.Height - pl.rcNormalPosition.Height);
+		return dw > 4 || dh > 4;
+	}
+
 	[DllImport("user32.dll", SetLastError = true)]
 	internal static extern bool IsIconic(nint hWnd);
 

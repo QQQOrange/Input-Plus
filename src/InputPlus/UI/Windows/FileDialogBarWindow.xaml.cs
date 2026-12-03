@@ -577,6 +577,19 @@ public partial class FileDialogBarWindow : Window
         finally { _inApply = false; }
     }
 
+    /// <summary>
+    /// 浮层窗口的顶边（物理像素）：接触边压进对话框 2px，**两个方向对称**。
+    ///
+    /// 为什么抽成纯函数：这条算式以前给"上方"多加了一个 8px 的外侧留白，
+    /// 而 ApplyOrientation 早就把上方接触边的边距改成 0 了 —— 两者对不上，
+    /// 翻到上方时浮层被压进对话框 8px（盖住它的地址栏/标题）。
+    /// 现在只有"偏 2px"这一条规矩，自检直接钉住两个方向。
+    /// </summary>
+    internal static int BarTopFor(DialogRect target, BarPlacement placement, int contactOverlap)
+        => placement == BarPlacement.Below
+            ? target.Top - contactOverlap
+            : target.Top + contactOverlap;
+
     private DialogRect _appliedFrame;
 
     /// <summary>
@@ -605,13 +618,19 @@ public partial class FileDialogBarWindow : Window
         if (target.IsEmpty) return;
 
         /* 接触边重叠 2px：DWM/WPF 在透明窗口边缘的抗锯齿会露 1px 亮缝。
-         * 上方贴合时，面板底下还有 8px 阴影边距（OuterGrid.Margin 底 8），
-         * 所以窗口要再往下压 8px，面板底边才真的贴住对话框顶边。 */
+         *
+         * ★ v1.7.80：**两个方向都只偏 2px**，不再给"上方"额外加 8px。
+         *
+         * OuterGrid 的外侧留白是由 ApplyOrientation 按方向摆的：
+         *   Below → Margin(8, 0, 8, 8)   （接触边在上，留白在下）
+         *   Above → Margin(8, 8, 8, 0)   （接触边在下，留白在上）
+         * 也就是**接触边那一侧永远是 0 边距**，面板边 = 窗口边。
+         * 上一版这里给上方又多加了 shadowMargin=8（注释还写着"Margin 底 8"），
+         * 可 ApplyOrientation 早就把上方接触边的边距改成 0 了 —— 两者对不上，
+         * 于是翻到上方时整条浮层被压进对话框 8px，正好盖住对话框顶部那条
+         * （地址栏/标题）。现场表现就是"浮层位置不对、压在对话框上"。 */
         const int contactOverlap = 2;
-        const int shadowMargin = 8;
-        int y = placement == BarPlacement.Below
-            ? target.Top - contactOverlap
-            : target.Top + contactOverlap + shadowMargin;
+        int y = BarTopFor(target, placement, contactOverlap);
 
         uint flags = DialogNative.SWP_NOACTIVATE | DialogNative.SWP_NOZORDER;
         if (!resize) flags |= DialogNative.SWP_NOSIZE;
@@ -659,7 +678,7 @@ public partial class FileDialogBarWindow : Window
                     {
                         int expected = placement == BarPlacement.Below
                             ? live.Bottom - contactOverlap
-                            : live.Top - _barHeightPx + contactOverlap + shadowMargin;
+                            : live.Top - _barHeightPx + contactOverlap;
                         err = Math.Abs(barRect.Top - expected);
                     }
                 }

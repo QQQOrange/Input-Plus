@@ -606,6 +606,75 @@ public static partial class SelfTest
     }
 
     /// <summary>
+    /// 星标的"窗口级抬起"兜底（v1.7.74）。
+    ///
+    /// 现场：同一份附加菜单里行能点、右上角星标永远点不动 —— 行走
+    /// <c>PreviewMouseLeftButtonUp</c>（只要抬起就到），星标走 <c>Button.Click</c>
+    /// （要求按下那一下真的到过按钮）。这里把兜底判定钉死：
+    ///   · 抬起落在星标矩形（含 4 DIP 容差）内 → 提交；
+    ///   · 离得远 → 不提交；
+    ///   · 提交是幂等的（第二次再来什么都不做）。
+    /// </summary>
+    private static void TestMiddleMenuFavoriteStar()
+    {
+        var def = new GestureMenuDef { HideTitle = true };
+        def.Items.Add(new GestureMenuItem
+        {
+            Title = "打开文件所在位置", Action = "revealForegroundFile", Enabled = true,
+        });
+        var fav = Core.Qbar.FavoriteTarget.Empty;
+
+        var win = new UI.Windows.GestureMenuWindow(def, _ => "", fav)
+        {
+            ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = SystemParameters.WorkArea.Left + 120,
+            Top = SystemParameters.WorkArea.Top + 120,
+            StayOpenForTest = true,
+        };
+        var win2 = new UI.Windows.GestureMenuWindow(def, _ => "", fav)
+        {
+            ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = SystemParameters.WorkArea.Left + 360,
+            Top = SystemParameters.WorkArea.Top + 120,
+            StayOpenForTest = true,
+        };
+
+        try
+        {
+            win.HoverEnabledForTest = false;
+            win.AnimationsEnabledForTest = false;
+            win.Show();
+            DoEvents(200);
+            win.UpdateLayout();
+
+            Point center = win.FavoriteButtonCenterForTest();
+            Check("星标：中心点落在星标矩形内（窗口级抬起兜底）",
+                win.SimulateWindowLeftUpForTest(center));
+            Check("星标：兜底提交后 FavoriteRequested", win.FavoriteRequested);
+            Check("星标：提交是幂等的（再来一下不再重复）",
+                !win.SimulateWindowLeftUpForTest(center));
+
+            win2.HoverEnabledForTest = false;
+            win2.AnimationsEnabledForTest = false;
+            win2.Show();
+            DoEvents(200);
+            win2.UpdateLayout();
+
+            Point c2 = win2.FavoriteButtonCenterForTest();
+            Check("星标：离星标很远（-80,+120）不触发",
+                !win2.SimulateWindowLeftUpForTest(new Point(c2.X - 80, c2.Y + 120)));
+            Check("星标：没触发就不提交", !win2.FavoriteRequested);
+        }
+        finally
+        {
+            try { win.Close(); } catch { }
+            try { win2.Close(); } catch { }
+        }
+    }
+
+    /// <summary>
     /// v1.7.50：监视线程的"界面卡死"判定。
     ///
     /// 界面线程故意睡 2.2 秒：监视线程 250ms 一拍、1.5 秒没回 ping 就置 <c>UiStuck</c>，
@@ -632,7 +701,10 @@ public static partial class SelfTest
     /// 这张表就是"菜单开着时，这一下点击到底谁说了算"的合同：
     ///   · 卡片外按下 → 收菜单 + 放行（用户要的"点外面就收，而且这一下不丢"）；
     ///   · 卡片上按下 → 放行给 WPF（由窗口判定哪一行）；
-    ///   · 界面卡死 / 几何没发布 / 中键 / 注入事件 → 一律不管（fail-open）。
+    ///   · 界面卡死 / 中键 / 注入事件 → 一律不管（fail-open）；
+    ///   · 几何还没发布 → **放行**（v1.7.84 起：见 DecideMenuGate 的注释，
+    ///     以前是"不管"，而不管之后要指望后面那条 fail-open 兜住；一旦层状态
+    ///     或会话代号出岔子，这一下就会被吞掉，菜单在屏上却点不动）。
     /// 任何一条被改坏，用户看到的就是"点外面不收"或"点了菜单没反应"。
     /// </summary>
     private static void TestMiddleMenuGate()
@@ -649,8 +721,8 @@ public static partial class SelfTest
             UI.GestureService.DecideMenuGate(false, true, true, false, true, true, true) == skip);
         Check("闸门：中键 → 不管（留给「再按一次关掉」）",
             UI.GestureService.DecideMenuGate(false, true, false, true, true, true, true) == skip);
-        Check("闸门：几何没发布 → 不管",
-            UI.GestureService.DecideMenuGate(false, true, false, false, true, false, false) == skip);
+        Check("闸门：几何没发布 → 放行给 WPF（宁可点外面不收，也不能吞掉星标那一击）",
+            UI.GestureService.DecideMenuGate(false, true, false, false, true, false, false) == pass);
         Check("闸门：卡片上按下 → 放行给 WPF",
             UI.GestureService.DecideMenuGate(false, true, false, false, true, true, true) == pass);
         Check("闸门：卡片上抬起 → 放行给 WPF",

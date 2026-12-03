@@ -1,4 +1,4 @@
-﻿using Microsoft.Win32;
+using Microsoft.Win32;
 
 namespace InputPlus.Core.Settings;
 
@@ -33,14 +33,24 @@ public static class StartupManager
     private const string ValueName = "InputPlus";
 
     /// <summary>
-    /// 改名前的注册表值名。
+    /// 改名前的注册表值名（**注意：这里以前写成和 <see cref="ValueName"/> 一样的
+    /// "InputPlus"，等于一条都没清掉**）。
     ///
-    /// 软件从 CapsLock+ 改名为Input Plus后，用户机器上可能还留着一条
-    /// 指向旧 exe 路径的自启项。不清理的话，开机会弹"找不到文件"，
-    /// 而设置页又显示"未启用"，用户会莫名其妙。
-    /// 所以启动时顺手把旧值删掉（见 <see cref="MigrateLegacyValue"/>）。
+    /// 2026-12-03 现场：用户机器上 `HKCU\...\Run` 同时留着
+    /// `KeyboardEnhance = "...\InputPlus.exe" --tray` 和计划任务 `InputPlus --tray`。
+    /// 每次登录两个实例一起起来，第二个走单实例分支调 `ActivateExisting()`，
+    /// 于是**主窗口被叫出来**（用户报的"开机自启总是自动打开软件页面"），
+    /// 而且哪个实例先抢到互斥体是随机的 —— 抢到的是普通权限那份时，
+    /// 钩子宿主也提不了权，"开机后所有功能都不生效、退出重开才好"。
+    ///
+    /// 产品改过名的历史：CapsLock+ → KeyboardEnhance → Input Plus。
+    /// 旧名一个都不能留，而且**只要指向本程序 exe 的 Run 值，名字不认识也要清**。
     /// </summary>
-    private const string LegacyValueName = "InputPlus";
+    private static readonly string[] LegacyValueNames =
+    {
+        "KeyboardEnhance", "Input Plus", "CapsLock+", "CapslockPlus", "CapsLockPlus",
+        "CLP", "KeyboardEnhancer",
+    };
 
     /// <summary>是否存在**任意**一种自启项（计划任务也算）。</summary>
     public static bool IsEnabled()
@@ -101,29 +111,90 @@ public static class StartupManager
     }
 
     /// <summary>
-    /// 清理改名前的自启项。
+    /// 清理改名前的自启项，以及**任何指向本程序 exe 的重复 Run 值**。
     ///
-    /// 只在**新值还没设置**时才迁移，避免覆盖用户当前的选择。
+    /// 旧版本只删一个名字、而且那个名字还写错了（见 <see cref="LegacyValueNames"/>），
+    /// 结果每条历史自启项都留了下来。现在按两条判据清：
+    ///   · 名字在 <see cref="LegacyValueNames"/> 里（历史遗留）；
+    ///   · 或者命令行指向的 exe 文件名与本程序相同（哪怕值名是用户手工起的）。
+    /// 只动"确实是本程序"的值，别的软件的自启项一个都不碰。
     /// </summary>
-    public static void MigrateLegacyValue()
+    public static int CleanupDuplicates(string? exePath = null)
     {
+        int removed = 0;
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
-            if (key == null) return;
-            if (key.GetValue(ValueName) != null) return;      // 新值已在，不动
+            string exe = exePath ?? PreferredLaunchPath();
+            string ourFile = "";
+            try { ourFile = Path.GetFileName(exe); } catch { }
 
-            if (key.GetValue(LegacyValueName) != null)
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+            if (key == null) return 0;
+
+            foreach (string name in key.GetValueNames())
             {
-                key.DeleteValue(LegacyValueName, throwOnMissingValue: false);
-                CoreLog.Info("已清理旧的 InputPlus 开机自启项");
+                if (string.Equals(name, ValueName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (key.GetValue(name) is not string command) continue;
+
+                string? target = ExtractExePath(command);
+                bool legacyName = LegacyValueNames.Any(n =>
+                    string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+                bool ourExe = target != null && ourFile.Length > 0
+                    && string.Equals(Path.GetFileName(target), ourFile, StringComparison.OrdinalIgnoreCase);
+
+                if (!legacyName && !ourExe) continue;
+
+                /* 历史名字但指向别人（用户把旧版本装到别处了）—— 也别替人删；
+                 * 只有"名字是我们的旧名"并且"路径已经不在了"才顺手清掉。 */
+                if (legacyName && !ourExe && target != null && File.Exists(target)) continue;
+
+                try
+                {
+                    key.DeleteValue(name, throwOnMissingValue: false);
+                    removed++;
+                    CoreLog.Info($"已清理重复的开机自启项：{name} = {command}");
+                }
+                catch (Exception ex) { CoreLog.Warn($"清理自启项 {name} 失败：{ex.Message}"); }
             }
         }
         catch (Exception ex)
         {
-            CoreLog.Warn("清理旧自启项失败：" + ex.Message);
+            CoreLog.Warn("清理重复自启项失败：" + ex.Message);
         }
+        return removed;
     }
+
+    /// <summary>Run 键里是否还有**别的名字**指向本程序（有 = 开机会多起一个实例）。</summary>
+    public static bool HasDuplicateRunValues(string? exePath = null)
+    {
+        try
+        {
+            string exe = exePath ?? PreferredLaunchPath();
+            string ourFile = Path.GetFileName(exe);
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+            if (key == null) return false;
+
+            foreach (string name in key.GetValueNames())
+            {
+                if (string.Equals(name, ValueName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (key.GetValue(name) is not string command) continue;
+                string? target = ExtractExePath(command);
+                if (target == null) continue;
+                if (string.Equals(Path.GetFileName(target), ourFile, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>
+    /// 兼容旧调用：清理改名前的自启项。
+    ///
+    /// 只在**新值还没设置**时才迁移，避免覆盖用户当前的选择 —— 这条约束现在由
+    /// <see cref="CleanupDuplicates"/> 自己保证（它从不碰 <see cref="ValueName"/>）。
+    /// </summary>
+    public static void MigrateLegacyValue() => CleanupDuplicates();
 
     /// <summary>
     /// 开机自启该指向哪个 exe。
@@ -167,8 +238,9 @@ public static class StartupManager
             else
             {
                 key.DeleteValue(ValueName, false);
-                // 顺手清掉可能残留的旧值，避免"关了自启却还在启动"
-                key.DeleteValue(LegacyValueName, false);
+                // 顺手清掉所有可能残留的旧值（名字对得上的、以及指向同一个 exe 的），
+                // 避免"关了自启却还在启动"。
+                CleanupDuplicates(exePath);
             }
         }
         catch (Exception ex)
@@ -197,10 +269,34 @@ public static class StartupManager
         var desired = Decide(enabled, adminMode);
         if (desired != CurrentMode()) return true;
 
+        /* 还有一种"看着一致、其实每次登录起两个"的情况：另有一个名字（历史遗留 /
+         * 用户手工加的）指向同一个 exe。2026-12-03 现场就是它把主窗口叫出来的，
+         * 所以这也算需要修。 */
+        if (HasDuplicateRunValues(exePath)) return true;
+
         if (desired == StartupMode.Task)
         {
             string exe = exePath ?? PreferredLaunchPath();
-            return !string.Equals(ReadTaskExe(), exe, StringComparison.OrdinalIgnoreCase);
+            if (!string.Equals(ReadTaskExe(), exe, StringComparison.OrdinalIgnoreCase)) return true;
+
+            /* 老任务（v1.7.73 及以前注册的）没有 WorkingDirectory —— 任务计划程序
+             * 会用 C:\Windows\System32 当工作目录，和手工双击不是同一个环境。
+             *
+             * v1.7.80：判据改成"**读得出结论、且结论是空**"。原来直接看
+             * ReadWorkingDirectory().Length == 0，而 COM 被禁 / 没权限时它也返回空串 ——
+             * 那种机器上这条判据恒为真，每次启动都判定"要修"，却永远修不好。
+             * 现在读不到结论就当作"不知道"，不修。 */
+            try
+            {
+                if (StartupTask.Exists()
+                    && StartupTask.TryReadWorkingDirectory(out string workDir)
+                    && workDir.Length == 0)
+                {
+                    CoreLog.Info("开机自启：计划任务缺少工作目录（老版本注册的），重建一次");
+                    return true;
+                }
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "检查计划任务工作目录"); }
         }
         return false;
     }
@@ -228,10 +324,11 @@ public static class StartupManager
         {
             if (ElevationHelper.IsElevated && EnsureTask(exe))
             {
-                /* 任务已经能静默提权启动，Run 键必须删掉，
+                /* 任务已经能静默提权启动，Run 键必须删干净，
                  * 否则同一个账号登录时会启动两次（第二个实例被单实例逻辑踢掉，
                  * 但会闪一下托盘图标，看起来像"自己重启了"）。 */
                 SetRunValue(false);
+                CleanupDuplicates(exe);
                 CoreLog.Info("开机自启：使用计划任务（登录时静默提权，不弹 UAC）");
                 return StartupMode.Task;
             }
@@ -241,17 +338,44 @@ public static class StartupManager
             if (!StartupTask.Exists())
             {
                 SetRunValue(true, exe);
+                CleanupDuplicates(exe);
                 CoreLog.Warn("开机自启：计划任务不可用，退回注册表自启（登录时会弹一次 UAC）");
                 return StartupMode.RunKey;
             }
+            /* 已有任务但这次没能重建（比如普通权限）：至少把重复的 Run 值清掉，
+             * 别让用户每次登录起两个实例。 */
+            CleanupDuplicates(exe);
             return StartupMode.Task;      // 已有任务：不要再叠加 Run 键
         }
 
         // 普通权限模式
         SetRunValue(true, exe);
+        CleanupDuplicates(exe);
         RemoveTask(allowElevated: true);
         CoreLog.Info("开机自启：使用注册表（普通权限）");
         return StartupMode.RunKey;
+    }
+
+    /// <summary>
+    /// 计划任务要不要重建。**纯函数**，只吃四个事实，方便自检直接覆盖。
+    ///
+    /// 为什么单独抽出来（v1.7.80）：这里曾经有一对互相矛盾的判断 ——
+    /// <see cref="NeedsRepair"/> 看到"任务没有工作目录"就说"要修"，
+    /// 而 <see cref="EnsureTask"/> 只比了"路径相同 + 任务存在"就直接返回成功，
+    /// 于是那个"重建一次"从来没有真正发生过：老任务的工作目录永远是 System32，
+    /// 每次启动还照样往日志里写一行"重建一次"。自检 <c>开机自启：缺工作目录才算要重建</c>
+    /// 盯住的就是这条。
+    /// </summary>
+    /// <param name="samePath">任务（按注册表记号）指向的 exe 与当前 exe 相同。</param>
+    /// <param name="exists">任务确实存在。</param>
+    /// <param name="workDirKnown">工作目录读出了结论（false = COM 不可用，什么都不知道）。</param>
+    /// <param name="workDir">任务里的工作目录（只在 <paramref name="workDirKnown"/> 为真时有意义）。</param>
+    internal static bool TaskNeedsCreate(bool samePath, bool exists, bool workDirKnown, string? workDir)
+    {
+        if (!exists) return true;                                  // 没有任务：建
+        if (!samePath) return true;                                // 指向别处（exe 挪过）：重建
+        if (workDirKnown && string.IsNullOrEmpty(workDir)) return true;  // 老任务缺工作目录：重建
+        return false;                                              // 都对了：一个字节都不动
     }
 
     /// <summary>
@@ -266,7 +390,15 @@ public static class StartupManager
         if (string.IsNullOrWhiteSpace(exe)) return false;
 
         bool samePath = string.Equals(ReadTaskExe(), exe, StringComparison.OrdinalIgnoreCase);
-        if (samePath && StartupTask.Exists()) return true;
+        bool exists = StartupTask.Exists();
+        bool workDirKnown = StartupTask.TryReadWorkingDirectory(out string workDir);
+
+        if (!TaskNeedsCreate(samePath, exists, workDirKnown, workDir)) return true;
+
+        /* 走到这里才重建。缺工作目录这一条要留一行日志：它是"开机后功能不对、
+         * 退出重开就好"的根因，现场靠这一行认出来。 */
+        if (exists && samePath)
+            CoreLog.Info("开机自启：计划任务缺少工作目录（老版本注册的），重建一次");
 
         if (!StartupTask.Create(exe)) return false;
         WriteTaskExe(exe);

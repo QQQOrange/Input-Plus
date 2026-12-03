@@ -588,6 +588,10 @@ public sealed class KeyboardHook : IDisposable
         _nativeMode = true;
         _running = true;
 
+        /* K2：Win 组合键被吞后补一次 Ctrl，别让开始菜单弹出来。
+         * 只在"真的吞掉了 Win 组合"那一刻由原生层注入，没吞就一个事件都不发。 */
+        NativeHook.SetDisguise(true);
+
         /* ★ 鼠标钩子必须装在**自己的专用线程**上（2026-12-02 二次修）。
          *
          * 上一版在这里直接 `SetWindowsHookEx(WH_MOUSE_LL, …)` —— 也就是装在调用
@@ -647,7 +651,26 @@ public sealed class KeyboardHook : IDisposable
 
                 if (n == 0)
                 {
-                    Thread.Sleep(2);
+                    /* ★ 2026-12-03（K1）：等事件，不再 `Thread.Sleep(2)` 空转。
+                     *
+                     * 以前这里每秒醒 500 次，托盘常驻一整夜就是 4300 万次唤醒 ——
+                     * 全是"队列空、再睡 2ms"的纯空转，笔记本上直接体现为耗电。
+                     * 现在原生侧在 `push_event` 里 `SetEvent`，这里阻塞到真有按键。
+                     *
+                     * 超时 100ms 是兜底：原生 dll 太旧没有 `iphook_wait` 时
+                     * （`WaitUnsupported`）退回 2ms，保持原来的响应速度；
+                     * 正常路径下超时只用于让 `_running` 的退出能被看见。 */
+                    if (!NativeHook.WaitUnsupported && NativeHook.IsActive)
+                    {
+                        NativeHook.WaitForEvent(100);
+                    }
+                    else
+                    {
+                        /* 原生钩子已经不在（被摘 / 正在重装）：**必须睡**，
+                         * 否则 `WaitForEvent` 立刻返回 → 这个循环变成满速自旋，
+                         * 比原来的 2ms 轮询糟糕一个数量级。 */
+                        Thread.Sleep(2);
+                    }
                     continue;
                 }
 
@@ -679,6 +702,22 @@ public sealed class KeyboardHook : IDisposable
                     catch (Exception ex)
                     {
                         CoreLog.Error($"原生按键回调异常 vk=0x{e.Vk:X2} down={down}", ex);
+                    }
+
+                    /* ★ 2026-12-03（G5）：**原生模式也要发 KeySeen**。
+                     *
+                     * 以前只有 C# 那条 `HookCallback` 会发它（KeyboardHook.cs:852），
+                     * 而原生模式根本不装那条回调 —— 于是 `KeySeen` 一次都不会触发。
+                     * 手势服务的多步手势要靠它记「按了一组键」那一步
+                     * （见 GestureService.OnKeySeen），鼠标钩子又是 `mouseOnly` 起的、
+                     * 连键盘句柄都没有 —— 两头都不发，那一步就永远记不到，
+                     * 用户看到的是"多步手势里的按键步怎么按都没反应"。
+                     *
+                     * 放在 KeyEvent 之后：消费方（层/改键）先跑完，旁观者再记账。 */
+                    if (KeySeen is { } seen)
+                    {
+                        try { seen((int)e.Vk, down, e.Level >= 0); }
+                        catch (Exception ex) { CoreLog.Error("按键旁观回调异常（原生）", ex); }
                     }
                 }
             }

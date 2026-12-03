@@ -1,4 +1,4 @@
-﻿using System.Windows.Automation;
+using System.Windows.Automation;
 
 namespace InputPlus.Core.Text;
 
@@ -53,6 +53,13 @@ public static class EditableTarget
         return NonTextControls.Contains(controlTypeName);
     }
 
+    /// <summary>
+    /// 这些是**容器**：它们自己的"只读"不代表里面没有可编辑区域。
+    /// Electron / 浏览器把整张网页暴露成 Document，而它常报 IsReadOnly=true。
+    /// </summary>
+    internal static bool IsContainerControl(string? controlTypeName)
+        => controlTypeName is "Document" or "Pane" or "Group" or "Custom" or "Unknown";
+
     /// <summary>当前焦点是否可接受文字输入。取不到信息时返回 true（默认允许）。</summary>
     public static bool AllowsTextInput()
     {
@@ -76,8 +83,24 @@ public static class EditableTarget
 
             /* TextPattern 本身不提供"是否只读"，别在这里硬查 ——
              * 只读与否由 ValuePattern 与控件类型覆盖即可。 */
-            bool skip = ShouldSkip(type, valueReadOnly, null);
-            if (skip) CoreLog.Info($"[片段] 焦点控件不可编辑（{type}），跳过展开");
+
+            /* ★ 2026-12-03 现场：DeepSeekHarness（Electron）里片段全部不展开，
+             * 日志是 `[片段] 焦点控件不可编辑（Document），跳过展开`。
+             *
+             * 根因：Electron/浏览器把**整张网页**暴露成一个 `Document`，而它的
+             * ValuePattern 常常报 IsReadOnly=true（页面本身不可写）——
+             * 但这不代表页面里没有可编辑区域。拿它当"不能打字"的证据必然误判。
+             * 容器类控件（Document/Pane/Group/Custom）的只读标志一律忽略，
+             * 按本类开头那条原则处理：**拿不准就允许**。
+             * 只对 Edit 这类真正承载文字的控件保留"只读 = 跳过"。 */
+            bool container = IsContainerControl(type);
+            bool? effectiveValueReadOnly = container ? null : valueReadOnly;
+
+            bool skip = ShouldSkip(type, effectiveValueReadOnly, null);
+            if (skip)
+                CoreLog.Info($"[片段] 焦点控件不可编辑（{type}，只读={valueReadOnly}），跳过展开");
+            else if (container && valueReadOnly == true)
+                CoreLog.Info($"[片段] 焦点是容器（{type}）且只读标志为真：按可编辑处理（Electron/网页）");
             return !skip;
         }
         catch (Exception ex)

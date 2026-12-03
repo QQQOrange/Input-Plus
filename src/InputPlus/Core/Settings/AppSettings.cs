@@ -1505,6 +1505,20 @@ public sealed class QbarOptions
     /// </summary>
     public int SuggestMax { get; set; } = 6;
 
+    /* ── 自定义联想（v1.7.86）────────────────────────────────────
+     *
+     * 只支持"GET + 无鉴权"的联想接口：
+     *   URL 模板里的 {q} 会被替换成 URL 编码后的关键词；
+     *   Referer 用来过 B 站/淘宝这类看来源页的站点；
+     *   Cookie 是用户自己的登录态，**只存本地**、只发给模板里的那个域名；
+     *   JsonPath 为空时走宽松解析（把响应里的字符串捞出来过滤）。
+     * 需要运行时签名的（知乎 x-zse / 抖音 a_bogus）不支持 —— 那是逆向维护，随时失效。
+     */
+    public string SuggestCustomUrl { get; set; } = "";
+    public string SuggestCustomReferer { get; set; } = "";
+    public string SuggestCustomCookie { get; set; } = "";
+    public string SuggestCustomJsonPath { get; set; } = "";
+
     /// <summary>
     /// 单次联想请求的超时（毫秒，200..5000）。
     ///

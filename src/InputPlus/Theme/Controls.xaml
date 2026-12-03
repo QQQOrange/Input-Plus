@@ -40,6 +40,11 @@
          两端成了半圆 —— 用户 2026-11-24 的原话是"怎么左右两边都是半圆形，
          应该是一个方形加上圆角"。8 在 32 高上是方角、在 18 高的图标块上也不糊。 -->
     <CornerRadius x:Key="Radius.Chip">6</CornerRadius>
+    <!-- 行级容器（菜单行 / 列表行）。
+         为什么不是 Radius.All(12)：行高只有 24–28，12 的圆角会让两端看起来是**半圆**
+         （12 ≈ 高度的一半），整行像一颗胶囊。用户的原话是"选中态显示为半圆而非方形加圆角"。
+         6 在 24–28 高的行上仍是"方形 + 圆角"，也和 Chip 的观感一致。 -->
+    <CornerRadius x:Key="Radius.Row">6</CornerRadius>
 
     <!-- ============ 文本 ============ -->
     <Style x:Key="Text.Body" TargetType="TextBlock">
@@ -511,14 +516,40 @@
     <!-- ============ 滚动条 ============ -->
     <!-- 全局滚动条：10 → 7 DIP。用户原话"特别的粗，左右宽度有点粗"。
          缩到 7 之后拇指还有 5 DIP 可抓（Margin 1），比"细到点不中"安全。 -->
+
+    <!-- 拇指圆角**必须等于拇指宽度的一半**（宽 7 − 左右各 1 = 5，半宽 2.5），
+         这样两端才是真正的半圆。
+
+         ⚠ 不要写 Radius.All(12) 或 Radius.Pill(999)：WPF 的 Border 遇到
+         "圆角超过控件尺寸"是**按轴各自压缩**的（rx 压到 width/2、ry 压到 height/2），
+         不是一个统一的半径。拇指又细又长（5 × 几十），rx=2.5、ry=12 就变成一个
+         拉长的椭圆弧 —— 两端收成尖的，看着很刺（ToggleSwitch 那里踩过同一个坑）。
+         宽度按要求不变，所以这里把半宽 2.5 写死成资源，改宽度时只改这一处。 -->
+    <CornerRadius x:Key="ScrollBar.ThumbRadius">2.5</CornerRadius>
+
     <Style x:Key="ScrollBar.Thumb" TargetType="Thumb">
+        <!-- 静止时压低存在感，指上去/拖动时提亮：细滚动条最忌讳"一直很抢眼"。
+             颜色用 OverlayTextTertiary 而不是 BorderStrong —— 后者在深色主题是
+             #394154、浅色是 #D3D9E6，两者都几乎和底板同色，等于没有拇指。 -->
+        <Setter Property="Opacity" Value="0.55" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Thumb">
-                    <Border Background="{DynamicResource Brush.BorderStrong}" CornerRadius="{DynamicResource Radius.All}" Margin="1" />
+                    <Border Background="{DynamicResource Brush.OverlayTextTertiary}"
+                            CornerRadius="{DynamicResource ScrollBar.ThumbRadius}"
+                            Margin="1"
+                            SnapsToDevicePixels="True" />
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Opacity" Value="0.85" />
+            </Trigger>
+            <Trigger Property="IsDragging" Value="True">
+                <Setter Property="Opacity" Value="1" />
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <Style TargetType="ScrollBar">

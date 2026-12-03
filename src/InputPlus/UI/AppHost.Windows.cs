@@ -3,6 +3,7 @@ using System.Windows.Threading;
 using InputPlus.Core;
 using InputPlus.Core.Actions;
 using InputPlus.Core.Input;
+using InputPlus.Core.Memory;
 using InputPlus.Core.Localization;
 using InputPlus.Core.Qbar;
 using InputPlus.Core.Settings;

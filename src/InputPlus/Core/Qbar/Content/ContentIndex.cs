@@ -42,6 +42,21 @@ internal static class ContentIndex
     /// <summary>增量每轮最多处理多少个文件（剩下的丢弃，等下次重建补）。</summary>
     private const int IncrementalBatch = 40;
 
+    /// <summary>
+    /// 增量提交的最小间隔。
+    ///
+    /// ★ 2026-12-03：原来是 1500ms。配上面"每轮最多 40 条"的上限，等价于
+    /// "只要 watcher 有流量就每 1.5 秒 commit 一次"，每次产出一个 4~40 文档的微段；
+    /// 而 tantivy 的 LogMergePolicy 是 min_num_segments=8 —— 段数一到 8 就合并，
+    /// 于是**一直在合并**：每次 commit 还要 reader.reload() 重开全部分段读取器。
+    /// 实测 meta.json 里 8 个微段分别只有 4/15/16/27/31/36/39/42 条文档，
+    /// 24k 文档的索引占了 167MB，内存锯齿 ±100~200MB、CPU 常年几个核。
+    ///
+    /// 与文件名索引对齐到 60 秒（那边也是这么权衡的）：代价是正文搜索的新鲜度
+    /// 从 1.5 秒变成最多 1 分钟，换来段不再碎、合并不再常驻。
+    /// </summary>
+    private const int IncrCommitIntervalMs = 60_000;
+
     /// <summary>一次进度快照（界面只认这个）。</summary>
     internal readonly record struct ProgressInfo(
         bool Building, string Phase, int Percent, long Docs, long Failed, long Skipped, long Visited);
@@ -61,6 +76,92 @@ internal static class ContentIndex
 
     private static int _started;
     private static int _ready;
+
+    /* ── 按需打开 / 空闲释放（v1.7.75）─────────────────────────────
+     *
+     * 正文索引是最大的一块常驻开销：写缓冲（2×32MB）+ 191MB mmap + 抽正文的 CPU。
+     * 用户大多数时候只按文件名搜，正文索引根本用不上 —— 那就不该常驻。
+     * 现在：启动不碰它；第一次查正文时由 Search → EnsureAwake 打开；
+     * 连续 15 分钟没人查就 Stop()（关 writer、放映射）。
+     * 不会自动"抽全盘"：没建过时只把状态说清楚，构建留给设置页明确点击。
+     */
+    private static int _awake;
+    private static long _lastUseTicks;
+    private static int _idleTimerStarted;
+    private static System.Threading.Timer? _idleTimer;
+    private static readonly int IdleSleepMs =
+        int.TryParse(Environment.GetEnvironmentVariable("CLP_CONTENT_IDLE_SEC"), out int idleSec) && idleSec > 0
+            ? idleSec * 1000
+            : 5 * 60 * 1000;
+
+    internal static void Touch() => Interlocked.Exchange(ref _lastUseTicks, Environment.TickCount64);
+
+    /// <summary>要查正文了：没打开就打开（不建索引、不阻塞调用方 —— 打开在调用线程上，通常几十毫秒）。</summary>
+    internal static void EnsureAwake(string reason)
+    {
+        try
+        {
+            Touch();
+            if (Volatile.Read(ref _ready) == 1 || Volatile.Read(ref _started) == 1) return;
+            if (QbarIndex.IsSelfTestProcess()) return;
+            if (!ContentNative.Available) return;
+
+            _options = ReadOptions();
+            if (!_options.Enabled) { _status = "正文索引已关闭"; return; }
+
+            CoreLog.Info("正文索引：按需唤醒（" + reason + "）");
+            StartCore(allowBuild: false);
+            StartIdleTimer();
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "正文索引按需唤醒"); }
+    }
+
+    private static void StartIdleTimer()
+    {
+        if (Interlocked.Exchange(ref _idleTimerStarted, 1) == 1) return;
+        _idleTimer = new System.Threading.Timer(_ => IdleTick(), null, 30_000, 30_000);
+    }
+
+    private static void IdleTick()
+    {
+        try
+        {
+            if (Volatile.Read(ref _started) == 0 && Volatile.Read(ref _ready) == 0) return;
+            long last = Interlocked.Read(ref _lastUseTicks);
+            if (last == 0 || Environment.TickCount64 - last < IdleSleepMs) return;
+
+            CoreLog.Info("正文索引：空闲 " + (IdleSleepMs / 60000) + " 分钟，关闭释放内存");
+            Stop();
+            Volatile.Write(ref _awake, 0);
+            _status = "正文索引已休眠（空闲释放，下次查询自动唤醒）";
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "正文索引空闲释放"); }
+    }
+
+    /// <summary>
+    /// "写锁被占用"时已经重试了几次（见 Start 里的锁分支）。
+    /// 上限 3 次、间隔递增，之后保持索引原样、等下次入口再试。
+    /// </summary>
+    private static int _lockBusyRetries;
+
+    /// <summary>
+    /// 占用重试时要沿用的 allowBuild（1 = 允许后台抽正文）。
+    ///
+    /// 必须记下来：第一次打开是"用户只是查一下"（allowBuild=false）还是
+    /// "设置页点了重建"（true），重试时不能一律放行建索引 ——
+    /// 否则查一次正文就会在后台抽全盘。
+    /// </summary>
+    private static int _lockBusyAllowBuild;
+
+    /// <summary>占用重试的定时器回调：按第一次调用时的 allowBuild 重新打开一次。</summary>
+    private static void RetryAfterLockBusy()
+    {
+        try { StartCore(allowBuild: Volatile.Read(ref _lockBusyAllowBuild) == 1); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "正文索引：占用重试"); }
+    }
+
+    /// <summary>占用重试的定时器（只留一个，连续 Start 不会叠出一串）。</summary>
+    private static System.Threading.Timer? _lockRetryTimer;
     private static int _building;
     private static int _incrementStarted;
     private static CancellationTokenSource? _cts;
@@ -180,16 +281,41 @@ internal static class ContentIndex
         return bytes + " B";
     }
 
+    /// <summary>
+    /// 错误串是不是"索引写锁被别人占着"。
+    ///
+    /// tantivy 的报错是这个样子：
+    ///   Failed to acquire Lockfile: LockBusy. Some("Failed to acquire index lock. …")
+    /// 这种情况**绝不能删索引目录**：数据是好的，只是另一个进程（上一个实例、正在退出的实例、
+    /// 或者用户同时开了便携版）持有写锁。
+    /// </summary>
+    private static bool LooksLikeLockBusy(string? error)
+    {
+        if (string.IsNullOrEmpty(error)) return false;
+        return error.Contains("LockBusy", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("Lockfile", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("index lock", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("IndexWriter", StringComparison.OrdinalIgnoreCase);
+    }
+
     // ─────────────────────────── 生命周期 ───────────────────────────
 
     /// <summary>
     /// 启动（幂等、非阻塞）。关掉开关时只关闭索引，不建任何东西。
+    ///
+    /// v1.7.75：启动路径不再调它；运行时由 <see cref="EnsureAwake"/> 打开，
+    /// 只有 CLI / 设置页"重建"这种明确动作才走这里（允许自动建索引）。
     /// </summary>
-    internal static void Start()
+    internal static void Start() => StartCore(allowBuild: true);
+
+    private static void StartCore(bool allowBuild)
     {
         try
         {
             if (Interlocked.CompareExchange(ref _started, 1, 0) != 0) return;
+
+            Touch();
+            StartIdleTimer();
 
             if (QbarIndex.IsSelfTestProcess())
             {
@@ -218,11 +344,57 @@ internal static class ContentIndex
             int rc = ContentNative.Open(_dir);
             if (rc != 0)
             {
-                /* 索引目录坏了（段文件被杀软/同步盘删掉、commit 中断留下半截 meta）：
-                 * 文件名索引那边遇到 -4/-7 是"清目录重建"的，正文这边以前只把状态写成
-                 * "打开失败"就 return，而且 _started 还留在 1 —— 之后没有任何入口再试，
-                 * 只能靠用户手跑 `--content-build --rebuild`。这里对齐文件名索引。 */
+                /* ★ 2026-12-03：**锁被占 ≠ 索引坏了**。
+                 *
+                 * 现场：每次开机/重启都能在 app.log 里看到
+                 *   Failed to acquire Lockfile: LockBusy …；清掉索引目录重建一次
+                 * 然后是几十秒到几分钟的满核重建（用户报的"内存三百多兆、风扇响"）。
+                 * 真实原因往往只是**上一个实例/正在退出的实例还持有 tantivy 的写锁**，
+                 * 或者上一次被强杀留下了锁文件 —— 索引本身是好的。
+                 * 把 475MB 的索引整个删掉重建，既费 CPU/内存，又让正文搜索在这段时间里不可用。
+                 *
+                 * 这里先认锁：命中就**只跳过本次启动**（文件一个都不动），
+                 * 后面 Qbar 搜索 / 设置页「重建」入口还能再调 Start()。
+                 * 只有"锁不忙、却还是打不开"才走清目录重建那条路。 */
                 _problem = ContentNative.LastError;
+                if (LooksLikeLockBusy(_problem))
+                {
+                    /* 上一个实例/正在退出的实例还持有写锁：等它退干净再来。
+                     * 常见于"退出后立刻重开"和"登录时两个实例抢同一份数据"。
+                     * 绝不动索引文件 —— 那 475MB 重建一次要几分钟满核。 */
+                    int attempt = Interlocked.Increment(ref _lockBusyRetries);
+                    Interlocked.Exchange(ref _started, 0);
+                    if (attempt <= 3)
+                    {
+                        /* ★ v1.7.80：**重试必须沿用这一次的 allowBuild**。
+                         *
+                         * 这里原来一律调 Start()（= allowBuild:true）。于是一个
+                         * 最普通的场景会变成"用户只是打了一个词，程序在后台抽全盘"：
+                         *   查正文 → EnsureAwake（allowBuild:false，明确不许抽全盘）
+                         *   → 索引刚好被上一个实例占着 → 2 秒后重试 → Start() 放行建索引
+                         *   → 几十万文件的正文抽取 + 段合并跑几分钟，风扇起飞。
+                         * 用户那边只是滚动了一下结果列表，而设置页里「重建正文索引」
+                         * 一次都没点过 —— 与下面 423 行那条"绝不在用户打字时突然开始抽全盘"
+                         * 直接矛盾。所以把 allowBuild 记下来，重试时原样带过去。 */
+                        _lockBusyAllowBuild = allowBuild ? 1 : 0;
+                        int delay = 2000 * attempt;
+                        _status = $"正文索引被占用，{delay / 1000.0:0.#} 秒后重试（索引文件保留）";
+                        CoreLog.Warn($"正文索引被占用（第 {attempt}/3 次）：{delay}ms 后重试，不删索引"
+                                     + (allowBuild ? "（本次允许建索引）" : "（仅打开，不建索引）"));
+                        var timer = new System.Threading.Timer(_ => RetryAfterLockBusy(), null, delay, System.Threading.Timeout.Infinite);
+                        _lockRetryTimer?.Dispose();
+                        _lockRetryTimer = timer;
+                        return;
+                    }
+
+                    _status = "正文索引正被另一个实例占用，本次跳过（索引文件保留）";
+                    CoreLog.Warn("正文索引被占用且重试 3 次仍失败，本次不重建：" + _problem);
+                    return;
+                }
+
+                /* 索引目录坏了（段文件被杀软/同步盘删掉、commit 中断留下半截 meta）：
+                 * 文件名索引那边遇到 -4/-7 是"清目录重建"的。这里对齐。
+                 * 注意：走到这里说明**不是锁的问题**，删目录是最后手段。 */
                 CoreLog.Warn($"打开正文索引失败（{rc}）：{_problem}；清掉索引目录重建一次");
                 ContentNative.Close();
                 try { if (File.Exists(StatePath)) File.Delete(StatePath); } catch { }
@@ -239,6 +411,11 @@ internal static class ContentIndex
                 Interlocked.Exchange(ref _started, 0);
                 return;
             }
+
+            /* 打开成功：占用的重试计数与定时器都可以收掉了。 */
+            Interlocked.Exchange(ref _lockBusyRetries, 0);
+            try { _lockRetryTimer?.Dispose(); } catch { }
+            _lockRetryTimer = null;
 
             lock (Gate)
             {
@@ -259,7 +436,21 @@ internal static class ContentIndex
             {
                 LoadStats("正文索引就绪");
                 Volatile.Write(ref _ready, 1);
+                Volatile.Write(ref _awake, 1);
                 StartIncremental();
+                return;
+            }
+
+            /* 没有可沿用的索引：
+             *   · CLI / 设置页「重建」→ allowBuild=true，照旧后台抽正文（可能几十分钟）；
+             *   · 运行时第一次查正文 → allowBuild=false，**绝不在用户打字时突然开始抽全盘**，
+             *     只把状态说清楚（设置页有「重建正文索引」）。 */
+            if (!allowBuild)
+            {
+                _status = "正文索引还没建立（设置 → 搜索 →「重建正文索引」）";
+                _problem = "";
+                Interlocked.Exchange(ref _started, 0);
+                CoreLog.Info("正文索引未建立：本次按需唤醒不自动构建");
                 return;
             }
 
@@ -455,7 +646,7 @@ internal static class ContentIndex
 
         var docs = new List<ContentDoc>(IncrPending);
         IncrPending.Clear();
-        Interlocked.Exchange(ref _incrCommitAt, now + 1500);
+        Interlocked.Exchange(ref _incrCommitAt, now + IncrCommitIntervalMs);
 
         lock (WriteGate)
         {
@@ -484,9 +675,12 @@ internal static class ContentIndex
 
     internal static ContentSearchResult Search(ContentQuery query, int limit)
     {
+        Touch();
         if (!Ready)
         {
-            return new ContentSearchResult { Ok = false, Error = "正文索引未就绪（" + _status + "）" };
+            EnsureAwake("search");
+            if (!Ready)
+                return new ContentSearchResult { Ok = false, Error = "正文索引未就绪（" + _status + "）" };
         }
         return ContentNative.Search(query, limit);
     }

@@ -822,8 +822,17 @@ public partial class App : Application
         }
         else if (!SingleInstance.TryAcquire(out bool running, HandoverWaitMs(e.Args)))
         {
-            CoreLog.Info("已有实例在运行，唤醒它并退出");
-            SingleInstance.ActivateExisting();
+            /* 开机自启（--tray）撞上已有实例时**绝不许唤醒窗口**。
+             *
+             * 2026-12-03 现场：用户机器上同时留着计划任务和一条老名字的 Run 键，
+             * 登录时两个实例一起起来；后到的那个走这里调 ActivateExisting()，
+             * 结果是"开机自启总是自动把主窗口弹出来"——而他点的是开机启动，不是打开软件。
+             * 用户手动双击启动时才应该把已有实例叫到前台，那是他的明确意图。 */
+            bool quiet = e.Args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
+            CoreLog.Info(quiet
+                ? "已有实例在运行；本次是静默自启（--tray），不唤醒窗口，直接退出"
+                : "已有实例在运行，唤醒它并退出");
+            if (!quiet) SingleInstance.ActivateExisting();
             Environment.Exit(0);
             return;
         }
@@ -997,7 +1006,10 @@ public partial class App : Application
         /* 索引层没有界面依赖：缺 ipidx.dll 这种"用户看不见但功能全没了"的情况，
          * 由这里把既有的 Toast 出口挂进去，让它能弹一条一次性提示。 */
         Core.Qbar.QbarIndex.NotifySink ??= Host.Notify;
-        try { Core.Qbar.QbarIndex.Start(); }
+        /* ★ v1.7.75：开机只"上膛"，**不打开索引**。
+         * 索引（两份 tantivy + 写缓冲 + mmap）是常驻内存的大头，而用户开机后
+         * 未必马上搜文件 —— 第一次搜索时由 Start()/Search() 按需打开，空闲 15 分钟释放。 */
+        try { Core.Qbar.QbarIndex.Arm(); }
         catch (Exception ex) { CoreLog.Warn("文件索引启动失败：" + ex.Message); }
 
         // 离屏渲染（文档 / 回归用），渲染完直接退出

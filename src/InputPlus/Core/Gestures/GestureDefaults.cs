@@ -51,7 +51,9 @@ public static class GestureDefaults
             }
         }
 
-        // 旧配置里可能已经存在同一手势绑多个动作的重复项；保留最早的一条。
+        /* 旧配置里可能已经存在"同一触发方式绑多个动作"的重复项。
+         * 保留哪一条由 GestureIdentity.RemoveDuplicates 决定：先看使用次数（用户真在用的那条），
+         * 次数相同才留列表靠前的（老配置全是 0 次，表现与旧版一致）。 */
         changed |= GestureIdentity.RemoveDuplicates(settings.Gestures) > 0;
 
         /* 1.0：内置手势库。

@@ -758,13 +758,13 @@ public static partial class SelfTest
         Check("组合键不同不算重复", GestureIdentity.Find(new[] { dupA }, dupChord, null) == null);
         var dupApp = new MouseGesture { Kind = "stroke", Button = "right", Pattern = "↓", AppPath = @"C:\demo.exe" };
         Check("不同作用目标不算重复", GestureIdentity.Find(new[] { dupA }, dupApp, null) == null);
-        CheckEqual("启动清理重复保留最早一条",
+        CheckEqual("启动清理重复（次数相同留列表靠前的）",
             GestureIdentity.RemoveDuplicates(new List<MouseGesture> { dupA, dupB, dupChord }), 1);
 
         /* 用户实拍：画「关闭」（右键 ↓→）却触发了「休眠」。两条方向串一模一样，
          * 形状只差 0.7%（1000 空间）—— 手画的时候根本分不出来，引擎只能按距离
          * 随便挑一条，挑错就是"我画的是关闭，它给我休眠"。这种差别必须当成重复
-         * 在启动清理阶段收掉，留排在前面的那条。 */
+         * 在清理阶段收掉。两条次数都是 0，所以留排在前面的「关闭」（与旧版一致）。 */
         var closeG = new MouseGesture
         {
             Id = "g-close", Name = "关闭", Kind = "stroke", Button = "right", Pattern = "↓→",
@@ -792,6 +792,134 @@ public static partial class SelfTest
         };
         CheckEqual("方向串一样但形状差得开的两条都留着",
             GestureIdentity.RemoveDuplicates(new List<MouseGesture> { closeG.Clone(), farShape }), 0);
+
+        /* ---- 去重改成"保留最有用的那条"（2026-12-03） ----
+         *
+         * 旧实现只认"列表靠前"，而列表顺序由导入顺序 / 补内置手势的顺序决定，
+         * 跟用户实际在用的那条无关 —— 症状是"我以前明明能用，升级后按了没反应，
+         * 列表里那条也没了"。现在同一冲突组里留 UseCount 最大的那条。
+         * 现场对应：右键 ↓ 一簇四条（粘贴 / 粘贴并 Enter / 系统设置 / 刷新↓）
+         * 只有排第一的能响，右键 ← 里「后退」永远不响。 */
+        var usedLess = new MouseGesture
+        {
+            Id = "g-less", Name = "用得少的", Kind = "stroke", Button = "right", Pattern = "↓→",
+            Action = "customKey", Arg = "ctrl+w", UseCount = 1,
+            Path = new List<int> { 0, 0, -130, 825, 28, 858, 1000, 659 }
+        };
+        var usedMore = usedLess.Clone();
+        usedMore.Id = "g-more";
+        usedMore.Name = "常用的那条";
+        usedMore.UseCount = 37;
+
+        var pickUsed = new List<MouseGesture> { usedLess, usedMore };
+        CheckEqual("重复组里只删一条", GestureIdentity.RemoveDuplicates(pickUsed), 1);
+        CheckEqual("保留使用次数最多的那条（不是列表靠前的那条）",
+            pickUsed.Count == 1 ? pickUsed[0].Name : "?", "常用的那条");
+        Check("保留的那条带着自己的使用次数", pickUsed.Count == 1 && pickUsed[0].UseCount == 37);
+
+        // 次数相同 → 退回"留列表靠前"（老配置里 UseCount 全是 0，行为与旧版一致）
+        var tieA = usedLess.Clone();
+        tieA.Name = "靠前的";
+        tieA.UseCount = 5;
+        var tieB = usedLess.Clone();
+        tieB.Name = "靠后的";
+        tieB.UseCount = 5;
+        var pickTie = new List<MouseGesture> { tieA, tieB };
+        CheckEqual("次数相同也删一条", GestureIdentity.RemoveDuplicates(pickTie), 1);
+        CheckEqual("次数相同保留列表靠前的那条",
+            pickTie.Count == 1 ? pickTie[0].Name : "?", "靠前的");
+        CheckEqual("合并幂等：同一份表再跑一次是 0", GestureIdentity.RemoveDuplicates(pickTie), 0);
+
+        // 老配置（全是 0 次）必须和旧版表现完全一致：留列表靠前那条
+        var legacyA = usedLess.Clone();
+        legacyA.Name = "老甲";
+        legacyA.UseCount = 0;
+        var legacyB = usedLess.Clone();
+        legacyB.Name = "老乙";
+        legacyB.UseCount = 0;
+        var legacyDup = new List<MouseGesture> { legacyA, legacyB };
+        CheckEqual("老配置（次数全 0）照旧删一条", GestureIdentity.RemoveDuplicates(legacyDup), 1);
+        CheckEqual("老配置（次数全 0）照旧留列表靠前的那条",
+            legacyDup.Count == 1 ? legacyDup[0].Name : "?", "老甲");
+
+        /* 同触发键、不同作用目标 → **不许**合并。
+         * 「新建」在全局 / explorer / cmd 各有一条，那是"按应用覆盖"，
+         * Signature 里含 AppPath，所以它们本来就不会撞成一个签名（别放宽这一条）。 */
+        var globalNew = new MouseGesture
+        {
+            Id = "n-global", Name = "新建", Kind = "stroke", Button = "right", Pattern = "→↓",
+            Action = "openExplorerNew", Path = new List<int> { 0, 0, 1000, 0, 1000, 1000 }
+        };
+        var explorerNew = globalNew.Clone();
+        explorerNew.Id = "n-explorer";
+        explorerNew.AppPath = @"C:\Windows\explorer.exe";
+        var cmdNew = globalNew.Clone();
+        cmdNew.Id = "n-cmd";
+        cmdNew.AppPath = @"C:\Windows\System32\cmd.exe";
+        var scoped = new List<MouseGesture> { globalNew, explorerNew, cmdNew };
+        CheckEqual("按目标不同的同名手势不合并（全局 / explorer / cmd 的「新建」）",
+            GestureIdentity.RemoveDuplicates(scoped), 0);
+        CheckEqual("三条「新建」都还在", scoped.Count, 3);
+
+        /* 2% 门槛没被放宽也没收紧：构造"只挪一个中间点"的两条，
+         * 先算出真实形状距离再断言它落在预期的哪一侧 ——
+         * 这样 GestureMath 的刻度万一变了，自检红的是"距离不对"，不是一句莫名其妙的"没合并"。 */
+        var basePath = new List<int> { 0, 0, 200, 800, 400, 850, 1000, 700 };
+        MouseGesture Bent(int dy, string id, string name) => new()
+        {
+            Id = id, Name = name, Kind = "stroke", Button = "right", Pattern = "↓→",
+            Action = "customKey", Arg = "ctrl+w",
+            Path = new List<int> { 0, 0, 200, 800, 400, 850 + dy, 1000, 700 }
+        };
+        var baseGesture = Bent(0, "b-base", "原形");
+        var nearGesture = Bent(-30, "b-near", "几乎一样");
+        var farGesture = Bent(-200, "b-far", "差得开");
+
+        double nearDistance = GestureMath.Distance(GestureMath.Normalize(nearGesture.Points()), baseGesture.Points());
+        double farDistance = GestureMath.Distance(GestureMath.Normalize(farGesture.Points()), baseGesture.Points());
+        Check($"2% 边界：近的那对距离 {nearDistance:0.0000} 在门槛内", nearDistance <= 0.02);
+        Check($"2% 边界：远的那对距离 {farDistance:0.0000} 在门槛外", farDistance > 0.02);
+        CheckEqual("2% 以内仍然按重复收掉（门槛没变）",
+            GestureIdentity.RemoveDuplicates(new List<MouseGesture> { baseGesture.Clone(), nearGesture.Clone() }), 1);
+        CheckEqual("超过 2% 的两条各自保留（门槛没变）",
+            GestureIdentity.RemoveDuplicates(new List<MouseGesture> { baseGesture.Clone(), farGesture.Clone() }), 0);
+
+        /* ---- GestureDedupe：同一次运行里同一份表只跑一次 ----
+         * 手势页每保存一次都会调它；没有这道闸门，日志里会刷出一串"没有重复手势"，
+         * 提示也会重复弹（要求是一次运行最多一条）。 */
+        GestureDedupe.ForgetForTests();
+        var dedupeSettings = new AppSettings();
+        dedupeSettings.Gestures.Add(new MouseGesture
+        {
+            Id = "d1", Name = "甲", Kind = "stroke", Button = "right", Pattern = "↓",
+            Action = "customKey", Arg = "ctrl+c", Path = new List<int> { 0, 0, 0, 1000 }
+        });
+        dedupeSettings.Gestures.Add(new MouseGesture
+        {
+            Id = "d2", Name = "乙", Kind = "stroke", Button = "right", Pattern = "↓",
+            Action = "customKey", Arg = "ctrl+v", Path = new List<int> { 0, 0, 0, 1000 }
+        });
+        dedupeSettings.Gestures.Add(new MouseGesture
+        {
+            Id = "d3", Name = "丙", Kind = "stroke", Button = "right", Pattern = "→",
+            Action = "customKey", Arg = "ctrl+x", Path = new List<int> { 0, 0, 1000, 0 }
+        });
+        CheckEqual("调度器：合并掉 1 条", GestureDedupe.Merge(dedupeSettings, "自检"), 1);
+        CheckEqual("调度器：合并后剩两条", dedupeSettings.Gestures.Count, 2);
+        Check("调度器：留下的是排在前面的「甲」",
+            dedupeSettings.Gestures.Any(g => g.Id == "d1"), string.Join(",", dedupeSettings.Gestures.Select(g => g.Name)));
+        CheckEqual("调度器：同一份表再跑一次返回 0（同进程只跑一次）",
+            GestureDedupe.Merge(dedupeSettings, "自检"), 0);
+
+        // 表变了（用户又加了一条同形的）→ 闸门放行，重新收敛
+        dedupeSettings.Gestures.Add(new MouseGesture
+        {
+            Id = "d4", Name = "丁", Kind = "stroke", Button = "right", Pattern = "↓",
+            Action = "customKey", Arg = "ctrl+z", Path = new List<int> { 0, 0, 0, 1000 }
+        });
+        CheckEqual("调度器：手势表变了会重新合并", GestureDedupe.Merge(dedupeSettings, "自检"), 1);
+        CheckEqual("调度器：再跑一次又回到 0（幂等）", GestureDedupe.Merge(dedupeSettings, "自检"), 0);
+        GestureDedupe.ForgetForTests();   // 别影响后面的用例
 
         // ---- 手势执行期间不再补一条成功提示 ----
         Check("手势执行期间「已发送 Ctrl+W」这类成功提示被拦下",
@@ -861,18 +989,23 @@ public static partial class SelfTest
         holdOpts.LabelLingerMs = -500;
         Check("配置写了负数也不会提前收", GestureService.LabelHoldMs(holdOpts) >= 1200);
 
-        /* 未识别要有反馈（v1.7.12 恢复）：轨迹和「未识别」两个字一起变灰、一起消失。
+        /* 未识别要有反馈（v1.7.17 恢复；旧注释写成 v1.7.12，已订正）：
+         * 轨迹和「未识别」两个字一起变灰、一起消失。
          *
          * v1.7.8 按 WG2 把这段删干净过（"屏幕上什么都不留"），代价是用户分不清
          * "没认出来"和"根本没触发" —— 画完凭空消失，只能猜。现在两条断言反过来：
-         * 入口必须在，停留时长必须够看清（旧实现 120ms，用户说"闪一下就没了"）。 */
+         * 入口必须在，停留时长必须够看清（旧实现 120ms，用户说"闪一下就没了"）。
+         *
+         * 2026-12-03：用户反馈"变灰后停留太久"，500 → 250（与命中后名称停留
+         * HitLabelLingerMs 对称，上游 WG2 对未命中是 0 停留）。所以上限收到 300 ——
+         * 再改回 500 会红，这正是要盯的回归。 */
         Check("覆盖层有「未识别」文案入口（轨迹 + 文字一起变灰）",
             typeof(InputPlus.UI.Windows.GestureOverlayWindow).GetMethod("ShowUnrecognized") != null);
         Check("手势服务有未识别停留时长",
             typeof(GestureService).GetMethod("UnrecognizedHoldMs",
                 System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic) != null);
         int unrecognizedMs = GestureService.UnrecognizedHoldMs(new GestureOptions());
-        Check("未识别停留够看清（200~900ms）", unrecognizedMs is >= 200 and <= 900, unrecognizedMs + "ms");
+        Check("未识别停留够看清（200~300ms）", unrecognizedMs is >= 200 and <= 300, unrecognizedMs + "ms");
 
         /* 真建一个覆盖层把「未识别」画出来：名称框里必须是那三个字，
          * 轨迹主线必须是**灰的**（R=G=B）且够淡 —— 用户要的是"轨迹和文字一起变灰"。 */

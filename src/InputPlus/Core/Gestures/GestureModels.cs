@@ -113,6 +113,22 @@ public sealed class MouseGesture
     /// <summary>导入时无法自动翻译的说明（例如 Lua 脚本），显示在列表里提醒用户。</summary>
     public string Note { get; set; } = "";
 
+    /// <summary>
+    /// 这条手势真正执行过多少次（本版新增，和 `Snippet.UseCount` / `QEntry.UseCount` 同一个用途）。
+    ///
+    /// 存在的唯一理由：去重时"保留哪一条"要有依据。旧实现留"列表靠前"的，
+    /// 而列表顺序由导入顺序 / 补内置手势的顺序决定，跟用户实际在用的那条无关 ——
+    /// 于是常出现"我以前明明能用，升级后按了没反应，列表里那条也没了"。
+    /// 现在同签名 + 形状 ≤2% 的冲突组里留 <see cref="UseCount"/> 最大的那条。
+    ///
+    /// 老配置没有这个字段，反序列化取默认值 0，不需要迁移：全是 0 时退回
+    /// "留列表靠前的那条"，与旧行为完全一致。
+    /// </summary>
+    public int UseCount { get; set; }
+
+    /// <summary>最近一次执行的时间（本地时间）。null = 从没执行过。只用于排查，不参与排序。</summary>
+    public DateTime? LastUsed { get; set; }
+
     /// <summary>轨迹点数（识别/界面显示用）。</summary>
     public int PathPointCount => Path.Count / 2;
 
@@ -190,6 +206,11 @@ public sealed class MouseGesture
         FromWGestures = FromWGestures,
         WaitChordAfterRelease = WaitChordAfterRelease,
         Note = Note,
+        /* 使用统计必须跟着走：编辑器里保存一次（新对象 CopyFrom 回活对象）、
+         * 备份/同步往返一次，都不能把"这条用过几次"抹成 0 ——
+         * 它是去重时决定"留谁"的唯一依据。 */
+        UseCount = UseCount,
+        LastUsed = LastUsed,
         Steps = Steps?.Select(s => s.Clone()).ToList() ?? new()
     };
 
@@ -214,6 +235,8 @@ public sealed class MouseGesture
         FromWGestures = other.FromWGestures;
         WaitChordAfterRelease = other.WaitChordAfterRelease;
         Note = other.Note;
+        UseCount = other.UseCount;
+        LastUsed = other.LastUsed;
         Steps = other.Steps?.Select(s => s.Clone()).ToList() ?? new();
     }
 }
@@ -385,6 +408,34 @@ public sealed class GestureOptions
     /// 就取消这一笔并在鼠标尖端闪一个红点。默认 500，可在手势页调整。
     /// </summary>
     public int StartTimeoutMs { get; set; } = 500;
+
+    /// <summary>
+    /// 起手判拖拽的超时（毫秒，G6，2026-12-03）。**0 = 关闭（出厂）**。
+    ///
+    /// 这是 WGestures 2 的第二道闸（`A/H.cs:85` 的 `StartDragTimeout`，默认 250ms）：
+    /// 「按下之后过了这么久才越过起手门限」说明用户其实是想**拖东西**，
+    /// 不是在画手势 —— 那一笔应当取消手势、并补发一次点击。
+    ///
+    /// 为什么出厂关掉：Input-Plus 已经有一条 `StartTimeoutMs`（默认 500ms，
+    /// "按住不动就判单击"），两者都在判"按太久"。默认再叠一条 250ms 会让
+    /// "想一下再画"的用户直接丢掉手势 —— 那是行为变化，不是优化。
+    /// 想要和 WG2 完全一致的判定，把它设成 250 即可。
+    /// </summary>
+    public int StartDragTimeoutMs { get; set; }
+
+    /// <summary>
+    /// 起手最小位移的**硬下限**（像素，G6）。WG2 里它是常量 20（`A/H.cs:97`），
+    /// 与可调的 `StrokeMinMove`(30) 是两件事：前者决定"这算不算开始画"，
+    /// 后者决定"采点间隔"。
+    ///
+    /// 这里取 `max(20, MinMove)` 作为"算不算画了一笔"的门限 ——
+    /// 用户把「最小识别距离」调到 10 时，20px 的下限能挡住手抖误触；
+    /// 调大于 20 时仍以用户设置为准（不改他的意图）。
+    /// </summary>
+    public const int MinStartMovePx = 20;
+
+    /// <summary>实际生效的"算不算画了一笔"门限：<see cref="MinStartMovePx"/> 与 <see cref="MinMove"/> 取大。</summary>
+    public int EffectiveMinMove => Math.Max(MinStartMovePx, MinMove);
 
     /// <summary>
     /// 鼠标手势总开关的快捷键（例如 <c>ctrl+alt+g</c>）。空 = 不注册。

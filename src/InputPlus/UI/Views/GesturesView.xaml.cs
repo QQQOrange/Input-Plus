@@ -2466,6 +2466,15 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
         }
 
         _host.SaveSettings();
+
+        /* 保存之后顺手收一遍重复项（同签名 + 形状 ≤2%，保留使用次数最多的那条）。
+         *
+         * 上面那道 <see cref="GestureIdentity.Find"/> 已经挡住了"完全重复"，所以正常
+         * 路径上这一步恒为 0；它的作用是兜住**被别处改过的老表** —— 恢复了一份带重复项
+         * 的旧配置、或者"删了又加"让同形条目并存之后，用户不必再等下次完整重启。
+         * 真删了东西才保存 + 弹一条提示（见 AppHost.MergeDuplicateGestures）。 */
+        _host.MergeDuplicateGestures("手势页保存");
+
         _scope = IsEdgeGesture(g) ? EdgeTargetKey : (g.AppPath ?? "");
         BuildTargets();
         LoadList(selectId: g.Id);

@@ -57,6 +57,17 @@ public static class ShellIcons
     // ---------------------------------------------------------------- 缓存
 
     private static readonly ConcurrentDictionary<string, ImageSource> Cache = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 写入顺序（淘汰用）。<see cref="Cache"/> 是 ConcurrentDictionary，本身没有顺序，
+    /// 所以另记一条 FIFO：到上限就从最老的开始摘。
+    ///
+    /// 为什么不是严格 LRU：严格 LRU 要在每次命中时改顺序，就得给这张表加一把全局锁，
+    /// 而它被"每行结果 × 每个尺寸档"高频读，锁竞争比多留几张旧图更贵。
+    /// FIFO 一样能把内存钉死在 <see cref="CacheCap"/> 张以内，只是可能淘汰掉刚用过的，
+    /// 代价是偶尔多问一次 Shell（有 <see cref="Negative"/> 与磁盘图标缓存兜底）。
+    /// </summary>
+    private static readonly ConcurrentQueue<string> CacheOrder = new();
     private static readonly ConcurrentDictionary<string, long> Negative = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, string> AssocStamps = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, Stamp> FileStamps = new(StringComparer.OrdinalIgnoreCase);
@@ -214,6 +225,7 @@ public static class ShellIcons
     {
         Interlocked.Increment(ref _epoch);
         Cache.Clear();
+        while (CacheOrder.TryDequeue(out _)) { }   // 顺序表跟着清，否则下次淘汰会拿旧 key 空转
         Negative.Clear();
         AssocStamps.Clear();
         FileStamps.Clear();
@@ -572,6 +584,25 @@ public static class ShellIcons
         }
     }
 
+    /// <summary>
+    /// 写进图标缓存并维持容量上限（FIFO 淘汰，见 <see cref="CacheOrder"/>）。
+    ///
+    /// 旧实现是"数量超过 <see cref="CacheCap"/> 就整表清空"，后果和 IconCache 那边一样：
+    /// 清空后的第一屏要重新问一遍 Shell（同步路径最长等 2.5 秒），界面整屏闪一下。
+    /// </summary>
+    private static void StoreIcon(string key, ImageSource image)
+    {
+        if (Cache.TryAdd(key, image)) CacheOrder.Enqueue(key);
+        else Cache[key] = image;                 // 同一 key 并发写入：后来的覆盖，不入队
+
+        while (Cache.Count > CacheCap && CacheOrder.TryDequeue(out string? oldest))
+        {
+            /* 这里可能取到一个"已经被覆盖过、仍在表里"的 key：
+             * TryRemove 成功才算真删掉一条，失败说明它早就不在了，继续取下一条。 */
+            Cache.TryRemove(oldest, out _);
+        }
+    }
+
     private static void Finish(WorkItem item, ImageSource? image)
     {
         /* 关联变更（Invalidate）之后回来的旧结果不能进缓存，也不能交给界面 ——
@@ -583,8 +614,7 @@ public static class ShellIcons
 
         if (image != null)
         {
-            if (Cache.Count > CacheCap) Cache.Clear();
-            Cache[item.Key] = image;
+            StoreIcon(item.Key, image);
             Negative.TryRemove(item.Key, out _);
         }
         else

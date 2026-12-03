@@ -144,14 +144,18 @@ public static class SnippetAudit
             groupsAdded++;
         }
 
-        /* ③ 触发词重复：第一条不动，后面依次加 2、3… 直到不撞车。 */
-        var seen = new HashSet<string>(StringComparer.CurrentCultureIgnoreCase);
+        /* ③ 触发词重复：第一条不动，后面依次加 2、3… 直到不撞车。
+         *
+         * ★ 2026-12-03：判重键换成 SnippetMatcher.TriggerKey（全角折叠 + 大小写不敏感）。
+         * 以前用 CurrentCultureIgnoreCase：`；mail`（全角）与 `;mail` 不算重复，
+         * 而匹配层折叠之后它们**是同一条** —— 修完之后"只改一条"的结论必须跟匹配一致。 */
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var snippet in snippets)
         {
             string trigger = (snippet.Trigger ?? "").Trim();
             if (trigger.Length == 0) continue;
 
-            if (seen.Add(trigger)) continue;
+            if (seen.Add(SnippetMatcher.TriggerKey(trigger))) continue;
 
             string name = SnippetPrefixOps.Strip(trigger, prefix);
             int n = 2;
@@ -161,7 +165,7 @@ public static class SnippetAudit
                 candidate = SnippetPrefixOps.Apply(name + n, prefix);
                 n++;
             }
-            while (!seen.Add(candidate));
+            while (!seen.Add(SnippetMatcher.TriggerKey(candidate)));
 
             snippet.Trigger = candidate;
             renamed++;

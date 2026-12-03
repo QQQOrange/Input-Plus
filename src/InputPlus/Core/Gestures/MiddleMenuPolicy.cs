@@ -1,4 +1,5 @@
 using InputPlus.Core.Icons;
+using InputPlus.Core.Qbar;
 using InputPlus.Core.Qbar.Search;
 using InputPlus.Core.Scripting;
 using InputPlus.Core.Settings;
@@ -226,7 +227,12 @@ internal static class MiddleMenuPolicy
         /* 顶部多两条入口时，给固定项留的格子也要少两条（新入口和"打开设置"都不能被挤掉）。 */
         int pinnedCeiling = Math.Max(1, MaxTopLevel - (foreground != null ? 4 : 3));
         int pinnedCount = 0;
-        foreach (var pinned in (settings.Qbar?.Pinned ?? new List<QEntry>()).Where(p => p != null && p.ShowInMiddleMenu))
+        /* 顺序 = 使用热度（次数为主、最近用过加成），同分保持设置里的原始顺序。
+         * 以前是"按设置里的顺序"，而新收藏又是插到最前 —— 三条之后最常用的那个
+         * 反而被挤到看不见。热度只影响展示顺序，不改 <see cref="QEntry"/> 本身。 */
+        foreach (var pinned in FavoriteUsage.OrderByHeat(
+                     (settings.Qbar?.Pinned ?? new List<QEntry>()).Where(p => p != null && p.ShowInMiddleMenu),
+                     p => p.Value))
         {
             if (pinnedCount >= pinnedCeiling) break;
             string target = (pinned.Value ?? "").Trim();

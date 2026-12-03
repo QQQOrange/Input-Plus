@@ -182,7 +182,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource Radius.All}"
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource Radius.Row}"
                                 Padding="{TemplateBinding Padding}">
                             <ContentPresenter />
                         </Border>
@@ -263,8 +263,12 @@
                                     <Thumb>
                                         <Thumb.Template>
                                             <ControlTemplate TargetType="Thumb">
+                                                <!-- 圆角 = 拇指宽度的一半（宽 4 − 左右各 0.5 = 3 → 1.5）。
+                                                     写 Radius.All(12) 会让 rx 压到 1.5、ry 压到 12，
+                                                     两端收成拉长的椭圆弧，看着是尖的（见 Controls.xaml
+                                                     里 ScrollBar.ThumbRadius 的注释）。宽度按原样不动。 -->
                                                 <Border Background="{DynamicResource Brush.BorderStrong}"
-                                                        CornerRadius="{DynamicResource Radius.All}" Margin="0.5" />
+                                                        CornerRadius="1.5" Margin="0.5" />
                                             </ControlTemplate>
                                         </Thumb.Template>
                                     </Thumb>

@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using InputPlus.Core.Settings;
 using System.Text.RegularExpressions;
 
 namespace InputPlus.Core.Qbar;
@@ -67,7 +68,18 @@ public abstract class SuggestionProvider
     /// 读字节而不是读字符串：百度返回 GBK，HttpClient 会按响应头猜编码，
     /// 猜错就是一片问号；字节拿回来我们自己按来源解码最稳。
     /// </summary>
-    protected static async Task<byte[]?> GetBytesAsync(string url, CancellationToken ct)
+    protected static Task<byte[]?> GetBytesAsync(string url, CancellationToken ct)
+        => GetBytesAsync(url, ct, null, null);
+
+    /// <summary>
+    /// 同上，但可以带 Referer / Cookie（自定义联想用）。
+    ///
+    /// 为什么要这两个头：B 站、淘宝这类联想接口会对"没有来源页"的请求直接 403；
+    /// 而 Cookie 是用户自己的登录态，只存在本地、只发给用户填的那个域名。
+    /// 仍然**不带** Authorization，也不跟随即重定向到别的域 —— 避免顺手把 Cookie 发出去。
+    /// </summary>
+    protected static async Task<byte[]?> GetBytesAsync(string url, CancellationToken ct,
+                                                       string? referer, string? cookie)
     {
         try
         {
@@ -78,6 +90,10 @@ public abstract class SuggestionProvider
                 + "(KHTML, like Gecko) Chrome/120.0 Safari/537.36");
             req.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
             req.Headers.TryAddWithoutValidation("Accept", "application/json,text/javascript,*/*;q=0.8");
+            if (!string.IsNullOrWhiteSpace(referer))
+                req.Headers.TryAddWithoutValidation("Referer", referer.Trim());
+            if (!string.IsNullOrWhiteSpace(cookie))
+                req.Headers.TryAddWithoutValidation("Cookie", cookie.Trim());
 
             using var resp = await Client.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct)
                 .ConfigureAwait(false);
@@ -507,6 +523,352 @@ public sealed class BingSuggestionProvider : SuggestionProvider
 }
 
 /// <summary>
+/// 搜狗联想（v1.7.86）。
+///
+/// 接口：<c>https://www.sogou.com/suggnew/ajajjson?key=关键词&amp;type=web</c>
+/// 返回的是"关键词 + 候选数组"的混合结构，且不同节点形状不完全一致 ——
+/// 所以这里不按固定字段取值，走 <see cref="LenientSuggestParser"/> 的宽松解析。
+/// 拿不到就退必应（和 auto 的兜底原则一致：给一份能用的词，比给空白好）。
+/// </summary>
+public sealed class SogouSuggestionProvider : SuggestionProvider
+{
+    private const string Endpoint = "https://www.sogou.com/suggnew/ajajjson?key=";
+
+    public SogouSuggestionProvider(int max) : base(max) { }
+
+    public override string Name => "搜狗";
+    public override string Id => SuggestionEngines.Sogou;
+
+    public override async Task<IReadOnlyList<string>> QueryAsync(string keyword, CancellationToken ct)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(keyword)) return Array.Empty<string>();
+
+            string url = Endpoint + Uri.EscapeDataString(keyword) + "&type=web";
+            byte[]? bytes = await GetBytesAsync(url, ct, "https://www.sogou.com/", null).ConfigureAwait(false);
+            if (bytes != null)
+            {
+                IReadOnlyList<string> items = Finish(
+                    LenientSuggestParser.Parse(Encoding.UTF8.GetString(bytes), keyword));
+                if (items.Count > 0) return items;
+            }
+
+            /* 空就退必应：搜狗这个接口对陌生 UA/地区会返回空正文，不是错误码。 */
+            if (!ct.IsCancellationRequested)
+                return await new BingSuggestionProvider(Max).QueryAsync(keyword, ct).ConfigureAwait(false);
+            return Array.Empty<string>();
+        }
+        catch { return Array.Empty<string>(); }
+    }
+}
+
+/// <summary>
+/// 360 联想（v1.7.86）。
+///
+/// 接口：<c>https://sug.so.360.cn/suggest?word=关键词&amp;encodein=utf-8&amp;encodeout=utf-8</c>
+/// 返回 <c>{"s":[...]}</c> 或纯数组两种形态，同样用宽松解析兜住形状差异。
+/// </summary>
+public sealed class QihooSuggestionProvider : SuggestionProvider
+{
+    private const string Endpoint = "https://sug.so.360.cn/suggest?encodein=utf-8&encodeout=utf-8&word=";
+
+    public QihooSuggestionProvider(int max) : base(max) { }
+
+    public override string Name => "360";
+    public override string Id => SuggestionEngines.Qihoo;
+
+    public override async Task<IReadOnlyList<string>> QueryAsync(string keyword, CancellationToken ct)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(keyword)) return Array.Empty<string>();
+
+            byte[]? bytes = await GetBytesAsync(Endpoint + Uri.EscapeDataString(keyword), ct,
+                                                "https://www.so.com/", null).ConfigureAwait(false);
+            if (bytes != null)
+            {
+                IReadOnlyList<string> items = Finish(
+                    LenientSuggestParser.Parse(Encoding.UTF8.GetString(bytes), keyword));
+                if (items.Count > 0) return items;
+            }
+
+            if (!ct.IsCancellationRequested)
+                return await new BingSuggestionProvider(Max).QueryAsync(keyword, ct).ConfigureAwait(false);
+            return Array.Empty<string>();
+        }
+        catch { return Array.Empty<string>(); }
+    }
+}
+
+/// <summary>
+/// 自定义联想（v1.7.86）：用户填 URL 模板，程序按模板取词。
+///
+/// 设计边界（写在代码里，避免以后被当成"支持一切网站"）：
+///   · 只支持 **GET + 无鉴权** 的接口；需要运行时签名（知乎 x-zse、抖音 a_bogus）的一律不支持，
+///     那些只能靠内置专门实现跟着站点改，成本高且随时失效；
+///   · 可选 <c>Referer</c> / <c>Cookie</c>，用来过 B 站、淘宝这类"看来源页"的站点；
+///   · 解析优先用用户给的 JSON 路径，没给就走宽松解析（把响应里的字符串捞出来过滤）。
+///
+/// 失败一律返回空并退必应 —— 联想永远不能打断输入。
+/// </summary>
+public sealed class CustomSuggestionProvider : SuggestionProvider
+{
+    private readonly string _url;
+    private readonly string? _referer;
+    private readonly string? _cookie;
+    private readonly string? _jsonPath;
+
+    public CustomSuggestionProvider(int max, string url, string? referer, string? cookie, string? jsonPath)
+        : base(max)
+    {
+        _url = (url ?? "").Trim();
+        _referer = referer;
+        _cookie = cookie;
+        _jsonPath = jsonPath;
+    }
+
+    public override string Name => "自定义";
+    public override string Id => SuggestionEngines.Custom;
+
+    /// <summary>模板是否可用：必须含 {q} 且是 http/https。</summary>
+    public static bool IsUsableTemplate(string? url)
+    {
+        string u = (url ?? "").Trim();
+        if (!u.Contains("{q}", StringComparison.OrdinalIgnoreCase)) return false;
+        return Uri.TryCreate(u.Replace("{q}", "x", StringComparison.Ordinal), UriKind.Absolute, out Uri? uri)
+               && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+    }
+
+    public override async Task<IReadOnlyList<string>> QueryAsync(string keyword, CancellationToken ct)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(keyword)) return Array.Empty<string>();
+            if (!IsUsableTemplate(_url)) return Array.Empty<string>();
+
+            string url = _url.Replace("{q}", Uri.EscapeDataString(keyword), StringComparison.OrdinalIgnoreCase);
+            byte[]? bytes = await GetBytesAsync(url, ct, _referer, _cookie).ConfigureAwait(false);
+            if (bytes != null)
+            {
+                string body = Encoding.UTF8.GetString(bytes);
+                IReadOnlyList<string> items = Finish(
+                    string.IsNullOrWhiteSpace(_jsonPath)
+                        ? LenientSuggestParser.Parse(body, keyword)
+                        : LenientSuggestParser.ParseByPath(body, _jsonPath!, keyword));
+                if (items.Count > 0) return items;
+            }
+
+            if (!ct.IsCancellationRequested)
+                return await new BingSuggestionProvider(Max).QueryAsync(keyword, ct).ConfigureAwait(false);
+            return Array.Empty<string>();
+        }
+        catch { return Array.Empty<string>(); }
+    }
+}
+
+/// <summary>
+/// 通用 HTTP 联想（v1.7.87）：把"一个 URL 模板 + 可选 Referer"变成一个引擎。
+///
+/// 为什么不再一家一个类：淘宝 / 维基 / DuckDuckGo / YouTube 的差别只有"地址不同"，
+/// 解析都走 <see cref="LenientSuggestParser"/>、失败都退必应。继续为新站点复制五个
+/// 几乎一样的类，只会让以后加站点的人以为"还得写类"。
+///
+/// 边界与自定义联想一致：只 GET、不带鉴权；需要签名的站点仍然不受支持。
+/// </summary>
+public sealed class HttpSuggestProvider : SuggestionProvider
+{
+    private readonly string _name;
+    private readonly string _id;
+    private readonly string _urlTemplate;
+    private readonly string? _referer;
+
+    public HttpSuggestProvider(string name, string id, string urlTemplate, string? referer, int max) : base(max)
+    {
+        _name = name;
+        _id = id;
+        _urlTemplate = urlTemplate;
+        _referer = referer;
+    }
+
+    public override string Name => _name;
+    public override string Id => _id;
+
+    public override async Task<IReadOnlyList<string>> QueryAsync(string keyword, CancellationToken ct)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(keyword)) return Array.Empty<string>();
+
+            string url = _urlTemplate.Replace("{q}", Uri.EscapeDataString(keyword), StringComparison.Ordinal);
+            byte[]? bytes = await GetBytesAsync(url, ct, _referer, null).ConfigureAwait(false);
+            if (bytes != null)
+            {
+                IReadOnlyList<string> items = Finish(
+                    LenientSuggestParser.Parse(Encoding.UTF8.GetString(bytes), keyword));
+                if (items.Count > 0) return items;
+            }
+
+            if (!ct.IsCancellationRequested)
+                return await new BingSuggestionProvider(Max).QueryAsync(keyword, ct).ConfigureAwait(false);
+            return Array.Empty<string>();
+        }
+        catch { return Array.Empty<string>(); }
+    }
+}
+
+/// <summary>
+/// 宽松联想解析：不假设返回结构，只把"像联想词的字符串"捞出来。
+///
+/// 为什么需要：第三方联想接口的返回形状五花八门（纯数组 / {s:[...]} / JSONP 包一层 /
+/// "关键词 + 数组"混合），为每家写一个解析器等于把维护成本搬进代码。这里统一按
+/// "字符串字面量 + 过滤"处理：
+///   · 跳过 JSON 的键（后面紧跟冒号的）；
+///   · 跳过 URL、纯数字、含路径分隔符/尖括号的；
+///   · 只保留**包含关键词**的（联想词几乎都包含用户输入，这条能把噪声砍掉九成）。
+///
+/// 已知取舍：英文同义词（输入 "pc" 却想提示 "computer"）会被过滤 —— 换来的是
+/// 换任何接口都不太会"整个空掉"。JSON 路径模式可以覆盖需要精确取值的场景。
+/// </summary>
+internal static class LenientSuggestParser
+{
+    internal static List<string> Parse(string? body, string keyword)
+    {
+        var result = new List<string>();
+        if (string.IsNullOrEmpty(body)) return result;
+
+        string key = keyword.Trim();
+        for (int i = 0; i < body.Length; i++)
+        {
+            if (body[i] != '"') continue;
+
+            int start = ++i;
+            var sb = new StringBuilder();
+            bool closed = false;
+            for (; i < body.Length; i++)
+            {
+                char c = body[i];
+                if (c == '\\' && i + 1 < body.Length) { sb.Append(body[++i]); continue; }
+                if (c == '"') { closed = true; break; }
+                sb.Append(c);
+            }
+            if (!closed) break;
+
+            string text = sb.ToString();
+            if (!IsCandidate(text, key)) continue;
+            if (!result.Contains(text, StringComparer.OrdinalIgnoreCase)) result.Add(text);
+            if (result.Count >= 20) break;      // 宽松解析不需要更多，后面还会截断
+        }
+        return result;
+    }
+
+    /// <summary>按点号路径取值，支持 <c>[]</c> 表示"遍历这个数组的每个元素"。</summary>
+    internal static List<string> ParseByPath(string? body, string path, string keyword)
+    {
+        var result = new List<string>();
+        if (string.IsNullOrWhiteSpace(body) || string.IsNullOrWhiteSpace(path)) return result;
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(body);
+            var nodes = new List<JsonElement> { doc.RootElement };
+
+            foreach (string rawSegment in path.Split('.', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string segment = rawSegment.Trim();
+                bool each = segment.EndsWith("[]", StringComparison.Ordinal);
+                if (each) segment = segment[..^2];
+                if (segment.Length == 0) continue;
+
+                var next = new List<JsonElement>();
+                foreach (JsonElement node in nodes)
+                {
+                    if (!node.TryGetProperty(segment, out JsonElement child)) continue;
+                    if (each)
+                    {
+                        if (child.ValueKind != JsonValueKind.Array) continue;
+                        foreach (JsonElement item in child.EnumerateArray()) next.Add(item);
+                    }
+                    else next.Add(child);
+                }
+                nodes = next;
+                if (nodes.Count == 0) break;
+            }
+
+            foreach (JsonElement node in nodes)
+            {
+                if (node.ValueKind == JsonValueKind.String)
+                {
+                    string text = node.GetString() ?? "";
+                    if (IsCandidate(text, keyword.Trim()) && !result.Contains(text, StringComparer.OrdinalIgnoreCase))
+                        result.Add(text);
+                }
+                else if (node.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement item in node.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.String) continue;
+                        string text = item.GetString() ?? "";
+                        if (IsCandidate(text, keyword.Trim()) && !result.Contains(text, StringComparer.OrdinalIgnoreCase))
+                            result.Add(text);
+                    }
+                }
+            }
+        }
+        catch { /* 不是 JSON / 路径对不上：交给调用方决定是否退宽松 */ }
+
+        return result;
+    }
+
+    private static bool IsCandidate(string text, string keyword)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        string t = text.Trim();
+        if (t.Length is < 1 or > 60) return false;
+        if (t.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return false;
+        if (t.Contains('/') || t.Contains('\\') || t.Contains('<') || t.Contains('>')) return false;
+        if (t.All(char.IsDigit)) return false;
+        if (keyword.Length > 0 && !t.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+}
+
+/// <summary>
+/// 建一个联想引擎所需的全部配置（v1.7.86）。
+///
+/// 单独一个类型而不是给 Create 加五个参数：设置页、Qbar、自检三处都要构造它，
+/// 参数一多就会有人漏传（漏传 Referer 的表现是"B 站永远空"，很难查）。
+/// </summary>
+public sealed class SuggestEngineConfig
+{
+    public string Engine { get; set; } = SuggestionEngines.Auto;
+    public int Max { get; set; } = 6;
+
+    /// <summary>自定义联想的 URL 模板，必须含 {q}。</summary>
+    public string CustomUrl { get; set; } = "";
+
+    /// <summary>自定义联想的 Referer（B 站/淘宝这类"看来源页"的站点需要）。</summary>
+    public string CustomReferer { get; set; } = "";
+
+    /// <summary>自定义联想的 Cookie（用户自己的登录态，只存本地、只发给模板里的域名）。</summary>
+    public string CustomCookie { get; set; } = "";
+
+    /// <summary>自定义联想的 JSON 路径，例如 <c>result.tag[].name</c>；空 = 宽松解析。</summary>
+    public string CustomJsonPath { get; set; } = "";
+
+    /// <summary>从设置构造，三处调用点共用一套映射（避免 Qbar 与设置页不一致）。</summary>
+    public static SuggestEngineConfig From(AppSettings s) => new()
+    {
+        Engine = s.Qbar.SuggestEngine,
+        Max = s.Qbar.SuggestMax,
+        CustomUrl = s.Qbar.SuggestCustomUrl,
+        CustomReferer = s.Qbar.SuggestCustomReferer,
+        CustomCookie = s.Qbar.SuggestCustomCookie,
+        CustomJsonPath = s.Qbar.SuggestCustomJsonPath,
+    };
+}
+
+/// <summary>
 /// 联想引擎的取值与解析。
 ///
 /// 设置里存的是 auto|baidu|google|bing；auto 表示"跟随当前搜索源"。
@@ -519,12 +881,25 @@ public static class SuggestionEngines
     public const string Baidu = "baidu";
     public const string Google = "google";
     public const string Bing = "bing";
+    /// <summary>搜狗（v1.7.86）：国内直连，形状不固定，走宽松解析 + 必应兜底。</summary>
+    public const string Sogou = "sogou";
+    /// <summary>360（v1.7.86）：同上。</summary>
+    public const string Qihoo = "360";
+    /// <summary>自定义（v1.7.86）：用户填 URL 模板，只支持 GET + 无鉴权。</summary>
+    public const string Custom = "custom";
+    /* v1.7.87：一批"地址不同、解析相同"的稳定站点，统一走 HttpSuggestProvider。 */
+    public const string Taobao = "taobao";
+    public const string Wikipedia = "wikipedia";
+    public const string DuckDuckGo = "ddg";
+    public const string YouTube = "youtube";
 
     /// <summary>把任意输入归一化；未知值一律视为 auto（配置写错不炸）。</summary>
     public static string Normalize(string? value)
     {
         string v = (value ?? "").Trim().ToLowerInvariant();
-        return v is Baidu or Google or Bing ? v : Auto;
+        return v is Baidu or Google or Bing or Sogou or Qihoo or Custom
+               or Taobao or Wikipedia or DuckDuckGo or YouTube
+            ? v : Auto;
     }
 
     /// <summary>
@@ -545,6 +920,14 @@ public static class SuggestionEngines
         if (host.Contains("google.", StringComparison.Ordinal)
             || host == "g.cn" || host.EndsWith(".g.cn", StringComparison.Ordinal)) return Google;
         if (host.Contains("bing.", StringComparison.Ordinal)) return Bing;
+        /* v1.7.86：搜狗 / 360 的搜索源也走自己的联想；不认识的仍然兜底必应。 */
+        if (host.Contains("sogou.", StringComparison.Ordinal)) return Sogou;
+        if (host.Contains("so.com", StringComparison.Ordinal)
+            || host.Contains("360.cn", StringComparison.Ordinal)) return Qihoo;
+        if (host.Contains("taobao.", StringComparison.Ordinal)) return Taobao;
+        if (host.Contains("wikipedia.", StringComparison.Ordinal)) return Wikipedia;
+        if (host.Contains("duckduckgo.", StringComparison.Ordinal)) return DuckDuckGo;
+        if (host.Contains("youtube.", StringComparison.Ordinal)) return YouTube;
         return Bing;
     }
 
@@ -558,13 +941,55 @@ public static class SuggestionEngines
             : "";
     }
 
-    public static SuggestionProvider Create(string? engine, int max) => Normalize(engine) switch
+    public static SuggestionProvider Create(string? engine, int max)
+        => Create(new SuggestEngineConfig { Engine = engine ?? Auto, Max = max });
+
+    /// <summary>
+    /// 按完整配置建引擎（v1.7.86）。自定义联想需要 URL/Referer/Cookie/路径，
+    /// 都收在 <see cref="SuggestEngineConfig"/> 里，避免 Create 长出五个重载。
+    /// </summary>
+    public static SuggestionProvider Create(SuggestEngineConfig cfg)
     {
-        Baidu => new BaiduSuggestionProvider(max),
-        Google => new GoogleSuggestionProvider(max),
-        Bing => new BingSuggestionProvider(max),
-        _ => new BingSuggestionProvider(max),
-    };
+        int max = Math.Clamp(cfg.Max, 1, 10);
+        return Normalize(cfg.Engine) switch
+        {
+            Baidu => new BaiduSuggestionProvider(max),
+            Google => new GoogleSuggestionProvider(max),
+            Bing => new BingSuggestionProvider(max),
+            Sogou => new SogouSuggestionProvider(max),
+            Qihoo => new QihooSuggestionProvider(max),
+            Custom => new CustomSuggestionProvider(max, cfg.CustomUrl, cfg.CustomReferer,
+                                                   cfg.CustomCookie, cfg.CustomJsonPath),
+            Taobao => new HttpSuggestProvider("淘宝", Taobao,
+                "https://suggest.taobao.com/sug?code=utf-8&q={q}", "https://www.taobao.com/", max),
+            Wikipedia => new HttpSuggestProvider("维基百科", Wikipedia,
+                "https://zh.wikipedia.org/w/api.php?action=opensearch&format=json&limit=8&search={q}",
+                null, max),
+            DuckDuckGo => new HttpSuggestProvider("DuckDuckGo", DuckDuckGo,
+                "https://duckduckgo.com/ac/?type=list&q={q}", null, max),
+            YouTube => new HttpSuggestProvider("YouTube", YouTube,
+                "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q={q}", null, max),
+            _ => new BingSuggestionProvider(max),
+        };
+    }
+
+    /// <summary>设置页"测试"按钮用：直接跑一次，返回 (是否成功, 条数, 首条, 耗时)。</summary>
+    public static async Task<(bool Ok, int Count, string First, long Ms)> ProbeAsync(
+        SuggestEngineConfig cfg, string keyword, CancellationToken ct)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            IReadOnlyList<string> items = await Create(cfg).QueryAsync(keyword, ct).ConfigureAwait(false);
+            sw.Stop();
+            return (items.Count > 0, items.Count, items.Count > 0 ? items[0] : "", sw.ElapsedMilliseconds);
+        }
+        catch
+        {
+            sw.Stop();
+            return (false, 0, "", sw.ElapsedMilliseconds);
+        }
+    }
 
     /// <summary>设置界面用的展示名（auto 单独显示为"跟随"）。</summary>
     public static string DisplayName(string? engine) => Normalize(engine) switch
@@ -572,6 +997,13 @@ public static class SuggestionEngines
         Baidu => "百度",
         Google => "谷歌",
         Bing => "必应",
+        Sogou => "搜狗",
+        Qihoo => "360",
+        Taobao => "淘宝",
+        Wikipedia => "维基百科",
+        DuckDuckGo => "DuckDuckGo",
+        YouTube => "YouTube",
+        Custom => "自定义接口",
         _ => "跟随当前搜索引擎",
     };
 }

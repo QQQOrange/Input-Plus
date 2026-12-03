@@ -48,7 +48,19 @@ internal static class ClipboardPaster
     private const int RetryGapMs = 60;
 
     /// <summary>发完 Ctrl+V 后先等这么久（让目标线程处理粘贴消息）。</summary>
-    private const int PasteSettleMs = 120;
+    /* 发完 Ctrl+V 之后等多久再还原剪贴板。
+     *
+     * ★ 2026-12-03 现场（v1.7.83 实测日志）：
+     *   14:19:37.546 [输入文本] 走剪贴板粘贴 长度=424
+     *   14:19:37.546 片段展开：;ipdv → 424 字
+     * 而用户屏幕上**一个字都没有**，紧接着他手动做「粘贴并 Enter」也是空的 ——
+     * 说明还原已经把剪贴板换回旧内容了，粘贴那一下读到的是空。
+     *
+     * 原因：120ms 对 Electron（WorkBuddy / DeepSeekHarness 这类）不够。
+     * 它收到 Ctrl+V 之后先排队、再向剪贴板要数据，忙的时候 200ms 起步；
+     * 我们 120ms 就把剪贴板换回去，等于把"要粘贴的内容"抽走了。
+     * 现在给到 260ms，并保留"对方还开着剪贴板就继续等（最多再 400ms）"那条。 */
+    private const int PasteSettleMs = 260;
 
     /// <summary>目标程序读剪贴板时会持有它；最多再等这么久等它放手。</summary>
     private const int ClipboardIdleWaitMs = 400;
@@ -95,12 +107,25 @@ internal static class ClipboardPaster
             uint seqBefore = ClipboardAccess.SequenceNumber();
             if (!SetText(text))
             {
-                /* SetText 一般是"连剪贴板都没打开"就失败了（没动过内容）。
-                 * 但万一它是清空之后才失败的，用户的剪贴板就空了 ——
-                 * 序号变了说明确实动过，这时无条件还回去。 */
+                /* SetText 内部已经重试 8×60ms。还失败，多半是剪贴板管理器
+                 * （Octoclip / 各种"剪贴板历史"）正好把剪贴板攥在手里 ——
+                 * 它处理完通常几十到几百毫秒内就放开。
+                 *
+                 * ★ 2026-12-03 现场：这里直接退回"逐字 Unicode 注入"，
+                 * 而 Unicode 注入在 Electron（DeepSeekHarness）里没有落字，
+                 * 用户看到的正是"别名展开了但什么都没出现"（日志里
+                 * `片段展开：;ipdv → 424 字` 后面跟着一串 U+0000 的注入记录）。
+                 * 先多等 250ms 再试一次写入；粘上就走 Ctrl+V，那条路对输入法免疫。 */
                 if (ClipboardAccess.SequenceNumber() != seqBefore) Restore(snapshot, expectedSeq: null);
-                CoreLog.Warn("[输入文本] 剪贴板写入失败，退回逐字注入");
-                return false;
+                CoreLog.Warn("[输入文本] 剪贴板被占用，250ms 后重试一次（多半是剪贴板管理器）");
+                Thread.Sleep(250);
+                if (!SetText(text))
+                {
+                    if (ClipboardAccess.SequenceNumber() != seqBefore) Restore(snapshot, expectedSeq: null);
+                    CoreLog.Warn("[输入文本] 重试仍失败，退回逐字注入（目标="
+                                 + (InputPlus.Core.Windows.ForegroundWatcher.ProcessNameOf(GetForegroundWindow()) ?? "?") + "）");
+                    return false;
+                }
             }
             TagSelfWrite(text);
 
@@ -115,6 +140,12 @@ internal static class ClipboardPaster
                  * Chromium / Qt 系程序才认（这也是"复制在浏览器里收不到"的修法）。 */
                 InputSender.CopyChord(0x56 /* V */);
                 WaitForPasteConsumed();
+
+                /* 记录"到底等了多久、对方有没有真的来拿过"。
+                 * 下次再出现"展开了但没字"，这一行就能直接区分：
+                 *   opened=True  → 对方拿走了数据，问题在它自己没插入；
+                 *   opened=False → 它根本没来读，Ctrl+V 没落到目标窗口。 */
+                CoreLog.Info($"[输入文本] 粘贴等待结束：对方读过剪贴板={ClipboardAccess.IsOpenByOther()}");
             }
             finally
             {

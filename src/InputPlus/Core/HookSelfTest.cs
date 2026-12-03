@@ -87,6 +87,18 @@ internal static class HookSelfTest
             sb.AppendLine($"原地重装      : {(rearmPosted ? "已投递 ✓" : "投不进 ✗")}  累计 {NativeHook.Rearms()} 次");
             sb.AppendLine($"重装后状态    : 运行中={NativeHook.IsActive} 事件={NativeHook.EventCount()} 丢弃={NativeHook.Dropped()}");
             sb.AppendLine($"原生统计(终)  : {NativeHook.Describe()}");
+
+            /* 顺手验一下别名"预装吞空格"要用的那条导出：把 VK_SPACE 的掩码写进去再清掉。
+             *
+             * 只写掩码、**不开吞键总闸**（`iphook_swallow_enabled` 仍为 0），所以这一下
+             * 不会真的吞掉任何按键，纯属"导出在不在、写进去会不会报错"的探针。
+             * 它证明的是：这套 arming 依赖的 `iphook_swallow_set_mods` 在这台机器上是通的。
+             * ⚠ 它**不能**证明"物理按下的空格真的被吞掉" —— 那只能靠真人按键观察。 */
+            bool maskOk = NativeHook.SetSwallowMaskNow(0x20, 0xFFFF)
+                       && NativeHook.SetSwallowMaskNow(0x20, 0x0000);
+            sb.AppendLine($"空格掩码直写  : " + (maskOk
+                ? "OK ✓（0x20 → 0xFFFF → 0，arming 用的导出可用）"
+                : "失败 ✗（旧 iphook.dll？arm 会退化成'留一个空格'）"));
         }
         if (total == 0)
         {

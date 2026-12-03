@@ -18,6 +18,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using InputPlus.Core.Caching;
 using InputPlus.Core.Settings;
 using InputPlus.Core.Windows;
 using static InputPlus.Core.Interop.NativeMethods;
@@ -26,7 +27,32 @@ namespace InputPlus.Core.Icons;
 
 public static class IconCache
 {
-    private static readonly Dictionary<string, ImageSource?> Cache = new Dictionary<string, ImageSource?>(StringComparer.OrdinalIgnoreCase);
+    /* 文件/程序图标的内存缓存：键是"规范化路径 + 像素档"（见 CacheKey）。
+     *
+     * 容量 256 的理由：Qbar 一屏最多几十行，加设置页的图标墙也够滚动与来回切页；
+     * 用 LRU 而不是"到顶就整表清空"——后者会让清空后的第一帧**整屏同时重解码**
+     * （Shell 调用是同步等 2.5 秒的那条路），用户看到的就是"用着用着卡一下、图标闪一下"。
+     * 详见 <see cref="LruCache{TKey,TValue}"/> 的类注释。
+     *
+     * 读写都必须持有 <see cref="Gate"/>。 */
+    private const int FileIconCacheCapacity = 256;
+    private static readonly LruCache<string, ImageSource?> Cache =
+        new(FileIconCacheCapacity, StringComparer.OrdinalIgnoreCase);
+
+    /* ── 启动预热熔断 ──────────────────────────────────────────────
+     *
+     * 现场（2026-12-03 实测）：机器断网/被代理挡住时，启动预热会为几十个站点
+     * 各发 3~4 个候选地址，全部失败 → 空闲态持续抛 HttpRequestException 10 次/秒、
+     * TaskCanceledException 6~12 次/秒，20 秒烧掉 0.45 秒 CPU（≈2.25% 单核），
+     * 而日志里一行都看不到（异常被 CoreLog.Swallow 吞了）。
+     *
+     * 对策：**只对后台预热**做熔断。连续失败到阈值就放弃这一批剩下的站点，
+     * 不再发请求、也不写 .miss（写 .miss 会把图标按住 30 分钟，比不预热更糟）。
+     * 用户主动点开的图标（Qbar 行 / 收藏）走 backgroundWarm=false，不受熔断影响。
+     */
+    private const int WarmMaxConsecutiveFailures = 8;
+    private static int _warmFailStreak;
+    private static int _warmAborted;
 
     private static readonly object Gate = new object();
 
@@ -157,6 +183,12 @@ public static class IconCache
     public static void WarmWebIcons(IEnumerable<string>? urls)
     {
         if (urls == null) return;
+
+        /* 新一批预热：清掉上一批的熔断状态。
+         * 用户可能刚连上代理 / 改好 hosts，没理由因为上一次全失败就永远不试。 */
+        Interlocked.Exchange(ref _warmFailStreak, 0);
+        Interlocked.Exchange(ref _warmAborted, 0);
+
         foreach (string url in urls.Where(u => !string.IsNullOrWhiteSpace(u))
                                    .Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -164,7 +196,7 @@ public static class IconCache
             if (host.Length == 0) continue;
             if (WebCache.ContainsKey(host)) continue;
             if (WebHasFreshMiss(host)) continue;
-            try { LoadWebIconAsync(url, _ => { }); } catch { }
+            try { LoadWebIconAsync(url, _ => { }, backgroundWarm: true); } catch { }
         }
     }
 
@@ -177,7 +209,14 @@ public static class IconCache
     /// 一次网络抖动留下的 .miss 会把图标按住 30 分钟，用户看到的就是"有时候有、有时候没有"。
     /// 仍然走 WebPending 去重和并发闸门，不会把同一个站连打好几次。
     /// </param>
-    public static void LoadWebIconAsync(string? url, Action<ImageSource?> done, bool force = false)
+    /// <param name="backgroundWarm">
+    /// true = 这是启动/收藏变更时的**后台预热**（结果没人等）。
+    /// 只有这种请求参与熔断：整批连续失败到阈值后，剩下的站点直接跳过，
+    /// 不再发请求、不写 .miss，避免断网机器上空转出一串异常。
+    /// 用户看得见的请求（结果行、设置页图标墙）一律传 false。
+    /// </param>
+    public static void LoadWebIconAsync(string? url, Action<ImageSource?> done,
+                                        bool force = false, bool backgroundWarm = false)
     {
         string host = HostOf(url);
         if (host.Length == 0)
@@ -232,20 +271,34 @@ public static class IconCache
         Task.Run(async () =>
         {
             ImageSource? image = null;
+
+            /* 这一趟到底有没有真的去联网。两种情况会变成 false：
+             *   · 后台预热已经熔断（<see cref="_warmAborted"/>）——队列里还排着的站点直接放过；
+             *   · 走到这里时熔断刚好被别的任务触发。
+             * 没联网就**不能写 .miss**：那会把"这次没试"记成"这个站没有图标"，
+             * 按 30 分钟 TTL 把用户真正点开时的图标按住。 */
+            bool requestTried = true;
             try
             {
                 await WebDownloadGate.WaitAsync().ConfigureAwait(false);
                 try
                 {
-                    foreach (string candidate in WebIconUrls(host))
+                    if (backgroundWarm && Volatile.Read(ref _warmAborted) == 1)
                     {
-                        try
+                        requestTried = false;
+                    }
+                    else
+                    {
+                        foreach (string candidate in WebIconUrls(host))
                         {
-                            byte[] bytes = await WebHttp.GetByteArrayAsync(candidate).ConfigureAwait(false);
-                            image = DecodeIcon(bytes);
-                            if (image != null) break;
+                            try
+                            {
+                                byte[] bytes = await WebHttp.GetByteArrayAsync(candidate).ConfigureAwait(false);
+                                image = DecodeIcon(bytes);
+                                if (image != null) break;
+                            }
+                            catch { }
                         }
-                        catch { }
                     }
                 }
                 finally
@@ -253,14 +306,21 @@ public static class IconCache
                     WebDownloadGate.Release();
                 }
 
-                // 落盘要在写内存缓存之前：下次进页面（甚至重启后）同步读到的就是它。
-                SaveWebIcon(host, image);
+                if (requestTried)
+                {
+                    // 落盘要在写内存缓存之前：下次进页面（甚至重启后）同步读到的就是它。
+                    SaveWebIcon(host, image);
 
-                /* ConcurrentDictionary 不收 null 值：没抓到就只留 .miss 标记。
-                 * 早先这里无条件 WebCache[host] = image，没图标时会抛
-                 * ArgumentNullException，后面的收尾全被跳过 —— 这个 host 就永远
-                 * 停在"下载中"，等 .miss 过期后再也不会重试。 */
-                if (image != null) WebCache[host] = image;
+                    /* ConcurrentDictionary 不收 null 值：没抓到就只留 .miss 标记。
+                     * 早先这里无条件 WebCache[host] = image，没图标时会抛
+                     * ArgumentNullException，后面的收尾全被跳过 —— 这个 host 就永远
+                     * 停在"下载中"，等 .miss 过期后再也不会重试。 */
+                    if (image != null) WebCache[host] = image;
+
+                    /* 只有"真的联网了"的请求才参与熔断计数：
+                     * 成功一次清零（说明网络是通的，个别站点没有 favicon 不算故障）。 */
+                    if (backgroundWarm) NoteWarmResult(image != null);
+                }
             }
             catch (Exception ex)
             {
@@ -283,6 +343,29 @@ public static class IconCache
 
             try { done(image); } catch { }
         });
+    }
+
+    /// <summary>
+    /// 记录一次**后台预热**的结果，并在连续失败到阈值时拉闸。
+    ///
+    /// 阈值取 8：单个站点 3~4 个候选地址全失败只算 1 次（在调用点按"整站"计），
+    /// 8 个站连败基本可以断定是网络/代理问题，不是"这些站恰好都没 favicon"。
+    /// 拉闸只影响这一批剩下的站点，用户主动点开的图标照常联网。
+    /// </summary>
+    private static void NoteWarmResult(bool success)
+    {
+        if (success)
+        {
+            Interlocked.Exchange(ref _warmFailStreak, 0);
+            return;
+        }
+
+        int streak = Interlocked.Increment(ref _warmFailStreak);
+        if (streak < WarmMaxConsecutiveFailures) return;
+        if (Interlocked.Exchange(ref _warmAborted, 1) == 1) return;
+
+        CoreLog.Info($"[图标] 网页图标预热连续失败 {streak} 个站点，本次启动不再尝试"
+                     + "（不影响用户点开时按需加载）");
     }
 
     private static ImageSource? DecodeIcon(byte[] bytes)
@@ -467,13 +550,9 @@ public static class IconCache
         string key = CacheKey(norm, px);
         lock (Gate)
         {
-            if (Cache.TryGetValue(key, out ImageSource? value))
+            if (Cache.TryGet(key, out ImageSource? value))
             {
                 return value;
-            }
-            if (Cache.Count > 256)
-            {
-                Cache.Clear();
             }
         }
 
@@ -515,7 +594,7 @@ public static class IconCache
         }
         lock (Gate)
         {
-            Cache[key] = imageSource;
+            Cache.Set(key, imageSource);
             return imageSource;
         }
     }
@@ -551,7 +630,7 @@ public static class IconCache
         string key = CacheKey(norm, px);
         lock (Gate)
         {
-            if (Cache.TryGetValue(key, out ImageSource? hit) && hit != null)
+            if (Cache.TryGet(key, out ImageSource? hit) && hit != null)
             {
                 if (done != null) done(hit);
                 return;
@@ -579,8 +658,9 @@ public static class IconCache
             {
                 lock (Gate)
                 {
-                    if (Cache.Count > 256) Cache.Clear();
-                    Cache[key] = result;
+                    /* LRU 自己负责淘汰，这里不再"到顶清空"：
+                     * 清空会让整屏图标在同一帧全部变成未命中（见字段注释）。 */
+                    Cache.Set(key, result);
                 }
             }
             if (done != null) done(result);

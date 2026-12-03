@@ -32,6 +32,64 @@ public static partial class SelfTest
         TestDialogBarMenuActions();
         TestDialogBarFollow();
         TestDialogBarAnchorGeometry();
+        TestDialogBarContactOffset();
+        TestDialogClassifySnapshot();
+    }
+
+    /// <summary>
+    /// 判型是"窗口**此刻**长什么样"的快照 —— 同一个对话框，子控件没建完时判 Unknown、
+    /// 建完之后判 FileDialog。
+    ///
+    /// 这就是"浮层有时出现、有时不出现"的根因：SHOW 事件常常早于文件对话框的
+    /// 文件名框（Edit / Static 0x0442）几十毫秒，那一刻只能判成 Unknown。
+    /// 服务层现在对 Unknown 做 150ms × 4 的重试（<c>FileDialogBarService.ScheduleClassifyRetry</c>），
+    /// 这条用例钉住的正是"重试是必要的"这个前提 —— 单次判定不可信。
+    /// </summary>
+    private static void TestDialogClassifySnapshot()
+    {
+        static DialogChild C(string cls, int id = 0, string text = "")
+            => new DialogChild(0, cls, id, text, Visible: true);
+
+        // 半成品：只有 DirectUI 宿主 + 通知汇，文件名框还没建出来 → 不能挂浮层。
+        var partial = new[] { C("DirectUIHWND"), C("CtrlNotifySink") };
+        DialogClassification early = DialogClassifier.Classify("#32770", partial);
+        CheckEqual("判型快照：还没建完时是 Unknown", early.Kind, DialogKind.Unknown);
+
+        // 建完之后：多了文件名框和文件列表 → 真正的 Vista 文件对话框。
+        var complete = new[]
+        {
+            C("DirectUIHWND"), C("CtrlNotifySink"),
+            C("Edit", 0x047C), C("Static", 0x0442, "文件名(&N):"),
+            C("SHELLDLL_DefView"),
+        };
+        DialogClassification late = DialogClassifier.Classify("#32770", complete);
+        CheckEqual("判型快照：建完之后是文件对话框", late.Kind, DialogKind.FileDialog);
+        Check("判型快照：同一个窗口两种结论 → 单次判定不可信，必须短重试",
+            early.Kind != late.Kind);
+        Check("判型快照：早期结论不要求挂浮层、建完后要求挂浮层",
+            !early.WantsBar && late.WantsBar);
+    }
+
+    /// <summary>
+    /// 浮层顶边：Below / Above **都只压 2px**，上方不许再额外加 8px。
+    ///
+    /// 现场（用户报的「浮层位置不对」）：翻到对话框上方时，整条浮层被压进对话框 8px，
+    /// 正好盖住它的顶部那条（地址栏 / 标题）。原因是 ApplyPosition 里给上方多加了一个
+    /// "外侧阴影留白 8px"，而 ApplyOrientation 早已把**上方接触边**的边距改成 0 了 ——
+    /// 两边各说各话。这条用例钉住"对称"这件事：偏移量两个方向必须一样。
+    /// </summary>
+    private static void TestDialogBarContactOffset()
+    {
+        // 例：对话框 100..900 / 100..700，浮层 480x44。上方时 target.Top = 700-44 = 656。
+        var above = new DialogRect(210, 656, 690, 700);
+        var below = new DialogRect(210, 700, 690, 744);
+
+        CheckEqual("浮层：下方贴合只压 2px", UI.Windows.FileDialogBarWindow.BarTopFor(below, BarPlacement.Below, 2), 698);
+        CheckEqual("浮层：上方贴合只压 2px（不再加 8px 外侧留白）",
+            UI.Windows.FileDialogBarWindow.BarTopFor(above, BarPlacement.Above, 2), 658);
+        CheckEqual("浮层：上下两个方向对称", above.Top - 658, 698 - below.Top);
+        CheckEqual("浮层：零重叠时就是算出来的矩形顶边",
+            UI.Windows.FileDialogBarWindow.BarTopFor(above, BarPlacement.Above, 0), above.Top);
     }
 
     /// <summary>
@@ -338,9 +396,10 @@ public static partial class SelfTest
         Check("判型 a：任务对话框不挂浮层", !taskDialog.WantsBar);
 
         /* 文件夹选择器同样是 DirectUI + SHELLDLL_DefView，没有文件名框：
-         * 必须掉到 c) 的文件夹分支，不能变成 Unknown。 */
+         * 必须掉到 c) 的文件夹分支，不能变成 Unknown。
+         * ★ 2026-12-03 起 c) 还要求一个可见的确认按钮（见 Geek 现场用例）。 */
         var modernFolder = DialogClassifier.Classify("#32770",
-            new[] { Child("DirectUIHWND"), Child("SHELLDLL_DefView"), Child("SysTreeView32") });
+            new[] { Child("DirectUIHWND"), Child("SHELLDLL_DefView"), Child("SysTreeView32"), Child("Button", 1, "选择文件夹") });
         CheckEqual("判型 a→c：DirectUI 文件夹选择器 → FolderDialog", modernFolder.Kind, DialogKind.FolderDialog);
 
         var vista2 = DialogClassifier.Classify("#32770", new[] { Child("SHELLDLL_DefView"), Child("Edit", 0x47C) });
@@ -351,11 +410,23 @@ public static partial class SelfTest
         CheckEqual("判型 b：ComboBoxEx32+Edit → 老式", legacy.Family, DialogFamily.LegacyDialog);
         CheckEqual("判型 b：仍是 FileDialog", legacy.Kind, DialogKind.FileDialog);
 
-        // c) 文件夹对话框
-        var folder = DialogClassifier.Classify("#32770", new[] { Child("ShellNameSpace Control"), Child("Button") });
-        CheckEqual("判型 c：ShellNameSpace Control → FolderDialog", folder.Kind, DialogKind.FolderDialog);
-        var folder2 = DialogClassifier.Classify("#32770", new[] { Child("SysTreeView32") });
-        CheckEqual("判型 c：SysTreeView32 → FolderDialog", folder2.Family, DialogFamily.FolderPicker);
+        // c) 文件夹对话框（真家族都带可见的确认按钮 IDOK=1）
+        var folder = DialogClassifier.Classify("#32770", new[] { Child("ShellNameSpace Control"), Child("Button", 1, "确定") });
+        CheckEqual("判型 c：ShellNameSpace Control + 确认按钮 → FolderDialog", folder.Kind, DialogKind.FolderDialog);
+        var folder2 = DialogClassifier.Classify("#32770", new[] { Child("SysTreeView32"), Child("Button", 1, "确定") });
+        CheckEqual("判型 c：SysTreeView32 + 确认按钮 → FolderDialog", folder2.Family, DialogFamily.FolderPicker);
+
+        /* ★ 2026-12-03 现场：geek64.exe 1.5.3.170 的「正在扫描残留…／未发现残留痕迹。」
+         * 是 #32770 + SysTreeView32（用来列残留项）+ Button id=3「完成」(隐藏) + Button 0x04C7「关闭」。
+         * 它没有任何选择文件夹的功能，以前被 c) 判成 FolderDialog 挂了浮层。 */
+        var geekScan = DialogClassifier.Classify("#32770", new[]
+        {
+            Child("ScrollBar", 0x7FFF), Child("SysTreeView32", 0x0472),
+            Child("msctls_progress32", 0x0476), Child("Button", 3, "完成"), Child("Button", 0x04C7, "关闭"),
+        });
+        CheckEqual("判型 c：Geek 扫描框（树但没有确认按钮）→ Unknown", geekScan.Kind, DialogKind.Unknown);
+        Check("判型 c：Geek 扫描框不挂浮层", !geekScan.WantsBar, geekScan.Reason);
+        Check("判型 c：理由里说清缺确认按钮", geekScan.Reason.Contains("确认按钮"), geekScan.Reason);
 
         // d) 资源管理器：占位，不挂
         var explorer = DialogClassifier.Classify("CabinetWClass", new[] { Child("SHELLDLL_DefView") });

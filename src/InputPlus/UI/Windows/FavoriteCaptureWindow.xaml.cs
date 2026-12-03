@@ -142,8 +142,37 @@ public partial class FavoriteCaptureWindow : Window
     }
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        BringToFront();
         FocusField();
         await FillAsync();
+    }
+
+    /// <summary>
+    /// 把收藏对话框真的**摆到用户眼前**（v1.7.77）。
+    ///
+    /// 现场（12-03）：在 DeepSeekHarness 里点星标，日志里对话框确实建出来了
+    /// （`收藏到 Qbar` 窗口 visible=True），但用户看到的是"什么都没发生" ——
+    /// 菜单一关，前台回到原来那个程序，`ShowDialog()` 建出来的窗口没有拿到前台，
+    /// 直接开在了 Electron 窗口后面。
+    /// 现在：XAML 里 `Topmost=True` + 这里再 Activate 一次并显式抢一次前台，
+    /// 三保险。收藏是个短暂、用户主动触发的模态框，置顶是合理的。
+    /// </summary>
+    private void BringToFront()
+    {
+        try
+        {
+            /* 只做两件**不会阻塞**的事：置顶 + Activate。
+             *
+             * ★ v1.7.79：这里原来还调了 `WindowService.SetForegroundSimple(handle)`。
+             * 那是 `SetForegroundWindow`，当前台是正忙的 Electron 时它**会同步等好几秒**
+             * —— 而这句话跑在界面线程上，正好把"点收藏卡住"做实。
+             * 置顶 + Activate 已经足够把窗口摆到用户眼前（12-03 实测 topmost=True、
+             * 窗口可见），不需要再用一次可能卡死的前台抢占。 */
+            Topmost = true;
+            Activate();
+            Core.CoreLog.Info("[收藏] 对话框已前置（Topmost + Activate）");
+        }
+        catch (Exception ex) { Core.CoreLog.Swallow(ex, "收藏：对话框前置"); }
     }
 
     /// <summary>后台把上下文补成草稿，再回界面线程填字段。</summary>

@@ -253,72 +253,94 @@ public sealed class WgStroke
 /// </summary>
 internal static class WgStrokeDistance
 {
+    /* DP 表的租借池（2026-12-03）。
+     *
+     * 原版是 unsafe + 池化数组（A/G.cs 里那张表由调用方传进来），这里朴素地每次
+     * `new double[pn*qn]`。代价在最热的那条路上：手势识别一次要比几十条候选，
+     * 每 3 个新采样点重算一轮 —— 一条 40 点的手绘 × 40 点的模板就是 1600 个 double
+     * （12.8 KB），60 条候选 = 每轮 768 KB、每秒几十轮。全落在**界面线程**上，
+     * 而界面线程同时还在跑 8ms 的轨迹采样定时器 —— GC 一抖就丢采样点，
+     * 表现是"手快一点手势就认不出来"。
+     *
+     * 改成 ArrayPool 之后这条路径的托管分配是 0。表里每一格都要重新写初值，
+     * 所以租来的脏数组不影响正确性（下面照样整段填 Infinite）。 */
+    private static readonly System.Buffers.ArrayPool<double> Pool =
+        System.Buffers.ArrayPool<double>.Shared;
+
     public static double Compute(WgVec2[] p, int pn, WgVec2[] q, int qn)
     {
         const double Infinite = WgEngine.MaxDistance;
-        double[] cell = new double[pn * qn];
-        for (int i = 0; i < cell.Length; i++)
+        int cells = pn * qn;
+        double[] cell = Pool.Rent(cells);
+        try
         {
-            cell[i] = Infinite;
-        }
-
-        cell[0] = 0.0;
-        int lastP = pn - 1;
-        int lastQ = qn - 1;
-        for (int i = 0; i < lastP; i++)
-        {
-            for (int j = 0; j < lastQ; j++)
+            for (int i = 0; i < cells; i++)
             {
-                if (cell[i * qn + j] >= Infinite)
-                {
-                    continue;
-                }
+                cell[i] = Infinite;
+            }
 
-                double pStart = p[i].X;
-                double qStart = q[j].X;
-                int pi = i;
-                int qi = j;
-                double baseCost = cell[i * qn + j];
-                int steps = 0;
-                while (steps < 4)
+            cell[0] = 0.0;
+            int lastP = pn - 1;
+            int lastQ = qn - 1;
+            for (int i = 0; i < lastP; i++)
+            {
+                for (int j = 0; j < lastQ; j++)
                 {
-                    if (p[pi + 1].X - pStart > q[qi + 1].X - qStart)
+                    if (cell[i * qn + j] >= Infinite)
                     {
-                        qi++;
-                        if (qi == lastQ)
-                        {
-                            Relax(ref cell[lastP * qn + lastQ],
-                                baseCost + SegmentCost(p, q, i, j, ref steps, lastP, lastQ));
-                            break;
-                        }
-
-                        for (int k = i + 1; k <= pi; k++)
-                        {
-                            Relax(ref cell[k * qn + qi],
-                                baseCost + SegmentCost(p, q, i, j, ref steps, k, qi));
-                        }
+                        continue;
                     }
-                    else
-                    {
-                        pi++;
-                        if (pi == lastP)
-                        {
-                            Relax(ref cell[lastP * qn + lastQ],
-                                baseCost + SegmentCost(p, q, i, j, ref steps, lastP, lastQ));
-                            break;
-                        }
 
-                        for (int k = j + 1; k <= qi; k++)
+                    double pStart = p[i].X;
+                    double qStart = q[j].X;
+                    int pi = i;
+                    int qi = j;
+                    double baseCost = cell[i * qn + j];
+                    int steps = 0;
+                    while (steps < 4)
+                    {
+                        if (p[pi + 1].X - pStart > q[qi + 1].X - qStart)
                         {
-                            Relax(ref cell[pi * qn + k],
-                                baseCost + SegmentCost(p, q, i, j, ref steps, pi, k));
+                            qi++;
+                            if (qi == lastQ)
+                            {
+                                Relax(ref cell[lastP * qn + lastQ],
+                                    baseCost + SegmentCost(p, q, i, j, ref steps, lastP, lastQ));
+                                break;
+                            }
+
+                            for (int k = i + 1; k <= pi; k++)
+                            {
+                                Relax(ref cell[k * qn + qi],
+                                    baseCost + SegmentCost(p, q, i, j, ref steps, k, qi));
+                            }
+                        }
+                        else
+                        {
+                            pi++;
+                            if (pi == lastP)
+                            {
+                                Relax(ref cell[lastP * qn + lastQ],
+                                    baseCost + SegmentCost(p, q, i, j, ref steps, lastP, lastQ));
+                                break;
+                            }
+
+                            for (int k = j + 1; k <= qi; k++)
+                            {
+                                Relax(ref cell[pi * qn + k],
+                                    baseCost + SegmentCost(p, q, i, j, ref steps, pi, k));
+                            }
                         }
                     }
                 }
             }
-        }
 
-        return cell[pn * qn - 1];
+            return cell[cells - 1];
+        }
+        finally
+        {
+            Pool.Return(cell);
+        }
     }
 
     private static void Relax(ref double cell, double cost)

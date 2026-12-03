@@ -68,6 +68,34 @@ public static partial class SelfTest
         CheckEqual("任务：电池供电也启动", Val("DisallowStartIfOnBatteries"), "false");
         CheckEqual("任务：不设执行时限", Val("ExecutionTimeLimit"), "PT0S");
         Check("任务：任务名一致", Val("URI").Contains(StartupTask.TaskName), Val("URI"));
+        /* 工作目录必须写进清单（v1.7.74）：任务计划程序默认用 C:\Windows\System32，
+         * 和手工双击不是同一个环境 —— 相对路径的日志/数据目录全都会漂过去。 */
+        CheckEqual("任务：带工作目录（= exe 所在目录）", Val("WorkingDirectory"), @"C:\Program Files\Key & Enhance");
+    }
+
+    /// <summary>
+    /// 「计划任务要不要重建」的判据（v1.7.80）。
+    ///
+    /// 现场：v1.7.73 及以前注册的任务没有 WorkingDirectory，代码里写着"启动时重建一次"，
+    /// 但 EnsureTask 只比了"路径相同 + 任务存在"就返回成功 —— 于是这条自愈从未发生，
+    /// 每次启动还照样往日志里写"重建一次"。反方向也错：COM 被禁时读工作目录同样返回空串，
+    /// 那种机器上"要修"永远为真，重建一百次也读不回来。
+    /// 所以判据必须同时知道"路径对不对"和"工作目录是读出来的空、还是压根没读到"。
+    /// </summary>
+    private static void TestStartupTaskRepairDecision()
+    {
+        Check("任务：没有任务要建",
+            StartupManager.TaskNeedsCreate(samePath: false, exists: false, workDirKnown: true, workDir: ""));
+        Check("任务：exe 挪过位置要重建",
+            StartupManager.TaskNeedsCreate(samePath: false, exists: true, workDirKnown: true, workDir: @"D:\x"));
+        Check("任务：路径对、工作目录也在 —— 一个字节都不动",
+            !StartupManager.TaskNeedsCreate(samePath: true, exists: true, workDirKnown: true, workDir: @"D:\x"));
+        Check("任务：路径对但缺工作目录（老任务）要重建",
+            StartupManager.TaskNeedsCreate(samePath: true, exists: true, workDirKnown: true, workDir: ""));
+        /* 这一条是反方向的错：读不到结论 ≠ 没有工作目录。COMP 被禁 / 没权限时
+         * 不该每次启动都重建一遍任务（重建也没用，下次还是读不到）。 */
+        Check("任务：工作目录读不到结论时不重建（COM 被禁）",
+            !StartupManager.TaskNeedsCreate(samePath: true, exists: true, workDirKnown: false, workDir: ""));
     }
 
     /// <summary>
@@ -892,7 +920,15 @@ public static partial class SelfTest
         CheckEqual("片段：短触发词也能命中", SnippetMatcher.Match(list, ";m")?.Text, "short");
         Check("片段：词中间不触发", SnippetMatcher.Match(list, "x;mail") == null);
         Check("片段：无匹配返回空", SnippetMatcher.Match(list, "hello") == null);
-        Check("片段：大小写敏感", SnippetMatcher.Match(list, ";Mail") == null);
+
+        /* ★ 2026-12-03：**语义变了**，这条用例跟着改 —— 这是行为变更，不是回归。
+         * 从 4.5.41 初版起匹配一直是完全大小写敏感，用户现在要求"大写也能触发"，
+         * 于是 `;Mail` 也命中 `;mail`。完整判据（含 `;mail`/`;Mail` 并存时的取舍）
+         * 见 SelfTest.Alias.cs 的 TestAliasCase。 */
+        CheckEqual("片段：大小写不敏感（;Mail 命中 ;mail）",
+            SnippetMatcher.Match(list, ";Mail")?.Text, "a@b.com");
+        CheckEqual("片段：大写触发词的长度与原文一致（删除数不变）",
+            SnippetMatcher.MatchSpan(list, ";MAIL", "")?.ConsumedLength ?? -1, 5);
 
         string longBuf = new string('a', SnippetMatcher.MaxBuffer + 30);
         CheckEqual("片段：缓冲区截断到上限",
@@ -979,6 +1015,13 @@ public static partial class SelfTest
         Check("可编辑性：文档允许", !EditableTarget.ShouldSkip("Document", null, false));
         Check("可编辑性：未知类型默认允许", !EditableTarget.ShouldSkip("Pane", null, null));
         Check("可编辑性：完全取不到信息也允许", !EditableTarget.ShouldSkip(null, null, null));
+
+        /* 2026-12-03：Electron（DeepSeekHarness）里焦点是 Document，而它的
+         * ValuePattern 报 IsReadOnly=true —— 旧逻辑据此跳过展开，片段全灭。
+         * 容器类的只读标志必须被忽略（判定在 AllowsTextInput 里，这里钉住"谁是容器"）。 */
+        Check("可编辑性：Document 是容器（只读标志不作数）", EditableTarget.IsContainerControl("Document"));
+        Check("可编辑性：Pane 是容器", EditableTarget.IsContainerControl("Pane"));
+        Check("可编辑性：Edit 不是容器（只读仍要跳过）", !EditableTarget.IsContainerControl("Edit"));
     }
     /// <summary>
     /// 宏的流程控制：配对表 + 跳转 + 条件求值。

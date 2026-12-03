@@ -518,18 +518,21 @@ public static partial class SelfTest
                 && probeHits.Hits.Any(h => string.Equals(h.Path, newFile, StringComparison.OrdinalIgnoreCase)),
                 "补入 " + stampChanged + " 条 · 命中 " + probeHits.Hits.Count + " 条 · 快照 " + QbarIndex.StampStatus);
 
-            /* 快照里写一条磁盘上并不存在的目录：不许抛、不许把索引打成未就绪，只许安排整根重扫。 */
-            /* 先等上一轮的"启动快照能发现新增目录"收尾：它可能已经安排了后台重扫。 */
+            /* 快照里写一条磁盘上并不存在的**子目录**：v1.7.75 起不再整根重扫。
+             *
+             * 旧行为是"根下面任何一个目录不在 → 整根重扫"。17 万个目录的快照里
+             * 临时目录/卸载的虚拟盘随时会少几个，于是**每次启动**都判定 C:\ 与 D:\
+             * 整根重扫（全盘两遍、40 秒、峰值 537MB）。现在只有根本身不存在才算。
+             * 这里要钉住新合同：不抛、不把索引打成未就绪、不安排重扫。 */
             QbarIndex.WaitRescansForTest(10000);
             string ghostDir = Path.Combine(root, "快照里有过、磁盘上没了");
             QbarIndex.InjectStampForTest(ghostDir);
             int ghostChanged = QbarIndex.CalibrateFromStamps(CancellationToken.None);
-            Check("索引：快照缺失目录触发该根重扫",
-                ghostChanged > 0 && QbarIndex.Ready && !QbarIndex.Building,
+            Check("索引：快照缺失**子目录**不再触发整根重扫",
+                ghostChanged == 0 && QbarIndex.Ready && !QbarIndex.Building,
                 "处理 " + ghostChanged + " 项 · 就绪 " + QbarIndex.Ready + " · " + QbarIndex.Status);
-            /* 这条用例故意触发了一次整根重扫（后台线程）。不等它跑完，后面的写入会与它
-             * 抢同一个 writer —— 那会让后面的读回用例偶发丢失，掩盖真正的问题。 */
-            Check("索引：后台重扫能在超时内收敛", QbarIndex.WaitRescansForTest(20000), "仍在重扫");
+            /* 后台重扫队列应当是空的（这条用例不再制造整根重扫）。 */
+            Check("索引：后台重扫队列为空", QbarIndex.WaitRescansForTest(20000), "仍在重扫");
 
             /* ---- 二进制写入协议的写后读回（F8，最关键的一条）----
              * 只比条数等于没验：字段错位（比如 size 读到 day 上）条数照样对。

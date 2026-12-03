@@ -88,6 +88,51 @@ public static class StartupTask
         return CreateViaSchtasks(path, who);
     }
 
+    /// <summary>
+    /// 读任务动作里的工作目录，**并区分"读不到"与"读到空串"**（v1.7.80）。
+    ///
+    /// 为什么必须有这个三态版本：老任务（v1.7.73 及以前注册的）确实没有这一项，
+    /// 该重建一次；而 COM 被组策略禁用 / 没权限读任务时**同样读回空串**，那种情况
+    /// 重建一百次也读不回来。以前两者混成一个 ""，调用方既分不清、又没法据此决定
+    /// 要不要修 —— 于是"缺工作目录"这条自愈从来没生效过，日志倒是每次启动都写一行。
+    ///
+    /// 返回 false = **这次读不出结论**（COM 不可用 / 打不开任务 / 动作不是 Exec），
+    /// 调用方不得据此判定"缺工作目录"。返回 true 时 <paramref name="directory"/>
+    /// 就是任务里真实的值（可能是空串 = 确实是老任务）。
+    ///
+    /// 用 COM 读而不是 `schtasks /XML`：后者的重定向编码不稳，中文系统上会读成乱码。
+    /// </summary>
+    public static bool TryReadWorkingDirectory(out string directory)
+    {
+        directory = "";
+        if (SkipCom) return false;
+        var svc = TryConnect();
+        if (svc == null) return false;
+        try
+        {
+            dynamic root = svc.GetFolder("\\");
+            dynamic task = root.GetTask(TaskName);
+            dynamic actions = task.Definition.Actions;
+            if (actions.Count < 1) return false;
+            dynamic act = actions[1];           // COM 集合从 1 开始
+            directory = (string?)act.WorkingDirectory ?? "";
+            return true;                        // 读到了：空串就是"任务里确实没有"
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "读取计划任务工作目录");
+            return false;
+        }
+        finally { Release(svc); }
+    }
+
+    /// <summary>
+    /// 读任务动作里的工作目录（空 = 老任务 / 读不到）。只给日志与展示用 ——
+    /// 判断"要不要重建"必须走 <see cref="TryReadWorkingDirectory"/>，否则读不到会被误当成没有。
+    /// </summary>
+    public static string ReadWorkingDirectory()
+        => TryReadWorkingDirectory(out string directory) ? directory : "";
+
     /// <summary>删除任务（需要管理员权限）。任务不存在也返回 true。</summary>
     public static bool Delete()
     {
@@ -183,6 +228,12 @@ public static class StartupTask
             dynamic act = td.Actions.Create(0);          // 启动程序
             act.Path = exe;
             act.Arguments = StartupArgs;
+            /* 工作目录必须显式给：任务计划程序默认用 C:\Windows\System32。
+             * 登录自启和手工双击的**唯一**差别就在这里 —— 凡是用相对路径的东西
+             * （日志、便携数据目录、Process.Start 的目标）在自启实例里全都会漂到 System32，
+             * 表现就是"开机后功能不对，退出重开就好"。 */
+            try { act.WorkingDirectory = Path.GetDirectoryName(exe) ?? ""; }
+            catch (Exception ex) { CoreLog.Warn("设置计划任务工作目录失败：" + ex.Message); }
 
             /* RegisterTaskDefinition 在类型库里是 7 个参数（最后一个是 SDDL），
              * 但很多系统上按 6 个调用也能成功。两种都试一遍，
@@ -284,6 +335,9 @@ public static class StartupTask
     {
         string exe = Esc(exePath);
         string who = Esc(user);
+        string dir = "";
+        try { dir = Path.GetDirectoryName(exePath) ?? ""; } catch { }
+        dir = Esc(dir);
 
         return $@"<?xml version=""1.0"" encoding=""UTF-16""?>
 <Task version=""1.2"" xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task"">
@@ -327,6 +381,7 @@ public static class StartupTask
     <Exec>
       <Command>{exe}</Command>
       <Arguments>{StartupArgs}</Arguments>
+      <WorkingDirectory>{dir}</WorkingDirectory>
     </Exec>
   </Actions>
 </Task>";

@@ -34,7 +34,7 @@ internal static class QbarIndex
     /// 必须与 src/ipidx/src/lib.rs 的 SCHEMA_VERSION 同值，否则
     /// state.json 会认为旧索引还能沿用，而 Rust 打开时会按新 schema 读旧段。
     /// </summary>
-    internal const int SchemaVersion = 2;
+    internal const int SchemaVersion = 3;
 
     /// <summary>
     /// 文件条数上限。到了就停止枚举，索引仍然可用，只是不全。
@@ -102,6 +102,46 @@ internal static class QbarIndex
     private static int _building;
     private static int _starting;
     private static int _ready;
+
+    /* ── 按需加载 / 空闲释放（v1.7.75）───────────────────────────────
+     *
+     * 现场：常驻内存 500MB~1GB，用户原话"索引怎么能放内存里，需要的时候再出来"。
+     * 事实是两个 tantivy writer 的写缓冲（每进程 128MB）+ 两份索引的 mmap 页面
+     * 全都常驻。用户不是一直在搜文件 —— 那就不该为此常驻。
+     *
+     * 现在：启动只"上膛"，第一次搜索才打开索引；连续 _idleSleepMs 没有查询就关掉
+     * （Stop() 会取消 worker、停 watcher、TantivyApi.Close() 释放 writer 与映射）。
+     * 代价是空闲后第一次搜索要等一次"打开 + 目录快照 diff"（通常几百毫秒，
+     * 实测过冷打开 311MB 索引 ~100ms），换回来的是空闲时几乎不占内存。
+     *
+     * 关掉这套行为：环境变量 CLP_INDEX_EAGER=1（排查/对照用，回到旧行为）。 */
+    private static int _lazy;
+    private static int _awake;
+    private static int _skipBootDelay;
+    private static int _idleTimerStarted;
+    private static System.Threading.Timer? _idleTimer;
+    private static long _lastUseTicks;
+    private static long _armedTicks;
+    private static readonly int IdleSleepMs =
+        int.TryParse(Environment.GetEnvironmentVariable("CLP_INDEX_IDLE_SEC"), out int idleSec) && idleSec > 0
+            ? idleSec * 1000
+            : 30 * 60 * 1000;                 // 默认 30 分钟没有查询就释放
+
+    /* 为什么是 30 分钟、而不是"越短越省内存"（2026-12-03 复核上游后确定）：
+     *
+     * ipidx 的 `arm_merge_after`（src/ipidx/src/lib.rs:179）在**每次打开索引**之后
+     * 都会把合并策略装回来，并最多跑 6 批合并（MERGE_MAX_STEPS_PER_SESSION）；
+     * 打开本身还要 mmap + 目录快照 diff。把空闲释放压到 5 分钟，等于让"偶尔搜一下"
+     * 的用户每次搜索都重新付一次合并 —— 合并的内存不受 `memory_budget_per_thread`
+     * 约束（同文件里记着一次 22.6 GB 的事故），CPU 也会占满几个核。
+     *
+     * 所以：**单次搜索后的那点 mmap 留在内存里更划算**，让它跟着 30 分钟窗口自然释放。
+     * 真正该砍的是"开机就打开"，那件事已经由按需模式解决（见 ArmLazy）。
+     * 想改这个值：优先用 CLP_INDEX_IDLE_SEC 做 A/B，不要直接改默认。 */
+
+    /// <summary>排查/对照用：CLP_INDEX_EAGER=1 → 启动就打开（旧行为）。</summary>
+    private static bool EagerMode =>
+        string.Equals(Environment.GetEnvironmentVariable("CLP_INDEX_EAGER"), "1", StringComparison.Ordinal);
 
     /// <summary>连续提交失败次数（成功一次清零）。</summary>
     private static int _commitFailStreak;
@@ -221,38 +261,159 @@ internal static class QbarIndex
     {
         try
         {
+            if (!EagerMode)
+            {
+                /* 按需模式：Start() 的语义是"有人要用了" —— 上膛 + 唤醒。
+                 * 开机那一条路径走的是 Arm()（只上膛，不开索引）。 */
+                if (!Arm()) return;
+                EnsureAwake("start");
+                return;
+            }
+
+            if (!Arm()) return;
+            StartCore();
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "启动文件索引");
+            _status = "索引启动失败";
+            _problem = ex.Message;
+        }
+    }
+
+    /// <summary>
+    /// 只"上膛"：记住按需模式、起空闲检查定时器，**绝不打开索引**。
+    /// 开机路径调这个；返回 false = 这台机器/这个进程根本不该建索引。
+    /// </summary>
+    internal static bool Arm()
+    {
+        /* 自检会构造大量测试数据，绝不能顺手把用户整块盘扫一遍。
+         * 自检里要验真实索引时显式调 PublishForTest（它只索引给定的一棵夹具树）。 */
+        if (IsSelfTestProcess()) { _status = "自检进程不建索引"; return false; }
+
+        /* 诊断开关：CLP_NO_INDEX=1 时完全不碰索引（不打开、不扫、不提交）。 */
+        if (Environment.GetEnvironmentVariable("CLP_NO_INDEX") == "1")
+        {
+            _status = "索引已禁用（CLP_NO_INDEX=1）";
+            CoreLog.Warn("CLP_NO_INDEX=1：本次运行不建索引、不挂监视，搜索只剩非索引来源");
+            return false;
+        }
+
+        if (!TantivyApi.IsAvailable)
+        {
+            _status = "索引库不可用";
+            _problem = TantivyApi.StatusText;
+            CoreLog.Warn("文件索引未启动：" + TantivyApi.StatusText);
+            NoticeOnce("文件搜索不可用：" + TantivyApi.StatusText
+                       + " · 设置 → 搜索 →「索引与后端」可查看状态");
+            return false;
+        }
+
+        if (!EagerMode) ArmLazy();
+        return true;
+    }
+
+    /// <summary>上膛：记下"按需模式"，起一个空闲检查定时器。绝不打开索引。</summary>
+    private static void ArmLazy()
+    {
+        if (Interlocked.Exchange(ref _lazy, 1) == 1) return;
+
+        _armedTicks = Environment.TickCount64;
+        Interlocked.Exchange(ref _lastUseTicks, _armedTicks);
+        _status = "索引按需加载（首次搜索时打开，空闲自动释放）";
+        CoreLog.Info("文件索引：按需模式（启动不打开；空闲 "
+                     + (IdleSleepMs / 60000) + " 分钟释放）");
+        StartIdleTimer();
+
+        /* 顺手打扫历史索引副本（1.09 GB 那种），只在后台做一次、只删一周没动过的。
+         * 放到线程池：扫目录 + 统计大小要几十毫秒，不能占启动那几百毫秒的预算。 */
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            try { IndexHousekeeping.CleanupStaleCopies(AppPaths.DataDir); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "清理索引历史副本"); }
+        });
+    }
+
+    private static void StartIdleTimer()
+    {
+        if (Interlocked.Exchange(ref _idleTimerStarted, 1) == 1) return;
+        _idleTimer = new System.Threading.Timer(_ => IdleTick(), null,
+            dueTime: 30_000, period: 30_000);
+    }
+
+    /// <summary>每 30 秒看一次：连续 IdleSleepMs 没有查询 → 关掉索引释放内存。</summary>
+    private static void IdleTick()
+    {
+        try
+        {
+            if (Volatile.Read(ref _lazy) == 0) return;
+
+            long last = Interlocked.Read(ref _lastUseTicks);
+            if (last == 0) last = _armedTicks;
+            if (Environment.TickCount64 - last < IdleSleepMs) return;
+
+            bool open = Volatile.Read(ref _started) == 1 || Volatile.Read(ref _ready) == 1;
+            if (!open) return;
+
+            Sleep();
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "索引空闲释放"); }
+    }
+
+    /// <summary>关掉索引：取消 worker、停 watcher、释放 writer 与 mmap。</summary>
+    private static void Sleep()
+    {
+        CoreLog.Info("文件索引：空闲 "
+                     + (IdleSleepMs / 60000) + " 分钟没有查询，关闭索引释放内存");
+        try { Stop(); } catch (Exception ex) { CoreLog.Swallow(ex, "索引休眠"); }
+
+        Interlocked.Exchange(ref _started, 0);
+        Volatile.Write(ref _starting, 0);
+        Volatile.Write(ref _ready, 0);
+        Volatile.Write(ref _awake, 0);
+        _status = "索引已休眠（空闲释放，下次搜索自动唤醒）";
+    }
+
+    /// <summary>
+    /// 需要索引了：没打开就打开（不阻塞，后台线程干活）。
+    ///
+    /// 只由"真正要查/要写"的入口调用；启动路径永远不走这里。
+    /// </summary>
+    internal static void EnsureAwake(string reason)
+    {
+        try
+        {
+            Touch();
+            if (Volatile.Read(ref _lazy) == 0) return;          // 旧行为：本来就常驻
+            if (IsSelfTestProcess()) return;
+            if (Environment.GetEnvironmentVariable("CLP_NO_INDEX") == "1") return;
+            if (!TantivyApi.IsAvailable) return;
+            if (Ready || Starting) return;
+            if (Volatile.Read(ref _started) == 1) return;        // 已经有一个 worker 在跑
+
+            CoreLog.Info("文件索引：按需唤醒（" + reason + "）");
+            Volatile.Write(ref _skipBootDelay, 1);               // 用户等着呢，别睡 15 秒
+            StartCore();
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "索引按需唤醒"); }
+    }
+
+    /// <summary>记一次"有人在用索引"，空闲计时从这一刻重新算。</summary>
+    internal static void Touch() => Interlocked.Exchange(ref _lastUseTicks, Environment.TickCount64);
+
+    /// <summary>等索引就绪（只在后台查询线程上调；超时就先返回空结果，下一拍再查）。</summary>
+    private static void WaitReady(int timeoutMs)
+    {
+        long until = Environment.TickCount64 + timeoutMs;
+        while (!Ready && Environment.TickCount64 < until) Thread.Sleep(15);
+    }
+
+    /// <summary>真正打开索引 + 后台建/校准（旧 Start 的主体）。</summary>
+    private static void StartCore()
+    {
+        try
+        {
             if (Interlocked.CompareExchange(ref _started, 1, 0) != 0) return;
-
-            /* 自检会构造大量测试数据，绝不能顺手把用户整块盘扫一遍。
-             * 自检里要验真实索引时显式调 PublishForTest（它只索引给定的一棵夹具树）。 */
-            if (IsSelfTestProcess()) { _status = "自检进程不建索引"; return; }
-
-            /* 诊断开关：CLP_NO_INDEX=1 时完全不碰索引（不打开、不扫、不提交）。
-             *
-             * 用途只有一个：把"索引在写"这个变量从现场里摘掉。
-             * 建索引/合并段是纯 CPU 的，一台机器上如果它正好在反复重建，
-             * 手势、滚动、别名全都会跟着卡 —— 排查时必须能一键关掉它，
-             * 否则永远分不清"是索引拖的"还是"功能本身坏了"。 */
-            if (Environment.GetEnvironmentVariable("CLP_NO_INDEX") == "1")
-            {
-                _status = "索引已禁用（CLP_NO_INDEX=1）";
-                CoreLog.Warn("CLP_NO_INDEX=1：本次运行不建索引、不挂监视，搜索只剩非索引来源");
-                return;
-            }
-
-            if (!TantivyApi.IsAvailable)
-            {
-                _status = "索引库不可用";
-                _problem = TantivyApi.StatusText;
-                CoreLog.Warn("文件索引未启动：" + TantivyApi.StatusText);
-                /* 只记日志不够：用户看到的现象是"搜文件没结果"，而日志在
-                 * InputPlus Data\logs 里，他不会去翻。这里给一条**一次性**的界面提示
-                 * （走的是既有的 Toast 出口，不新造窗口）。命令行 / 自检进程里
-                 * NotifySink 是 null，不弹东西。 */
-                NoticeOnce("文件搜索不可用：" + TantivyApi.StatusText
-                           + " · 设置 → 搜索 →「索引与后端」可查看状态");
-                return;
-            }
 
             string[] roots = QbarRoots.Compute();
             _roots = roots;
@@ -271,13 +432,16 @@ internal static class QbarIndex
             };
             thread.Start();
 
-            /* 正文索引与文件名索引同时启动，但**各跑各的**：正文那条可能抽 PDF 抽几十分钟，
-             * 绝不能让它挡住文件名搜索就绪。Start() 自己会判断开关/复用/重建。 */
-            ContentIndex.Start();
+            /* ★ v1.7.75：正文索引**不再跟着文件名索引一起启动**。
+             *
+             * 它是最大的一块常驻开销（写缓冲 + 191MB mmap + 抽正文的 CPU），
+             * 而用户大多数时候只按文件名搜。现在由 ContentIndex.EnsureAwake()
+             * 在"真的要查正文"或用户点「重建正文索引」时才打开。 */
         }
         catch (Exception ex)
         {
             CoreLog.Swallow(ex, "启动文件索引");
+            Interlocked.Exchange(ref _started, 0);
             _status = "索引启动失败";
             _problem = ex.Message;
         }
@@ -312,7 +476,10 @@ internal static class QbarIndex
             Interlocked.Exchange(ref _ready, 0);
             _status = "正在重建索引";
             _problem = "";
-            Start();
+            /* 用户点的重建 = 明确的需求：直接起 worker，不要走"按需上膛"那条路，
+             * 也不要睡启动那 15 秒。 */
+            Volatile.Write(ref _skipBootDelay, 1);
+            StartCore();
         }
         catch (Exception ex)
         {
@@ -383,17 +550,22 @@ internal static class QbarIndex
         Volatile.Write(ref _starting, 1);
         try
         {
-            /* ★ 启动后先让 15 秒。
+            /* ★ 启动后先让 15 秒 —— **只在开机自启那一轮让**。
              *
              * 索引起来就要吃 2~6 个核 + 10MB/s 磁盘（校准 + tantivy 段合并），
              * 而钩子、托盘、首屏、Qbar 都在启动那几秒初始化 —— 撞在一起用户的第一印象
              * 就是"这软件一开就卡"（2026-12-02 现场）。晚 15 秒开始，搜索晚 15 秒可用，
              * 但这 15 秒里前台是干净的。
              *
-             * 只让一次：_started 保证 Start() 每个进程只走一遍。 */
-            var tokenEarly = Volatile.Read(ref _cts)?.Token ?? CancellationToken.None;
-            for (int i = 0; i < 150 && !tokenEarly.IsCancellationRequested; i++) Thread.Sleep(100);
-            if (tokenEarly.IsCancellationRequested) { Volatile.Write(ref _starting, 0); return; }
+             * v1.7.75：用户点了搜索/重建时（_skipBootDelay=1）**一秒都不等** ——
+             * 他正等着结果，这时候让 15 秒等于"搜了没反应"。 */
+            bool demand = Interlocked.Exchange(ref _skipBootDelay, 0) == 1;
+            if (!demand)
+            {
+                var tokenEarly = Volatile.Read(ref _cts)?.Token ?? CancellationToken.None;
+                for (int i = 0; i < 150 && !tokenEarly.IsCancellationRequested; i++) Thread.Sleep(100);
+                if (tokenEarly.IsCancellationRequested) { Volatile.Write(ref _starting, 0); return; }
+            }
 
             var token = Volatile.Read(ref _cts)?.Token ?? CancellationToken.None;
             IndexState? state = ReadState();
@@ -457,13 +629,39 @@ internal static class QbarIndex
             if (reusable)
             {
                 /* 上次退出时可能有一批没提交的增量、以及**程序没运行期间**发生的增删：
-                 * 前者 watcher 补不了，后者更没有别人管。先跑一次目录快照 diff
+                 * 前者 watcher 补不了，后者更没有别人管。要跑一次目录快照 diff
                  * （只重扫 mtime/条数变过的目录一层），再挂 watcher 接住之后的实时变化。
-                 * 顺序不能反：先置就绪的话，界面会在"快照还没比完"的窗口里查到一个
-                 * 不完整的结果，而它看起来和"真的没有这个文件"一模一样。 */
-                CalibrateFromStamps(token);
+                 *
+                 * ★ v1.7.75：顺序反过来 —— **先挂 watcher + 置就绪，diff 放后台**。
+                 * 按需模式下索引是刚被一次搜索唤醒的，用户正等着结果；
+                 * 17 万个目录的 diff 实测要几十秒（冷缓存更久），挡在就绪前面
+                 * 等于"第一次搜文件 47 秒没结果"。先就绪再 diff 的代价只是
+                 * 这几十秒里"刚新增的文件"可能还没进索引，而 watcher 已经挂在
+                 * 用户目录上，新增会实时补进来；离线期间漏掉的那些由后台 diff 补。 */
                 StartWatchers(roots, token);
                 LoadStats("沿用已建好的索引");
+
+                var diffToken = token;
+                _ = System.Threading.Tasks.Task.Run(() =>
+                {
+                    try
+                    {
+                        /* ★ v1.7.79：**先让 60 秒**再做快照 diff。
+                         *
+                         * 现场（12-03 10:11）：按需唤醒后 6 秒内就开始跑 17 万目录的
+                         * 快照 diff + upsert，同一时刻键盘钩子漏了 37 颗物理按键 ——
+                         * 用户看到的是"刚点开搜索，键鼠失灵几秒"。
+                         * diff 不是紧急的事：watcher 已经挂上，新增会实时补；离线期间的
+                         * 变化晚一分钟补进去没人感觉得到，但和用户的第一下输入抢资源
+                         * 会直接毁掉手感。 */
+                        for (int i = 0; i < 60 && !diffToken.IsCancellationRequested; i++)
+                            Thread.Sleep(1000);
+                        if (!diffToken.IsCancellationRequested) CalibrateFromStamps(diffToken);
+                    }
+                    catch (OperationCanceledException) { }
+                    catch (Exception ex) { CoreLog.Swallow(ex, "后台快照 diff"); }
+                }, diffToken);
+
                 CalibrateLoop(generation, token);
                 return;
             }
@@ -947,10 +1145,20 @@ internal static class QbarIndex
     }
 
     /// <summary>删掉路径（watcher 报删除时用）。</summary>
-    internal static void Delete(IReadOnlyList<string> paths) => ApplyDelete(paths);
+    internal static void Delete(IReadOnlyList<string> paths)
+    {
+        Touch();
+        /* 休眠时不写：watcher 已经停了，这些路径会在下次唤醒的目录快照 diff 里补上。 */
+        if (Volatile.Read(ref _lazy) == 1 && Volatile.Read(ref _started) == 0) return;
+        ApplyDelete(paths);
+    }
 
-    /// <summary>写入/更新一批路径（watcher 报新建/改名时用）。</summary>
-    internal static void Upsert(IReadOnlyList<string> paths) => ApplyUpsert(paths);
+    internal static void Upsert(IReadOnlyList<string> paths)
+    {
+        Touch();
+        if (Volatile.Read(ref _lazy) == 1 && Volatile.Read(ref _started) == 0) return;
+        ApplyUpsert(paths);
+    }
 
     /// <summary>
     /// **唯一**的写入入口：给定一批路径 → 去重 → 收集文档 → 在**同一次** <see cref="WriteGate"/>
@@ -1211,14 +1419,35 @@ internal static class QbarIndex
 
     // ─────────────────────────── 查询 ───────────────────────────
 
+    /* ★ v1.7.75：查询入口统一先"唤醒"。
+     *
+     * 按需模式下索引在空闲时是关着的；用户一敲字就走这里：记一次使用时间，
+     * 没就绪就唤醒 + 最多等 1.2 秒。等待发生在**后台查询线程**上（Qbar 用 Task.Run
+     * 调这里），不会卡界面。等不到就先返回空 —— 下一拍（用户还在打字）索引已经打开，
+     * 结果自然出来，不会出现"永远搜不到"。
+     */
+    private static IndexSearchResult Query(Func<IndexSearchResult> run)
+    {
+        Touch();
+        if (!Ready)
+        {
+            EnsureAwake("search");
+            /* 冷打开一次要几秒（打开 300MB 索引 + 目录快照 diff）。等在这里的
+             * 是 Qbar 的后台查询线程，不是界面线程；等到了就能一次给出结果，
+             * 否则用户会看到"第一次搜没结果、再打一个字才出来"。 */
+            WaitReady(4_500);
+        }
+        return TantivyApi.IsAvailable ? run() : Unavailable();
+    }
+
     internal static IndexSearchResult Search(IndexQuery query, int limit)
-        => TantivyApi.IsAvailable ? TantivyApi.Search(query, limit) : Unavailable();
+        => Query(() => TantivyApi.Search(query, limit));
 
     internal static IndexSearchResult PinyinSearch(IndexQuery query, int limit)
-        => TantivyApi.IsAvailable ? TantivyApi.PinyinSearch(query, limit) : Unavailable();
+        => Query(() => TantivyApi.PinyinSearch(query, limit));
 
     internal static IndexSearchResult FuzzySearch(IndexQuery query, int limit)
-        => TantivyApi.IsAvailable ? TantivyApi.FuzzySearch(query, limit) : Unavailable();
+        => Query(() => TantivyApi.FuzzySearch(query, limit));
 
     private static IndexSearchResult Unavailable()
         => new() { Ok = false, Error = TantivyApi.StatusText };
@@ -1231,6 +1460,8 @@ internal static class QbarIndex
         Volatile.Write(ref _starting, 0);
         Interlocked.Exchange(ref _builtAtTicks, DateTime.Now.Ticks);
         Volatile.Write(ref _ready, 1);
+        Volatile.Write(ref _awake, 1);       // 按需模式：从这一刻起算"醒着"
+        Touch();
         SetStatusFromCounts(status);
     }
 
@@ -1244,6 +1475,7 @@ internal static class QbarIndex
             Interlocked.Exchange(ref _dirs, stats.Dirs);
             Interlocked.Exchange(ref _indexBytes, stats.Bytes);
             if (!commit) Volatile.Write(ref _ready, stats.Files > 0 ? 1 : 0);
+            MaybeSuggestCompact(stats);
         }
     }
 
@@ -1270,6 +1502,31 @@ internal static class QbarIndex
         if (Interlocked.Exchange(ref _noticeShown, 1) != 0) return;
         try { NotifySink?.Invoke(message); }
         catch (Exception ex) { CoreLog.Swallow(ex, "提示文件索引不可用"); }
+    }
+
+    private static int _compactHintShown;
+
+    /// <summary>
+    /// 「索引可压缩」提示（T3，2026-12-03）。
+    ///
+    /// 背景：删掉的文档只有段合并才会真正从磁盘上消失，而本项目为了避开合并内存爆掉，
+    /// 把 `del_docs_ratio_before_merge` 留在 1.0（不按删除比例触发合并）。
+    /// 两者叠加就是"删了很多文件，索引目录一点也不变小"，用户完全看不出来 ——
+    /// 索引层不告诉界面，界面就没有任何话可讲。
+    ///
+    /// 现在 `ipidx_stats` 直接给 `deleted` / `live_percent`，这里只在"删除占比够高、
+    /// 绝对量也够多"时提示一次（不是每次启动都弹）。
+    /// </summary>
+    private static void MaybeSuggestCompact(IndexStats stats)
+    {
+        if (!stats.Ok || !stats.ShouldSuggestCompact) return;
+        if (Interlocked.Exchange(ref _compactHintShown, 1) != 0) return;
+
+        string message = $"文件索引里有 {stats.Deleted:N0} 条已删除记录（存活 {stats.LivePercent}%），"
+                       + $"占用 {stats.Bytes / 1024.0 / 1024.0:0} MB。可在设置里重建索引来释放空间。";
+        CoreLog.Info("[索引] " + message);
+        try { NotifySink?.Invoke(message); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "提示索引可压缩"); }
     }
 
     /// <summary>查询诊断用的一行摘要。</summary>
@@ -1696,12 +1953,23 @@ internal static class QbarIndex
             }
             catch (OperationCanceledException) { }
 
-            /* ② 一个根整个没了，它下面的逐目录 diff 全都没有意义 → 该根整体重扫。 */
+            /* ② 一个根整个没了，它下面的逐目录 diff 全都没有意义 → 该根整体重扫。
+             *
+             * ★ v1.7.75 修：以前是"只要这个根下面有**任何**一个目录不在，
+             * 就把整根标成重扫"。而 17 万个目录的快照里，临时目录、卸载的虚拟盘、
+             * 云占位目录随时会少几个 —— 于是**每次启动**都判定 C:\ 与 D:\ 整根重扫：
+             * 双双全盘扫一遍（40 秒、峰值 537MB、几个核），用户看到的"一开机就卡、
+             * 内存几百兆"有一半来自这里。
+             * 现在只有**根本身**不存在才算"整根没了"；某个子目录消失是日常，
+             * 交给 6 小时校准慢慢收。 */
             var rescanRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string gone in missingDirs)
             {
                 string root = RootOf(gone, roots);
-                if (root.Length > 0) rescanRoots.Add(root);
+                if (root.Length == 0) continue;
+                if (!string.Equals(gone.TrimEnd('\\'), root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                    continue;
+                rescanRoots.Add(root);
             }
 
             /* ③ 变化目录 → 一层 upsert。新出现的子目录继续走一层（"递归点"）。 */

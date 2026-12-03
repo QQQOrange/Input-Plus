@@ -156,6 +156,34 @@ public static partial class SelfTest
         CheckEqual("跨度：删除数 == 触发词长度", m1?.ConsumedLength ?? -1, 5);
         Check("跨度：命中的就是那一条", ReferenceEquals(m1?.Snippet, one[0]));
 
+        /* ①b 「触发的符号没被一起删掉」的两个前提，钉在这里：
+         *
+         *  (a) 触发词**必须**以非字母数字开头（`IsValidTrigger`）。所以符号一定在
+         *      触发词里面，ConsumedLength 天然包含它 —— 不需要"额外多删一个符号"；
+         *  (b) 那个符号之所以会留下来，是因为回删**从后往前**，前面一两个被输入法/
+         *      Chromium 吃掉了。老的自愈只认**后缀**（`mail`/`ail`/`il`），
+         *      而残留下来的一定是触发词的**前缀部**（`;`/`;m`/`;ma`），永远对不上。
+         *
+         * 下面这组就是 b 的判据（2026-12-03 新增的那条补删路径）。
+         */
+        Check("别名：裸触发词不合法（符号必须在触发词里）",
+            !SnippetMatcher.IsValidTrigger("mail"));
+        Check("别名：带符号的触发词合法",
+            SnippetMatcher.IsValidTrigger(";mail"));
+
+        CheckEqual("残留：尾巴只有符号 → 认出 1 字（;）",
+            HotkeyEngine.TrailingTriggerHeadLength(";", ";mail"), 1);
+        CheckEqual("残留：前面还有正文 → 仍认出符号",
+            HotkeyEngine.TrailingTriggerHeadLength("hello;", ";mail"), 1);
+        CheckEqual("残留：符号 + 两个字母 → 认出 3 字（;ma）",
+            HotkeyEngine.TrailingTriggerHeadLength("x;ma", ";mail"), 3);
+        CheckEqual("残留：整串都在 → 交给后缀那条，这里返回 0",
+            HotkeyEngine.TrailingTriggerHeadLength(";mail", ";mail"), 0);
+        CheckEqual("残留：没有残留 → 0",
+            HotkeyEngine.TrailingTriggerHeadLength("hello", ";mail"), 0);
+        CheckEqual("残留：后缀那条仍然按原样认（整串 5 字）",
+            HotkeyEngine.TrailingTriggerLength(";mail", ";mail"), 5);
+
         // ② 最长优先：;m 与 ;mail 并存时命中长的
         var two = new List<Snippet>
         {
@@ -169,7 +197,9 @@ public static partial class SelfTest
         // ③ 词边界：前面紧挨着字母/数字就不算（"my;mail" 是词中间）
         Check("跨度：abc;mail 不命中（词边界）", SnippetMatcher.MatchSpan(one, "abc;mail", "") == null);
 
-        // ④ 大小写敏感：;Mail 与 ;mail 各自精确命中
+        /* ④ 大小写：2026-12-03 起匹配层不敏感（`;IPDV` 能触发 `;ipdv`），
+         *    但"同长取精确大小写"这条取舍保证两条并存时各自仍然精确可达。
+         *    完整判据见 SelfTest.Alias.cs 的 TestAliasCase。 */
         var cases = new List<Snippet>
         {
             new() { Trigger = ";Mail", Text = "大写" },
@@ -250,6 +280,28 @@ public static partial class SelfTest
             HotkeyEngine.DecideComposingDeletes(
                 cancelledComposition: true, compositionGone: true, committedChars: 0,
                 compositionChars: 2, consumedLength: 5, prefixChars: 2), 2);
+
+        /* ★ 2026-12-03（QA 回归发现）：`committedChars` 来自**整段控件文本**的长度差，
+         * 前台自己改了文本（回显 / 状态栏 / 自动补全）就能是十几 ——
+         * `DecideComposingDeletes` 是"按事实算"，**本身不设上界**（语义不变，QA 的探针口径）；
+         * 上界由调用方的 `CapComposingDeletes` 兜，两层分开写才看得清谁在兜谁。
+         *
+         * ★ 2026-12-03（第二次返工）：上界从 `consumed + 1` 收紧到 **`consumed`**。
+         * 那个 +1 原本是留给"漏到前台的触发空格"的，而那颗空格现在是**预装吞掉**的
+         * （见 HotkeyEngine.SpaceArm.cs），没有任何东西可以为多删一个字符辩护。
+         * `committed` 里若混进了"催提交"那颗空格的字符，宁可少删一个、留一个空格。 */
+        CheckEqual("组字回删：纯函数本身照实算（committed=12 → 13）",
+            HotkeyEngine.DecideComposingDeletes(
+                cancelledComposition: false, compositionGone: true, committedChars: 12,
+                compositionChars: 4, consumedLength: 5, prefixChars: 1), 13);
+        CheckEqual("组字回删：调用方上界把 13 截到 consumed = 5（不再有 +1）",
+            HotkeyEngine.CapComposingDeletes(13, 5), 5);
+        CheckEqual("组字回删：正常提交数不受上界影响（5）",
+            HotkeyEngine.CapComposingDeletes(5, 5), 5);
+        CheckEqual("组字回删：取消组字只删前缀（1）不会被上界夹坏",
+            HotkeyEngine.CapComposingDeletes(1, 5), 1);
+        CheckEqual("组字回删：上界就是触发词长度 + MaxDeletesOverConsumed",
+            HotkeyEngine.CapComposingDeletes(int.MaxValue, 5), 5 + HotkeyEngine.MaxDeletesOverConsumed);
 
         /* ① 没有别名时：一个按键都不该去读控件文本（R4 的"零开销"）。
          *    用引擎自己的计数器观察 —— 空配置下连探针都不该走。 */

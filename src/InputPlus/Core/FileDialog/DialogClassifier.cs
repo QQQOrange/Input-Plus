@@ -97,12 +97,27 @@ public static class DialogClassifier
 
             // c) 文件夹选择对话框：ShellNameSpace Control 或 SysTreeView32。
             //    注意 SHBrowseForFolder 的树是 SysTreeView32；新版文件夹选择器是 ShellNameSpace。
+            //
+            //    ★ 2026-12-03 收紧：光有导航树**不算**，必须同时有一个可见的确认按钮。
+            //    现场：geek64.exe 1.5.3.170 的「正在扫描残留…／未发现残留痕迹。」是 #32770，
+            //    自带一个 SysTreeView32 用来列残留项，于是被这条判据当成文件夹选择器挂了浮层。
+            //    实测两个真家族都带 IDOK：
+            //      SHBrowseForFolder  = SysTreeView32 id=0x0064 + Button id=1「确定」+ Button id=2「取消」
+            //      Vista 选择文件夹    = DirectUIHWND + Static 0x0442「文件夹:」+ Button id=1「选择文件夹」
+            //    而 Geek 这个框 = SysTreeView32 id=0x0472 + Button id=3「完成」(隐藏) + Button 0x04C7「关闭」。
             if (DialogProbe.HasClass(children, "ShellNameSpace Control", "SysTreeView32"))
             {
                 string which = DialogProbe.HasClass(children, "ShellNameSpace Control")
                     ? "ShellNameSpace Control" : "SysTreeView32";
+
+                if (!HasConfirmButton(children))
+                {
+                    return new DialogClassification(DialogKind.Unknown, DialogFamily.Unknown,
+                        $"#32770 且含 {which} 但没有确认按钮（扫描/结果框之类，不是文件夹选择器，不挂浮层）");
+                }
+
                 return new DialogClassification(DialogKind.FolderDialog, DialogFamily.FolderPicker,
-                    $"#32770 且含 {which}（文件夹选择对话框）");
+                    $"#32770 且含 {which} + 确认按钮（文件夹选择对话框）");
             }
         }
 
@@ -118,6 +133,32 @@ public static class DialogClassifier
         }
 
         return DialogClassification.Unknown with { Reason = $"类名 {className} 未命中任何判据" };
+    }
+
+    /// <summary>
+    /// 文件夹选择器的「确认」按钮：IDOK(1) 优先，文本兜底。
+    ///
+    /// 为什么要文本兜底：控件 id 有时会被模板改写（自检里就有 id=0 的合成样本），
+    /// 而反过来"某些消息框的按钮 id 恰好是 1"这种极端情况由 Visible 再挡一层。
+    /// 中键那条路径不读文本（见 MiddleMenuSurfaces.IsFileDialogWindow），
+    /// 所以它只靠 id —— 那边必须把真实 ControlId 传进来，否则这个判据恒为 false。
+    /// </summary>
+    private static bool HasConfirmButton(IReadOnlyList<DialogChild> children)
+    {
+        foreach (DialogChild c in children)
+        {
+            if (!c.Visible) continue;
+            if (!string.Equals(c.ClassName, "Button", StringComparison.OrdinalIgnoreCase)) continue;
+
+            if (c.ControlId == 1) return true;      // IDOK
+
+            string text = (c.Text ?? "").Replace("&", "").Trim();
+            if (text.Length == 0) continue;
+            if (text.Contains("确定") || text.Contains("选择文件夹")) return true;
+            if (text.Equals("OK", StringComparison.OrdinalIgnoreCase)) return true;
+            if (text.Contains("Select Folder", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
     }
 }
 

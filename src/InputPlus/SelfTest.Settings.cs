@@ -968,9 +968,19 @@ public static partial class SelfTest
          *
          * 所以这里再加一道闸门：隔离哪怕只被改坏一次，也宁可少跑两条用例，
          * 绝不能把用户配置写成空壳。 */
-        if (!AppPaths.DataDirIsRedirected)
+        /* ★ 2026-12-03：判据从 DataDirIsRedirected 收紧到 DataDirIsSelfTest。
+         *
+         * Redirected = 自检目录 **或** 用户用 INPUTPLUS_DATA 显式指到别处。
+         * 后一种情况是**真目录**（便携版用户就是这么用的），在这里跑
+         * "把 settings.json 写成空壳再读回来"的破坏性用例，等于拿用户的真实配置
+         * 做实验 —— 和 2026-11-17 那次事故是同一个形状。
+         * 只有"进程自己临时造的一次性目录"才允许跑。 */
+        if (!AppPaths.DataDirIsSelfTest)
         {
-            Check("设置破坏性用例没有在真实数据目录里跑", false,
+            /* ★ 2026-12-03（QA 回归发现）：这里以前用 `Check(..., false, ...)` 表达"跳过"，
+             * 于是带 `INPUTPLUS_DATA` 跑 `--only=Settings` 会得到 21/1、进程 rc=1。
+             * 闸门拦住破坏性用例是**设计目的**，不是缺陷 —— 记成失败会让部署门误红。 */
+            Skip("设置破坏性用例没有在真实数据目录里跑",
                 "数据目录未隔离：" + AppPaths.DataDir + "；已跳过（否则会把用户配置写成空壳）");
             return;
         }

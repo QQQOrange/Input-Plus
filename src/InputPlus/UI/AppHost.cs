@@ -469,6 +469,16 @@ public sealed partial class AppHost : IDisposable
         ResetIncompleteCustomKeys();
         if (ClearStaleNotes(Settings) > 0) SettingsStore.RequestSave(Settings);
 
+        /* 合并重复手势（同签名 + 形状 ≤2%），保留使用次数最多的那条。
+         *
+         * "设置就绪"就在这里：比它更早（构造函数里）界面还没起来、提示弹不出去；
+         * 比它更晚（GestureService 的 ApplicationIdle 初始化）就得等一个空闲轮，
+         * 而那一轮之前用户可能已经画了一笔、撞上"命中列表靠前那条"的老问题。
+         *
+         * 只在真删了东西时保存 + 弹一条提示；没有重复项时这一步什么都不做
+         * （见 MergeDuplicateGestures）。 */
+        MergeDuplicateGestures("启动");
+
         /* 前缀符号改成"只认一个"之后，老配置（;mail 之类）要自动迁就一下。 */
         if (InferSnippetPrefix(Settings) is char inferred)
         {
@@ -508,15 +518,16 @@ public sealed partial class AppHost : IDisposable
             try { FileDialogBar.Start(); }
             catch (Exception ex) { CoreLog.Swallow(ex, "启动文件对话框浮层"); }
 
-            /* 浮层预热：启动空闲时把窗口建好、离屏显示一次再藏起来。
-             * 这样第一遇到对话框时不再承担 XAML/模板/首次布局的成本 ——
-             * 那是冷启动"对话框出来了、浮条要等一会儿才冒出来"的主因。
-             * ApplicationIdle 优先级、失败只记日志，不挡启动。 */
-            _dispatcher.BeginInvoke(new Action(() =>
-            {
-                try { FileDialogBar.WarmUp(); }
-                catch (Exception ex) { CoreLog.Swallow(ex, "预热文件对话框浮层"); }
-            }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            /* ★ 2026-12-03：**不再开机预热文件对话框浮层**（v1.7.82）。
+             *
+             * 预热（建窗 → Show → UpdateLayout → Hide）能让第一个对话框的浮条
+             * 少等 30–50 ms，但它会把"本进程第一次中文字体/字形布局"这件事
+             * 提前到开机时付掉：实测提交 +54 MB、专用工作集 +37 MB，而多数用户
+             * 可能一整天都不打开一次文件对话框。
+             *
+             * 现在由 FileDialogBarService 按需建窗（首次对话框出现时），
+             * 并在收起 2 分钟后自动关窗回收（见该服务的 BarIdleTimeout）。
+             * 功能与外观不变，只是把成本从"开机预付"改成"用到才付、不用就还"。 */
 
             /* 建议采集同样是"后台线程 + 懒加载"：Start() 立刻返回，
              * 首屏靠缓存，第一次真采集在后台跑完再发 Changed。 */
@@ -545,10 +556,26 @@ public sealed partial class AppHost : IDisposable
                 string held = Core.Input.InputSafety.DescribeHeld();
                 Core.Input.InputSafety.ReleaseAll();
                 if (held.Length > 0) CoreLog.Warn($"启动善后：补发抬起 {held}");
+
+                /* G5（2026-12-03）：引擎的鼠标钩子这会儿已经装好了 ——
+                 * 把手势服务自建的那条换掉（本机模式下两条 WH_MOUSE_LL 是重复的）。
+                 * 切换成功要把平滑滚动重新挂到新钩子上，否则它还订阅着已销毁的那条。 */
+                if (Gestures.TryShareEngineMouseHook())
+                {
+                    Scroll.Attach(Gestures.Hook);
+                }
             }
             catch (Exception ex) { CoreLog.Swallow(ex, "启动善后"); }
         };
         if (!headless) healTimer.Start();
+
+        /* K3：锁屏 / 切换用户 / 睡眠唤醒之后复位修饰键。
+         * 那段时间钩子不在链上，"Ctrl 按着"这一位没人清 —— 回来就是"Ctrl 粘住"。 */
+        if (!headless)
+        {
+            try { Core.Input.InputSafety.InstallSessionWatch(); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "安装会话事件监听"); }
+        }
 
         /* 管理员模式：把"走哪条注入路线"写进日志，并且**只提示一次**边界在哪里。
          * 提示标记落在数据目录（elevation-hint.txt），所以要换回普通权限之前

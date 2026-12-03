@@ -202,9 +202,14 @@ internal sealed class HookEngine : IDisposable
 
 	private void HookThreadMain()
 	{
+		/* 自己这条线程的 id。收尾时要用它判断「字段里那份状态现在还是不是我的」——
+		 * 看门狗重装会起一条**新**钩子线程并立刻接管 _hookThreadId/_kbHook/_msHook，
+		 * 而旧线程这时往往还卡在 GetMessageW 里（见下面收尾段的注释）。 */
+		uint myTid = 0;
 		try
 		{
-			_hookThreadId = Native.GetCurrentThreadId();
+			myTid = Native.GetCurrentThreadId();
+			_hookThreadId = myTid;
 			Native.PeekMessageW(out var _, IntPtr.Zero, 0u, 0u, 0u);
 			nint moduleHandleW = Native.GetModuleHandleW(null);
 			if (_kbHook == IntPtr.Zero)
@@ -243,16 +248,42 @@ internal sealed class HookEngine : IDisposable
 					ApplyMouseWanted();
 				}
 			}
-			HookProbe.W("钩子线程结束（_hookQuit=" + _hookQuit + "）");
-			/* 线程要退出了：把所有「看起来还装着」的状态清干净。
-			 * 不清的话 Install() 和看门狗都会拿这个非零句柄当成「一切正常」。
-			 * _hookThreadId 尤其要清 —— 线程 id 会被系统复用，留着它会让后续
-			 * PostThreadMessage 投到一个毫不相干的线程上。 */
-			_hookQuit = true;
-			_hookThreadId = 0;
-			_kbHook = IntPtr.Zero;
-			_msHook = IntPtr.Zero;
-			Log.Error("按住拖拽：钩子线程已退出（GetMessageW 返回 ≤0），钩子全部失效，等待看门狗重建");
+			HookProbe.W("钩子线程结束（_hookQuit=" + _hookQuit + " myTid=" + myTid + " curTid=" + _hookThreadId + "）");
+			/* 收尾：只清「仍然属于自己」的那一份状态。
+			 *
+			 * 2026-12-03 定位（看门狗救过一次之后钩子全死、只能再等下一轮）：
+			 * Reinstall() 的顺序是 Uninstall()（发 WM_QUIT）→ Install()（起新线程，
+			 * 把 _hookQuit 置回 false、装上新的 _kbHook）。旧线程这时才从 GetMessageW
+			 * 返回，走到这段收尾就会
+			 *   ① 把 _hookQuit 写成 true —— 新线程 `while (!_hookQuit)` 当场为假，
+			 *      收到第一条消息就退出（连事件都没来得及收）；
+			 *   ② 把 _hookThreadId / _kbHook / _msHook 清零 —— 那是**新线程**的句柄与 id。
+			 * Install() 返回时 KeyboardInstalled 已经是 false，看门狗判定"仍然失败"，
+			 * 用户看到的就是「按住拖拽用着用着彻底没反应，只有重启才好」。
+			 *
+			 * 判据用线程 id：字段里的 id 一旦不是自己，说明接替者已经上线，一个字节都别碰。
+			 * 线程 id 在旧线程还活着时不会被系统复用，所以这个比较是可靠的。 */
+			if (_hookThreadId == myTid)
+			{
+				_hookQuit = true;
+				_hookThreadId = 0;
+				_kbHook = IntPtr.Zero;
+				_msHook = IntPtr.Zero;
+				Log.Error("按住拖拽：钩子线程已退出（GetMessageW 返回 ≤0），钩子全部失效，等待看门狗重建");
+			}
+			else if (_hookThreadId != 0)
+			{
+				/* 接替线程已上线：旗子和句柄都归它管。留一行痕迹，
+				 * 下次从 holddrag.log 里能分清"这次退出是重装导致的"和"钩子真掉了"。 */
+				HookProbe.W("钩子线程退出时已有接替线程（curTid=" + _hookThreadId + "），保留新线程的句柄与旗子");
+				Log.Info("按住拖拽：旧钩子线程退出（已有接替线程 " + _hookThreadId + "），保留新线程状态");
+			}
+			else
+			{
+				/* 正常的卸载/退出：Uninstall() 已经把句柄与 id 清干净，没有接替者，
+				 * 也没有需要保护的状态。这里只留一行痕迹，不重复报"钩子全部失效"。 */
+				HookProbe.W("钩子线程退出（已被 Uninstall 清理，无接替线程）");
+			}
 		}
 		catch (Exception ex)
 		{

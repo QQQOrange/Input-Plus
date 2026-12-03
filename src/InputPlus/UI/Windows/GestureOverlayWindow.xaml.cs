@@ -334,20 +334,6 @@ public sealed partial class GestureOverlayWindow : Window
     }
 
     /// <summary>
-    /// 预热：把窗口真正建出来、上一次屏，再藏回去。
-    ///
-    /// 为什么要有：<c>Show()</c> 要建 HWND + 首次布局合成，实测 30ms 上下；
-    /// 这笔钱以前是在"右键按下、第一笔手势已经开始了"的那一刻付的 ——
-    /// 手快的时候整条轨迹都画在还没上屏的窗口里，看起来就是"滑了没显示"。
-    /// 服务启动时在空闲优先级调一次，之后每笔起手只剩 SetWindowPos。
-    /// </summary>
-    public void WarmUp()
-    {
-        ShowPassive();
-        Hide();
-    }
-
-    /// <summary>
     /// 收一个轨迹点（物理像素）。顺序照 <c>A/U.cs</c> + <c>B/X.cs:112-119</c>：
     /// 先按 20px 最小距离进模型（不够近就丢掉），再按 16ms 节流重绘。
     /// 8ms 轮询下每个点都重建几何会把 UI 线程喂满，节流后画面看不出差别。
@@ -622,12 +608,32 @@ public sealed partial class GestureOverlayWindow : Window
          * 关掉、WarmUp、异常收尾），这里强制重画一次，让新的一帧尽快盖上去。 */
         if (wasHidden) Root.InvalidateVisual();
 
-        // 每次显示都重新压到最上层：别的程序可能刚好也置顶了。
+        /* G3（2026-12-03）：**只在真的被压下去之后才重新置顶**。
+         *
+         * 以前每调一次就 `SetWindowPos(HWND_TOPMOST)`，而绘制期间这条路径
+         * 每 200ms 走一次、标签一变又走一次 —— 一次 `SetWindowPos` 会让 DWM
+         * 重排整个 topmost 层并可能触发一帧额外合成，在 4K 上不算便宜。
+         * 现在：距上次置顶不到 300ms 直接跳过；另外先问一句"我们还在最前面吗"
+         * （`GetWindow(GW_HWNDPREV)` 为空 = 已经是 topmost 里的第一个），
+         * 是就不用动。被别的置顶窗压下去时下一次调用会立刻纠正。 */
         var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd != IntPtr.Zero)
-            SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0,
-                0x0001 | 0x0002 | 0x0010); // NOSIZE | NOMOVE | NOACTIVATE
+        if (hwnd == IntPtr.Zero) return;
+
+        long now = Environment.TickCount64;
+        bool covered = GetWindow(hwnd, GW_HWNDPREV) != IntPtr.Zero;
+        if (!wasHidden && !covered && now - _lastRaiseAt < 300) return;
+        _lastRaiseAt = now;
+
+        SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0,
+            0x0001 | 0x0002 | 0x0010); // NOSIZE | NOMOVE | NOACTIVATE
     }
+
+    /// <summary>上一次把覆盖层压到最前面的时刻（G3 的节流用）。</summary>
+    private long _lastRaiseAt;
+
+    private const int GW_HWNDPREV = 3;
+
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hWnd, int uCmd);
 
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);

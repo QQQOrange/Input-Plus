@@ -363,6 +363,17 @@ internal static class FavoriteResolver
            && url.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// 真正能算"网页"的地址：只有 http/https。
+    ///
+    /// Electron 应用的地址是 `file:///…/app.asar/…`、开发工具是 `devtools://`，
+    /// 还有 `chrome://` / `edge://` / `about:blank` —— 这些都不能当收藏目标。
+    /// </summary>
+    internal static bool IsWebUrl(string? url)
+        => !string.IsNullOrWhiteSpace(url)
+           && (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+               || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
     /// "它打开的那个文件" → 草稿。备注就是文件名，关键字按文件名规则推导，
     /// 图标用文件自己的 shell 图标 —— 和固定项里其它文件条目完全一致。
     /// </summary>
@@ -387,14 +398,41 @@ internal static class FavoriteResolver
         string? url = BrowserPageProbe.ReadUrl(target.Root != IntPtr.Zero ? target.Root : target.Hwnd);
         string title = CleanPageTitle(target.WindowTitle, target.ProcessName);
 
+        /* ★ v1.7.76：**Electron / 本机壳不是网页**。
+         *
+         * 现场：DeepSeekHarness 是 Electron（窗口类 Chrome_WidgetWin_1），被判成浏览器；
+         * 它的"地址"要么读不到，要么是 `file:///…/app.asar/…` / `devtools://`。
+         * 用户点星标想收藏的是**这个程序**，结果对话框给了一个空网址让他手填，
+         * 或者收了一条点开就报错的 file:// 链接。
+         * 判据按优先级表本来就写着"不是网页 → 收这个程序"（见 FavoriteResolver 的头注释），
+         * 这里只是把它真正执行：**只有 http/https 才算网页**，其余一律退回"程序"，
+         * 拿到 exe 才收程序；连 exe 都没有（提权窗口）才保留原来的手填网址。 */
+        if (!IsWebUrl(url))
+        {
+            FavoriteDraft app = ResolveApplication(target, taken);
+            if (app.Target.Length > 0)
+            {
+                app.Status = Loc.T("这个窗口不是网页（Electron/本机程序），已按「程序」收藏它自己。");
+                CoreLog.Info($"[收藏] Browser→Application 回退：url={(url ?? "(空)")} exe={target.ExePath}");
+                return app;
+            }
+        }
+
         if (string.IsNullOrWhiteSpace(url))
         {
             /* 读不到就留空让用户粘贴 —— 硬猜一个域名比空着更糟。 */
-            string fallbackKey = FavoriteKeywords.FromName(title);
+            /* 标题也可能读不到（Electron / 无边框窗口）。这时用 exe 名兜底，
+             * 保证对话框里至少有一个可识别的名字，而不是一片空白。 */
+            string titleOrApp = !string.IsNullOrWhiteSpace(title)
+                ? title.Trim()
+                : (!string.IsNullOrWhiteSpace(target.ProcessName)
+                    ? Path.GetFileNameWithoutExtension(target.ProcessName)
+                    : Loc.T("当前页面"));
+            string fallbackKey = FavoriteKeywords.FromName(titleOrApp);
             return new FavoriteDraft
             {
                 Source = FavoriteSource.Browser,
-                Comment = title,
+                Comment = titleOrApp,
                 Keyword = FavoriteKeywords.Unique(fallbackKey, taken),
                 FallbackKeyword = fallbackKey,
                 Status = Loc.T("没能读到当前网页地址（浏览器没开无障碍接口？），请手动粘贴网址。"),
@@ -481,11 +519,22 @@ internal static class FavoriteResolver
         string exe = (target.ExePath ?? "").Trim();
         if (exe.Length == 0 || !File.Exists(exe))
         {
+            /* 拿不到 exe（提权窗口 / 进程已退出）时，也**不能交一张全空的表**：
+             * 现场（12-03 WorkBuddy 里点星标）用户看到的就是"对话框里什么都没有"，
+             * 因为 exe 读不到 + 窗口标题是空的（Electron 无边框窗口标题常为空）。
+             * 依次退：窗口标题 → 进程名 → 一句明确的占位；关键字同样退两级。 */
+            string fallbackName = !string.IsNullOrWhiteSpace(target.WindowTitle)
+                ? target.WindowTitle.Trim()
+                : (!string.IsNullOrWhiteSpace(target.ProcessName)
+                    ? Path.GetFileNameWithoutExtension(target.ProcessName)
+                    : Loc.T("未知程序"));
+
             return new FavoriteDraft
             {
                 Source = FavoriteSource.Application,
-                Comment = string.IsNullOrWhiteSpace(target.WindowTitle) ? target.ProcessName : target.WindowTitle,
-                Keyword = FavoriteKeywords.Unique(FavoriteKeywords.FromName(target.ProcessName), taken),
+                Comment = fallbackName,
+                Keyword = FavoriteKeywords.Unique(FavoriteKeywords.FromName(fallbackName), taken),
+                FallbackKeyword = FavoriteKeywords.FromName(fallbackName),
                 Status = Loc.T("拿不到这个程序的 exe 路径（提权窗口？），请手动填写。"),
             };
         }

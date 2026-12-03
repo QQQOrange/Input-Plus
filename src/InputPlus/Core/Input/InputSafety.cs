@@ -143,6 +143,66 @@ public static class InputSafety
 
     private static long _lastHealLogAt;
 
+    /* ── 会话切换 / 锁屏 / 睡眠恢复时的修饰键复位（K3，2026-12-03）──────
+     *
+     * 现场：Win+L 锁屏再解锁、或者切换用户回来之后，偶尔"Ctrl 像是一直按着"
+     * （点击变多选、拖拽变成复制）。根因是钩子在那段时间里收不到抬起事件：
+     * 安全桌面（UAC / 锁屏）和会话切换期间，低级钩子根本不在链上，
+     * 而 `PHYS_MODS` 里"Ctrl 按着"这一位是**我们自己记的**，没人来清。
+     *
+     * AutoHotkey 在 `hook.cpp:1926-1982` 对 Win+L 与 Ctrl+Alt+Del 各做了一次
+     * `ResetHook(true)`，正是这个道理。这里用 `SystemEvents` 的两条事件覆盖得更全：
+     *   · SessionSwitch（锁屏/解锁/切换用户/远程连接）；
+     *   · PowerModeChanged(Resume)（睡眠唤醒 —— 唤醒后钩子通常已被系统摘掉）。
+     * 两条都只做一件事：把"系统认为按着但我们没收到抬起"的键补发抬起，
+     * 并清掉原生侧记录的物理修饰键状态。
+     */
+    private static int _sessionWatchInstalled;
+
+    /// <summary>装上会话/电源事件的监听（幂等；没有界面的事件循环时静默跳过）。</summary>
+    public static void InstallSessionWatch()
+    {
+        if (Interlocked.Exchange(ref _sessionWatchInstalled, 1) != 0) return;
+        try
+        {
+            Microsoft.Win32.SystemEvents.SessionSwitch += (_, e) =>
+            {
+                try
+                {
+                    CoreLog.Info($"[输入] 会话切换（{e.Reason}）→ 复位修饰键与按下状态");
+                    ResetAfterSessionChange("会话切换");
+                }
+                catch (Exception ex) { CoreLog.Swallow(ex, "会话切换复位"); }
+            };
+            Microsoft.Win32.SystemEvents.PowerModeChanged += (_, e) =>
+            {
+                if (e.Mode != Microsoft.Win32.PowerModes.Resume) return;
+                try
+                {
+                    CoreLog.Info("[输入] 系统从睡眠唤醒 → 复位修饰键与按下状态");
+                    ResetAfterSessionChange("睡眠唤醒");
+                }
+                catch (Exception ex) { CoreLog.Swallow(ex, "唤醒复位"); }
+            };
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "安装会话事件监听");
+        }
+    }
+
+    /// <summary>
+    /// 复位：补发所有"系统认为按着"的抬起 + 清原生侧的物理修饰键表。
+    ///
+    /// 两件事都要做：补发解决"前台程序以为键还按着"；清表解决"我们自己以为按着"
+    /// ——后者会让下一次吞键表按错的修饰键状态去查（典型表现是层里的单键绑定失灵）。
+    /// </summary>
+    public static void ResetAfterSessionChange(string reason)
+    {
+        try { ReleaseAll(); } catch (Exception ex) { CoreLog.Swallow(ex, reason + "：补发抬起"); }
+        try { NativeHook.ReleaseModifiersNow(); } catch (Exception ex) { CoreLog.Swallow(ex, reason + "：清原生修饰键"); }
+    }
+
     /// <summary>当前物理上是否真的按着（用于巡检判断）。</summary>
     public static bool IsDown(int vk)
     {

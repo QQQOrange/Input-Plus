@@ -360,6 +360,13 @@ public sealed partial class HotkeyEngine : IDisposable
     /// </summary>
     private void ResetTriggerState(string reason)
     {
+        /* ★ 2026-12-03（v2）：**先撤掉预装吞空格**，而且必须放在下面那个早退之前。
+         *
+         * 这个方法被"暂停 / 挂起 / 钩子重装 / 钩子失效"这些路径调用，而它的第一段
+         * 会在"没有触发键会话"时直接 return —— 预装的状态跟触发键会话毫无关系，
+         * 漏在早退后面就等于"暂停了却还留着吞空格的表"，用户按空格毫无反应。 */
+        DisarmSnippetSpace("引擎状态复位：" + reason);
+
         /* 没有触发键会话时也要往下走 —— 只要还有"改键欠账"。
          *
          * 场景：用户按住被改键的 Ctrl（引擎已经把目标键 Alt 按下去了），
@@ -428,6 +435,21 @@ public sealed partial class HotkeyEngine : IDisposable
 
     /// <summary>外部强制丢弃当前触发键会话（钩子失效、恢复后调用）。</summary>
     public void ResetForRecovery(string reason) => ResetTriggerState(reason);
+
+    /// <summary>
+    /// 弹出型交互（收藏对话框）接管键鼠：把触发键会话**整个清掉**，而不是暂停。
+    ///
+    /// 为什么必须"清掉"而不是像菜单那样"暂停再恢复"：
+    ///   附加菜单可以按住触发键继续用（层是它的正常语义），而收藏是一个**模态对话框** ——
+    ///   它拿到的是独立焦点，用户在里面的每一次点击/输入都属于对话框，不属于层。
+    ///   如果这时层还挂着，它会把"没绑定的键一律吞掉"这条规则继续施加到鼠标左键上：
+    ///   表现为点了星标之后**左右键几秒内没反应**（直到用户松开触发键、或层被 30 秒
+    ///   空闲看门狗踢掉）。这条链路的入口见 GestureService.OnMiddleMenuClosed 的收藏分支。
+    ///
+    /// 调用时机：对话框**打开之前**。清掉之后如果用户仍按着触发键，再按一次会重新进层，
+    /// 不影响原有习惯。
+    /// </summary>
+    public void ExitLayerForPopup(string reason) => ResetTriggerState(reason);
 
     /* ---- 宿主模式的显示镜像 ----
      *
@@ -579,7 +601,36 @@ public sealed partial class HotkeyEngine : IDisposable
         /* 回调异常时的兜底决策：处于层语义就吞掉，别把按键漏给前台。
          * 见 KeyboardHook.SwallowOnError 的注释。 */
         _hook.SwallowOnError = ShouldSwallowOnError;
+        /* 附加菜单这类弹出物要独占键鼠时会开/关闸门：层要暂停，
+         * 原生吞键表也得按新状态重推（见 PopupInputGate 的注释）。 */
+        PopupInputGate.Changed += OnPopupGateChanged;
     }
+
+    /// <summary>弹出物（附加菜单）开关了键鼠独占：层内绑定要从原生吞键表里摘掉/放回去。</summary>
+    private void OnPopupGateChanged(bool open)
+    {
+        try
+        {
+            CoreLog.Info($"[输入] 弹出物独占键鼠：{(open ? "开（层暂停，键鼠放行）" : "关（层恢复）")}");
+            ScheduleSwallowTablePush();
+            /* 闸门打开的一瞬间，把"欠着的抬起"清掉是不对的 —— 那些键的按下真的被吞过。
+             * 但连续量动作（按住音量+）要停：那是由计时器驱动的，用户已经不在按它了。 */
+            if (open) ClearContinuousRepeat();
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "弹出物独占键鼠：重推吞键表"); }
+    }
+
+    /// <summary>
+    /// 弹出物独占键鼠期间，这个键要不要**原样放行**（不吞、不进层）。
+    ///
+    /// 纯函数，只回答这一件事，自检直接喂：
+    ///   · 闸门没开 → 不放行（照旧）：
+    ///   · 触发键   → 不放行：它的按下/抬起必须照常处理，否则 `_triggerHeld`
+    ///                永远为真、层下不来，菜单关掉之后整台机器的键继续被吞；
+    ///   · 其它键   → 放行：菜单要鼠标点击与 Esc/↑↓/回车/数字键。
+    /// </summary>
+    internal static bool PopupPassthroughApplies(bool gateOpen, bool isTrigger)
+        => gateOpen && !isTrigger;
 
     /// <param name="installHook">
     /// 是否由本进程安装键盘钩子。为 false 时只起计时器 —— 钩子由
@@ -709,6 +760,14 @@ public sealed partial class HotkeyEngine : IDisposable
     /// <summary>阈值检查（活跃期每 20ms / 空闲期每 250ms 调一次；自检也可直接调）。</summary>
     private void CheckHoldThreshold()
     {
+        /* ★ 2026-12-03（v2）：预装吞空格看门狗。
+         *
+         * 放在**最前面**：后面每一个分支都可能提前 return（层复位、没有触发键……），
+         * 而这一条必须无条件执行 —— 它的语义是"宁可漏一次展开，也不能让用户打不出空格"。
+         * 计时器来源：界面线程 20/250ms 的 DispatcherTimer，或宿主进程 20ms 的普通计时器
+         * （见 HookHost），两条路都会进到这里。 */
+        CheckSnippetSpaceWatchdog();
+
         // 连续量重复与触发键无关，先跑它
         CheckContinuousRepeat();
 

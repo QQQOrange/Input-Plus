@@ -20,7 +20,9 @@ use windows::Win32::Foundation::{COLORREF, HANDLE, POINT, SIZE};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Direct3D11::D3D11_SDK_VERSION;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -85,6 +87,9 @@ struct ComposeParams {
     mat13: [f32; 4],
     /// x=lens_a y=lens_b z=lens_c w=lens_d
     mat14: [f32; 4],
+    /// x = 输出旋转代码（0 恒等 / 1 90° / 2 180° / 3 270°，见 shaders.rs 的 rotUv）。
+    /// **只能加在最后**：前面每个 float4 的偏移都不能变。
+    mat15: [f32; 4],
 }
 
 impl Default for ComposeParams {
@@ -119,6 +124,7 @@ impl Default for ComposeParams {
             mat12: [0.474, 0.2, 4.0, 1.056],
             mat13: [2.0, 4.0, 40.0, 0.0],
             mat14: [1.505, 2.020, 2.143, 3.214],
+            mat15: [0.0; 4],
         }
     }
 }
@@ -511,6 +517,12 @@ struct Glass {
     /// 已经把半径顶死了，滑杆拖到底也只差 1.4/255（探针实测）。
     blur_amt: f32,
     have_frame: bool,
+    /// 桌面复制源的格式（L2）。`desktop` 按它建，变化时重建。
+    desktop_fmt: DXGI_FORMAT,
+    /// 连续"没有新画面"的拍数（L3）。用来把抓帧降频，见 `ipglass_render`。
+    idle_ticks: u32,
+    /// 输出旋转（L1）：`DXGI_OUTDUPL_DESC.Rotation` 的原始值（1..4）。
+    rotation: u32,
     /// 分层窗口的 GDI 面（per-pixel alpha 的落地处，见 LayeredSurface）。
     layered: LayeredSurface,
     /// 合成着色器的时间轴（液态波动用）。真实流逝时间，避免"唤起时跳一下"。
@@ -552,6 +564,26 @@ impl Glass {
     // ---------- 资源 ----------
 
     fn make_target(&self, w: u32, h: u32, want_rtv: bool, want_srv: bool) -> Target {
+        self.make_target_fmt(w, h, want_rtv, want_srv, DXGI_FORMAT_B8G8R8A8_UNORM)
+    }
+
+    /// 同 `make_target`，但可以指定格式。
+    ///
+    /// L2（2026-12-03）需要它：桌面复制给过来的源格式不一定是 B8G8R8A8 ——
+    /// 开了 HDR 的机器上是 `R16G16B16A16_FLOAT`。`CopyResource` 要求两边格式
+    /// **完全一致**，不一致就静默失败（返回 void），我们以前只记一条 note
+    /// 然后继续用一张未初始化的纹理 → 面板变成一块灰板，用户以为坏了。
+    /// 现在按源格式建 `desktop`，模糊链的第一次采样会把 R16F 自动转成 UNORM
+    /// 写进 B8G8R8A8 的 down[0]（D3D 在 RT 写入时做格式转换），HDR 只是被 clamp，
+    /// 但画面是对的 —— 与参考实现 `CreateRT(desktop_, w, h, fd.Format, …)` 同构。
+    fn make_target_fmt(
+        &self,
+        w: u32,
+        h: u32,
+        want_rtv: bool,
+        want_srv: bool,
+        format: DXGI_FORMAT,
+    ) -> Target {
         let mut t = Target::empty();
         if w == 0 || h == 0 {
             return t;
@@ -561,7 +593,7 @@ impl Glass {
             Height: h,
             MipLevels: 1,
             ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Format: format,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: {
@@ -791,6 +823,17 @@ impl Glass {
                     return false;
                 }
             };
+            /* L4（2026-12-03）：先把候选 output 全收齐，再按"是否包含窗口"排序逐个试。
+             *
+             * 以前是"边枚举边试、第一个失败就 return false" ——
+             * 混合显卡笔记本上经常第一个 output 是独显直连的那块、`DuplicateOutput`
+             * 直接 ACCESS_LOST，于是整个玻璃层永远黑着，而后面那块屏其实是好的。
+             * 现在失败只记一条、继续试下一个；一个都不包含窗口时退回**第一个 output**
+             * （窗口刚好跨屏、或者坐标一时不对，也比"什么都不做"好）。 */
+            let cx = self.x + (self.w as i32) / 2;
+            let cy = self.y + (self.h as i32) / 2;
+            let mut primary: Option<(IDXGIOutput1, RECT)> = None;
+            let mut hits: Vec<(IDXGIOutput1, RECT)> = Vec::new();
             let mut idx = 0u32;
             loop {
                 let out = match adapter.EnumOutputs(idx) {
@@ -803,30 +846,56 @@ impl Glass {
                     Err(_) => continue,
                 };
                 let r = desc.DesktopCoordinates;
-                let cx = self.x + (self.w as i32) / 2;
-                let cy = self.y + (self.h as i32) / 2;
-                let inside = cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom;
-                if !inside {
-                    continue;
-                }
                 let out1: IDXGIOutput1 = match out.cast() {
                     Ok(o) => o,
                     Err(_) => continue,
                 };
+                let inside = cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom;
+                if primary.is_none() {
+                    primary = Some((out1.clone(), r));
+                }
+                if inside {
+                    hits.push((out1, r));
+                }
+            }
+            if let Some(p) = primary {
+                /* 兜底：都不包含窗口时也试一次第一个 output。
+                 * 已经被 hits 收进去的就不再重复试（同一个 output 只允许一个 duplication，
+                 * 第二次必定失败，白白多一次内核调用）。 */
+                let dup = hits.iter().any(|(_, r)| {
+                    r.left == p.1.left && r.top == p.1.top && r.right == p.1.right && r.bottom == p.1.bottom
+                });
+                if !dup {
+                    hits.push(p);
+                }
+            }
+
+            let mut last_err: u32 = 0;
+            for (out1, r) in hits {
                 match out1.DuplicateOutput(&self.dev) {
                     Ok(d) => {
+                        /* L1：记下输出旋转。1 = 恒等，2/3/4 = 90/180/270。
+                         * 旋转屏上复制回来的帧是**未旋转**的，合成时要自己转回来
+                         * （见 shaders.rs 的 rotUv）。拿不到 desc 就按恒等处理。 */
+                        let dd = d.GetDesc();
+                        self.rotation = dd.Rotation.0 as u32;
+                        if self.rotation != 1 {
+                            self.note(&format!("output rotation = {}", self.rotation));
+                        }
                         self.dupl = Some(d);
                         self.output_rect = r;
                         return true;
                     }
                     Err(e) => {
-                        let msg = format!("DuplicateOutput failed: 0x{:08X}", e.code().0);
-                        self.note(&msg);
-                        return false;
+                        last_err = e.code().0 as u32;
                     }
                 }
             }
-            self.note("no DXGI output contains the glass rect");
+            if last_err != 0 {
+                self.note(&format!("DuplicateOutput failed on all outputs: 0x{last_err:08X}"));
+            } else {
+                self.note("no DXGI output contains the glass rect");
+            }
         }
         false
     }
@@ -839,6 +908,7 @@ impl Glass {
             let dupl = self.dupl.clone().unwrap();
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
+            let first = !self.have_frame;
             let timeout = if self.have_frame { 0 } else { 250 };
             let hr = dupl.AcquireNextFrame(timeout, &mut info, &mut res);
             if hr.is_err() {
@@ -849,6 +919,24 @@ impl Glass {
                 }
                 self.dupl = None;
                 self.note(&format!("AcquireNextFrame failed: 0x{:08X}", code));
+                return false;
+            }
+            /* ★ 只跟着鼠标动的那一帧**没有新画面**（2026-12-03）。
+             *
+             * Desktop Duplication 的语义：`AcquireNextFrame(0)` 只要"有东西变了"就返回成功，
+             * 而**指针位置变化也算变了** —— 此时 `LastPresentTime == 0`，桌面图像原样未更新。
+             * 参考实现正是靠这一个字段判断的（liquidDX11 的 backdrop.cpp:274
+             * `new_image = (info.LastPresentTime.QuadPart != 0) || !have_first_`）。
+             *
+             * 我们以前不看它：光标扫过 Qbar 面板时，每一拍都成功返回 → 每拍
+             * CopyResource 一整屏 + 重跑 6 级 down / 5 级 up 的 Kawase 链
+             * （1080p 约 550 万像素写入、4000 万次采样）。面板开着、鼠标在动的时候
+             * 就等于把一条本来只在"真有动画"时才跑的 GPU 链跑成了常驻。
+             *
+             * 现在：没有新画面就只 ReleaseFrame 走人，模糊图原样留着 ——
+             * 布局（needs_compose）没变，画面本来就是对的。 */
+            if !first && info.LastPresentTime == 0 {
+                let _ = dupl.ReleaseFrame();
                 return false;
             }
             let res = match res {
@@ -867,21 +955,27 @@ impl Glass {
             };
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             tex.GetDesc(&mut desc);
-            /* 桌面复制的源格式必须和我们建的 B8G8R8A8 目标一致，否则 CopyResource
-             * **静默失败**（它返回 void），desktop 里留的是未初始化显存 ——
-             * 合成出来就是整片品红/垃圾色。HDR 打开的机器上源是 R16G16B16A16_FLOAT，
-             * 正好踩这个坑，所以这里显式比一次。 */
-            if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+            /* 桌面复制的源格式不一定是 B8G8R8A8（HDR 是 R16G16B16A16_FLOAT）。
+             * 只在不常见时记一条 —— 现在目标按源格式建，不会再静默失败。 */
+            if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && self.desktop_fmt != desc.Format {
                 self.note(&format!(
                     "desktop dup format {} != B8G8R8A8 ({}x{})",
                     desc.Format.0, desc.Width, desc.Height));
             }
-            if self.desktop.w != desc.Width || self.desktop.h != desc.Height || self.desktop.tex.is_none() {
-                /* want_rtv 也给上：重建之后立刻清成中性灰。
-                 * `CopyResource` 返回 void，格式/尺寸对不上时**静默失败**，
-                 * 而 desktop 里的未初始化显存在合成阶段会整片变品红（实测 #FF00FF）。
-                 * 清成灰之后，最坏情况也只是"一块没内容的玻璃"，不会让人以为程序坏了。 */
-                self.desktop = self.make_target(desc.Width, desc.Height, true, true);
+            /* L2（2026-12-03）：格式不一致不再只是"记一条 note 然后继续用坏纹理"。
+             *
+             * 以前目标固定 B8G8R8A8，源是 R16G16B16A16_FLOAT（HDR 打开）时
+             * `CopyResource` **静默失败**，desktop 里是未初始化显存 ——
+             * 合成出来整片品红/灰板。现在按**源格式**建 desktop，
+             * 由模糊链第一次采样时做格式转换（见 make_target_fmt 的注释）。
+             * 只在格式真的变化时才重建。 */
+            let need_rebuild = self.desktop.w != desc.Width
+                || self.desktop.h != desc.Height
+                || self.desktop.tex.is_none()
+                || self.desktop_fmt != desc.Format;
+            if need_rebuild {
+                self.desktop_fmt = desc.Format;
+                self.desktop = self.make_target_fmt(desc.Width, desc.Height, true, true, desc.Format);
                 if let Some(rtv) = self.desktop.rtv.as_ref() {
                     self.ctx.ClearRenderTargetView(rtv, &[0.5f32, 0.5, 0.5, 1.0]);
                 }
@@ -1005,14 +1099,19 @@ impl Glass {
         let pad = SHADOW_PAD as f32;
         let win_w = self.w.max(1) as f32;
         let win_h = self.h.max(1) as f32;
+        /* L1（2026-12-03）：uv 一律在**输出矩形**的归一化坐标里算，再交给着色器旋转。
+         * 以前除的是 desktop.w/h —— 不旋转时两者相等（结果逐位不变），
+         * 但旋转屏上 desktop 的宽高是"未旋转"的那一对（90° 时正好互换），
+         * 除下去整块内容就错位了。 */
+        let out_w = (self.output_rect.right - self.output_rect.left).max(1) as f32;
+        let out_h = (self.output_rect.bottom - self.output_rect.top).max(1) as f32;
         p.uv_origin = [
-            (self.x - SHADOW_PAD - self.output_rect.left).max(0) as f32 / self.desktop.w.max(1) as f32,
-            (self.y - SHADOW_PAD - self.output_rect.top).max(0) as f32 / self.desktop.h.max(1) as f32,
+            (self.x - SHADOW_PAD - self.output_rect.left).max(0) as f32 / out_w,
+            (self.y - SHADOW_PAD - self.output_rect.top).max(0) as f32 / out_h,
         ];
-        p.uv_scale = [
-            win_w / self.desktop.w.max(1) as f32,
-            win_h / self.desktop.h.max(1) as f32,
-        ];
+        p.uv_scale = [win_w / out_w, win_h / out_h];
+        /* 旋转代码：1 = 恒等（DXGI_MODE_ROTATION_IDENTITY），2..4 → 0..3。 */
+        p.mat15[0] = self.rotation.saturating_sub(1).min(3) as f32;
         p.rect_px = [self.panel_w.max(1) as f32, self.panel_h.max(1) as f32];
         p.mat5[2] = pad;
         p.mat5[3] = pad;
@@ -1357,6 +1456,9 @@ pub extern "C" fn ipglass_create() -> *mut Glass {
             blur_strength: 1.0,
             blur_amt: 1.0,
             have_frame: false,
+            desktop_fmt: DXGI_FORMAT_UNKNOWN,
+            idle_ticks: 0,
+            rotation: 1,
             layered: LayeredSurface::empty(),
             epoch: std::time::Instant::now(),
             needs_compose: true,
@@ -1411,18 +1513,7 @@ pub extern "C" fn ipglass_set_rect(g: *mut Glass, x: i32, y: i32, w: u32, h: u32
         gl.y = y;
         gl.w = pw + SHADOW_PAD as u32 * 2;          // 窗口 = 面板 + 两侧投影边距
         gl.h = ph + SHADOW_PAD as u32 * 2;
-        unsafe {
-            let insert_after = if gl.qbar.is_invalid() { HWND::default() } else { gl.qbar };
-            let _ = SetWindowPos(
-                gl.hwnd,
-                Some(insert_after),
-                x - SHADOW_PAD,
-                y - SHADOW_PAD,
-                gl.w as i32,
-                gl.h as i32,
-                SWP_NOACTIVATE,
-            );
-        }
+        place_glass_window(gl, SWP_NOACTIVATE);
         /* 尺寸变了才重建"出图那一半"：桌面复制的会话**必须留着** ——
          * Qbar 的高度会随搜索结果条数变化，每次重建 DuplicateOutput
          * 要几十毫秒，打字时会明显卡。 */
@@ -1540,9 +1631,22 @@ pub extern "C" fn ipglass_render(g: *mut Glass) -> i32 {
      *   · 窗口挪了 / 参数变了 → 用已有的模糊图重新合成。
      * 两样都没有就直接返回 —— 这是 Qbar 打开着但背后静止时 CPU 接近 0 的原因
      * （以前每拍都跑 6+5 级 Kawase，实测吃掉约 3 个核）。 */
-    if gl.capture() {
+    /* L3（2026-12-03）：静止时把**抓帧**也降频。
+     *
+     * `AcquireNextFrame(0)` 本身不贵，但它是每拍一次内核调用，宿主会按渲染帧率
+     * 一直调进来；桌面静止时 60 次/秒全是白问。连续 8 拍没有新画面之后，
+     * 改成每 8 拍问一次（≈8Hz）—— 有变化最多晚 125ms 发现，而"静止"这个前提
+     * 下 125ms 完全够（人眼要的是面板出现时是新的，不是静止时每帧都问一遍）。 */
+    let idle = gl.idle_ticks;
+    let probe = idle < 8 || idle % 8 == 0;
+    if probe && gl.capture() {
         gl.blur();
         gl.needs_compose = true;
+        gl.idle_ticks = 0;
+    } else {
+        if gl.idle_ticks < 1000 {
+            gl.idle_ticks += 1;
+        }
     }
     /* 液态波动是**时间函数**：背后不动也得重画，否则那个 sin/cos 永远不会重新求值
      * （`needs_compose` 只会被"新帧/参数变化/窗口移动"置位）。
@@ -1567,14 +1671,35 @@ pub extern "C" fn ipglass_render(g: *mut Glass) -> i32 {
         gl.needs_compose = false;
         if gl.pending_show {
             gl.pending_show = false;
-            unsafe {
-                let insert_after = if gl.qbar.is_invalid() { HWND::default() } else { gl.qbar };
-                let _ = SetWindowPos(gl.hwnd, Some(insert_after), gl.x, gl.y, gl.w as i32, gl.h as i32, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            }
+            place_glass_window(gl, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         0
     } else {
         -3
+    }
+}
+
+/// 把玻璃窗口摆到"面板矩形 + 四周一圈投影边距"的位置。
+///
+/// ★ 2026-12-03 修：**全文件只有这一处允许算窗口坐标**。
+///
+/// 以前 `set_rect` 和 `pending_show` 各写了一遍 SetWindowPos，而后者漏了
+/// `- SHADOW_PAD` —— 首次显示时玻璃窗口比面板整整右下偏 64px（SHADOW_PAD=64）。
+/// 更糟的是它不会被下一帧纠正：`set_rect` 在"宽高与坐标都没变"时提前返回，
+/// 所以这个偏移会一直留着，直到窗口尺寸变化（打字、结果条数变了）才被顺手带回
+/// 正确位置 —— 这正是用户报的"弹出来不完整/两个 Qbar 错位，一打字就正常"。
+fn place_glass_window(gl: &Glass, flags: SET_WINDOW_POS_FLAGS) {
+    let insert_after = if gl.qbar.is_invalid() { HWND::default() } else { gl.qbar };
+    unsafe {
+        let _ = SetWindowPos(
+            gl.hwnd,
+            Some(insert_after),
+            gl.x - SHADOW_PAD,
+            gl.y - SHADOW_PAD,
+            gl.w as i32,
+            gl.h as i32,
+            flags,
+        );
     }
 }
 

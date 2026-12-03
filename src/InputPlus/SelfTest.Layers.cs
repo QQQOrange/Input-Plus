@@ -1798,4 +1798,70 @@ public static partial class SelfTest
         engine.Dispose();
         queue.Dispose();
     }
+
+    /// <summary>
+    /// 键鼠闸门（PopupInputGate）：附加菜单打开时，层必须**暂停吞键**。
+    ///
+    /// 现场（用户报的）：「启用了附加菜单之后，有时鼠标和键盘都失灵，收藏星标也点不动」。
+    /// 根因是从层里唤出菜单时触发键还按着 —— 层仍然激活，而层的语义是"没绑定的键
+    /// 一律吞"（原生模式下 iphook 那张表也照吞），于是菜单上的点击与 Esc/数字键
+    /// 全部进不来。这里逐条钉住：
+    ///   · 闸门开着 → 普通键/鼠标键**不被吞**（菜单收得到）；
+    ///   · 闸门开着 → 触发键照常处理（否则会话收不了尾，菜单关掉后整机键被吞）；
+    ///   · 闸门关掉 → 层恢复原样（用户还按着触发键的话，层照常可用）。
+    /// </summary>
+    private static void TestPopupInputGate()
+    {
+        /* 纯判据先钉一遍：它决定"这一颗键放不放行"，是这条修复的核心。 */
+        Check("键鼠闸门：闸门关着时照旧（不放行）", !HotkeyEngine.PopupPassthroughApplies(false, false));
+        Check("键鼠闸门：通键在闸门开着时放行", HotkeyEngine.PopupPassthroughApplies(true, false));
+        Check("键鼠闸门：触发键永不放行（否则会话收不了尾）",
+            !HotkeyEngine.PopupPassthroughApplies(true, true));
+
+        /* 计数必须配对：多还一次不能把计数压成负数，也不能提前放行。 */
+        PopupInputGate.Reset();
+        Check("键鼠闸门：初始是关的", !PopupInputGate.IsOpen && PopupInputGate.Depth == 0);
+        PopupInputGate.Enter();
+        Check("键鼠闸门：Enter 后打开", PopupInputGate.IsOpen && PopupInputGate.Depth == 1);
+        PopupInputGate.Enter();
+        CheckEqual("键鼠闸门：嵌套计数", PopupInputGate.Depth, 2);
+        PopupInputGate.Exit();
+        Check("键鼠闸门：还留一层时仍然打开", PopupInputGate.IsOpen && PopupInputGate.Depth == 1);
+        PopupInputGate.Exit();
+        Check("键鼠闸门：还完就关", !PopupInputGate.IsOpen && PopupInputGate.Depth == 0);
+        PopupInputGate.Exit();
+        Check("键鼠闸门：多还一次不会变负", PopupInputGate.Depth == 0 && !PopupInputGate.IsOpen);
+
+        /* 行为：层里按住触发键 → 打开闸门 → 普通键与鼠标键放行；关闸门 → 层恢复。 */
+        var s = DefaultSettings.Create();
+        foreach (var t in s.Triggers) t.Enabled = false;
+        s.Triggers.Add(new TriggerKey { Key = "capslock", LayerId = 1, HoldMs = 60, Enabled = true });
+
+        var queue = new ActionQueue();
+        var engine = new HotkeyEngine(queue, () => s, (a, arg) => true);
+        try
+        {
+            engine.EnterLayerImmediatelyForTest = true;
+            engine.SimulateKey(VK.CapsLock, true);
+            CheckEqual("键鼠闸门：已进层（前置条件）", engine.ActiveLayer, 1);
+            Check("键鼠闸门：层内普通键本来会被吞（前置条件）", engine.SimulateKey(0x41, true));
+
+            PopupInputGate.Enter();          // 菜单弹出
+            Check("键鼠闸门：菜单开着时普通键不再被吞", !engine.SimulateKey(0x42, true));
+            Check("键鼠闸门：菜单开着时鼠标点击不再被吞（星标能点）", !engine.SimulateKey(0x01, true));
+            Check("键鼠闸门：菜单开着时右键点击不再被吞", !engine.SimulateKey(0x02, true));
+            PopupInputGate.Exit();           // 菜单关掉
+
+            /* 用户还按着触发键：层要恢复原样，下一次进层照常吞键。 */
+            Check("键鼠闸门：闸门关掉后层恢复吞键", engine.SimulateKey(0x43, true));
+            engine.SimulateKey(VK.CapsLock, false);
+            CheckEqual("键鼠闸门：松手后离开层", engine.ActiveLayer, -1);
+        }
+        finally
+        {
+            PopupInputGate.Reset();
+            engine.Dispose();
+            queue.Dispose();
+        }
+    }
 }

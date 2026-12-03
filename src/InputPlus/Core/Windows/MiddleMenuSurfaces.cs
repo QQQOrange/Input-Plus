@@ -235,7 +235,10 @@ internal static class MiddleMenuSurfaces
             {
                 string childCls = DialogNative.ClassOf(child);
                 if (childCls.Length == 0) continue;
-                children.Add(new DialogChild(child, childCls, 0, "", true));
+                /* ControlId 是**本地查询**（GetDlgCtrlID，不进目标进程的消息队列），
+                 * 不破坏上面"不读控件文本"的前提。判型里的「确认按钮」判据靠它 ——
+                 * 传 0 的话，文件夹选择器在中键路径上一律判不出来（2026-12-03）。 */
+                children.Add(new DialogChild(child, childCls, DialogNative.GetDlgCtrlID(child), "", true));
             }
             var result = DialogClassifier.Classify(DialogClass, children);
             return result.Kind is DialogKind.FileDialog or DialogKind.FolderDialog;
