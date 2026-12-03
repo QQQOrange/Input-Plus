@@ -1060,7 +1060,7 @@ public sealed partial class AppHost
         _hookHeals++;
 
         CoreLog.Warn($"键盘钩子漏掉了 {_rawSinceHook} 个**物理**按键（Raw Input 收到了）—— " +
-                     $"判定钩子被系统摘掉，正在重装（第 {_hookHeals} 次）");
+                     $"判定钩子被系统摘掉（第 {_hookHeals} 次判定）");
         _rawSinceHook = 0;
         _hookSilentSince = 0;
 
