@@ -261,11 +261,36 @@ public sealed partial class AppHost : IDisposable
                  * 由 Raw Input 把按键喂给引擎，否则所有热键一起失灵。
                  * 钩子正常工作时这条路自动关闭（见 ShouldUseRawFallback）。
                  *
-                 * ⚠ 宿主模式下本进程没有钩子，`_hook.KeyEventCount` 恒为 0，
-                 * 兜底的"静默 10 秒"判据必然成立 —— 一旦喂进来，本进程就会用
-                 * 自己那份层状态再执行一遍动作，和宿主转发的动作撞车
-                 * （同一个键开出两个不同程序）。所以宿主模式下这条路必须关掉。 */
-                if (!_hookHostReady) Engine.FeedFromRaw(vk, down);
+                 * ⚠ 判据是「钩子**不在本进程**」，不是「宿主已就绪」。
+                 * 提权模式下宿主只是注入中继（不装钩子），钩子留在本进程，
+                 * `_hookHostReady` 却是 true —— 旧判据会把兜底整条关掉，
+                 * 钩子一被摘就"引擎一个键都收不到"（Qbar 里别名完全没反应）。
+                 *
+                 * 同时把"钩子计数没动期间看到的按键"记下来：万一钩子真的静默了，
+                 * 流量看护会把这串键补喂给引擎（见 CheckHookTraffic）。 */
+                if (!Engine.HookDelegatedToHost)
+                {
+                    lock (_rawSilentGate)
+                    {
+                        long hookCount = Engine.KeyEventCount;
+                        if (hookCount != _rawSilentHookCount)
+                        {
+                            /* 钩子在这期间动过：这些键已经进过引擎，不能补喂。 */
+                            _rawSilentHookCount = hookCount;
+                            _rawSilentKeys.Clear();
+                        }
+                        /* 有界：最多留最近 128 颗（补喂时还会再按策略裁到 32 颗），
+                         * 钩子彻底死掉时内存也不会无限长。 */
+                        if (_rawSilentKeys.Count < 128)
+                        {
+                            _rawSilentKeys.Add(new RawReplayPolicy.PendingKey(
+                                vk, down,
+                                Interlocked.Increment(ref _rawSilentSeq),
+                                Environment.TickCount64));
+                        }
+                    }
+                    Engine.FeedFromRaw(vk, down);
+                }
             };
             StartHookTrafficWatch();
             StartHookProbe();

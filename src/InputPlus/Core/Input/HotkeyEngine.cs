@@ -946,24 +946,56 @@ public sealed partial class HotkeyEngine : IDisposable
         /* 右 Alt 在不少键盘上是 **AltGr**：按下时系统会同时合成 Ctrl+Alt。
          * 触发键是它的时候，物理读到的那个 Ctrl 不能算进 combo ——
          * 否则层里每个键都被拼成 caps_ctrl_xxx，用户绑的 caps_up 永远查不到，
-         * 表现就是"进层了，但层里的键全变成原生功能"。 */
-        /* 判定 AltGr 要**同时**看到 Alt 和 Ctrl 都是物理按下 ——
-         * 只看 Alt 会把"Ctrl 标记卡住、物理已松开"的正常校正也跳过，
-         * 那层里的键又会全部变成 caps_ctrl_xxx。 */
+         * 表现就是"进层了，但层里的键全变成原生功能"。
+         *
+         * ★ 2026-12-03：AltGr 合成的那个 Ctrl **必须被显式清掉**，不能只是
+         * "跳过更新"。跳过等于把它早先被 `UpdateModifierState` 置上的 true
+         * 原样留着 —— 那正是"右 Alt 当触发键、层里按 W 打出 caps_ctrl_w"
+         * 这条现场的另一半（见下面 SyncModifierFlag 的说明）。 */
         bool altGr = SameFamily(skip, VK.RMenu)
                      && PhysDownFamily(VK.RMenu)
                      && PhysDownFamily(VK.LControl);
 
-        if (!SameFamily(skip, VK.LControl) && !altGr && !SwallowedInFamily(VK.LControl))
-            _ctrlDown = PhysDownFamily(VK.LControl);
-        if (!SameFamily(skip, VK.LShift) && !SwallowedInFamily(VK.LShift))
-            _shiftDown = PhysDownFamily(VK.LShift);
-        if (!SameFamily(skip, VK.LMenu) && !SwallowedInFamily(VK.LMenu))
-            _laltDown = PhysDownFamily(VK.LMenu);
-        if (!SameFamily(skip, VK.LWin) && !SwallowedInFamily(VK.LWin))
-            _lwinDown = PhysDownFamily(VK.LWin);
-        if (!SameFamily(skip, VK.RWin) && !SwallowedInFamily(VK.RWin))
-            _rwinDown = PhysDownFamily(VK.RWin);
+        /* ★ 2026-12-03：触发键家族从"跳过更新"改成"**显式置 false**"。
+         *
+         * 旧写法是 `if (!SameFamily(skip, VK.LMenu) …) _laltDown = …` ——
+         * 对"触发键本身就是 Alt"只做了"这次不更新"。而 `UpdateModifierState`
+         * 在**本函数之前**已经把 `_laltDown` 置成 true 了（RAlt 的 down 事件
+         * 当然会先把 Alt 记为按下），于是没人清它：
+         *   · 层内每次按键都被拼成 `caps_lalt_xxx`；
+         *   · 用户绑的是 `caps_xxx` → 查不到 → 走"层内未绑定 = 吞掉"分支；
+         *   · 而原生钩子模式下 C# 的 `return true` 被丢弃
+         *     （KeyboardHook.StartNativePump），吞键完全靠推给 iphook 的那张表，
+         *     表里这条 vk 的掩码是"无修饰键时吞"→ 与"Alt 按着"不匹配 → 不吞。
+         *   ⇒ 功能不执行，字符还漏给前台。CapsLock 层不犯，因为 CapsLock
+         *     不在那 16 位掩码里 —— 所以只有"修饰键当触发键"的层坏。
+         *
+         * 顺序很重要：**先看"被我们吞着的修饰键"**（层内按下 Ctrl/Shift/Alt，
+         * 系统层面它们从未按下，物理读数不可信），再看触发键家族。
+         * 反过来的话，触发键是 ralt 时层内按下的 LAlt 会被误清。 */
+        SyncModifierFlag(VK.LControl, ref _ctrlDown, self: SameFamily(skip, VK.LControl) || altGr);
+        SyncModifierFlag(VK.LShift, ref _shiftDown, self: SameFamily(skip, VK.LShift));
+        SyncModifierFlag(VK.LMenu, ref _laltDown, self: SameFamily(skip, VK.LMenu));
+        SyncModifierFlag(VK.LWin, ref _lwinDown, self: SameFamily(skip, VK.LWin));
+        SyncModifierFlag(VK.RWin, ref _rwinDown, self: SameFamily(skip, VK.RWin));
+    }
+
+    /// <summary>
+    /// 校正一个修饰位（纯规则，没有计时/IO）。
+    ///
+    /// 三条优先级，从硬到软：
+    ///   ① 这个键家族**正被我们吞着**（层内按下的修饰键）→ 只信事件流，不碰；
+    ///   ② 它就是**触发键自己的家族**（<paramref name="self"/>）→ 显式置 false；
+    ///   ③ 其余 → 物理状态可信，照实校正。
+    ///
+    /// ① 必须排在 ② 前面：触发键是 ralt 时，层内按下的 LAlt 同属 Alt 家族，
+    /// 但它是**真的**按着（只是被我们吞掉了，物理读数不可信），不能清掉 ——
+    /// 否则层里的 `caps_lalt_xxx` 绑定一条都命中不了。
+    /// </summary>
+    private void SyncModifierFlag(int family, ref bool flag, bool self)
+    {
+        if (SwallowedInFamily(family)) return;
+        flag = !self && PhysDownFamily(family);
     }
 
     /// <summary>

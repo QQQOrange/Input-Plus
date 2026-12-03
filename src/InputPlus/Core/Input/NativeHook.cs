@@ -109,6 +109,22 @@ internal static class NativeHook
     public static bool IsActive => _started && iphook_is_running() != 0 && iphook_hook_installed() != 0;
 
     /// <summary>
+    /// 钩子句柄此刻是不是还挂在系统链上（诊断用）。
+    ///
+    /// 与 <see cref="IsActive"/> 的区别：这里只问"句柄在不在"，不要求 `running`。
+    /// 排查"钩子静默收不到键"时，两个数一起看才能分清
+    /// "被系统摘了（句柄 0）"和"句柄还在但收不到（桌面/权限/输入队列问题）"。
+    /// </summary>
+    public static bool HookInstalled
+    {
+        get
+        {
+            try { return _started && iphook_hook_installed() != 0; }
+            catch (Exception ex) { CoreLog.Swallow(ex, "探测原生钩子句柄"); return false; }
+        }
+    }
+
+    /// <summary>
     /// 尝试启动原生钩子。返回 false 表示这条路走不通 —— 调用方应当**原样沿用**
     /// 现有的 C# 钩子，不要因为这里失败而改变任何行为。
     /// </summary>

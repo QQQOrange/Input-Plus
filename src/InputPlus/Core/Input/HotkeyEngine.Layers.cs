@@ -49,19 +49,57 @@ public sealed partial class HotkeyEngine
     /// <summary>
     /// 组合键 → 原生吞键表的 16 位修饰键掩码（bit1=Ctrl bit2=Shift bit4=Alt bit8=Win）。
     ///
-    /// 掩码的语义是"**在这一态下**才吞"：
-    ///   caps_a            → 0x0001（只在没按修饰键时吞）
-    ///   caps_ctrl_k       → 0x0002（只在按住 Ctrl 时吞）
-    ///   caps_ctrl_shift_k → 0x0008（Ctrl+Shift 的修饰键位值 = 1|2 = 3，1&lt;&lt;3）
-    ///   caps_lalt_q       → 0x0010（Alt 的位值 = 4，1&lt;&lt;4）
+    /// 掩码的语义是"**在这一态下**才吞"，位号就是"按住哪些修饰键"的位值：
+    ///   caps_a            → 0x0001（第 0 位：没按修饰键）
+    ///   caps_ctrl_k       → 0x0002（第 1 位：Ctrl）
+    ///   caps_ctrl_shift_k → 0x0008（Ctrl+Shift = 1|2 = 3，1&lt;&lt;3）
+    ///   caps_lalt_q       → 0x0010（Alt = 4，1&lt;&lt;4）
     /// 解析不出来 → 0xFFFF（整键都吞：宁可多吞，也不能把按键漏给前台）。
+    ///
+    /// ★ 2026-12-03：<paramref name="triggerMods"/> = **触发键自己的修饰位**。
+    ///
+    /// 为什么必须并进去：用户把右 Alt 配成触发键时，按住期间"当前修饰键状态"
+    /// 里**永远带着 Alt**（iphook 的 PHYS_MODS 在按键事件里就把 RAlt 记上了，
+    /// 它并不知道那个键被我们当成了触发键）。而层里 `caps_w` 的掩码是按
+    /// "没按修饰键"（1&lt;&lt;0）编的 —— 状态是 4 就永远对不上，
+    /// iphook 于是**不吞**，那个键漏给前台：功能不执行、屏幕上多出一个字母。
+    /// （CapsLock 层不犯，因为 CapsLock 不在那 16 位里，状态仍是 0。）
+    ///
+    /// 并法：把"组合键的修饰位"和"触发键的修饰位"按位或成一个**必要条件**，
+    /// 然后把这个条件的**所有超集**一起点亮。
+    ///   · 触发键不是修饰键（绝大多数配置）→ 走老路径 `1 << mods`，**逐位不变**；
+    ///   · 触发键是 Alt + 组合键无修饰 → 点亮 4/5/6/7/12/13/14/15 这几位。
+    ///     多点亮那几位是有意的：右 Alt 在不少键盘上是 AltGr，系统会同时合成
+    ///     Ctrl+Alt（状态 = 5），只点第 4 位的话仍然对不上、仍然会漏键。
+    ///     多吞的后果只是"层内某个没绑定的组合什么都不做"，与本层
+    ///     "键盘交给这一层"的语义一致；少吞的后果是"屏幕上多出一个字母"。
     /// </summary>
-    internal static int SwallowMaskForCombo(string combo)
+    internal static int SwallowMaskForCombo(string combo, KeyModifiers triggerMods = KeyModifiers.None)
     {
         var parsed = KeyName.ParseCombo(combo);
         if (parsed is not { Key.Length: > 0 } p) return 0xFFFF;
-        return 1 << ((int)p.Mods & 0xF);
+
+        int mods = (int)p.Mods & 0xF;
+        int trigger = (int)triggerMods & 0xF;
+
+        // 触发键不是修饰键（或没有触发键会话）→ 与改造前逐位一致
+        if (trigger == 0) return 1 << mods;
+
+        int need = mods | trigger;
+        int mask = 0;
+        for (int state = 0; state < 16; state++)
+            if ((state & need) == need) mask |= 1 << state;
+        return mask;
     }
+
+    /// <summary>
+    /// 当前按住的触发键自己的修饰位（没有触发键会话 / 触发键不是修饰键 → None）。
+    ///
+    /// 读 <c>_activeTriggerVk</c> 而不是配置里的字符串：配置写 `ralt`、实际事件
+    /// 可能是通用码 0x12，两者同属 Alt 家族（<see cref="KeyModifierOfVk"/> 都认）。
+    /// </summary>
+    private KeyModifiers ActiveTriggerMods()
+        => _triggerHeld ? KeyModifierOfVk(_activeTriggerVk) : KeyModifiers.None;
 
     private int _swallowPushBusy;
 
@@ -133,6 +171,14 @@ public sealed partial class HotkeyEngine
         }
 
         // 1) 触发键本身一定要吞（而且不看修饰键）：否则 CapsLock 会真切大小写、Tab 会真跳焦点
+        //
+        // ★ 2026-12-03 复核过"0xFFFF 会不会把触发键在别的修饰态下也吞掉（不该）"：
+        // 结论是**保持 0xFFFF**。C# 这边的 `IsTrigger` 同样不看修饰键（只看 vk），
+        // 所以 "Caps+Shift 里的 Caps"、"Alt+Tab 里的 Tab" 本来就会被当成触发键按下并进层；
+        // 表里若只点第 0 位，那一颗键会**按下放行、抬起吞掉**（finalize_swallow 的账本对不上），
+        // 前台会收到一个没有按下的抬起 —— 比多吞严重得多。
+        // 真正的代价是"触发键配上 Tab/Alt 之后，带修饰的同一颗键也被它接管"，
+        // 这是"把某个键改成触发键"这个选择的固有语义，不是这条掩码造成的。
         foreach (var t in s.Triggers)
         {
             Add(t.Key, 0xFFFF);
@@ -154,6 +200,12 @@ public sealed partial class HotkeyEngine
             var layer = s.Layers.FirstOrDefault(l => l.Id == _activeLayer);
             if (layer != null)
             {
+                /* 触发键自己的修饰位：按住它期间，"当前修饰键状态"里永远带着
+                 * 这一位（iphook 不知道那个键被我们当成了触发键）。
+                 * 层内绑定的掩码必须把它并进去，否则一个都不吞 —— 见
+                 * SwallowMaskForCombo 的说明。 */
+                KeyModifiers triggerMods = ActiveTriggerMods();
+
                 foreach (var b in layer.Keys)
                 {
                     string combo = b?.Combo ?? "";
@@ -162,9 +214,9 @@ public sealed partial class HotkeyEngine
                     var parsed = KeyName.ParseCombo(combo);
                     if (parsed is { Key.Length: > 0 } p)
                     {
-                        /* 组合键带修饰键：只吞那一态。
+                        /* 组合键带修饰键：只吞那一态（并把触发键自己那一位并进去）。
                          * 例：caps_ctrl_k → 只吞"按住 Ctrl 时的 K"，裸 K 放行。 */
-                        Add(p.Key, SwallowMaskForCombo(combo));
+                        Add(p.Key, SwallowMaskForCombo(combo, triggerMods));
                     }
                     else
                     {

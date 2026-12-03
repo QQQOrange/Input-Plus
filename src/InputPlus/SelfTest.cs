@@ -616,6 +616,7 @@ public static partial class SelfTest
         T(nameof(TestLayerSurvivesIdle), TestLayerSurvivesIdle);
         T(nameof(TestModifierOnlyBinding), TestModifierOnlyBinding);
         T(nameof(TestModifierTriggerWithRepeat), TestModifierTriggerWithRepeat);
+        T(nameof(TestLayerTriggerModifierMask), TestLayerTriggerModifierMask);
         T(nameof(TestContinuousVolumeRepeat), TestContinuousVolumeRepeat);
         T(nameof(TestRepeatSurvivesPhysicalJitter), TestRepeatSurvivesPhysicalJitter);
         T(nameof(TestTwoContinuousKeysIndependent), TestTwoContinuousKeysIndependent);
@@ -664,6 +665,10 @@ public static partial class SelfTest
 
         Section("键盘钩子");
         T(nameof(TestHook), TestHook);
+        /* 钩子在谁手里 → 该不该喂 Raw Input / 该让谁重装（2026-12-03 Qbar 别名失联）。 */
+        T(nameof(TestHookHostGate), TestHookHostGate);
+        /* 补喂的有界 + 幂等、重装限频（写错一次就是"打 3 个字出现 6 个"）。 */
+        T(nameof(TestRawReplayPolicy), TestRawReplayPolicy);
 
         Section("组合键引擎");
         T(nameof(TestEngine), TestEngine);

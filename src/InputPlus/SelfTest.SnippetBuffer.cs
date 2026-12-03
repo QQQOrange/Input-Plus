@@ -114,10 +114,15 @@ public static partial class SelfTest
         const string alphabet = ";mail";
         var stop = false;
         Exception? boom = null;
+        /* 起跑闸：读线程**先跑过一圈**，写线程再开始。
+         * 没有它时，写线程可能在被调度前就把 4000 次写完，读循环一次都没进 ——
+         * `reads > 0` 偶发为 0（2026-12-03 全量自检被抓到过一次假红）。 */
+        using var readerRan = new System.Threading.ManualResetEventSlim(false);
         var writer = new Thread(() =>
         {
             try
             {
+                readerRan.Wait(2000);
                 for (int i = 0; i < 4000; i++)
                 {
                     b10.Apply(TextEventKind.Insert, alphabet[i % alphabet.Length]);
@@ -135,6 +140,7 @@ public static partial class SelfTest
         {
             string snap = b10.Snapshot();
             reads++;
+            if (reads == 1) readerRan.Set();
             if (snap.Length > SnippetMatcher.MaxBuffer) { boom = new Exception("快照超过窗口长度"); break; }
             foreach (char c in snap)
                 if (alphabet.IndexOf(c) < 0) { boom = new Exception($"快照里出现了没写进去的字符：{c}"); break; }

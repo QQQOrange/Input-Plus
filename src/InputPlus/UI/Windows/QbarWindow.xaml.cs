@@ -954,12 +954,19 @@ public partial class QbarWindow : Window, IComponentConnector
 	{
 		_wasForeground = false;
 
-		/* 自己的钩子：面板打开期间必须有。宿主模式下 Engine 那条是空的（见字段注释），
-		 * 只有这一条能真正看到"点在哪"。 */
+		/* 自己的钩子：只在**本进程没有引擎钩子**时才需要（宿主模式）。
+		 *
+		 * ★ 2026-12-03：钩子在引擎本进程（提权 / 宿主起不来）时不再另起一条。
+		 * 引擎那条钩子本来就发 `MouseDownEvent`（下面那行订阅），再装一条
+		 * mouse-only 低级钩子只是多一条回调线程 —— 现场排查时它和
+		 * "键盘钩子静默失联"同一时刻出现（Qbar 一开，`installed=True` 但事件数
+		 * 不再增长）；对照实验里关掉它之后 Qbar 的别名整条链路
+		 * （缓冲→命中→回删→注入）跑通过。少一条全局钩子，就少一个可能把输入链
+		 * 拽停的地方；真正的兜底是 Raw Input + 补喂（见 AppHost.CheckHookTraffic）。 */
 		_outsideHook ??= new KeyboardHook();
 		_outsideHook.MouseDownEvent -= OnGlobalMouseDown;
 		_outsideHook.MouseDownEvent += OnGlobalMouseDown;
-		if (!_outsideHook.IsRunning)
+		if (_host.Engine.HookDelegatedToHost && !_outsideHook.IsRunning)
 		{
 			try
 			{

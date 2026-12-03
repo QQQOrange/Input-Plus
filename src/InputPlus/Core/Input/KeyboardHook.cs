@@ -399,6 +399,17 @@ public sealed class KeyboardHook : IDisposable
     public long KeyEventCount => Interlocked.Read(ref _keyEvents);
     private long _keyEvents;
 
+    /// <summary>
+    /// 原生泵线程的"心跳"：每转一圈 +1（`CLP_HOOK_WATCH=1` 诊断用）。
+    ///
+    /// 为什么需要它：`eventCount=0` 只能说明"钩子回调没被调用"，但分不清
+    ///   · 泵线程自己卡死/退出（托管侧问题）；还是
+    ///   · 泵活着、系统不再把回调投递给它（原生/系统问题）。
+    /// 心跳在跑而 `eventCount` 不涨 ⇒ 后者。
+    /// </summary>
+    private long _pumpBeats;
+
+
     /// <summary>累计收到的滚轮事件数（垂直 + 水平，含注入；诊断用）。</summary>
     public long WheelEventCount => Interlocked.Read(ref _wheelEvents);    private long _wheelEvents;
     private long _physicalWheelEvents;
@@ -644,6 +655,7 @@ public sealed class KeyboardHook : IDisposable
         {
             while (_running && _nativeMode)
             {
+                Interlocked.Increment(ref _pumpBeats);
                 NativeHook.HookEvent[] buf = [];
                 int n;
                 try { n = NativeHook.Drain(out buf, 256); }
@@ -727,6 +739,33 @@ public sealed class KeyboardHook : IDisposable
             Name = "iphook-pump",
         };
         _nativePump.Start();
+
+        /* 诊断：`CLP_HOOK_WATCH=1` 时每秒把"原生钩子到底还在不在"写进日志。
+         * 排查"钩子静默收不到键"时，这一行能直接分清两件事：
+         *   · iphook 的事件数也不动了 → Windows 把钩子从链上摘了（原生侧问题）；
+         *   · iphook 事件数在涨、C# 计数不涨 → 泵线程没跑（托管侧问题）。 */
+        if (Environment.GetEnvironmentVariable("CLP_HOOK_WATCH") == "1")
+            StartNativeWatch();
+    }
+
+    /// <summary>诊断用：每秒记录一次原生钩子与泵线程的计数（`CLP_HOOK_WATCH=1`）。</summary>
+    private static System.Threading.Timer? _nativeWatch;
+
+    private void StartNativeWatch()
+    {
+        _nativeWatch ??= new System.Threading.Timer(_ =>
+        {
+            try
+            {
+                CoreLog.Info($"[钩子看护] nativeRunning={NativeHook.IsActive} " +
+                             $"installed={NativeHook.HookInstalled} eventCount={NativeHook.EventCount()} " +
+                             $"rearms={NativeHook.Rearms()} osStripped={NativeHook.OsStripped()} " +
+                             $"dropped={NativeHook.Dropped()} pumpSeen={Interlocked.Read(ref _keyEvents)} " +
+                             $"pumpBeats={Interlocked.Read(ref _pumpBeats)} " +
+                             $"running={_running} nativeMode={_nativeMode}");
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "钩子看护"); }
+        }, null, 0, 1000);
     }
 
     /// <summary>

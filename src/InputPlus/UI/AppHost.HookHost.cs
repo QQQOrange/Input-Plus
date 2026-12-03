@@ -119,6 +119,64 @@ public sealed partial class AppHost
     private int _hookTrafficBusy;
 
     /// <summary>
+    /// 钩子是否**由宿主进程**持有（true = 本进程没有键盘钩子）。
+    ///
+    /// 为什么不能只看 <see cref="_hookHostReady"/>：提权模式下宿主是**中继**进程
+    /// （只代发注入、不装钩子），钩子留在本进程，而 `_hookHostReady` 仍然是 true。
+    /// 旧代码把这个旗子当成"本进程没有钩子"的判据，于是提权模式里：
+    ///   · Raw Input 兜底被整条关掉（`FeedFromRaw` 不调用）；
+    ///   · 钩子健康检查永远拿宿主的计数（恒 0）比对，每场会话误报两次"钩子被摘"；
+    ///   · 判定"死了"之后又把 REHOOK 发给一个不装钩子的中继宿主 —— 什么都不会发生。
+    /// 用户看到的就是「Qbar 里打 `;ipdv` + 空格完全没反应，别的程序都正常」。
+    /// </summary>
+    private bool HostOwnsHook => HostOwnsHookFor(_hookHostReady, Engine.HookDelegatedToHost);
+
+    /// <summary>
+    /// 纯判据：钩子是不是**由宿主进程**持有（自检逐格钉住，见 TestHookHostGate）。
+    ///
+    /// 两格合成，缺一不可：
+    ///   · 宿主就绪（管道 READY 到了）；
+    ///   · 引擎真的把钩子交出去了（`DetachHookForHost`）。
+    /// 提权模式是"宿主就绪 + 中继（不装钩子）"—— 第二格为 false，钩子还在本进程。
+    /// </summary>
+    internal static bool HostOwnsHookFor(bool hostReady, bool hookDelegatedToHost)
+        => hostReady && hookDelegatedToHost;
+
+    /// <summary>
+    /// 钩子计数没动期间，Raw Input 看到的按键（按发生顺序，带单调序号）。
+    ///
+    /// 用途：流量看护判定钩子真的死了之后，把这串键按原顺序补喂给引擎
+    /// （见 <see cref="HotkeyEngine.FeedMissedRawKeys"/>）。**有界且幂等**由
+    /// <see cref="RawReplayPolicy"/> 保证：每颗键最多补一次、一次最多
+    /// <see cref="RawReplayPolicy.MaxKeysPerReplay"/> 颗、只补最近
+    /// <see cref="RawReplayPolicy.ReplayWindowMs"/> 内的、一场最多补
+    /// <see cref="RawReplayPolicy.MaxReplaysPerSession"/> 次。
+    /// 钩子计数一旦动了就立刻清空：那些键已经进过引擎，补喂会变成重复触发。
+    /// </summary>
+    private readonly List<RawReplayPolicy.PendingKey> _rawSilentKeys = new();
+
+    /// <summary>保护 <see cref="_rawSilentKeys"/>（Raw Input 线程写、看护线程取）。</summary>
+    private readonly object _rawSilentGate = new();
+
+    /// <summary>Raw Input 按键的单调序号（"同一颗键只补一次"靠它）。</summary>
+    private long _rawSilentSeq;
+
+    /// <summary>补喂已经记账到哪个序号；小于等于它的键永不再补。</summary>
+    private long _rawReplayedThroughSeq;
+
+    /// <summary>本场已经补过几次（上限见 <see cref="RawReplayPolicy.MaxReplaysPerSession"/>）。</summary>
+    private int _rawReplays;
+
+    /// <summary>上一次看到的钩子计数（用来判断"这些 Raw 按键钩子到底收没收到"）。</summary>
+    private long _rawSilentHookCount = -1;
+
+    /// <summary>上一次重装钩子的时刻（限频见 <see cref="RawReplayPolicy.RestartIntervalMs"/>）。</summary>
+    private long _lastHookRestartMs;
+
+    /// <summary>"重装被限频、退回纯 Raw 兜底"这条 Warn 每场只记一次。</summary>
+    private bool _rawOnlyWarned;
+
+    /// <summary>
     /// 按流量比对，发现"钩子已经被系统摘掉"就重装。
     ///
     /// 低级钩子的老坑：回调一旦超时（默认 300ms），系统会**静默**把它摘掉 ——
@@ -750,8 +808,9 @@ public sealed partial class AppHost
 
     private void ProbeHookOnce(string why, bool verbose = false)
     {
-        /* 宿主模式下本进程没有钩子，探针无意义。交接过程中同理。 */
-        if (_hookHostReady || _hookHandover) return;
+        /* 只有"钩子真的在宿主进程里"才该跳过：提权/中继模式下钩子在本进程，
+         * 探针必须照跑 —— 不然钩子静默摘掉后没有任何一条路径会发现并修它。 */
+        if (HostOwnsHook || _hookHandover) return;
 
         /* 探针窗口的两条基线：Raw Input 和钩子各记一份（下面 !ok 那段要用）。
          * 刻意用局部变量而不是 _lastRawCount —— 那是 CheckHookTraffic 的账，
@@ -934,9 +993,10 @@ public sealed partial class AppHost
         if (_hookHandover) return;
 
         long raw = Interlocked.Read(ref _rawKeyCount);
-        /* 宿主模式下钩子在**宿主进程**里，本进程的 KeyEventCount 恒为 0 ——
-         * 必须用宿主回传的计数，否则会误判"钩子被摘"，把吞键整个关掉。 */
-        long hook = _hookHostReady ? Engine.RemoteKeyCount : Engine.KeyEventCount;
+        /* 只有**钩子真的在宿主进程里**时，本进程的 KeyEventCount 才恒为 0。
+         * 提权模式（中继宿主 + 钩子在本进程）必须用本进程的计数，否则每轮都会
+         * 判成"钩子一个键都没收到"，既误报又把 REHOOK 发给不装钩子的中继宿主。 */
+        long hook = HostOwnsHook ? Engine.RemoteKeyCount : Engine.KeyEventCount;
         long rawDelta = raw - _lastRawCount;
         long hookDelta = hook - _lastHookCount;
         _lastRawCount = raw;
@@ -948,10 +1008,12 @@ public sealed partial class AppHost
             /* 钩子确实在工作：清掉一切"怀疑"状态。
              * 也顺手让宿主恢复吞键 —— 老版本可能给它发过 SWALLOW 0。 */
             if (Engine.SwallowUnavailable) Engine.SwallowUnavailable = false;
-            if (_hookHostReady) SendHookHostCommand("SWALLOW 1");
+            if (HostOwnsHook) SendHookHostCommand("SWALLOW 1");
             _rawSinceHook = 0;
             _hookSilentSince = 0;
             _hookHeals = 0;
+            /* 钩子又动了：这段时间攒的 Raw 按键已经进过引擎，绝不能补喂（会重复触发）。 */
+            lock (_rawSilentGate) _rawSilentKeys.Clear();
             return;
         }
 
@@ -1011,18 +1073,63 @@ public sealed partial class AppHost
          *
          * 现在：只让持有钩子的一侧重装（REHOOK），吞键始终保持开启。
          * 真的救不回来时，下面的探测/回退会把钩子搬到本进程，而不是"自废武功"。 */
-        if (_hookHostReady)
+        if (HostOwnsHook)
         {
             /* 钩子在宿主进程里 —— 让宿主自己重装。 */
             SendHookHostCommand("REHOOK");
         }
-        else
+        else if (RawReplayPolicy.ShouldRestartHook(_lastHookRestartMs, now))
         {
+            /* 限频：两次重装至少隔 30 秒。重装会让钩子在 Alt+Tab 期间漏键，
+             * 连着重装等于把"偶发没反应"变成"每分钟固定漏几次"。 */
+            _lastHookRestartMs = now;
             Engine.RestartHook();
+        }
+        else if (!_rawOnlyWarned)
+        {
+            _rawOnlyWarned = true;
+            CoreLog.Warn("[钩子] 30 秒内已经重装过一次，本次不再重装：先只用 Raw Input 兜底" +
+                         "（按键仍然可用，只是暂时吞不掉）");
+        }
+
+        /* ★ 2026-12-03：钩子静默期间 Raw Input 看到的按键**补喂**给引擎。
+         *
+         * 现场：用户在 Qbar 里打 `;ipdv` + 空格，钩子已被摘掉而 Raw Input 全收到了；
+         * 引擎却没看见任何一个键 —— 没命中、没展开、也没留日志。
+         * 用户不可能知道"再等 10 秒兜底才生效"，所以这段必须补回去。
+         *
+         * **有界 + 幂等**全部交给 RawReplayPolicy（纯函数，自检逐格钉住）：
+         *   · 每颗键按单调序号只补一次（补过就记账，绝不重放）；
+         *   · 一次最多 32 颗、只补最近 3 秒的；
+         *   · 一场最多补 2 次；超了只保留"实时 Raw 兜底"，不再翻历史。
+         * 钩子正常工作时这份列表每轮都被清空，一次都不会走到这里。 */
+        RawReplayPolicy.ReplayPlan plan;
+        lock (_rawSilentGate)
+        {
+            plan = RawReplayPolicy.Plan(_rawSilentKeys, _rawReplayedThroughSeq, now, _rawReplays);
+            /* 只要这批候选有了结论（补了、或有意丢弃），就把它清掉并把记账推到最后：
+             * 不清的话每 3 秒都会重新算一遍同样的"丢弃 N 颗"，日志会被刷爆。 */
+            if (plan.Keys.Count > 0 || plan.Dropped > 0) _rawSilentKeys.Clear();
+        }
+        if (plan.Keys.Count > 0)
+        {
+            _rawReplays++;
+            _rawReplayedThroughSeq = Math.Max(_rawReplayedThroughSeq, plan.ThroughSeq);
+            int fed = 0;
+            try { fed = Engine.FeedMissedRawKeys(plan.Keys, $"钩子静默（本场第 {_rawReplays} 次）"); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "补喂静默期间的按键"); }
+            CoreLog.Info($"[钩子] 补喂汇总：补了 {fed} 颗、丢弃 {plan.Dropped} 颗" +
+                         $"（本场第 {_rawReplays}/{RawReplayPolicy.MaxReplaysPerSession} 次，窗口 {RawReplayPolicy.ReplayWindowMs}ms）");
+        }
+        else if (plan.Dropped > 0)
+        {
+            _rawReplayedThroughSeq = Math.Max(_rawReplayedThroughSeq, plan.ThroughSeq);
+            CoreLog.Info($"[钩子] 补喂汇总：本次不补，丢弃 {plan.Dropped} 颗" +
+                         $"（本场已补 {_rawReplays}/{RawReplayPolicy.MaxReplaysPerSession} 次）");
         }
 
         /* 连着两次都救不回来：干脆放弃宿主，由本进程接管（能吞一个是一个）。 */
-        if (_hookHeals >= 2 && _hookHostReady)
+        if (_hookHeals >= 2 && HostOwnsHook)
         {
             /* ⚠ 必须先杀掉宿主再自己装钩子。
              *

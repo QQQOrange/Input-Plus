@@ -920,6 +920,15 @@ public sealed partial class HotkeyEngine
         };
     }
 
+    /// <summary>
+    /// 仅供自检：最近一次层内按键**实际拿去查绑定**的 combo ID
+    /// （`caps_w` / `caps_ctrl_k` / `caps_tab_q` …）。
+    ///
+    /// 存在的理由见赋值处的说明：它区分的是"拼错了修饰位"和"绑定根本不在这层"，
+    /// 而这两种原因在外部表现上完全一样。只读，不参与任何判定。
+    /// </summary>
+    internal string? LastLayerComboForTest { get; private set; }
+
     private bool OnKeyDownInLayer(int vk, bool wasPhysicallyDown, string? device = null)
     {
         /* 「欠着的抬起」只在**本次按下的第一次**记账。
@@ -1086,6 +1095,17 @@ public sealed partial class HotkeyEngine
          * ⚠ 修饰键子层（ctrl / ctrl_shift）本来就在 combo 里带上修饰前缀，
          * 走的是下面的 comboId，不受这条影响。 */
         string comboId = KeyName.BuildComboEx(mods, keyName);
+
+        /* 仅供自检：记下"这一颗键到底按哪个 combo 去查了"。
+         *
+         * 用户报「右 Alt 当触发键、层里按 W 什么都没发生，反而打出了 w」时，
+         * 唯一能分辨的判据就是这里拼出来的字符串是 `caps_w` 还是
+         * `caps_lalt_w` —— 外面看两个现象一模一样（都是"没执行 + 漏了字符"）。
+         * 没有这个缝，自检只能断言"动作执行了没"，一旦出现回归还要靠人肉猜。 */
+        LastLayerComboForTest = string.IsNullOrEmpty(_subLayerKeyDown)
+            ? comboId
+            : ComboForSubLayer(_subLayerKeyDown, mods, keyName);
+
         KeyBinding? binding = string.IsNullOrEmpty(_subLayerKeyDown)
             ? FindInLayer(settings, _activeLayer, comboId, device)
             : FindInLayer(settings, _activeLayer, ComboForSubLayer(_subLayerKeyDown, mods, keyName), device);

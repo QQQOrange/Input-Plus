@@ -129,6 +129,29 @@ public sealed partial class HotkeyEngine
     /// </summary>
     private void UpdateModifierState(int vk, bool down)
     {
+        /* ★ 2026-12-03：**触发键本身不是组合键的一部分**。
+         *
+         * 用户把右 Alt / 右 Ctrl / 右 Win 配成触发键时，这个键的按下/抬起
+         * 只表示"进层 / 退层"，绝不表示"层里正按着一个修饰键"。早先这里只靠
+         * `OnTriggerDown` / `OnTriggerUp` 末尾的 `ClearModifierFlag` 兜，
+         * 那是一条**顺序依赖**的兜底：只要有一次事件走到这里把 `_laltDown`
+         * 置成 true、而后面那段兜底没跑到（自动重复早退、抬起阈值补判、
+         * 重新按下复位……），脏值就留在了原地。
+         *
+         * 留在原地的后果是整层失效：层里按 W 会被拼成 `caps_lalt_w`，
+         * 而用户绑的是 `caps_w` —— 查不到绑定，C# 返回"吞掉"，可原生钩子
+         * 模式下返回值被丢弃（KeyboardHook.StartNativePump），于是这个字符
+         * 还漏给了前台：**功能不执行、屏幕上却多出一个字母**。
+         *
+         * 现在改成在这里就拦住：触发键自己的修饰位一律**清成 false**，
+         * 不写 true。用 SameKey 而不是 `==`，是因为同一个物理键可能以
+         * 专用码（0xA5）或通用码（0x12）到来（见 SameKey 的说明）。 */
+        if (_triggerHeld && IsModifierKey(vk) && SameKey(vk, _activeTriggerVk))
+        {
+            ClearModifierFlag(vk);
+            return;
+        }
+
         switch (vk)
         {
             case VK.LControl or VK.RControl or 0x11:
@@ -185,6 +208,39 @@ public sealed partial class HotkeyEngine
                 break;
         }
     }
+
+    /// <summary>
+    /// 这个键码是不是修饰键（左右专用码与通用码都算）。
+    ///
+    /// 与 <see cref="ClearModifierFlag"/> / <see cref="UpdateModifierState"/> 的
+    /// switch 分支保持**同一套分支**：三处只要有一处漏了左右或通用码，
+    /// "触发键是修饰键"这条路径就会半截生效，排查起来极难。
+    /// </summary>
+    private static bool IsModifierKey(int vk) => vk switch
+    {
+        VK.LControl or VK.RControl or 0x11 => true,
+        VK.LShift or VK.RShift or 0x10 => true,
+        VK.LMenu or VK.RMenu or 0x12 => true,
+        VK.LWin or VK.RWin => true,
+        _ => false,
+    };
+
+    /// <summary>
+    /// 这个键码属于哪个修饰位（不是修饰键返回 <see cref="KeyModifiers.None"/>）。
+    ///
+    /// 只给"原生吞键表"用：触发键是修饰键时要把它那一位并进层内绑定的掩码，
+    /// 否则 iphook 在"Alt 按着"这一态下根本不会吞那个键（见
+    /// <see cref="SwallowMaskForCombo"/>）。左右专用码与通用码都要认 ——
+    /// 触发键配的是 `ralt`、某些驱动却只发 0x12。
+    /// </summary>
+    private static KeyModifiers KeyModifierOfVk(int vk) => vk switch
+    {
+        VK.LControl or VK.RControl or 0x11 => KeyModifiers.Ctrl,
+        VK.LShift or VK.RShift or 0x10 => KeyModifiers.Shift,
+        VK.LMenu or VK.RMenu or 0x12 => KeyModifiers.Alt,
+        VK.LWin or VK.RWin => KeyModifiers.Win,
+        _ => KeyModifiers.None,
+    };
 
     /// <summary>
     /// 两个键码是否指同一个物理键。
