@@ -630,6 +630,7 @@ public static partial class SelfTest
 
         Section("别名前缀与找回");
         T(nameof(TestSnippetPrefixes), TestSnippetPrefixes);
+        T(nameof(TestSnippetFullWidthIme), TestSnippetFullWidthIme);
         T(nameof(TestHotstringGroupRules), TestHotstringGroupRules);
 
         /* 剪贴板 → 别名（任务 A）与流式尾部匹配（任务 B）。
@@ -771,6 +772,7 @@ public static partial class SelfTest
         T(nameof(TestKeycapShortTitles), TestKeycapShortTitles);
         T(nameof(TestWinBindCustomName), TestWinBindCustomName);
         T(nameof(TestQbarThemeContrast), TestQbarThemeContrast);
+        T(nameof(TestQbarLiquidThemeFollow), TestQbarLiquidThemeFollow);
         T(nameof(TestQbarChipTextContrast), TestQbarChipTextContrast);
         T(nameof(TestQbarTabContrast), TestQbarTabContrast);
         T(nameof(TestQbarNativeIndex), TestQbarNativeIndex);

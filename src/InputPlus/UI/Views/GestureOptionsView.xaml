@@ -132,7 +132,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,8,16,8">
                             <TextBlock Text="{loc:T '轨迹颜色'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '还没认出来时一种色，认出来之后换成另一种。'}"
+                            <TextBlock Text="{loc:T '还没认出来时一种色，认出来之后换成另一种。取色后按 100% 不透明上屏，浓淡用上面的「轨迹透明度」调。'}"
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">

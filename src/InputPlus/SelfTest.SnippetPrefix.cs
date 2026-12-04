@@ -220,4 +220,105 @@ public static partial class SelfTest
         Check("Qbar 输入法开关能存进配置",
             qback != null && qback.Qbar.SwitchToEnglishOnOpen && qback.Qbar.SwitchBackOnEngine);
     }
+
+    /// <summary>
+    /// 全角触发符 + 输入法：为什么全角 `；ipdv` 打不出来、半角 `;ipdv` 却行。
+    ///
+    /// 现场（用户 2026-12-04 报的）：中文标点模式下打 `；ipdv` 再按空格，别名不展开。
+    /// 三个独立原因，逐条钉住：
+    ///   ① <see cref="HotkeyEngine.HasNonAsciiTrigger"/> 用**原文**判 `&gt;0x7F`，
+    ///      于是 `；ipdv` 被当成"只能从控件文本匹配的中文别名" → 回读走**权威**分支，
+    ///      把物理缓冲（"用户确实打了 ipdv"的唯一证据）冲成屏幕上的那一个 `；`；
+    ///      半角 `;ipdv` 不走这条路（后缀校验失败就保留缓冲），所以只有全角坏。
+    ///   ② 回车 / 输入法提交那一下（`SnippetBufferSurvivesTerminator`）：TSF 程序里
+    ///      IMM32 拿不到组字串，老判据以为是"普通换行" → Reset，把 ④ 刚读到的
+    ///      正确文本扔掉 → 之后按空格无缓冲可匹配。
+    ///   ③ 设置页的剥/补前缀按 Ordinal 比：`；ipdv` 配半角前缀 `;` 时剥不掉却补得上，
+    ///      保存一次就变成 `;；ipdv`（列表里看起来还是 `；ipdv`），从此永不命中。
+    ///
+    /// 单独跑：`InputPlus.exe --selftest --only=SnippetFullWidthIme`。
+    /// </summary>
+    private static void TestSnippetFullWidthIme()
+    {
+        Section("别名 · 全角触发符 + 输入法（T5-3）");
+
+        /* ① 用户要求的那个夹具：**组字串里带着触发词字母 + 屏幕末尾是全角前缀**。
+         *    屏幕上是 `；`（输入法提交的标点），字母 ipdv 还在组字串里没上屏
+         *    → 判据必须为真（否则展开时按 5 个字符去删，删的是拼音）。 */
+        Check("全角组字：屏幕只剩全角前缀 + 字母在组字串里 → 判据为真",
+            HotkeyEngine.LooksSwallowedByIme("；", "；ipdv"));
+        /* 同一格换成半角前缀：判据必须一致（这就是"全角/半角不该有两套答案"）。 */
+        Check("全角组字：半角触发词 + 屏幕上只有全角前缀，判据同样为真",
+            HotkeyEngine.LooksSwallowedByIme("；", ";ipdv"));
+        /* 触发词整条已经上屏 = 没被吞，不许当成组字（否则会去取消用户的组字）。 */
+        Check("全角组字：触发词已经整条上屏 → 判据为假（不是组字）",
+            !HotkeyEngine.LooksSwallowedByIme("；ipdv", "；ipdv"));
+        Check("全角组字：屏幕末尾与触发词无关 → 判据为假",
+            !HotkeyEngine.LooksSwallowedByIme("今天天气", "；ipdv"));
+        Check("全角组字：屏幕读不到（空串）→ 判据为假",
+            !HotkeyEngine.LooksSwallowedByIme("", "；ipdv"));
+        Check("全角组字：触发词为空 → 判据为假",
+            !HotkeyEngine.LooksSwallowedByIme("；", ""));
+
+        /* ② 回读的"权威性"：全角符号折完是 ASCII，钩子打得出，**不该**算中文别名。
+         *    以前这里返回 true → ApplyMirror 无条件覆盖 → 物理缓冲丢失。 */
+        var fullWidthOnly = new List<Snippet> { new() { Trigger = "；ipdv", Text = "身份证" } };
+        var halfWidthOnly = new List<Snippet> { new() { Trigger = ";ipdv", Text = "身份证" } };
+        var chineseOnly = new List<Snippet> { new() { Trigger = "中文", Text = "x" } };
+        var mixed = new List<Snippet>
+        {
+            new() { Trigger = "；ipdv", Text = "身份证" },
+            new() { Trigger = "地址", Text = "y" },
+        };
+
+        Check("回读权威性：全角前缀 + ASCII 字母不算中文别名（不覆盖物理缓冲）",
+            !HotkeyEngine.HasNonAsciiTrigger(fullWidthOnly));
+        Check("回读权威性：半角前缀同样不算", !HotkeyEngine.HasNonAsciiTrigger(halfWidthOnly));
+        Check("回读权威性：中文触发词仍然算（必须靠控件文本）",
+            HotkeyEngine.HasNonAsciiTrigger(chineseOnly));
+        Check("回读权威性：全角 + 中文混合时仍然算",
+            HotkeyEngine.HasNonAsciiTrigger(mixed));
+        Check("回读权威性：空候选不算", !HotkeyEngine.HasNonAsciiTrigger(new List<Snippet>()));
+
+        /* ③ 终止符之后缓冲留不留（回车 / 输入法提交键 / 普通换行）。 */
+        Check("终止符：组字串非空时的回车 = 提交上屏 → 保留缓冲",
+            HotkeyEngine.SnippetBufferSurvivesTerminator(0x0D, 4, false));
+        Check("终止符：TSF 程序里读不到组字串，但回读刚换过缓冲 → 保留",
+            HotkeyEngine.SnippetBufferSurvivesTerminator(0x0D, 0, true));
+        Check("终止符：普通换行（没组字、回读也没换内容）→ 清空（不许把换行当提交）",
+            !HotkeyEngine.SnippetBufferSurvivesTerminator(0x0D, 0, false));
+        Check("终止符：输入法提交键（VK_PROCESSKEY 0xE5）→ 保留缓冲",
+            HotkeyEngine.SnippetBufferSurvivesTerminator(0xE5, 0, false));
+        Check("终止符：空格走的是展开分支，这里一律清空",
+            !HotkeyEngine.SnippetBufferSurvivesTerminator(0x20, 0, true));
+
+        /* ④ 设置页的剥/补前缀：全角前缀不能被当成"没前缀"再补一个半角上去。 */
+        var semi = new List<string> { ";" };
+        var full = new List<string> { "；" };
+
+        /* 全角触发词配半角前缀：**原样保留**（折叠后它已经带着前缀了）。
+         * 以前这里是 `;；ipdv` —— 保存一次就叠一个，而且列表里看不出来。 */
+        CheckEqual("前缀往返：全角触发词 + 半角前缀 → 原样保留，不叠成 ;；ipdv",
+            SnippetPrefixOps.ApplyAny("；ipdv", semi), "；ipdv");
+        CheckEqual("前缀往返：全角触发词在列表里剥得掉（显示 ipdv）",
+            SnippetPrefixOps.StripAny("；ipdv", semi), "ipdv");
+        CheckEqual("前缀往返：剥完再补 = 规范化成配置里的那个前缀（匹配上完全等价）",
+            SnippetPrefixOps.ApplyAny(SnippetPrefixOps.StripAny("；ipdv", semi), semi), ";ipdv");
+        CheckEqual("前缀往返：全角前缀下原样保留",
+            SnippetPrefixOps.ApplyAny(SnippetPrefixOps.StripAny("；ipdv", full), full), "；ipdv");
+        CheckEqual("前缀往返：半角触发词不受影响", SnippetPrefixOps.ApplyAny(";ipdv", semi), ";ipdv");
+        CheckEqual("前缀往返：裸词仍然补第一个前缀", SnippetPrefixOps.ApplyAny("ipdv", semi), ";ipdv");
+
+        /* 已经存坏的条目（`;；ipdv`，老版本每保存一次叠一个）**保存一次就自愈**：
+         * 剥掉一个前缀之后剩下的 `；ipdv` 折叠后已经带前缀 → 不再补，存回去是干净的。 */
+        CheckEqual("前缀往返：已存坏的 ;；ipdv 保存一次自愈成 ；ipdv",
+            SnippetPrefixOps.ApplyAny(SnippetPrefixOps.StripAny(";；ipdv", semi), semi), "；ipdv");
+
+        /* ⑤ 换前缀时也按折叠比：`；ipdv` 遇到 old=";" 要能被换掉，而不是被当裸词再补一个。 */
+        var migrated = new AppSettings();
+        migrated.Global.Snippets.Add(new Snippet { Trigger = "；ipdv", Text = "身份证" });
+        SnippetPrefixOps.MigrateAll(migrated, new[] { ";" }, new List<string> { "/" });
+        CheckEqual("换前缀：全角前缀跟着旧前缀一起换掉",
+            migrated.Global.Snippets[0].Trigger, "/ipdv");
+    }
 }

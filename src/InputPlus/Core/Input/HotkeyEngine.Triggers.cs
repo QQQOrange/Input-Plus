@@ -729,6 +729,7 @@ public sealed partial class HotkeyEngine
          *
          * 读不到（自绘控件、权限更高的窗口）就维持原状，走原来的精确匹配 ——
          * 不能因为某个程序不响应 WM_GETTEXT 就把打字卡住。 */
+        bool mirrorReplacedBuffer = false;
         if (vk is 0x20 or 0x0D or 0xE5 && ShouldReadMirror(list, opt))
         {
             /* 每个 token 边界最多读一次：同一个缓冲状态重复读只是白等 40ms 超时。 */
@@ -739,7 +740,16 @@ public sealed partial class HotkeyEngine
                 TextMirrorReadsForTest++;
                 if (TextMirror.TryReadTail(SnippetMatcher.MaxBuffer, out string mirror) && mirror.Length > 0)
                 {
+                    string prior = _snippetBuffer.Snapshot();
                     ApplyMirror(list, SnippetMatcher.Trim(mirror));
+                    /* 这次回读**真的换了缓冲内容**吗？
+                     *
+                     * ⑥（回车 / 输入法提交）要用这一位：TSF 程序里 IMM32 拿不到组字串，
+                     * 老判据会以为"这不是组字提交"而把缓冲清掉 —— 可上一行刚刚
+                     * 从控件里读到了**被提交的那串字**，清了就等于把唯一正确的证据扔掉。
+                     * 用"内容变了"而不是"读到东西了"当证据：读到同一段文本说明
+                     * 控件里本来就是这个，不能证明刚才那颗回车提交了什么。 */
+                    mirrorReplacedBuffer = !string.Equals(prior, _snippetBuffer.Snapshot(), StringComparison.Ordinal);
                     /* 回读是**权威**的：缓冲被换成控件里的真实文本之后，
                      * "下一颗空格要不要预装吞掉"必须按新内容重算 —— 否则会出现
                      * "arm 是按旧缓冲装的、展开判定却按新缓冲命中"的错位。 */
@@ -890,12 +900,20 @@ public sealed partial class HotkeyEngine
          * 判据是"此刻还有没有组字串"：钩子先于输入法拿到按键，所以提交组字的
          * 那一下回车仍能读到组字串；普通换行时读不到，照旧清空。
          * 缓冲里的内容和上屏后的文本是同一个（全角/半角由 SnippetMatcher.Fold
-         * 归一），所以展开时按触发词长度回删也对得上。 */
+         * 归一），所以展开时按触发词长度回删也对得上。
+         *
+         * ★ 2026-12-04（T5-3）：判据从"只看 IMM 组字串"扩成三条，见
+         * <see cref="SnippetBufferSurvivesTerminator"/>。原判据在 TSF 程序里恒为
+         * "没在组字"（`ImmGetContext` 拿不到上下文 → 空串），于是「输入法里打完
+         * 触发词 → 回车提交 → 按空格」这条最常见的操作**每次都在这里丢掉缓冲**：
+         * ④ 刚从控件里读到的、被提交上屏的触发词被这一行 Reset 掉，之后空格
+         * 拿空串去匹配，永远不展开。用户报的「全角触发符 + 输入法打 ipdv 不展开」
+         * 有一半就落在这一格。 */
         if (vk is 0x20 or 0x0D or 0xE5)
         {
             _snippetBuffer.Apply(TextEventKind.Terminator);
 
-            bool imeCommit = vk == 0x0D && ImeCompositionText().Length > 0;
+            bool imeCommit = SnippetBufferSurvivesTerminator(vk, ImeCompositionText().Length, mirrorReplacedBuffer);
             if (!imeCommit) _snippetBuffer.Reset();
             else if (SnippetDebugOn)
                 CoreLog.Info("[片段DBG] 组字中的回车 = 提交上屏，保留缓冲（之后按空格仍可展开）");
@@ -984,8 +1002,8 @@ public sealed partial class HotkeyEngine
     /// 把回读到的控件文本落到缓冲上。
     ///
     /// **两种用途，语气完全不同**：
-    ///   · 缓冲已经不可信 / 是空的 / 配置里有中文触发词 → 这次读到的就是**权威**，
-    ///     直接覆盖（中文别名只能走这条路，改造前就是这样）；
+    ///   · 缓冲已经不可信 / 是空的 / 配置里有钩子打不出来的触发词（汉字、假名）
+    ///     → 这次读到的就是**权威**，直接覆盖（中文别名只能走这条路，改造前就是这样）；
     ///   · 缓冲可信且非空 → 这次读到的只是**校验**：必须和我们记的尾巴对得上才采纳。
     ///
     /// 为什么校验要"对得上"才采纳：控件的 WM_GETTEXT 并不总是我们以为的那个文本框。
@@ -1000,8 +1018,15 @@ public sealed partial class HotkeyEngine
 
         /* 什么时候"读到的就是真理"：
          *   · 缓冲是空的 —— 没有别的可依据；
-         *   · 配置里有非 ASCII 触发词 —— 中文/日文别名只可能出现在控件文本里，
-         *     拼音字母和屏幕上的汉字根本不是同一串，只能无条件采纳（改造前就是这样）。
+         *   · 配置里有**钩子打不出来**的触发词（汉字/假名，见 HasNonAsciiTrigger）——
+         *     中文/日文别名只可能出现在控件文本里，拼音字母和屏幕上的汉字根本不是
+         *     同一串，只能无条件采纳（改造前就是这样）。
+         *
+         * ★ 2026-12-04（T5-3）：这一条以前按"原文里有 &gt;0x7F 的字符"判，于是
+         * `；ipdv`（全角前缀 + 纯 ASCII 字母）也被算成权威 —— 而中文输入法组字期间
+         * 屏幕上只有那个 `；`，字母还在组字串里，物理缓冲一被覆盖就再也匹配不上。
+         * 半角 `;ipdv` 走的是下面的后缀校验（`；` 不以 `;ipdv` 结尾 → 校验失败 →
+         * 保留物理缓冲），所以只有全角前缀坏。现在两边都按"折叠后"判，行为一致。
          *
          * **注意这里故意不再把"缓冲不可信"算作权威**：以前只要 Trusted=false 就直接覆盖，
          * 而 WM_GETTEXT 在很多程序里返回的根本不是输入行（控制台整屏、Electron 的
@@ -1546,23 +1571,43 @@ public sealed partial class HotkeyEngine
     {
         try
         {
-            string trigger = hit.Trigger ?? "";
-            if (trigger.Length == 0) return false;
             if (!TextMirror.TryReadTail(SnippetMatcher.MaxBuffer, out string tail) || tail.Length == 0)
                 return false;
 
             /* 标题栏文字不是"屏幕上的正文"（`TryReadTail` 已经拦掉了），
              * 拿它判"触发词没上屏"会把一次正常的展开误判成组字。 */
-
-            string foldedTail = SnippetMatcher.Fold(SnippetMatcher.Trim(tail));
-            string foldedTrigger = SnippetMatcher.Fold(trigger);
-            if (foldedTrigger.Length == 0) return false;
-            if (foldedTail.EndsWith(foldedTrigger, StringComparison.Ordinal)) return false;   // 触发词就在屏幕上
-
-            /* 屏幕上只剩前缀那一个字（`；` / `;` / `、` …）→ 字母确实没落进控件。 */
-            return foldedTail.EndsWith(SnippetMatcher.Fold(trigger.Substring(0, 1)), StringComparison.Ordinal);
+            return LooksSwallowedByIme(tail, hit.Trigger);
         }
         catch { return false; }
+    }
+
+    /// <summary>
+    /// 判据本体：屏幕末尾只剩前缀那一个字 → 触发词的字母被输入法收进了组字串。
+    ///
+    /// 抽成**纯函数**是为了能被自检钉住 —— 原来它长在方法体里，要先有一个真实
+    /// 焦点控件、再把输入法调到组字态才能验，于是从来没有人验过它。
+    /// 2026-12-04（T5-3）的现场就是「组字串里带着触发词字母 + 屏幕末尾是全角前缀」，
+    /// 这一格以前没有任何用例覆盖。
+    ///
+    /// 两边都走 <see cref="SnippetMatcher.Fold"/>：前缀按屏上字符写（`；`），
+    /// 屏幕文本也是输入法造的（`；`），折叠之后才能比。折叠是 1:1 的，长度不变。
+    /// </summary>
+    internal static bool LooksSwallowedByIme(string? screenTail, string? trigger)
+    {
+        string t = trigger ?? "";
+        if (t.Length == 0) return false;
+
+        string foldedTail = SnippetMatcher.Fold(SnippetMatcher.Trim(screenTail ?? ""));
+        if (foldedTail.Length == 0) return false;
+
+        string foldedTrigger = SnippetMatcher.Fold(t);
+        if (foldedTrigger.Length == 0) return false;
+
+        /* 触发词整条就在屏幕上 → 没被吞，不许当成组字。 */
+        if (foldedTail.EndsWith(foldedTrigger, StringComparison.Ordinal)) return false;
+
+        /* 屏幕上只剩前缀那一个字（`；` / `;` / `、` …）→ 字母确实没落进控件。 */
+        return foldedTail.EndsWith(SnippetMatcher.Fold(t.Substring(0, 1)), StringComparison.Ordinal);
     }
 
     /// <summary>IMM32：GCS_COMPSTR（"取组字串"）。</summary>
@@ -1634,18 +1679,60 @@ public sealed partial class HotkeyEngine
         catch { return false; }
     }
 
-    /// <summary>这批候选里有没有非 ASCII 触发词（中文/日文/全角符号）。</summary>
-    private static bool HasNonAsciiTrigger(List<Snippet> list)
+    /// <summary>
+    /// 这批候选里有没有**钩子根本打不出来**的触发词（汉字 / 假名）。
+    ///
+    /// ★ 2026-12-04（T5-3）：判据从"原文里有没有 &gt;0x7F 的字符"改成
+    /// "**折叠之后**还有没有非 ASCII 字符"。这一条就是全角触发符坏掉的分水岭。
+    ///
+    /// 以前按原文判，`；ipdv` 里的 `；`(U+FF1B) &gt; 0x7F 于是整条候选被算成
+    /// "只能从控件文本匹配"，接着 <see cref="ApplyMirror"/> 走**权威分支**：
+    /// 把物理缓冲无条件替换成屏幕文本。可中文输入法组字期间屏幕上**只有**那个
+    /// 全角前缀（`；`），字母还在组字串里 —— 物理缓冲是"用户确实打了 ipdv"的
+    /// 唯一证据，被这一冲就没了。
+    ///
+    /// 而半角 `;ipdv` 走的是后缀校验分支：屏幕文本 `；` 并不以 `;ipdv` 结尾，
+    /// 校验不过就**保留**物理缓冲，于是照样命中。同一件事、只因为前缀是全角还是
+    /// 半角，两条完全不同的结局 —— 用户看到的就是"全角触发符打不出来别名"。
+    ///
+    /// 为什么按折叠后判才对：钩子记的是**物理键**，`；` 按的就是 `;` 那颗键，
+    /// 折叠后是纯 ASCII，钩子完全打得出来，根本不需要控件文本来补。
+    /// 真正需要权威回读的只有汉字/假名（缓冲区里永远是拼音字母，和屏幕上的字对不上）。
+    /// </summary>
+    internal static bool HasNonAsciiTrigger(List<Snippet> list)
     {
         for (int i = 0; i < list.Count; i++)
         {
             string trigger = list[i].Trigger ?? "";
-            for (int j = 0; j < trigger.Length; j++)
-            {
-                if (trigger[j] > 0x7F) return true;
-            }
+            if (trigger.Length == 0) continue;
+            /* IsAsciiOnly 内部就是 Fold 之后逐字符看 ≤ 0x7F —— 和匹配层同一套折叠，
+             * 不另写一份（两套归一化迟早漂移成"过滤说行、匹配说不行"）。 */
+            if (!SnippetMatcher.IsAsciiOnly(trigger)) return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// 这一下终止符（空格 / 回车 / 输入法提交键）之后，片段缓冲要不要留着。
+    ///
+    /// 留下 = 用户还能接着按空格展开；清空 = 这句话到此为止，下一个 token 从零开始。
+    ///
+    /// 三条判据（纯函数，自检逐格钉住）：
+    ///   · <c>0xE5</c>（VK_PROCESSKEY）：这颗键**归输入法处置**，说明组字还在继续或刚提交。
+    ///     清掉缓冲等于把用户刚打的字母抹了 —— 这正是"输入法里打不出别名"的一半。
+    ///   · 回车 + 组字串非空：提交组字上屏（IMM 程序，老判据，保留）。
+    ///   · 回车 + ④ 刚把缓冲换成了控件里的新文本：TSF 程序（浏览器 / Electron /
+    ///     新版记事本）永远是"没有组字串"，但控件里的字已经变了 —— 那就是提交上屏的
+    ///     证据。老判据在这里恒为 false，于是把刚读到的正确文本 Reset 掉。
+    ///
+    /// 普通换行（既没组字串、回读也没换内容）照旧清空：`;ipdv` + 回车 + 空格
+    /// 必须**不**展开，否则"打完别名想换行"会误触发一次替换。
+    /// </summary>
+    internal static bool SnippetBufferSurvivesTerminator(int vk, int compositionChars, bool mirrorReplacedBuffer)
+    {
+        if (vk == 0xE5) return true;
+        if (vk != 0x0D) return false;
+        return compositionChars > 0 || mirrorReplacedBuffer;
     }
 
 }

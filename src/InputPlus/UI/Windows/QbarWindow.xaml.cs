@@ -832,6 +832,12 @@ public partial class QbarWindow : Window, IComponentConnector
 		TextCompositionManager.AddPreviewTextInputUpdateHandler((DependencyObject)(object)Input, OnCompositionUpdate);
 		TextCompositionManager.AddPreviewTextInputHandler((DependencyObject)(object)Input, OnCompositionEnd);
 		ApplyStyle();
+
+		/* ★ T5：登记进弱引用表，主题变化时才找得到这个窗口（见 OnAppThemeChanged）。 */
+		lock (_liveWindows)
+		{
+			_liveWindows.Add(new WeakReference<QbarWindow>(this));
+		}
 	}
 
 	private void FocusInputNow()
@@ -1491,6 +1497,152 @@ public partial class QbarWindow : Window, IComponentConnector
 	private static readonly Color LiquidSecondary = Color.FromRgb(0x26, 0x2B, 0x36);
 	private static readonly Color LiquidTertiary = Color.FromRgb(0x31, 0x38, 0x44);
 
+	// ---------------- T5：深色主题下"深色雾 + 浅字"那一套 ----------------
+
+	/// <summary>
+	/// 液态磨砂 + **深色外观**时的前景三档色（<see cref="LiquidPrimary"/> 的镜像）。
+	///
+	/// 为什么不能沿用浅色那三档：那三档是**深字**（`#161A23` / `#262B36` / `#313844`），
+	/// 压在深色玻璃 `#62666E` 上只有 3.02 / 2.46 / **2.05**:1 —— 正文 4.5:1 一条都过不了。
+	/// 深色一侧必须整体翻成浅字。
+	///
+	/// 判据仍是 **AA 正文 4.5:1**（理由同浅色那三档：FontSize 10.5px = 7.875pt 属正文小字，
+	/// 不是 UI 组件），基准是**最坏玻璃** —— 深色一侧的"最坏"是背后**纯白**桌面
+	/// （浅色一侧的"最坏"是纯黑，方向相反，别搞混）。
+	///
+	/// 三档在最坏玻璃 `#62666E`（L = 0.132019，见 <see cref="LiquidDarkMinTint"/> 的手算）
+	/// 上的实测对比度：
+	///
+	/// | 档位 | 色值 | L | on 最坏 `#62666E` |
+	/// |---|---|---|---|
+	/// | 主 | `#FFFFFF` | 1.000000 | **5.769** ✅（T1 主文字线 5.5） |
+	/// | 次 | `#EEF1F6` | 0.877474 | **5.100** ✅ |
+	/// | 三 | `#E0E4EA` | 0.792900 | **4.631** ✅ |
+	///
+	/// ⚠ 三档之间的亮度台阶只有 0.123 / 0.085（比浅色那三档的 0.014 大得多），
+	/// 因为**白是天花板**：深色一侧没有"再亮一档"的空间，层次只能靠压暗拉开。
+	/// 三级 `#E0E4EA` 是过 4.5:1 所能取的最暗值（再暗一档到 `#D8DDE5` 就只剩 4.41:1）。
+	/// </summary>
+	private static readonly Color LiquidDarkPrimary = Colors.White;
+	private static readonly Color LiquidDarkSecondary = Color.FromRgb(0xEE, 0xF1, 0xF6);
+	private static readonly Color LiquidDarkTertiary = Color.FromRgb(0xE0, 0xE4, 0xEA);
+
+	/// <summary>
+	/// 液态磨砂 + **深色外观**时的**染色不透明度下限**（<see cref="LiquidLightMinTint"/> 的镜像）。
+	///
+	/// 浅色一侧的最坏情况是"背后纯黑桌面把玻璃压到 `#727272`，深字看不见"；
+	/// 深色一侧正好相反：**背后纯白桌面把玻璃抬亮，浅字看不见**。
+	/// 所以这里必须给染色一个下限，把玻璃按回深色区。
+	///
+	/// 手算（染色取出厂深色面板 `#20252F`，与浅色一侧同样逐步照着色器走一遍）：
+	///
+	///   ① 色彩段（`shaders.rs:390-393`）纯白桌面：`B = (1-0.5)×1.04 + 0.5 + 0.05 = 1.07`。
+	///      0.05 是 Regular/Thin 档的 `Brightness`（`LiquidPresets.cs:52/61`）；
+	///      Thick 是 0.04 → 1.06，比它更暗，所以 1.07 就是上界。
+	///   ② 染色合成（`:399`）：`glass = 1.07×(1-a) + tint×a`。
+	///   ③ 面板朝光侧 `+0.025`（`:404` litfield 的 `(1-0.5)×0.05`）、
+	///      颗粒 `+0.0072`（`:408`，`0.5×0.012×0.3×4.0`）→ **之后**再加 `+0.0325`
+	///      （顺序必须写在染色之后：先加再染会被染色按比例吃掉，算出来的下限偏小）。
+	///
+	///   解 `a`：三级字 `#E0E4EA` 要 ≥4.5:1 → 复合色 L 必须 ≤ **0.13731**。
+	///     a = 0.74 → 复合 `#676B72`，L = 0.145355，三级只有 **4.32:1** ❌
+	///     a = 0.75 → 复合 `#656970`，L = 0.138428，三级 **4.47:1** ❌（差 0.03）
+	///     a = 0.76 → 复合 `#62666E`，L = 0.132019，三级 **4.63:1** ✅
+	///               同一块玻璃上主字白 5.77:1 ✅、次字 5.10:1 ✅
+	///   所以 0.76 是**最小可行值**，两级验收线（主 ≥5.5 / 次三级 ≥4.5）同时满足。
+	///
+	/// 为什么不是"亮度也往下压"（像浅色一侧把亮度抬到 0.55 那样对称）：
+	/// 往下压能让同一个上限用更小的染色达到，但 `Brightness < 0` 会把**深色桌面**上的
+	/// `(0-0.5)×1.04+0.5 = -0.02` 直接钳到 0 —— 玻璃变成纯黑板，磨砂彻底看不见了。
+	/// 染色的方向是对的（只压亮端、保留暗端的桌面透出），所以深色一侧只动染色、不动亮度。
+	///
+	/// ⚠ 已知取舍（与浅色一侧同性质，只是区间更大）：深色主题下「染色浓度」滑杆
+	/// 0–76 这一段不再有视觉变化。理由是白字压白玻璃在数学上无解，
+	/// 可读性不能交给用户去赌。出厂值 31 → 深色下会被钳到 76。
+	/// </summary>
+	private const float LiquidDarkMinTint = 0.76f;
+
+	/// <summary>
+	/// 「最坏玻璃」模型的两段常量，**只给 <see cref="MinDarkTintFor"/> 用**。
+	///
+	/// <see cref="DarkWorstUnveiled"/> = 纯白桌面过完色彩段、**还没染色**时的值（见手算第 ① 步）；
+	/// <see cref="DarkWorstPostBump"/> = 染色之后再叠的 litfield + 颗粒（第 ③ 步）。
+	/// 两个数都取"往亮处偏"的那一档，所以是**保守**上界：真机上玻璃只会更暗。
+	/// </summary>
+	private const double DarkWorstUnveiled = 1.07;
+	private const double DarkWorstPostBump = 0.0325;
+
+	/// <summary>
+	/// 按**实际染色色**反解最小不透明度：让 <paramref name="textColor"/> 压在最坏玻璃上
+	/// 仍有 <paramref name="target"/> 的对比度。
+	///
+	/// 为什么不能只用 <see cref="LiquidDarkMinTint"/> 一个常量：那个数是对**出厂**深色面板
+	/// `#20252F` 算的。用户把面板底色改成更浅的深灰（比如设置页的 `#3A3F4B`）时，
+	/// 同样 0.76 的染色合成出来的玻璃更亮，白字会掉到 4.3:1 —— 常量兜不住。
+	/// 这里按真实染色重解一遍，只在**比常量更严**时才生效（`ResolveGlassLook` 取两者较大）。
+	///
+	/// 单调性：染色比"未染色的最坏玻璃"暗时，a 越大复合色越暗、白字对比度越高 →
+	/// 可以二分。染色本身就比玻璃亮（用户把面板色设成近白）时直接返回 0，交给浅色那一支。
+	/// </summary>
+	internal static float MinDarkTintFor(Color textColor, Color tint, double target)
+	{
+		/* 与 shaders.rs:399 同式：glass = lerp(B, tint, a)，逐通道钳到 [0,1]。 */
+		static Color Composite(double a, Color t)
+		{
+			static byte Ch(double v) => (byte)Math.Round(Math.Clamp(v, 0.0, 1.0) * 255.0);
+			double unveil = DarkWorstUnveiled * (1.0 - a);
+			return Color.FromRgb(
+				Ch(unveil + t.R / 255.0 * a + DarkWorstPostBump),
+				Ch(unveil + t.G / 255.0 * a + DarkWorstPostBump),
+				Ch(unveil + t.B / 255.0 * a + DarkWorstPostBump));
+		}
+
+		if (Contrast(textColor, Composite(0.0, tint)) >= target) return 0f;   // 不染色就够
+		if (Contrast(textColor, Composite(1.0, tint)) < target) return 1f;    // 染满也不够（染色太亮）
+
+		double lo = 0.0;
+		double hi = 1.0;
+		for (int i = 0; i < 24; i++)
+		{
+			double mid = (lo + hi) / 2.0;
+			if (Contrast(textColor, Composite(mid, tint)) >= target) hi = mid;
+			else lo = mid;
+		}
+		return (float)hi;
+	}
+
+	/// <summary>
+	/// 玻璃外观的**纯数值快照**（染色 RGB / 亮度 / 染色不透明度）。
+	///
+	/// 抽成 record 是为了让自检能直接验"深色该给什么、浅色该给什么"，
+	/// 不用真开一个分层窗口去读 <c>MaterialDesc</c>（那要 D3D 设备）。
+	/// </summary>
+	internal readonly record struct GlassLook(float TintR, float TintG, float TintB, float Brightness, float TintOpacity);
+
+	/// <summary>
+	/// 把"浅色/深色 + 面板色 + 档位亮度 + 用户滑杆"算成一份玻璃外观。**纯函数，无副作用。**
+	///
+	/// 浅色一支与 T1 逐字一致（0.95/0.96/0.99 近白雾 + 0.55 亮度 + 0.30 下限），一个数都没动。
+	/// 深色一支是 T5 新增：染色 = 面板主色（不再强写近白）、亮度 = 档位原值、
+	/// 不透明度下限 = max(常量, 按真实染色反解) —— 见 <see cref="LiquidDarkMinTint"/>。
+	/// </summary>
+	internal static GlassLook ResolveGlassLook(bool lightAppearance, Color panel, float presetBrightness, int userTintPercent)
+	{
+		if (lightAppearance)
+		{
+			return new GlassLook(
+				0.95f, 0.96f, 0.99f,
+				LiquidLightBrightness,
+				(float)Math.Clamp(userTintPercent / 100.0, LiquidLightMinTint, 1.0));
+		}
+
+		float floor = Math.Max(LiquidDarkMinTint, MinDarkTintFor(LiquidDarkTertiary, panel, 4.5));
+		return new GlassLook(
+			panel.R / 255f, panel.G / 255f, panel.B / 255f,
+			Math.Clamp(presetBrightness, 0f, 1f),
+			(float)Math.Clamp(userTintPercent / 100.0, floor, 1.0));
+	}
+
 	/// <summary>
 	/// 前景色板走"浅底深字"还是"深底白字"—— **全工程唯一判据**（T1）。
 	///
@@ -1499,17 +1651,27 @@ public partial class QbarWindow : Window, IComponentConnector
 	/// 前两处决定字色、第三处决定玻璃染色，**判据不同源**就会出现"字色按 A 判、玻璃按 B 判"
 	/// —— T1 的 1.71:1 就是这么来的：字色按深色面板选了白字，玻璃却按 69% 的实时桌面合成了浅灰。
 	///
-	/// 液态磨砂下一律返回 true（强制浅色外观）：玻璃是半透的、底色不可控，
-	/// 只有"浅色雾 + 深字"这一种组合在明暗两种桌面下都保得住可读性。
+	/// ★ T5（本轮）：液态磨砂**不再**一律返回 true。
+	/// 原来那行 `if (LiquidMaterial) return true;` 把"浅色雾 + 深字"写死成唯一解，
+	/// 后果是深色主题下面板永远近白玻璃 + 深字，和整个深色界面反着来 ——
+	/// 用户报的"液态磨砂不跟随浅色/深色主题"就是它。
+	///
+	/// 现在**四种材质共用同一条判据**：只看面板主色。而面板主色在 `auto` 时就是主题的
+	/// `Brush.SurfaceAlt`（深色 `#20252F` / 浅色 `#F5F8FC`，见 `Theme/Theme.Dark.xaml:8`），
+	/// 所以主题一变它自动跟着变，不需要在这里再读一次 `ThemeManager` ——
+	/// 多一个判据就多一处能走岔的地方（T1 的教训）。
+	///
+	/// 为什么这样不会回到 1.71:1：那次事故的根子是"字色与玻璃各判一次、判据不同源"。
+	/// 现在深色一支由 <see cref="ResolveGlassLook"/> **同步**给出深色染色与不透明度下限，
+	/// 玻璃的亮端被 <see cref="LiquidDarkMinTint"/> 按住，不再是"69% 实时桌面"。
+	///
+	/// ⚠ 谁要改这里，先看 `SelfTest.Qbar` 的「液态磨砂 · 深浅跟主题」那一节：
+	/// 深/浅两侧的染色与前景色是**配对**的，单独改任一侧都会掉到 4.5:1 以下。
 	/// </summary>
-	private bool LightForeground
-	{
-		get
-		{
-			if (LiquidMaterial) return true;
-			return IsLightColor(_panelColor);
-		}
-	}
+	private bool LightForeground => IsLightColor(_panelColor);
+
+	/// <summary>自检用：把 <see cref="LightForeground"/> 的判据拿出来直接问一个面板色。</summary>
+	internal static bool LightForegroundForTest(Color panelColor) => IsLightColor(panelColor);
 
 	/// <summary>
 	/// 面板底色（配置值；`auto` 时跟主题走）。三处调用点原先各写一遍同样的表达式，
@@ -1544,14 +1706,22 @@ public partial class QbarWindow : Window, IComponentConnector
 	{
 		get
 		{
+			bool light = LightForeground;
+
 			if (LiquidMaterial)
 			{
-				return new ForegroundPalette(
-					LiquidPrimary, LiquidSecondary, LiquidSecondary,
-					LiquidTertiary, LiquidTertiary, Colors.Black);
+				/* ★ T5：液态磨砂也分深浅两套。
+				 * 深色一支不能用浅色那三档深字（压在深玻璃上不到 1.3:1），
+				 * 遮罩基色也跟着翻（深玻璃上用黑遮罩等于看不见）。 */
+				return light
+					? new ForegroundPalette(
+						LiquidPrimary, LiquidSecondary, LiquidSecondary,
+						LiquidTertiary, LiquidTertiary, Colors.Black)
+					: new ForegroundPalette(
+						LiquidDarkPrimary, LiquidDarkSecondary, LiquidDarkSecondary,
+						LiquidDarkTertiary, LiquidDarkTertiary, Colors.White);
 			}
 
-			bool light = LightForeground;
 			return new ForegroundPalette(
 				PrimaryOn(_panelColor),
 				light ? Color.FromRgb(91, 100, 120) : Color.FromRgb(201, 214, 236),
@@ -1599,11 +1769,23 @@ public partial class QbarWindow : Window, IComponentConnector
 		 * #1E40AF 在最坏玻璃上 3.33:1、白玻璃上 8.72:1；#3A3F4B 是 4.03 / 10.54:1。
 		 *
 		 * ⚠ 行底色那层半透明**没有**跟着加深：它垫在文字下面，加深会把 T1 刚保住的
-		 * 文字对比度拉掉（最坏玻璃上"条 vs 玻璃"与"文字 vs 条"互斥，见 Controls.xaml 注释）。 */
+		 * 文字对比度拉掉（最坏玻璃上"条 vs 玻璃"与"文字 vs 条"互斥，见 Controls.xaml 注释）。
+		 *
+		 * ★ T5：深色玻璃上那两条深蓝/深灰等于没有（#1E40AF 在 #62666E 上只有 1.51:1），
+		 * 所以深色一支换成**浅**条 —— 非文字 UI 组件的门槛是 3:1，按最坏深色玻璃
+		 * `#62666E`（L 0.132019）算：
+		 *   #A9CBFF → L 0.5837 → 3.48:1 ✅（选中，蓝，比悬停更亮 = 更显眼）
+		 *   #B4BDCB → L 0.5042 → 3.05:1 ✅（悬停，中性灰）
+		 * 浅色一支一个数都没动。 */
 		if (LiquidMaterial)
 		{
-			Resources["Brush.QbarRowSelBar"] = Frozen(Color.FromRgb(0x1E, 0x40, 0xAF));
-			Resources["Brush.QbarRowHoverBar"] = Frozen(Color.FromRgb(0x3A, 0x3F, 0x4B));
+			bool lightBars = LightForeground;
+			Resources["Brush.QbarRowSelBar"] = Frozen(lightBars
+				? Color.FromRgb(0x1E, 0x40, 0xAF)
+				: Color.FromRgb(0xA9, 0xCB, 0xFF));
+			Resources["Brush.QbarRowHoverBar"] = Frozen(lightBars
+				? Color.FromRgb(0x3A, 0x3F, 0x4B)
+				: Color.FromRgb(0xB4, 0xBD, 0xCB));
 		}
 		else
 		{
@@ -2224,10 +2406,10 @@ public partial class QbarWindow : Window, IComponentConnector
 		 * LiquidLightBrightness、染色不透明度不低于 LiquidLightMinTint ——
 		 * 三个数一起才够，单独任何一个都到不了 5.5:1（见常量注释里的手算）。 */
 		bool lightAppearance = LightForeground;
-		float tintR = lightAppearance ? 0.95f : tint.R / 255f;
-		float tintG = lightAppearance ? 0.96f : tint.G / 255f;
-		float tintB = lightAppearance ? 0.99f : tint.B / 255f;
-		float brightness = lightAppearance ? LiquidLightBrightness : (float)(preset.Brightness / 100.0);
+		/* ★ T5：三处"浅色/深色"的取值收进 ResolveGlassLook（纯函数，自检可直接调）。
+		 * 浅色一支与 T1 逐字一致；深色一支是新增的"深色雾 + 浅字"，
+		 * 亮度走档位原值、染色走面板主色、不透明度有下限（见 LiquidDarkMinTint 的手算）。 */
+		GlassLook look = ResolveGlassLook(lightAppearance, tint, (float)(preset.Brightness / 100.0), q.LiquidTint);
 
 		/* 单位换算：滑杆 0~100 → 着色器真正吃的量。
 		 *   · 折射 100 → refr_strength 80      · 色散 100 → chroma 32（参考运行期 30）
@@ -2240,12 +2422,10 @@ public partial class QbarWindow : Window, IComponentConnector
 
 		var m = new Core.Glass.LiquidGlass.MaterialDesc
 		{
-			TintR = tintR,
-			TintG = tintG,
-			TintB = tintB,
-			TintOpacity = lightAppearance
-				? (float)Math.Clamp(q.LiquidTint / 100.0, LiquidLightMinTint, 1.0)
-				: (float)Math.Clamp(q.LiquidTint / 100.0, 0.0, 1.0),
+			TintR = look.TintR,
+			TintG = look.TintG,
+			TintB = look.TintB,
+			TintOpacity = look.TintOpacity,
 
 			Blur = (float)Math.Clamp(q.LiquidBlur, 0.3, 3.0),
 			/* 磨砂 = 乘在 erUse 上的**增益**（1.0 = 整条边缘带都霜），不再是整块均匀的模糊量 */
@@ -2253,7 +2433,7 @@ public partial class QbarWindow : Window, IComponentConnector
 			RadiusPx = (float)(8.0 * dpi),
 
 			Saturation = (float)(preset.Saturation / 100.0),
-			Brightness = brightness,
+			Brightness = look.Brightness,
 			Contrast = (float)preset.Contrast,
 			Grain = (float)preset.Grain,
 
@@ -2476,6 +2656,84 @@ public partial class QbarWindow : Window, IComponentConnector
 	public void InvalidateStyle()
 	{
 		_styleStamp = "";
+	}
+
+	// ---------------- T5：主题变化 → 重画 ----------------
+
+	/// <summary>活着的 Qbar 窗口（弱引用）。窗口关掉就被回收，这里不会钉住它。</summary>
+	private static readonly List<WeakReference<QbarWindow>> _liveWindows = new();
+
+	private static int _themeRepaintCount;
+
+	/// <summary>自检用：<c>ThemeManager.ThemeChanged</c> 一共打进来过多少次。</summary>
+	internal static int ThemeRepaintCountForTest => Volatile.Read(ref _themeRepaintCount);
+
+	/// <summary>
+	/// 订阅一次全局主题事件（**类型级**，不是每个窗口各订一次）。
+	///
+	/// 为什么不用 `WindowChrome` 那套"窗口自己订阅 + window.Closed 里退订"：
+	/// Qbar 窗口会随材质切换反复重建（`AppHost.EnsureQbar`），漏掉任意一条关闭路径
+	/// 就是一个静态事件钉住整棵窗口树。这里用**弱引用表**，窗口死了下一拍自然出表，
+	/// 没有"漏退订"这个失败模式；静态事件本身与类型同寿，不需要也不会被退订。
+	///
+	/// 为什么以前没这个问题：QbarWindow 从来没订阅过 `ThemeManager.ThemeChanged`
+	/// （全工程只有 WindowChrome / TrayIcon / FavoriteCaptureWindow / TextPromptWindow 四家），
+	/// 所以深浅色切换对**已经打开的**面板完全无效 —— 只有"重新打开"或者
+	/// "重新加载配置"（`AppHost.ReloadAll` 里那句 `_qbar?.InvalidateStyle()`）才会重算。
+	/// 而 `Mode.System` 下 1 秒轮询发现系统换色时，走的就是这条没人听的事件。
+	/// </summary>
+	static QbarWindow()
+	{
+		ThemeManager.ThemeChanged += OnAppThemeChanged;
+	}
+
+	private static void OnAppThemeChanged(bool dark)
+	{
+		Interlocked.Increment(ref _themeRepaintCount);
+
+		/* 先快照再回调：MarkThemeStale 里可能重入（BeginInvoke 那条路），
+		 * 不能在持锁/遍历中让窗口自己申请/注销。 */
+		List<QbarWindow> alive = new();
+		lock (_liveWindows)
+		{
+			_liveWindows.RemoveAll(w => !w.TryGetTarget(out _));
+			foreach (WeakReference<QbarWindow> reference in _liveWindows)
+			{
+				if (reference.TryGetTarget(out QbarWindow? window)) alive.Add(window);
+			}
+		}
+		foreach (QbarWindow window in alive)
+		{
+			try { window.MarkThemeStale(); }
+			catch (Exception ex) { CoreLog.Swallow(ex, "主题变化后通知 Qbar"); }
+		}
+	}
+
+	/// <summary>
+	/// 主题变了：作废样式缓存，**可见时**立刻按新主题重算一遍。
+	///
+	/// 不可见就只作废、不重画 —— 下次 `Open()` 第一件事就是 `ApplyStyle()`，
+	/// 那时主题、面板色、字体都已经换好了。为"立刻生效"去重画一个看不见的窗口
+	/// 纯属浪费，还要在没有渲染目标的窗口上白跑一遍 WPF 资源查找。
+	///
+	/// 玻璃材质跟着重推（染色/亮度都是按主题算的），但**不强行出图**：
+	/// `RefreshGlassAppearance` 自己会在不可见时早退，它才是"别为了立刻生效硬造一帧"的守门人。
+	/// 底板那一层不用单独管 —— `ApplyStyle → ApplyPanelTint` 用的 `PendingGlassTint(_panelColor)`
+	/// 与面板主色同源，面板主色刚在 `ApplyStyle` 里按新主题重算过。
+	/// </summary>
+	private void MarkThemeStale()
+	{
+		if (!Dispatcher.CheckAccess())
+		{
+			try { Dispatcher.BeginInvoke(new Action(MarkThemeStale)); }
+			catch (Exception ex) { CoreLog.Swallow(ex, "主题变化后重画 Qbar（切回界面线程）"); }
+			return;
+		}
+
+		_styleStamp = "";
+		if (!IsVisible) return;
+		ApplyStyle();
+		RefreshGlassAppearance();
 	}
 
 	private void AttachEscInterceptor()
@@ -3024,6 +3282,14 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	protected override void OnClosed(EventArgs e)
 	{
+		/* ★ T5：从主题通知的弱引用表里摘掉自己。
+		 * 表本身会清理死引用（OnAppThemeChanged 开头那次 RemoveAll），
+		 * 这里主动摘是为了"窗口关了就别再被遍历到"立刻成立，不依赖下一次主题变化。 */
+		lock (_liveWindows)
+		{
+			_liveWindows.RemoveAll(w => w.TryGetTarget(out QbarWindow? t) && ReferenceEquals(t, this));
+		}
+
 		/* 窗口真的被拆掉（换主题重建、程序退出）：闸门无论如何都要还回去。
 		 * HideQbar 已经还过一次也没关系 —— ReleaseSnippetScope 是幂等的。 */
 		ReleaseSnippetScope();

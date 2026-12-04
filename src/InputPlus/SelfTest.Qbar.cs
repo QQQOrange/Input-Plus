@@ -1329,6 +1329,128 @@ public static partial class SelfTest
     }
 
     /// <summary>
+    /// 液态磨砂必须**跟随浅色/深色主题**（T5）。
+    ///
+    /// 用户报的现象：把界面切到深色，Qbar 的液态磨砂面板还是"近白玻璃 + 深字"，
+    /// 跟整个深色界面对着干。根因是两处，这里按"判据 → 染色 → 通知"三件套各钉一条：
+    ///
+    ///   1. `LightForeground` 在液态下写死 `return true`（浅色外观）——
+    ///      现在改成跟面板主色走。面板主色 `auto` 时就是主题的 `Brush.SurfaceAlt`，
+    ///      所以这两个值必须能把判据推到相反的两侧。
+    ///   2. `RequestGlassParams` 用那个 true 把染色强写成 0.95/0.96/0.99 近白。
+    ///      现在深色一支取面板主色，浅色一支一个数都没动。
+    ///   3. `QbarWindow` 从来没订阅 `ThemeManager.ThemeChanged` ——
+    ///      已经打开的面板在深浅切换时完全不动，只有重新打开/重新加载配置才会重算。
+    ///
+    /// 第 4 段复算的是"深色一侧最坏玻璃"（背后**纯白**桌面）上的三档字对比度：
+    /// 常量 <c>LiquidDarkMinTint = 0.76</c> 就是靠它解出来的，改了常量这里立刻掉红。
+    /// </summary>
+    private static void TestQbarLiquidThemeFollow()
+    {
+        Color C(string hex) => (Color)ColorConverter.ConvertFromString(hex);
+
+        var saved = UI.Theme.ThemeManager.Current;
+        try
+        {
+            Section("Qbar 液态磨砂 · 深浅跟主题（T5）");
+
+            Color SurfaceAlt()
+            {
+                string hex = BrushColor("Brush.SurfaceAlt");
+                return hex.Length > 0 ? (Color)ColorConverter.ConvertFromString(hex) : Colors.Transparent;
+            }
+
+            UI.Theme.ThemeManager.Apply(UI.Theme.ThemeManager.Mode.Dark);
+            Color darkPanel = SurfaceAlt();
+            Check("深色主题：主题里读得到 Brush.SurfaceAlt", darkPanel != Colors.Transparent, darkPanel.ToString());
+
+            UI.Theme.ThemeManager.Apply(UI.Theme.ThemeManager.Mode.Light);
+            Color lightPanel = SurfaceAlt();
+            Check("浅色主题：主题里读得到 Brush.SurfaceAlt", lightPanel != Colors.Transparent, lightPanel.ToString());
+            Check("两套主题的 SurfaceAlt 必须不同（否则后面的断言等于同一条）",
+                darkPanel != lightPanel, $"{darkPanel} vs {lightPanel}");
+
+            /* ① 判据：液态磨砂下"浅色外观"现在跟面板主色（= 主题）走。
+             * 这一条就是用户那句话的可执行版本："液态磨砂要跟着主题变深变浅"。 */
+            Check("深色 + 液态：判为深色外观（浅字）",
+                !UI.Windows.QbarWindow.LightForegroundForTest(darkPanel), darkPanel.ToString());
+            Check("浅色 + 液态：判为浅色外观（深字）",
+                UI.Windows.QbarWindow.LightForegroundForTest(lightPanel), lightPanel.ToString());
+
+            /* ② 深色一支：染色 RGB 必须**等于面板主色**，不能还是 0.95/0.96/0.99 近白。 */
+            var dark = UI.Windows.QbarWindow.ResolveGlassLook(false, darkPanel, 0.05f, 31);
+            Check("深色 + 液态：染色 R 等于面板主色", Math.Abs(dark.TintR - darkPanel.R / 255f) < 1e-6,
+                $"{dark.TintR:F4} vs {darkPanel.R / 255f:F4}");
+            Check("深色 + 液态：染色 G 等于面板主色", Math.Abs(dark.TintG - darkPanel.G / 255f) < 1e-6,
+                $"{dark.TintG:F4} vs {darkPanel.G / 255f:F4}");
+            Check("深色 + 液态：染色 B 等于面板主色", Math.Abs(dark.TintB - darkPanel.B / 255f) < 1e-6,
+                $"{dark.TintB:F4} vs {darkPanel.B / 255f:F4}");
+            /* 回归指向：旧行为就是这三个 0.95/0.96/0.99。要是哪天又写回去，这条先红。 */
+            Check("深色 + 液态：染色不再是近白（旧行为 0.95/0.96/0.99）",
+                !(dark.TintR > 0.9f && dark.TintG > 0.9f && dark.TintB > 0.9f),
+                $"{dark.TintR:F2}/{dark.TintG:F2}/{dark.TintB:F2}");
+            Check("深色 + 液态：亮度走档位原值 0.05（不是浅色那侧的 0.55）",
+                Math.Abs(dark.Brightness - 0.05f) < 1e-6, dark.Brightness.ToString("F4"));
+            Check("深色 + 液态：出厂 31% 的染色被抬到下限（≥76%）",
+                dark.TintOpacity >= 0.76f, dark.TintOpacity.ToString("F4"));
+            Check("深色 + 液态：下限不会失控到完全不透（≤78%）",
+                dark.TintOpacity <= 0.78f, dark.TintOpacity.ToString("F4"));
+            Check("深色 + 液态：染色拉满仍是 100%",
+                Math.Abs(UI.Windows.QbarWindow.ResolveGlassLook(false, darkPanel, 0.05f, 100).TintOpacity - 1f) < 1e-6);
+
+            /* ③ 浅色一支：T1 验过的三个数**一个都不许动**。 */
+            var light = UI.Windows.QbarWindow.ResolveGlassLook(true, lightPanel, 0.05f, 31);
+            Check("浅色 + 液态：染色仍是近白 0.95/0.96/0.99",
+                Math.Abs(light.TintR - 0.95f) < 1e-6 && Math.Abs(light.TintG - 0.96f) < 1e-6 &&
+                Math.Abs(light.TintB - 0.99f) < 1e-6, $"{light.TintR}/{light.TintG}/{light.TintB}");
+            Check("浅色 + 液态：亮度仍是 0.55", Math.Abs(light.Brightness - 0.55f) < 1e-6,
+                light.Brightness.ToString("F4"));
+            Check("浅色 + 液态：出厂 31% 不受下限影响", Math.Abs(light.TintOpacity - 0.31f) < 1e-6,
+                light.TintOpacity.ToString("F4"));
+            Check("浅色 + 液态：拖到 0 也被抬到 30%",
+                Math.Abs(UI.Windows.QbarWindow.ResolveGlassLook(true, lightPanel, 0.05f, 0).TintOpacity - 0.30f) < 1e-6);
+
+            /* ④ 深色一侧最坏玻璃上的三档字对比度（纯白桌面）。
+             * 合成式照 shaders.rs：glass = 1.07×(1-a) + tint×a，之后再 +0.0325（litfield + 颗粒）。
+             * 这里**独立重算**一遍而不是复用被测代码，常量一旦被改小，下面三条立刻掉红。 */
+            static Color WorstGlass(Color tint, double a)
+            {
+                static byte Ch(double v) => (byte)Math.Round(Math.Clamp(v, 0.0, 1.0) * 255.0);
+                double plain = 1.07 * (1.0 - a);
+                return Color.FromRgb(
+                    Ch(plain + tint.R / 255.0 * a + 0.0325),
+                    Ch(plain + tint.G / 255.0 * a + 0.0325),
+                    Ch(plain + tint.B / 255.0 * a + 0.0325));
+            }
+
+            Color worst = WorstGlass(darkPanel, dark.TintOpacity);
+            double rPrimary = UI.Windows.QbarWindow.Contrast(Colors.White, worst);
+            double rSecondary = UI.Windows.QbarWindow.Contrast(C("#EEF1F6"), worst);
+            double rTertiary = UI.Windows.QbarWindow.Contrast(C("#E0E4EA"), worst);
+            Check("深色 + 液态：主字（白）压在最坏玻璃上 ≥ 5.5", rPrimary >= 5.5,
+                $"{rPrimary:F2}:1 on {worst}");
+            Check("深色 + 液态：次字压在最坏玻璃上 ≥ 4.5", rSecondary >= 4.5, $"{rSecondary:F2}:1 on {worst}");
+            Check("深色 + 液态：三级字压在最坏玻璃上 ≥ 4.5", rTertiary >= 4.5, $"{rTertiary:F2}:1 on {worst}");
+            /* 回归指向：这三档是**浅字**，把浅色那套深字压回深玻璃上必然不达标
+             * （实测三级 2.05:1、主字 3.02:1）—— 说明"深色也硬套浅色色板"确实是坏的，
+             * 而不是两边算成同一个数。门槛取 3.0：连非文字 UI 组件都够不着。 */
+            double broken = UI.Windows.QbarWindow.Contrast(C("#313844"), C("#62666E"));
+            Check("浅色那套深字压在深色玻璃上确实不达标（旧问题来源）", broken < 3.0, $"{broken:F2}:1");
+
+            /* ⑤ 主题变化必须通知到 Qbar —— 之前它根本没订阅，已打开的面板纹丝不动。 */
+            int before = UI.Windows.QbarWindow.ThemeRepaintCountForTest;
+            UI.Theme.ThemeManager.Apply(UI.Theme.ThemeManager.Mode.Dark);
+            Check("主题变化时 Qbar 收到重画通知",
+                UI.Windows.QbarWindow.ThemeRepaintCountForTest > before,
+                $"{before} → {UI.Windows.QbarWindow.ThemeRepaintCountForTest}");
+        }
+        finally
+        {
+            UI.Theme.ThemeManager.Apply(saved);
+        }
+    }
+
+    /// <summary>
     /// Qbar 里"引擎胶囊"的文字必须两种明暗下都看得清。
     ///
     /// 用户报的是：胶囊里表示引擎（备注）的字颜色不对，白天看着发糊。

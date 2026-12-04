@@ -1226,6 +1226,105 @@ public static partial class SelfTest
             Check("起手：覆盖层能画出灰轨迹", false, ex.GetType().Name + ": " + ex.Message);
         }
 
+        /* ---- 轨迹颜色必须以**配置**为准（T5）----
+         *
+         * 用户报的：设置里配了颜色，轨迹始终是出厂 19% 黑 #00000030。
+         * 三个可疑点全部量一遍，别靠猜：
+         *   ① 分键颜色 ButtonTrailColors 会不会把全局「未识别」色遮蔽掉；
+         *   ② 取色器把 alpha 钉死在旧值 —— 出厂 alpha 是 0x30，挑什么色都成"19% 的色"；
+         *   ③ _opts 是不是陈旧快照（Begin 每次重新赋值，两处调用点传的都是
+         *      `_host.Settings.GestureOptions` 这个活对象 → 不是快照，见 GestureService.cs:1343/1675）。
+         * ②③ 是"配了色上不上屏"，① 是"谁赢"，三段分开断言，失败时能一眼看出是哪一环。
+         */
+        Section("手势轨迹色 · 从配置到上屏（T5）");
+
+        /* ② 取色语义：取色框只决定色相，**轨迹色**一律不透明（浓淡交给「轨迹透明度」）。
+         * 以前轨迹这条也走"把原 alpha 贴回去"，从出厂 0x30 出发挑正红得到 #FF000030 ——
+         * 19% 的红，屏上就是一层淡到发灰的粉，而色块被 0x66 下限提亮了，两边对不上。
+         * 现在轨迹走 `PickOpaqueRgba`，名称框 / 提示条仍走 `PickRgba`（保留 alpha）。 */
+        string pickedRed = InputPlus.UI.ColorSwatch.ToOpaqueRgba(System.Windows.Media.Color.FromRgb(0xFF, 0, 0));
+        CheckEqual("轨迹色：挑正红 → 存盘口径是不透明的红", pickedRed, "#FF0000FF");
+        Check("轨迹色：不再继承出厂的 19% alpha（回归指向）",
+            Wg2Color.Parse(pickedRed, System.Windows.Media.Colors.Black).A == 0xFF,
+            "A=0x" + Wg2Color.Parse(pickedRed, System.Windows.Media.Colors.Black).A.ToString("X2"));
+
+        /* ★ 2026-12-04（T5 复核）：`PickOpaqueRgba` 只管**轨迹色**。取色器是三个地方共用的，
+         * 另外两处（手势名称框底色 / 提示条底色）**必须保留原 alpha** ——
+         * 它们没有「不透明度」控件，alpha 是唯一的浓淡表达（出厂都是 #00000030）。
+         * 这两条是护栏：以后谁再想把"一律不透明"写回公共路径，自检立刻红。 */
+        var labelBefore = Wg2Color.Parse(InputPlus.Core.Gestures.Wg2Color.LabelColorNormal,
+            System.Windows.Media.Colors.Black);
+        string labelAfter = InputPlus.UI.ColorSwatch.ToKeepAlphaRgba(
+            System.Windows.Media.Color.FromRgb(0xFF, 0, 0), labelBefore);
+        CheckEqual("名称框底色：挑完保留原 0x30 的 alpha", labelAfter, "#FF000030");
+
+        var toastBefore = Wg2Color.Parse("#00000030", System.Windows.Media.Colors.Black);
+        string toastAfter = InputPlus.UI.ColorSwatch.ToKeepAlphaRgba(
+            System.Windows.Media.Color.FromRgb(0x12, 0x34, 0x56), toastBefore);
+        CheckEqual("提示条底色：挑完保留原 alpha", toastAfter, "#12345630");
+
+        if (!Core.AppPaths.DataDirIsRedirected)
+        {
+            /* 写设置要真落盘。数据目录没被重定向（用户拿真配置直接跑自检）时
+             * 绝不能动手 —— 那会把用户的手势配色改掉。 */
+            Skip("轨迹色存盘往返", "数据目录没有重定向（写下去会改坏用户配置），跳过");
+        }
+        else
+        {
+            string originalNormal = "";
+            try
+            {
+                /* 第 1 步：存盘往返（存盘丢 = 持久化 bug） */
+                var s = SettingsStore.Load();
+                originalNormal = s.GestureOptions.PathColorNormal;
+                s.GestureOptions.PathColorNormal = "#FF0000FF";
+                Check("轨迹色存盘：Save 返回成功", SettingsStore.Save(s));
+                var reloaded = SettingsStore.Load();
+                CheckEqual("轨迹色存盘：重新读回来仍是 #FF0000FF",
+                    reloaded.GestureOptions.PathColorNormal, "#FF0000FF");
+
+                /* 第 2 步：渲染（存盘对但画不对 = 渲染 bug）。两步分开报，才能定位。 */
+                var trailOverlay = new InputPlus.UI.Windows.GestureOverlayWindow();
+                trailOverlay.Begin(reloaded.GestureOptions, "right");
+                var drawn = trailOverlay.TrailColorForTest;
+                Check("轨迹色渲染：Begin 之后主线 RGB = 配置的正红",
+                    drawn.R == 0xFF && drawn.G == 0 && drawn.B == 0, drawn.ToString());
+                Check("轨迹色渲染：主线不透明度 = 配置 alpha × 轨迹透明度（100% → 255）",
+                    drawn.A == 0xFF, "A=0x" + drawn.A.ToString("X2"));
+                try { trailOverlay.Close(); } catch { }
+
+                /* 第 3 步：分键颜色与全局色的遮蔽关系（先往同一份夹具里塞灰）。 */
+                reloaded.GestureOptions.ButtonTrailColors["right"] = "#808080";
+                var buttonOverlay = new InputPlus.UI.Windows.GestureOverlayWindow();
+                buttonOverlay.Begin(reloaded.GestureOptions, "right");
+                var masked = buttonOverlay.TrailColorForTest;
+                Check("轨迹色遮蔽：配了分键色时**分键色赢**（右=#808080）",
+                    masked.R == 0x80 && masked.G == 0x80 && masked.B == 0x80, masked.ToString());
+                buttonOverlay.Begin(reloaded.GestureOptions, "middle");
+                var fallback = buttonOverlay.TrailColorForTest;
+                Check("轨迹色遮蔽：没配的键回落到全局「未识别」色（不是分键的灰）",
+                    fallback.R == 0xFF && fallback.G == 0 && fallback.B == 0, fallback.ToString());
+                try { buttonOverlay.Close(); } catch { }
+            }
+            catch (Exception ex)
+            {
+                Check("轨迹色：整条链路能跑通", false, ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                /* 把配置改回去：本用例写过盘，后面的用例读的是同一份文件。 */
+                try
+                {
+                    var restore = SettingsStore.Load();
+                    restore.GestureOptions.PathColorNormal = originalNormal.Length > 0
+                        ? originalNormal : "#00000030";
+                    restore.GestureOptions.ButtonTrailColors.Remove("right");
+                    SettingsStore.Save(restore);
+                }
+                catch (Exception ex) { InputPlus.Core.CoreLog.Swallow(ex, "轨迹色自检：还原配置"); }
+            }
+        }
+
         /* 看门狗只该收「漏收的残留」，不能顺手把还在排期里的名字/提示/红点一起清掉：
          * 以前它只问"有没有可见内容"，100ms 一刀，热角名字和「手势太频繁」提示
          * 实际只闪 0.1 秒，FadeOutExecuted 的淡出也基本被吃掉。 */

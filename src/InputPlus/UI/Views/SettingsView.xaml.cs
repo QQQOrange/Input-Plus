@@ -1228,6 +1228,10 @@ public partial class SettingsView : UserControl
     /// <summary>
     /// 底色（只有一个：提示条没有「执行后」这第二种状态）。
     /// 空串 = 跟随主题：取色对话框从当前主题卡色起步，挑完才写死 RGBA。
+    ///
+    /// **取色保留原 alpha**（出厂 19% 黑）：提示条没有不透明度控件，
+    /// alpha 是它唯一的浓淡表达，所以用 <see cref="ColorSwatch.PickRgba"/>
+    /// 而不是轨迹色那条"强制不透明"的路（见 ColorSwatch 类头第二条约定）。
     /// </summary>
     private void OnPickToastColor(object sender, RoutedEventArgs e)
     {

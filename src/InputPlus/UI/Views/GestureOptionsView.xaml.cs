@@ -192,8 +192,14 @@ public partial class GestureOptionsView : UserControl
         };
         if (current.Length == 0) return;
 
-        /* ColorDialog 没有 alpha：PickRgba 会先按不透明色挑、挑完把原 alpha 贴回去。 */
-        if (ColorSwatch.PickRgba(current) is not { } hex) return;
+        /* ColorDialog 没有 alpha：取色框只决定**色相**，上屏一律不透明
+         * （浓淡由「轨迹透明度」滑杆负责）。以前的"挑完把原 alpha 贴回去"
+         * 会把出厂未识别色那 19% 的 alpha 乘到每一次取色上，
+         * 用户挑什么都是"一层淡到发灰的色" —— 见 ColorSwatch.PickOpaqueRgba。
+         *
+         * ⚠ 只有轨迹色走这一条。名称框底色（OnPickLabelColor）和提示条底色
+         * 没有别的浓淡控件，必须继续用 PickRgba 保留原 alpha。 */
+        if (ColorSwatch.PickOpaqueRgba(current) is not { } hex) return;
         switch (tag)
         {
             case "pathRecognized": o.PathColorRecognized = hex; break;
@@ -280,7 +286,13 @@ public partial class GestureOptionsView : UserControl
         _host.SaveSettings();
     }
 
-    /// <summary>平时 / 执行后 两个底色，Tag 决定改哪个（取色保留原透明度）。</summary>
+    /// <summary>
+    /// 平时 / 执行后 两个底色，Tag 决定改哪个（**取色保留原透明度**）。
+    ///
+    /// 名称框没有"不透明度"这个控件，alpha 是它唯一的浓淡表达（出厂 19% 黑）——
+    /// 所以这里必须用 <see cref="ColorSwatch.PickRgba"/>，不能用轨迹色那条
+    /// "强制不透明"的路（见 ColorSwatch 类头第二条约定）。
+    /// </summary>
     private void OnPickLabelColor(object sender, RoutedEventArgs e)
     {
         if (_loading || _host == null || sender is not FrameworkElement el) return;

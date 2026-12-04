@@ -1,3 +1,4 @@
+using InputPlus.Core.Input;
 using InputPlus.Core.Settings;
 
 namespace InputPlus.Core.Settings;
@@ -11,6 +12,12 @@ namespace InputPlus.Core.Settings;
 /// 列表按新前缀去剥，剥不掉，于是**每条别名前面都多出一个旧前缀**。
 ///
 /// 这里在改前缀的瞬间把已有触发词一次性搬过去，保证设置和条目始终一致。
+///
+/// ★ 2026-12-04（T5-3）：**剥/补前缀一律按折叠后比较**，见 <see cref="StartsWithPrefix"/>。
+/// 以前这里是 Ordinal 比：前缀是半角 `;`、触发词是全角 `；ipdv` 时，
+/// 剥不掉（列表照样显示 `；ipdv`），补却补得上 —— 于是**每保存一次就多一个 `;`**：
+/// 存进配置的是 `;；ipdv`，而列表里看起来还是 `；ipdv`，用户完全看不出来。
+/// 这个触发词从此永远匹配不上（缓冲区里是 `;ipdv`，多出来的 `;` 让它不再是后缀）。
 /// </summary>
 public static class SnippetPrefixOps
 {
@@ -21,13 +28,28 @@ public static class SnippetPrefixOps
               or '&' or '*' or '-' or '_' or '+' or '=' or '|' or '。' or '，'
               or '；' or '、' or '：';
 
+    /// <summary>
+    /// <paramref name="text"/> 是不是以 <paramref name="prefix"/> 开头 —— **折叠后**比。
+    ///
+    /// 为什么不写成 `StartsWith(prefix, Ordinal)`：前缀按"用户按下的那颗键"写（半角 `;`），
+    /// 触发词却常常是"屏幕上那个字"（全角 `；`，中文标点模式下打出来的就是它）。
+    /// 两者在匹配层是**同一个前缀**（<see cref="SnippetMatcher.Fold"/> 把它折成 `;`），
+    /// 在这里也必须等价，否则剥/补两个方向会不一致，配置被改坏。
+    ///
+    /// 用的是**匹配层同一个** <see cref="SnippetMatcher.Fold"/>，不另写一份折叠表：
+    /// 两套归一化迟早会漂移成"这里剥得掉、那里匹配不上"。
+    /// 折叠是 1:1 的（一个字符换一个字符），所以剥的时候按 `prefix.Length` 切原文没问题。
+    /// </summary>
+    private static bool StartsWithPrefix(string text, string prefix)
+        => SnippetMatcher.Fold(text).StartsWith(SnippetMatcher.Fold(prefix), StringComparison.Ordinal);
+
     /// <summary>列表/编辑框里显示触发词时去掉前缀（;mail 只显示 mail）。</summary>
     public static string Strip(string? trigger, string? prefix)
     {
         if (string.IsNullOrEmpty(trigger)) return "";
-        if (!string.IsNullOrEmpty(prefix) && trigger!.StartsWith(prefix!, StringComparison.Ordinal))
-            return trigger[prefix!.Length..];
-        return trigger;
+        if (!string.IsNullOrEmpty(prefix) && StartsWithPrefix(trigger!, prefix!))
+            return trigger![prefix!.Length..];
+        return trigger!;
     }
 
     /// <summary>保存时把前缀补回去（用户只输入了 mail）。</summary>
@@ -36,7 +58,7 @@ public static class SnippetPrefixOps
         string name = typed?.Trim() ?? "";
         if (name.Length == 0) return "";
         if (string.IsNullOrEmpty(prefix)) return name;
-        return name.StartsWith(prefix!, StringComparison.Ordinal) ? name : prefix + name;
+        return StartsWithPrefix(name, prefix!) ? name : prefix + name;
     }
 
     /// <summary>
@@ -58,7 +80,10 @@ public static class SnippetPrefixOps
 
             char first = trigger[0];
             if (!IsSymbol(first)) continue;
-            if (current.Length > 0 && first == current[0]) continue;
+            /* 折叠后比：当前前缀是半角 `;`、条目是全角 `；ipdv` 时，它们是**同一个前缀**，
+             * 不该被报成"旧前缀"（否则用户一看到提示就去迁移，反而把触发词改一遍）。 */
+            if (current.Length > 0
+                && SnippetMatcher.Fold(first) == SnippetMatcher.Fold(current[0])) continue;
 
             if (stale == null) stale = first;
             else if (stale != first) { count = 0; return null; }
@@ -88,12 +113,12 @@ public static class SnippetPrefixOps
 
             string next;
 
-            if (oldPrefix.Length > 0 && trigger.StartsWith(oldPrefix, StringComparison.Ordinal))
+            if (oldPrefix.Length > 0 && StartsWithPrefix(trigger, oldPrefix))
             {
                 /* 正常情况：把旧前缀换成新的。 */
                 next = newPrefix + trigger[oldPrefix.Length..];
             }
-            else if (newPrefix.Length > 0 && trigger.StartsWith(newPrefix, StringComparison.Ordinal))
+            else if (newPrefix.Length > 0 && StartsWithPrefix(trigger, newPrefix))
             {
                 /* 已经是新前缀了（用户改回原样、或这条是刚建的）→ 不动。 */
                 next = trigger;
@@ -125,7 +150,8 @@ public static class SnippetPrefixOps
         foreach (string p in prefixes)
         {
             if (string.IsNullOrEmpty(p)) continue;
-            if (!t.StartsWith(p, StringComparison.Ordinal)) continue;
+            /* 折叠后比（见 StartsWithPrefix）：全角 `；ipdv` 也认得出半角前缀 `;`。 */
+            if (!StartsWithPrefix(t, p)) continue;
             if (p.Length > best.Length) best = p;
         }
         return best.Length > 0 ? t[best.Length..] : t;
@@ -143,7 +169,7 @@ public static class SnippetPrefixOps
 
         foreach (string p in prefixes)
         {
-            if (!string.IsNullOrEmpty(p) && name.StartsWith(p, StringComparison.Ordinal)) return name;
+            if (!string.IsNullOrEmpty(p) && StartsWithPrefix(name, p)) return name;
         }
         return prefixes[0] + name;
     }
@@ -179,7 +205,7 @@ public static class SnippetPrefixOps
             string trigger = snippet.Trigger ?? "";
             if (trigger.Length == 0) continue;
 
-            string? matchedNew = news.FirstOrDefault(p => trigger.StartsWith(p, StringComparison.Ordinal));
+            string? matchedNew = news.FirstOrDefault(p => StartsWithPrefix(trigger, p));
             string next;
             if (matchedNew != null)
             {
@@ -187,7 +213,7 @@ public static class SnippetPrefixOps
             }
             else
             {
-                string? matchedOld = olds.FirstOrDefault(p => trigger.StartsWith(p, StringComparison.Ordinal));
+                string? matchedOld = olds.FirstOrDefault(p => StartsWithPrefix(trigger, p));
                 string rest = matchedOld != null ? trigger[matchedOld.Length..] : trigger;
                 next = primary + rest;
             }
