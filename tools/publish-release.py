@@ -3,9 +3,15 @@
 凭据来自 Windows 凭据管理器（git push 时已在用），无需额外授权。
 
 用法：
-    set CLP_TAG=v4.5.18
-    set CLP_NAME=Input Plus v4.5.18 · ...
-    python tools/publish-release.py dist\\InputPlus.exe notes.md
+    python tools/publish-release.py dist\\1.7.99\\InputPlus.exe dist\\1.7.99\\release-notes.md
+
+不设 CLP_TAG 也能跑：版本从 exe 同目录的 manifest.json 读（tools/release.ps1 一定会生成）。
+release 名字不设 CLP_NAME 时用 "Input Plus <tag>"。
+
+⚠ 这里**不许**再有占位默认值。以前是 `os.environ.get("CLP_TAG", "v1.0.1")`，
+   忘了设环境变量就会把新产物静默传进一个同名的老 Release —— 2026-12-04 就这样把
+   v1.7.99 的 exe 传进了 v1.0.1 那一条（脚本自己还打印了 "create release: 201"）。
+   找不到版本时现在直接中止，宁可发不出去，也不要发到错的地方。
 """
 import ctypes
 import ctypes.wintypes as w
@@ -18,8 +24,21 @@ import urllib.request
 import uuid
 
 API = "https://api.github.com/repos/QQQOrange/Input-Plus"
-TAG = os.environ.get("CLP_TAG", "v1.0.1")
-NAME = os.environ.get("CLP_NAME", "CapsLock+ 图形版 " + TAG)
+TAG = os.environ.get("CLP_TAG", "")
+NAME = os.environ.get("CLP_NAME", "")
+
+
+def version_from_manifest(exe_path):
+    """从 exe 同目录的 manifest.json 读版本号（release.ps1 的产物，一定有）。
+
+    读不到就返回空串 —— 调用方据此中止，不要拿任何占位符顶上。
+    """
+    path = os.path.join(os.path.dirname(os.path.abspath(exe_path)), "manifest.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return str(json.load(f).get("version", "")).strip()
+    except (OSError, ValueError):
+        return ""
 
 
 class CREDENTIAL(ctypes.Structure):
@@ -47,8 +66,22 @@ def read_token():
 
 
 def main():
+    global TAG, NAME
     exe = sys.argv[1]
     notes_path = sys.argv[2]
+
+    if not TAG:
+        version = version_from_manifest(exe)
+        if not version:
+            print("没有 CLP_TAG，exe 旁边也没有可读的 manifest.json —— 不知道该发哪个版本，中止。")
+            print("用法：python tools/publish-release.py dist\\<版本>\\InputPlus.exe dist\\<版本>\\release-notes.md")
+            return 2
+        TAG = "v" + version
+    if not NAME:
+        NAME = "Input Plus " + TAG
+    # 打出来，好让"发到哪一条"这件事在日志里留下证据
+    print("target: tag=%s name=%r" % (TAG, NAME))
+
     token = read_token()
     hdr = {
         "Authorization": "Bearer " + token,
@@ -77,7 +110,7 @@ def main():
     # 1) 已存在就直接用，否则创建
     st, rel = call(API + "/releases/tags/" + TAG)
     if st == 200 and isinstance(rel, dict):
-        print("release already exists:", rel["id"])
+        print("release already exists: id=%s tag=%s name=%r" % (rel["id"], rel.get("tag_name"), rel.get("name")))
     else:
         notes = open(notes_path, encoding="utf-8").read()
         st, rel = call(API + "/releases", method="POST", data={
