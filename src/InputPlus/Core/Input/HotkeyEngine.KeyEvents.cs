@@ -37,7 +37,15 @@ public sealed partial class HotkeyEngine
     /// 平时零开销、零文件。排查"侧键改中键却触发了中键的宏"这类串键问题时，
     /// 让用户开这个变量按两下，日志会写明 vk、方向、是否注入、以及被哪条规则吞掉。
     /// </summary>
-    private bool OnKeyEvent(int vk, bool down, int injectLevel)
+    /// <param name="injectLevel">
+    /// 注入层级（&lt; 0 = 物理键；0..254 = 本程序注入；<see cref="InputSender.LevelSelfTest"/> = 自检探针）。
+    /// </param>
+    /// <param name="nativeFlags">
+    /// 原生层给的事件标志。bit31（<c>0x8000_0000</c>）= **这一条在原生层已经被吞键表吞掉**
+    /// （iphook 的 <c>FLAG_SWALLOWED</c>）。托管钩子那条路恒为 0。
+    /// 见 <see cref="KeyboardHook.KeyEvent"/> 的说明。
+    /// </param>
+    private bool OnKeyEvent(int vk, bool down, int injectLevel, uint nativeFlags = 0)
     {
         /* 自检探针（LevelSelfTest）走单独一条路：只放行，不销账、不进层、不动状态表。
          *
@@ -66,7 +74,7 @@ public sealed partial class HotkeyEngine
             && injectLevel >= InputSender.AcceptInjectedLevel
             && InputSender.AcceptInjectedLevel > 0;
 
-        bool swallowed = OnKeyEventCore(vk, down, injected && !syntheticPhysical);
+        bool swallowed = OnKeyEventCore(vk, down, injected && !syntheticPhysical, SwallowedByNativeFlag(nativeFlags));
         LogMouseEvent(vk, down, injected, swallowed ? LastDecision : null, _echoNote);
         return injected ? false : swallowed;
     }
@@ -84,6 +92,19 @@ public sealed partial class HotkeyEngine
     private const int MouseEchoCopyMs = 300;
 
     /// <summary>
+    /// 原生层给的「这一条已经被吞键表吞掉」标志（iphook 的 <c>FLAG_SWALLOWED</c>）。
+    ///
+    /// ★ 2026-12-04（BUG-04）：这是**事实**，不是推断。原生层的吞/放决定发生在钩子回调里
+    /// （Rust 线程），C# 的判定发生在泵线程上，两者之间隔着环形队列 —— 只有把这一位
+    /// 带过来，判定侧才可能知道"刚才那颗空格到底有没有被吞"。
+    /// </summary>
+    internal const uint NativeFlagSwallowed = 0x8000_0000u;
+
+    /// <summary>事件标志里那一位是不是"已被原生吞掉"（纯函数，自检钉住）。</summary>
+    internal static bool SwallowedByNativeFlag(uint nativeFlags)
+        => (nativeFlags & NativeFlagSwallowed) != 0;
+
+    /// <summary>
     /// 按键判定的**外框**：只负责一件事 —— "预装的空格被吞掉了，引擎到底认不认领它"。
     ///
     /// 原生钩子的顺序是：Rust 侧**先查表决定吞/放**，再把事件入队给 C# 的泵。
@@ -98,12 +119,22 @@ public sealed partial class HotkeyEngine
     /// 而漏掉的那一条表现是"空格失灵"。集中在这里之后，`ObserveSnippet` 里
     /// 那些"放弃展开"的分支连想都不用想 —— 它们 return false，外框自动把空格还回去。
     /// </summary>
-    private bool OnKeyEventCore(int vk, bool down, bool injected)
+    /// <param name="swallowedByNative">
+    /// 原生层给的事实：这一条已经被吞键表吞掉（见 <see cref="SwallowedByNativeFlag"/>）。
+    /// </param>
+    private bool OnKeyEventCore(int vk, bool down, bool injected, bool swallowedByNative = false)
     {
-        /* 这一颗按键到达**之前**的预装状态。要用"之前"的值，不能用处理完之后的：
-         * 判定过程中会发生换焦点（清缓冲 + 撤预装）、按别的键（撤预装）……
-         * 拿此刻的 armed 去回答"刚才那一下吞没吞"，正好会在换窗口那一次判反。 */
-        bool spaceSwallowedByTable = down && vk == VkSpace && _snippetSpaceArmed;
+        /* ★ 2026-12-04（BUG-04）：判据换成原生给的事实，不再用 `_snippetSpaceArmed` 去猜。
+         *
+         * `_snippetSpaceArmed` 的语义是"我们**希望**下一颗空格被吞"，与"这一颗**实际**
+         * 被吞了吗"是两件事 —— 两者之间隔着环形队列与泵滞后（泵线程在 KeyEvent?.Invoke
+         * 里跑整套引擎判定，一次别名展开可以滞后数百毫秒），期间任何一次 disarm
+         * （看门狗到期 / 按下非空格键 / 设置重载 / 钩子重装 / Qbar 接管）都会让推断失效，
+         * 表现是「用户按了空格，屏幕上什么都没有」——既没展开也没补发。
+         *
+         * `_snippetSpaceArmed` 保留原用途（决定**要不要**预装、RefreshSnippetSpaceArming），
+         * 不再兼职"刚才那颗吞没吞"的判据。 */
+        bool spaceSwallowedByTable = down && vk == VkSpace && swallowedByNative;
 
         /* 看门狗在这里再看一眼：界面线程被卡住时 DispatcherTimer 不会滴答
          * （宿主进程的 Timer 也可能被调度挤开），而"下一颗空格"可能正好落在这段时间里。

@@ -211,7 +211,17 @@ public static class InputSender
     }
 
 
-    private static bool Send(params INPUT[] inputs) => SendCount(inputs) == inputs.Length;
+    /// <summary>
+    /// 老 API：返回"这批事件是不是**全部**插进了输入队列"。
+    ///
+    /// ★ 2026-12-04（BUG-07）：静默期里 <see cref="SendCount"/> 现在报 0（一个都没发），
+    /// 所以这里会变成 false —— 但**静默期在语义上不算失败**（"拦下一次注入"是故意的
+    /// 物理保险，调用方不该因此弹错误提示）。于是这里保留老语义：
+    /// 「没发出去，但原因是静默期」仍然按成功返回。
+    /// 需要"真的落地了几条"的调用方必须走 <see cref="SendCount"/> / <see cref="TapAll"/>。
+    /// </summary>
+    private static bool Send(params INPUT[] inputs)
+        => SendCount(inputs) == inputs.Length || (SendingMuted && inputs.Length > 0);
 
     /// <summary>
     /// 与 <see cref="Send"/> 走**完全同一条路径**，只是带回"真的插进输入队列的事件条数"。
@@ -221,12 +231,25 @@ public static class InputSender
     /// %TEMP% 里那行「删除=5」记的是**计划值**，不是实际值；0 条或部分插入
     /// 也照样写成"删了 5 个"。这正是"别名展开了、触发符号还留在屏幕上"这类现场
     /// 无法定案的原因：日志说删了，屏幕说没删，而两边都没错。
+    ///
+    /// ★ 2026-12-04（BUG-07）：返回值是"**真的插进输入队列的条数**"，不是"请求了几条"。
+    /// 静默期一个事件都没发就必须报 0 —— 否则 <see cref="TapAll"/> 的调用方
+    /// （补发空格 / 回删记账）会把"没发"当成"发全了"：
+    ///   · <c>ReinjectSnippetSpace</c> 报告"补发成功"并计数，而实际一颗空格都没发 →
+    ///     用户按的空格彻底消失，且日志显示一切正常；
+    ///   · <c>RemoveSnippetLeftover</c> 的 <c>inserted == deleteCount</c> → 「少删不能静默」
+    ///     那条补救永远不触发，触发词永久残留在屏幕上。
+    /// 静默期是活的（<c>AppHost.cs</c> 启动后 2 秒），不是自检专用。
     /// </summary>
     private static int SendCount(INPUT[] inputs)
     {
         if (BeforeSendForTest is { } probe) probe();
 
-        if (inputs.Length == 0 || DryRun) return inputs.Length;
+        if (inputs.Length == 0) return 0;
+
+        /* 干跑只出现在自检/渲染：那里"假装成功"是既定语义（见 TapAllForTest 的说明），
+         * 不改它 —— 改了会让自检里一整片断言翻红，而它们验的不是"发没发出去"。 */
+        if (DryRun) return inputs.Length;
 
         if (DateTime.Now < QuietUntil)
         {
@@ -235,9 +258,9 @@ public static class InputSender
                 _quietBlockLogged = true;
                 CoreLog.Warn("[注入] 启动静默期内拦下一次注入（可能是这次启动的杂键来源）");
             }
-            return inputs.Length;
+            /* ★ 一个事件都没发 → 必须报 0（不是 inputs.Length）。 */
+            return 0;
         }
-
         /* 管理员模式先把这批事件下沉给普通权限的钩子宿主（见
          * Core/App/ElevationState.cs 的 RouteFor）。为什么：钩子挂在哪个
          * 完整性级别，就只看得见那个级别以下的输入 —— 注入端必须和钩子端
@@ -264,9 +287,12 @@ public static class InputSender
             {
                 Block($"SendInput 发不出去（错误 {LastInjectError}）");
             }
+            /* 部分落地也要记：鼠标分支靠这个数判断"这一下到底落没落地"。 */
+            Interlocked.Add(ref _landedEvents, sent);
             return (int)sent;
         }
 
+        Interlocked.Add(ref _landedEvents, sent);
         LastInjectError = 0;
         LastInjectBarrier = InjectionBarrier.None;
         LastInjectAt = DateTime.Now;
@@ -821,6 +847,46 @@ public static class InputSender
     }
 
     /// <summary>
+    /// <see cref="Tap(int)"/> 的鼠标分支，但带回"**这一下真的落地了吗**"。
+    ///
+    /// ★ 2026-12-04（BUG-07）：`TapAll` 的鼠标分支原来 `return times` —— 一次都不看
+    /// `Send` 的结果。静默期里一个事件都没发却报"全部落地"，与键盘分支
+    /// （`SendCount(arr) / 2` = 真的落地了几对）的契约不一致。这里按真的落地计数。
+    ///
+    /// 判据与 <see cref="Send"/> 保持一致：干跑算成功（自检/渲染的既定语义），
+    /// 静默期算**没发**（一个事件都没发出去）。
+    /// </summary>
+    private static bool SendMouseTapCounted(int vk)
+    {
+        if (SenderForTest is { } spy)
+        {
+            /* 自检钩子：与 MouseDown/MouseUp 同等待遇，拦在这里不发真事件。 */
+            spy(vk, false);
+            spy(vk, true);
+            return true;
+        }
+
+        /* 干跑：与 SendCount 同一套语义 —— 自检/渲染里"假装成功"是既定约定。 */
+        if (DryRun)
+        {
+            Press(vk, down: true);
+            Press(vk, down: false);
+            return true;
+        }
+
+        long before = LandedEventCount;
+        Press(vk, down: true);
+        Press(vk, down: false);
+        return LandedEventCount > before;
+    }
+
+    /// <summary>累计真的插进输入队列的事件条数（只增不减；给"落地了没有"记账用）。</summary>
+    private static long _landedEvents;
+
+    /// <summary>见 <see cref="_landedEvents"/>。</summary>
+    private static long LandedEventCount => Interlocked.Read(ref _landedEvents);
+
+    /// <summary>
     /// 补发一次鼠标点击，按下与抬起之间留 <paramref name="holdMs"/> 毫秒。
     ///
     /// 为什么不能像键盘那样「按下 + 抬起」一拍发完：真实的 mouse click 从按下到抬起
@@ -947,9 +1013,18 @@ public static class InputSender
         if (IsMouseVk(vk))
         {
             /* 鼠标键必须分开发：同一个 SendInput 里发完的点击会被 Explorer / Chromium
-             * 当成合成事件（见 TapMouseWithHold 的说明）。 */
-            for (int i = 0; i < times; i++) Tap(vk);
-            return times;
+             * 当成合成事件（见 TapMouseWithHold 的说明）。
+             *
+             * ★ 2026-12-04（BUG-07）：这里原来 `return times` —— 一个都不看。
+             * 静默期里 `Press` 走的是 `Send`，一个事件都没发却报"全部落地"，
+             * 与键盘分支的契约（`SendCount(arr) / 2` = 真的落地了几对）不一致。
+             * 改成按**真的落地**计数。 */
+            int landed = 0;
+            for (int i = 0; i < times; i++)
+            {
+                if (SendMouseTapCounted(vk)) landed++;
+            }
+            return landed;
         }
 
         var arr = new INPUT[times * 2];

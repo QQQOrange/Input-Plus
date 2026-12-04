@@ -146,6 +146,25 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 	private int _dragWrites;
 	private const int SyncPaintMaxMisses = 3;
 
+	/// <summary>自检用：节流真的生效过几次。</summary>
+	private static long _throttleSleeps;
+
+	/// <summary>自检用：节流一共打算睡多少毫秒（只统计，不等于真睡了这么久）。</summary>
+	private static long _throttleSleptMs;
+
+	/// <summary>
+	/// 自检用：置 false 后节流**只计数不真睡** —— 拖拽 E2E 一帧一帧地跑，
+	/// 真按上限 255ms 一帧睡下去会把整组自检拖慢几十倍。
+	/// 默认 true = 生产行为就是真睡。
+	/// </summary>
+	internal static bool ThrottleSleepForTest { get; set; } = true;
+
+	/// <summary>自检用：节流生效次数 / 累计计划睡眠毫秒数。</summary>
+	internal static long ThrottleSleeps => Interlocked.Read(ref _throttleSleeps);
+
+	/// <summary>自检用：节流累计计划睡眠毫秒数。</summary>
+	internal static long ThrottleSleptMs => Interlocked.Read(ref _throttleSleptMs);
+
 	/// <summary>
 	/// hooks.c:3768 / hooks.c:4040 的 state.moving == DRAG_WAIT：起手那一刻不跟手，
 	/// 要等光标离开按下点超过 DragOutThresholdPx 才「解锁」开始移动窗口。
@@ -1523,7 +1542,18 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 			/* H1（2026-12-03）：连续三次同步重绘都等不到就不再等 —— 见 _syncPaintMisses。 */
 			if (_syncPaintMisses < SyncPaintMaxMisses)
 			{
-				nint painted = Native.SendMessageTimeoutW(_hwnd, Native.WM_SYNCPAINT, IntPtr.Zero, IntPtr.Zero, 0u, 120u, out var _);
+				/* fuFlags 只给 SMTO_ABORTIFHUNG（0x0002），**不给 SMTO_BLOCK（0x0001）**：
+				 *   · ABORTIFHUNG —— 系统已知挂起的窗口直接返回，不必每帧白等满 120ms。
+				 *     挂起窗口以前 3 帧 = 360ms，正是钩子回调被拖过摘钩线的直接原因。
+				 *   · 不加 BLOCK —— 那会让**钩子线程**去泵目标窗口自己的消息队列，
+				 *     正是这条路径要避免的（钩子回调一旦超时就被系统静默摘掉）。
+				 *
+				 * 判据保持 `painted == IntPtr.Zero`：SendMessageTimeoutW 的返回值语义是
+				 * 「0 = 失败或超时 / 非 0 = 消息已成功投递并处理」，它**不是** WM_SYNCPAINT
+				 * 的处理结果（那个在 out 出参里，这里丢弃）。所以 0 就是"超时或失败"的
+				 * 准确判据，没有二义性 —— 不要改成 GetLastWin32Error() == 1460，
+				 * 那样反而会漏掉"失败但非超时"的情况。 */
+				nint painted = Native.SendMessageTimeoutW(_hwnd, Native.WM_SYNCPAINT, IntPtr.Zero, IntPtr.Zero, Native.SMTO_ABORTIFHUNG, 120u, out var _);
 				if (painted == IntPtr.Zero)
 				{
 					_syncPaintMisses++;
@@ -1566,6 +1596,49 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 				_prevPoint = after;
 				HookProbe.W("WriteWindow 写窗口把光标挤到了 " + after.X + "," + after.Y + "，锚点跟着走");
 			}
+		}
+		/* hooks.c:1496 —— `if (conf.RefreshRate) ASleep(conf.RefreshRate); // Accurate!!!`
+		 *
+		 * 上游就插在「SetWindowPos 写完 + WM_SYNCPAINT 等完」之后、函数返回之前：
+		 * 节流的是**下一帧**，不是这一帧的写入本身 —— 所以"钩子回调没返回、窗口已经到位"
+		 * 这条同步语义一点没变，变的只是两帧之间的间隔。
+		 *
+		 * 与 WM_SYNCPAINT 熔断（H1）互不干扰：
+		 *   · 熔断判的是"要不要等"，在节流**之前**就判完了，_syncPaintMisses 一个字都没动；
+		 *   · 节流判的是"写完歇多久"，睡多久只由 AppConfig.RefreshDelayMs 算。
+		 * 最坏一帧 = 熔断未触发时 SendMessageTimeout 的 120ms 上限 + 节流上限 255ms（上游 UCHAR 上限）
+		 * = 375ms —— **这一档会超过系统约 300ms 的摘钩线**，所以它只在用户自己把值调得很高时才出现；
+		 * 出厂是 0（不节流），上游默认也是 0。熔断一旦触发，那 120ms 就不再发生了。
+		 *
+		 * **超过 180 的取值有摘钩风险**（180 = 300ms 摘钩线 − 120ms SendMessageTimeout 上限，
+		 * 是有依据的数不是拍脑袋）；熔断触发后该风险消失（最坏降到 255ms < 300ms）。
+		 * 这里**不做任何钳制** —— 上游 UCHAR 同样允许 255，钳了就比上游窄，属于自己发明；
+		 * 风险靠设置页文案警示，处置方式由主理人裁定（已定为「只改文案，不改语义」）。
+		 *
+		 * 上游 hooks.c:879 还有一处（EndDeferWindowPosNow）：本项目没有 BeginDeferWindowPos
+		 * 那条批量定位路径（已全仓 grep 确认），每帧都是单次 MoveWindow/SetWindowPos，
+		 * 所以只有这一个插入点 —— 不是漏做，是没有等价路径可插。 */
+		ThrottleAfterWrite(cfg);
+	}
+
+	/// <summary>
+	/// hooks.c:879 / :1496 的 `if (conf.RefreshRate) ASleep(conf.RefreshRate);`。
+	///
+	/// 语义全部交给 <see cref="AppConfig.RefreshDelayMs"/>（纯函数，自检直接钉）：
+	/// 0 = 不睡、RezTimer 模式下不睡、其余按配置里的毫秒数睡。
+	/// </summary>
+	private void ThrottleAfterWrite(AppConfig? cfg)
+	{
+		int ms = AppConfig.RefreshDelayMs(cfg);
+		if (ms <= 0)
+		{
+			return;
+		}
+		Interlocked.Increment(ref _throttleSleeps);
+		Interlocked.Add(ref _throttleSleptMs, ms);
+		if (ThrottleSleepForTest)
+		{
+			Native.AccurateSleep(ms);
 		}
 	}
 

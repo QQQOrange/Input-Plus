@@ -145,6 +145,7 @@ public static partial class SelfTest
         TestHoldDragSync();
         TestTriggerHold();
         TestHoldDragPause();
+        TestHoldDragRefreshThrottle();
     }
 
     // ---------------- 配置：默认值 / 往返 / 收敛 ----------------
@@ -1478,6 +1479,220 @@ public static partial class SelfTest
         finally
         {
             AltDragSink.InlineWriteForTest = previousInline;
+            AltDragSink.CursorProbeForTest = previousCursor;
+            AltDragSink.TriggerProbeForTest = previousTrigger;
+        }
+    }
+
+    /// <summary>
+    /// 自检：拖动过程中的刷新节流（上游 AltSnap hooks.c:879 / :1496 / :6762，unfuck.h:490）。
+    ///
+    /// 上游**只有一档**：用户手填「两次重绘之间的最小间隔（毫秒）」，出厂 0 = 不限制。
+    /// 上游没有「自动 / 跟随屏幕」模式、不读显示器刷新率、也没有下限钳制 —— 本项目照做，
+    /// 下面第一条断言就用反射钉住「我们没有自己发明模式字段」。
+    ///
+    /// 分三层，**每条断言名都如实说明它到底测了什么** —— 上一轮 NEW-10 的教训是
+    /// 「断言名声称测 A、实际读的是 B」，结果恒绿。这里把边界写进名字里：
+    ///   · 纯函数层：<see cref="AppConfig.RefreshDelayMs"/> 的每种组合 —— 不碰窗口、不睡；
+    ///   · 配置层：默认值 / 往返落盘 / 越界收敛 —— 走真正的 Parse → Serialize；
+    ///   · 真链路层：真窗口 + 假光标走一遍拖拽，钉住「节流确实挂在写窗口之后」。
+    ///     这一层把 <see cref="AltDragSink.ThrottleSleepForTest"/> 关掉 —— **只计数、不真睡**，
+    ///     所以它验的是「节流被触发了几次、计划睡几毫秒」，**不是**「真的睡了这么久」。
+    ///     真睡由下面单独三条直接量 <see cref="Native.AccurateSleep"/> 耗时的断言负责。
+    /// </summary>
+    private static void TestHoldDragRefreshThrottle()
+    {
+        // ---- 没有自己发明上游没有的东西 ----
+        Check("刷新节流：AppConfig 里没有 RefreshMode 字段（上游只有手填毫秒一档，没有自动/跟随屏幕模式）",
+            typeof(AppConfig).GetProperty("RefreshMode") == null);
+
+        // ---- 出厂：不节流，与上游 { "RefreshRate", 0 }（hooks.c:363）逐字一致 ----
+        var fresh = AppConfig.Parse("");
+        CheckEqual("刷新节流：出厂 RefreshRate = 0（与上游 hooks.c:363 的 { \"RefreshRate\", 0 } 一致）",
+            fresh.RefreshRate, 0);
+        CheckEqual("刷新节流：出厂算出来的延迟是 0ms（不睡）", AppConfig.RefreshDelayMs(fresh), 0);
+
+        // ---- 手填毫秒：原样睡，不换算 ----
+        var cfg = AppConfig.Parse("");
+        cfg.RefreshRate = 0;
+        CheckEqual("刷新节流：0 = 不限制（上游 `if (conf.RefreshRate)` 的语义）", AppConfig.RefreshDelayMs(cfg), 0);
+        cfg.RefreshRate = 16;
+        CheckEqual("刷新节流：填 16 就睡 16ms（上游 changelog：60Hz 屏填 16）", AppConfig.RefreshDelayMs(cfg), 16);
+        cfg.RefreshRate = 1;
+        CheckEqual("刷新节流：填 1 就睡 1ms（上游无下限钳制，不像 MoveRate 有 max(1,…)）",
+            AppConfig.RefreshDelayMs(cfg), 1);
+        cfg.RefreshRate = 255;
+        CheckEqual("刷新节流：填 255 就睡 255ms（上游 UCHAR 的真实上限）", AppConfig.RefreshDelayMs(cfg), 255);
+        CheckEqual("刷新节流：配置为 null 时不睡（拿不到配置不该凭空睡）", AppConfig.RefreshDelayMs(null), 0);
+
+        // ---- RezTimer 模式不节流（hooks.c:6762 `if (conf.RezTimer) conf.RefreshRate=0;`）----
+        var rez = AppConfig.Parse("");
+        rez.RefreshRate = 16;
+        rez.RezTimer = 1;
+        CheckEqual("刷新节流：RezTimer=1 时不节流（上游 hooks.c:6762：RezTimer 模式下忽略刷新率）",
+            AppConfig.RefreshDelayMs(rez), 0);
+        rez.RezTimer = 3;
+        CheckEqual("刷新节流：RezTimer=3 时同样不节流", AppConfig.RefreshDelayMs(rez), 0);
+        rez.RezTimer = 0;
+        CheckEqual("刷新节流：RezTimer=0 时节流照常生效", AppConfig.RefreshDelayMs(rez), 16);
+
+        // ---- 越界收敛（走真正的 Parse → Normalize）----
+        var neg = AppConfig.Parse("{\"RefreshRate\":-3}");
+        CheckEqual("刷新节流：负数收敛成 0（= 不限制，不会算出负的睡眠时长）", neg.RefreshRate, 0);
+        var high = AppConfig.Parse("{\"RefreshRate\":99999}");
+        CheckEqual("刷新节流：超大值被钳到 255（上游 UCHAR 上限）", high.RefreshRate, 255);
+        var one = AppConfig.Parse("{\"RefreshRate\":1}");
+        CheckEqual("刷新节流：1 原样保留（上游对 RefreshRate 没有任何下限钳制）", one.RefreshRate, 1);
+
+        // ---- 往返落盘 ----
+        var round = AppConfig.Parse("");
+        round.RefreshRate = 75;
+        var back = AppConfig.Parse(round.Serialize());
+        CheckEqual("刷新节流：往返保住毫秒值（真走 Serialize→Parse，不是只在内存里）", back.RefreshRate, 75);
+
+        // ---- ASleep 原语真的睡（直接量耗时；测的是 sleep 本身，不是拖拽链路）----
+        // 只钉下界：证明它确实睡了。上界（"比默认 15.6ms 粒度更准"）在负载高的机器上会飘，
+        // 钉了就是给自己造一个 flaky 用例 —— 上一轮已经吃过 flaky 的亏。
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        Native.AccurateSleep(30);
+        sw.Stop();
+        Check("刷新节流：ASleep(30) 真的睡了 ≥25ms（直接量耗时；>15ms 走普通 Sleep）",
+            sw.ElapsedMilliseconds >= 25, sw.ElapsedMilliseconds + "ms");
+        sw.Restart();
+        Native.AccurateSleep(5);
+        sw.Stop();
+        Check("刷新节流：ASleep(5) 真的睡了 ≥4ms（直接量耗时；≤15ms 走 winmm 高精度分支）",
+            sw.ElapsedMilliseconds >= 4, sw.ElapsedMilliseconds + "ms");
+        sw.Restart();
+        Native.AccurateSleep(0);
+        sw.Stop();
+        Check("刷新节流：ASleep(0) 立刻返回（不睡）", sw.ElapsedMilliseconds <= 50, sw.ElapsedMilliseconds + "ms");
+
+        // ---- 真链路：节流确实挂在「写完窗口」之后 ----
+        nint hwnd = IntPtr.Zero;
+        var ready = new ManualResetEventSlim(initialState: false);
+        var pump = new Thread(() =>
+        {
+            hwnd = Native.CreateWindowExW(0u, "STATIC", "inputplus-refresh-throttle", 0x00CF0000u,
+                200, 200, 400, 300, IntPtr.Zero, IntPtr.Zero, Native.GetModuleHandleW(null), IntPtr.Zero);
+            ready.Set();
+            Native.MSG msg;
+            while (Native.GetMessageW(out msg, IntPtr.Zero, 0u, 0u) > 0)
+            {
+                Native.DispatchMessageW(ref msg);
+            }
+        });
+        pump.IsBackground = true;
+        pump.Start();
+        ready.Wait(3000);
+        if (hwnd == IntPtr.Zero)
+        {
+            Skip("刷新节流：真链路这一组没跑（自检窗口建不出来）", "CreateWindowEx 返回 0");
+            return;
+        }
+
+        CoordSpace.SetScaleForTest(1.0);
+        Native.SetWindowPos(hwnd, IntPtr.Zero, 200, 200, 400, 300, 0x0040u);
+        Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x0011u);
+        Thread.Sleep(80);
+        Native.GetWindowRect(hwnd, out Native.RECT start);
+
+        var dragCfg = AppConfig.Parse("");
+        dragCfg.TriggerKey = "K:0x0D";
+        dragCfg.TriggerHoldMs = 0;
+        dragCfg.SwallowTrigger = false;
+        dragCfg.ActionLeft = Actions.Move;
+        dragCfg.ActionRight = Actions.Resize;
+        dragCfg.ActionMiddle = Actions.Nothing;
+        dragCfg.AutoSnap = 0;
+        dragCfg.AeroSnap = false;
+        dragCfg.AutoRemaximize = 0;
+        dragCfg.AutoFocus = false;
+        dragCfg.MoveRate = 1;
+        dragCfg.ResizeRate = 1;
+        dragCfg.RefreshRate = 0;   // 先钉「不节流」
+
+        bool previousInline = AltDragSink.InlineWriteForTest;
+        bool previousThrottle = AltDragSink.ThrottleSleepForTest;
+        Func<Native.POINT?>? previousCursor = AltDragSink.CursorProbeForTest;
+        Func<bool>? previousTrigger = AltDragSink.TriggerProbeForTest;
+        using var sink = new AltDragSink(() => dragCfg);
+        try
+        {
+            AltDragSink.InlineWriteForTest = true;
+            // 只计数、不真睡：这一组验的是「节流被触发了几次 / 算出来几毫秒」，不是「真睡了多久」。
+            AltDragSink.ThrottleSleepForTest = false;
+            int fx = start.Left + 200;
+            int fy = start.Top + 150;
+            AltDragSink.CursorProbeForTest = () => new Native.POINT(fx, fy);
+            AltDragSink.TriggerProbeForTest = () => true;
+
+            var down = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+            Check("刷新节流：按下当场接管", sink.OnMouse(Native.WM_LBUTTONDOWN, ref down));
+
+            // ① 填 0：写窗口，但不触发节流。
+            long sleeps0 = AltDragSink.ThrottleSleeps;
+            long frames0 = sink.FramesWritten;
+            fx += 40;
+            var mv1 = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy), time = 1001 };
+            sink.OnMouse(Native.WM_MOUSEMOVE, ref mv1);
+            Check("刷新节流：填 0 时写了帧但一次节流都没触发",
+                sink.FramesWritten == frames0 + 1 && AltDragSink.ThrottleSleeps == sleeps0,
+                "帧 " + (sink.FramesWritten - frames0) + " 节流 " + (AltDragSink.ThrottleSleeps - sleeps0));
+
+            // ② 填 16：一帧一次节流，计划 16ms，且**不吞帧**。
+            dragCfg.RefreshRate = 16;
+            long sleeps1 = AltDragSink.ThrottleSleeps;
+            long ms1 = AltDragSink.ThrottleSleptMs;
+            long frames1 = sink.FramesWritten;
+            fx += 40;
+            var mv2 = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy), time = 1002 };
+            sink.OnMouse(Native.WM_MOUSEMOVE, ref mv2);
+            Check("刷新节流：填 16 时写一帧触发一次节流（只计数，未真睡）",
+                AltDragSink.ThrottleSleeps == sleeps1 + 1,
+                "节流 " + (AltDragSink.ThrottleSleeps - sleeps1));
+            CheckEqual("刷新节流：计划睡眠 16ms（就是配置里的毫秒数，不换算；只计数，未真睡）",
+                AltDragSink.ThrottleSleptMs - ms1, 16L);
+            Check("刷新节流：节流不吞帧 —— 这一帧照样写进窗口",
+                sink.FramesWritten == frames1 + 1, "帧 " + (sink.FramesWritten - frames1));
+
+            // ③ RezTimer 开着：帧照写，但节流被上游 hooks.c:6762 的语义关掉。
+            //    注意：RezTimer==1 只在**事件时间戳变了**时才写帧（hooks.c:5503-5506），
+            //    所以这里必须给一个全新的 time —— 上一版用例所有事件 time 都是 0，
+            //    帧被抽帧逻辑合法地跳过了，断言名却写着「帧照写」，那就是 NEW-10 那种
+            //    「断言名声称测 A、实际读的是 B」的恒假断言。现在给足条件，名字才名副其实。
+            dragCfg.RezTimer = 1;
+            long sleeps2 = AltDragSink.ThrottleSleeps;
+            long frames2 = sink.FramesWritten;
+            fx += 40;
+            var mv3 = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy), time = 1003 };
+            sink.OnMouse(Native.WM_MOUSEMOVE, ref mv3);
+            Check("刷新节流：RezTimer=1 时帧照写、节流一次都不触发（hooks.c:6762）",
+                sink.FramesWritten == frames2 + 1 && AltDragSink.ThrottleSleeps == sleeps2,
+                "帧 " + (sink.FramesWritten - frames2) + " 节流 " + (AltDragSink.ThrottleSleeps - sleeps2));
+            dragCfg.RezTimer = 0;
+
+            // ④ AsyncWindowPos 开着时两者共存：WM_SYNCPAINT 那条路照走，节流也照触发。
+            //    这条钉的是「节流没有把 H1 熔断语义改掉」——熔断判据在节流之前，两者互不读写。
+            dragCfg.AsyncWindowPos = true;
+            dragCfg.RefreshRate = 16;
+            long sleeps3 = AltDragSink.ThrottleSleeps;
+            long frames3 = sink.FramesWritten;
+            fx += 40;
+            var mv4 = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy), time = 1004 };
+            sink.OnMouse(Native.WM_MOUSEMOVE, ref mv4);
+            Check("刷新节流：AsyncWindowPos 开着时帧照写、节流照触发（与 WM_SYNCPAINT 等待共存）",
+                sink.FramesWritten == frames3 + 1 && AltDragSink.ThrottleSleeps == sleeps3 + 1,
+                "帧 " + (sink.FramesWritten - frames3) + " 节流 " + (AltDragSink.ThrottleSleeps - sleeps3));
+
+            var up = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+            sink.OnMouse(Native.WM_LBUTTONUP, ref up);
+            Check("刷新节流：松手后拖动状态清掉", !sink.IsDragging);
+        }
+        finally
+        {
+            AltDragSink.InlineWriteForTest = previousInline;
+            AltDragSink.ThrottleSleepForTest = previousThrottle;
             AltDragSink.CursorProbeForTest = previousCursor;
             AltDragSink.TriggerProbeForTest = previousTrigger;
         }

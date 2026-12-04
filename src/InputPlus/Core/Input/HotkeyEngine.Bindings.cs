@@ -415,16 +415,40 @@ public sealed partial class HotkeyEngine
 
 
     /// <summary>
-    /// 尾巴以触发词的多长后缀结尾（0 = 没残留）。折叠 + ASCII 小写之后比较
+    /// 尾巴以触发词的**后 k 个字符**结尾（0 = 没残留）。折叠 + ASCII 小写之后比较
     /// （大小写不敏感，与匹配层同一套规则）。
     ///
     /// 只认 ≥2 个字：1 个字符的巧合太多（正文以 `;` 结尾不该被当成残留）；
     /// 1 个字的残留走 <see cref="TrailingTriggerHeadLength"/> 那条（它是"前缀部"）。
+    ///
+    /// ★ 2026-12-04 修复（BUG-11）：v1.7.96 把这里改成了
+    /// `SnippetMatcher.ObservedTailLength(...)`，而那个函数是**前缀**判据
+    /// （`trigger[..k]`），与本函数的「后缀」语义相反。后果有两条：
+    ///   ① 与 <see cref="TrailingTriggerHeadLength"/> 的判据**完全重叠** —— 最弱的
+    ///      前缀判据被接到了「一次删 keep 个」那条路上，绕过了同一次返工为 head 分支
+    ///      加的 `peelOne = 1` 保护（粒度与可中断性的回归）；
+    ///   ② **后缀残留不再被识别** —— 屏幕上留着 `pdv`（只删掉了头部）时两条路径都
+    ///      返回 0 → 永久不补删。这是正在发生的用户可见功能回归。
+    ///
+    /// 硬约束（改这段之前先读）：
+    ///   · **绝不能改 <see cref="SnippetMatcher.ObservedTailLength"/> 本身** ——
+    ///     它在 trace 诊断与 `observedOnScreen`（展开前「屏幕上看得见几个触发词字符」）
+    ///     两处前缀语义是**对的**（触发词从左往右打，留下的必然是前缀）。
+    ///   · **必须保留 <see cref="SnippetMatcher.LowerAscii"/>** —— 旧 `bfbd9f7` 版本
+    ///     只有 `Fold`，而自检里有依赖大小写不敏感的用例（`"xPDV"` 必须认得出）。
     /// </summary>
     internal static int TrailingTriggerLength(string foldedTail, string foldedTrigger)
     {
-        int observed = SnippetMatcher.ObservedTailLength(foldedTail, foldedTrigger);
-        return observed >= 2 ? observed : 0;
+        string tail = SnippetMatcher.LowerAscii(foldedTail);
+        string trigger = SnippetMatcher.LowerAscii(foldedTrigger);
+        if (tail.Length == 0 || trigger.Length == 0) return 0;
+
+        int max = Math.Min(tail.Length, trigger.Length);
+        for (int k = max; k >= 2; k--)
+        {
+            if (tail.EndsWith(trigger[^k..], StringComparison.Ordinal)) return k;
+        }
+        return 0;
     }
 
     /// <summary>

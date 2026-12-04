@@ -102,8 +102,11 @@ public static class GestureIdentity
     /// "导入进来的手势少了一个"。形状差得开就都留着，交给识别引擎按距离分。
     ///
     /// **排序规则（本版改动）**：同一冲突组里
-    ///   ① <see cref="MouseGesture.UseCount"/> 大的留下 —— 那是用户真在用的那条；
-    ///   ② 次数相同才退回"列表靠前"（旧行为，老配置里 UseCount 全是 0 时表现不变）。
+    ///   ① <see cref="MouseGesture.Enabled"/> 开着的那条留下 ——
+    ///      **绝不能因为去重让一条手势"从能用变成不能用"**（见方法里的 ★ 安全阀）；
+    ///   ② 两条启用状态相同时，<see cref="MouseGesture.UseCount"/> 大的留下 ——
+    ///      那是用户真在用的那条；
+    ///   ③ 次数也相同才退回"列表靠前"（旧行为，老配置里 UseCount 全是 0 时表现不变）。
     ///
     /// 为什么改成这样：旧实现只认"列表靠前"，等于**随机**。用户实际在用的往往是
     /// 被删掉的那条（导入顺序、补回内置手势的顺序都跟使用习惯无关），症状就是
@@ -133,18 +136,35 @@ public static class GestureIdentity
             }
 
             var twin = kept[twinAt];
-            if (g.UseCount > twin.UseCount)
+
+            /* ★ 安全阀（2026-12-04，BUG-03）：绝不因为去重让一条手势"从能用变成不能用"。
+             *
+             * 两条里一条开着一条关着时，被删的**必须**是关着的那条 —— 次数不能盖过
+             * 启用状态。旧规则只看 UseCount，于是「开着但次数少」的那条会被「关着但
+             * 次数多」的那条挤掉：用户看到的不是"少了一条"，而是"这条手势怎么按都没
+             * 反应，而且列表里找不到了" —— 而日志里只有一行 Warn，不阻止。
+             *
+             * 其余两条规则保持不变（次数多的留；同级并列留先遇到的那条）。 */
+            bool enabledDiffers = g.Enabled != twin.Enabled;
+            bool keepG;
+            if (enabledDiffers) keepG = g.Enabled;                 // 启用状态说了算
+            else if (g.UseCount > twin.UseCount) keepG = true;     // 次数多的留
+            else keepG = false;                                    // 同级并列：保留先遇到的那条
+
+            if (keepG)
             {
-                /* 后加的那条用过更多次 → 换它上场，把先前留下的那条删掉。
+                /* 后加的那条胜出 → 换它上场，把先前留下的那条删掉。
                  * 位置也换掉（保留下标）：同一组里后面再来的条目继续和"胜者"比。 */
                 kept[twinAt] = g;
                 removed++;
-                LogRemoval(twin, g, "它用得更多");
+                LogRemoval(twin, g, enabledDiffers ? "它是开着的" : "它用得更多");
             }
             else
             {
                 removed++;
-                LogRemoval(g, twin, g.UseCount == twin.UseCount ? "次数相同，它排在前面" : "它用得更多");
+                LogRemoval(g, twin, enabledDiffers
+                    ? "它是开着的"
+                    : (g.UseCount == twin.UseCount ? "次数相同，它排在前面" : "它用得更多"));
             }
         }
 
@@ -167,8 +187,9 @@ public static class GestureIdentity
                      $"，留「{kept.Title()}」（用过 {kept.UseCount} 次）" +
                      $" —— {TriggerText(kept)}，{why}");
 
-        /* 留下的是"关掉的那条"、删的是"开着的那条"：规则照旧执行（次数说了算），
-         * 但这大概率不是用户想要的结果，日志里标一句，排查时不用再猜。 */
+        /* ★ 2026-12-04（BUG-03）：这一格以前只写日志、不改行为。
+         * 现在安全阀已经保证「留下的那条一定是开着的」，所以这里只会在**两条都关着**
+         * 的情况下命中 —— 那时不管留哪条都不会触发，提醒一句即可。 */
         if (!kept.Enabled && dropped.Enabled)
             CoreLog.Warn($"[手势] 去重：留下的「{kept.Title()}」当前是关闭状态，被删的「{dropped.Title()}」原本是开启的 —— 这一笔现在不会触发");
     }

@@ -90,9 +90,20 @@ internal static class GestureImport
             var beforeMerge = settings.Gestures
                 .Select(g => (g.Id, Name: g.Title()))
                 .ToList();
+
+            /* ★ 2026-12-04（BUG-03）：合并**之前**先留一份带时间戳的手势快照。
+             * `.bak` 只保一代（导入路径后面立刻 Save 一次，用户随后任何一次界面改动
+             * 就把它冲掉了），所以这条路径同样需要独立于 .bak 轮换的撤销入口。
+             * 必须在 Merge 之前取 —— RemoveDuplicates 是就地 Clear + AddRange。 */
+            var snapshotSource = new List<MouseGesture>(settings.Gestures);
             int merged = GestureDedupe.Merge(settings, "导入手势表", oncePerSnapshot: false);
             if (merged > 0)
             {
+                string snap = SettingsStore.WriteGestureSnapshot(snapshotSource);
+                sb.AppendLine();
+                if (snap.Length > 0)
+                    sb.AppendLine($"合并前的整份手势表已另存：{Path.GetFileName(snap)}（不参与 .bak 轮换，可原样恢复）");
+
                 var keptIds = settings.Gestures
                     .Select(g => g.Id)
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);

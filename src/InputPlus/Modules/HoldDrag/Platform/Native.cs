@@ -1139,6 +1139,102 @@ internal static class Native
 	[DllImport("gdi32.dll")]
 	internal static extern int GetDeviceCaps(nint hdc, int nIndex);
 
+	/// <summary>上游 <c>unfuck.h</c> 的 <c>TIMECAPS</c>：winmm 能提供的最小 / 最大时钟粒度（毫秒）。</summary>
+	[StructLayout(LayoutKind.Sequential)]
+	internal struct TIMECAPS
+	{
+		public uint wPeriodMin;
+		public uint wPeriodMax;
+	}
+
+	/// <summary>上游 <c>unfuck.h</c> 里 <c>mtimeGetDevCaps</c> 的等价物。成功返回 0（TIMERR_NOERROR）。</summary>
+	[DllImport("winmm.dll", EntryPoint = "timeGetDevCaps")]
+	internal static extern uint TimeGetDevCaps(out TIMECAPS ptc, uint cbtc);
+
+	/// <summary>winmm 可用性：0 = 还没探测，1 = 可用，2 = 不可用（回落裸 Sleep）。</summary>
+	private static int _winmmState;
+
+	/// <summary>winmm 报告的最小时钟粒度（毫秒），上游就是拿它去 <c>timeBeginPeriod</c> 的。</summary>
+	private static uint _winmmPeriodMin = 1;
+
+	/// <summary>
+	/// 上游 <c>unfuck.h:490</c> 的 <c>ASleep</c>，**逐条照搬**：
+	///
+	///   1. <c>duration_ms &gt; 15</c> → 直接 <c>Sleep</c>（上游注释：No need for accurate sleep）；
+	///   2. 否则用 WINMM 把时钟粒度临时压到设备最小值（<c>timeGetDevCaps</c> → <c>timeBeginPeriod</c>），
+	///      睡完立刻 <c>timeEndPeriod</c> 还原；
+	///   3. WINMM 加载失败（<c>timeGetDevCaps</c> / <c>timeBeginPeriod</c> / <c>timeEndPeriod</c>
+	///      任一取不到）→ 回落裸 <c>Sleep</c>。
+	///
+	/// 为什么不能简化成 <c>Thread.Sleep</c>：上游 changelog（AltSnap.txt:925）专门记了一条
+	/// 「Now the <c>RefreshRate</c> delay is almost millisecond accurate, it used to be 16 ms
+	/// accurate, rendering it useless on high-spec computers.」——
+	/// Windows 默认粒度 15.6ms，睡 7ms 会被拉成 16ms，节流直接失效。±10ms → ±1.5ms 就是这一段。
+	///
+	/// 与上游唯一的实现差别：上游用 <c>LoadLibraryA("WINMM.DLL")</c> + <c>GetProcAddress</c> 手动取三个
+	/// 函数指针；这里用 <c>DllImport</c>，取不到时抛 <see cref="DllNotFoundException"/> /
+	/// <see cref="EntryPointNotFoundException"/>，捕获后同样置"不可用"并回落。语义等价。
+	/// </summary>
+	/// <param name="durationMs">要睡的毫秒数；&lt;= 0 直接返回。</param>
+	internal static void AccurateSleep(int durationMs)
+	{
+		if (durationMs <= 0)
+		{
+			return;
+		}
+		if (durationMs > 15)
+		{
+			// 上游：超过 15ms 就不需要高精度了（默认粒度下本来就睡得够准）。
+			Thread.Sleep(durationMs);
+			return;
+		}
+
+		if (_winmmState == 0)
+		{
+			try
+			{
+				if (TimeGetDevCaps(out TIMECAPS tc, (uint)Marshal.SizeOf<TIMECAPS>()) == 0 && tc.wPeriodMin > 0)
+				{
+					_winmmPeriodMin = tc.wPeriodMin;
+					_winmmState = 1;
+				}
+				else
+				{
+					_winmmState = 2;
+				}
+			}
+			catch (Exception)
+			{
+				// WINMM.DLL 缺失 / 入口点取不到：上游把函数指针置 NULL 后回落裸 Sleep，这里一样。
+				_winmmState = 2;
+			}
+		}
+
+		if (_winmmState == 1)
+		{
+			try
+			{
+				if (TimeBeginPeriod(_winmmPeriodMin) == 0)
+				{
+					try
+					{
+						Thread.Sleep(durationMs);
+					}
+					finally
+					{
+						TimeEndPeriod(_winmmPeriodMin);
+					}
+					return;
+				}
+			}
+			catch (Exception)
+			{
+				_winmmState = 2;
+			}
+		}
+		Thread.Sleep(durationMs);
+	}
+
 	[DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
 	internal static extern uint TimeBeginPeriod(uint uMilliseconds);
 
@@ -1257,34 +1353,6 @@ internal static class Native
 		{
 			return false;
 		}
-	}
-
-	internal static int GetRefreshRate()
-	{
-		try
-		{
-			nint dC = GetDC(IntPtr.Zero);
-			if (dC != IntPtr.Zero)
-			{
-				try
-				{
-					int deviceCaps = GetDeviceCaps(dC, 116);
-					if (deviceCaps >= 24 && deviceCaps <= 1000)
-					{
-						return deviceCaps;
-					}
-				}
-				finally
-				{
-					ReleaseDC(IntPtr.Zero, dC);
-				}
-			}
-		}
-		catch (Exception ex)
-		{
-			Log.Error(ex);
-		}
-		return 60;
 	}
 
 	internal static ColorAccent GetAccent()

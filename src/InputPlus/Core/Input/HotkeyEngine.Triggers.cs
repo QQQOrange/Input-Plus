@@ -16,9 +16,18 @@ public sealed partial class HotkeyEngine
      * 2026-12-03 排查期间这里曾临时改成"默认打开 + 500 行预算"（现场查不出来，
      * 只能先把每一步都抓下来）。根因定位完（钩子静默 + 兜底延迟补喂 + 前台进程名
      * 取不到自己）之后回到环境变量门控 —— 默认开着的诊断在用户机器上是噪声，
-     * 而且每次按键都要多拼一行字符串。 */
-    private static bool SnippetDebugOn =>
+     * 而且每次按键都要多拼一行字符串。
+     *
+     * 2026-12-04 修复：v1.7.88→96 期间这里被写成了
+     * `private static bool SnippetDebugOn => Environment.GetEnvironmentVariable(...)`，
+     * 每次访问都读一次环境变量（进 Win32 GetEnvironmentVariableW + 字典锁 + 字符串分配），
+     * 与上面「一次静态读」的注释自相矛盾。改回静态读；调试时改环境变量需重启进程，
+     * 与同项目另外三个开关（CLP_QBTEXT / CLP_SCROLL_TRACE / HOLDRAG_PROBE）一致。 */
+    private static readonly bool _snippetDebug =
         Environment.GetEnvironmentVariable("CLP_SNIPDBG") == "1";
+
+    /// <summary>片段判定诊断是否打开（一次静态读的结果，不每键查环境变量）。</summary>
+    private static bool SnippetDebugOn => _snippetDebug;
 
     private string SnippetModsText()
         => (_ctrlDown ? "C" : "-") + (_shiftDown ? "S" : "-")

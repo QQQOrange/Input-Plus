@@ -1406,7 +1406,15 @@ public sealed partial class HotkeyEngine : IDisposable
         }
 
         Interlocked.Increment(ref _rawFedCount);
-        OnKeyEvent(vk, down, injectLevel: -1);
+        /* ★ 2026-12-04（BUG-01）：兜底通道同样要分清注入与物理。
+         * 钩子静默期间我们自己注入的键（展开别名时那一长串字符与退格）也会回到
+         * Raw Input —— 按物理键处理就是自己吃自己的输出：片段缓冲里出现我们的正文，
+         * 正文里含触发词时下一颗空格会再展开一次（自激）；注入的 Ctrl/Shift/Alt 还会
+         * 被 `UpdateModifierState` 记成「用户按着」，之后每个键都被拼成 `caps_ctrl_xxx`。
+         *
+         * 注入键一律放行、不参与判定（与 OnKeyEvent 对 injectLevel >= 0 的处理一致）。
+         * 远程桌面不受影响：它的键 `hDevice` 指向 `ROOT\RDP_*` 虚拟设备 → physical == true。 */
+        OnKeyEvent(vk, down, injectLevel: physical ? -1 : 0);
         return true;
     }
 
@@ -1556,8 +1564,17 @@ public sealed partial class HotkeyEngine : IDisposable
     /// </summary>
     public MacroPlayer? MacroPlayer { get; set; }
 
-    /// <summary>直接喂一个按键给状态机（不经过真实钩子），用于自检。</summary>
-    public bool SimulateKey(int vk, bool down) => OnKeyEvent(vk, down, injectLevel: -1);
+    /// <summary>
+    /// 直接喂一个按键给状态机（不经过真实钩子），用于自检。
+    /// </summary>
+    /// <param name="nativeFlags">
+    /// 原生层给的事件标志，语义与 <see cref="KeyboardHook.KeyEvent"/> 的第四个参数一致
+    /// （bit31 = 这一条在原生层已经被吞键表吞掉）。默认 0 = 托管钩子那条路。
+    /// ★ 2026-12-04（BUG-04）：自检必须能喂这一位 —— 「预装吞空格的补发判据」
+    /// 现在只认这个事实，不再用 <c>_snippetSpaceArmed</c> 去猜。
+    /// </param>
+    public bool SimulateKey(int vk, bool down, uint nativeFlags = 0)
+        => OnKeyEvent(vk, down, injectLevel: -1, nativeFlags);
 
     /// <summary>
     /// 仅供自检 / 探针：把注入的按键也当作真实按键处理。

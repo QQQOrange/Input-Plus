@@ -34,6 +34,41 @@ public static partial class SelfTest
     }
 
     /// <summary>
+    /// 「计划任务不存在」的判据（★ G-06 / v1.7.97，v1.7.98 补上自检覆盖）。
+    ///
+    /// 以前 <c>Exists()</c> 里是 <c>catch { return false; }</c> —— **任何** COM 异常都算
+    /// "任务不存在"，而且不回退 schtasks。后果是：组策略禁用 COM 时，
+    /// <c>Sync</c> 看到"没有任务"就补写 Run 键（任务还在）→ 每次登录起两个实例；
+    /// <c>RemoveTask</c> 看到"没有任务"就清记号并报成功 → 用户关了自启，任务照样拉起。
+    ///
+    /// <c>IsTaskNotFound</c> 是纯函数，自检直接构造 <see cref="System.Runtime.InteropServices.COMException"/>
+    /// 就能覆盖，不需要真的连一次任务计划程序（QA 之前实测 PowerShell 的 COM 被安全策略拦了）。
+    /// </summary>
+    private static void TestStartupTaskNotFoundPredicate()
+    {
+        /* 认得出「任务确实不存在」的两个 HRESULT。 */
+        Check("任务判据：0x80070002（ERROR_FILE_NOT_FOUND）算任务不存在",
+            StartupTask.IsTaskNotFoundForTest(
+                new System.Runtime.InteropServices.COMException("", unchecked((int)0x80070002))));
+        Check("任务判据：0x80070003（ERROR_PATH_NOT_FOUND）算任务不存在",
+            StartupTask.IsTaskNotFoundForTest(
+                new System.Runtime.InteropServices.COMException("", unchecked((int)0x80070003))));
+
+        /* 认不出的必须返回 false（= 不知道），让 Exists() 回退 schtasks 拿权威结论。
+         * 这一条是 G-06 的核心：认错方向会把"任务还在"读成"任务没了"。 */
+        Check("任务判据：0x80070005（拒绝访问）不算任务不存在，必须回退 schtasks",
+            !StartupTask.IsTaskNotFoundForTest(
+                new System.Runtime.InteropServices.COMException("", unchecked((int)0x80070005))));
+        Check("任务判据：非 COM 异常不算任务不存在",
+            !StartupTask.IsTaskNotFoundForTest(new InvalidOperationException("组策略禁用了 COM")));
+
+        /* 异常链上任意一层是「任务不存在」就算（COM 经常把真实 HRESULT 包在 InnerException 里）。 */
+        Check("任务判据：内层异常是任务不存在也算",
+            StartupTask.IsTaskNotFoundForTest(new InvalidOperationException("外层",
+                new System.Runtime.InteropServices.COMException("", unchecked((int)0x80070002)))));
+    }
+
+    /// <summary>
     /// 任务清单的生成。
     ///
     /// 这份 XML 写错时，schtasks 只会回一句"格式不正确的值"，
@@ -96,6 +131,43 @@ public static partial class SelfTest
          * 不该每次启动都重建一遍任务（重建也没用，下次还是读不到）。 */
         Check("任务：工作目录读不到结论时不重建（COM 被禁）",
             !StartupManager.TaskNeedsCreate(samePath: true, exists: true, workDirKnown: false, workDir: ""));
+
+        /* ── NEW-02：OpenSubKey 的三态语义（v1.7.98）────────────────────────
+         *
+         * 现场：`RegistryKey.OpenSubKey` 的真实语义是「键**不存在** → 返回 null；
+         * 权限不足 / 组策略禁用 → **抛 SecurityException**；键在值不在 → 返回键对象、
+         * GetValue 返回 null」。v1.7.97 的 `if (k == null) return false;` 把第一种也当成
+         * "读不出结论"，于是「任务还在 + 指向旧 exe + 注册表键不存在」变成
+         * markerKnown=false → samePath=true → 不重建 → **自启永久指向一个不存在的 exe**。
+         * 修复前 `ReadTaskExe()` 返回 "" 会让 samePath=false 从而重建 —— G-08 反而把它改坏了。
+         *
+         * 这里打的是生产方法本身（TryReadTaskExeForTest 直调 TryReadTaskExe），
+         * 喂一个保证不存在的键，不需要真去删用户的注册表。 */
+        const string missingKey = @"Software\InputPlus_SelfTest_NoSuchKey_9f3a";
+        bool knownMissing = StartupManager.TryReadTaskExeForTest(missingKey, out string exeMissing);
+        Check("记号：注册表键不存在必须算「有结论」（OpenSubKey 返回 null ≠ 读失败）",
+            knownMissing, "返回 " + knownMissing);
+        CheckEqual("记号：键不存在时读到的 exe 是空串", exeMissing, "");
+
+        /* NEW-02 的核心后果：键不存在 → 记号是空串 → samePath=false → 必须重建。
+         * 这里按 <see cref="StartupManager"/> 的 <c>EnsureTask</c> **真实判据**算一遍
+         * （<c>markerKnown == false</c> 时 samePath 按"相同"算、不因路径判重建），
+         * 而不是另写一套 —— 回退修复之后这条会红，因为它正是"自启永久指向不存在的 exe"
+         * 那个现场。 */
+        const string currentExe = @"D:\now\InputPlus.exe";
+        bool samePathWhenKeyMissing =
+            !knownMissing
+            || string.Equals(exeMissing, currentExe, StringComparison.OrdinalIgnoreCase);
+        Check("记号：键不存在时任务必须重建（否则自启永远指向不存在的 exe）",
+            StartupManager.TaskNeedsCreate(samePath: samePathWhenKeyMissing, exists: true,
+                                           workDirKnown: true, workDir: @"D:\now"),
+            $"markerKnown={knownMissing} samePath={samePathWhenKeyMissing}");
+
+        /* 生产键无论在不在都必须是「有结论」：读不出结论只剩 catch 那一条路
+         * （SecurityException / 组策略）。这条在自检机上两种情况都该绿。 */
+        bool knownReal = StartupManager.TryReadTaskExeForTest(@"Software\InputPlus", out string exeReal);
+        Check("记号：生产键读得出结论（存在 → 读到值；不存在 → 空串；两者都是结论）",
+            knownReal, "exe=[" + exeReal + "]");
     }
 
     /// <summary>
@@ -540,7 +612,14 @@ public static partial class SelfTest
                 if (got != "selftest-copy-slot" && takenOver)
                     Check("（环境限制）剪贴板被别的程序改写，跳过内容校验", true);
                 else
-                    Check("系统剪贴板里确实是那段文字", got == "selftest-copy-slot", got);
+                    /* NEW-10（v1.7.98）：断言名原写「系统剪贴板里确实是那段文字」，但
+                     * `got` 来自 :592 的 `ClipboardAccess.GetText()` —— 默认自检跑的是
+                     * **内存后端**，`CopyTextToSystem` → ClipboardPaster.TrySetText →
+                     * `ClipboardAccess.SetText` 也写内存。拿内存跟自己比 → **恒绿**，
+                     * 名字却声称测过系统剪贴板，会误导排障者以为这条路径被覆盖了。
+                     * 真要验证系统剪贴板语义只有 --real-clipboard 模式能做。 */
+                    Check("经门面写进去的内容能读回来（内存后端；系统剪贴板见 --real-clipboard）",
+                        got == "selftest-copy-slot", got);
             }
         }
         else
@@ -590,9 +669,15 @@ public static partial class SelfTest
          *      逐字断言只会随机变红，所以那条只在内存后端下要求。
          *
          * 之前这里只有 ①，而 ① 是拿"用例自己 SetText 的假用户内容"当基准的 ——
-         * 真实剪贴板被道具顶掉了它也照样绿。② 才是真正在测"用户的剪贴板"。 */
+         * 真实剪贴板被道具顶掉了它也照样绿。② 才是真正在测"用户的剪贴板"。
+         *
+         * NEW-10（v1.7.98）：① 的断言名原写「用户剪贴板」，但 `got` 来自 :647 的
+         * `ClipboardAccess.GetText()` —— 默认内存后端，`WithUserClipboard`（:324）
+         * 的外框也走门面写内存。所以这里的"用户剪贴板"默认其实是内存后端，
+         * 名字与判据不符（默认自检下恒绿）。改成它实际测的东西。 */
         bool leaked = got.Contains("selftest", StringComparison.OrdinalIgnoreCase);
-        Check("自检不把哨兵留在用户剪贴板上", !leaked, got);
+        Check("自检不把哨兵留在后端上（内存后端；系统剪贴板见 --real-clipboard）",
+            !leaked, got);
         if (Core.Text.ClipboardAccess.IsMemory)
             Check("租约把外框里的内容原样还回来", got == userText, got);
     }
@@ -626,7 +711,11 @@ public static partial class SelfTest
             return;
         }
 
-        Check("内容被管理器包装过也要把用户剪贴板还回来", got == userText, got);
+        /* NEW-10（v1.7.98）：断言名原写「把用户剪贴板还回来」，但 `got` 来自 :692 的
+         * `ClipboardAccess.GetText()` —— 默认内存后端，外框 `WithUserClipboard`（:678）
+         * 也写内存。名字声称测用户剪贴板，实际默认测内存后端。改成它实际测的东西。 */
+        Check("内容被管理器包装过也要把后端内容还回来（内存后端；系统剪贴板见 --real-clipboard）",
+            got == userText, got);
     }
 
     /* 反向用例：守卫不能退化成"永远不还原" */

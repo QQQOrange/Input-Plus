@@ -115,9 +115,34 @@
                             </RadioButton>
                         </StackPanel>
 
-                        <!-- 第 3 步 -->
+                        <!-- 第 3 步（T5 新增） -->
                         <StackPanel x:Name="Step3" Visibility="Collapsed">
-                            <TextBlock Text="{loc:T '3 · 试一下'}" Style="{StaticResource Text.H3}" />
+                            <TextBlock Text="{loc:T '3 · 鼠标手势'}" Style="{StaticResource Text.H3}" />
+                            <!-- 条数不写死：内置手势表随 BuiltinsVersion 迁移会变，
+                                 真实数字由 OnboardingWindow.xaml.cs 的 SyncGestureIntroText() 按
+                                 BuiltinGestures.Create() 现算后覆盖到 GestureIntroText.Text。
+                                 这里保留一段静态原文只是为了让设计期/无代码路径时不至于空白。 -->
+                            <TextBlock x:Name="GestureIntroText"
+                                       Text="{loc:T '按住鼠标键画一笔就能触发动作。'}"
+                                       Style="{StaticResource Text.Tertiary}" Margin="0,6,0,14" TextWrapping="Wrap" />
+                            <RadioButton x:Name="GestureOn" GroupName="gesture" IsChecked="True" Margin="0,0,0,10"
+                                         Checked="OnGestureChecked">
+                                <StackPanel>
+                                    <TextBlock Text="{loc:T '开启（推荐）'}" Style="{StaticResource Text.Body}" />
+                                    <TextBlock Text="{loc:T '画一笔就能关窗口、切标签、后退前进'}" Style="{StaticResource Text.Tertiary}" />
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="GestureOff" GroupName="gesture" Checked="OnGestureChecked">
+                                <StackPanel>
+                                    <TextBlock Text="{loc:T '先不开'}" Style="{StaticResource Text.Body}" />
+                                    <TextBlock Text="{loc:T '右键菜单照常使用，以后可以在设置里随时打开'}" Style="{StaticResource Text.Tertiary}" />
+                                </StackPanel>
+                            </RadioButton>
+                        </StackPanel>
+
+                        <!-- 第 4 步（原第 3 步） -->
+                        <StackPanel x:Name="Step4" Visibility="Collapsed">
+                            <TextBlock Text="{loc:T '4 · 试一下'}" Style="{StaticResource Text.H3}" />
                             <TextBlock Text="{loc:T '按下面的顺序按一遍，就能体会到它和普通改键的区别。'}"
                                        Style="{StaticResource Text.Tertiary}" Margin="0,6,0,16" TextWrapping="Wrap" />
                             <Border Style="{StaticResource Card.Flat}" Padding="16,14">
@@ -134,19 +159,41 @@
                                         <TextBlock Text="{loc:T '打开 Qbar，输入 calc 回车'}" Style="{StaticResource Text.Secondary}"
                                                    VerticalAlignment="Center" Margin="8,0,0,0" />
                                     </StackPanel>
-                                    <StackPanel Orientation="Horizontal">
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
                                         <Border Style="{StaticResource Keycap}"><TextBlock Text="Caps" FontSize="11.5" /></Border>
                                         <Border Style="{StaticResource Keycap}"><TextBlock Text="F2" FontSize="11.5" /></Border>
                                         <TextBlock Text="{loc:T '打开计算器'}" Style="{StaticResource Text.Secondary}"
                                                    VerticalAlignment="Center" Margin="8,0,0,0" />
                                     </StackPanel>
+
+                                    <!-- 手势试画（T5）。练习模式：只认形状、不发动作，
+                                         见 OnboardingWindow.xaml.cs 的 OnGestureRecognized。 -->
+                                    <StackPanel x:Name="GestureTryPanel">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border Style="{StaticResource Keycap}"><TextBlock Text="{loc:T '右键'}" FontSize="11.5" /></Border>
+                                            <TextBlock Text="{loc:T '按住右键画一个 ↓←'}" Style="{StaticResource Text.Secondary}"
+                                                       VerticalAlignment="Center" Margin="8,0,0,0" />
+                                            <TextBlock x:Name="GestureTryMark" Text="&#xE73E;"
+                                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13"
+                                                       Foreground="{DynamicResource Brush.Success}"
+                                                       VerticalAlignment="Center" Margin="8,0,0,0" Visibility="Collapsed" />
+                                        </StackPanel>
+                                        <TextBlock x:Name="GestureTryName" Text=""
+                                                   Style="{StaticResource Text.Tertiary}" Margin="0,6,0,0"
+                                                   TextWrapping="Wrap" Visibility="Collapsed" />
+                                        <TextBlock Text="{loc:T '试画是练习模式：只认形状，不会真的执行动作。'}"
+                                                   Style="{StaticResource Text.Tertiary}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="GestureOffNote" Text="{loc:T '手势没有开启，这里就不试了。'}"
+                                               Style="{StaticResource Text.Tertiary}" Margin="0,10,0,0"
+                                               TextWrapping="Wrap" Visibility="Collapsed" />
                                 </StackPanel>
                             </Border>
                         </StackPanel>
                     </Grid>
 
                     <Grid Grid.Row="2" Margin="0,18,0,0">
-                        <TextBlock x:Name="StepDots" Text="● ○ ○" Style="{StaticResource Text.Tertiary}"
+                        <TextBlock x:Name="StepDots" Text="● ○ ○ ○" Style="{StaticResource Text.Tertiary}"
                                    VerticalAlignment="Center" />
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                             <Button x:Name="SkipButton" Content="{loc:T '跳过'}" Style="{StaticResource Button.Ghost}"

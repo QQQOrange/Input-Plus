@@ -534,6 +534,102 @@ public partial class QbarWindow : Window, IComponentConnector
 	/// <summary>玻璃层是否该出图（收起时 false，线程继续挂着但不干活）。</summary>
 	private volatile bool _glassRunning;
 
+	// ---------------- T3：忙时只静音「液态波动」，不再整帧冻结 ----------------
+
+	/// <summary>
+	/// 鼠标停住多久算"不忙"（毫秒）。判据从「系统 idle」改成了「鼠标 idle」。
+	///
+	/// 改造前是 <c>InputSafety.SystemIdleMs &lt; 500</c> —— <c>GetLastInputInfo</c> 把**键盘**
+	/// 也算进去，而"边打字边看面板"正是 Qbar 90% 的场景：那 500ms 里玻璃一帧都不出，
+	/// 背后窗口一动（浏览器滚动、视频播放）面板就是一块过期背景。
+	/// </summary>
+	private const int GlassMouseIdleMs = 500;
+
+	/// <summary>上一拍的光标位置（渲染线程独占）。</summary>
+	private NativeMethods.POINT _glassLastCursor;
+
+	/// <summary>光标最后一次移动的时刻（<see cref="System.Diagnostics.Stopwatch"/> 毫秒）。</summary>
+	private long _glassMouseMovedAt;
+
+	/// <summary>光标探针是否已经取过第一次（第一次只记位置，不判忙）。</summary>
+	private bool _glassCursorPrimed;
+
+	/// <summary>
+	/// 液态波动当前是否被静音（T3）。**只在 <c>_glassLock</c> 内由渲染线程改**，
+	/// <see cref="ApplyGlassParams"/> 的两个调用点（<see cref="EnsureGlass"/> 与出图循环）
+	/// 都持着同一把锁，所以读它是安全的。
+	///
+	/// 为什么需要：原生侧 <c>lib.rs:1654</c> 的 <c>if gl.mat.mat4[1] &gt; 0.001</c>
+	/// （<c>mat4[1]</c> 就是 LIQUID，托管侧恒喂 16.0）**每拍都把 <c>needs_compose</c> 置真**，
+	/// 于是 <c>lib.rs:1628-1633</c> 那句"两样都没有就直接返回，CPU 接近 0"在默认配置下
+	/// 根本不成立 —— 桌面静止时 compose+present 照样每拍跑。鼠标移动时真正贵的那半
+	/// （整屏 CopyResource + 6+5 级 Kawase）已经被 <c>lib.rs:938</c> 的
+	/// <c>LastPresentTime == 0</c> 挡掉了，剩下还在跑的就是这一份。
+	///
+	/// 忙时把它置 0：<c>needs_compose</c> 保持 false，<c>Render()</c> 直接 return 0，
+	/// 一帧都不合成、不 UpdateLayeredWindow —— 而 <c>Render()</c> **仍然每拍调用**，
+	/// 所以拖动面板时 <c>set_rect</c> 照样把玻璃跟着走（这是 2026-12-02 修过的回归）。
+	/// </summary>
+	private bool _glassLiquidMuted;
+
+	/// <summary>
+	/// 鼠标是否正在动（渲染线程调用）。
+	///
+	/// 为什么不用 <c>GetLastInputInfo</c>：它把键盘也算成"有人在操作"。
+	/// 这里只比光标位置 —— 打字不改光标位置，所以打字不再冻结玻璃。
+	/// 鼠标**按键**不移动时同样不算忙：玻璃不跟手，冻不冻没有区别。
+	/// </summary>
+	private bool GlassMouseBusy()
+	{
+		long now = System.Diagnostics.Stopwatch.GetTimestamp();
+		if (!NativeMethods.GetCursorPos(out NativeMethods.POINT pt))
+		{
+			/* 取不到光标（锁屏 / 会话切换）就当不忙：宁可多出几帧，不能把玻璃冻死。 */
+			_glassCursorPrimed = false;
+			return false;
+		}
+
+		if (!_glassCursorPrimed)
+		{
+			_glassCursorPrimed = true;
+			_glassLastCursor = pt;
+			_glassMouseMovedAt = now;
+			return false;
+		}
+
+		if (pt.X != _glassLastCursor.X || pt.Y != _glassLastCursor.Y)
+		{
+			_glassLastCursor = pt;
+			_glassMouseMovedAt = now;
+			return true;
+		}
+
+		long elapsedMs = (now - _glassMouseMovedAt) * 1000L / System.Diagnostics.Stopwatch.Frequency;
+		return elapsedMs < GlassMouseIdleMs;
+	}
+
+	/// <summary>
+	/// 出图线程的**退出条件**（架构 2.6）。
+	///
+	/// 为什么需要：改造前 `GlassLoop` 是 `while (true)`，线程一旦建起来就永远不结束，
+	/// `_glassThread` 也从没有 Join / 置 null —— 整层撤掉（<see cref="StopGlass"/>）
+	/// 之后那条线程仍然每秒醒 40 次直到进程退出。
+	///
+	/// 只在 <see cref="StopGlass"/> 里置真（整层撤掉 / 窗口真的被拆掉），
+	/// **收起（<see cref="HideGlass"/>）不置** —— 收起只是"不出图"，线程留着按 1Hz 待命，
+	/// 下次唤起不用重新建线程。
+	/// </summary>
+	private volatile bool _glassThreadExit;
+
+	/// <summary>
+	/// 唤醒出图线程的闸门（架构 2.6）。
+	///
+	/// 为什么不用裸 `Thread.Sleep`：收起分支要降到 1Hz，但 `StopGlass` 之后
+	/// `Join` 不能白等满 1 秒（界面线程会在 `OnClosed` 里卡住）。
+	/// 用事件等代替 Sleep，置退出位时顺手 Set 一下，线程立刻醒、立刻退出。
+	/// </summary>
+	private readonly System.Threading.ManualResetEventSlim _glassWake = new(false);
+
 	/// <summary>
 	/// 面板刚弹出时"必须画"的帧数（见 GlassLoop 里的冻结逻辑）。
 	///
@@ -1303,18 +1399,160 @@ public partial class QbarWindow : Window, IComponentConnector
 		return Color.FromRgb(22, 26, 35);
 	}
 
+	// ---------------- T1：前景色板与玻璃外观的**同源判据** ----------------
+
+	/// <summary>
+	/// 液态磨砂下强制走浅色外观时的玻璃亮度（`MaterialDesc.Brightness`）。
+	///
+	/// 为什么不是参考实现的 0.34：liquidDX11 是全屏 ImGui demo，玻璃后面永远是它自己画的
+	/// 深色 UI，"浅色雾 + 深字"天然成立。Input-Plus 把同一套材质搬到一个**背后内容完全
+	/// 不可控**的桌面浮层上 —— 背后是纯黑壁纸时，0.34 的亮度只能把玻璃抬到 `#7B7C7F`，
+	/// 主文字 `#161A23` 只剩 4.17:1。
+	///
+	/// 0.55 是按 <c>shaders.rs:388-408</c> 的色彩段逐步手算出来的最小可行值（0.51 就够，
+	/// 留 0.04 余量）：背后纯黑 + 面板最暗角 + 颗粒取负时玻璃为 `#9FA0A2`，
+	/// 主文字 6.65:1；把玻璃模型整体压暗 15%（模型与真机的误差带）仍剩 4.91:1。
+	/// 代价是背后亮于约 `#505050` 的内容会被推到纯白玻璃上，磨砂层次变浅 —— 这是
+	/// "可读性优先"的取舍，深色主题的观感由侧栏/设置页承担，Qbar 面板不必跟着变深。
+	/// </summary>
+	private const float LiquidLightBrightness = 0.55f;
+
+	/// <summary>
+	/// 液态磨砂下强制浅色外观时的**染色不透明度下限**。
+	///
+	/// 用户把「染色浓度」拖到 0 时玻璃就是"纯模糊桌面 + 亮度下限"，背后纯黑时只有
+	/// `#727272`（主文字 3.62:1）。0.30 把它抬回 `#9FA0A2`。出厂值是 31（`AppSettings.cs:1342`），
+	/// 所以默认配置**不受影响**，只有把滑杆拖到 30 以下才会被钳住。
+	///
+	/// ⚠ 已知取舍：滑杆 0–30 这一段不再有视觉变化。理由是"浅色雾 + 深字"这套组合在
+	/// 染色低于 30 时**不可能**在最坏的深色桌面上保住可读性，而可读性不能交给用户去赌。
+	/// </summary>
+	private const float LiquidLightMinTint = 0.30f;
+
+	/// <summary>
+	/// 液态磨砂下的前景三档色（强制浅色外观专用）。
+	///
+	/// **判据是 AA 正文 4.5:1，不是 UI 组件 3:1。** 这三档承载的是真实可读文字：
+	/// `QbarWindow.xaml:114` Badge / `:147` FooterHint（「↑↓ 选择 Enter 执行 Tab 补全
+	/// Esc 关闭」）/ `:148` FacetText，FontSize 都是 **10.5**。WPF 的 `FontSize` 单位是
+	/// px(DIP) 不是 pt，10.5px = **7.875pt**，远低于 WCAG 大字门槛（18pt / 14pt bold）
+	/// → 属正文小字。FooterHint 是操作提示文字，**不是 UI 组件**，别再套错档位。
+	///
+	/// 判据基准是**最坏玻璃 `#9FA0A2`**（`LiquidLightBrightness = 0.55f` 就是为了把
+	/// 背后纯黑时的玻璃从 `#727272` 抬到它），不是白玻璃。玻璃底色在 `#9FA0A2`–`#FFFFFF`
+	/// 之间随背后内容浮动，白玻璃那一档只是上限。
+	///
+	/// 三档在三个背景上的实测对比度（WCAG 公式 `(亮+0.05)/(暗+0.05)`，自算）：
+	///
+	/// | 档位 | 色值 | on 最坏 `#9FA0A2` | on 压暗15% `#87888A` | on 白 | L |
+	/// |---|---|---|---|---|---|
+	/// | 主 | `#161A23` | **6.6528** ✅ | 4.9072 | 17.4109 | 0.010307 |
+	/// | 次 | `#262B36` | **5.4173** ✅ | 3.9959 | 14.1774 | 0.024062 |
+	/// | 三 | `#313844` | **4.5087** ✅ | 3.3257 | 11.7995 | 0.038987 |
+	///
+	/// 「压暗 15%」的**口径**：sRGB **编码值**线性 ×0.85，得 `#87888A`。
+	/// 不是线性光空间 ×0.85（那样得 `#949596`）。两个算法差很多 ——
+	/// 对旧三级 `#474E5F` 分别是 2.3460 与 2.7740，不写清口径以后没人能复算。
+	/// 它是"模型与真机的误差带"：玻璃模型整体偏暗 15% 时仍要站得住。
+	///
+	/// 旧值（v1.7.96）为什么不达标：次级 `#2E3442` / 三级 `#474E5F` 在最坏玻璃上是
+	/// 4.7592 / **3.1805** —— 三级过不了 4.5:1，压暗 15% 那一档更是只有 **2.3460**，
+	/// 连 3:1 都不过。出厂浅色面板的三级 `#A8B0BF` 更极端（白玻璃 2.18:1 / 暗玻璃 1.20:1），
+	/// 两者都过不了，必须整体换深一档。
+	///
+	/// 三级 `#313844` 是过线所需的**最小改动**（R 通道减 1）：最坏玻璃上要 ≥4.5:1 时
+	/// 前景 L 必须 ≤ **0.039158**，`#323844` 的 L = 0.039238 超 +0.000080（比值 4.4960，
+	/// 四舍五入成 4.50 会造成达标假象），`#313844` 的 L = 0.038987 余 -0.000171。
+	///
+	/// 亮度台阶 0.0103 / 0.0241 / 0.0390（步长 0.0138 / 0.0149，均 > 0.0100 视觉分辨门槛），
+	/// 在白玻璃上仍分得出层次。主色 `#161A23` **不动** —— 它 6.6528 已过 T1 的 5.5 验收线
+	/// （5.5:1 只约束主文字；次/三级按 AA 正文 4.5:1 判）。
+	/// </summary>
+	private static readonly Color LiquidPrimary = Color.FromRgb(0x16, 0x1A, 0x23);
+	private static readonly Color LiquidSecondary = Color.FromRgb(0x26, 0x2B, 0x36);
+	private static readonly Color LiquidTertiary = Color.FromRgb(0x31, 0x38, 0x44);
+
+	/// <summary>
+	/// 前景色板走"浅底深字"还是"深底白字"—— **全工程唯一判据**（T1）。
+	///
+	/// 改造前这个判断散在三个地方各判一次：`ApplyForegroundPalette` 判 `IsLightColor(panelColor)`、
+	/// `ApplyRowPalette` 自己又算一遍面板色再判、`RequestGlassParams` 判 `IsLightColor(tint)`。
+	/// 前两处决定字色、第三处决定玻璃染色，**判据不同源**就会出现"字色按 A 判、玻璃按 B 判"
+	/// —— T1 的 1.71:1 就是这么来的：字色按深色面板选了白字，玻璃却按 69% 的实时桌面合成了浅灰。
+	///
+	/// 液态磨砂下一律返回 true（强制浅色外观）：玻璃是半透的、底色不可控，
+	/// 只有"浅色雾 + 深字"这一种组合在明暗两种桌面下都保得住可读性。
+	/// </summary>
+	private bool LightForeground
+	{
+		get
+		{
+			if (LiquidMaterial) return true;
+			return IsLightColor(_panelColor);
+		}
+	}
+
+	/// <summary>
+	/// 面板底色（配置值；`auto` 时跟主题走）。三处调用点原先各写一遍同样的表达式，
+	/// 现在收在这里，避免以后改一处漏两处。
+	/// </summary>
+	private Color ResolvePanelColor()
+	{
+		QbarOptions qbar = _host.Settings.Qbar;
+		return (string.IsNullOrWhiteSpace(qbar.PanelColor) || qbar.PanelColor.Equals("auto", StringComparison.OrdinalIgnoreCase))
+			? ThemePanelColor()
+			: ParseColor(qbar.PanelColor);
+	}
+
+	/// <summary>
+	/// 前景色板。液态磨砂走 <see cref="LiquidPrimary"/> 那一套，其余按面板色选。
+	/// </summary>
+	/// <param name="Primary">主文字（<c>Brush.OverlayText</c>）。</param>
+	/// <param name="Secondary">次级文字（<c>Brush.OverlayTextSecondary</c>）。</param>
+	/// <param name="Chip">标签关闭钮 / 输入框右侧提示，介于次级与三级之间。</param>
+	/// <param name="Tertiary">三级文字（<c>Brush.OverlayTextTertiary</c>：底部操作提示、徽章）。</param>
+	/// <param name="RowTertiary">
+	/// 结果行里最小字号那一档。<b>非液态下它与 <see cref="Tertiary"/> 不同值</b>
+	/// （浅底 <c>#8A93A6</c> / 深底 <c>#7F8DA8</c>，见 <c>ApplyRowPalette</c> 改造前），
+	/// 液态下两者合并 —— 玻璃底色会浮动，再分一档最坏就掉到 3:1 以下。
+	/// </param>
+	/// <param name="Veil">半透明遮罩的基色（浅底用黑、深底用白）。</param>
+	private readonly record struct ForegroundPalette(
+		Color Primary, Color Secondary, Color Chip, Color Tertiary, Color RowTertiary, Color Veil);
+
+	/// <summary>当前生效的前景色板。**T1 之后这是色板唯一的来源**。</summary>
+	private ForegroundPalette CurrentForeground
+	{
+		get
+		{
+			if (LiquidMaterial)
+			{
+				return new ForegroundPalette(
+					LiquidPrimary, LiquidSecondary, LiquidSecondary,
+					LiquidTertiary, LiquidTertiary, Colors.Black);
+			}
+
+			bool light = LightForeground;
+			return new ForegroundPalette(
+				PrimaryOn(_panelColor),
+				light ? Color.FromRgb(91, 100, 120) : Color.FromRgb(201, 214, 236),
+				light ? Color.FromRgb(138, 147, 166) : Color.FromRgb(159, 176, 204),
+				light ? Color.FromRgb(168, 176, 191) : Color.FromRgb(127, 141, 168),
+				light ? Color.FromRgb(138, 147, 166) : Color.FromRgb(127, 141, 168),
+				light ? Colors.Black : Colors.White);
+		}
+	}
+
 	private void ApplyForegroundPalette(Color panelColor)
 	{
-		bool flag = IsLightColor(panelColor);
-		Color c = PrimaryOn(panelColor);
-		Color c2 = (flag ? Color.FromRgb(91, 100, 120) : Color.FromRgb(201, 214, 236));
-		Color c3 = (flag ? Color.FromRgb(138, 147, 166) : Color.FromRgb(159, 176, 204));
-		Color c4 = (flag ? Color.FromRgb(168, 176, 191) : Color.FromRgb(127, 141, 168));
-		Color color = (flag ? Colors.Black : Colors.White);
-		SolidColorBrush solidColorBrush = Frozen(c);
-		SolidColorBrush solidColorBrush2 = Frozen(c2);
-		SolidColorBrush foreground = Frozen(c3);
-		SolidColorBrush value = Frozen(c4);
+		/* ★ T1：判据统一走 LightForeground / CurrentForeground，不再自己判 IsLightColor(panelColor)。
+		 * 参数 panelColor 保留是为了不改动调用点签名；真正生效的是 _panelColor + 液态开关。 */
+		ForegroundPalette pal = CurrentForeground;
+		SolidColorBrush solidColorBrush = Frozen(pal.Primary);
+		SolidColorBrush solidColorBrush2 = Frozen(pal.Secondary);
+		SolidColorBrush foreground = Frozen(pal.Chip);
+		SolidColorBrush value = Frozen(pal.Tertiary);
+		Color color = pal.Veil;
 		SolidColorBrush background = Frozen(Color.FromArgb(15, color.R, color.G, color.B));
 		SolidColorBrush background2 = Frozen(Color.FromArgb(26, color.R, color.G, color.B));
 		SolidColorBrush background3 = Frozen(Color.FromArgb(34, color.R, color.G, color.B));
@@ -1336,6 +1574,24 @@ public partial class QbarWindow : Window, IComponentConnector
 		Resources["Brush.OverlayText"] = solidColorBrush;
 		Resources["Brush.OverlayTextSecondary"] = solidColorBrush2;
 		Resources["Brush.OverlayTextTertiary"] = value;
+		/* ★ T4：液态磨砂下行状态指示条换成更深的一档。
+		 * 主题里的 #2B6CF6 / #5B93FF 是按"底色固定为面板色"选的；玻璃最暗时是 #9FA0A2，
+		 * #2B6CF6 压上去只有 1.75:1，#5B93FF 只有 1.14:1 —— 都看不出是"哪一行被选中"。
+		 * #1E40AF 在最坏玻璃上 3.33:1、白玻璃上 8.72:1；#3A3F4B 是 4.03 / 10.54:1。
+		 *
+		 * ⚠ 行底色那层半透明**没有**跟着加深：它垫在文字下面，加深会把 T1 刚保住的
+		 * 文字对比度拉掉（最坏玻璃上"条 vs 玻璃"与"文字 vs 条"互斥，见 Controls.xaml 注释）。 */
+		if (LiquidMaterial)
+		{
+			Resources["Brush.QbarRowSelBar"] = Frozen(Color.FromRgb(0x1E, 0x40, 0xAF));
+			Resources["Brush.QbarRowHoverBar"] = Frozen(Color.FromRgb(0x3A, 0x3F, 0x4B));
+		}
+		else
+		{
+			/* 非液态：交回主题定义（窗口级覆盖必须撤掉，否则切回默认材质后还留着深蓝条）。 */
+			Resources.Remove("Brush.QbarRowSelBar");
+			Resources.Remove("Brush.QbarRowHoverBar");
+		}
 		ModeIcon.Foreground = solidColorBrush2;
 		Input.Foreground = solidColorBrush;
 		ChipLabel.Foreground = solidColorBrush;
@@ -1431,8 +1687,11 @@ public partial class QbarWindow : Window, IComponentConnector
 		QbarOptions qbar = _host.Settings.Qbar;
 		try
 		{
-			Color color = ((string.IsNullOrWhiteSpace(qbar.PanelColor) || qbar.PanelColor.Equals("auto", StringComparison.OrdinalIgnoreCase)) ? ThemePanelColor() : ParseColor(qbar.PanelColor));
-			string text = $"{qbar.AccentColor}|{color}|{InputPlus.Core.Settings.QbarOptions.FixedPanelOpacity}|{InputPlus.Core.Settings.QbarOptions.FixedBlurStrength}|{qbar.TextFontSize}|{qbar.LineHeight}|{qbar.ListCount}|{ThemeStamp()}";
+			Color color = ResolvePanelColor();
+			/* ★ T1：色板现在依赖 LiquidMaterial（强制浅色外观那一套），所以材质开关必须进 stamp。
+			 * 以前 stamp 里没有它 —— 设置页从「默认」切到「液态磨砂」时 ApplyStyle 会早退，
+			 * 玻璃换了一套底色而字色还停在旧色板上。 */
+			string text = $"{qbar.AccentColor}|{color}|{InputPlus.Core.Settings.QbarOptions.FixedPanelOpacity}|{InputPlus.Core.Settings.QbarOptions.FixedBlurStrength}|{qbar.TextFontSize}|{qbar.LineHeight}|{qbar.ListCount}|{ThemeStamp()}|liquid={LiquidMaterial}";
 			if (!(text == _styleStamp))
 			{
 				_styleStamp = text;
@@ -1623,7 +1882,13 @@ public partial class QbarWindow : Window, IComponentConnector
 	private void StartGlassLoop()
 	{
 		_glassRunning = true;
-		if (_glassThread != null) return;
+		/* ★ 架构 2.6：幂等判断必须认「线程是否还活着」，不能只看非空。
+		 * `StopGlass` 之后 `_glassThread` 可能还指着一条已经退出的线程
+		 * （渲染线程自己在失败分支里调 StopGlass 时**不能**自己 Join 自己，
+		 * 那条路径下引用只能留给下一拍自然退出）。只看非空就会永远起不来。 */
+		if (_glassThread is { IsAlive: true }) return;
+		_glassThreadExit = false;
+		_glassWake.Reset();
 		_glassThread = new System.Threading.Thread(GlassLoop)
 		{
 			IsBackground = true,
@@ -1643,10 +1908,14 @@ public partial class QbarWindow : Window, IComponentConnector
 	/// 每帧都抓一次；原生层自己会在"这一拍桌面没有新帧"时跳过模糊与合成
 	/// （AcquireNextFrame 超时直接返回上一帧），所以空闲时几乎不花 GPU，
 	/// 一旦背后有东西动，下一拍（16ms）就带上来了。
+	///
+	/// ★ 架构 2.6：循环条件从 `while (true)` 改成 `while (!_glassThreadExit)`。
+	/// 这条线程以前一旦建起来就永不结束 —— 收起后每秒醒 40 次空转到进程退出，
+	/// 而 `StopGlass` 从不 Join。改动之后整层撤掉时线程会真正退出并被回收。
 	/// </summary>
 	private void GlassLoop()
 	{
-		while (true)
+		while (!_glassThreadExit)
 		{
 			/* ★★ 这个 try/catch 是**硬要求**，不要为了"干净"把它删掉。
 			 *
@@ -1665,25 +1934,32 @@ public partial class QbarWindow : Window, IComponentConnector
 					 * _glassWantVisible = false 就返回了（见 HideGlass），
 					 * 真正的 SetVisible 在这里做。 */
 					ApplyGlassVisibility();
-					System.Threading.Thread.Sleep(25);
+					/* ★ 架构 2.6：收起后从 40Hz 降到 **1Hz**。
+					 * 以前这里是 `Thread.Sleep(25)` —— 面板收起之后这条线程仍然每秒醒 40 次，
+					 * 一直空转到进程退出；对"装了但很少用 Qbar"的用户是纯浪费。
+					 *
+					 * 用事件等而不是裸 Sleep：`StopGlass` 置退出位时会 Set 一下，
+					 * 线程立刻醒、立刻退出，`OnClosed` 里的 Join 不用白等满 1 秒。
+					 * 隐藏意图最多晚 1s 落地，而 WPF 窗口本身已经隐藏了，玻璃层晚一点不可见
+					 * —— `HideGlass` 的语义本来就是"下次唤起前看不见"。 */
+					_glassWake.Wait(1000);
 					continue;
 				}
-				if (_glass == IntPtr.Zero) { System.Threading.Thread.Sleep(25); continue; }
+				if (_glass == IntPtr.Zero) { _glassWake.Wait(25); continue; }
 
-				/* ★ 手一停才出图 —— 但**位置每拍都要同步**。
+				/* ★ T3：判据从「系统 idle」改成「鼠标 idle」。
 				 *
-				 * 玻璃每出一帧就要调一次 UpdateLayeredWindow，ULW 会让 DWM 把这块
-				 * （置顶 + 分层 + 824×447）重新合成一遍；鼠标压在上面时，光标和背景
-				 * 抢同一条合成路径 —— 实测玻璃在跑时 34% 的鼠标移动卡 ≥50ms。
-				 * 先降 30fps、再降 11fps 都只是减轻；真正干净的是**用户在操作时一帧都不出**：
-				 * 面板里是一张静止的磨砂背景，手一停马上恢复 30fps 的"活的"模糊。
+				 * 改造前是 `InputSafety.SystemIdleMs < 500` —— GetLastInputInfo 把键盘也算进去，
+				 * 于是"边打字边看面板"（Qbar 90% 的场景）那 500ms 里玻璃一帧都不出：
+				 * 背后窗口一动（浏览器滚屏、视频播放）面板就是一块过期背景。
 				 *
-				 * ⚠ 2026-12-02 修：以前这一拍连 `SyncGlassRectLocked()` 一起跳过了。
-				 * 拖动 Qbar 时鼠标一直在动（idle < 500ms），于是玻璃窗口**停在拖动起点**，
-				 * 屏幕上就是"原来的位置留着一个弹窗形状的图"，直到面板收起才跟着消失。
-				 * 现在窗口每拍都对一次矩形：移动分层窗口只是 DWM 挪一块已有的表面，
-				 * 比 ULW 便宜两个数量级 —— 该省的是"出图"，不是"跟着走"。 */
-				bool busy = Core.Input.InputSafety.SystemIdleMs < 500;
+				 * 现在只认光标位置：打字不改光标，所以打字时玻璃照常跟。
+				 *
+				 * ★ 同时**不再整帧跳过 Render()**：忙时只把 LIQUID 置 0（见 _glassLiquidMuted），
+				 * 让原生侧 `needs_compose` 保持 false、`Render()` 直接 return 0。
+				 * 这一条是必须的 —— 整帧跳过会连 `set_rect` 一起跳过，拖动面板时
+				 * 玻璃窗口停在拖动起点（2026-12-02 修过的回归）。 */
+				bool busy = GlassMouseBusy();
 				if (_glassWarmFrames > 0)
 				{
 					_glassWarmFrames--;
@@ -1707,6 +1983,15 @@ public partial class QbarWindow : Window, IComponentConnector
 						_glassVisibleNow = _glassWantVisible;
 					}
 
+					/* ★ T3：忙/闲切换时重推一次材质（Liquid 16 ↔ 0）。
+					 * 只在**状态变化**那一拍推，不是每拍推 —— set_material 会置 needs_compose，
+					 * 每拍推就等于把想省掉的 compose 又请回来了。 */
+					if (busy != _glassLiquidMuted)
+					{
+						_glassLiquidMuted = busy;
+						ApplyGlassParams(_glass);
+					}
+
 					/* **每拍都对一次矩形**，不靠 SizeChanged/LocationChanged 事件。
 					 * Qbar 是 SizeToContent=Height：内容一变高度就变，事件与我们的绘制
 					 * 谁先谁后不确定；等事件的那几十毫秒里，玻璃还是旧高度 ——
@@ -1716,15 +2001,9 @@ public partial class QbarWindow : Window, IComponentConnector
 					 * 注意这里只碰 Win32 + 原生层，用的是缓存的 _glassHwnd ——
 					 * 绝不在这里 new WindowInteropHelper(this)（那是 DispatcherObject 的地盘）。 */
 					SyncGlassRectLocked();
-					if (!busy) rc = Core.Glass.LiquidGlass.Render(_glass);
-				}
-
-				if (busy)
-				{
-					/* 30ms 而不是 120ms：拖动是"面板 15ms 动一次、玻璃 30ms 跟一次"，
-					 * 最多差两帧，肉眼看不出来；120ms 会留下一条明显的滞后带。 */
-					System.Threading.Thread.Sleep(30);
-					continue;
+					/* 忙时也调 Render()：原生侧会因为 needs_compose==false 立刻 return 0，
+					 * 但窗口挪动时 set_rect 置的 needs_compose 仍会让它重新合成 —— 玻璃必须跟着走。 */
+					rc = Core.Glass.LiquidGlass.Render(_glass);
 				}
 
 				if (rc >= 0)
@@ -1739,8 +2018,8 @@ public partial class QbarWindow : Window, IComponentConnector
 					StopGlass();
 					continue;
 				}
-				/* 空闲时 30fps。用户一动手，上面的冻结分支就把整帧省掉了 —— 所以这里
-				 * 不再需要"忙时降到 11fps"那套自适应。 */
+				/* 30fps。★ T3：忙时不再单独降速 —— 那一拍 Render() 几乎是空转，
+				 * 真正的开销（compose + UpdateLayeredWindow）已经被 Liquid=0 挡掉了。 */
 				System.Threading.Thread.Sleep(33);
 			}
 			catch (Exception ex)
@@ -1766,7 +2045,12 @@ public partial class QbarWindow : Window, IComponentConnector
 	private void ApplyGlassParams(IntPtr g)
 	{
 		if (g == IntPtr.Zero) return;
-		Core.Glass.LiquidGlass.SetMaterial(g, _glassMat[0]);
+		Core.Glass.LiquidGlass.MaterialDesc d = _glassMat[0];
+		/* ★ T3：忙时把 LIQUID 置 0 —— 原生侧 `if gl.mat.mat4[1] > 0.001 { needs_compose = true }`
+		 * 就不会再每拍置位，桌面静止时 `Render()` 直接 return 0。
+		 * 这里改的是**副本**：`_glassMat[0]` 是界面线程算好的权威快照，不在这里就地改。 */
+		if (_glassLiquidMuted) d.Liquid = 0f;
+		Core.Glass.LiquidGlass.SetMaterial(g, d);
 	}
 
 	/// <summary>
@@ -1805,13 +2089,21 @@ public partial class QbarWindow : Window, IComponentConnector
 		 * 投影半径 / 投影偏移 —— 这 9 项参考运行期**不覆盖**，仍按三档各走各的；
 		 * 其余 7 项（染色/饱和/折射/色散/高光/投影/磨砂）三档共用运行期那一套。 */
 		var preset = Core.Glass.LiquidPresets.For(q.LiquidPreset);
-		/* 参考的 SetAppearance(1)（浅色外观）：三档 tint 一律换近白、brightness 提到 0.34。
-		 * 不搬的话浅色主题是"深色染色 + 低亮度"，比参考暗一档。 */
-		bool lightAppearance = IsLightColor(tint);
+		/* ★ T1：判据与字色**同源**（LightForeground），不再自己判 IsLightColor(tint)。
+		 *
+		 * 改造前这里是 `bool lightAppearance = IsLightColor(tint)` —— 与
+		 * `ApplyForegroundPalette` 的 `IsLightColor(panelColor)` 各判一次。
+		 * 深色主题下两边"看起来一致"（都是 false），但后果是：字色选了白字板，
+		 * 玻璃却只有 31% 是面板色、69% 来自实时桌面 → 白字压在浅灰玻璃上 = 1.71:1。
+		 *
+		 * 液态材质下强制 true（浅色雾 + 深字），并且亮度从参考的 0.34 提到
+		 * LiquidLightBrightness、染色不透明度不低于 LiquidLightMinTint ——
+		 * 三个数一起才够，单独任何一个都到不了 5.5:1（见常量注释里的手算）。 */
+		bool lightAppearance = LightForeground;
 		float tintR = lightAppearance ? 0.95f : tint.R / 255f;
 		float tintG = lightAppearance ? 0.96f : tint.G / 255f;
 		float tintB = lightAppearance ? 0.99f : tint.B / 255f;
-		float brightness = lightAppearance ? 0.34f : (float)(preset.Brightness / 100.0);
+		float brightness = lightAppearance ? LiquidLightBrightness : (float)(preset.Brightness / 100.0);
 
 		/* 单位换算：滑杆 0~100 → 着色器真正吃的量。
 		 *   · 折射 100 → refr_strength 80      · 色散 100 → chroma 32（参考运行期 30）
@@ -1827,7 +2119,9 @@ public partial class QbarWindow : Window, IComponentConnector
 			TintR = tintR,
 			TintG = tintG,
 			TintB = tintB,
-			TintOpacity = (float)Math.Clamp(q.LiquidTint / 100.0, 0.0, 1.0),
+			TintOpacity = lightAppearance
+				? (float)Math.Clamp(q.LiquidTint / 100.0, LiquidLightMinTint, 1.0)
+				: (float)Math.Clamp(q.LiquidTint / 100.0, 0.0, 1.0),
 
 			Blur = (float)Math.Clamp(q.LiquidBlur, 0.3, 3.0),
 			/* 磨砂 = 乘在 erUse 上的**增益**（1.0 = 整条边缘带都霜），不再是整块均匀的模糊量 */
@@ -1967,12 +2261,23 @@ public partial class QbarWindow : Window, IComponentConnector
 	}
 
 	/// <summary>
-	/// 整层撤掉（渲染连续失败 / 换主题）。低频路径，保留锁：Destroy 必须和渲染严格串行。
+	/// 整层撤掉（渲染连续失败 / 换主题 / 窗口真的被拆掉）。低频路径，保留锁：
+	/// Destroy 必须和渲染严格串行。
+	///
+	/// ★ 架构 2.6：以前这里只置 flag、**从不 Join 也从不置 null** ——
+	/// 整层撤掉之后那条 `while(true)` 线程仍然每秒醒 40 次直到进程退出。
+	/// 现在置退出位 + 唤醒 + Join + 置 null，线程真正结束、引用可被回收。
 	/// </summary>
 	private void StopGlass()
 	{
 		_glassRunning = false;
 		_glassWantVisible = false;
+
+		/* 先让线程退出，再拿锁销毁：顺序反过来的话，渲染线程可能正卡在
+		 * `lock (_glassLock)` 里等锁，而我们在锁内等它退出 → 死锁。 */
+		_glassThreadExit = true;
+		_glassWake.Set();
+
 		lock (_glassLock)
 		{
 			if (_glass != IntPtr.Zero)
@@ -1983,6 +2288,35 @@ public partial class QbarWindow : Window, IComponentConnector
 			}
 			_glassVisibleNow = false;
 			_glassParamsDirty = false;
+			/* ★ T3：整层撤掉时把液态静音状态一并复位 —— 下一层玻璃必须从"活的"开始，
+			 * 否则 `busy != _glassLiquidMuted` 第一次比较不成立，Liquid 会一直是 0。 */
+			_glassLiquidMuted = false;
+		}
+		_glassCursorPrimed = false;
+
+		/* ★ 架构 2.6：Join + 置 null。
+		 *
+		 * ⚠ 自 Join 死锁：本方法有一条调用路径**来自渲染线程自己**
+		 * （GlassLoop 里「连续 30 帧抓不到桌面 → StopGlass()」）。
+		 * 那条路上绝不能 Join 自己 —— 只能置位，让循环在下一拍自然退出；
+		 * 引用留给 `StartGlassLoop` 的 `IsAlive` 判断去认领。
+		 *
+		 * ⚠ 超时：`OnClosed` 在界面线程上跑，不能为了等一条后台线程白卡住。
+		 * 正常情况下 `_glassWake.Set()` 已经把它叫醒，几毫秒就退出；
+		 * 200ms 只是兜底 —— 真的超时也无所谓，它是 IsBackground 线程，
+		 * 进程退出时由 CLR 回收。 */
+		System.Threading.Thread? t = _glassThread;
+		if (t != null && t != System.Threading.Thread.CurrentThread)
+		{
+			bool exited;
+			try { exited = t.Join(200); }
+			catch (Exception ex) { CoreLog.Swallow(ex, "等待玻璃出图线程退出"); exited = false; }
+
+			/* ⚠ 只有**真的退出了**才置 null。Join 超时（线程还活着）时置 null 会让
+			 * 下一次 `StartGlassLoop` 以为没有线程、再起一条 —— 两条渲染线程同时碰
+			 * 同一块玻璃层。留着引用，`StartGlassLoop` 的 `IsAlive` 判断会正确地
+			 * 拒绝重复起线程，直到它自己退出。 */
+			if (exited) _glassThread = null;
 		}
 	}
 
@@ -4281,14 +4615,13 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private void ApplyRowPalette()
 	{
-		QbarOptions qbar = _host.Settings.Qbar;
-		bool flag = IsLightColor((string.IsNullOrWhiteSpace(qbar.PanelColor) || qbar.PanelColor.Equals("auto", StringComparison.OrdinalIgnoreCase)) ? ThemePanelColor() : ParseColor(qbar.PanelColor));
-		Color c = (flag ? Color.FromRgb(22, 26, 35) : Colors.White);
-		Color c2 = (flag ? Color.FromRgb(91, 100, 120) : Color.FromRgb(201, 214, 236));
-		Color c3 = (flag ? Color.FromRgb(138, 147, 166) : Color.FromRgb(127, 141, 168));
-		SolidColorBrush solidColorBrush = Frozen(c);
-		SolidColorBrush solidColorBrush2 = Frozen(c2);
-		SolidColorBrush solidColorBrush3 = Frozen(c3);
+		/* ★ T1：这一处原本**自己又算了一遍面板色再判一次 IsLightColor**，
+		 * 是三处判据里最容易和玻璃外观走岔的一处（它甚至不经过 _panelColor）。
+		 * 现在统一走 CurrentForeground。 */
+		ForegroundPalette pal = CurrentForeground;
+		SolidColorBrush solidColorBrush = Frozen(pal.Primary);
+		SolidColorBrush solidColorBrush2 = Frozen(pal.Secondary);
+		SolidColorBrush solidColorBrush3 = Frozen(pal.RowTertiary);
 		foreach (TextBlock item in FindAll<TextBlock>((DependencyObject)(object)Results))
 		{
 			TextBlock current;

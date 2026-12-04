@@ -163,6 +163,13 @@ public sealed class ClipboardService
     }
 
     /// <summary>把任意文本放进系统剪贴板（历史记录双击也用这个）。</summary>
+    /// <remarks>
+    /// NEW-10（v1.7.98）：这里经 <see cref="Core.Text.ClipboardAccess"/> 门面写，
+    /// 而门面的后端可替换 —— 生产环境是 <c>SystemClipboardBackend</c>（写真实系统
+    /// 剪贴板，行为与本方法名一致）；自检环境被切成 <c>MemoryClipboardBackend</c>
+    /// （只写内存，见 SelfTest.cs:97-98）。所以"系统剪贴板"这个词在自检语境下
+    /// 指内存后端，验证真实系统剪贴板语义只有 <c>--real-clipboard</c> 模式能做。
+    /// </remarks>
     public bool CopyTextToSystem(string text)
     {
         if (string.IsNullOrEmpty(text)) return false;

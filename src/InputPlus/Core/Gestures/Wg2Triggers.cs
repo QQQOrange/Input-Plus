@@ -17,6 +17,22 @@ public static class Wg2Color
     /// <summary>默认未识别轨迹色（对应 prefs.json 的 PathColorNormal）。</summary>
     public const string PathColorNormal = "#00000030";
 
+    /// <summary>
+    /// 默认**正在画**轨迹色（T2 新增，2026-12-04）。
+    ///
+    /// 为什么单独一个字段：改造前「正在画的笔迹」和「没认出来的笔迹」共用
+    /// <see cref="PathColorNormal"/>（出厂 <c>#00000030</c> = 19% 的黑），
+    /// 一个颜色同时承担两个语义，谁也没法各自调 —— 调亮会让失败提示变刺眼，
+    /// 调暗就是现在这样：白窗口上 1.56:1、纯黑上 1.00:1，用户以为"轨迹没开"。
+    ///
+    /// 出厂给不透明蓝 <c>#FF3B82F6</c>：白窗口上 3.68:1、纯黑上 5.71:1
+    /// （WCAG 对图形对象 / 界面组件的要求是 3:1）。
+    /// 「未识别」继续用 <see cref="PathColorNormal"/>，保持"灰掉"的语义。
+    ///
+    /// 老配置没有这个键 → 走默认值，不需要迁移代码。
+    /// </summary>
+    public const string PathColorDrawing = "#FF3B82F6";
+
     /// <summary>默认已识别轨迹色（prefs.json 的 PathColorRecognized）。</summary>
     public const string PathColorRecognized = "#FF5900FF";
 

@@ -106,6 +106,61 @@ internal sealed class AppConfig
 	/// <summary>[Performance] ResizeRate：缩放时的抽帧，语义同 <see cref="MoveRate"/>。出厂 5，同 AltDrag.ini。</summary>
 	public int ResizeRate { get; set; } = DefaultResizeRate;
 
+	// ---------------- 拖动过程中的刷新节流 ----------------
+	// 上游出处：AltSnap hooks.c:251（`UCHAR RefreshRate;`）、:363（`{ "RefreshRate", 0 }` 出厂值）、
+	// :879 与 :1496（`if (conf.RefreshRate) ASleep(conf.RefreshRate);`）、
+	// :6762（`if (conf.RezTimer) conf.RefreshRate=0;`）、unfuck.h:490（ASleep 实现）。
+	//
+	// 上游**只有这一档**：用户手填「两次重绘之间的最小间隔（毫秒）」。
+	// 上游**没有**「自动 / 跟随屏幕」模式，也**不读显示器刷新率** —— hooks.c:6756 的
+	// EnumDisplaySettings 属于 RezTimer 的自动档（6753-6762 那个 if 块），不是给 RefreshRate 用的；
+	// 上游也**没有下限钳制**（只有 MoveRate/ResizeRate 被 `max(1,…)`，见 hooks.c:6745-6746）。
+
+	/// <summary>
+	/// 上游 <c>UCHAR</c> 的真实上限：0–255 毫秒。
+	///
+	/// 上游字段是 <c>UCHAR</c>，超出 255 的值在读配置时就被截断了；这里用 int 存，
+	/// <see cref="Normalize"/> 里按 255 钳回去，语义等价。
+	/// </summary>
+	internal const int RefreshRateMaxMs = 255;
+
+	/// <summary>
+	/// [Performance] RefreshRate（**毫秒**）：两次重绘之间至少隔多久。0 = 不限制。
+	///
+	/// 出厂 0，与上游 <c>{ "RefreshRate", 0 }</c>（hooks.c:363）一致 —— 上游 changelog
+	/// （AltSnap.txt:1070）写明「改成 0 是为了最顺滑的手感，而不是性能」。
+	///
+	/// 上游原意（AltSnap.txt:1723-1726）：「allows you to set a minimum time in milliseconds
+	/// between two Windows Redraw… I recommend a value that corresponds to the refresh rate
+	/// of your monitor ie: 60Hz =&gt; RefreshRate=16.」
+	/// —— 是**用户手填毫秒数**，程序不去读刷新率。
+	/// </summary>
+	public int RefreshRate { get; set; }
+
+	/// <summary>
+	/// 这一帧写完该睡多少毫秒；0 = 不睡（不节流）。
+	///
+	/// 照上游两处语义：
+	///   · hooks.c:6762 <c>if (conf.RezTimer) conf.RefreshRate=0;</c> —— RezTimer 模式自己已经按
+	///     事件时间戳抽帧了，再叠一层就是双重节流；本项目有 <see cref="RezTimer"/> 等价物，所以照做。
+	///   · hooks.c:879 / :1496 <c>if (conf.RefreshRate) ASleep(conf.RefreshRate);</c> —— 0 就是不睡。
+	///
+	/// 纯函数：不碰窗口、不睡、不读注册表，所以自检能直接钉住每一种组合。
+	/// </summary>
+	/// <param name="cfg">当前配置；null 视为不节流。</param>
+	internal static int RefreshDelayMs(AppConfig? cfg)
+	{
+		if (cfg == null)
+		{
+			return 0;
+		}
+		if (cfg.RezTimer != 0)
+		{
+			return 0;   // hooks.c:6762：RezTimer 模式下忽略刷新率
+		}
+		return cfg.RefreshRate <= 0 ? 0 : cfg.RefreshRate;
+	}
+
 	/// <summary>hooks.c:350 出厂值。</summary>
 	internal const int DefaultDragThreshold = 1;
 
@@ -473,6 +528,10 @@ internal sealed class AppConfig
 		}
 		MoveRate = Math.Clamp(MoveRate <= 0 ? 1 : MoveRate, 1, 8);
 		ResizeRate = Math.Clamp(ResizeRate <= 0 ? 1 : ResizeRate, 1, 8);
+		// 刷新节流：上游是 `UCHAR`（0..255 毫秒），**没有下限钳制** ——
+		// 整个 Performance_uchars 里只有 MoveRate/ResizeRate 被 `max(1,…)`（hooks.c:6745-6746）。
+		// 上限 255 是 UCHAR 的真实边界，不是我们发明的。
+		RefreshRate = Math.Clamp(RefreshRate, 0, RefreshRateMaxMs);
 		// AltSnap 那一组几何参数（hooks.c:350-364 / config.c:2201-2203）。
 		// 范围照原版的范围夹：档位 0..3、阈值 0..200px、两个百分比 0..255、ResizeCenter 0..3。
 		DragThreshold = Math.Clamp(DragThreshold, 0, 3);

@@ -136,6 +136,26 @@ public static partial class SelfTest
         CheckEqual("补删：单个字符不算后缀残留（避免正文以 ; 结尾时误删）",
             HotkeyEngine.TrailingTriggerLength("x;", ";ipdv"), 0);
 
+        /* ③-b ★ 2026-12-04（BUG-11 回归）：**前后缀必须能分开**。
+         *
+         * v1.7.96 把 `TrailingTriggerLength` 的实现换成了 `ObservedTailLength`（前缀判据），
+         * 两条互补路径塌成了一条：最弱的前缀判据被接到「一次删 keep 个」那条路上
+         * （绕过 `peelOne` 保护），而后缀残留（只删掉了头部，屏幕留着 `pdv`）两条路径
+         * 都返回 0 → **永久不补删**。
+         *
+         * 现有两条用例（整串 / 单字符）恰好落在前后缀**重合**区，抓不到这个反转，
+         * 所以必须补下面这三条 —— 它们在 v1.7.96 上分别得 3 / 0 / 0。 */
+        CheckEqual("补删：后缀那条**不认**前缀残留（否则最弱判据会一次删 3 个，绕过 peelOne）",
+            HotkeyEngine.TrailingTriggerLength("x;ip", ";ipdv"), 0);
+        CheckEqual("补删：后缀那条**认得出**后缀残留（否则屏幕永久留着 pdv）",
+            HotkeyEngine.TrailingTriggerLength("xpdv", ";ipdv"), 3);
+        CheckEqual("补删：后缀残留大小写不敏感（回退到旧实现时最容易漏这条）",
+            HotkeyEngine.TrailingTriggerLength("xPDV", ";ipdv"), 3);
+        CheckEqual("补删：后缀残留 2 个字也认（;ipdv 的 dv）",
+            HotkeyEngine.TrailingTriggerLength("xdv", ";ipdv"), 2);
+        CheckEqual("补删：空尾巴", HotkeyEngine.TrailingTriggerLength("", ";ipdv"), 0);
+        CheckEqual("补删：空触发词", HotkeyEngine.TrailingTriggerLength("xpdv", ""), 0);
+
         /* ④ 真实触发词钉住：用户那 14 条全是 5 字符、带 `;` 前缀。 */
         var real = new List<Snippet> { new() { Trigger = ";ipdv", Text = "正文" } };
         var hit = SnippetMatcher.MatchSpan(real, ";IPDV", "");
@@ -295,10 +315,20 @@ public static partial class SelfTest
                 }
             }
 
+            /* ★ 2026-12-04（BUG-04）：判据已经换成原生给的事实（FLAG_SWALLOWED），
+             * 所以"这颗空格在原生层被吞了"必须由自检显式喂进去 ——
+             * 以前是拿 `_snippetSpaceArmed` 去猜的。 */
             static void PressSpace(HotkeyEngine e)
             {
                 e.SimulateKey(0x20, true);
                 e.SimulateKey(0x20, false);
+            }
+
+            /// <summary>按一颗**在原生层已经被吞键表吞掉**的空格。</summary>
+            static void PressSpaceSwallowedByNative(HotkeyEngine e)
+            {
+                e.SimulateKey(0x20, true, HotkeyEngine.NativeFlagSwallowed);
+                e.SimulateKey(0x20, false, HotkeyEngine.NativeFlagSwallowed);
             }
 
             static void Flush(List<Action> queued)
@@ -343,7 +373,7 @@ public static partial class SelfTest
                     maskWrites.Any(w => w.Vk == 0x20 && w.Mask == 0xFFFF),
                     string.Join(",", maskWrites.Select(w => $"0x{w.Vk:X2}:0x{w.Mask:X4}")));
 
-                PressSpace(e);
+                PressSpaceSwallowedByNative(e);
                 Flush(queued);
 
                 /* 这一格就是用户报的那条：以前是 6（多删一个正文字），现在是 5。 */
@@ -377,7 +407,9 @@ public static partial class SelfTest
                 reloaded.Global.Snippets.Clear();
                 current = reloaded;
 
-                PressSpace(e);
+                /* ★ 2026-12-04（BUG-04）：这一颗空格**在原生层已经被吞了** ——
+                 * 判据现在只认这个事实（FLAG_SWALLOWED），不再靠 armed 去猜。 */
+                PressSpaceSwallowedByNative(e);
                 Flush(queued);
 
                 int spaceTaps = taps.Count(t => t.Vk == 0x20);
@@ -454,7 +486,7 @@ public static partial class SelfTest
                  * 但那颗空格**在 C# 看到事件之前**就已经被原生表吞掉了 ——
                  * 所以仍然必须补发，用户不能因为"点了下鼠标"就打不出空格。 */
                 e.FocusProbeForTest = () => ((IntPtr)0x2002, (IntPtr)0x2002);
-                PressSpace(e);
+                PressSpaceSwallowedByNative(e);
                 Flush(queued);
 
                 CheckEqual("换焦点：恰好补 1 颗空格（被吞的那颗要还回去）",
@@ -559,6 +591,88 @@ public static partial class SelfTest
                     !e.SnippetSpaceArmedForTest && e.SnippetSpaceExtraVkForTest == -1,
                     $"armed={e.SnippetSpaceArmedForTest} extra={e.SnippetSpaceExtraVkForTest}");
             }
+
+            /* ---- ⑪ ★ 2026-12-04（BUG-04）：判据必须是原生给的**事实**，不是 armed 的推断 ----
+             *
+             * 这两条在 v1.7.96 上分别会红 / 绿，正好是 BUG-04 的两个方向：
+             *   a) 原生说吞了（bit31=1），但 C# 侧此刻已经 disarm（看门狗到期 / 换焦点 /
+             *      设置重载 / 钩子重装 都会 disarm）→ **仍然必须补发**。
+             *      v1.7.96 用 `_snippetSpaceArmed` 当判据 → 判成"没吞" → 空格永久丢失。
+             *   b) 原生说**没**吞（bit31=0），但 C# 侧还 armed → **绝不能补发**
+             *      （补了屏幕上就多一个空格）。
+             *      v1.7.96 判成"吞了" → 引擎没认领时多补一颗空格。 */
+            {
+                // a) 原生说吞了、但此刻已经 disarm → 仍要补发
+                taps.Clear();
+                var s = SnippetSettings();
+                AppSettings current = s;
+                var e = Make(true, () => current, out var queued);
+
+                TypeTrigger(e);
+                Check("判据 a：打字后 armed（前置条件）", e.SnippetSpaceArmedForTest);
+
+                /* 先让引擎**不可能认领**这一颗空格：设置被换掉、别名清空
+                 * （与 ③ 同一条真实路径 —— 用户在设置页把这条别名删了）。
+                 *
+                 * ⚠ 这一步不能省：只看门狗 disarm **不清缓冲**，缓冲里还留着 `;ipdv`，
+                 * 引擎会照常命中并展开 —— 那本来就是对的（空格被吞了、展开用掉了它），
+                 * 补发反而会多一个空格。于是"引擎没认领"这个前提根本不成立，
+                 * 断言就成了一条恒绿的假绿。 */
+                var reloaded = SnippetSettings();
+                reloaded.Global.Snippets.Clear();
+                current = reloaded;
+
+                /* 模拟"泵滞后期间发生了一次 disarm"：看门狗到期就是最常见的那一种。
+                 * 时钟拨到 0 → `SnippetSpaceArmExpired` 的 `nowMs < armedAtMs` 那一格 → 立即到期。 */
+                e.ClockForTest = () => 0;
+                e.CheckHoldThresholdForTest();          // 看门狗立即到期 → disarm
+                Check("判据 a：此刻已经 disarm（判据不能靠它）",
+                    !e.SnippetSpaceArmedForTest,
+                    $"armed={e.SnippetSpaceArmedForTest}");
+
+                PressSpaceSwallowedByNative(e);
+                Flush(queued);
+                CheckEqual("判据 a：原生说吞了 → 即使已 disarm 也必须补发（v1.7.96 上是 0）",
+                    taps.Count(t => t.Vk == 0x20), 1);
+            }
+            {
+                // b) 原生说没吞、但此刻还 armed → 绝不能补发
+                taps.Clear();
+                var s = SnippetSettings();
+                AppSettings current = s;
+                var e = Make(true, () => current, out var queued);
+
+                TypeTrigger(e);
+                Check("判据 b：打字后 armed（前置条件）", e.SnippetSpaceArmedForTest);
+
+                /* 引擎**不可能认领**这一颗空格（别名被清空，走 ObserveSnippet 的 ① 早退），
+                 * 而 armed 还没撤 —— 原生表里的 0x20 已经被别的路径清零了，这一颗根本没被吞。
+                 *
+                 * ⚠ 必须复用**同一台**引擎换设置：另起一台用清空后的设置去打字，
+                 * 它从头到尾都不会 armed（没有可命中的触发词），前置条件永远不成立。 */
+                var reloaded = SnippetSettings();
+                reloaded.Global.Snippets.Clear();
+                current = reloaded;
+                Check("判据 b：armed 确实还在（判据不能靠它）",
+                    e.SnippetSpaceArmedForTest,
+                    $"armed={e.SnippetSpaceArmedForTest}");
+
+                /* 直接喂"原生说没吞"的那一颗：不带 bit31。 */
+                PressSpace(e);
+                Flush(queued);
+                CheckEqual("判据 b：原生说没吞 → 绝不补发（补了屏幕上就多一个空格）",
+                    taps.Count(t => t.Vk == 0x20), 0);
+            }
+
+            /* ⑫ 纯函数：FLAG_SWALLOWED 那一位的读法。 */
+            Check("判据：bit31 置位 = 原生已吞",
+                HotkeyEngine.SwallowedByNativeFlag(0x8000_0000u));
+            Check("判据：bit31 未置位 = 没吞",
+                !HotkeyEngine.SwallowedByNativeFlag(0u));
+            Check("判据：别的位不影响（0x0000_0001 不是吞键位）",
+                !HotkeyEngine.SwallowedByNativeFlag(0x0000_0001u));
+            Check("判据：bit31 混在别的位里也认得出",
+                HotkeyEngine.SwallowedByNativeFlag(0x8000_0001u));
         }
         finally
         {
@@ -763,6 +877,100 @@ public static partial class SelfTest
                 CheckEqual("自愈补删：触发词长度 < 2 直接跳过（不读不删）",
                     e.SnippetDeletesForTest - before, 0);
                 CheckEqual("自愈补删：跳过时一次回读都不做", sleeps.Count, 0);
+            }
+
+            /* ⑦ ★ 2026-12-04（BUG-11 回归）：**有状态 probe** —— probe 必须随删除变短。
+             *
+             * ⚠ 为什么不能用恒定 probe：恒定尾巴下 `MaxLeftoverRounds=4` 会一直喂同一个字符串，
+             *   正确实现与错误实现的**删除总量收敛到同一个数**（都是 3），断言总量测不出差别。
+             *   真正要钉的是「**后缀残留认不认得出**」与「**前缀残留是不是每轮只删 1 个**」。
+             *
+             * ⚠ 为什么不能用「整条触发词」当后缀残留：`;ipdv` 整串**既是前缀也是后缀**
+             *   （落在两条判据的重合区），v1.7.96 的前缀实现照样返回 5 —— 断言恒绿。
+             *   必须用**只在后缀、不在前缀**的残留，也就是审计里那条真实复现：
+             *   「别名内容末尾写成触发词后缀（`……见pdv`）→ 屏幕永久留着 `pdv`」。
+             *
+             * ⑦-a 后缀残留（屏幕留着 `pdv`）：
+             *      v1.7.96 两条路径都返回 0 → **永久残留**；修好后走 keep 分支一次删完。 */
+            {
+                const string tail = "用户正文见pdv";        // 3 个字符的**纯**后缀残留
+                var sleeps = new List<int>();
+                var taps = new List<int>();
+                var e = Make(new List<string?>(), sleeps, taps);
+                engines.Add(e);
+
+                e.ReadTailForTest = () =>
+                {
+                    int cut = Math.Min(e.SnippetDeletesForTest, tail.Length);
+                    return tail[..^cut];
+                };
+
+                int before = e.SnippetDeletesForTest;
+                e.RemoveSnippetLeftoverForTest(hit);
+                int deleted = e.SnippetDeletesForTest - before;
+
+                CheckEqual("自愈补删：纯后缀残留 3 字必须被删干净（v1.7.96 上是 0 = 永久残留）", deleted, 3);
+                CheckEqual("自愈补删：纯后缀残留删完后正文一个字符都不许少", tail[..^deleted], "用户正文见");
+                CheckEqual("自愈补删：纯后缀残留走 keep 分支一次删完（只发一次 TapAll）", taps.Count, 1);
+            }
+
+            /* ⑦-a' 整条残留（前后缀**重合区**）：两种实现都必须删 5。
+             * 这一格不区分实现，钉的是"回归修复没有把最常见的那条现场弄坏"。 */
+            {
+                const string tail = "用户正文;ipdv";
+                var sleeps = new List<int>();
+                var taps = new List<int>();
+                var e = Make(new List<string?>(), sleeps, taps);
+                engines.Add(e);
+
+                e.ReadTailForTest = () =>
+                {
+                    int cut = Math.Min(e.SnippetDeletesForTest, tail.Length);
+                    return tail[..^cut];
+                };
+
+                int before = e.SnippetDeletesForTest;
+                e.RemoveSnippetLeftoverForTest(hit);
+                int deleted = e.SnippetDeletesForTest - before;
+
+                CheckEqual("自愈补删：整条残留 5 字照旧删干净（重合区，两种实现都必须过）", deleted, 5);
+                CheckEqual("自愈补删：整条残留删完后正文一个字符都不许少", tail[..^deleted], "用户正文");
+                CheckEqual("自愈补删：整条残留走 keep 分支一次删完", taps.Count, 1);
+            }
+
+            /* ⑦-b 前缀残留（屏幕留着 `;ip`）：必须**每轮只删 1 个**（peelOne 保护）。
+             *      v1.7.96 上前缀判据被接到 keep 分支 → 第 0 轮一次删 3 个（taps = { 3 }）。 */
+            {
+                const string tail = "用户正文;ip";           // 3 个字符的前缀残留
+                var sleeps = new List<int>();
+                var taps = new List<int>();
+                var perTapDeletes = new List<int>();
+                var e = Make(new List<string?>(), sleeps, taps);
+                engines.Add(e);
+
+                int before = e.SnippetDeletesForTest;
+
+                e.ReadTailForTest = () =>
+                {
+                    int cut = Math.Min(e.SnippetDeletesForTest, tail.Length);
+                    return tail[..^cut];
+                };
+                InputSender.TapAllForTest = (vk, times) =>
+                {
+                    lock (taps) taps.Add(times);
+                    lock (perTapDeletes) perTapDeletes.Add(e.SnippetDeletesForTest - before);
+                    return times;
+                };
+
+                e.RemoveSnippetLeftoverForTest(hit);
+                int deleted = e.SnippetDeletesForTest - before;
+
+                CheckEqual("自愈补删：前缀残留总量 3（每轮 1 个 × 3 轮）", deleted, 3);
+                CheckEqual("自愈补删：前缀残留删完后正文一个字符都不许少", tail[..^deleted], "用户正文");
+                Check("自愈补删：前缀残留每次 TapAll 都只删 1 个（v1.7.96 上是 { 3 }）",
+                    taps.Count == 3 && taps.All(t => t == 1), string.Join(",", taps));
+                CheckEqual("自愈补删：前缀残留每轮删之前累计量依次是 0 / 1 / 2",
+                    string.Join(",", perTapDeletes), "0,1,2");
             }
         }
         finally

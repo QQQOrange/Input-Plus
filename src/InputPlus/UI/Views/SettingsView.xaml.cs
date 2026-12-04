@@ -45,7 +45,12 @@ public partial class SettingsView : UserControl
         }
         RefreshAppLayerEditor();
         RefreshSnippetEditor();
-        StartupBox.IsChecked = StartupManager.IsEnabled();
+        /* ★ NEW-04（v1.7.98）：这里以前是 `StartupBox.IsChecked = StartupManager.IsEnabled();` ——
+         * 同步跑在 **UI 线程**上。IsEnabled() 第一件事就是 StartupTask.Exists()，
+         * COM 被组策略禁用时它会同步 `Process.Start("schtasks.exe")` 并 WaitForExit(8000)，
+         * 而 Refresh() 是"切到设置页 / 每次保存"都会调的（用户打字时每个键都保存一次）。
+         * 架构师 G-07 方案的第二条就是把这一句挪出 UI 线程，这里补上。 */
+        ProbeStartupState();
         TrayBox.IsChecked = g.CloseToTray;
         OpenOnStartBox.IsChecked = g.OpenWindowOnStartup;
         ToastBox.IsChecked = g.ShowToast;
@@ -106,6 +111,77 @@ public partial class SettingsView : UserControl
     private void Save()
     {
         _host?.SaveSettings();
+    }
+
+    /* ── 开机自启状态：后台问、界面填（★ NEW-04 / v1.7.98）──────────────
+     *
+     * 为什么需要序号：Refresh() 会被连续调用（每保存一次、每切一次页），
+     * 多个后台探测的返回顺序不保证与发起顺序一致。没有序号的话，
+     * 早发起的那个慢结果会盖掉晚发起的快结果，勾选框显示成旧状态。 */
+
+    private int _startupProbeSeq;
+
+    /// <summary>
+    /// 后台读「当前是否开机自启」，回到界面线程再填进 <c>StartupBox</c>。
+    ///
+    /// <see cref="StartupManager.IsEnabled"/> → <c>StartupTask.Exists()</c> → 可能同步起
+    /// <c>schtasks.exe</c> 并等 8 秒；<c>Refresh()</c> 又调得极频繁，所以它绝不能留在 UI 线程上。
+    /// 这里用 <c>Task.Run</c> + <c>await</c>：<c>await</c> 之后的代码由 WPF 的
+    /// SynchronizationContext 送回界面线程（等价于 <c>Dispatcher.BeginInvoke</c>），
+    /// 填值时**自己再包一层 <c>_suppress</c>** —— 外面那层早就解开了，
+    /// 不包的话写 IsChecked 会触发 <see cref="OnStartupChanged"/>，真的去改自启。
+    /// </summary>
+    private async void ProbeStartupState()
+    {
+        int seq = ++_startupProbeSeq;
+        bool enabled;
+        try
+        {
+            enabled = await Task.Run(StartupManager.IsEnabled);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "读取开机自启状态");
+            return;
+        }
+
+        if (seq != _startupProbeSeq) return;   // 已经有更新的一轮在跑
+        if (StartupBox == null) return;
+
+        bool prevSuppress = _suppress;
+        _suppress = true;
+        try { StartupBox.IsChecked = enabled; }
+        finally { _suppress = prevSuppress; }
+    }
+
+    private int _startupCarrierSeq;
+
+    /// <summary>
+    /// 后台问「现在实际用的是哪种自启载体」，回到界面线程再把提示补到权限状态行上。
+    /// 与 <see cref="ProbeStartupState"/> 同一个理由：<see cref="StartupManager.CurrentMode"/>
+    /// 也会走 <c>StartupTask.Exists()</c>。
+    /// </summary>
+    /// <param name="baseText">不含载体提示的那一行（回填时以它为前缀，避免把上一轮的提示留着）。</param>
+    private async void ProbeStartupCarrier(string baseText)
+    {
+        int seq = ++_startupCarrierSeq;
+        StartupMode mode;
+        try
+        {
+            mode = await Task.Run(StartupManager.CurrentMode);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "读取开机自启载体");
+            return;
+        }
+
+        if (seq != _startupCarrierSeq) return;
+        if (AdminStateText == null) return;
+
+        AdminStateText.Text = baseText + (mode == StartupMode.Task
+            ? Loc.T("\n开机自启已改用计划任务：登录时静默提权，不会再弹 UAC。")
+            : Loc.T("\n开机自启时会弹一次 UAC 确认 —— 关掉「开机自动启动」就不会弹。"));
     }
 
 
@@ -834,15 +910,15 @@ public partial class SettingsView : UserControl
          * 拆成多段拼接的话分隔符会跟着中文硬编码留在英文界面里。 */
         string adminNow = running ? Loc.T("管理员权限") : Loc.T("普通权限");
         string adminNext = wanted ? Loc.T("管理员") : Loc.T("普通");
-        AdminStateText.Text = Loc.F("当前：{0}运行　·　设置：下次启动以{1}权限运行", adminNow, adminNext);
+        string baseText = Loc.F("当前：{0}运行　·　设置：下次启动以{1}权限运行", adminNow, adminNext);
+        AdminStateText.Text = baseText;
 
         /* 开机自启 + 管理员：只有用**注册表 Run 项**时才会每次登录弹 UAC。
          * 改用计划任务（HighestAvailable）后，登录时由任务计划程序直接提权，
-         * 不再弹 —— 所以提示要看实际载体，不能只看两个开关。 */
+         * 不再弹 —— 所以提示要看实际载体，不能只看两个开关。
+         * ★ NEW-04：CurrentMode() 同样会同步起 schtasks，挪到后台再回填。 */
         if (wanted && _host?.Settings.Global.StartWithWindows == true)
-            AdminStateText.Text += StartupManager.CurrentMode() == StartupMode.Task
-                ? Loc.T("\n开机自启已改用计划任务：登录时静默提权，不会再弹 UAC。")
-                : Loc.T("\n开机自启时会弹一次 UAC 确认 —— 关掉「开机自动启动」就不会弹。");
+            ProbeStartupCarrier(baseText);
 
         RestartElevatedButton.Visibility = running == wanted ? Visibility.Collapsed : Visibility.Visible;
         // 已经是管理员时不能再"提权重启"，按钮只用于"降回普通权限"

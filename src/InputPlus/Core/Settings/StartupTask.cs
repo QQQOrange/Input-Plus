@@ -61,7 +61,24 @@ public static class StartupTask
                     root.GetTask(TaskName);
                     return true;
                 }
-                catch { return false; }        // 不存在时 GetTask 抛 COM 异常
+                catch (Exception ex) when (IsTaskNotFound(ex))
+                {
+                    return false;   // 任务确实不存在：这是唯一能下结论的 COM 失败
+                }
+                catch (Exception ex)
+                {
+                    /* ★ G-06：其它 COM 失败（组策略禁用 / 权限 / 服务异常）**不能**当成
+                     * "任务不存在"（v1.7.97）。
+                     *
+                     * 以前这里是 `catch { return false; }` —— 任何 COM 异常都算"任务不存在"，
+                     * 而且**不回退**下面的 schtasks，与上面"COM 不可用时才退回"的注释直接矛盾。
+                     * 后果①：StartupManager.Sync 看到"没有任务"就补写 Run 键，而任务还在
+                     *        → 每次登录拉起两个实例（正是 LegacyValueNames 注释里记的现场）；
+                     * 后果②：RemoveTask 看到"没有任务"就清掉 TaskExe 记号并**报成功**
+                     *        → 用户关了自启，任务照样每次登录拉起。
+                     * 现在只认"任务不存在"这一类，其余一律回退 schtasks 拿权威结论。 */
+                    CoreLog.Warn("COM 查询计划任务失败，回退 schtasks：" + ex.Message);
+                }
                 finally { Release(svc); }
             }
         }
@@ -69,6 +86,37 @@ public static class StartupTask
         var r = Run(new[] { "schtasks.exe", "/Query", "/TN", TaskName });
         return r.Code == 0;
     }
+
+    /// <summary>
+    /// 这个异常是不是"任务不存在"。
+    ///
+    /// 任务计划程序对不存在的任务返回 <c>0x80070002</c>（ERROR_FILE_NOT_FOUND），
+    /// 少数路径给 <c>0x80070003</c>（ERROR_PATH_NOT_FOUND）。
+    ///
+    /// 判据故意保守：**认不出来就当"不知道"**（返回 false），让 <see cref="Exists"/>
+    /// 回退 schtasks —— 那样最多多一次进程开销；而认错方向会把"任务还在"读成"任务没了"，
+    /// 代价是每次登录多起一个实例。
+    /// </summary>
+    private static bool IsTaskNotFound(Exception ex)
+    {
+        const int ErrorFileNotFound = unchecked((int)0x80070002);
+        const int ErrorPathNotFound = unchecked((int)0x80070003);
+        for (Exception? e = ex; e != null; e = e.InnerException)
+        {
+            if (e is System.Runtime.InteropServices.COMException com
+                && (com.HResult == ErrorFileNotFound || com.HResult == ErrorPathNotFound))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 自检专用：<see cref="IsTaskNotFound"/> 的直调。
+    /// 它是**纯函数**（只看异常链上的 HResult，不起 COM、不读注册表），
+    /// 所以自检可以直接构造 <see cref="System.Runtime.InteropServices.COMException"/> 覆盖，
+    /// 不需要真的连一次任务计划程序。
+    /// </summary>
+    internal static bool IsTaskNotFoundForTest(Exception ex) => IsTaskNotFound(ex);
 
     /// <summary>
     /// 创建（或覆盖）任务。需要管理员权限。
@@ -415,18 +463,78 @@ public static class StartupTask
             using var p = Process.Start(psi);
             if (p == null) return (-1, "");
 
-            string output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+            /* ★ G-07：先起异步读，再 WaitForExit（v1.7.97）。
+             *
+             * 以前是 `ReadToEnd() + ReadToEnd()` 排在 `WaitForExit(8000)` **之前** ——
+             * stderr 管道写满时 ReadToEnd 会一直等子进程写完或退出，而子进程又可能在等
+             * 我们把管道读走，于是互相等待，那 8 秒超时**形同虚设**。
+             * 而 Exists() 是在 **UI 线程**上被调的（SettingsView.xaml.cs 的三处、
+             * OnboardingWindow），卡住就是整个设置页假死。
+             * 现在两路输出都交给 ReadToEndAsync 在后台抽干，WaitForExit 才真的能超时。 */
+            var stdout = p.StandardOutput.ReadToEndAsync();
+            var stderr = p.StandardError.ReadToEndAsync();
+
             if (!p.WaitForExit(8000))
             {
-                try { p.Kill(entireProcessTree: true); } catch { }
+                /* ★ NEW-04（v1.7.98）：以前这里是空 catch —— 杀不掉（进程已经自己退了 /
+                 * 权限不足 / 树里某个子进程拒绝）也一声不吭，超时这条分支在日志里
+                 * 和"正常超时"完全一样，现场根本认不出"到底是谁卡住的"。 */
+                try { p.Kill(entireProcessTree: true); }
+                catch (Exception ex) { CoreLog.Warn("结束超时的 schtasks 进程失败：" + ex.Message); }
+
+                /* ★ NEW-04（v1.7.98）：两个 ReadToEndAsync 到这里还挂着，而 `using var p`
+                 * 马上要 Dispose —— 管道一关它们就会抛 ObjectDisposedException / IOException，
+                 * 而且**没有人 await**，于是变成未观察异常（.NET 6+ 不会让进程崩，
+                 * 但会进 TaskScheduler.UnobservedTaskException，日志里查不到根因）。
+                 * 先挂一个"只在失败时跑"的续体把异常观察掉，再给一个有上限的等待。 */
+                AbandonRead(stdout, "标准输出");
+                AbandonRead(stderr, "标准错误");
                 return (-1, "timeout");
             }
+
+            /* 进程已经退出，管道应该立刻 EOF；仍然给一个上限，
+             * 免得"进程退了但管道没关干净"把调用方拖住。 */
+            string output = "";
+            try
+            {
+                if (System.Threading.Tasks.Task.WhenAll(stdout, stderr).Wait(2000))
+                    output = stdout.Result + stderr.Result;
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "读取 schtasks 输出"); }
+
             return (p.ExitCode, output);
         }
         catch (Exception ex)
         {
             CoreLog.Warn("调用 schtasks 失败：" + ex.Message);
             return (-1, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 放弃一个还在读的输出管道，但**不让它的异常变成未观察异常**（★ NEW-04 / v1.7.98）。
+    ///
+    /// 先挂一个 <see cref="TaskContinuationOptions.OnlyOnFaulted"/> 的续体：无论后面等不等得到，
+    /// 只要这个 Task 最终失败，异常都会被读出来（<c>t.Exception</c> 把它标成"已观察"）。
+    /// 然后给一个有上限的等待 —— 抽干了就顺手拿到内容，抽不干就记一行日志认了，
+    /// 绝不能让调用方（UI 线程）在这里再被拖住。
+    /// </summary>
+    private static void AbandonRead(Task<string> read, string what)
+    {
+        _ = read.ContinueWith(
+            t => { _ = t.Exception; },
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        try
+        {
+            if (!read.Wait(1500))
+                CoreLog.Warn($"schtasks {what}管道在超时后 1.5 秒内没有抽干（已放弃读取）");
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "收尾 schtasks " + what + "管道");
         }
     }
 }

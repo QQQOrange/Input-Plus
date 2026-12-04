@@ -530,6 +530,126 @@ public static class SettingsStore
         }
     }
 
+    // ---------------- 手势表快照（去重前的独立撤销入口） ----------------
+
+    /// <summary>手势快照文件名里的前缀（<c>settings.gestures-</c>）。</summary>
+    private const string GestureSnapshotPrefix = "settings.gestures-";
+
+    /// <summary>手势快照保留几份（超过就删最旧的）。</summary>
+    private const int GestureSnapshotKeep = 10;
+
+    /// <summary>
+    /// 把**合并之前**的整份手势表另存一份带时间戳的快照
+    /// （<c>settings.gestures-&lt;yyyyMMdd-HHmmss&gt;.json</c>），保留最近
+    /// <see cref="GestureSnapshotKeep"/> 份。
+    ///
+    /// ★ 2026-12-04（BUG-03）：为什么必须有这一份独立于 <c>.bak</c> 的快照 ——
+    /// 手势去重会在**四条路径**上静默删掉用户手势（启动 / 重新加载配置 /
+    /// 手势页保存 / 导入），而唯一的历史退路 <c>settings.json.bak</c> **只保一代**：
+    /// <see cref="WriteJsonLocked"/> 每次写盘都把它轮换掉，界面上的任何一次改动
+    /// （400ms 防抖后）都会把"合并前"那一代冲掉。用户看到的是"合并了 N 条"，
+    /// 看不到被删的是哪几条，恢复窗口只有一次保存那么长。
+    /// 这与 <c>docs/DATA-LOSS-POSTMORTEM-2026-11-17.md</c> 记录的事故同构，
+    /// 那次的结论就是「任何会删用户数据的路径都必须有独立于 .bak 轮换的撤销入口」。
+    ///
+    /// 快照与主设置文件走**同一套加密**（备份密码 / 本机 DPAPI），磁盘上不出现明文。
+    /// 写失败不影响调用方：去重照旧进行，只是少了这一层撤销。
+    /// </summary>
+    /// <param name="gestures">合并**之前**的手势表（调用方自己保证这是合并前的那一份）。</param>
+    /// <returns>写成功的快照路径；失败返回空串。</returns>
+    public static string WriteGestureSnapshot(IReadOnlyList<MouseGesture>? gestures)
+    {
+        if (gestures == null) return "";
+
+        try
+        {
+            Directory.CreateDirectory(AppPaths.DataDir);
+
+            /* 先在调用线程上序列化（这一步只碰内存）。 */
+            string json = JsonSerializer.Serialize(gestures, JsonOptions);
+
+            /* 与主文件同一套加密：启用了备份密码就用它，否则用本机密钥（DPAPI）。 */
+            if (DataVault.IsEnabled)
+            {
+                if (!DataVault.IsUnlocked)
+                {
+                    CoreLog.Warn("加密已启用但尚未解锁，手势快照已跳过");
+                    return "";
+                }
+                json = DataVault.Encrypt(json);
+            }
+            else
+            {
+                json = LocalCrypto.Encrypt(json);
+            }
+
+            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff");
+            string target = Path.Combine(AppPaths.DataDir, $"{GestureSnapshotPrefix}{stamp}.json");
+            string tmp = target + ".tmp";
+
+            using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false)))
+            {
+                writer.Write(json);
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(tmp, target, true);
+
+            PruneGestureSnapshots();
+            CoreLog.Info("手势去重前快照已保存：" + Path.GetFileName(target));
+            return target;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("保存手势快照失败：" + ex.Message);
+            return "";
+        }
+    }
+
+    /// <summary>只留最近 <see cref="GestureSnapshotKeep"/> 份手势快照，其余删掉。</summary>
+    private static void PruneGestureSnapshots()
+    {
+        try
+        {
+            var files = new List<string>();
+            foreach (string path in Directory.EnumerateFiles(AppPaths.DataDir, GestureSnapshotPrefix + "*.json"))
+                files.Add(path);
+            if (files.Count <= GestureSnapshotKeep) return;
+
+            /* 按文件名（内含时间戳，字典序 = 时间序）从旧到新排，删掉超出的那几份。 */
+            files.Sort(StringComparer.Ordinal);
+            for (int i = 0; i < files.Count - GestureSnapshotKeep; i++)
+            {
+                try { File.Delete(files[i]); }
+                catch { /* 删不掉不影响主流程 */ }
+            }
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("清理旧手势快照失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>列出当前留着的全部手势快照（新的在前；给界面 / 排查用）。</summary>
+    public static IReadOnlyList<string> ListGestureSnapshots()
+    {
+        try
+        {
+            var files = new List<string>();
+            foreach (string path in Directory.EnumerateFiles(AppPaths.DataDir, GestureSnapshotPrefix + "*.json"))
+                files.Add(path);
+            files.Sort(StringComparer.Ordinal);
+            files.Reverse();
+            return files;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("枚举手势快照失败：" + ex.Message);
+            return Array.Empty<string>();
+        }
+    }
+
     /// <summary>
     /// 序列化（调用线程）。返回 null 表示这次不该写盘（只读保护 / 未解锁）。
     /// 只碰内存，不做 IO —— 所以可以放心在界面线程调用。

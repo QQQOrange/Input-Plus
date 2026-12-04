@@ -26,6 +26,69 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 剪贴板门面守卫（v1.7.98）。
+      #
+      # 为什么需要：自检默认跑 MemoryClipboardBackend（SelfTest.cs:97-98），所以"自检
+      # 没碰用户剪贴板"这条保证**只对走 ClipboardAccess 门面的调用成立**。谁直连
+      # System.Windows.Clipboard 写用例，门面管不到 —— 2026-11-26 的事故就是这么来的
+      # （用户剪贴板被用例道具顶掉、哨兵串进了 Win+V 历史）。
+      #
+      # 为什么放在这里而不是自检里：
+      #   · selftest job 是 continue-on-error（见下），它是提醒性检查，**不拦合并**，
+      #     放那里等于没有门禁；
+      #   · 自检产物跑在用户/部署机器上时源码不在场，扫源码的断言会静默跳过 ——
+      #     一个"看起来有、实际不跑"的门禁比没有更危险。
+      #
+      # 判据：除 ClipboardAccess.cs（门面实现本身）外，不许出现直连
+      # System.Windows.Clipboard 的调用。注释里的提及不算；`X.Clipboard.Y` 这种
+      # 成员调用（host 对象的 Clipboard 属性）也不算。
+      #
+      # 边界（别把它当成"不可能泄漏"的保证）：
+      #   · 只覆盖**字面量直连**那一类。走 `clip.CopyTextToSystem(...)` →
+      #     ClipboardService.cs → ClipboardPaster.TrySetText 这类**间接**路径不出现
+      #     `Clipboard.<方法>(` 字面量，grep 抓不到 —— 而自检自己就在走它
+      #     （SelfTest.Startup.cs:575）。绕过门面的**运行时**兜底在自检的
+      #     "真实系统剪贴板里没有自检哨兵串"那条断言里。
+      #   · 只扫 .cs 源码，不扫 XAML / 生成代码。
+      #
+      # 已知局限：先剥注释再匹配，所以字符串字面量里含 "//" 的行，从 "//" 往后
+      # 不会被扫到 —— 漏报方向（宁可漏一个极端写法，不误报拖垮构建）。
+      - name: 剪贴板门面守卫（禁止绕过 ClipboardAccess 直连系统剪贴板）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $methods = 'SetText|GetText|ContainsText|Clear|SetDataObject|GetDataObject|SetImage|GetImage|ContainsImage|SetFileDropList|GetFileDropList|ContainsFileDropList|SetData|GetData'
+          $pattern = "(^|[^A-Za-z0-9_.])Clipboard\.($methods)\s*\("
+          $pattern2 = "System\.Windows\.Clipboard\.($methods)\s*\("
+          $hits = @()
+          $scanned = 0
+          # 排除 obj/ 与 bin/：本地机器上有构建产物，扫进去会让"扫描 N 个文件"虚高
+          # （实测 602 vs 真实源码 456），且生成代码里若出现名为 Clipboard 的控件
+          # 就会误报 —— 与上面"宁可漏报不误报"的取舍方向相反。CI 是干净 checkout，
+          # 本来就没有 obj/bin，排除后本地复现与 CI 一致。
+          Get-ChildItem -Path src/InputPlus -Filter *.cs -Recurse |
+            Where-Object { $_.Name -ne 'ClipboardAccess.cs' -and $_.FullName -notmatch '[\\/](obj|bin)[\\/]' } |
+            ForEach-Object {
+              $scanned++
+              $text = Get-Content -Raw -LiteralPath $_.FullName
+              # 剥块注释（保留换行，行号才对得上）与行注释
+              $text = [regex]::Replace($text, '(?s)/\*.*?\*/', { param($m) ($m.Value -replace '[^\n]', '') })
+              $text = [regex]::Replace($text, '(?m)//.*$', '')
+              $lineNo = 0
+              foreach ($line in ($text -split "`n")) {
+                $lineNo++
+                if ($line -match $pattern -or $line -match $pattern2) {
+                  $hits += "$($_.FullName):${lineNo}: $($line.Trim())"
+                }
+              }
+            }
+          if ($hits.Count -gt 0) {
+            Write-Host "::error::发现绕过 ClipboardAccess 门面直连系统剪贴板的调用："
+            $hits | ForEach-Object { Write-Host "  $_" }
+            exit 1
+          }
+          Write-Host "剪贴板门面守卫通过：扫描 $scanned 个源文件，没有直连 System.Windows.Clipboard 的调用。"
+
       - name: 安装 .NET SDK
         uses: actions/setup-dotnet@v4
         with:

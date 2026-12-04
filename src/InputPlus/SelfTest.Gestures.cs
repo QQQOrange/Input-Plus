@@ -842,6 +842,143 @@ public static partial class SelfTest
         CheckEqual("老配置（次数全 0）照旧留列表靠前的那条",
             legacyDup.Count == 1 ? legacyDup[0].Name : "?", "老甲");
 
+        /* ★ 2026-12-04（BUG-03）：安全阀 —— **绝不能因为去重让一条手势"从能用变成不能用"**。
+         *
+         * 旧规则只看 UseCount，于是「开着但次数少」的那条会被「关着但次数多」的那条
+         * 挤掉：用户看到的不是"少了一条"，而是"这条手势怎么按都没反应，而且列表里
+         * 找不到了" —— 而 `LogRemoval` 那一格以前只写一行 Warn，不阻止。
+         * 这四条钉住「启用状态优先于次数」，同时不破坏「同级并列留先遇到的那条」。 */
+        {
+            // ① 开着但次数少 vs 关着但次数多 → 必须留开着的那条
+            var onFew = usedLess.Clone();
+            onFew.Id = "s-on-few"; onFew.Name = "开着·用得少"; onFew.UseCount = 0; onFew.Enabled = true;
+            var offMany = usedLess.Clone();
+            offMany.Id = "s-off-many"; offMany.Name = "关着·用得多"; offMany.UseCount = 99; offMany.Enabled = false;
+            var pickEnabled = new List<MouseGesture> { offMany, onFew };   // 关着的那条排在前面
+            CheckEqual("安全阀：一条开一条关也只删一条", GestureIdentity.RemoveDuplicates(pickEnabled), 1);
+            CheckEqual("安全阀：次数不能盖过启用状态（留开着的那条）",
+                pickEnabled.Count == 1 ? pickEnabled[0].Name : "?", "开着·用得少");
+            Check("安全阀：留下的那条确实是开着的",
+                pickEnabled.Count == 1 && pickEnabled[0].Enabled);
+
+            // ② 反过来排（开着的在前、关着的在后）→ 同样留开着的那条，删掉的是关着的那条
+            var onFew2 = usedLess.Clone();
+            onFew2.Id = "s-on-few2"; onFew2.Name = "开着·用得少2"; onFew2.UseCount = 0; onFew2.Enabled = true;
+            var offMany2 = usedLess.Clone();
+            offMany2.Id = "s-off-many2"; offMany2.Name = "关着·用得多2"; offMany2.UseCount = 99; offMany2.Enabled = false;
+            var pickEnabled2 = new List<MouseGesture> { onFew2, offMany2 };
+            CheckEqual("安全阀：开着的在前也只删一条", GestureIdentity.RemoveDuplicates(pickEnabled2), 1);
+            CheckEqual("安全阀：开着的在前，被删的必须是关着的那条",
+                pickEnabled2.Count == 1 ? pickEnabled2[0].Name : "?", "开着·用得少2");
+
+            // ③ 两条都开着 → 规则不变，次数多的留
+            var bothOn1 = usedLess.Clone();
+            bothOn1.Id = "s-both-1"; bothOn1.Name = "都开·少"; bothOn1.UseCount = 1; bothOn1.Enabled = true;
+            var bothOn2 = usedLess.Clone();
+            bothOn2.Id = "s-both-2"; bothOn2.Name = "都开·多"; bothOn2.UseCount = 37; bothOn2.Enabled = true;
+            var pickBothOn = new List<MouseGesture> { bothOn1, bothOn2 };
+            CheckEqual("安全阀：两条都开着时规则不变（留次数多的）",
+                GestureIdentity.RemoveDuplicates(pickBothOn), 1);
+            CheckEqual("安全阀：两条都开着 → 留「都开·多」",
+                pickBothOn.Count == 1 ? pickBothOn[0].Name : "?", "都开·多");
+
+            // ④ 两条都关着 → 规则不变，次数多的留（它们本来就不触发，删哪条都不影响可用性）
+            var bothOff1 = usedLess.Clone();
+            bothOff1.Id = "s-off-1"; bothOff1.Name = "都关·少"; bothOff1.UseCount = 1; bothOff1.Enabled = false;
+            var bothOff2 = usedLess.Clone();
+            bothOff2.Id = "s-off-2"; bothOff2.Name = "都关·多"; bothOff2.UseCount = 37; bothOff2.Enabled = false;
+            var pickBothOff = new List<MouseGesture> { bothOff1, bothOff2 };
+            CheckEqual("安全阀：两条都关着时规则不变（留次数多的）",
+                GestureIdentity.RemoveDuplicates(pickBothOff), 1);
+            CheckEqual("安全阀：两条都关着 → 留「都关·多」",
+                pickBothOff.Count == 1 ? pickBothOff[0].Name : "?", "都关·多");
+        }
+
+        /* ★ 2026-12-04（BUG-03）：导入路径 / 启动路径都要留独立于 `.bak` 的快照。
+         * `.bak` 只保一代（任何一次后续保存都会轮换掉），所以 `WriteGestureSnapshot`
+         * 必须真的落一份文件出来，且不参与 .bak 轮换。 */
+        {
+            string dataDir = InputPlus.Core.AppPaths.DataDir;
+            var snapshotSource = new List<MouseGesture>
+            {
+                usedLess.Clone(),
+                usedMore.Clone(),
+            };
+            snapshotSource[0].Id = "snap-a"; snapshotSource[0].Name = "快照甲";
+            snapshotSource[1].Id = "snap-b"; snapshotSource[1].Name = "快照乙";
+
+            int before = SettingsStore.ListGestureSnapshots().Count;
+            string snapPath = SettingsStore.WriteGestureSnapshot(snapshotSource);
+            Check("手势快照：写得出文件", snapPath.Length > 0, snapPath);
+            Check("手势快照：落在数据目录里",
+                snapPath.Length > 0 && snapPath.StartsWith(dataDir, StringComparison.OrdinalIgnoreCase), snapPath);
+            Check("手势快照：文件名带 settings.gestures- 前缀",
+                snapPath.Length > 0 && Path.GetFileName(snapPath).StartsWith("settings.gestures-", StringComparison.Ordinal), snapPath);
+            Check("手势快照：真的落盘了", snapPath.Length > 0 && File.Exists(snapPath), snapPath);
+            Check("手势快照：写完能枚举到（比写之前多）",
+                SettingsStore.ListGestureSnapshots().Count > before);
+            Check("手势快照：不影响 settings.json.bak 的轮换（没有顺手改主设置文件）",
+                !File.Exists(InputPlus.Core.AppPaths.SettingsFile + ".tmp"));
+        }
+
+        /* ★ NEW-06（v1.7.98）：<see cref="GestureDefaults.Ensure"/> 里有**六处**会静默删掉
+         * 用户手势（两次 RemoveAll、四次 RemoveDuplicates、UnifyCorners 的同角去重），
+         * 而 BUG-03 只给 AppHost.MergeDuplicateGestures 与 GestureImport 两条路径加了快照 ——
+         * 也就是说启动迁移这条**最主要**的删除路径以前一条快照都不落，
+         * 撤销入口只剩 settings.json.bak（只保一代，界面上任何一次改动就冲掉了）。
+         * 与 docs/DATA-LOSS-POSTMORTEM-2026-11-17.md 的结论同构。
+         *
+         * 判据用"新增了哪个文件"而不是"数量变多了"：ListGestureSnapshots 写完会
+         * PruneGestureSnapshots（只留 10 份），数量在满额时不会变。 */
+        {
+            var beforeFiles = new HashSet<string>(
+                SettingsStore.ListGestureSnapshots(), StringComparer.OrdinalIgnoreCase);
+
+            /* BuiltinsVersion 直接给到最新：版本迁移块全部跳过，只留"每次启动都跑"的
+             * 那几段（:57 的 RemoveDuplicates + UnifyCorners），这样断言盯的就是
+             * 启动时那条真实的删除路径，而不是某个只升级一次才跑的分支。 */
+            var migrate = new AppSettings();
+            migrate.GestureOptions.BuiltinsVersion = GestureDefaults.Version;
+            migrate.Gestures.Add(new MouseGesture
+            {
+                Id = "mig-1", Name = "迁移甲", Kind = "stroke", Button = "right", Pattern = "↓",
+                Action = "customKey", Arg = "ctrl+c", Path = new List<int> { 0, 0, 0, 1000 }
+            });
+            migrate.Gestures.Add(new MouseGesture
+            {
+                Id = "mig-2", Name = "迁移乙", Kind = "stroke", Button = "right", Pattern = "↓",
+                Action = "customKey", Arg = "ctrl+v", Path = new List<int> { 0, 0, 0, 1000 }
+            });
+
+            bool migrateChanged = GestureDefaults.Ensure(migrate);
+            string? freshSnap = SettingsStore.ListGestureSnapshots()
+                .FirstOrDefault(p => !beforeFiles.Contains(p));
+
+            Check("手势迁移：Ensure 确实删掉了重复手势（这条用例真的走到了删除路径）",
+                migrateChanged && migrate.Gestures.Count == 1,
+                $"changed={migrateChanged}，剩 {migrate.Gestures.Count} 条");
+            Check("手势迁移：Ensure 删手势之前必须落一份独立于 .bak 的快照",
+                freshSnap != null && File.Exists(freshSnap), freshSnap ?? "（没有新快照）");
+            Check("手势迁移：快照不是空文件",
+                freshSnap != null && new FileInfo(freshSnap).Length > 0,
+                freshSnap != null ? new FileInfo(freshSnap).Length.ToString() : "-");
+
+            /* 反向：一条都不删时**不许**写快照 —— 每次启动都写会把 10 份配额里
+             * 真正的历史挤掉。 */
+            var beforeNoop = new HashSet<string>(
+                SettingsStore.ListGestureSnapshots(), StringComparer.OrdinalIgnoreCase);
+            var noop = new AppSettings();
+            noop.GestureOptions.BuiltinsVersion = GestureDefaults.Version;
+            noop.Gestures.Add(new MouseGesture
+            {
+                Id = "noop-1", Name = "不重复", Kind = "stroke", Button = "right", Pattern = "→",
+                Action = "customKey", Arg = "ctrl+w", Path = new List<int> { 0, 0, 1000, 0 }
+            });
+            GestureDefaults.Ensure(noop);
+            Check("手势迁移：一条都没删时不许写快照（否则会挤掉真正的历史）",
+                !SettingsStore.ListGestureSnapshots().Any(p => !beforeNoop.Contains(p)));
+        }
+
         /* 同触发键、不同作用目标 → **不许**合并。
          * 「新建」在全局 / explorer / cmd 各有一条，那是"按应用覆盖"，
          * Signature 里含 AppPath，所以它们本来就不会撞成一个签名（别放宽这一条）。 */
@@ -978,6 +1115,33 @@ public static partial class SelfTest
         var (pointerApp, pointerWindow) = GestureService.ResolveTargetForTest(GestureOptions.TargetPointer);
         Check("指针下方解析不会抛异常", pointerApp != null);
         Check("记了目标窗口就一定拿到了程序路径", pointerWindow == IntPtr.Zero || (pointerApp != null && pointerApp.Length > 0));
+
+        /* ---- T5：引导页「试一试」的练习模式必须一个动作都不发 ----
+         *
+         * 内置手势里右键 ↓← 同时绑着「退出」(alt+f4) 和「强制退出」(killApp)。
+         * 引导页让用户"按住右键画 ↓← 试试"，如果照常执行，用户这一笔就把
+         * 引导页自己关掉 —— 等于当场演示了审计里那条缺陷。
+         *
+         * 断言直接打 ShouldFireAction —— 它就是 Execute 里那道 if 调的同一个函数
+         * （不是副本）。把 Execute 里那次调用拿掉，这两条会同时红。
+         * 自检不真建 GestureService：它的构造函数会装钩子。 */
+        Check("练习模式：这一笔不许发动作", !GestureService.ShouldFireAction(true));
+        Check("平时：这一笔照发（证明闸门不是恒假）", GestureService.ShouldFireAction(false));
+
+        /* 引导页自身：四步 + 练习模式/识别事件两个入口必须在。
+         * 这几条是"少了就红"的结构断言 —— 引导页那三个改动（多一步、
+         * Esc 只关窗、Finish 读手势开关）没有别的自检能兜底。 */
+        var obType = typeof(InputPlus.UI.Windows.OnboardingWindow);
+        Check("引导页：四步（最后一页是 3）",
+            obType.GetField("LastStep",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
+                ?.GetRawConstantValue() is 3);
+        Check("引导页：仍然有 Finish（下一步/跳过走它，Esc 不走）",
+            obType.GetMethod("Finish",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic) != null);
+        Check("手势服务：练习模式开关存在", typeof(GestureService).GetProperty("PracticeMode") != null);
+        Check("手势服务：识别事件存在（引导页订阅它打勾）",
+            typeof(GestureService).GetEvent("GestureRecognized") != null);
 
         // ---- 名称与轨迹同生同灭 ----
         // 命中后名称框（以及陪它的轨迹）停留多久，全由 LabelHoldMs 决定：

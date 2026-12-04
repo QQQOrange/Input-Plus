@@ -1577,6 +1577,54 @@ public static partial class SelfTest
             Check("静默期：字段可设置", Core.Input.InputSender.QuietUntil > DateTime.Now, "");
             Core.Input.InputSender.QuietUntil = saved;
 
+            /* ★ 2026-12-04（BUG-07）：静默期里 `TapAll` **必须报 0**。
+             *
+             * `SendCount` 的返回值契约是"真的插进输入队列的条数"，而静默期一个事件
+             * 都没发。以前它 `return inputs.Length`（装全成功），于是：
+             *   · `ReinjectSnippetSpace` 报告"补发成功"并计数，实际一颗空格都没发 →
+             *     用户按的空格彻底消失，且日志显示一切正常；
+             *   · `RemoveSnippetLeftover` 的 `inserted == deleteCount` → 「少删不能静默」
+             *     那条补救永远不触发，触发词永久残留在屏幕上。
+             *
+             * ⚠ 必须先关掉 `TapAllForTest`（它绕过 `SendCount`）与 `DryRun`
+             * （干跑下"假装成功"是既定语义）—— 否则这两条断言是恒绿的假绿。
+             *
+             * ⚠⚠ 顺序是**安全要求**，不是风格：`DryRun` 与 `QuietUntil` 都是进程级全局，
+             * 自检里别的用例可能正有 ActionQueue 在后台注入。必须**先**把静默期拉起来
+             * 再关干跑（这样窗口里任何并发注入同样被静默期拦下），
+             * 收尾时**先**恢复干跑再恢复静默期 —— 任何时刻都不允许出现
+             * "既不干跑、也不在静默期"的真空，否则自检会往用户前台窗口里真打字。 */
+            {
+                var savedDry = Core.Input.InputSender.DryRun;
+                var savedTapSpy = Core.Input.InputSender.TapAllForTest;
+                var savedQuiet2 = Core.Input.InputSender.QuietUntil;
+                try
+                {
+                    /* 先静默、后关干跑：窗口里的并发注入一律被静默期拦下。 */
+                    Core.Input.InputSender.QuietUntil = DateTime.Now.AddSeconds(5);
+                    Core.Input.InputSender.TapAllForTest = null;
+                    Core.Input.InputSender.DryRun = false;
+
+                    CheckEqual("静默期：TapAll 一个事件都没发 → 必须报 0（v1.7.96 上是满额）",
+                        Core.Input.InputSender.TapAll(0x08, 3), 0);
+
+                    /* 静默期过了 → 真的走注入通道，自检里 DryRun 会拦下真发送，
+                     * 但 `SendCount` 走的是真分支（`sent` 由 SendInput 返回）。
+                     * 先开干跑、后撤静默期：同样不留真空。 */
+                    Core.Input.InputSender.DryRun = true;
+                    Core.Input.InputSender.QuietUntil = DateTime.MinValue;
+                    CheckEqual("静默期外：干跑仍按既定语义报满额",
+                        Core.Input.InputSender.TapAll(0x08, 3), 3);
+                }
+                finally
+                {
+                    /* 收尾同样先恢复干跑，再恢复静默期。 */
+                    Core.Input.InputSender.DryRun = savedDry;
+                    Core.Input.InputSender.QuietUntil = savedQuiet2;
+                    Core.Input.InputSender.TapAllForTest = savedTapSpy;
+                }
+            }
+
             /* 注入熔断（v1.5.1）：从"一置真就永久"改成"限时熔断 + 成功即解除"。
              * 现场事故：2026-11-23 开机后一次瞬时失败把标记永久置真，
              * 之后整个会话里手势一条都不触发（日志全是"补发熔断中：按下原样放行"）。 */
@@ -2676,7 +2724,7 @@ public static partial class SelfTest
     {
         var hook = new KeyboardHook();
         int events = 0;
-        hook.KeyEvent += (_, _, injectLevel) =>
+        hook.KeyEvent += (_, _, injectLevel, _) =>
         {
             if (injectLevel < 0) Interlocked.Increment(ref events);
             return false;

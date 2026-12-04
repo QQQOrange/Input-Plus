@@ -102,7 +102,7 @@ internal static class NativeHook
     [DllImport(Dll)] private static extern void iphook_set_release_after_ms(uint ms);
     [DllImport(Dll)] private static extern uint iphook_release_mods_now();
 
-    private static bool _started;
+    private static volatile bool _started;
 
     /// <summary>
     /// 还有几个 <see cref="KeyboardHook"/> 实例在用这条原生钩子（引用计数）。
@@ -117,8 +117,29 @@ internal static class NativeHook
     ///
     /// 语义：谁 TryStart 成功谁持有一份引用，Stop 只减自己那一份，
     /// 减到 0 才真的停。多减不会压成负数（钳到 0）。
+    ///
+    /// ★ 2026-12-04（BUG-05）：`_started` 与 `_refs` 的**判断-动作必须成对原子** ——
+    /// 单独一个原子计数不够。v1.7.90 那次 P0 只加了引用计数，没有把
+    /// 「先看 `_started`，再决定加不加 / 减不减引用」收进同一个临界区，于是：
+    ///   · 界面线程（`FeedFromRaw` → `RestartHook`）与看护后台线程
+    ///     （`AppHost.HookHost.CheckHookTraffic` → `Engine.RestartHook`）
+    ///     在**同一个失联现场**的同一时间窗里各调一次；
+    ///   · B 在 `Stop()` 的 `finally` 里 `_started = false; Exchange(_refs, 0)`
+    ///     会把 A 刚加上的那一份引用抹成 0；
+    ///   · 或 A 读到 `_started == true` → `Increment`（变 2）→ `return IsActive`，
+    ///     而 B 恰好已 `Decrement` 到 1 并 return —— A 拿到的 `IsActive` 是 false →
+    ///     `TryStartNative` 返回 false → **A 退回托管 C# 钩子**，于是同一个进程里
+    ///     原生钩子与托管钩子并存，同一个按键被两条链各判一次（动作双触发）；
+    ///     而 A 那一份引用永远没人还，原生钩子此后再也停不掉。
+    /// 修法：整段 `TryStart` / `Stop` 收进 <see cref="LifecycleGate"/>。
     /// </summary>
     private static int _refs;
+
+    /// <summary>
+    /// `_started` 与 `_refs` 的判断-动作对必须成对原子（见 <see cref="_refs"/> 的说明）。
+    /// 只锁生命周期这两个方法，**不锁** `Drain` / 吞键表等热路径。
+    /// </summary>
+    private static readonly object LifecycleGate = new();
 
     private static readonly HookEvent[] DrainBuffer = new HookEvent[256];
 
@@ -144,63 +165,96 @@ internal static class NativeHook
     /// <summary>
     /// 尝试启动原生钩子。返回 false 表示这条路走不通 —— 调用方应当**原样沿用**
     /// 现有的 C# 钩子，不要因为这里失败而改变任何行为。
+    ///
+    /// ★ 2026-12-04（BUG-05）：整段收进 <see cref="LifecycleGate"/> ——
+    /// 「先看 `_started`，再决定加不加引用」这个判断-动作对必须是原子的。
     /// </summary>
     public static bool TryStart()
     {
-        if (_started)
+        lock (LifecycleGate)
         {
-            /* 已经有别人在用：只加一份引用，绝不重复 iphook_start。 */
-            Interlocked.Increment(ref _refs);
-            return IsActive;
-        }
-
-        try
-        {
-            int rc = iphook_start();
-            if (rc != 0)
+            if (_started)
             {
-                CoreLog.Warn($"[原生钩子] 启动失败，rc={rc}，沿用 C# 钩子");
+                /* ★ 2026-12-04（BUG-05）补的一格：`_started == true` 但 `IsActive == false`
+                 * = 钩子已被系统摘掉。此时**不能**只加一份孤儿引用就返回 false ——
+                 * 调用方会退回托管 C# 钩子（原生 + 托管并存，同一个按键被两条链各判一次），
+                 * 而这一份引用永远没人归还，原生钩子此后再也停不掉。
+                 * 正确做法：先停干净再重装。 */
+                if (!IsActive)
+                {
+                    CoreLog.Warn("[原生钩子] 标记为已启动但句柄不在（被系统摘掉）：先停干净再重装");
+                    TeardownLocked();
+                }
+                else
+                {
+                    /* 已经有别人在用：只加一份引用，绝不重复 iphook_start。 */
+                    Interlocked.Increment(ref _refs);
+                    return true;
+                }
+            }
+
+            try
+            {
+                int rc = iphook_start();
+                if (rc != 0)
+                {
+                    CoreLog.Warn($"[原生钩子] 启动失败，rc={rc}，沿用 C# 钩子");
+                    return false;
+                }
+                _started = true;
+                Interlocked.Exchange(ref _refs, 1);   // 首启：记第一份引用
+                Array.Clear(LastMask);
+                /* 显式把"按时间强拆修饰键"关掉：默认值必须是关的（Rust 侧也是 0）。
+                 * 按时间猜"人手松了"必然误伤长按修饰键的操作（按住 Shift 拖鼠标选字、
+                 * 按住 Alt 悬停菜单），2026-12-02 现场就是"一用鼠标选区就断"。 */
+                try { iphook_set_release_after_ms(0); } catch { /* 旧 dll 没有这个导出 */ }
+                return IsActive;
+            }
+            catch (DllNotFoundException)
+            {
+                CoreLog.Info("[原生钩子] 未找到 iphook.dll，沿用 C# 钩子");
                 return false;
             }
-            _started = true;
-            Interlocked.Exchange(ref _refs, 1);   // 首启：记第一份引用
-            Array.Clear(LastMask);
-            /* 显式把"按时间强拆修饰键"关掉：默认值必须是关的（Rust 侧也是 0）。
-             * 按时间猜"人手松了"必然误伤长按修饰键的操作（按住 Shift 拖鼠标选字、
-             * 按住 Alt 悬停菜单），2026-12-02 现场就是"一用鼠标选区就断"。 */
-            try { iphook_set_release_after_ms(0); } catch { /* 旧 dll 没有这个导出 */ }
-            return IsActive;
-        }
-        catch (DllNotFoundException)
-        {
-            CoreLog.Info("[原生钩子] 未找到 iphook.dll，沿用 C# 钩子");
-            return false;
-        }
-        catch (EntryPointNotFoundException ex)
-        {
-            CoreLog.Warn("[原生钩子] iphook.dll 版本不匹配：" + ex.Message + "，沿用 C# 钩子");
-            return false;
-        }
-        catch (Exception ex)
-        {
-            CoreLog.Swallow(ex, "启动原生钩子");
-            return false;
+            catch (EntryPointNotFoundException ex)
+            {
+                CoreLog.Warn("[原生钩子] iphook.dll 版本不匹配：" + ex.Message + "，沿用 C# 钩子");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                CoreLog.Swallow(ex, "启动原生钩子");
+                return false;
+            }
         }
     }
 
     /// <summary>停止原生钩子。幂等。</summary>
     public static void Stop()
     {
-        if (!_started)
+        lock (LifecycleGate)
         {
-            return;
-        }
+            if (!_started)
+            {
+                return;
+            }
 
-        /* 引用计数：还有人（引擎/手势/其它 KeyboardHook 实例）在用时只减自己那份。
-         * 漏了这一句的表现见 _refs 的注释：停掉一条实例，整个进程的键盘失灵。 */
-        int left = Interlocked.Decrement(ref _refs);
-        if (left > 0) return;
-        if (left < 0) Interlocked.Exchange(ref _refs, 0);
+            /* 引用计数：还有人（引擎/手势/其它 KeyboardHook 实例）在用时只减自己那份。
+             * 漏了这一句的表现见 _refs 的注释：停掉一条实例，整个进程的键盘失灵。 */
+            int left = Interlocked.Decrement(ref _refs);
+            if (left > 0) return;
+            if (left < 0) Interlocked.Exchange(ref _refs, 0);
+            TeardownLocked();
+        }
+    }
+
+    /// <summary>
+    /// 真的把原生钩子停掉（调用方必须已持有 <see cref="LifecycleGate"/>）。
+    ///
+    /// ★ 2026-12-04（BUG-05）：`_started = false` 与 `_refs = 0` 收进同一个临界区，
+    /// 不会把并发的 `TryStart` 刚加的那一份引用抹掉。
+    /// </summary>
+    private static void TeardownLocked()
+    {
         try
         {
             iphook_swallow_clear();

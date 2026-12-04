@@ -96,11 +96,29 @@ public sealed partial class AppHost
     /// <returns>合并（删掉）的条数。</returns>
     public int MergeDuplicateGestures(string reason, bool announce = true)
     {
+        /* ★ 2026-12-04（BUG-03）：**先**把合并前的整份手势表另存一份带时间戳的快照，
+         * 再合并 —— 快照不参与 `.bak` 的日常轮换。
+         *
+         * 为什么必须在 `GestureDedupe.Merge` 之前取：Merge 是就地改
+         * `Settings.Gestures` 的（`RemoveDuplicates` 结尾 `Clear` + `AddRange`），
+         * 合并之后再取就只剩胜者了，撤销入口也就没意义。
+         *
+         * 为什么不能只靠 `.bak`：`SaveSettings()` 走 `RequestSave` = 400ms 防抖 +
+         * 后台写线程，而 `WriteJsonLocked` 每次写盘都把上一代轮换成 `.bak` ——
+         * 用户在界面上的**任何一次**改动（一个字符、拖一下滑杆）都会把"合并前"
+         * 那一代冲掉。`announce:false` 的那条路径同样必须有撤销入口，
+         * 所以这一步不看 `announce`。 */
+        var before = Settings.Gestures == null
+            ? null
+            : new List<Core.Gestures.MouseGesture>(Settings.Gestures);
+
         int merged = GestureDedupe.Merge(Settings, reason);
         if (merged <= 0) return 0;
 
+        SettingsStore.WriteGestureSnapshot(before);
+
         /* 先保存再提示：保存会顺带把合并前那一代轮换成 .bak，
-         * 用户后悔时还有得救（.bak 就是"合并前"）。 */
+         * 用户后悔时还有得救（.bak 就是"合并前"；真正的长期退路是上面那份快照）。 */
         SaveSettings();
 
         if (announce && !_gestureMergeNotified)

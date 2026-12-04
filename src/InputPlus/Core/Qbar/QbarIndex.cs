@@ -103,6 +103,19 @@ internal static class QbarIndex
     private static int _starting;
     private static int _ready;
 
+    /// <summary>
+    /// 当前占着 <c>_started</c> 槽位的那个 worker 的 generation（0 = 槽位空着）。
+    ///
+    /// 为什么不能只看 <c>_generation</c>：worker 收尾时要判断"槽位是不是还归我"，
+    /// 而 <see cref="Stop"/> 只自增 <c>_generation</c>、**并不接手槽位** ——
+    /// 那时候老 worker 仍然该把槽位放掉，否则 <see cref="EnsureAwake"/> 会永远
+    /// 以为"已经有一个 worker 在跑"，索引再也唤不醒。
+    ///
+    /// 读与写都在 <see cref="Gate"/> 里，与 <see cref="ClaimWorkerSlot"/> 互斥，
+    /// 所以"置 _started=1"与"记下 generation"之间没有窗口。
+    /// </summary>
+    private static int _startedGeneration;
+
     /* ── 按需加载 / 空闲释放（v1.7.75）───────────────────────────────
      *
      * 现场：常驻内存 500MB~1GB，用户原话"索引怎么能放内存里，需要的时候再出来"。
@@ -167,7 +180,15 @@ internal static class QbarIndex
     private static long _scanFiles;
     private static long _scanDirs;
     private static long _buildMs;
-    private static int _scanCancelled;
+
+    /* ★ NEW-01（v1.7.98）：这里以前是 `private static int _scanCancelled;`。
+     * 它是**进程级**的，而"这一轮扫描被取消了"只对**一轮** Worker 有意义 ——
+     * 于是被取消的上一轮 worker 的 lambda（ParallelOptions.CancellationToken 不会强杀
+     * 已在跑的 lambda，它们会跑完并执行写点）可以在新一轮 ResetScanCounters() 之后
+     * 把标志写成 1，新 worker 扫完整盘却在"读标志"那一行 return：
+     * 不写 state.json、不挂 watcher、不置 _ready —— 正是 G-01 的原始症状。
+     * 现在改成 <see cref="ScanCancelFlag"/>，每轮 Worker 各建一个（见 NewScanRound），
+     * 老 lambda 手里拿的是上一轮那个对象，物理上写不到新一轮的标志。 */
     private static volatile string _status = "文件索引未建立";
     private static volatile string _problem = "";
     private static volatile string _recoveryNote = "";
@@ -408,23 +429,128 @@ internal static class QbarIndex
         while (!Ready && Environment.TickCount64 < until) Thread.Sleep(15);
     }
 
-    /// <summary>真正打开索引 + 后台建/校准（旧 Start 的主体）。</summary>
-    private static void StartCore()
+    /// <summary>
+    /// 占住 worker 槽位并分配这一轮的 generation。
+    ///
+    /// **记账只有这一处**：<see cref="StartCore"/> 与 <see cref="RequestRebuild"/> 都走这里，
+    /// 返回值就是即将交给 <see cref="Worker"/> 的那个数 —— 调用方拿到的 generation 与
+    /// Worker 写进 <c>_doneGeneration</c> 的那个数因此必然相同。
+    ///
+    /// 以前不是这样：<see cref="RequestRebuild"/> 自己先 <c>++_generation</c> 一次、
+    /// <see cref="StartCore"/> 里又 <c>++_generation</c> 一次，于是「重建索引」按钮拿到 G+1，
+    /// Worker 写下的却是 G+2，<see cref="IsRebuildDone"/> **恒假** —— 按钮永远报"还在建"，
+    /// 而索引 40 秒后确实建完了。
+    /// </summary>
+    /// <returns>这一轮的 generation；0 = 槽位已经被别的 worker 占着，本次不起线程。</returns>
+    private static int ClaimWorkerSlot()
     {
+        lock (Gate)
+        {
+            if (Volatile.Read(ref _started) == 1) return 0;   // 已经有一个 worker 在跑
+
+            /* ★ R2-02（v1.7.98）：换主之前必须把上一轮的 CTS **先取消**。
+             *
+             * 以前这里是裸的 `_cts = new CancellationTokenSource();` —— 旧 CTS 被直接覆盖丢弃，
+             * 既不 Cancel 也不 Dispose。能走到这一行说明 `_started == 0`，也就是上一轮已经放掉槽位；
+             * 而上一轮手里**还可能攥着这个 token**：
+             *   · `ReleaseWorkerSlot`（worker 的 finally）**不碰 _cts**，所以正常收尾的 worker
+             *     走的是"槽位放了、token 还活着"；
+             *   · Worker 的 fire-and-forget 快照 diff（`Task.Run` + 先睡 60 秒）拿的正是这个 token。
+             * 于是在旧 token 从未被取消的情况下换主，那个 Task 睡醒后
+             * `!diffToken.IsCancellationRequested` 仍然为真，就会拿**旧代数**去跑
+             * `CalibrateFromStamps` —— 对着新一轮的索引做 17 万目录的 diff + upsert。
+             *
+             * 取消是安全的：`_started == 0` 意味着上一轮已经死了，攥着旧 token 的只剩
+             * 上一轮的遗留物，取消它们正是想要的。
+             *
+             * **故意不 Dispose**：旧 token 仍可能被在途操作持有 ——
+             * `CalibrateLoop` 阻塞在 `token.WaitHandle.WaitOne(...)` 上，
+             * `CalibrateFromStamps` 把 token 交给了 `Parallel.ForEach`。
+             * 对在途操作 Dispose CTS 会让它们抛 ObjectDisposedException
+             * （`WaitHandle` 访问 / 并行迭代），那是**新引入**的失败模式。
+             * 不 Dispose 的代价只是 `WaitHandle` 那个内核句柄等到 GC 终结器才回收
+             * （每次重建一个），换来的是不在热路径上制造异常 —— 这里选后者。 */
+            _cts?.Cancel();
+            _cts = new CancellationTokenSource();
+            int generation = ++_generation;
+            _startedGeneration = generation;
+            Interlocked.Exchange(ref _started, 1);
+            return generation;
+        }
+    }
+
+    /// <summary>
+    /// worker 收尾时放掉槽位 —— <see cref="Worker"/> 的 <c>finally</c> 调的就是它。
+    ///
+    /// 判据是"槽位是不是还归这一轮"：新 worker 接手必先经过 <see cref="ClaimWorkerSlot"/>，
+    /// 它会把 <c>_startedGeneration</c> 换成自己的 generation；<see cref="Stop"/> 与
+    /// <see cref="RequestRebuild"/> 则把槽位清成 0。两种情况下老 worker 都不能再动
+    /// <c>_started</c> —— 否则会把刚接手的新 worker 的槽位抢掉，两个 worker 同时对
+    /// 同一份索引开写。
+    ///
+    /// 整段在 <see cref="Gate"/> 里，与 <see cref="ClaimWorkerSlot"/> 互斥，
+    /// 所以"置 _started=1"与"换 generation"之间没有可被插进来的窗口。
+    /// </summary>
+    private static void ReleaseWorkerSlot(int generation)
+    {
+        lock (Gate)
+        {
+            if (_startedGeneration != generation) return;   // 槽位已经换主了：不是我的，别碰
+            _startedGeneration = 0;
+            Interlocked.Exchange(ref _started, 0);
+            /* _starting 也要一并放掉：EnsureAwake 的唤醒闸门是 `Ready || Starting`，
+             * 只放 _started 的话这条闸门照样把索引卡死。 */
+            Volatile.Write(ref _starting, 0);
+        }
+    }
+
+    /// <summary>
+    /// 在**不是** finally 的出口上把启动闸门 <c>_starting</c> 放掉 —— 但只在"没人会替我放"的时候
+    /// （★ NEW-03 / v1.7.98）。
+    ///
+    /// 为什么需要它：<see cref="ReleaseWorkerSlot"/> 按 <c>_startedGeneration</c> 判归属，
+    /// 槽位一旦**换主**（新 worker 接手）或被 <see cref="RequestRebuildCore"/> / <see cref="Stop"/>
+    /// 清成 0，它就整段 return —— <c>_starting</c> 于是漏在调用方手里。
+    /// <see cref="EnsureAwake"/> 的唤醒闸门是 <c>Ready || Starting</c>，<c>_starting</c> 卡在 1
+    /// 就等于索引再也唤不醒，而且 <see cref="Query"/> 里每个按键都要在后台查询线程上
+    /// <see cref="WaitReady"/> 白等 4.5 秒再返回空。
+    ///
+    /// 为什么不能无条件 <c>Volatile.Write(ref _starting, 0)</c>：槽位换主意味着**已经有新 worker
+    /// 接手**，它的 <c>_starting=1</c> 会被老 worker 一把抹掉，<c>--index-status</c> 会提前放行。
+    /// 所以判据是「槽位已经不属于我 **且** 还没有人接手」才清。
+    ///
+    /// 整段在 <see cref="Gate"/> 里，与 <see cref="ClaimWorkerSlot"/> 互斥，
+    /// 所以"清 _starting"与"新 worker 接手"之间没有可被插进来的窗口。
+    /// </summary>
+    /// <param name="generation">调用方这一轮的 generation；0 = 调用方从没占过槽位。</param>
+    private static void ReleaseStartingIfOrphaned(int generation)
+    {
+        lock (Gate)
+        {
+            if (generation > 0 && _startedGeneration == generation) return;   // 槽位还是我的 → finally 会放
+            if (_startedGeneration != 0) return;                              // 有新 worker 接手 → 别碰它的
+            Volatile.Write(ref _starting, 0);                                 // 没人会放 → 自己放
+        }
+    }
+
+    /// <summary>真正打开索引 + 后台建/校准（旧 Start 的主体）。</summary>
+    /// <returns>这一轮 worker 的 generation；0 = 本次没有起线程。</returns>
+    private static int StartCore()
+    {
+        int generation = 0;
         try
         {
-            if (Interlocked.CompareExchange(ref _started, 1, 0) != 0) return;
+            if (Volatile.Read(ref _started) == 1) return 0;   // 便宜的早退（真正的判据在 Gate 里）
 
             string[] roots = QbarRoots.Compute();
+            generation = ClaimWorkerSlot();
+            if (generation == 0) return 0;
             _roots = roots;
 
-            lock (Gate)
-            {
-                _cts = new CancellationTokenSource();
-                _generation++;
-            }
-
-            var thread = new Thread(() => Worker(roots, Volatile.Read(ref _generation)))
+            /* ★ 传**局部变量** generation，不是再读一次 Volatile.Read(ref _generation)：
+             * 两次读之间可能有另一个 StartCore 插进来又自增一次，那样这个线程拿到的
+             * 就不是它自己那一轮的 generation，槽位归属与记账会错位。 */
+            var thread = new Thread(() => Worker(roots, generation))
             {
                 IsBackground = true,
                 Name = "qbar-file-index",
@@ -437,55 +563,90 @@ internal static class QbarIndex
              * 它是最大的一块常驻开销（写缓冲 + 191MB mmap + 抽正文的 CPU），
              * 而用户大多数时候只按文件名搜。现在由 ContentIndex.EnsureAwake()
              * 在"真的要查正文"或用户点「重建正文索引」时才打开。 */
+            return generation;
         }
         catch (Exception ex)
         {
             CoreLog.Swallow(ex, "启动文件索引");
-            Interlocked.Exchange(ref _started, 0);
+            if (generation > 0) ReleaseWorkerSlot(generation);
+            /* ★ NEW-03（v1.7.98）：generation==0 说明 QbarRoots.Compute() 抛了、这次根本没占到槽位
+             * （典型现场：RequestRebuildCore 刚把老槽位清成 0，这里又起不来）。
+             * 那时老 worker 走的是"被取消"出口、finally 的 ReleaseWorkerSlot 又按归属 return，
+             * _starting 没人放 —— 索引从此再也唤不醒。这里无条件兜一刀（按归属判，不会抹掉别人的）。 */
+            ReleaseStartingIfOrphaned(generation);
             _status = "索引启动失败";
             _problem = ex.Message;
+            return 0;
         }
     }
 
     /// <summary>丢弃索引并重建（设置页「重建索引」按钮）。</summary>
     /// <returns>这一轮重建的 generation；调用方拿它问 <see cref="IsRebuildDone"/>。</returns>
-    internal static int RequestRebuild()
+    internal static int RequestRebuild() => RequestRebuildCore(dryRun: false);
+
+    /// <summary>
+    /// <see cref="RequestRebuild"/> 的实现。抽成带 <paramref name="dryRun"/> 的一个方法，
+    /// 是为了让自检能走**同一段记账代码**（放槽位 + <see cref="ClaimWorkerSlot"/>），
+    /// 而不必真删 state.json、真起一个扫全盘的 worker —— 自检不能花 40 秒满核扫盘。
+    /// </summary>
+    private static int RequestRebuildCore(bool dryRun)
     {
         int generation = 0;
         try
         {
-            lock (Gate)
+            CancelAndAbandonWorkerSlot();
+            if (!dryRun)
             {
-                _cts?.Cancel();
-                generation = ++_generation;
-                /* ★ 「点了重建却什么都没重建」的第二个口子（v1.7.13）：
-                 * 下面删 state.json 可能失败（索引目录被占用 / 杀软捏住），
-                 * 而 Worker 判定"能不能沿用旧索引"的依据就是这个文件 ——
-                 * 删不掉就等于没重建，它会把老索引重新打开、几百毫秒后置就绪，
-                 * 用户看到的是"点了一下，弹了句已就绪，什么都没发生"。
-                 * 所以再立一个一次性的强制标记：Worker 看到它就绝不走沿用那条路。 */
-                Volatile.Write(ref _forceRebuild, 1);
+                /* 必须把 state.json 一起删掉：Worker 复用旧索引的判断依据就是它
+                 * （Done=true 且根目录一致）。只清 _ready 不删状态文件的话，
+                 * "重建"会变成"再打开一次已经建好的索引"，按钮点了没反应。 */
+                try { if (File.Exists(StatePath)) File.Delete(StatePath); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "删除索引状态"); }
             }
-            /* 必须把 state.json 一起删掉：Worker 复用旧索引的判断依据就是它
-             * （Done=true 且根目录一致）。只清 _ready 不删状态文件的话，
-             * "重建"会变成"再打开一次已经建好的索引"，按钮点了没反应。 */
-            try { if (File.Exists(StatePath)) File.Delete(StatePath); }
-            catch (Exception ex) { CoreLog.Swallow(ex, "删除索引状态"); }
 
-            Interlocked.Exchange(ref _started, 0);
             Interlocked.Exchange(ref _ready, 0);
             _status = "正在重建索引";
             _problem = "";
             /* 用户点的重建 = 明确的需求：直接起 worker，不要走"按需上膛"那条路，
              * 也不要睡启动那 15 秒。 */
             Volatile.Write(ref _skipBootDelay, 1);
-            StartCore();
+            generation = dryRun ? ClaimWorkerSlot() : StartCore();
         }
         catch (Exception ex)
         {
             CoreLog.Swallow(ex, "重建文件索引");
         }
         return generation;
+    }
+
+    /// <summary>
+    /// 「点了重建」的第一步：取消在跑的 worker 并把槽位放掉（★ v1.7.98 抽成方法，
+    /// 自检通过 <c>AbandonWorkerSlotForTest</c> 打的是同一段代码）。
+    ///
+    /// 整段在 <see cref="Gate"/> 里，与 <see cref="ClaimWorkerSlot"/> / <see cref="ReleaseWorkerSlot"/>
+    /// 互斥。**故意不碰 <c>_starting</c>** —— 那盏灯归老 worker 自己按归属放
+    /// （见 <see cref="ReleaseStartingIfOrphaned"/>）；在这里替它放掉会抹掉
+    /// 刚接手的新 worker 的灯。
+    /// </summary>
+    private static void CancelAndAbandonWorkerSlot()
+    {
+        lock (Gate)
+        {
+            _cts?.Cancel();
+            /* ★ 「点了重建却什么都没重建」的第二个口子（v1.7.13）：
+             * 下面删 state.json 可能失败（索引目录被占用 / 杀软捏住），
+             * 而 Worker 判定"能不能沿用旧索引"的依据就是这个文件 ——
+             * 删不掉就等于没重建，它会把老索引重新打开、几百毫秒后置就绪，
+             * 用户看到的是"点了一下，弹了句已就绪，什么都没发生"。
+             * 所以再立一个一次性的强制标记：Worker 看到它就绝不走沿用那条路。 */
+            Volatile.Write(ref _forceRebuild, 1);
+            /* 槽位先放掉，老 worker 收到取消就会退出；它的 finally 看到槽位已经
+             * 不归它（_startedGeneration 被清成 0）就不会再碰 _started。
+             * 注意这里**不**再自增 _generation —— 自增只在 ClaimWorkerSlot 里发生一次，
+             * 口径统一之后 RequestRebuild 的返回值才等于 Worker 写下的那个数。 */
+            _startedGeneration = 0;
+            Interlocked.Exchange(ref _started, 0);
+        }
     }
 
     /// <summary>
@@ -536,6 +697,18 @@ internal static class QbarIndex
             {
                 _cts?.Cancel();
                 _generation++;
+                /* ★ 槽位一并放掉（v1.7.97）。
+                 * 以前这里只自增 _generation，_started 一直留着 1 —— 只有走 Sleep()
+                 * 那条路才会被清。直接调 Stop()（退出、异常收尾）之后 _started 永远停在 1，
+                 * EnsureAwake 的 `if (_started == 1) return;` 就把索引彻底锁死，再也唤不醒。
+                 * 放掉之后老 worker 的 finally 看到 _startedGeneration 不归它，也不会再碰。 */
+                _startedGeneration = 0;
+                Interlocked.Exchange(ref _started, 0);
+                /* ★ NEW-03（v1.7.98）：_starting 也要放。
+                 * 槽位被清成 0 之后，老 worker 的 finally 走 ReleaseWorkerSlot 会直接 return，
+                 * _starting 于是永久停在 1 —— EnsureAwake 的 `Ready || Starting` 闸门从此命中。
+                 * 这里与 _started 在同一个 Gate 临界区里一起放，没有可被插进来的窗口。 */
+                Volatile.Write(ref _starting, 0);
             }
             QbarIndexWatcher.StopAll();
             lock (WriteGate) { TantivyApi.Close(); }
@@ -544,6 +717,96 @@ internal static class QbarIndex
     }
 
     // ─────────────────────────── 后台建索引 ───────────────────────────
+
+    /// <summary>
+    /// 一轮全量扫描的「这一轮被取消了」标志（★ NEW-01 / v1.7.98）。
+    ///
+    /// 为什么必须是**每轮一个对象**而不是一个进程级 static：
+    /// <c>ParallelOptions.CancellationToken</c> 只会阻止**新的**迭代启动，**不会**强杀已经在跑的
+    /// lambda —— 它们会跑完，并且在跑完之后执行写点。所以"连点两次重建索引"时，上一轮被取消的
+    /// worker 的 lambda 完全可能在新一轮 <see cref="ResetScanCounters"/> **之后**才落写。
+    /// 标志一旦是进程级的，那个迟到的写就会污染新一轮：新 worker 扫完整盘，却在
+    /// "读标志"那一行 return —— 不写 state.json、不挂 watcher、不置 <c>_ready</c>，
+    /// 用户看到的就是"重建转了几分钟然后说没建起来"。
+    ///
+    /// 现在每轮 Worker 在 <see cref="NewScanRound"/> 里各 new 一个，lambda 与 Worker 读点
+    /// 拿到的是**同一个对象引用**；上一轮的 lambda 手里是上一轮那个对象，物理上写不到新一轮。
+    /// 标志因此不再需要"复位"—— 新的一轮本来就是干净的。
+    /// </summary>
+    internal sealed class ScanCancelFlag
+    {
+        private int _marked;
+
+        /// <summary>某个根没扫完（被取消 / generation 变了）：这一轮作废。</summary>
+        internal void Mark() => Volatile.Write(ref _marked, 1);
+
+        /// <summary>这一轮是否已经作废。</summary>
+        internal bool IsMarked => Volatile.Read(ref _marked) == 1;
+    }
+
+    /// <summary>
+    /// 开一轮新的全量扫描：返回这一轮**独占**的取消标志。
+    /// 生产路径只有 <see cref="Worker"/> 调它；自检通过 <c>NewScanRoundForTest</c> 调同一个方法。
+    /// </summary>
+    private static ScanCancelFlag NewScanRound() => new ScanCancelFlag();
+
+    /// <summary>
+    /// 一个根扫完之后的记账（★ NEW-01：把 lambda 里的写点提成方法，自检打的是同一段代码）。
+    /// </summary>
+    /// <param name="round">这一轮独占的取消标志。</param>
+    /// <param name="root">刚扫完的根。</param>
+    /// <param name="ok"><see cref="ScanRoot"/> 的返回值。</param>
+    /// <param name="completedBag">扫完的根收进这里。</param>
+    private static void RecordScanRootResult(
+        ScanCancelFlag round,
+        string root,
+        bool ok,
+        System.Collections.Concurrent.ConcurrentBag<string> completedBag)
+    {
+        if (ok) completedBag.Add(root);
+        else round.Mark();
+    }
+
+    /// <summary>
+    /// 这一轮全量扫描要不要作废（★ NEW-01：读点同样提成方法，自检打的是同一段代码）。
+    /// </summary>
+    /// <param name="cancelled"><c>Parallel.ForEach</c> 是否抛了 <see cref="OperationCanceledException"/>。</param>
+    /// <param name="round">这一轮独占的取消标志。</param>
+    private static bool IsRoundCancelled(bool cancelled, ScanCancelFlag round) => cancelled || round.IsMarked;
+
+    /// <summary>
+    /// 这一轮是不是**已经过期**（token 被取消，或者代数已经被换掉）。
+    ///
+    /// ★ NEW-01 补完（v1.7.98）：这一条以前在六个地方各写一遍
+    /// （<c>token.IsCancellationRequested || generation != Volatile.Read(ref _generation)</c>），
+    /// 而其中只有两处（循环顶、<c>MarkDirtyAndRescan</c> 排队前）判了代次 ——
+    /// <c>ScanRoot</c> 里"枚举回来之后"和"逐条 entry"这两处只判 token，
+    /// 于是被取消的上一轮能把批次 Flush 进**新一轮**的索引（重建后同一文件搜出两条）。
+    ///
+    /// 收敛成一处之后自检打的就是这段真实生产代码（不是复制的逻辑）。
+    /// </summary>
+    /// <param name="token">这一轮自己的取消令牌。</param>
+    /// <param name="generation">这一轮自己的代数（由 <c>ClaimWorkerSlot</c> 唯一自增）。</param>
+    private static bool IsRoundStale(CancellationToken token, int generation)
+        => token.IsCancellationRequested || generation != Volatile.Read(ref _generation);
+
+    /// <summary>
+    /// 每轮全量重建开始时把扫描计数器清零。
+    ///
+    /// ★ v1.7.97 这里还要复位进程级的 <c>_scanCancelled</c>（它以前只写 1、从不写 0，
+    /// 于是任何一次被取消的扫描之后**此后每一轮重建**都会在读标志那一行立刻 return）。
+    /// ★ v1.7.98（NEW-01）改成 <see cref="ScanCancelFlag"/> 之后**这里不需要复位任何东西**：
+    /// 新的一轮在 <see cref="NewScanRound"/> 里拿到的是一个全新对象，天然是干净的。
+    /// 反过来，这里也**不能**再去碰上一轮的标志 —— 那正是跨代污染的入口。
+    /// </summary>
+    private static void ResetScanCounters()
+    {
+        Interlocked.Exchange(ref _scanFiles, 0);
+        Interlocked.Exchange(ref _scanDirs, 0);
+        Interlocked.Exchange(ref _enumMs, 0);
+        Interlocked.Exchange(ref _flushMs, 0);
+        Interlocked.Exchange(ref _makeDocTicks, 0);
+    }
 
     private static void Worker(string[] roots, int generation)
     {
@@ -564,7 +827,13 @@ internal static class QbarIndex
             {
                 var tokenEarly = Volatile.Read(ref _cts)?.Token ?? CancellationToken.None;
                 for (int i = 0; i < 150 && !tokenEarly.IsCancellationRequested; i++) Thread.Sleep(100);
-                if (tokenEarly.IsCancellationRequested) { Volatile.Write(ref _starting, 0); return; }
+                if (tokenEarly.IsCancellationRequested)
+                {
+                    /* ★ NEW-03：以前这里无条件清 _starting —— 槽位已经换主时会抹掉新 worker 的。
+                     * 现在按归属判（槽位还是我的就交给 finally）。 */
+                    ReleaseStartingIfOrphaned(generation);
+                    return;
+                }
             }
 
             var token = Volatile.Read(ref _cts)?.Token ?? CancellationToken.None;
@@ -596,7 +865,8 @@ internal static class QbarIndex
             {
                 _status = "索引打开失败";
                 _problem = TantivyApi.LastError;
-                Volatile.Write(ref _starting, 0);
+                /* ★ NEW-03：同 boot delay 出口，按归属放 _starting。 */
+                ReleaseStartingIfOrphaned(generation);
                 return;
             }
 
@@ -638,7 +908,7 @@ internal static class QbarIndex
                  * 等于"第一次搜文件 47 秒没结果"。先就绪再 diff 的代价只是
                  * 这几十秒里"刚新增的文件"可能还没进索引，而 watcher 已经挂在
                  * 用户目录上，新增会实时补进来；离线期间漏掉的那些由后台 diff 补。 */
-                StartWatchers(roots, token);
+                StartWatchers(roots, token, generation);
                 LoadStats("沿用已建好的索引");
 
                 var diffToken = token;
@@ -656,7 +926,7 @@ internal static class QbarIndex
                          * 会直接毁掉手感。 */
                         for (int i = 0; i < 60 && !diffToken.IsCancellationRequested; i++)
                             Thread.Sleep(1000);
-                        if (!diffToken.IsCancellationRequested) CalibrateFromStamps(diffToken);
+                        if (!diffToken.IsCancellationRequested) CalibrateFromStamps(diffToken, generation);
                     }
                     catch (OperationCanceledException) { }
                     catch (Exception ex) { CoreLog.Swallow(ex, "后台快照 diff"); }
@@ -686,11 +956,11 @@ internal static class QbarIndex
              * 枚举本身是 I/O 等待，串行扫等于把 CPU 和磁盘都晾着。
              * 4 路并行在机械盘上也不会抖 —— 瓶颈是目录项数量，不是随机寻道。 */
             var completedBag = new System.Collections.Concurrent.ConcurrentBag<string>();
-            Interlocked.Exchange(ref _scanFiles, 0);
-            Interlocked.Exchange(ref _scanDirs, 0);
-            Interlocked.Exchange(ref _enumMs, 0);
-            Interlocked.Exchange(ref _flushMs, 0);
-            Interlocked.Exchange(ref _makeDocTicks, 0);
+            ResetScanCounters();
+            /* ★ NEW-01（v1.7.98）：这一轮**独占**的取消标志。
+             * lambda 写点与下面的读点拿的是同一个对象；上一轮被取消的 worker 的 lambda
+             * 手里是上一轮那个对象，迟到的写落不到这里。 */
+            ScanCancelFlag round = NewScanRound();
             DropStampSink();
             EnsureStampSink();
             var indexWatch = Stopwatch.StartNew();
@@ -727,8 +997,7 @@ internal static class QbarIndex
                         bool ok = ScanRoot(root, ref f, ref d, token, generation);
                         Interlocked.Add(ref _scanFiles, f);
                         Interlocked.Add(ref _scanDirs, d);
-                        if (ok) completedBag.Add(root);
-                        else Volatile.Write(ref _scanCancelled, 1);
+                        RecordScanRootResult(round, root, ok, completedBag);
                     }
                     finally { Thread.CurrentThread.Priority = prio; }
                 });
@@ -738,9 +1007,39 @@ internal static class QbarIndex
                 cancelled = true;
             }
 
-            if (cancelled || Volatile.Read(ref _scanCancelled) == 1)
+            if (IsRoundCancelled(cancelled, round))
+            {
+                /* 这一轮被取消：_started / _starting 由下面的 finally 统一放掉
+                 * （以前这条出口两个都不放，索引从此再也唤不醒）。
+                 * ★ NEW-03（v1.7.98）：finally 走的是 ReleaseWorkerSlot，它按
+                 * _startedGeneration 判归属 —— 槽位一旦换主（或被 RequestRebuild / Stop
+                 * 清成 0）就整段 return，_starting 会漏在这里。所以这条出口自己补一刀，
+                 * 但必须带归属判据（见 ReleaseStartingIfOrphaned）：槽位已经有新 worker
+                 * 接手时不能抹掉人家的 _starting。 */
+                Volatile.Write(ref _building, 0);
+                ReleaseStartingIfOrphaned(generation);
+                return;
+            }
+
+            /* ★ R2-03（v1.7.98）：记账污染的最后一道窗口。
+             *
+             * 上面 IsRoundCancelled 判的是"这一轮有没有根没扫完"，它**不直接判代次**。
+             * 于是存在这样一个窗口：最后一个 lambda 刚返回（round 没被标记）、
+             * 走到这里之前，generation 被换掉了 —— 下面却照样 Flush(force:true)、
+             * 写 state.json、把 _doneGeneration 写成**过期值**。
+             * IsRebuildDone(新 generation) 于是恒假：用户点了重建，索引确实建完了，
+             * 按钮却一直转。
+             *
+             * 这是**记账污染**而非数据污染（Flush 写的是这一轮自己扫出来的批次，
+             * 不含上一轮的），但症状一样难看，所以照被取消出口同样收尾。
+             *
+             * 判据必须显式写，不能靠"改 generation 的路径都会先 Cancel token"
+             * 这条隐式约束兜底 —— CalibrateFromStamps 已经被挪进 Task.Run 过了，
+             * 那正是"有人会这么改"的先例。 */
+            if (IsRoundStale(token, generation))
             {
                 Volatile.Write(ref _building, 0);
+                ReleaseStartingIfOrphaned(generation);
                 return;
             }
 
@@ -773,7 +1072,7 @@ internal static class QbarIndex
             DropStampSink();
             Volatile.Write(ref _building, 0);
             DeleteLegacySnapshot();
-            StartWatchers(roots, token);
+            StartWatchers(roots, token, generation);
             /* 到这里这一轮**全量**建索引才算真的建完（v1.7.13）：
              * 「重建索引」按钮等的就是这一行，而不是 `_ready` 那个缓存事实。 */
             Volatile.Write(ref _doneGeneration, generation);
@@ -793,6 +1092,23 @@ internal static class QbarIndex
             CoreLog.Error("建立文件索引失败", ex);
             _status = "索引建立失败";
             _problem = ex.Message;
+        }
+        finally
+        {
+            /* ★ G-02：worker 的**每一个**出口都要把槽位放掉（v1.7.97）。
+             *
+             * 以前这里没有 finally，而失败/取消出口有 6 个（:567 boot delay 被取消、
+             * :599 / :624 索引打开失败、:741 扫描被取消、以及两个 catch）——
+             * 它们全都只复位 _starting、不复位 _started。后果三级放大：
+             *   ① EnsureAwake 的 `if (_started == 1) return;` 永远命中 → 索引再也唤不醒；
+             *   ② Query 里每个按键都在后台查询线程上 WaitReady(4500) 白等 4.5 秒再返回空；
+             *   ③ Delete / Upsert 的休眠闸门（`_lazy && _started == 0`）永久失效。
+             *
+             * 判据必须带 generation：成功路径以 CalibrateLoop(generation, token) 收尾，
+             * 它**阻塞到 token 取消或 generation 变化**，这期间 _started 必须保持 1
+             * （"已经有一个 worker 在跑"）。无条件 finally 会把成功路径也废掉。
+             * ReleaseWorkerSlot 内部按 _startedGeneration 判归属，两种情况都覆盖。 */
+            ReleaseWorkerSlot(generation);
         }
     }
 
@@ -887,7 +1203,7 @@ internal static class QbarIndex
 
         while (stack.Count > 0)
         {
-            if (token.IsCancellationRequested || generation != Volatile.Read(ref _generation)) return false;
+            if (IsRoundStale(token, generation)) return false;
 
             (string dir, int depth, long dirMtime) = stack.Pop();
 
@@ -902,13 +1218,30 @@ internal static class QbarIndex
             finally { AddMs(ref _enumMs, enumWatch.ElapsedMilliseconds); }
             if (children == null) continue;
 
+            /* ★ NEW-01 补完（v1.7.98）：枚举**回来之后**必须再核一次代次。
+             * EnumerateInfos 是一次不可中断的调用，在大目录上能阻塞几秒到几十秒 ——
+             * 这段时间里用户完全可能点「重建索引」把这一轮取消并换主。
+             * 循环顶上那道检查只在"弹出下一个目录之前"生效，于是被取消的这一轮
+             * 会在新一轮已经开始（甚至已经 TryClearIndex 完）之后继续往下走，
+             * 把上一轮的批次 FlushBatch 进**新一轮的索引**里 ——
+             * 症状是重建后同一个文件搜出两条。 */
+            if (IsRoundStale(token, generation)) return false;
+
             /* 目录快照：只记"真的枚举过、且 children > 0"的目录（空目录的 mtime 变化
              * 对索引没有意义 —— 它下面没有任何条目要补）。 */
             NoteStamp(dir, dirMtime, children.Count);
 
             foreach (FileSystemInfo entry in children)
             {
-                if (token.IsCancellationRequested) return false;
+                /* ★ NEW-01 补完（v1.7.98）：这一道也必须看代次，不能只看 token。
+                 * 一个目录里可能有几十万条 entry，这一趟 foreach 本身就要跑几百毫秒到
+                 * 几秒（每 512 条还要 FlushBatchTimed 一次、pacer 每 256 条最多睡 40 ms）。
+                 * 只判 token 的话，用户在 foreach 中途点「重建索引」换主之后，这一轮
+                 * 还会把剩下的批次一批批 FlushBatch 进**新一轮**的索引 ——
+                 * 症状同样是"重建后同一个文件搜出两条"。
+                 * 代价：多一次 Volatile.Read（x86 上就是一条 mov），相对后面的
+                 * MakeDoc 分配 + 属性读取可以忽略。 */
+                if (IsRoundStale(token, generation)) return false;
 
                 string path = entry.FullName;
                 bool isDir;
@@ -969,18 +1302,16 @@ internal static class QbarIndex
         /* 这里**不强制 commit**：多根并行扫的时候每个根强制提交一次，
          * 就是 9 个段 + 9 次合并，合并本身比写还贵。提交交给 "5000 条 / 2 秒"
          * 的常规节奏，最后全部扫完再统一提交一次。 */
+
+        /* ★ NEW-01 补完（v1.7.98）：这一刀是这条链上最后一处缺口。
+         * while 循环只在"弹出下一个目录之前"判代次，所以它正常退出（栈空）之后、
+         * 走到这里之前，代数仍然可能已经被换掉。Flush 会把上一轮残留的批次提交进
+         * 新一轮的索引。返回 false 与被取消等价：Worker 那一侧会记成"这一轮作废"
+         * 并走干净的收尾（见 RecordScanRootResult / IsRoundCancelled）。 */
+        if (IsRoundStale(token, generation)) return false;
+
         Flush(force: false);
         return true;
-    }
-
-    /// <summary>扫一个根并把统计合到全局计数上（供并行扫多个根用）。</summary>
-    private static bool ScanRootParallel(string root, CancellationToken token, int generation)
-    {
-        long files = 0, dirs = 0;
-        bool ok = ScanRoot(root, ref files, ref dirs, token, generation);
-        Interlocked.Add(ref _scanFiles, files);
-        Interlocked.Add(ref _scanDirs, dirs);
-        return ok;
     }
 
     private static void FlushBatchTimed(List<IndexDoc> batch, bool idempotent)
@@ -1541,7 +1872,7 @@ internal static class QbarIndex
 
     // ─────────────────────────── 校准 / watcher ───────────────────────────
 
-    private static void StartWatchers(string[] roots, CancellationToken token)
+    private static void StartWatchers(string[] roots, CancellationToken token, int generation)
     {
         try
         {
@@ -1593,7 +1924,15 @@ internal static class QbarIndex
             if (hasDriveRoot)
                 CoreLog.Info($"索引监视：盘根不整盘挂监视，改挂 {final.Count} 个用户目录（其余靠 6 小时校准兜底）");
 
-            QbarIndexWatcher.Start(final.ToArray(), token, OnWatcherBatch, MarkDirtyAndRescan);
+            /* ★ G-04：onDirty 必须捕获**本轮自己的** token 与 generation（v1.7.97）。
+             *
+             * 以前 MarkDirtyAndRescan 是直接传方法组进去的，它在真正跑起来之后才去读
+             * `Volatile.Read(ref _cts)` —— 重建期间 StartCore 已经换过 _cts，于是
+             * "上一轮遗留的脏目录重扫"会拿着**新一轮**的 token 继续 Flush(force:true)，
+             * 与 TryClearIndex 删段文件并发 → 留下一份 meta 引用已删段文件的半删目录。
+             * 在闭包里捕获就锁死了"这一趟重扫属于哪一轮"。 */
+            QbarIndexWatcher.Start(final.ToArray(), token, OnWatcherBatch,
+                root => MarkDirtyAndRescan(root, token, generation));
         }
         catch (Exception ex)
         {
@@ -1648,7 +1987,7 @@ internal static class QbarIndex
         return Volatile.Read(ref _rescanActive) == 0;
     }
 
-    private static void MarkDirtyAndRescan(string root)
+    private static void MarkDirtyAndRescan(string root, CancellationToken token, int generation)
     {
         try
         {
@@ -1657,12 +1996,21 @@ internal static class QbarIndex
             {
                 try
                 {
+                    /* ★ G-04：用**本轮自己的** token / generation，不用最新的 _cts（v1.7.97）。
+                     *
+                     * 这一趟重扫是 watcher 在"上一轮"里排进来的。重建一开始，StartCore 就换了
+                     * _cts 并自增 _generation —— 如果这里读最新的 _cts，就会拿着新一轮的 token
+                     * 继续往正在被 TryClearIndex 清空的目录里 Flush(force:true)。
+                     * 现在两处都判：排队时已经过期就直接放弃，扫完再判一次（扫描期间可能刚好
+                     * 被取消），绝不在新一轮的索引上提交上一轮的数据。 */
+                    if (IsRoundStale(token, generation)) return;
+
                     _status = "目录变更过多，正在重扫：" + root;
                     long files = 0, dirs = 0;
-                    var token = Volatile.Read(ref _cts)?.Token ?? CancellationToken.None;
                     /* 索引里已经有这个根的内容了：必须走幂等路径（先删后加），
                      * 否则一次重扫就把整棵子树写成两份 —— 这正是"每个文件都被重复写一遍"的来源。 */
-                    ScanRoot(root, ref files, ref dirs, token, Volatile.Read(ref _generation), idempotent: true);
+                    ScanRoot(root, ref files, ref dirs, token, generation, idempotent: true);
+                    if (IsRoundStale(token, generation)) return;
                     Flush(force: true);
                     Volatile.Write(ref _ready, 1);
                     SetStatusFromCounts("索引已就绪");
@@ -1678,10 +2026,14 @@ internal static class QbarIndex
     {
         try
         {
-            while (!token.IsCancellationRequested && generation == Volatile.Read(ref _generation))
+            /* 这两处以前是 `!token.IsCancellationRequested && generation == Volatile.Read(ref _generation)`
+             * 与裸的 `token.IsCancellationRequested` —— 与 IsRoundStale 是同一个判据的两种写法，
+             * 收敛过来（★ R2-01）：WaitOne 睡的是 6 小时，这期间代数完全可能被换掉，
+             * 醒来只判 token 的话会白跑一趟 Calibrate（好在 Calibrate 自己入口也判）。 */
+            while (!IsRoundStale(token, generation))
             {
                 if (token.WaitHandle.WaitOne(CalibrateInterval)) return;
-                if (token.IsCancellationRequested) return;
+                if (IsRoundStale(token, generation)) return;
                 Calibrate(token, generation);
             }
         }
@@ -1704,17 +2056,36 @@ internal static class QbarIndex
         {
             foreach (string root in _roots)
             {
-                if (token.IsCancellationRequested || generation != Volatile.Read(ref _generation)) break;
-                changed += ScanRootForCalibration(root, token);
+                if (IsRoundStale(token, generation)) break;
+                changed += ScanRootForCalibration(root, token, generation);
             }
-            if (changed > 0) RefreshCounters(commit: true);
+            /* ★ R2-04（v1.7.98）：收尾的 RefreshCounters 之前也补一刀。
+             *
+             * 上面那道 break 只保护"下一个根"，管不到这里。
+             *
+             * 定级 P4 而不是 P3：RefreshCounters（:1799）**不写索引** —— 只读
+             * TantivyApi.Stats() 刷四个计数器 + MaybeSuggestCompact 最多弹一次提示
+             * （有 _compactHintShown 单飞）。所以过期时的后果上限只有两条：
+             *   ① 读一次**当前**索引的真实 stats（不是脏值，Stats() 是现读的）；
+             *   ② 可能提前消耗掉那一次性的压缩提示机会。
+             * 没有数据污染，不阻塞发布 —— 但补上它顺手还躲开一件事：
+             * 过期时 Stats() 可能正好撞上新一轮的 TantivyApi.Close()/TryClearIndex()，
+             * 那是一次没有 WriteGate 保护的原生调用。 */
+            if (changed > 0 && !IsRoundStale(token, generation)) RefreshCounters(commit: true);
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "校准索引"); }
         return changed;
     }
 
     /// <summary>校准用的一轮扫描：枚举整棵树，每攒够一批就走 <see cref="ApplyUpsert"/>。</summary>
-    private static int ScanRootForCalibration(string root, CancellationToken token)
+    /// <param name="generation">
+    /// 这一轮校准所属的代数（★ R2-01 / v1.7.98）。
+    /// 以前这个签名里没有 generation，于是整棵树扫下来只判 token ——
+    /// 校准一趟能跑几十秒到几分钟，这期间代数完全可能被换掉
+    /// （<see cref="ClaimWorkerSlot"/> 是唯一自增点），而 <see cref="ApplyUpsert"/>
+    /// 会把上一轮的条目写进**新一轮**的索引里。
+    /// </param>
+    private static int ScanRootForCalibration(string root, CancellationToken token, int generation)
     {
         int changed = 0;
         var pacer = new ScanPacer();
@@ -1726,13 +2097,13 @@ internal static class QbarIndex
         var batch = new List<string>(5000);
         while (stack.Count > 0)
         {
-            if (token.IsCancellationRequested) break;
+            if (IsRoundStale(token, generation)) break;
             string dir = stack.Pop();
             var children = EnumerateInfos(dir);
             if (children == null) continue;
             foreach (FileSystemInfo entry in children)
             {
-                if (token.IsCancellationRequested) break;
+                if (IsRoundStale(token, generation)) break;
                 string path = entry.FullName;
                 bool isDir;
                 try { isDir = (entry.Attributes & FileAttributes.Directory) != 0; }
@@ -1753,6 +2124,10 @@ internal static class QbarIndex
                 }
             }
         }
+        /* ★ R2-01：收尾这一批同样不许跨代写。
+         * 上面两道 break 只管"别再往下扫"，管不到这里已经攒下的那 5000 条 ——
+         * 与 <see cref="ScanRoot"/> 在 <c>Flush(force:false)</c> 之前那一刀同理。 */
+        if (IsRoundStale(token, generation)) return changed;
         if (batch.Count > 0) changed += ApplyUpsert(batch);
         return changed;
     }
@@ -1884,12 +2259,28 @@ internal static class QbarIndex
     /// 返回补进去的路径条数。
     /// </summary>
     internal static int CalibrateFromStamps(CancellationToken token)
+        => CalibrateFromStamps(token, Volatile.Read(ref _generation));
+
+    /// <summary>
+    /// 同上，但显式带上"这一轮"的 generation。
+    ///
+    /// ★ G-04：整根重扫（<see cref="MarkDirtyAndRescan"/>）必须知道自己属于哪一轮（v1.7.97）。
+    /// 生产路径由 <see cref="Worker"/> 的后台 diff 传入它自己那一轮的 generation；
+    /// 自检那个不带 generation 的重载取当前值（自检里 generation 不会变）。
+    /// </summary>
+    internal static int CalibrateFromStamps(CancellationToken token, int generation)
     {
         int changed = 0;
         var watch = Stopwatch.StartNew();
         int scanned = 0;
         try
         {
+            /* ★ R2-01（v1.7.98）：进来先判一次代次。
+             * 这个方法会被 Worker 那个 fire-and-forget 的 Task.Run 调用（先睡 60 秒再跑），
+             * 睡醒的时候这一轮**很可能已经换主了**。以前这里完全没有判据，
+             * 于是旧那一轮会对着新一轮的索引做 17 万目录的 diff + upsert。 */
+            if (IsRoundStale(token, generation)) return 0;
+
             DirStampFile? file = ReadDirStamps();
             if (file == null || file.Dirs.Count == 0)
             {
@@ -1931,6 +2322,12 @@ internal static class QbarIndex
             {
                 Parallel.ForEach(file.Dirs, opts, pair =>
                 {
+                    /* ★ R2-01（v1.7.98）：`opts.CancellationToken` 只挡"新迭代启动"，
+                     * 已经在跑的 lambda 会跑完 —— 与 NEW-01 里 Worker 那条
+                     * `Parallel.ForEach` 完全是同一个坑。17 万个目录、4 路并行，
+                     * 足够把一次换主整个吞掉。 */
+                    if (IsRoundStale(token, generation)) return;
+
                     /* 自己的数据目录**整个不参与 diff**。
                      *
                      * 这是那条自激回路的最后一环：`InputPlus Data` 下面是
@@ -1984,7 +2381,7 @@ internal static class QbarIndex
             int expanded = 0;
             while (work.Count > 0 && expanded < MaxStampDiffDirs)
             {
-                if (token.IsCancellationRequested) break;
+                if (IsRoundStale(token, generation)) break;
                 string dir = work.Pop();
                 if (!seen.Add(dir)) continue;
                 expanded++;
@@ -2017,10 +2414,18 @@ internal static class QbarIndex
             foreach (string root in rescanRoots)
             {
                 CoreLog.Warn("快照里的目录已不存在，整根重扫：" + root);
-                MarkDirtyAndRescan(root);
+                MarkDirtyAndRescan(root, token, generation);
                 changed++;
             }
 
+            /* ★ R2-01（v1.7.98）：这一刀是这条链上最后一处缺口。
+             * WriteDirStamps 会把整份目录快照落盘 —— 上面那些 break 只管"别再往下扫"，
+             * 管不到这里已经攒下的结果。过期就不落盘，但 sink 仍然必须放掉。 */
+            if (IsRoundStale(token, generation))
+            {
+                DropStampSink();
+                return changed;
+            }
             if (expanded > 0 || rescanRoots.Count > 0) WriteDirStamps(roots);
             DropStampSink();
             watch.Stop();
@@ -2189,6 +2594,25 @@ internal static class QbarIndex
     /// <summary>自检专用：把当前索引从全局状态里摘掉（下一次再用要重新 Open）。</summary>
     internal static void ResetForTest()
     {
+        /* 生命周期那一本账走 Gate：_started / _startedGeneration / _starting 与
+         * ClaimWorkerSlot / ReleaseWorkerSlot 互斥，才不会和"正在收尾的 worker"打架。
+         * 两把锁**不嵌套**（先 Gate 后 WriteGate，各自独立的一段），避免与
+         * TryClearIndex（只持 WriteGate）形成交叉。 */
+        lock (Gate)
+        {
+            _startedGeneration = 0;
+            Interlocked.Exchange(ref _started, 0);
+            Interlocked.Exchange(ref _starting, 0);
+            Interlocked.Exchange(ref _building, 0);
+            /* v1.7.13 的两本账也要清：不清的话，自检里"重建"那一轮会看到
+             * 上一轮留下的 doneGeneration，于是第一拍就判"建完了"。 */
+            Interlocked.Exchange(ref _doneGeneration, 0);
+            Interlocked.Exchange(ref _forceRebuild, 0);
+            /* ★ NEW-01（v1.7.98）：这里以前还要清进程级的 _scanCancelled。
+             * 现在取消标志改成每轮一个 ScanCancelFlag 对象，自检之间不存在共享状态，
+             * 也就没有什么脏标记需要清 —— 反而是"在这里清上一轮的标志"这件事本身
+             * 才是跨代污染的入口。 */
+        }
         lock (WriteGate)
         {
             TantivyApi.Close();
@@ -2196,15 +2620,132 @@ internal static class QbarIndex
             Interlocked.Exchange(ref _docs, 0);
             Interlocked.Exchange(ref _files, 0);
             Interlocked.Exchange(ref _dirs, 0);
-            Interlocked.Exchange(ref _started, 0);
             _status = "未建立";
             _roots = Array.Empty<string>();
-            /* v1.7.13 的两本账也要清：不清的话，自检里"重建"那一轮会看到
-             * 上一轮留下的 doneGeneration，于是第一拍就判"建完了"。 */
-            Interlocked.Exchange(ref _doneGeneration, 0);
-            Interlocked.Exchange(ref _forceRebuild, 0);
         }
     }
+
+    // ── 自检专用 seam（只包**真实**字段与**真实**方法，不复制逻辑）──────────────
+    //
+    // 为什么需要它们：G-01 / G-02 / G-03 全是"状态标志不复位 / 记账口径不一致"类缺陷，
+    // 而自检不能真起一个扫全盘的 worker（40 秒满核）。所以这里暴露的每一个 seam 要么
+    // 直接读写真实字段，要么直接调用 Worker / RequestRebuild 真正执行的那个方法 ——
+    // 断言打的是生产代码本身，不是它的副本。
+
+    /// <summary>
+    /// 自检专用：开一轮新的全量扫描 —— 打的就是 <see cref="Worker"/> 里真正执行的那句
+    /// <see cref="NewScanRound"/>。
+    /// </summary>
+    internal static ScanCancelFlag NewScanRoundForTest() => NewScanRound();
+
+    /// <summary>
+    /// 自检专用：模拟"某个根扫完了 / 没扫完" —— 打的就是 lambda 里真正执行的那句
+    /// <see cref="RecordScanRootResult"/>（<c>ScanRoot</c> 返回 false 的那个迟到写点）。
+    /// </summary>
+    internal static void RecordScanRootResultForTest(
+        ScanCancelFlag round,
+        string root,
+        bool ok,
+        System.Collections.Concurrent.ConcurrentBag<string> completedBag)
+        => RecordScanRootResult(round, root, ok, completedBag);
+
+    /// <summary>
+    /// 自检专用：这一轮要不要作废 —— 打的就是 <see cref="Worker"/> 里真正执行的那句
+    /// <see cref="IsRoundCancelled"/>。
+    /// </summary>
+    internal static bool IsRoundCancelledForTest(bool cancelled, ScanCancelFlag round)
+        => IsRoundCancelled(cancelled, round);
+
+    /// <summary>
+    /// 自检专用：这一轮是不是已经过期 —— 打的就是 <see cref="ScanRoot"/> /
+    /// <see cref="MarkDirtyAndRescan"/> / <see cref="Calibrate"/> 里真正执行的那句
+    /// <see cref="IsRoundStale"/>。
+    ///
+    /// <paramref name="generation"/> 由调用方显式传，自检拿它和**当前真实**的
+    /// <c>_generation</c> 比 —— 这样既能造出"同代（不过期）"，也能造出
+    /// "换主了（过期）"，而不用真的去起一轮重建。
+    /// </summary>
+    internal static bool IsRoundStaleForTest(CancellationToken token, int generation)
+        => IsRoundStale(token, generation);
+
+    /// <summary>自检专用：当前真实的代数（<c>ClaimWorkerSlot</c> 是唯一自增点）。</summary>
+    internal static int CurrentGenerationForTest => Volatile.Read(ref _generation);
+
+    /// <summary>
+    /// 自检专用：跑一遍 Worker 每轮全量重建开始时**真正执行**的那段复位
+    /// （<see cref="ResetScanCounters"/>），返回复位之后 <paramref name="round"/> 的标志**是否还在**。
+    ///
+    /// 期望是 <c>true</c>：复位计数器这件事**不允许**碰任何一轮的取消标志 ——
+    /// v1.7.97 的实现正是靠"在这里复位进程级标志"来修 G-01 的，而那个复位恰恰是
+    /// NEW-01 跨代污染的入口（老 lambda 的迟到写落在复位之后）。
+    /// </summary>
+    internal static bool ResetScanCountersKeepsRoundFlagForTest(ScanCancelFlag round)
+    {
+        ResetScanCounters();
+        return round.IsMarked;
+    }
+
+    /// <summary>
+    /// 自检专用：<see cref="ReleaseStartingIfOrphaned"/> 的直调（<see cref="Worker"/> 的
+    /// "这一轮被取消"出口与 <see cref="StartCore"/> 的 catch 走的就是它）。
+    /// </summary>
+    internal static void ReleaseStartingIfOrphanedForTest(int generation)
+        => ReleaseStartingIfOrphaned(generation);
+
+    /// <summary>自检专用：<c>_starting</c> 当前是否为 1（EnsureAwake 的唤醒闸门）。</summary>
+    internal static bool StartingForTest => Volatile.Read(ref _starting) == 1;
+
+    /// <summary>自检专用：让某个 generation 的 worker 占住槽位（等价于 ClaimWorkerSlot 的记账结果）。</summary>
+    internal static void ClaimWorkerSlotForTest(int generation)
+    {
+        lock (Gate)
+        {
+            _generation = generation;
+            _startedGeneration = generation;
+            Interlocked.Exchange(ref _started, 1);
+            Volatile.Write(ref _starting, 1);
+        }
+    }
+
+    /// <summary>自检专用：worker 收尾**真正走的那段**（<see cref="Worker"/> 的 finally 就是它）。</summary>
+    internal static void ReleaseWorkerSlotForTest(int generation) => ReleaseWorkerSlot(generation);
+
+    /// <summary>
+    /// 自检专用：打**真正的** <see cref="ClaimWorkerSlot"/>（★ R2-02）。
+    ///
+    /// 上面那个 <see cref="ClaimWorkerSlotForTest"/> 是手工记账、**完全不碰 <c>_cts</c>**，
+    /// 验不了"换主时旧 CTS 必须先取消"这一条 —— 那句只在真方法里。
+    /// </summary>
+    internal static int ClaimWorkerSlotRealForTest() => ClaimWorkerSlot();
+
+    /// <summary>自检专用：当前这一轮的 token（<c>_cts</c> 的那个）。</summary>
+    internal static CancellationToken CurrentTokenForTest
+        => Volatile.Read(ref _cts)?.Token ?? CancellationToken.None;
+
+    /// <summary>
+    /// 自检专用：「点了重建」**真正走的那段**（<see cref="RequestRebuildCore"/> 的第一步）。
+    /// 它把槽位清成 0 但**不碰 <c>_starting</c>** —— 这正是 NEW-03 的现场。
+    /// </summary>
+    internal static void AbandonWorkerSlotForTest() => CancelAndAbandonWorkerSlot();
+
+    /// <summary>自检专用：槽位是否被占（<c>_started</c>）。</summary>
+    internal static bool WorkerSlotHeldForTest => Volatile.Read(ref _started) == 1;
+
+    /// <summary>自检专用：当前占着槽位的 generation（0 = 空）。</summary>
+    internal static int WorkerSlotGenerationForTest
+    {
+        get { lock (Gate) return _startedGeneration; }
+    }
+
+    /// <summary>
+    /// 自检专用：按 <see cref="RequestRebuild"/> 的**真实记账**起一轮重建
+    /// （放槽位 + <see cref="ClaimWorkerSlot"/>），但不删 state.json、不起 Worker 线程。
+    /// </summary>
+    internal static int RequestRebuildForTest() => RequestRebuildCore(dryRun: true);
+
+    /// <summary>自检专用：Worker 走到"这一轮全量建完了"那一行时真正执行的那句。</summary>
+    internal static void MarkRebuildDoneForTest(int generation)
+        => Volatile.Write(ref _doneGeneration, generation);
 
     // ─────────────────────────── 落盘状态 ───────────────────────────
 
@@ -2260,21 +2801,40 @@ internal static class QbarIndex
 
     private static void TryClearIndex() => TryClearIndex(IndexDir);
 
+    /// <summary>
+    /// 清空索引目录（删掉所有段文件与子目录）。
+    ///
+    /// ★ G-04：**删段文件必须持 <see cref="WriteGate"/>**（v1.7.97）。
+    ///
+    /// 以前这里裸删，而同一时刻可能有别的线程正持着 WriteGate 提交：
+    ///   · watcher 线程 —— <c>QbarIndexWatcher.Watcher.Stop()</c> 只 <c>Join(500)</c>，
+    ///     超时后线程**可能还在跑** <c>Flush()</c> → <c>OnWatcherBatch</c> → 提交；
+    ///   · 后台整根重扫（<see cref="MarkDirtyAndRescan"/>）—— 它在**线程池**上跑并
+    ///     <c>Flush(force:true)</c>，StopAll 根本等不到它。
+    /// 提交与删除并发会留下一份"meta 仍引用已删段文件"的半删目录，下一个进程打开直接
+    /// <c>FileDoesNotExist("*.term")</c>。持锁之后删除与所有写入/提交严格串行。
+    ///
+    /// 调用方都**没有**已经持有 WriteGate（Worker :618 与 OpenIndexWithRecovery），
+    /// 所以这里直接加锁不会重入。
+    /// </summary>
     private static void TryClearIndex(string dir)
     {
-        try
+        lock (WriteGate)
         {
-            if (!Directory.Exists(dir)) { Directory.CreateDirectory(dir); return; }
-            foreach (string file in Directory.EnumerateFiles(dir))
+            try
             {
-                try { File.Delete(file); } catch { }
+                if (!Directory.Exists(dir)) { Directory.CreateDirectory(dir); return; }
+                foreach (string file in Directory.EnumerateFiles(dir))
+                {
+                    try { File.Delete(file); } catch { }
+                }
+                foreach (string sub in Directory.EnumerateDirectories(dir))
+                {
+                    try { Directory.Delete(sub, true); } catch { }
+                }
             }
-            foreach (string sub in Directory.EnumerateDirectories(dir))
-            {
-                try { Directory.Delete(sub, true); } catch { }
-            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "清空索引目录"); }
         }
-        catch (Exception ex) { CoreLog.Swallow(ex, "清空索引目录"); }
     }
 
     /// <summary>老的 names.bin / dirs.bin 快照挪走：迁移完成后它没有任何用途，留着只会误导。</summary>

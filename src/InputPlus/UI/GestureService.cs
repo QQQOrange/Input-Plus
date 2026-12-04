@@ -395,6 +395,53 @@ public sealed partial class GestureService : IDisposable
     /// <summary>是否正在等用户画一笔（设置页的「录制」按钮）。</summary>
     public bool IsRecording { get; private set; }
 
+    /// <summary>
+    /// 手势被识别（命中）时触发，参数是命中的那一条。
+    ///
+    /// 只在真正命中时触发 —— 没成笔（那是一次点击）和画了但没认出来都不触发。
+    /// 引导页用它给「试一试」打勾。**订阅方必须自己切回界面线程**：
+    /// 这个事件是从钩子/轮询线程上来的。
+    /// </summary>
+    public event Action<MouseGesture>? GestureRecognized;
+
+    /// <summary>
+    /// 「练习模式」：照常识别、照常画轨迹和名称框，但**一个动作都不发**。
+    ///
+    /// 引导页开着它。理由是内置手势里右键 ↓← 同时绑着「退出」(alt+f4) 和
+    /// 「强制退出」(killApp) —— 引导页让用户"按住右键画 ↓← 试试"，如果照常执行，
+    /// 用户这一笔就把引导页自己关掉（或者把进程带走），等于当场演示了那个缺陷。
+    /// 所以练习模式下只报「认出来了」。
+    ///
+    /// 钩子线程读、界面线程写，所以走 volatile 字段。
+    /// </summary>
+    private volatile bool _practiceMode;
+
+    /// <summary>练习模式开关，见 <see cref="_practiceMode"/>。</summary>
+    public bool PracticeMode
+    {
+        get => _practiceMode;
+        set => _practiceMode = value;
+    }
+
+    /// <summary>把「认出来了」报给订阅方；订阅方抛异常不许影响手势主流程。</summary>
+    private void RaiseGestureRecognized(MouseGesture g)
+    {
+        Action<MouseGesture>? handler = GestureRecognized;
+        if (handler == null) return;
+        try { handler(g); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "手势识别回调"); }
+    }
+
+    /// <summary>
+    /// 练习模式那道闸：这一笔要不要真的发动作。
+    ///
+    /// 抽成静态纯函数是为了自检能直接断言它 —— <see cref="GestureService"/> 的
+    /// 构造函数会装钩子，自检里不能真建一个；而 <see cref="Execute"/> 本身又会
+    /// 真发 alt+f4。所以闸门单独放出来，<see cref="Execute"/> 和自检调的是**同一个**
+    /// 函数，不是两份各写一遍的副本。
+    /// </summary>
+    internal static bool ShouldFireAction(bool practiceMode) => !practiceMode;
+
     /// <summary>正在绘制中（自检和界面用它判断状态，不参与逻辑）。</summary>
     public bool IsTracking
     {
@@ -3153,6 +3200,21 @@ public sealed partial class GestureService : IDisposable
     {
         if (string.IsNullOrWhiteSpace(g.Action)) return;
 
+        /* 练习模式（引导页「试一试」）：只报「认出来了」，**一个动作都不发**。
+         *
+         * 为什么挡在这里而不是别处：Execute 是所有执行路径的唯一出口 ——
+         * 松手命中（FinishHit）、立即执行（ImmediateHit）、组合手势（TryChord）
+         * 最后都走到这一行（见下面 UseCount 那段注释）。挡在出口就等于全挡，
+         * 不会漏掉"画到一半就执行"那条立即执行的路径。
+         *
+         * 也不记 UseCount / LastUsed：练习的这一笔不该算进"用过几次"，
+         * 否则用户刚装完软件，手势表里的排序就被一次试用污染了。 */
+        if (!ShouldFireAction(_practiceMode))
+        {
+            RaiseGestureRecognized(g);
+            return;
+        }
+
         /* 使用次数：去重时"保留最有用的那一条"就靠它（见 GestureIdentity.RemoveDuplicates）。
          *
          * 记在这里，因为 Execute 是**所有执行路径的唯一出口**：松手命中（FinishHit）、
@@ -3161,6 +3223,7 @@ public sealed partial class GestureService : IDisposable
          * 只在内存里 +1，落盘交给既有的保存时机（退出/改设置），不额外写盘。 */
         g.UseCount++;
         g.LastUsed = DateTime.Now;
+        RaiseGestureRecognized(g);
         string action = g.Action;
         string arg = g.Arg;
         /* 老配置里可能残留上一个动作的参数（例如从 sendKeys 换成“直接搜索”）。

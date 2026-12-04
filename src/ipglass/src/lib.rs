@@ -12,6 +12,7 @@
 //
 // 所有坐标一律**物理像素**（进程是 per-monitor DPI aware，WPF 那边自己换算好再传进来）。
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM, HMODULE, RECT};
@@ -1357,12 +1358,90 @@ impl Glass {
 
 // ---------- C ABI ----------
 
+// ★ 架构 2.4（2026-12-04）：FFI panic 守卫。
+//
+// 为什么需要：Rust 1.81 起 `extern "C"` 函数里的 panic 默认就是 abort（"panic in a
+// function that cannot unwind"），再加上 `Cargo.toml` 以前写的 `panic = "abort"`，
+// 12 个导出里**任何一处** panic 都会把整个 WPF 进程带走 —— 用户的输入法跟着一起没。
+// 现有 5 处 `unwrap()`（:908 / :915 / :1434 / :1435 / :1469）目前都有前置守卫，
+// 所以这是**风险而非已发缺陷**；但"守卫以后不会被改坏"没有任何机制保证。
+//
+// 做法与 iphook / ipidx 一致：导出函数只做一层薄壳，函数体搬到 `*_impl`，
+// 薄壳里 `catch_unwind(AssertUnwindSafe(..))`，panic 变成一个明确的失败返回值。
+//
+// 为什么用 `AssertUnwindSafe`：这些导出的入参是 `*mut Glass` / `HWND` /
+// `*const MaterialDesc`，指向的 `Glass` 里全是 COM 接口指针（`ID3D11Device` 等），
+// 它们不满足 `RefUnwindSafe`，裸 `catch_unwind` 编不过。这里断言是安全的：
+// panic 展开时 `Glass` 的所有权仍在调用方手里，没有任何 `&mut` 借出到闭包外。
+
+/// 拦下 panic（返回 `()` 的导出用）。
+fn ffi_guard_unit<F: FnOnce()>(what: &str, f: F) {
+    if catch_unwind(AssertUnwindSafe(f)).is_err() {
+        eprintln!("[ipglass] {what} 内部 panic，已拦下（进程继续）");
+    }
+}
+
+/// 把 panic 变成 `fallback`（返回 `i32` 的导出用）。
+fn ffi_guard_i32<F: FnOnce() -> i32>(what: &str, fallback: i32, f: F) -> i32 {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(_) => {
+            eprintln!("[ipglass] {what} 内部 panic，已拦下（进程继续）");
+            fallback
+        }
+    }
+}
+
+/// 把 panic 变成 `fallback`（返回 `u32` 的导出用）。
+fn ffi_guard_u32<F: FnOnce() -> u32>(what: &str, fallback: u32, f: F) -> u32 {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(_) => {
+            eprintln!("[ipglass] {what} 内部 panic，已拦下（进程继续）");
+            fallback
+        }
+    }
+}
+
+/// 把 panic 变成空指针（返回指针的导出用）。
+fn ffi_guard_ptr<F, T>(what: &str, f: F) -> *mut T
+where
+    F: FnOnce() -> *mut T,
+{
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(_) => {
+            eprintln!("[ipglass] {what} 内部 panic，已拦下（进程继续）");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// 把 panic 变成空指针（返回 `*const u8` 的导出用）。
+fn ffi_guard_cstr<F: FnOnce() -> *const u8>(what: &str, f: F) -> *const u8 {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(_) => {
+            eprintln!("[ipglass] {what} 内部 panic，已拦下（进程继续）");
+            std::ptr::null()
+        }
+    }
+}
+
+/// `-4` = "这次调用内部 panic 了"。与既有错误码不冲突：
+/// `-1` 句柄为空 / `-2` 还没等到第一帧 / `-3` present 失败。
+pub const IPGLASS_ERR_PANIC: i32 = -4;
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
 #[no_mangle]
 pub extern "C" fn ipglass_create() -> *mut Glass {
+    ffi_guard_ptr("ipglass_create", ipglass_create_impl)
+}
+
+fn ipglass_create_impl() -> *mut Glass {
     unsafe {
         let hinst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default();
         let cls = windows::core::HSTRING::from(CLASS_NAME);
@@ -1479,6 +1558,10 @@ pub extern "C" fn ipglass_create() -> *mut Glass {
 
 #[no_mangle]
 pub extern "C" fn ipglass_destroy(g: *mut Glass) {
+    ffi_guard_unit("ipglass_destroy", || ipglass_destroy_impl(g));
+}
+
+fn ipglass_destroy_impl(g: *mut Glass) {
     if g.is_null() {
         return;
     }
@@ -1490,6 +1573,10 @@ pub extern "C" fn ipglass_destroy(g: *mut Glass) {
 
 #[no_mangle]
 pub extern "C" fn ipglass_attach_qbar(g: *mut Glass, qbar: HWND) {
+    ffi_guard_unit("ipglass_attach_qbar", || ipglass_attach_qbar_impl(g, qbar));
+}
+
+fn ipglass_attach_qbar_impl(g: *mut Glass, qbar: HWND) {
     if let Some(gl) = unsafe { g.as_mut() } {
         gl.qbar = qbar;
     }
@@ -1497,6 +1584,10 @@ pub extern "C" fn ipglass_attach_qbar(g: *mut Glass, qbar: HWND) {
 
 #[no_mangle]
 pub extern "C" fn ipglass_set_rect(g: *mut Glass, x: i32, y: i32, w: u32, h: u32) {
+    ffi_guard_unit("ipglass_set_rect", || ipglass_set_rect_impl(g, x, y, w, h));
+}
+
+fn ipglass_set_rect_impl(g: *mut Glass, x: i32, y: i32, w: u32, h: u32) {
     if let Some(gl) = unsafe { g.as_mut() } {
         let pw = w.max(1);
         let ph = h.max(1);
@@ -1528,6 +1619,10 @@ pub extern "C" fn ipglass_set_rect(g: *mut Glass, x: i32, y: i32, w: u32, h: u32
 
 #[no_mangle]
 pub extern "C" fn ipglass_set_visible(g: *mut Glass, visible: i32) {
+    ffi_guard_unit("ipglass_set_visible", || ipglass_set_visible_impl(g, visible));
+}
+
+fn ipglass_set_visible_impl(g: *mut Glass, visible: i32) {
     if let Some(gl) = unsafe { g.as_mut() } {
         gl.visible = visible != 0;
         unsafe {
@@ -1560,6 +1655,12 @@ pub extern "C" fn ipglass_set_visible(g: *mut Glass, visible: i32) {
 /// 老代码继续调这个也还工作，只是其余材质项取默认值。
 #[no_mangle]
 pub extern "C" fn ipglass_set_params(g: *mut Glass, tint_argb: u32, blur: f32, rim: f32, radius: f32) {
+    ffi_guard_unit("ipglass_set_params", || {
+        ipglass_set_params_impl(g, tint_argb, blur, rim, radius)
+    });
+}
+
+fn ipglass_set_params_impl(g: *mut Glass, tint_argb: u32, blur: f32, rim: f32, radius: f32) {
     if let Some(gl) = unsafe { g.as_mut() } {
         let mut d = MaterialDesc::default();
         d.tint_rgb = [
@@ -1605,6 +1706,10 @@ fn base_mix(blur_amt: f32) -> f32 {
 /// 加字段只能加在末尾（老 DLL / 老托管侧混用时，多出来的字段被忽略而不是错位）。
 #[no_mangle]
 pub extern "C" fn ipglass_set_material(g: *mut Glass, desc: *const MaterialDesc) {
+    ffi_guard_unit("ipglass_set_material", || ipglass_set_material_impl(g, desc));
+}
+
+fn ipglass_set_material_impl(g: *mut Glass, desc: *const MaterialDesc) {
     if g.is_null() || desc.is_null() {
         return;
     }
@@ -1618,6 +1723,12 @@ pub extern "C" fn ipglass_set_material(g: *mut Glass, desc: *const MaterialDesc)
 
 #[no_mangle]
 pub extern "C" fn ipglass_render(g: *mut Glass) -> i32 {
+    /* panic 时回 -4：托管侧 `GlassLoop` 只把它算作一次失败，连续 30 次才整层撤掉 ——
+     * 也就是说单次 panic 只会让玻璃晚一帧，比"进程没了"轻几个数量级。 */
+    ffi_guard_i32("ipglass_render", IPGLASS_ERR_PANIC, || ipglass_render_impl(g))
+}
+
+fn ipglass_render_impl(g: *mut Glass) -> i32 {
     let gl = match unsafe { g.as_mut() } {
         Some(x) => x,
         None => return -1,
@@ -1713,6 +1824,10 @@ fn place_glass_window(gl: &Glass, flags: SET_WINDOW_POS_FLAGS) {
 /// 取**中心**而不是左上角：左上角落在圆角之外，本来就该是 (0,0,0,0)。
 #[no_mangle]
 pub extern "C" fn ipglass_debug_pixel(g: *mut Glass) -> u32 {
+    ffi_guard_u32("ipglass_debug_pixel", 0, || ipglass_debug_pixel_impl(g))
+}
+
+fn ipglass_debug_pixel_impl(g: *mut Glass) -> u32 {
     if let Some(gl) = unsafe { g.as_ref() } {
         let (w, h) = (gl.w as usize, gl.h as usize);
         if w > 0 && h > 0 && gl.blit.len() >= w * 4 * h {
@@ -1724,7 +1839,11 @@ pub extern "C" fn ipglass_debug_pixel(g: *mut Glass) -> u32 {
 }
 
 #[no_mangle]
-pub extern "C" fn ipglass_debug_mask(g: *mut Glass) -> i32 {    let gl = match unsafe { g.as_mut() } { Some(x) => x, None => return -1 };
+pub extern "C" fn ipglass_debug_mask(g: *mut Glass) -> i32 {
+    ffi_guard_i32("ipglass_debug_mask", -1, || ipglass_debug_mask_impl(g))
+}
+
+fn ipglass_debug_mask_impl(g: *mut Glass) -> i32 {    let gl = match unsafe { g.as_mut() } { Some(x) => x, None => return -1 };
     let mut m = 0i32;
     if gl.desktop.tex.is_some() { m |= 1; }
     if gl.desktop.srv.is_some() { m |= 2; }
@@ -1747,6 +1866,10 @@ pub extern "C" fn ipglass_debug_mask(g: *mut Glass) -> i32 {    let gl = match u
 /// 返回 0 成功；-1 没有可用的帧。
 #[no_mangle]
 pub extern "C" fn ipglass_debug_save_bmp(g: *mut Glass, path: *const u8) -> i32 {
+    ffi_guard_i32("ipglass_debug_save_bmp", -1, || ipglass_debug_save_bmp_impl(g, path))
+}
+
+fn ipglass_debug_save_bmp_impl(g: *mut Glass, path: *const u8) -> i32 {
     let gl = match unsafe { g.as_mut() } {
         Some(x) => x,
         None => return -1,
@@ -1789,7 +1912,11 @@ pub extern "C" fn ipglass_debug_save_bmp(g: *mut Glass, path: *const u8) -> i32 
 }
 
 #[no_mangle]
-pub extern "C" fn ipglass_last_error(g: *mut Glass) -> *const u8 {    if g.is_null() {
+pub extern "C" fn ipglass_last_error(g: *mut Glass) -> *const u8 {
+    ffi_guard_cstr("ipglass_last_error", || ipglass_last_error_impl(g))
+}
+
+fn ipglass_last_error_impl(g: *mut Glass) -> *const u8 {    if g.is_null() {
         return std::ptr::null();
     }
     let gl = unsafe { &*g };

@@ -822,7 +822,14 @@
 
     <!-- Qbar 结果行。
          高亮色跟随主题：深色面板用白色半透明，浅色面板用黑色半透明
-         （写死白色会在浅色主题下变成"白底白高亮"，看不见）。 -->
+         （写死白色会在浅色主题下变成"白底白高亮"，看不见）。
+
+         ★ T4（2026-12-04）：底色那层半透明**故意不再加深**。
+         玻璃底色会在 #9FA0A2–#FFFFFF 之间随背后内容浮动，底色是垫在文字下面的：
+         加深它能提高"条 vs 玻璃"，但同时把"文字 vs 条"拉低 —— 在最坏玻璃上
+         这两个要求互斥（黑 6% → 条 1.13 / 字 5.88；黑 50% → 条 3.08 / 字 2.16，
+         没有任何一档能同时到 3:1 和 5.5:1）。所以状态指示改用**左侧强调条**：
+         它画在行的最左边、不垫在文字下面，不影响任何文字的对比度。 -->
     <Style x:Key="QbarRow" TargetType="ListBoxItem">
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Padding" Value="0" />
@@ -831,17 +838,30 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ListBoxItem">
-                    <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource Radius.All}" Padding="10,2">
-                        <ContentPresenter />
-                    </Border>
+                    <Grid>
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource Radius.All}" Padding="10,2">
+                            <ContentPresenter />
+                        </Border>
+                        <!-- T4：状态指示条。3 DIP 宽、上下各留 7，行高 42 → 28 DIP 高。
+                             与文字不重叠（Bd 的 Padding=10,2，文字从 x=10 起）。 -->
+                        <Border x:Name="SelBar" Width="3" HorizontalAlignment="Left" Margin="0,7"
+                                CornerRadius="1.5" Background="{DynamicResource Brush.QbarRowSelBar}"
+                                Visibility="Collapsed" />
+                    </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background"
                                     Value="{DynamicResource Brush.QbarRowHover}" />
+                            <Setter TargetName="SelBar" Property="UIElement.Visibility" Value="Visible" />
+                            <Setter TargetName="SelBar" Property="Background"
+                                    Value="{DynamicResource Brush.QbarRowHoverBar}" />
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="Background"
                                     Value="{DynamicResource Brush.QbarRowSelected}" />
+                            <Setter TargetName="SelBar" Property="UIElement.Visibility" Value="Visible" />
+                            <Setter TargetName="SelBar" Property="Background"
+                                    Value="{DynamicResource Brush.QbarRowSelBar}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

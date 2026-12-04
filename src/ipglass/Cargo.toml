@@ -23,4 +23,13 @@ windows = { version = "0.62", features = [
 [profile.release]
 opt-level = 2
 lto = false
-panic = "abort"
+# ★ 架构 2.4（2026-12-04）：**刻意不写 panic = "abort"**，与 iphook / ipidx 一致。
+#
+# 以前这里是 `panic = "abort"`，而全文件 0 处 `catch_unwind` —— 12 个 `extern "C"` 导出里
+# 任何一处 panic 都会把整个 WPF 进程带走（输入法跟着一起没）。
+# `QbarWindow.xaml.cs` 里那段长篇 try/catch 注释论证的"一帧玻璃画不出来不该让整个程序陪葬"
+# 只挡得住托管侧异常，挡不住原生 abort。
+#
+# 现在每个导出都包了一层 `catch_unwind`（见 lib.rs 的 `ffi_guard*`），panic 变成错误码。
+# 代价：unwind 路径让二进制略大一点、栈展开表要留着 —— 换来的是"玻璃坏了 ≠ 程序没了"。
+# 保留 `lto = false`：ipglass 的热点在 GPU 着色器与 D3D 调用上，不在 Rust 代码里。

@@ -34,11 +34,47 @@ public static class GestureDefaults
         if (settings?.GestureOptions == null) return false;
         var options = settings.GestureOptions;
 
+        /* ★ NEW-06（v1.7.98）：这个方法里有**六处**会静默删掉用户手势 ——
+         *   ① 下面第一段 RemoveAll（click / 「WG 设置」）
+         *   ② :57 的 RemoveDuplicates（每次启动都跑）
+         *   ③ :127（BuiltinsVersion < 5 斜线迁移后）
+         *   ④ :148（BuiltinsVersion < 6 重算方向串后）
+         *   ⑤ :251（BuiltinsVersion < 9 删「屏幕角落 + 滚轮」音量手势）
+         *   ⑥ :336（BuiltinsVersion < 9 迁移后）
+         *   ⑦ UnifyCorners 的同角去重
+         * 而它以前**一条快照都不落**（BUG-03 只给 AppHost.MergeDuplicateGestures 与
+         * GestureImport 两条路径加了快照）—— 撤销入口只剩 settings.json.bak，
+         * 那份**只保一代**：WriteJsonLocked 每次写盘都把它轮换掉，界面上任何一次改动
+         * （400ms 防抖后）就把"删除前"那一代冲掉了。
+         * 与 docs/DATA-LOSS-POSTMORTEM-2026-11-17.md 的结论同构：
+         * 「任何会删用户数据的路径都必须有独立于 .bak 轮换的撤销入口」。
+         *
+         * 快照取**第一次删除之前**的整份表（对撤销最有用的那一份），而且只在真的删了
+         * 东西时才写 —— 每次启动都写会把 GestureSnapshotKeep（10 份）里真正的历史挤掉。
+         * 一次 Ensure 最多写一份。
+         *
+         * 必须**深拷贝**：后面几段迁移会就地改活对象（Edge=0、Pattern 重算、Kind 改热角），
+         * 浅拷贝拿到的还是同一批对象，写进快照的会是"已经被改过"的版本。 */
+        var pristine = new List<MouseGesture>(settings.Gestures.Count);
+        foreach (var g in settings.Gestures) pristine.Add(g.Clone());
+
+        bool snapshotTaken = false;
+        void SnapshotBeforeDelete()
+        {
+            if (snapshotTaken) return;
+            snapshotTaken = true;
+            string snap = SettingsStore.WriteGestureSnapshot(pristine);
+            if (snap.Length == 0)
+                CoreLog.Warn("[手势] 迁移前的手势快照没写成功（删除照旧进行，但少了撤销入口）");
+        }
+
         /* 旧版本留下的“只点一下”手势和 WGestures 的“WG 设置”不再执行，
          * 每次启动顺手清掉；用户自己新建的笔画手势不受影响。 */
-        bool changed = settings.Gestures.RemoveAll(g =>
+        int removedLegacy = settings.Gestures.RemoveAll(g =>
             g.Kind == "click" ||
-            (g.FromWGestures && (g.Name == "WG 设置" || g.Action == "openSettings"))) > 0;
+            (g.FromWGestures && (g.Name == "WG 设置" || g.Action == "openSettings")));
+        if (removedLegacy > 0) SnapshotBeforeDelete();
+        bool changed = removedLegacy > 0;
 
         /* 5.8.7 曾给普通笔画加过「边缘限制」，用户反馈这个功能不该存在：
          * 普通笔画恢复为任何位置都能起手；贴边滚轮仍然保留 Edge。 */
@@ -53,8 +89,11 @@ public static class GestureDefaults
 
         /* 旧配置里可能已经存在"同一触发方式绑多个动作"的重复项。
          * 保留哪一条由 GestureIdentity.RemoveDuplicates 决定：先看使用次数（用户真在用的那条），
-         * 次数相同才留列表靠前的（老配置全是 0 次，表现与旧版一致）。 */
-        changed |= GestureIdentity.RemoveDuplicates(settings.Gestures) > 0;
+         * 次数相同才留列表靠前的（老配置全是 0 次，表现与旧版一致）。
+         * ★ NEW-06：这条路径以前没有快照，现在删之前先落一份。 */
+        int dedupedAtStart = GestureIdentity.RemoveDuplicates(settings.Gestures);
+        if (dedupedAtStart > 0) SnapshotBeforeDelete();
+        changed |= dedupedAtStart > 0;
 
         /* 1.0：内置手势库。
          *
@@ -124,7 +163,9 @@ public static class GestureDefaults
             }
 
             // 迁移后可能和原本就写成斜线的条目撞车，再洗一遍。
-            changed |= GestureIdentity.RemoveDuplicates(settings.Gestures) > 0;
+            int dedupedDiagonal = GestureIdentity.RemoveDuplicates(settings.Gestures);
+            if (dedupedDiagonal > 0) SnapshotBeforeDelete();   // ★ NEW-06
+            changed |= dedupedDiagonal > 0;
         }
 
         /* 5.9.4：旧版识别器只会记 ↑↓←→，很多实际是斜线的笔画被记成了
@@ -145,7 +186,9 @@ public static class GestureDefaults
                 }
             }
 
-            changed |= GestureIdentity.RemoveDuplicates(settings.Gestures) > 0;
+            int dedupedRenormalized = GestureIdentity.RemoveDuplicates(settings.Gestures);
+            if (dedupedRenormalized > 0) SnapshotBeforeDelete();   // ★ NEW-06
+            changed |= dedupedRenormalized > 0;
         }
 
         /* 5.9.9：三件事一起做，全是"录进去了但按了没反应/显示不对"的老数据。
@@ -253,6 +296,7 @@ public static class GestureDefaults
                 (IsVolumeAction(g) || (g.Name ?? "").StartsWith("音量", StringComparison.Ordinal)));
             if (removed > 0)
             {
+                SnapshotBeforeDelete();   // ★ NEW-06：删的是用户的手势，必须留撤销入口
                 CoreLog.Info($"[手势] 删掉 {removed} 条「屏幕角落 + 滚轮」的音量手势（贴边滚轮调音量更顺手）");
                 changed = true;
             }
@@ -333,7 +377,9 @@ public static class GestureDefaults
                 }
             }
 
-            changed |= GestureIdentity.RemoveDuplicates(settings.Gestures) > 0;
+            int dedupedSweep = GestureIdentity.RemoveDuplicates(settings.Gestures);
+            if (dedupedSweep > 0) SnapshotBeforeDelete();   // ★ NEW-06
+            changed |= dedupedSweep > 0;
         }
 
         /* 5.13.0：识别只剩一套引擎（WGestures 笔画引擎），方向串不再是判定依据。
@@ -371,7 +417,10 @@ public static class GestureDefaults
          * 这条**每次启动都跑**、而且幂等：同一个角优先留 hotcorner；只剩 corner 的角
          * 原地改成 hotcorner（动作不丢）；同一个角上多余的 corner / hotcorner 一律删掉。
          * 为什么不只放在版本迁移里：导入、手改、同步都可能再塞一条进来。 */
-        changed |= UnifyCorners(settings);
+        int beforeUnify = settings.Gestures.Count;
+        bool unifyChanged = UnifyCorners(settings);
+        if (settings.Gestures.Count < beforeUnify) SnapshotBeforeDelete();   // ★ NEW-06：真删了才落快照
+        changed |= unifyChanged;
 
         if (options.BuiltinsVersion >= Version) return changed;
 

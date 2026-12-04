@@ -41,7 +41,14 @@ namespace InputPlus.UI.Windows;
 /// </summary>
 public partial class GestureMenuWindow
 {
-    /// <summary>卡片宽度（和 XAML 里 Menu.Card 的 Width 必须一致）。</summary>
+    /// <summary>
+    /// 卡片**尚未布局**时的宽度兜底（和 XAML 里 <c>Menu.Card</c> 的 <c>MinWidth</c> 必须一致）。
+    ///
+    /// ★ T6（2026-12-04）：XAML 侧已从 <c>Width=160</c> 改成 <c>MinWidth=160</c> + <c>MaxWidth=320</c>，
+    /// 卡片实际宽度会随条目文字长短在 160–320 之间浮动。两个调用点都是
+    /// <c>Card.ActualWidth &gt; 0 ? Card.ActualWidth : CardWidth</c> —— 布局完成后走真实宽度，
+    /// 这个常量只在"还没量过"的那几拍兜底，取最小值是安全的（低估只会让窗口早一点夹回来）。
+    /// </summary>
     private const double CardWidth = 160;
 
     /// <summary>悬停多久才展开下一级。</summary>

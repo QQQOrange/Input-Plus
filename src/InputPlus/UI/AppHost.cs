@@ -279,9 +279,19 @@ public sealed partial class AppHost : IDisposable
                             _rawSilentHookCount = hookCount;
                             _rawSilentKeys.Clear();
                         }
-                        /* 有界：最多留最近 128 颗（补喂时还会再按策略裁到 32 颗），
-                         * 钩子彻底死掉时内存也不会无限长。 */
-                        if (_rawSilentKeys.Count < 128)
+                        /* ★ 2026-12-04（BUG-01）：**注入键不进补喂名单**。
+                         *
+                         * `SendInput` 注入的键盘事件**会**产生 `WM_INPUT`，且
+                         * `RAWINPUTHEADER.hDevice` 为 NULL → `physical == false`。
+                         * 补喂是"重放历史"，把我们自己注入的键（展开别名时那一长串字符
+                         * 与退格）重放一遍，等于自己吃自己的输出：片段缓冲里会出现我们
+                         * 的正文、正文里含触发词时下一颗空格会**再展开一次**（自激）。
+                         *
+                         * `physical` 是全链路唯一能区分「我们/别的程序注入」与「用户真按」
+                         * 的信号（见 KeyboardDeviceTracker.KeyObserved）。
+                         * 远程桌面不受影响：它的键 `hDevice` 指向 `ROOT\RDP_*` 虚拟设备，
+                         * `DeviceKeyOf` 能解析出标识 → `physical == true`。 */
+                        if (physical && _rawSilentKeys.Count < 128)
                         {
                             _rawSilentKeys.Add(new RawReplayPolicy.PendingKey(
                                 vk, down,

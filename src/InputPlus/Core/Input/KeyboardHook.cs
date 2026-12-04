@@ -88,15 +88,23 @@ public sealed class KeyboardHook : IDisposable
     /// （不再传给前台程序）。回调必须极快，不能阻塞。
     /// </summary>
     /// <summary>
-    /// 键盘事件回调：(vk, down, injectionLevel) → 是否吞掉。
+    /// 键盘事件回调：(vk, down, injectionLevel, nativeFlags) → 是否吞掉。
     ///
     /// 第三个参数 2026-12-01 从 <c>bool injectedByUs</c> 升成 <c>int injectionLevel</c>
     /// （仿 AHK 的 SendLevel）：
     ///   · &lt; 0  → 不是本程序发的，正常判定
     ///   · 0..254 → 本程序的普通动作注入
     ///   · <see cref="InputSender.LevelSelfTest"/> → 自检探针，只放行、不进判定
+    ///
+    /// 第四个参数 <c>nativeFlags</c> 是 2026-12-04（BUG-04）新加的**事实通道**：
+    /// 原生层在钩子回调里就已经按表决定了这颗键吞不吞，并把结果写进事件的 bit31
+    /// （iphook 的 <c>FLAG_SWALLOWED = 0x8000_0000</c>）。以前这个信息只进了 trace
+    /// （<see cref="EnqueueTrace"/>），判定侧拿不到 —— 于是"预装吞空格的补发判据"
+    /// 只能靠 C# 侧的 <c>_snippetSpaceArmed</c> 去**猜**「原生刚才有没有吞这一颗」。
+    /// 两者之间隔着环形队列与泵滞后，任何一次 disarm 都会让推断失效 → 空格永久丢失。
+    /// 托管钩子那条路（<see cref="HookCallback"/>）没有原生表，一律传 0。
     /// </summary>
-    public event Func<int, bool, int, bool>? KeyEvent;
+    public event Func<int, bool, int, uint, bool>? KeyEvent;
 
     /// <summary>
     /// 钩子重装之后触发（在钩子线程上）。
@@ -722,8 +730,13 @@ public sealed class KeyboardHook : IDisposable
                     }
                     try
                     {
-                        /* 返回值忽略：吞键在原生层按表执行，这里只做判定与状态更新。 */
-                        KeyEvent?.Invoke((int)e.Vk, down, e.Level);
+                        /* 返回值忽略：吞键在原生层按表执行，这里只做判定与状态更新。
+                         *
+                         * ★ 2026-12-04（BUG-04）：但"这一条在原生层被吞了"是**事实**，
+                         * 必须原样交给引擎 —— 预装吞空格的补发判据只能靠它
+                         * （见 HotkeyEngine.OnKeyEventCore 的 spaceSwallowedByTable）。
+                         * 以前这里只传 3 个参数，bit31 只进了 trace，判定侧拿不到。 */
+                        KeyEvent?.Invoke((int)e.Vk, down, e.Level, e.Flags);
                     }
                     catch (Exception ex)
                     {
@@ -902,7 +915,9 @@ public sealed class KeyboardHook : IDisposable
                 Interlocked.Exchange(ref _callbackStartedTick, Environment.TickCount64);
                 try
                 {
-                    swallow = KeyEvent?.Invoke((int)data.vkCode, isDown, injectLevel) ?? false;
+                    /* 托管钩子这条路的吞键由**返回值**执行（下面 `if (swallow) return 1`），
+                     * 没有"原生层已经先吞了"这回事 → nativeFlags 恒传 0。 */
+                    swallow = KeyEvent?.Invoke((int)data.vkCode, isDown, injectLevel, 0u) ?? false;
                 }
                 catch (Exception ex)
                 {
@@ -1633,6 +1648,39 @@ public sealed class KeyboardHook : IDisposable
 
     /// <summary>重装钩子。</summary>
     public void Restart()
+    {
+        /* ★ 2026-12-04（BUG-05）：同一实例的「Stop → Sleep(80) → Start」必须串行。
+         *
+         * `RestartHook()` 有两类调用线程，它们在**同一个失联现场**的同一时间窗里
+         * 各调一次：
+         *   · 界面线程（Raw Input 的 HwndSource 钩子 → `FeedFromRaw` → `RestartHook`）；
+         *   · 看护后台线程（`Task.Run` → `AppHost.HookHost.CheckHookTraffic` → `Engine.RestartHook`）。
+         * 两条并发时 `Stop()` 与 `Start()` 会交错，跨实例的那一层由
+         * `NativeHook.LifecycleGate` 兜；同一实例这一层由这把锁兜。
+         *
+         * 注意：`Restart` 里要 `Thread.Sleep(80)`，所以**不能**用 `lock`（会长期占着锁）——
+         * 用「有人正在重装就跳过」的 CAS 守卫：第二条并发请求直接返回，
+         * 反正第一条已经把钩子重装好了。 */
+        if (Interlocked.CompareExchange(ref _restarting, 1, 0) != 0)
+        {
+            CoreLog.Info("[钩子] 另一条线程正在重装钩子，本次重装请求跳过");
+            return;
+        }
+        try
+        {
+            RestartCore();
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _restarting, 0);
+        }
+    }
+
+    /// <summary>单飞守卫：同一时刻只允许一条 <see cref="Restart"/> 在跑。</summary>
+    private int _restarting;
+
+    /// <summary>重装的实际逻辑（调用方已持有单飞守卫）。</summary>
+    private void RestartCore()
     {
         /* 原生模式：键盘在 iphook 的线程里、鼠标在这条专用线程上。
          * 两边都只能"在自己线程上"重装 —— 换线程装出来的是没有消息泵的空壳。

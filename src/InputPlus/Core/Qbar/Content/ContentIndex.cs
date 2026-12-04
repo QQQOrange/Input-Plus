@@ -397,9 +397,33 @@ internal static class ContentIndex
                  * 注意：走到这里说明**不是锁的问题**，删目录是最后手段。 */
                 CoreLog.Warn($"打开正文索引失败（{rc}）：{_problem}；清掉索引目录重建一次");
                 ContentNative.Close();
-                try { if (File.Exists(StatePath)) File.Delete(StatePath); } catch { }
-                try { if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true); } catch { }
-                try { Directory.CreateDirectory(_dir); } catch { }
+                /* ★ G-05：清目录必须**真的清掉**（v1.7.97）。
+                 *
+                 * 以前这里三句全是空 catch —— 删不掉（另一个实例占着 / 杀软捏住 / 权限）
+                 * 也当删掉了，接着 CreateDirectory + Open：在一份**残缺目录**上重开，
+                 * 索引看着"打开了"其实缺段，搜索结果随机缺文件，而且再也不会自愈。
+                 * 这与 QbarIndex.OpenIndexWithRecovery 的严格判据不对称 ——
+                 * 那边的清空失败会被后续 OpenEx 的返回码暴露出来。
+                 *
+                 * 现在区分"本来就不存在"（已经是想要的状态 = 成功）与"删不掉"（失败）：
+                 * 后者**不能**当成功，直接放弃本次启动，索引文件一个都不动。
+                 * state.json 就在 _dir 里（StatePath = Path.Combine(_dir, "state.json")），
+                 * 目录清干净了它自然也没了。 */
+                if (!TryClearIndexDir(_dir, out string clearError))
+                {
+                    /* ★ NEW-05（v1.7.98）：文案不能再说「原文件已保留」。
+                     * TryClearIndexDir 是**逐个**删文件/子目录的 —— 删到第 N 个失败时，
+                     * 前 N-1 个已经真的删掉了。「原文件已保留」会让现场排查以为目录
+                     * 原封不动，从而把问题误判成"权限/占用"而不是"已经删了一半"。
+                     * 行为本身没变（不重开、不在残缺目录上继续），只是把文案改成
+                     * 与实际一致。 */
+                    _problem = "清掉正文索引目录失败：" + clearError;
+                    _status = "打开正文索引失败（索引目录只删了一部分，剩下删不掉）";
+                    CoreLog.Warn(_problem + "；本次不重开、不在残缺目录上继续；"
+                                 + "已删掉的文件无法从本程序恢复（清空前没有快照）");
+                    Interlocked.Exchange(ref _started, 0);
+                    return;
+                }
                 rc = ContentNative.Open(_dir);
             }
             if (rc != 0)
@@ -967,6 +991,44 @@ internal static class ContentIndex
     }
 
     // ─────────────────────────── 根目录 / 枚举 ───────────────────────────
+
+    /// <summary>
+    /// 清空正文索引目录。**必须区分"本来就不存在"与"删不掉"**（G-05）：
+    /// 前者返回 true（已经是想要的状态），后者返回 false 并在 <paramref name="error"/> 里给出原因。
+    ///
+    /// 为什么不能像以前那样三个空 catch 了事：删不掉却继续往下走，就会在一份残缺目录上
+    /// 重开索引 —— 状态显示"就绪"、搜索结果随机缺文件，而且再也没有任何一条路径会自愈。
+    /// </summary>
+    private static bool TryClearIndexDir(string dir, out string error)
+    {
+        error = "";
+        try
+        {
+            if (!Directory.Exists(dir)) { Directory.CreateDirectory(dir); return true; }
+
+            foreach (string file in Directory.EnumerateFiles(dir))
+            {
+                try { File.Delete(file); }
+                catch (FileNotFoundException) { }          // 本来就没有：已经是想要的状态
+                catch (DirectoryNotFoundException) { }
+                catch (Exception ex) { error = file + "：" + ex.Message; return false; }
+            }
+
+            foreach (string sub in Directory.EnumerateDirectories(dir))
+            {
+                try { Directory.Delete(sub, recursive: true); }
+                catch (DirectoryNotFoundException) { }
+                catch (Exception ex) { error = sub + "：" + ex.Message; return false; }
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
 
     /// <summary>
     /// 正文索引的根：只用**用户目录**，不碰盘根。

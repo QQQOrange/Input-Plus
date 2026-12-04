@@ -36,6 +36,13 @@ public sealed partial class HotkeyEngine
     /// <param name="keys">按发生顺序排列的 (vk, down)。</param>
     /// <param name="reason">只用于日志。</param>
     /// <returns>真的喂进去几个键。</returns>
+    /// <remarks>
+    /// ★ 2026-12-04（BUG-01）：调用方（<c>AppHost</c> 的 Raw Input 回调）已经保证
+    /// 这份名单里**只有物理键** —— 注入键（`hDevice == NULL` → `physical == false`）在
+    /// 写入端就被过滤掉了。补喂是"重放历史"，把我们自己注入的键重放一遍等于自己吃
+    /// 自己的输出，所以过滤必须发生在写入端：<see cref="RawReplayPolicy.PendingKey"/>
+    /// 的类型与 <see cref="RawReplayPolicy.Plan"/> 的纯函数语义都不需要改。
+    /// </remarks>
     public int FeedMissedRawKeys(IReadOnlyList<(int Vk, bool Down)> keys, string reason)
     {
         if (keys == null || keys.Count == 0) return 0;

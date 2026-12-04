@@ -167,13 +167,23 @@ public sealed partial class GestureOverlayWindow : Window
 
     /// <summary>未识别时的颜色：分键自定义优先（老功能），否则用 WG2 的 PathColorNormal。</summary>
     private Color NormalColor()
+        => TrailColorFrom(_opts.PathColorNormal, Colors.Black);
+
+    /// <summary>
+    /// **正在画**时的颜色（T2）。分键自定义优先，否则用 <see cref="GestureOptions.PathColorDrawing"/>。
+    /// </summary>
+    private Color DrawingColor()
+        => TrailColorFrom(_opts.PathColorDrawing, Color.FromRgb(0x3B, 0x82, 0xF6));
+
+    /// <summary>分键自定义优先（老功能），否则用给定的配置键与兜底色。</summary>
+    private Color TrailColorFrom(string configKey, Color fallback)
     {
         string? custom = null;
         if (!string.IsNullOrEmpty(_button) && _opts.ButtonTrailColors != null &&
             _opts.ButtonTrailColors.TryGetValue(_button!, out string? value) &&
             !string.IsNullOrWhiteSpace(value))
             custom = value;
-        return Wg2Color.Parse(custom, Wg2Color.Parse(_opts.PathColorNormal, Colors.Black));
+        return Wg2Color.Parse(custom, Wg2Color.Parse(configKey, fallback));
     }
 
     private Color RecognizedColor()
@@ -181,14 +191,27 @@ public sealed partial class GestureOverlayWindow : Window
 
     /* 描边和阴影不是独立的配置项，而是主色的两个派生：
      * 描边把主色的 RGB 提亮成白、只留 75% 的透明度，阴影 7.5%，
-     * 所以换色时三支笔必须一起换，只改主线会留下"彩色线 + 灰描边"。 */
+     * 所以换色时三支笔必须一起换，只改主线会留下"彩色线 + 灰描边"。
+
+     * ★ T2（2026-12-04）：描边 / 阴影的 alpha **不再乘主色的 alpha**。
+     * 注释里写的意图是"描边 = 75% 的白、阴影 = 7.5% 的黑"，是一个**与主色无关的常量**；
+     * 实现却乘了主色 alpha，于是出厂 19% 的黑把描边压成 14% 的白、阴影压成 1.4% 的黑
+     * （纯黑背景上描边只有 1.35:1）。
+     * 这一条同样来自 WG2 上游（`WGestures 2/src/A/U.cs:137-141` 也是 `P_0.A * 0.75`），
+     * 属于**有意的偏离**：WG2 的描边在它的默认色下同样几乎看不见。
+     * 主线仍然乘自己的 alpha ——「未识别」那 19% 的灰就是靠它。 */
     private void ApplyPathColor(Color color)
     {
         double opacity = Math.Clamp(_opts.TrailOpacity, 0.05, 1.0);
         double width = Math.Clamp(_opts.PathLineWidth, 0.5, 12.0);
 
-        byte A(double factor)
+        /* 主线：跟着主色自己的 alpha 走（未识别 = 19% 的灰）。 */
+        byte MainA(double factor)
             => (byte)Math.Clamp(Math.Round(color.A * factor * opacity), 0, 255);
+
+        /* 描边 / 阴影：与主色无关的常量，只受 TrailOpacity 影响。 */
+        byte ConstA(double factor)
+            => (byte)Math.Clamp(Math.Round(255.0 * factor * opacity), 0, 255);
 
         /* 三支笔的线帽 / 转角照抄 WG2 的 PathView.xaml.cs（以及 A/U.cs 里的 GDI+ Pen）：
          *   StartLineCap = Round, EndLineCap = Round, LineJoin = Round。
@@ -202,12 +225,12 @@ public sealed partial class GestureOverlayWindow : Window
             path.StrokeLineJoin = PenLineJoin.Round;
         }
 
-        TrailMainSet(color, A(1.0), width);
-        TrailBorder.Stroke = new SolidColorBrush(Color.FromArgb(A(0.75), 0xFF, 0xFF, 0xFF));
+        TrailMainSet(color, MainA(1.0), width);
+        TrailBorder.Stroke = new SolidColorBrush(Color.FromArgb(ConstA(0.75), 0xFF, 0xFF, 0xFF));
         // 描边画在主线两侧各 1px：粗细 = 线宽 + 2×BorderWidth（WG2 BorderWidth = 勾选?1:0）
         TrailBorder.StrokeThickness = _opts.ShowPathBorder ? width + 2 : 0;
         TrailBorder.Visibility = _opts.ShowPathBorder ? Visibility.Visible : Visibility.Collapsed;
-        TrailShadow.Stroke = new SolidColorBrush(Color.FromArgb(A(0.075), 0, 0, 0));
+        TrailShadow.Stroke = new SolidColorBrush(Color.FromArgb(ConstA(0.075), 0, 0, 0));
         TrailShadow.StrokeThickness = width + 4;
     }
 
@@ -260,6 +283,23 @@ public sealed partial class GestureOverlayWindow : Window
             executed ? style.ColorExecuted : style.ColorNormal,
             executed ? Color.FromRgb(0x59, 0x00, 0xFF) : Color.FromArgb(0x55, 0, 0, 0));
 
+        /* ★ T2：名称框底色的**不透明度下限**。
+         *
+         * 名称框里的字是写死的白字（见 ApplyLabelStyle），而配置里的底色可以很淡 ——
+         * 出厂 `LabelColorNormal = #00000030` 只有 19% 的黑，压在白窗口上合成出 `#CFCFCF`，
+         * 白字对它是 **1.56:1**。配置项是用户可改的，改一次就永久留在 settings.json 里，
+         * 所以不能靠换出厂值解决（老配置读不到新默认），必须在渲染侧兜住。
+         *
+         * `#8C000000`（55% 的黑）：白窗口上合成 `#737373`，白字 4.74:1。
+         * 50% 以下到不了 4.5:1（`#82000000` 只有 4.12）。
+         *
+         * 只钳 alpha，不动色相：用户把底色改成深蓝、深绿照样生效。 */
+        const byte LabelMinBackgroundAlpha = 0x8C;
+        if (color.A < LabelMinBackgroundAlpha)
+        {
+            color = Color.FromArgb(LabelMinBackgroundAlpha, color.R, color.G, color.B);
+        }
+
         box.Background = new SolidColorBrush(color);
         box.CornerRadius = new CornerRadius(InputPlus.UI.ThemeMetrics.RadiusCard);
 
@@ -276,7 +316,13 @@ public sealed partial class GestureOverlayWindow : Window
 
     // ───────────────── 起手 ─────────────────
 
-    /// <summary>一次手势开始时调用：清干净上一笔，按配置铺好"未识别"配色。</summary>
+    /// <summary>
+    /// 一次手势开始时调用：清干净上一笔，按配置铺好**「正在画」**配色。
+    ///
+    /// ★ T2：这里以前铺的是「未识别」色（出厂 19% 的黑），于是用户按住右键画的那条线
+    /// 本身就是灰的 —— 白窗口上 1.56:1、纯黑上 1.00:1。改成 <see cref="DrawingColor"/>；
+    /// 「未识别」只在 <see cref="MarkUnrecognized"/> / <see cref="ShowUnrecognized"/> 时才铺。
+    /// </summary>
     public void Begin(GestureOptions opts, string? button = null)
     {
         /* 新手势来了：上一笔排的"空帧后隐藏"必须作废，否则它会在这一笔
@@ -289,7 +335,7 @@ public sealed partial class GestureOverlayWindow : Window
         _firstPaintPending = true;
         TimeoutDot.Visibility = Visibility.Collapsed;
         LabelBox.Visibility = Visibility.Collapsed;
-        ApplyPathColor(NormalColor());
+        ApplyPathColor(DrawingColor());
         ApplyLabelStyle(executed: false);
         LabelBox.Opacity = 1.0;
         LabelBox.BeginAnimation(OpacityProperty, null);

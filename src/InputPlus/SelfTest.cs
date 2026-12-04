@@ -121,12 +121,112 @@ public static partial class SelfTest
             CoreLog.Error("自检中断", ex);
         }
 
-        /* 护栏放在所有用例之后、写报告之前：它是整轮自检的"总闸"，
-         * 哪怕前面全绿，只要它红了这一轮就不许过。 */
+        /* 剪贴板门禁放在所有用例之后、写报告之前：它是整轮自检的"总闸"，
+         * 哪怕前面全绿，只要它红了这一轮就不许过。
+         *
+         * ★ 剪贴板护栏改版（v1.7.98）：三条，各管一段。
+         *
+         * ## 为什么"进/出快照比对"不能当门禁
+         *
+         * 旧门禁是"进/出快照比对真实系统剪贴板"。它有一个**机制层面**的缺陷：
+         * 比对分不清"自检自己写的"和"外部进程写的"。这台机器上常驻 Chromium 和
+         * 剪贴板管理器，它们在自检期间写一次真实剪贴板，门禁就红一次 —— 而自检
+         * 本身一个字节都没碰它。实测形态：进=[QS-LEASE-SENTINEL-…] 出=[请核查位于
+         * D:\Local AI\git\Quick Achieve 源代码 …]。
+         *
+         * ## 为什么不能照字面"让护栏从 ClipboardAccess.Current 取后端"
+         *
+         * 内存模式下 `ClipboardAccess.Current` 就是 `MemoryClipboardBackend`，而自检
+         * 期间**一直在写它**（SelfTest.Startup.cs:324/468/689/720 的 SetText、Clear、
+         * WithUserClipboard）。护栏改成读内存后端，就变成"拿内存剪贴板跟自己比"：
+         * 进和出必然不同 → **不是变绿，是确定性变红**，而且什么都抓不到。
+         *
+         * ## 现在守什么
+         *
+         * ① 门面状态（确定性门禁）：自检全程跑内存后端，因此**经由门面的任何读写
+         *    都不可能落到系统剪贴板上**。锁的是成因，永不 flaky。
+         *
+         * ② 哨兵串（确定性门禁）：真实系统剪贴板里不许出现自检写过的道具串。
+         *    它抓的是"绕过门面直连 Clipboard.SetText"这类复发 —— ① 只能证明门面
+         *    本身没漏，**绕开它的人 ① 管不到**，② 直接看结果。
+         *    2026-11-26 的事故就是哨兵串进了用户剪贴板和 Win+V 历史；QA 在
+         *    v1.7.98 验收时又实测到一次（观测行 `出=[selftest-copy-slot]`），
+         *    所以它不是理论防线。
+         *
+         * ③ 内容快照比对（**观测，不判失败**）：它分不清是谁写的，所以不当门禁，
+         *    但排障时是线索。
+         *
+         * ## 三条的分工
+         *
+         * ① 锁成因（门面包得对不对）—— 确定性，永不 flaky。
+         * ② 锁结果（有没有真的漏到系统剪贴板）—— 读得到时确定性；读不到（剪贴板
+         *    被别的进程独占）时只记观测行、不判失败，避免随机假红。
+         * ③ 给线索（变了什么）—— 不判失败，对外部进程免疫。
+         *
+         * ## 根因级补位
+         *
+         * ② 在运行时抓症状；**CI 里的源码级 grep 门禁**
+         * （.github/workflows/build.yml）抓根因 —— 不许任何源码直连
+         * System.Windows.Clipboard，确定性、零误报。两者互补：CI 拦在提交前，
+         * ② 兜住 CI 没跑到的场景，以及 grep 判据边界之外的路径（`CopyTextToSystem`
+         * 那类不出现 `Clipboard.` 字面量的间接路径，grep 抓不到 —— 边界写在该
+         * 文件的注释里）。
+         *
+         * `--real-clipboard` 显式 opt-in 时三条都不做：那条模式的用途就是真的去动
+         * 系统剪贴板。 */
+        if (!_realClipboard)
+        {
+            /* ① 门面状态：确定性，锁成因，永不 flaky。 */
+            Check("自检全程跑内存剪贴板后端（经门面的读写碰不到真实系统剪贴板）",
+                Core.Text.ClipboardAccess.IsMemory,
+                "后端不是内存实现 —— 门面会直连系统剪贴板");
+        }
+
         if (guard != null)
         {
+            /* ② 哨兵串：锁结果 —— 判据是"**本轮**有没有漏"，不是"剪贴板里现在有没有"。
+             *
+             * 四态（见 JudgeSentinel 的注释）：
+             *   · Clean           → 判绿
+             *   · LeakedThisRound → 判红（本轮真的漏了）
+             *   · PreExisting     → 不判，只记观测（进入前就脏了，不是本轮漏的；
+             *                       三态版本会对这种残留永久红，直到有人手动清剪贴板）
+             *   · Unreadable      → 不判，只记观测（读不到 ≠ 没泄漏；当门禁只会随机假红）
+             *
+             * 后两态都不判红，但**都必须记一行** —— 静默吞掉等于门禁失效。 */
+            RealClipboardGuard.SentinelVerdict verdict = guard.JudgeSentinel(out string? leaked);
+            switch (verdict)
+            {
+                case RealClipboardGuard.SentinelVerdict.Clean:
+                    Check("本轮自检没有把哨兵串漏进真实系统剪贴板", true);
+                    break;
+
+                case RealClipboardGuard.SentinelVerdict.LeakedThisRound:
+                    /* detail 里必须提示外部污染的可能（QA #15）：本轮实测遇到过一次 ——
+                     * 另一个进程的自检在同期往真实剪贴板写了哨兵串，这个门禁把它判成
+                     * "本轮泄漏"（判得对，但成因不是自检自己漏的）。不写这句，排障者
+                     * 会直接去查自检的写路径，而真凶在别的进程里。 */
+                    Check("本轮自检没有把哨兵串漏进真实系统剪贴板", false,
+                        $"本轮泄漏的串：{leaked}"
+                        + "（若同期有其他进程在跑自检/写剪贴板，可能是外部污染而非自检泄漏"
+                        + " —— 先确认没有并发自检，再查自检的写路径）");
+                    break;
+
+                case RealClipboardGuard.SentinelVerdict.PreExisting:
+                    Log.AppendLine($"[观测] 真实剪贴板进入前已有历史残留「{leaked}」，"
+                                   + "不是本轮泄漏，本次不判 —— 建议手动清一次剪贴板");
+                    break;
+
+                case RealClipboardGuard.SentinelVerdict.Unreadable:
+                    Log.AppendLine("[观测] 真实系统剪贴板读不到（被别的进程独占），哨兵串这一项本次没判");
+                    break;
+            }
+
+            /* ③ 内容快照比对：诊断用，不判失败。外部进程导致的差异只记一行。 */
             string detail = guard.Unchanged() ? "" : guard.Detail();
-            Check("自检没有改动真实系统剪贴板", detail.Length == 0, detail);
+            Log.AppendLine(detail.Length == 0
+                ? "[观测] 真实系统剪贴板在自检期间未变"
+                : $"[观测] 真实系统剪贴板在自检期间变了（多半是外部进程，不是自检）：{detail}");
         }
 
         Log.AppendLine();
@@ -140,14 +240,76 @@ public static partial class SelfTest
     }
 
     /// <summary>
-    /// 真实剪贴板的进/出快照。自检跑内存后端时，进和出必须一模一样。
+    /// 真实剪贴板的进/出快照。**v1.7.98 起内容比对降级为观测**（见 Run() 里的护栏说明）：
+    /// 它比对的是真实系统剪贴板，而外部进程（Chromium、剪贴板管理器）随时可能写它，
+    /// 这种差异它分不清是不是自检造成的，拿来判失败只会随机红。
     ///
     /// 判据只认"内容"（文字 + 格式名集合），不认"序号"：序号只能证明"有人写过"，
     /// 而这台机器上本来就常驻着剪贴板工具（它会不停写），拿序号判会天天误红。
-    /// 内容没变就是没被我们改动 —— 这正是要守的那条线。
+    ///
+    /// 它现在承担两件事：
+    ///   · <see cref="RealClipboardGuard.JudgeSentinel"/> —— **门禁**：判"本轮有没有把
+    ///     哨兵串漏进真实剪贴板"。四态（Clean / LeakedThisRound / PreExisting /
+    ///     Unreadable）里只有 LeakedThisRound 判红 —— 历史残留与读不到都不判，
+    ///     否则门禁会长期假红直到有人手动清剪贴板。
+    ///   · <see cref="RealClipboardGuard.Unchanged"/> / <see cref="RealClipboardGuard.Detail"/>
+    ///     —— **观测**：内容变没变只写日志。
+    /// 门禁的另一半在 <see cref="Core.Text.ClipboardAccess.IsMemory"/>（运行时锁成因）
+    /// 与 .github/workflows/build.yml 的源码级 grep（锁根因）。
     /// </summary>
     private sealed class RealClipboardGuard
     {
+        /// <summary>
+        /// <see cref="RealClipboardGuard.JudgeSentinel"/> 的四态结果。
+        /// </summary>
+        public enum SentinelVerdict
+        {
+            /// <summary>读到了，进出都不含哨兵串 —— 判绿。</summary>
+            Clean,
+
+            /// <summary>进入时不含、退出时含 —— **本轮泄漏，判红**。</summary>
+            LeakedThisRound,
+
+            /// <summary>进入时就已含 —— 历史残留，不判红，只记观测。</summary>
+            PreExisting,
+
+            /// <summary>读不到（剪贴板被别的进程独占）—— 本次没判，不能当"没泄漏"。</summary>
+            Unreadable,
+        }
+
+        /* 自检往剪贴板写过的全部道具串（出处见 SelfTest.Startup.cs）。
+         *
+         * 收录标准：**自检自己造出来的字面量**，不是"任何像测试的词"。
+         * 一条都不许收会误红的 —— 宁可少覆盖一个 fixture，也不牺牲确定性：
+         * 门禁一旦随机红，团队就会开始忽略它，那比没有更糟。
+         *
+         * 刻意**不收**的两条：
+         *   · `QS-LEASE-SENTINEL-` —— 只在 SelfTest.cs 的注释里出现过，**不是本自检
+         *     写出去的串**。实测在真实剪贴板里见过它（外部工具留在那里的），
+         *     收进来会被那个外部工具误红。
+         *   · `中转内容`（SelfTest.Startup.cs:542）—— 真实中文词，用户剪贴板里完全
+         *     可能出现，同样会误红。
+         *
+         * `selftest-copy-slot` 覆盖 4 处（:575 CopyTextToSystem、:641/695/732 lease.WriteText）；
+         * 它同时也是 `「selftest-copy-slot」 · 来自剪贴板管理器`（:702）的子串，
+         * 所以那处不必单列。
+         *
+         * 行号是 2026-12-04 实测核过的。**它们会随 SelfTest.Startup.cs 增删而漂移** ——
+         * 核对的办法是 grep 那几个字面量，而不是相信这里的数字。 */
+        private static readonly string[] Sentinels =
+        {
+            "selftest-copy-slot",   // :575 / :641 / :695 / :732（:702 含它）
+            "原始文字A",             // :421
+            "中转文字B",             // :428
+            "中转文字C",             // :468
+            "中转文字D",             // :516
+            "用户原内容",             // :539
+            "用户后来复制",           // :542 / :737
+            "用户原内容-回归",        // :635
+            "用户原内容-改写道具",     // :689
+            "用户进入用例前的剪贴板",  // :728
+        };
+
         private readonly SystemClipboardBackend _real = new();
         private readonly string _text;
         private readonly string _formats;
@@ -172,6 +334,74 @@ public static partial class SelfTest
                 /* 剪贴板被占用读不到：不设护栏，但也别因此判失败。 */
                 return null;
             }
+        }
+
+        /// <summary>
+        /// 本轮自检有没有把哨兵串漏进真实系统剪贴板。
+        /// </summary>
+        /// <param name="leaked">命中的哨兵串；没有命中时为 <c>null</c>。</param>
+        /// <returns>
+        /// 四态，调用方按态分别处理：
+        /// <list type="bullet">
+        /// <item><see cref="SentinelVerdict.Clean"/> —— 读到了，进出都不含哨兵串 → 判绿。</item>
+        /// <item><see cref="SentinelVerdict.LeakedThisRound"/> —— 进入时不含、退出时含
+        ///       → **本轮泄漏，判红**。</item>
+        /// <item><see cref="SentinelVerdict.PreExisting"/> —— 进入时 <c>_text</c> 就已含该串
+        ///       → 历史残留，**不判红**，只记观测。</item>
+        /// <item><see cref="SentinelVerdict.Unreadable"/> —— 读不到（OpenClipboard 被别的
+        ///       进程独占）→ 本次没判，**不能当"没泄漏"**。</item>
+        /// </list>
+        /// </returns>
+        /// <remarks>
+        /// 为什么要第四态（PreExisting）：2026-12-04 14:26:39 那轮实测出现过
+        /// 「哨兵串 FAIL」与「内容快照未变」**同时成立** —— 进出都含
+        /// `selftest-copy-slot`，说明自检开始前剪贴板里就已经有它了（历史残留，
+        /// 不是本轮泄漏）。三态版本会对这种残留**永久红**，直到有人手动清剪贴板；
+        /// 而门禁一旦长期红，团队就会开始忽略它，那比没有更糟。
+        ///
+        /// 语义因此从"剪贴板里现在有没有"改成"**本轮有没有漏**"：
+        /// 进入时不含、退出时含才算泄漏。判据确定，不引入新的随机性。
+        ///
+        /// 前三态的理由（读不到 ≠ 没泄漏）仍然成立：早先的单态版本在 catch 里直接
+        /// <c>return null</c>，把"读不到"和"没泄漏"混成同一个结果，真泄漏会被静默吞掉。
+        /// </remarks>
+        public SentinelVerdict JudgeSentinel(out string? leaked)
+        {
+            string now;
+            try
+            {
+                now = _real.ContainsText() ? _real.GetText() : "";
+            }
+            catch
+            {
+                leaked = null;
+                return SentinelVerdict.Unreadable;   /* 读不到 ≠ 没泄漏 */
+            }
+
+            foreach (string sentinel in Sentinels)
+            {
+                if (!now.Contains(sentinel, StringComparison.Ordinal)) continue;
+
+                /* 进入时就已经有这一串 → 历史残留，不是本轮漏的。
+                 * 继续扫：可能还有别的串是本轮新漏的，那种必须判红。 */
+                if (_text.Contains(sentinel, StringComparison.Ordinal)) continue;
+
+                leaked = sentinel;
+                return SentinelVerdict.LeakedThisRound;
+            }
+
+            /* 退出时含、进入时也含 → 报出是哪一条残留，供人清理。 */
+            foreach (string sentinel in Sentinels)
+            {
+                if (now.Contains(sentinel, StringComparison.Ordinal))
+                {
+                    leaked = sentinel;
+                    return SentinelVerdict.PreExisting;
+                }
+            }
+
+            leaked = null;
+            return SentinelVerdict.Clean;
         }
 
         public bool Unchanged()
@@ -271,6 +501,7 @@ public static partial class SelfTest
         T(nameof(TestQbarIndex), TestQbarIndex);
         T(nameof(TestQbarIndexButtons), TestQbarIndexButtons);
         T(nameof(TestQbarIndexQuery), TestQbarIndexQuery);
+        T(nameof(TestQbarIndexLifecycle), TestQbarIndexLifecycle);
 
         Section("轨迹校正");
         T(nameof(TestGestureCanonical), TestGestureCanonical);
@@ -328,6 +559,7 @@ public static partial class SelfTest
         T(nameof(TestStartupModeDecision), TestStartupModeDecision);
         T(nameof(TestStartupTaskXml), TestStartupTaskXml);
         T(nameof(TestStartupTaskRepairDecision), TestStartupTaskRepairDecision);
+        T(nameof(TestStartupTaskNotFoundPredicate), TestStartupTaskNotFoundPredicate);
         T(nameof(TestStartupTaskCommands), TestStartupTaskCommands);
 
         Section("取词代理");

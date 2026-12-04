@@ -237,7 +237,30 @@ internal static class LiquidGlass
         catch (Exception ex) { CoreLog.Swallow(ex, "液态磨砂：设置材质"); }
     }
 
-    /// <returns>0 成功；负数是原生侧的失败码（-2 抓屏失败，-3 出图失败）。</returns>
+    /// <returns>
+    /// 0 成功；负数是原生侧的失败码：
+    /// <list type="bullet">
+    /// <item><c>-1</c> 句柄为空（原生侧）；<c>-1</c> 也是本方法自己的早退值。</item>
+    /// <item><c>-2</c> 还没等到第一帧。</item>
+    /// <item><c>-3</c> present 失败（出图失败）。</item>
+    /// <item><c>-4</c> **原生侧 panic** —— 架构 2.4（2026-12-04）起 <c>extern "C"</c>
+    ///       导出都包了 <c>catch_unwind</c>，panic 不再 abort 整个进程，而是回这个码
+    ///       （<c>lib.rs:1433 IPGLASS_ERR_PANIC</c> / <c>:1728</c>）。</item>
+    /// </list>
+    /// </returns>
+    /// <remarks>
+    /// <c>-4</c> 的行为是安全的：调用方（<c>QbarWindow</c> 的 <c>GlassLoop</c>）判
+    /// <c>rc &gt;= 0</c>，<c>-4</c> 落失败分支 —— 连续 30 次才整层撤掉玻璃。也就是说
+    /// 单次原生 panic 只会让玻璃晚一帧，比"进程没了"轻几个数量级。
+    ///
+    /// 但排障时注意：<c>-4</c> 目前**只可能来自 <c>ipglass_render</c>**。其余 6 个
+    /// unit 导出（<c>set_rect</c> / <c>set_params</c> / <c>set_material</c> /
+    /// <c>set_visible</c> / <c>attach_qbar</c> / <c>destroy</c>）走的是
+    /// <c>ffi_guard_unit</c>，panic 只 <c>eprintln!</c> 到 stderr —— 而本进程是
+    /// <c>WinExe</c>（无控制台），那行输出不进 <see cref="CoreLog"/>、也不进自检日志。
+    /// 所以那 6 个若 panic 是**静默失败**（用户表现是"玻璃参数不生效"），
+    /// 这里拿不到 <c>-4</c>，也读不到任何线索。
+    /// </remarks>
     public static int Render(IntPtr g)
     {
         if (g == IntPtr.Zero) return -1;

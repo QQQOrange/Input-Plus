@@ -161,9 +161,25 @@ public static partial class SelfTest
              * 两条文档 —— 用户看到的是"每个文件都出现两遍"，而这一天的索引体积翻倍。 */
             long docsBefore = QbarIndex.DocCount;
             long filesBefore = QbarIndex.FileCount;
-            int changed1 = QbarIndex.Calibrate(CancellationToken.None, 0);
+            /* ★ R2-05（v1.7.98）：这里原来写死 generation = 0。
+             *
+             * Calibrate 的判据是 IsRoundStale(token, generation)（QbarIndex.cs:790）=
+             * token.IsCancellationRequested || generation != _generation，
+             * 所以写死 0 的含义是"只要 _generation 非 0，这趟校准一进门就 break"：
+             * changed 恒 0，下面那条"校准确实走了一遍夹具树"必红。
+             *
+             * 它一直没红，**唯一**的兜底是注册顺序 —— TestQbarIndex（SelfTest.cs:271）
+             * 排在 TestQbarIndexLifecycle（:274）前面，而后者里的
+             * ClaimWorkerSlotRealForTest() 会自增 _generation。谁把这两个用例调个
+             * 顺序、或在前面新加一个自增代数的用例，这条立刻红，而且错误信息只说
+             * "第一次 0 条 / 第二次 0 条"，跟"注册顺序"八竿子打不着，极难排查。
+             *
+             * 改成现读当前代数：Calibrate 走的是"当前这一轮"的判据，语义上本来就该
+             * 如此（它不是历史某一轮的收尾）。ResetForTest() 故意不复位 _generation
+             * （代数本来就该单调递增），所以这里必须现读，不能缓存成局部变量。 */
+            int changed1 = QbarIndex.Calibrate(CancellationToken.None, QbarIndex.CurrentGenerationForTest);
             long docsAfter1 = QbarIndex.DocCount;
-            int changed2 = QbarIndex.Calibrate(CancellationToken.None, 0);
+            int changed2 = QbarIndex.Calibrate(CancellationToken.None, QbarIndex.CurrentGenerationForTest);
             long docsAfter2 = QbarIndex.DocCount;
             Check("索引：校准确实走了一遍夹具树", changed1 > 0 && changed2 > 0,
                 "第一次 " + changed1 + " 条 / 第二次 " + changed2 + " 条");

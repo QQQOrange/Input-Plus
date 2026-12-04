@@ -1,4 +1,78 @@
-﻿## v1.7.96 — Qbar 弹窗里打别名完全不展开
+﻿## v1.7.97 — 按住拖拽的刷新节流补回真功能 + 上一轮审查修复合入
+
+### 本版内容
+
+上一轮全方位审查（`docs/audit-2026-12-04/` 六份报告）的修复成果，加上 G-11 的补完，一起发版。
+
+### G-11：设置页承诺了一个不存在的功能
+
+**现象**：「按住拖拽」的文案里留着「拖动过程中的刷新节流」「自动会按当前显示器的刷新率决定」
+「跟随屏幕：按实测刷新率节流（本机 144）」等 8 条说明，但**实现代码已被删除** ——
+全仓 `RefreshRate` 0 处引用、`GetRefreshRate` 0 处调用。用户看到选项、调了却毫无反应。
+
+**修法：按上游 AltSnap 的方式补成真功能。**
+
+- 节流插入点对应上游 `hooks.c:1496`：`SetWindowPos` + `WM_SYNCPAINT` 之后、函数返回之前。
+  上游 `hooks.c:879`（`EndDeferWindowPosNow`）在本项目**没有等价路径** ——
+  本项目不用 `BeginDeferWindowPos` 批量定位，每帧都是单次写，所以只有一个插入点。
+- `ASleep` 的**高精度实现照搬**（`unfuck.h:490` → `Native.AccurateSleep`）：
+  `>15ms` 走裸 Sleep；`≤15ms` 用 winmm `timeBeginPeriod` 把精度从 ±10ms 压到 **±1.5ms**。
+  没有简化成 `Thread.Sleep` —— 那样就丢了上游的精度保证。
+- `RezTimer` 联动照上游 `hooks.c:6762`（`if (conf.RezTimer) conf.RefreshRate=0;`）：
+  RezTimer 模式自己已按事件时间戳抽帧，不叠第二层节流。
+
+**语义与上游逐条对齐，不多不少：**
+
+| 上游有的 | 本项目 |
+|---|---|
+| `UCHAR RefreshRate`，**毫秒**，`0 = 不限制` | ✅ 存毫秒，0–255，毫秒直通无换算 |
+| 出厂 `{ "RefreshRate", 0 }` | ✅ 出厂 0 = 不节流 |
+| 上游**没有**自动/跟随屏幕模式 | ✅ 不做（`RefreshMode` 字段不存在） |
+| 上游**没有**下限钳制 | ✅ 不做（只有上限 255） |
+
+**顺带修掉一处文案不一致**：`Loc.cs` 的英文是 "Refresh throttling **while** dragging"，
+`en-US.json` 是 "…**during** dragging" —— 两处对不上，已统一。
+
+### 一处需要知道的取舍
+
+节流**跑在钩子回调线程上**（`WriteWindow` 是同步的，这正是"跟手"的来源）。
+节流值填到最大 255ms 时，最坏一帧 = `SendMessageTimeout` 120ms + 255ms = **375ms > 300ms 摘钩线**
+（`ActionQueue.cs:7`、`HookHost.cs:22`），可能让系统摘掉键盘钩子、表现为按键失灵。
+**上游同样存在这个问题**（上游 `UCHAR` 也能填 255），所以本版**没有加钳制** ——
+加了就比上游窄，属于自己发明。改为在设置页写明风险阈值 **180**
+（= 300ms 摘钩线 − 120ms `SendMessageTimeout` 上限，有依据而非拍脑袋）。
+出厂 0 不节流，**升级后拖拽时序一个字节没变**；熔断一旦触发，那 120ms 不再发生，风险消失。
+
+### 验证
+
+- 编译 **0 错误 / 52 条唯一警告（与基线逐条 diff 一致，新增 0、消失 0）/ 0 MSB**
+- 自检 **8253 项通过 / 0 失败**；其中刷新节流 26 条断言、按住拖拽 232 条断言全 PASS
+- 三个历史拖拽 flaky（缩放序列 ①②③、抓右边框）**未复现**
+- 出厂不节流，升级路径零时序变化
+
+### 上一轮审查修复（同批合入）
+
+45 文件 +3400/−346，P1/P2 全部闭合，包括：BUG-11（`TrailingTriggerLength` 语义被换成前缀、
+后缀 `pdv` 永久残留）、BUG-03（手势去重判据漏看动作/名称/Enabled，用户手势静默丢失）、
+BUG-05（`NativeHook._started` 无 volatile 无锁）、BUG-01（Raw Input 把自注入键当物理键重放）、
+BUG-07（`SendCount` 静默期返回假成功）、T1（深色主题 Qbar 主文字对比度 1.71:1 → 6.65:1）、
+`AltDragSink.cs:1526` 的 12-03 roadmap P0-3（`0u` flags + `painted == IntPtr.Zero` 二义判定）等。
+完整清单见 `docs/audit-2026-12-04/06-fix-verification.md`（F.1~F.36）。
+
+**剪贴板保护**：自检新增**四态哨兵串门禁**（Clean / LeakedThisRound / PreExisting / Unreadable），
+逐串区分而非整段短路 —— 残留的串 A + 本轮新漏的串 B 会先命中 B 判红，不会因历史残留永久假红。
+全仓零绕过门面调用（CI 守卫 + `IsMemory` 断言双重把关）。
+
+### 已知遗留（不阻塞）
+
+- `索引：取反词剔除对应条目`（P3，确定性输出「取 0 条」，发版后单独查根因）
+- ipglass 6 个 `ffi_guard_unit` 导出 panic 在 C# 侧无感知（P4，WinExe 无控制台、只进 stderr）
+- `en-US.json` 与 `Modules/HoldDrag/Loc.cs` 两套本地化重复维护（技术债）
+- 两条拖拽 flaky 与 `vk0xFC` 观测中（P4）
+
+---
+
+## v1.7.96 — Qbar 弹窗里打别名完全不展开
 
 ### 现象
 

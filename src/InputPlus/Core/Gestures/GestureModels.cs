@@ -571,11 +571,25 @@ public sealed class GestureOptions
     /// <summary>未识别时的轨迹颜色，RGBA。默认 #00000030 = 19% 的黑。</summary>
     public string PathColorNormal { get; set; } = Wg2Color.PathColorNormal;
 
+    /// <summary>
+    /// **正在画**时的轨迹颜色，RGBA（T2，2026-12-04）。默认 <c>#FF3B82F6</c> = 不透明蓝。
+    ///
+    /// 与 <see cref="PathColorNormal"/> 拆开的理由见 <see cref="Wg2Color.PathColorDrawing"/>：
+    /// 改造前两者共用一个 19% 的黑，白窗口上只有 1.56:1。
+    /// 老配置没有这个键 → 走默认值，不需要迁移代码。
+    /// </summary>
+    public string PathColorDrawing { get; set; } = Wg2Color.PathColorDrawing;
+
     /// <summary>识别出结果后的轨迹颜色，RGBA。默认 #FF5900FF = WGestures 的橙红。</summary>
     public string PathColorRecognized { get; set; } = Wg2Color.PathColorRecognized;
 
-    /// <summary>轨迹粗细（WG2 的 PathLineWidth，界面范围 1~4，默认 1.5）。</summary>
-    public double PathLineWidth { get; set; } = 1.5;
+    /// <summary>
+    /// 轨迹粗细（WG2 的 PathLineWidth，界面范围 1~4）。
+    ///
+    /// ★ T2：出厂值从 1.5 提到 2.0 —— 1.5 DIP 在 100% 缩放屏幕上不足 2 个物理像素，
+    /// 亚像素渲染会把线画成一条断断续续的淡影。
+    /// </summary>
+    public double PathLineWidth { get; set; } = 2.0;
 
     /// <summary>画完后显示手势名称（WG2 的 ShowGestureName）。</summary>
     public bool ShowGestureName { get; set; } = true;

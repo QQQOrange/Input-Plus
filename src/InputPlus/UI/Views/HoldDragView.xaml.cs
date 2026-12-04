@@ -138,6 +138,7 @@ internal partial class HoldDragView : UserControl
             AutoFocusBox.IsChecked = cfg.AutoFocus;
             MoveRateBox.Text = Num(cfg.MoveRate);
             ResizeRateBox.Text = Num(cfg.ResizeRate);
+            RefreshRateBox.Text = Num(cfg.RefreshRate);
             ProcessBlacklistBox.Text = cfg.ProcessBlacklist;
             WindowBlacklistBox.Text = cfg.WindowBlacklist;
         }
@@ -519,6 +520,8 @@ internal partial class HoldDragView : UserControl
             case "TriggerHoldMs": _cfg.TriggerHoldMs = Math.Clamp(n, 0, 5000); break;
             case "MoveRate": _cfg.MoveRate = Math.Clamp(n, 1, 8); break;
             case "ResizeRate": _cfg.ResizeRate = Math.Clamp(n, 1, 8); break;
+            // 上游是 UCHAR（0..255 毫秒），**没有下限钳制** —— 只有上限 255。
+            case "RefreshRate": _cfg.RefreshRate = Math.Clamp(n, 0, AppConfig.RefreshRateMaxMs); break;
             default: return;
         }
         ScheduleCommit();

@@ -161,9 +161,11 @@ internal static class DialogNative
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern bool PostMessageW(nint hwnd, uint msg, nint wParam, nint lParam);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern nint SendMessageTimeoutW(nint hwnd, uint msg, nint wParam, nint lParam,
-        uint flags, uint timeout, out nint result);
+    /* 2026-12-04：这里原来还声明着一份 `SendMessageTimeoutW`（缺 SetLastError），
+     * 但全仓**零调用点**（FileDialog 这条链只用 PostMessageW / 同步 SendMessage 那几条），
+     * 是一份死声明 —— 留着只会让「SendMessageTimeoutW 缺 SetLastError」这条审计项
+     * 永远挂在报告里，而真正的三份活声明（NativeMethods / HoldDrag Native）都带着
+     * SetLastError。直接删掉，需要时按下面的形状重新声明即可。 */
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool GetWindowRect(nint hwnd, out RECT rect);

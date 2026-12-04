@@ -376,6 +376,34 @@
                         </StackPanel>
                     </Grid>
 
+                    <Border Style="{StaticResource Divider}" />
+
+                    <!-- 拖动过程中的刷新节流（AltSnap hooks.c:1496 的 `if (conf.RefreshRate) ASleep(conf.RefreshRate);`）。
+                         上游只有这一档：用户手填「两次重绘之间的最小间隔（毫秒）」，出厂 0 = 不限制。
+                         上游没有「自动 / 跟随屏幕」模式，也不读显示器刷新率，所以这里没有模式选择器。 -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{loc:T '拖动过程中的刷新节流'}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{loc:T '刷新越快越跟手，但也更吃 CPU'}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            <TextBlock Text="{loc:T '两次重绘之间至少隔这么久；60Hz 屏填 16 即可'}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBox x:Name="RefreshRateBox" Style="{StaticResource TextBox.Base}" Width="70"
+                                     MinHeight="30" Padding="8,2" VerticalContentAlignment="Center"
+                                     TextChanged="OnNumberChanged" Tag="RefreshRate" />
+                            <TextBlock Text="{loc:T '毫秒'}" Style="{StaticResource Text.Tertiary}" Margin="6,0,0,0"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <TextBlock Text="{loc:T '0 = 不限制；上限 255。填得越大越省 CPU，但每帧停顿越久 —— 超过 180 可能让系统判定钩子卡死并摘掉键盘钩子（表现为按键失灵）。60Hz 屏填 16 即可。'}"
+                               Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,8" />
 
                 </StackPanel>
             </ScrollViewer>

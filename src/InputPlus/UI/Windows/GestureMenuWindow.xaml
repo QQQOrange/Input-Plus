@@ -223,11 +223,21 @@
             <Setter Property="Padding" Value="6,2" />
         </Style>
 
-        <!-- 每一级卡片都是这一套：宽度钉死 160（宽窄不随条目文字长短变），
+        <!-- 每一级卡片都是这一套：宽度**有上限的自动**（T6，2026-12-04），
              左边不留白（要紧贴上一级），上/右留 14 给投影。
-             代码里 new Border { Style = (Style)FindResource("Menu.Card") } 就能长出一张新卡。 -->
+             代码里 new Border { Style = (Style)FindResource("Menu.Card") } 就能长出一张新卡。
+
+             ★ T6：以前这里是 `Width="160"` 钉死，一级卡片标题列只剩
+             `160 − 12 − 16 − 32 − 16 = 84 DIP`，FontSize=12 → **7 个汉字**，
+             中文文件名 / 网页标题一律截成「2026年度预算…」。
+             改成 MinWidth=160 + MaxWidth=320：短条目仍是 160（观感不变），
+             长条目自己撑开，超出 320 的部分靠 TextTrimming 收。
+
+             ⚠ 横向放不下时出滚动条那条路径会更早触发（CascadeScroll 已开
+             HorizontalScrollBarVisibility="Auto"），需要真机复测多级下钻。 -->
         <Style x:Key="Menu.Card" TargetType="Border">
-            <Setter Property="Width" Value="160" />
+            <Setter Property="MinWidth" Value="160" />
+            <Setter Property="MaxWidth" Value="320" />
             <Setter Property="Margin" Value="0,14,14,0" />
             <Setter Property="Padding" Value="4,4,4,4" />
             <Setter Property="VerticalAlignment" Value="Top" />
@@ -309,11 +319,13 @@
                   Focusable="False">
         <local:CascadePanel x:Name="CascadeHost">
 
-            <!-- 一级卡片：宽度 / 内边距 / 投影留白都不动。
+            <!-- 一级卡片：内边距 / 投影留白都不动。
                  它是唯一带标题行和收藏星标的卡片（二~N 级只有条目），
-                 位置由窗口钉在 (0,0)，尺寸按内容。 -->
+                 位置由窗口钉在 (0,0)，尺寸按内容。
+                 ★ T6：这里的 `Width="160"` 已去掉 —— 局部值会盖掉样式里的
+                 MinWidth/MaxWidth，留着就等于没改。 -->
             <Border x:Name="MainCard" Style="{StaticResource Menu.Card}"
-                    Width="160" Margin="14,14,0,14" Padding="6,4,6,4">
+                    Margin="14,14,0,14" Padding="6,4,6,4">
                 <StackPanel>
                     <!-- 标题行 + 右上角收藏星标（v1.5.0）。
                          星标只给"附加菜单"这一路用（构造时传了 FavoriteTarget 才显示）：

@@ -199,21 +199,13 @@ public static class StartupManager
     /// <summary>
     /// 开机自启该指向哪个 exe。
     ///
-    /// 优先**启动器**（InputPlus.exe）：它先检查 .NET 运行时，
-    /// 缺了会弹中文提示 —— 否则开机后什么都没发生，用户根本不知道原因。
-    /// 没有启动器（老版本 / 手工只拷了主程序）时退回当前进程。
+    /// 只有一个 exe，自启就写它自己（<see cref="Environment.ProcessPath"/>）。
+    ///
+    /// ★ G-09（v1.7.97）：早期版本这里会去找"启动器"（先检查 .NET 运行时、缺了弹中文提示的
+    /// 那个外壳），现在没有那东西了 —— 留下来的空 try 块与不可达的 <c>catch { }</c> 都是死代码
+    /// （try 里一句可能抛出的语句都没有，那个 catch 永远进不去）。
     /// </summary>
-    private static string PreferredLaunchPath()
-    {
-        try
-        {
-            // 只有一个 exe，自启就写它自己。
-            // 早期版本这里会去找"启动器"，现在没有那东西了。
-        }
-        catch { }   /* 预期内：探测/重试型，失败即视为无结果 */
-
-        return Environment.ProcessPath ?? "";
-    }
+    private static string PreferredLaunchPath() => Environment.ProcessPath ?? "";
 
     /// <summary>
     /// 兼容旧调用：只改 Run 键。
@@ -277,7 +269,12 @@ public static class StartupManager
         if (desired == StartupMode.Task)
         {
             string exe = exePath ?? PreferredLaunchPath();
-            if (!string.Equals(ReadTaskExe(), exe, StringComparison.OrdinalIgnoreCase)) return true;
+            /* ★ G-08：记号读不出结论时**不**按路径判"要修"（v1.7.97）——
+             * 那会把"读失败"当成"路径变了"，每次启动都重建一次计划任务。
+             * ★ NEW-02（v1.7.98）：注册表键不存在现在是"有结论"（空串），
+             * 于是这条判据会把"任务指向旧 exe"正确判成"要修" —— 自启因此能自愈。 */
+            if (TryReadTaskExe(StateKey, out string taskExe)
+                && !string.Equals(taskExe, exe, StringComparison.OrdinalIgnoreCase)) return true;
 
             /* 老任务（v1.7.73 及以前注册的）没有 WorkingDirectory —— 任务计划程序
              * 会用 C:\Windows\System32 当工作目录，和手工双击不是同一个环境。
@@ -389,7 +386,22 @@ public static class StartupManager
     {
         if (string.IsNullOrWhiteSpace(exe)) return false;
 
-        bool samePath = string.Equals(ReadTaskExe(), exe, StringComparison.OrdinalIgnoreCase);
+        /* ★ G-08：记号读不出结论时，samePath 按"相同"算（v1.7.97）——
+         * 也就是**不因路径判重建**，重建只由"任务不存在"与"确实读到记号且路径不同"触发。
+         * 以前 ReadTaskExe() 把"读失败"和"没写过"都返回 ""，于是注册表一打不开，
+         * samePath 恒为假、每次启动都重建一次计划任务，:380-381 那句设计意图彻底作废。
+         * TaskNeedsCreate 的签名与语义保持不变（自检直接覆盖它）。
+         *
+         * ★ NEW-02（v1.7.98）：注册表键不存在现在算"有结论"（空串）而不是"读失败" ——
+         * 于是 samePath=false → TaskNeedsCreate 第二行 `if (!samePath) return true;` →
+         * 任务会被重建，自启重新指向当前 exe。修复前这里会把键不存在误判成读失败，
+         * 结果是"任务还在、指向一个不存在的 exe、且永远不自愈"。 */
+        bool markerKnown = TryReadTaskExe(StateKey, out string marker);
+        bool samePath = !markerKnown
+                        || string.Equals(marker, exe, StringComparison.OrdinalIgnoreCase);
+        if (!markerKnown)
+            CoreLog.Warn("开机自启：读不出计划任务记号，本次不按路径判定（避免每次启动都重建任务）");
+
         bool exists = StartupTask.Exists();
         bool workDirKnown = StartupTask.TryReadWorkingDirectory(out string workDir);
 
@@ -415,9 +427,24 @@ public static class StartupManager
                 ? StartupTask.Delete()
                 : (allowElevated && StartupTask.DeleteElevated());
 
-            if (ok) ClearTaskExe();
-            else CoreLog.Warn("计划任务未删除（缺少权限或被拒绝），下次以管理员启动时会再试");
-            return ok;
+            if (!ok)
+            {
+                CoreLog.Warn("计划任务未删除（缺少权限或被拒绝），下次以管理员启动时会再试");
+                return false;
+            }
+
+            /* ★ G-06：删完再核一次（v1.7.97）。
+             * Delete() 报成功但任务还在（COM 静默失败 / 提权进程还没跑完）的时候，
+             * 记号一清就再也没人管了 —— 用户明明关了自启，任务照样每次登录拉起。
+             * 核不通过就不清记号、不报成功，下次启动还会再试。 */
+            if (StartupTask.Exists())
+            {
+                CoreLog.Warn("计划任务删除后仍然存在：本次不记成功，下次启动会再试");
+                return false;
+            }
+
+            ClearTaskExe();
+            return true;
         }
         catch (Exception ex)
         {
@@ -426,24 +453,74 @@ public static class StartupManager
         }
     }
 
-    private static string ReadTaskExe()
+    /// <summary>
+    /// 读 TaskExe 记号。
+    ///
+    /// ★ G-08：必须区分"读失败"与"没写过"（v1.7.97）。
+    /// 以前是 <c>catch { return ""; }</c>，把两者混成一个空串；而调用方
+    /// （<see cref="NeedsRepair"/> / <see cref="EnsureTask"/>）正是拿"记号 ≠ 当前 exe"
+    /// 判定"任务指向别处、要重建" —— 于是注册表一打不开（权限 / 组策略 / 杀软），
+    /// 每次启动都重建一次计划任务，任务计划程序里的"上次运行结果"每次都被重置。
+    ///
+    /// ★ NEW-02（v1.7.98）：<c>OpenSubKey</c> 的三态语义必须按它**真实**的语义判 ——
+    ///   · 键**不存在** → 返回 <c>null</c>（QA 本机实测：<c>OpenSubKey("Software\InputPlus_NoSuchKey_QA")</c> 就是 null）；
+    ///   · 权限不足 / 组策略禁用 → **抛 <see cref="System.Security.SecurityException"/>**；
+    ///   · 键在、值不在 → 返回键对象，<c>GetValue</c> 返回 null。
+    /// v1.7.97 把第一种也当成"读不出结论"（<c>if (k == null) return false;</c>），于是
+    /// 「任务还在 + 指向旧 exe + 注册表键不存在」这个组合变成：<c>markerKnown=false</c>
+    /// → <c>samePath=true</c> → <see cref="TaskNeedsCreate"/> 判"不用重建" →
+    /// **自启永远指向一个不存在的 exe，且再也不会自愈**（修复前 <c>ReadTaskExe()</c> 返回
+    /// 空串 → <c>samePath=false</c> → 会重建；G-08 反而把它改坏了）。
+    ///
+    /// 返回 false 现在只剩一条路：<c>catch</c>（即真的读不出结论）。调用方不得据此判定"路径变了"。
+    /// 返回 true 时 <paramref name="exe"/> 是真实值（空串 = 确实没写过 / 键不存在）。
+    /// </summary>
+    /// <param name="stateKey">注册表子键（生产路径恒为 <see cref="StateKey"/>；自检会喂一个不存在的键）。</param>
+    /// <param name="exe">读到的记号；没写过 / 键不存在时为空串。</param>
+    private static bool TryReadTaskExe(string stateKey, out string exe)
     {
+        exe = "";
         try
         {
-            using var k = Registry.CurrentUser.OpenSubKey(StateKey);
-            return (k?.GetValue(TaskExeValue) as string) ?? "";
+            using var k = Registry.CurrentUser.OpenSubKey(stateKey);
+            /* ★ NEW-02：键不存在 = **确实没写过**，是有结论的（true + 空串）。
+             * 只有抛异常才是"读不出结论"。 */
+            if (k == null) return true;
+            object? v = k.GetValue(TaskExeValue);
+            if (v is string s) { exe = s; return true; }    // 读到了（空串也算读到）
+            return true;                                    // 键在、值不在 = 确实没写过
         }
-        catch { return ""; }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("读取计划任务记号失败：" + ex.Message);
+            return false;
+        }
     }
 
+    /// <summary>自检专用：<see cref="TryReadTaskExe"/> 的直调（可以喂一个不存在的键）。</summary>
+    internal static bool TryReadTaskExeForTest(string stateKey, out string exe)
+        => TryReadTaskExe(stateKey, out exe);
+
+    /// <summary>
+    /// 写 TaskExe 记号。
+    ///
+    /// ★ G-08：失败必须留日志（v1.7.97）—— 以前是空 catch，写不进去也静默通过，
+    /// 于是记号永远缺、每次启动都重建任务，而日志里一个字都没有，现场根本认不出来。
+    /// </summary>
     private static void WriteTaskExe(string exe)
     {
         try
         {
             using var k = Registry.CurrentUser.CreateSubKey(StateKey);
-            k?.SetValue(TaskExeValue, exe);
+            if (k == null)
+            {
+                CoreLog.Warn("写计划任务记号失败：注册表键 " + StateKey + " 创建不出来"
+                             + "（下次启动会按「路径未知」处理，不会每次重建任务）");
+                return;
+            }
+            k.SetValue(TaskExeValue, exe);
         }
-        catch { }
+        catch (Exception ex) { CoreLog.Warn("写计划任务记号失败：" + ex.Message); }
     }
 
     private static void ClearTaskExe()
