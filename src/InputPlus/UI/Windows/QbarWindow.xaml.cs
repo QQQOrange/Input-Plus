@@ -638,6 +638,25 @@ public partial class QbarWindow : Window, IComponentConnector
 	/// </summary>
 	private int _glassWarmFrames;
 
+	/// <summary>
+	/// 这一次显示里，原生玻璃层**已经出过图**了吗（2026-12-04）。
+	///
+	/// 为什么需要它：唤起的那一刻是 `Show()` 先把 WPF 窗口呈现出去、原生玻璃层随后才出图，
+	/// 两者之间有一个空窗（冷启动要建 D3D 设备 + 桌面复制会话，百来毫秒；热路径也要一帧）。
+	/// 空窗里如果底板只有 1/255 的命中色，用户看到的就是"先一块**全透明**、只剩文字的样式，
+	/// 随后才被玻璃盖住"。
+	///
+	/// 所以每次 <see cref="EnsureGlass"/> 把它清掉，底板先用和玻璃**同一个染色**顶住
+	/// （见 <see cref="ApplyPanelTint"/>），玻璃真出图之后再换回 1/255 的命中色
+	/// （见 <see cref="GlassLoop"/> 与 <see cref="OnGlassFirstFrame"/>）。
+	/// 这样"首帧就是完整的"，而玻璃的观感逐字不变 —— 顶住的只是"染色 + 没有模糊"，
+	/// 不是一块不透明白板。
+	/// </summary>
+	private volatile bool _glassFirstFrame;
+
+	/// <summary>这一次显示里 <see cref="EnsureGlass"/> 被调用的时刻（TickCount64），只用来量首帧延迟。</summary>
+	private long _glassShownAt;
+
 	/// <summary>原生层不是线程安全的：设置矩形 / 参数 / 渲染 / 销毁 全走这把锁。</summary>
 	private readonly object _glassLock = new();
 
@@ -1722,10 +1741,27 @@ public partial class QbarWindow : Window, IComponentConnector
 			 * ⚠ 底板**不能**用 Transparent：分层窗口（AllowsTransparency）的命中测试
 			 * 是按像素 alpha 走的，alpha=0 的地方鼠标事件直接穿过去 —— 表现就是
 			 * "面板拖不动、只能点到文字"（2026-11-30 现场）。留 1/255 的 alpha：
-			 * 肉眼看不见，但这一片是可命中的。 */
-			var hit = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
-			hit.Freeze();
-			TintFill.Background = hit;
+			 * 肉眼看不见，但这一片是可命中的。
+			 *
+			 * ★ 2026-12-04：玻璃层**还没出图**时不能留 1/255 —— 那一刻窗口已经
+			 * Show() 出去了，原生玻璃一个像素都没有，屏幕上就是"一块全透明的样式、
+			 * 只剩文字"，等玻璃出图才被盖住（用户报的正是这个）。
+			 * 这一段用和玻璃**同一份染色**（<see cref="GlassTint"/> 的 0x38 面板色）先顶住：
+			 * 观感等价于"玻璃少了一次模糊"，**不是**把底板改成不透明白 ——
+			 * 玻璃首帧一到（<see cref="OnGlassFirstFrame"/>）立刻换回 1/255，
+			 * 之后的每一帧都和改造前逐字一致。 */
+			if (!_glassFirstFrame)
+			{
+				_panelBrush = new SolidColorBrush(PendingGlassTint(_panelColor));
+				((Freezable)_panelBrush).Freeze();
+				TintFill.Background = _panelBrush;
+			}
+			else
+			{
+				var hit = new SolidColorBrush(GlassHitTint());
+				hit.Freeze();
+				TintFill.Background = hit;
+			}
 			Panel.Background = Brushes.Transparent;
 			ApplyAccent();
 			return;
@@ -1744,6 +1780,51 @@ public partial class QbarWindow : Window, IComponentConnector
 		Panel.Background = Brushes.Transparent;
 		ApplyAccent();
 	}
+
+	/// <summary>
+	/// 玻璃层**首帧到了**（界面线程）：把顶住用的染色换回 1/255 的命中底色。
+	///
+	/// 只做这一件事 —— 换色走 <see cref="ApplyPanelTint"/> 那一条，保证"顶住"和"让位"
+	/// 两种状态的画法只有一处，不会各写一遍然后走偏。
+	/// 玻璃整层被撤掉（<see cref="StopGlass"/>）时会反向调一次，把底板重新顶回来。
+	/// </summary>
+	private void OnGlassFirstFrame()
+	{
+		if (!LiquidMaterial) return;
+
+		/* ★ 2026-12-04：首帧等了多久 —— 这段时间底板是"染色顶住"，不是玻璃。
+		 *
+		 * 记一行日志，因为"唤起先一块透明、随后才被玻璃盖住"这类回归**没有别的现场证据**：
+		 * 用户只说"卡一下"，而正常热路径这里应该是 ≤1 帧（≤33ms）。
+		 * 60ms 起步才记：冷启动建 D3D 设备 + 桌面复制会话本来就要百来毫秒，那不算回归；
+		 * 而"没被叫醒、等了 1 秒"（v1.7.97 那条）会明确留痕。
+		 * 阈值挑 60 是因为 30fps 的出图循环两帧 = 66ms，超过它就说明真的多等了一拍以上。 */
+		long waited = Environment.TickCount64 - _glassShownAt;
+		if (_glassShownAt != 0 && waited >= 60)
+			CoreLog.Info($"液态磨砂：首帧 {waited}ms 才出图（这段时间底板用染色顶着）");
+
+		ApplyPanelTint();
+	}
+
+	/// <summary>
+	/// 玻璃层还没出图时，底板用来"顶住"的颜色：**和玻璃同一份染色**（alpha 0x38 = <see cref="GlassTint"/>）。
+	///
+	/// 两个边界都不许越：
+	///   · 不能是 <c>Transparent</c>（alpha=0）—— 分层窗口的命中测试按像素 alpha 走，
+	///     alpha=0 的地方鼠标直接穿过去，"面板拖不动"（2026-11-30 现场）；
+	///   · 也不能是不透明白 —— 那就把液态磨砂的观感换成了"一块白板"，
+	///     而且玻璃出图之后还会再多一层实心色。
+	/// 所以它只承担"玻璃出图前的那几十毫秒里别是个洞"，首帧一到就换成 <see cref="GlassHitTint"/>。
+	/// 提出来是为了让自检能钉住这两条边界（见 SelfTest.Qbar）。
+	/// </summary>
+	internal static Color PendingGlassTint(Color panelColor)
+		=> Color.FromArgb(0x38, panelColor.R, panelColor.G, panelColor.B);
+
+	/// <summary>
+	/// 玻璃出图之后底板用的命中色：1/255 的黑。肉眼看不见，但这一片**可命中**。
+	/// 绝对不能改成 <c>Transparent</c>（理由见 <see cref="PendingGlassTint"/>）。
+	/// </summary>
+	internal static Color GlassHitTint() => Color.FromArgb(1, 0, 0, 0);
 
 	private uint AccentGradient()
 	{
@@ -1833,6 +1914,13 @@ public partial class QbarWindow : Window, IComponentConnector
 		 * 真正的 SetParams 由渲染线程在锁内执行。 */
 		RequestGlassParams();
 
+		/* ★ 2026-12-04：新的一次显示，玻璃还没出过图。
+		 * 先把底板换成染色顶住（否则 Show() 出去的那几帧是一块全透明），
+		 * 首帧回来再让位给玻璃 —— 见 ApplyPanelTint / OnGlassFirstFrame。 */
+		_glassFirstFrame = false;
+		_glassShownAt = Environment.TickCount64;
+		ApplyPanelTint();
+
 		if (_glass != IntPtr.Zero)
 		{
 			/* 复用上次那层（收起时只是隐藏）：界面线程不拿锁、不等原生 ——
@@ -1882,6 +1970,23 @@ public partial class QbarWindow : Window, IComponentConnector
 	private void StartGlassLoop()
 	{
 		_glassRunning = true;
+
+		/* ★★ 2026-12-04（v1.7.97 的回归）：**必须把闸门打开**。
+		 *
+		 * 架构 2.6 把收起后的等待从 `Sleep(25)` 换成了 `_glassWake.Wait(1000)`（见 GlassLoop），
+		 * 但这里只置了 `_glassRunning` 就往下走 —— 线程还睡在那个最长 1000ms 的等待里，
+		 * 完全不知道"该干活了"。而下面那句 `if (_glassThread is { IsAlive: true }) return;`
+		 * 在"第二次及以后唤起"时**必然**命中：线程一直活着，于是谁也去不了 Set()。
+		 *
+		 * 结果就是每次唤起 Qbar，玻璃层最坏要等满 1 秒才出图。这段时间窗口已经
+		 * Show() 出去、底板只有 1/255 的命中色 —— 用户看到的就是
+		 * 「先出现完全透明的样式，随后才被玻璃覆盖」。
+		 *
+		 * 修法：置完 `_glassRunning` 立刻 Set 一次，把线程从 1Hz 的等待里叫醒；
+		 * 玻璃首帧因此落在**一帧**（≤33ms）之内，而不是最坏 1 秒。
+		 * 消费侧在 GlassLoop 里 `Wait` 之后 Reset（见那里的注释），不会退化成忙等。 */
+		_glassWake.Set();
+
 		/* ★ 架构 2.6：幂等判断必须认「线程是否还活着」，不能只看非空。
 		 * `StopGlass` 之后 `_glassThread` 可能还指着一条已经退出的线程
 		 * （渲染线程自己在失败分支里调 StopGlass 时**不能**自己 Join 自己，
@@ -1943,9 +2048,16 @@ public partial class QbarWindow : Window, IComponentConnector
 					 * 隐藏意图最多晚 1s 落地，而 WPF 窗口本身已经隐藏了，玻璃层晚一点不可见
 					 * —— `HideGlass` 的语义本来就是"下次唤起前看不见"。 */
 					_glassWake.Wait(1000);
+					/* ★ 2026-12-04：醒来（或被叫醒）之后必须把信号消费掉。
+					 * `ManualResetEventSlim` 一旦 Set 就一直亮着 —— 不 Reset 的话，
+					 * StartGlassLoop 那次 Set 会让这里从此"永不等待"，收起状态下
+					 * 变成一条满速空转的线程（每秒几十万次循环）。
+					 * 丢掉一次 Set 也不会漏事：真正决定"要不要干活"的是 _glassRunning，
+					 * 退出与否看 _glassThreadExit，醒来这拍都会重新判一次。 */
+					_glassWake.Reset();
 					continue;
 				}
-				if (_glass == IntPtr.Zero) { _glassWake.Wait(25); continue; }
+				if (_glass == IntPtr.Zero) { _glassWake.Wait(25); _glassWake.Reset(); continue; }
 
 				/* ★ T3：判据从「系统 idle」改成「鼠标 idle」。
 				 *
@@ -2009,6 +2121,18 @@ public partial class QbarWindow : Window, IComponentConnector
 				if (rc >= 0)
 				{
 					_glassFailures = 0;
+
+					/* ★ 2026-12-04：玻璃真的出图了 → 通知界面线程把底板让出去
+					 * （见 ApplyPanelTint）。判据用 `_glassWarmFrames == 0` 而不是
+					 * "第一次 rc>=0"：唤起时头 3 帧是**强制真出图**（见上面那段），
+					 * 3 帧走完才是"玻璃窗口里确实有内容"。
+					 * 反过来说，若是拿不到桌面（锁屏/远程桌面），这个标记就一直不置，
+					 * 底板会一直顶着一层染色 —— 正好是"没有玻璃时别留一个透明的洞"。 */
+					if (!_glassFirstFrame && _glassWarmFrames == 0 && _glassVisibleNow)
+					{
+						_glassFirstFrame = true;
+						try { Dispatcher.BeginInvoke(new Action(OnGlassFirstFrame)); } catch { }
+					}
 				}
 				else if (++_glassFailures >= 30)
 				{
@@ -2293,6 +2417,15 @@ public partial class QbarWindow : Window, IComponentConnector
 			_glassLiquidMuted = false;
 		}
 		_glassCursorPrimed = false;
+
+		/* ★ 2026-12-04：玻璃整层没了 —— 底板必须重新顶回去。
+		 * 不顶的话面板就是"1/255 的命中色 + 没有玻璃" = 一个全透明的洞
+		 * （锁屏 / 远程桌面 / 驱动重置让抓屏连续失败 30 帧就会走到这里）。
+		 * 本方法有两条调用路径：界面线程（OnClosed / 换主题）和渲染线程自己
+		 * （连续失败 30 帧），所以用 BeginInvoke 统一投到界面线程再改 WPF 对象。 */
+		_glassFirstFrame = false;
+		try { Dispatcher.BeginInvoke(new Action(ApplyPanelTint)); }
+		catch (Exception ex) { CoreLog.Swallow(ex, "玻璃撤掉后重铺底板"); }
 
 		/* ★ 架构 2.6：Join + 置 null。
 		 *

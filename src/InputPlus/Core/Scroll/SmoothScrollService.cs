@@ -40,6 +40,23 @@ public sealed class SmoothScrollService : IDisposable
     private Timer? _timer;
 
     /// <summary>
+    /// 常驻定时器**此刻是不是已经排上了一次触发**（全部在 <see cref="_gate"/> 里改）。
+    ///
+    /// ★ 2026-12-04：这个标志是"平滑滚动整场失效"那条 bug 的修复本体。
+    ///
+    /// 定时器在 2026-12-03 改成**常驻**（见 <see cref="StartTimerLocked"/>）：只建一次、
+    /// 之后只 `Change`，队列空了就 `Change(Infinite)` 停表、**不 Dispose**。
+    /// 但 `StartTimerLocked` 的守卫还是原来那句 `if (_timer != null) return;` ——
+    /// 常驻之后它恒为真：**停过表以后再也不会被重新排上**。
+    ///
+    /// 后果是确定性的，不是偶发：一次会话里只有**第一段**动画会滚（那时 `_timer` 还是 null），
+    /// 走完 `StopTimerLocked` 停表，此后每一格滚轮都被 `OnWheel` 吞掉、队列里堆着脉冲，
+    /// 却没有任何一帧被排上 —— 屏幕上 0 像素。拖到回响判死之后才退化成原生滚动，
+    /// 用户看到的就是「平滑滚动失效」。所以守卫必须是"**表在不在跑**"，不是"对象建没建过"。
+    /// </summary>
+    private bool _timerArmed;
+
+    /// <summary>
     /// 帧间隔（毫秒）。照上游：原版是**vblank 对齐**（`D3DKMTWaitForVerticalBlankEvent` + `Sleep(2)`），
     /// 拿不到 vblank 时退到 `Sleep(15)`。这里取 16ms（≈60Hz）而不是 8ms：
     ///
@@ -709,13 +726,25 @@ public sealed class SmoothScrollService : IDisposable
         }
     }
 
-    /// <summary>没有定时器就起一个；已经在跑就让它继续按自己的节拍走。</summary>
+    /// <summary>没有在跑的动画就起一段；已经在跑就让它继续按自己的节拍走。</summary>
     private void StartTimerLocked(long now)
     {
-        if (_timer != null) return;
+        /* ★ 2026-12-04：守卫从「定时器对象建过没有」改成「**表是不是已经排上**」。
+         *
+         * 原来这里是 `if (_timer != null) return;`。在"每段动画各建一个定时器、跑完
+         * Dispose"的旧模型下它是成立的；改成常驻定时器之后它恒为真 ——
+         * 于是 `StopTimerLocked` 把表停到 Infinite 之后，**再也没有任何代码把它排回来**：
+         * 整个会话里只有第一段动画会滚，之后每一格都被吞掉、队列里堆着脉冲却永不推进。
+         * 这不是"偶发不丝滑"，是"平滑滚动失效"（用户报的就是这个）。
+         *
+         * 现在只有"表确实在跑"才提前返回；否则重排一次。_frameInterval 也顺手重探
+         * （`FrameIntervalNow` 自带 10 秒缓存，换显示器/改刷新率之后这里能跟上）。 */
+        if (_timerArmed) return;
+
         _frameInterval = FrameIntervalNow();
         _nextFrameTick = now + _frameInterval;
         ScrollClock.RaiseResolution();
+
         /* 常驻一个定时器，只 `Change` 不重建（2026-12-03）。
          *
          * 以前每段动画都 `new Timer(...)`、跑完 `Dispose()`：一次滚轮就在线程池上
@@ -725,9 +754,13 @@ public sealed class SmoothScrollService : IDisposable
          * 现在 Timer 跟着服务活：第一次用到时建一个（`Timeout.Infinite` 不自转），
          * 之后只 `Change`。`_pulses.Count == 0` 时 `Change(Infinite)` 停表，
          * 并把 1ms 定时器精度还回去（见 StopTimerLocked）。 */
-        _timer = new Timer(static state => ((SmoothScrollService)state!).Tick(), this,
-            Timeout.Infinite, Timeout.Infinite);
+        if (_timer == null)
+        {
+            _timer = new Timer(static state => ((SmoothScrollService)state!).Tick(), this,
+                Timeout.Infinite, Timeout.Infinite);
+        }
         _timer.Change(_frameInterval, Timeout.Infinite);
+        _timerArmed = true;
     }
 
     /// <summary>
@@ -872,6 +905,23 @@ public sealed class SmoothScrollService : IDisposable
     }
 
     /// <summary>
+    /// 仅供自检：把一段动画直接排进队列，绕过 <see cref="OnWheel"/> 前面那些闸门。
+    ///
+    /// 为什么要绕过：那些闸门（System32 / 经典控件 / 前台程序例外）依赖**指针下那个窗口**，
+    /// 在自检里是随机环境，测出来会随机器变。而"排进队列之后表会不会推进"是纯时间轴，
+    /// 与环境无关 —— 2026-12-04 那条"只有第一段会滚"的回归恰好只在这一段。
+    /// </summary>
+    internal void EnqueueForTest(double pixels, bool horizontal = false,
+        double duration = 200, double scale = 4)
+        => Enqueue(pixels, horizontal, duration, scale);
+
+    /// <summary>仅供自检：定时器此刻**排着一次触发**吗（见 <see cref="_timerArmed"/>）。</summary>
+    internal bool TimerArmedForTest { get { lock (_gate) return _timerArmed; } }
+
+    /// <summary>仅供自检：队列里还剩几段没走完。</summary>
+    internal int PendingPulsesForTest { get { lock (_gate) return _pulses.Count; } }
+
+    /// <summary>
     /// 诊断：`CLP_SCROLL_TRACE=1` 时把每一格的**判定理由**写进 `%TEMP%\clp-scroll.log`
     /// （前 200 行，之后自己闭嘴，别把钩子拖垮）。
     ///
@@ -899,10 +949,15 @@ public sealed class SmoothScrollService : IDisposable
     /// <summary>
     /// 停表（队列空了 / 挂起 / 关开关）。**不 Dispose 定时器** —— 它是常驻的（见 StartTimerLocked），
     /// 只把下一次触发推到无限远。`Dispose` 里才真正拆。
+    ///
+    /// ★ 必须把 <see cref="_timerArmed"/> 一起放下来：常驻定时器的"对象在"与"表在跑"
+    /// 是两件事，<see cref="StartTimerLocked"/> 只认后者 —— 不放下来就等于告诉它
+    /// "表还在跑、别排"，下一段动画永远起不来（这正是 2026-12-04 修的那条）。
     /// </summary>
     private void StopTimerLocked()
     {
         _timer?.Change(Timeout.Infinite, Timeout.Infinite);
+        _timerArmed = false;
         ScrollClock.DropResolution();
     }
 
@@ -1012,6 +1067,7 @@ public sealed class SmoothScrollService : IDisposable
             /* 常驻定时器到这里才拆（见 StartTimerLocked 的注释）。 */
             _timer?.Dispose();
             _timer = null;
+            _timerArmed = false;
         }
         if (_hook != null)
         {

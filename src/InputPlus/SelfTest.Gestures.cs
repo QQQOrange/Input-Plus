@@ -1188,6 +1188,44 @@ public static partial class SelfTest
             Check("未识别：覆盖层能画出「未识别」", false, ex.GetType().Name + ": " + ex.Message);
         }
 
+        /* ---- 起手/滑动阶段必须是灰色（2026-12-04 用户反馈）----
+         *
+         * 用户原话：「鼠标手势起手滑动阶段轨迹是红色，预期应为灰色」。
+         *
+         * 改坏有两条路，两条都曾经发生过：
+         *   1. `Begin()` 起手铺的是「正在画」色（T2 的 #FF3B82F6 不透明蓝）——
+         *      一按住右键就是彩色；
+         *   2. 边画边判只要越过 MinMove（30px），`PickStroke` 就给出"最像的那一条"，
+         *      `ApplyPreviewTitle` 立刻 `MarkRecognized()` 切「已识别」色（出厂橙红）——
+         *      于是"起手没几帧就变红"。
+         * 现在：起手到收笔全程用「未识别」灰，只有松手结算那一刻才切已识别色。
+         *
+         * 这里钉三件事：起手是灰的、alpha 和「未识别」同源、**没有**「正在画」单独配色的入口。 */
+        try
+        {
+            var beginOverlay = new InputPlus.UI.Windows.GestureOverlayWindow();
+            var beginOpts = new GestureOptions();
+            beginOverlay.Begin(beginOpts);
+            var beginColor = beginOverlay.TrailColorForTest;
+            var normalColor = Wg2Color.Parse(beginOpts.PathColorNormal, System.Windows.Media.Colors.Black);
+            byte expectedA = (byte)Math.Clamp(
+                Math.Round(normalColor.A * 1.0 * Math.Clamp(beginOpts.TrailOpacity, 0.05, 1.0)), 0, 255);
+
+            Check("起手：轨迹是灰的（R=G=B）",
+                beginColor.R == beginColor.G && beginColor.G == beginColor.B, beginColor.ToString());
+            Check("起手：用的是「未识别」色的 alpha（不是「已识别」橙红）",
+                beginColor.A == expectedA && beginColor.A < 0xFF,
+                $"A=0x{beginColor.A:X2} 期望 0x{expectedA:X2}");
+            Check("起手：不再有「正在画」单独配色的入口（DrawingColor 已删）",
+                typeof(InputPlus.UI.Windows.GestureOverlayWindow).GetMethod("DrawingColor",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic) == null);
+            try { beginOverlay.Close(); } catch { }
+        }
+        catch (Exception ex)
+        {
+            Check("起手：覆盖层能画出灰轨迹", false, ex.GetType().Name + ": " + ex.Message);
+        }
+
         /* 看门狗只该收「漏收的残留」，不能顺手把还在排期里的名字/提示/红点一起清掉：
          * 以前它只问"有没有可见内容"，100ms 一刀，热角名字和「手势太频繁」提示
          * 实际只闪 0.1 秒，FadeOutExecuted 的淡出也基本被吃掉。 */

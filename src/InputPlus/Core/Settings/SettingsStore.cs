@@ -100,6 +100,9 @@ public static class SettingsStore
         target.BuiltinEnginesVersion = copy.BuiltinEnginesVersion;
         target.BuiltinWebVersion = copy.BuiltinWebVersion;
         target.BuiltinRunVersion = copy.BuiltinRunVersion;
+        /* 这个必须一起拷：漏了它，从备份恢复之后门禁退回 0，
+         * 「关键字冲突清理」会在下一次读配置时又跑一遍 —— 用户手改的 bl 又变 bilis。 */
+        target.QbarKeyVersion = copy.QbarKeyVersion;
         target.CapsloxDefaultsVersion = copy.CapsloxDefaultsVersion;
     }
 
@@ -1010,6 +1013,9 @@ public static class SettingsStore
     /// <summary>供自检调用的迁移入口（与启动时走同一条逻辑）。</summary>
     internal static bool MigrateBuiltinEnginesForTest(AppSettings s) => MigrateBuiltinEngines(s);
 
+    /// <summary>供自检调用的迁移入口（与启动时走同一条逻辑）。</summary>
+    internal static bool MigrateBuiltinWebAndRunForTest(AppSettings s) => MigrateBuiltinWebAndRun(s);
+
     /// <summary>
     /// 把新增的内置搜索引擎补进用户已有设置。
     ///
@@ -1238,9 +1244,39 @@ public static class SettingsStore
                 CoreLog.Info($"常用网址图标升级：{iconUpgraded} 个改用内置图标");
         }
 
-        changed |= ResolveLegacyQbarKeyConflicts(s);
+        changed |= ResolveLegacyQbarKeyConflictsOnce(s);
 
         return changed;
+    }
+
+    /// <summary>
+    /// 一次性调用 <see cref="ResolveLegacyQbarKeyConflicts"/>，并把门禁推到最新。
+    ///
+    /// ★ 2026-12-04：以前这里是 `changed |= ResolveLegacyQbarKeyConflicts(s);` —— **没有门禁**，
+    /// 于是它每次读配置都跑（首次加载 <see cref="Load"/>、只读载入 <see cref="TryLoadFile"/>）。
+    /// 那组清理里原本还有一条 `bl`（值含 search.bilibili.com）→ 改名/删除成 `bilis`：
+    /// 用户把「哔哩哔哩搜索」的关键字改成 `bl` 之后，下一次启动就又被改回去，
+    /// 而且**改几次回去几次**（用户报的就是这个）。
+    ///
+    /// 它本来就是"清理历史遗留"的一次性迁移，同文件里其它迁移（<see cref="DefaultSettings.BuiltinEnginesVersion"/>、
+    /// <see cref="DefaultSettings.BuiltinWebVersion"/>、<see cref="DefaultSettings.BuiltinRunVersion"/>）
+    /// 全都有版本门禁，只有这一条漏了 —— 补上。
+    ///
+    /// 老用户（`QbarKeyVersion == 0`）仍然会**跑最后一次**，但只剩 `gh` / `bili` 两条：
+    /// 这两条是无歧义的历史键，迁完就收手。`bl` 的规则已删除（见
+    /// <see cref="ResolveLegacyQbarKeyConflicts"/> 的注释）—— 用户在旧版里刚改好的 `bl`
+    /// 升级之后**一次都不会再被碰**，否则这条修复在用户眼里等于没做。
+    /// 新装配置直接标记为已完成（见 DefaultSettings.Create）。
+    /// </summary>
+    private static bool ResolveLegacyQbarKeyConflictsOnce(AppSettings s)
+    {
+        if (s.QbarKeyVersion >= DefaultSettings.QbarKeyVersion) return false;
+
+        bool changed = ResolveLegacyQbarKeyConflicts(s);
+        s.QbarKeyVersion = DefaultSettings.QbarKeyVersion;
+        if (changed)
+            CoreLog.Info($"Qbar 关键字历史冲突：已清理一次（版本 → {s.QbarKeyVersion}），以后不再自动改名");
+        return true;   // 版本号本身也变了，必须落盘
     }
 
     /// <summary>
@@ -1248,8 +1284,28 @@ public static class SettingsStore
     ///
     /// 旧版本的“常用网址”默认只有 gh / bili 两个短键，而搜索表里本来就有
     /// gh（GitHub 搜索）和 bili（B 站搜索）。新版把网址补全后，这两组会各剩
-    /// 两个同名项，Qbar 只能按优先级选一个。这里把旧网址 gh 并到 github，
-    /// 把旧搜索 bl（B 站）并到 bilis，保留语义更明确的键。
+    /// 两个同名项，Qbar 只能按优先级选一个。这里把旧网址 gh 并到 github、
+    /// 旧搜索 bili 并到 bilis，保留语义更明确的键。
+    ///
+    /// ★ 2026-12-04：**`bl` 那一条规则已删除，以后也不许加回来。**
+    ///
+    /// 原来这里还有一条 `bl`（值含 search.bilibili.com）→ 改名/删除成 `bilis`。
+    /// 它和上面两条**不是一个性质**：
+    ///   · `gh` / `bili` 是**不可能有歧义**的历史键：新版内置表里根本没有它们
+    ///     （网址表只有 `github`，搜索表里 B 站只有 `bilis`，`bili` 是网址表的
+    ///     首页项），所以见到 `gh` / `bili` 指搜索就一定是遗留；
+    ///   · `bl` 现在是内置表里的 Bluesky（见 <see cref="DefaultSettings.SearchEntries"/>），
+    ///     "谁该拿 `bl`" 是**用户的选择**，不是迁移能替他决定的。
+    ///
+    /// 更要紧的是时序：这条规则自加入起**每次读配置都跑**（见
+    /// <see cref="ResolveLegacyQbarKeyConflictsOnce"/> 的历史），所以任何配置里
+    /// 还留着的 `bl`（B 站）都只能是用户**在上一次启动之后**亲手设的 ——
+    /// 再迁一次就是在吃用户的编辑。用户报的「改成 bl，下次启动又变回 bilis」
+    /// 正是它；而 v1.7.98 的"最后一次"如果还带这条规则，用户先在旧版改好 `bl`、
+    /// 升级启动后照样会被改回去，等于没修。
+    ///
+    /// 删掉它不会丢东西：`bilis` 本来就在内置搜索表里，`MigrateBuiltinEngines`
+    /// 会按 Key 把它补进老配置；用户那个 `bl` 原样留着，两个键各自都能用。
     /// </summary>
     private static bool ResolveLegacyQbarKeyConflicts(AppSettings s)
     {
@@ -1291,23 +1347,10 @@ public static class SettingsStore
             changed = true;
         }
 
-        var legacyBl = s.Search.FirstOrDefault(e =>
-            e.Key.Equals("bl", StringComparison.OrdinalIgnoreCase) &&
-            e.Value.Contains("search.bilibili.com", StringComparison.OrdinalIgnoreCase));
-        if (legacyBl != null)
-        {
-            if (bilis != null)
-            {
-                s.Search.Remove(legacyBl);
-                CoreLog.Info("搜索指令 bl 与 bilis 重复，移除旧 bl（保留 bilis）");
-            }
-            else
-            {
-                legacyBl.Key = "bilis";
-                CoreLog.Info("搜索指令 bl 已重命名为 bilis");
-            }
-            changed = true;
-        }
+        /* ★ 2026-12-04：这里原来还有一条 `bl`（值含 search.bilibili.com）→ `bilis`。
+         * 已整块删除，理由见方法注释 —— 简单说：`gh` / `bili` 是历史遗留，
+         * 而 `bl` 是用户自己的选择（内置表里它是 Bluesky），再迁一次就是在吃用户的编辑。
+         * 别补回来。 */
 
         return changed;
     }
@@ -2397,6 +2440,18 @@ new() { Key = "github", Value = "https://github.com", Comment = "GitHub", Engine
     public const int BuiltinRunVersion = 2;
 
     /// <summary>
+    /// 「Qbar 关键字历史冲突」清理的版本号（2026-12-04）。
+    ///
+    /// 和上面几个 Builtin*Version 同一个套路：老配置（0）启动时跑**一次**
+    /// <see cref="ResolveLegacyQbarKeyConflicts"/>，跑完把 <see cref="AppSettings.QbarKeyVersion"/>
+    /// 推到这个值，之后永不再碰用户的搜索关键字。
+    ///
+    /// 为什么非要有它：那条清理原来每次读配置都执行，用户手改的 `bl` 每次启动都被改回 `bilis`。
+    /// 以后再需要清理历史关键字，把这里 +1 即可（一次升级只清一次）。
+    /// </summary>
+    public const int QbarKeyVersion = 1;
+
+    /// <summary>
     /// 内置启动程序表。只写可执行文件名/协议，不写死安装路径 ——
     /// 具体装在哪由 App Paths / PATH / 系统协议决定，用户也可自行改成绝对路径。
     /// </summary>
@@ -2504,6 +2559,9 @@ new() { Key = "notepad", Value = "notepad.exe", Comment = "记事本" },
             BuiltinEnginesVersion = BuiltinEnginesVersion,
             BuiltinWebVersion = BuiltinWebVersion,
             BuiltinRunVersion = BuiltinRunVersion,
+            /* 新装配置直接标记"历史关键字冲突已清理" —— 它的表本来就没有
+             * gh / bili / bl 这些历史键，跑一遍只会白白多一次改名机会。 */
+            QbarKeyVersion = QbarKeyVersion,
             CapsloxDefaultsVersion = AppSettings.CapsloxDefaultsVersionCurrent,
         };
         s.Keys = CapsloxScheme();

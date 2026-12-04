@@ -123,6 +123,113 @@ public static partial class SelfTest
         Check("取到的是内置图标（尺寸 64）",
             picked is System.Windows.Media.Imaging.BitmapSource { PixelWidth: 64 },
             (picked as System.Windows.Media.Imaging.BitmapSource)?.PixelWidth.ToString() ?? "null");
+
+        /* ── Qbar 关键字历史冲突：必须**只清一次**，而且**不许碰 `bl`**（2026-12-04）──
+         *
+         * 那组清理（gh→github / bili→bilis / bl→bilis）以前**每次读配置都跑**
+         * （`MigrateBuiltinWebAndRun` 里无条件调用），于是用户把「哔哩哔哩搜索」的
+         * 关键字手动改成 `bl`，下一次启动 / 重载配置又被当成历史遗留改回 `bilis` ——
+         * 改几次回去几次，用户怎么改都改不回来。
+         * 同文件其它迁移都有版本门禁，只有这一条漏了；现在补上 `AppSettings.QbarKeyVersion`。
+         *
+         * ★ 但只加门禁还不够：老配置（版本 0）还会"跑最后一次"。用户完全可能先在
+         * v1.7.97 里把关键字改成 `bl`（那时门禁还是 0），再装新版启动 —— 那"最后一次"
+         * 照样把他的 `bl` 改回 `bilis`，用户会说"更新完还是变 bilis，根本没修好"。
+         * 所以 `bl` 的规则**整条删除**：`bl` 在内置表里是 Bluesky（见 SearchEntries），
+         * "谁该拿 bl" 是用户的选择。`gh` / `bili` 是无歧义的历史键，保留。
+         *
+         * 这里钉六件事：老配置会跑一次、门禁推到最新、`bl`（B 站）永不被改名/删除、
+         * 孤零零的 `bl` 也不动、`bl` 与 `bilis` 可以共存、新装直接已完成；
+         * 外加两条证明 `gh` / `bili` 的规则没被顺手弄哑。 */
+        var oldQbar = DefaultSettings.Create();
+        oldQbar.QbarKeyVersion = 0;                       // 模拟升级上来的老配置
+        /* 判定一律带「值含 search.bilibili.com」：内置表里本来就有一个 bl（Bluesky），
+         * 只按 Key 判会把它算进来 —— 那正是这条迁移最危险的地方。 */
+        static bool HasBiliBl(AppSettings s) => s.Search.Any(e =>
+            e.Key.Equals("bl", StringComparison.OrdinalIgnoreCase) &&
+            e.Value.Contains("search.bilibili.com", StringComparison.OrdinalIgnoreCase));
+        static bool HasBilis(AppSettings s) => s.Search.Any(e =>
+            e.Key.Equals("bilis", StringComparison.OrdinalIgnoreCase));
+        static string BiliKeys(AppSettings s) => string.Join(",",
+            s.Search.Where(e => e.Key.StartsWith("b", StringComparison.OrdinalIgnoreCase))
+                    .Select(e => e.Key + "=" + e.Value));
+
+        oldQbar.Search.Add(new QEntry { Key = "bl", Value = "https://search.bilibili.com/all?keyword={q}" });
+        bool qbarTouched = SettingsStore.MigrateBuiltinWebAndRunForTest(oldQbar);
+        Check("Qbar 关键字清理：老配置会跑一次", qbarTouched);
+        CheckEqual("Qbar 关键字清理：跑完把门禁推到最新", oldQbar.QbarKeyVersion, DefaultSettings.QbarKeyVersion);
+        Check("Qbar 关键字清理：bl（B 站）永不改名、也不被移除（保留用户的选择）",
+            HasBiliBl(oldQbar) && HasBilis(oldQbar), BiliKeys(oldQbar));
+
+        oldQbar.Search.Add(new QEntry { Key = "bl", Value = "https://search.bilibili.com/all?keyword={q}" });
+        SettingsStore.MigrateBuiltinWebAndRunForTest(oldQbar);
+        Check("Qbar 关键字清理：用户手改的 bl **不再**被改回去（这就是本次修的 bug）",
+            HasBiliBl(oldQbar), BiliKeys(oldQbar));
+
+        /* 最容易踩的那一步：老配置里没有 `bilis`、只有一个 `bl`（B 站）。
+         * 以前这里会把它改名为 `bilis`；现在必须原地不动 ——
+         * 因为"这个 bl 是遗留还是用户刚改的"我们分不出来，而吃用户的编辑代价更大。 */
+        var renameQbar = DefaultSettings.Create();
+        renameQbar.QbarKeyVersion = 0;
+        renameQbar.Search.RemoveAll(e => e.Key.Equals("bilis", StringComparison.OrdinalIgnoreCase));
+        renameQbar.Search.Add(new QEntry { Key = "bl", Value = "https://search.bilibili.com/all?keyword={q}" });
+        SettingsStore.MigrateBuiltinWebAndRunForTest(renameQbar);
+        Check("Qbar 关键字清理：孤零零的 bl（B 站）同样不动",
+            HasBiliBl(renameQbar), BiliKeys(renameQbar));
+
+        /* 再跑一次必须**彻底不动**：门禁生效，而且不会"顺手"凭空造出一个 `bilis`。
+         * （这条以前写的是"迁完之后 bl 与 bilis 可以共存"—— 那个夹具里的 `bilis`
+         *   是为了造"孤零零"场景手动删掉的，迁移不该替用户再变一个出来；
+         *   真正的"共存"由上面 oldQbar 那条覆盖：`bl` 与 `bilis` 同时在时两个都保留。） */
+        bool touchedAgain = SettingsStore.MigrateBuiltinWebAndRunForTest(renameQbar);
+        Check("Qbar 关键字清理：第二次读配置什么都不做（门禁生效，也不会凭空造出 bilis）",
+            !touchedAgain && HasBiliBl(renameQbar) && !HasBilis(renameQbar), BiliKeys(renameQbar));
+
+        /* ── 删掉 `bl` 规则不能把 `gh` / `bili` 一起弄哑 ──────────────
+         * 这两条是无歧义的历史键，老用户升级时必须照旧迁完；否则
+         * "gh 到底是网址还是 GitHub 搜索"这种重复项会永久留在配置里。 */
+        var ghQbar = DefaultSettings.Create();
+        ghQbar.QbarKeyVersion = 0;
+        ghQbar.Web.Add(new QEntry { Key = "gh", Value = "https://github.com" });
+        SettingsStore.MigrateBuiltinWebAndRunForTest(ghQbar);
+        Check("Qbar 关键字清理：网址 gh 与 github 重复时移除旧 gh（保留 github）",
+            ghQbar.Web.Count(e => e.Key.Equals("gh", StringComparison.OrdinalIgnoreCase)) == 0 &&
+            ghQbar.Web.Any(e => e.Key.Equals("github", StringComparison.OrdinalIgnoreCase)),
+            string.Join(",", ghQbar.Web.Where(e => e.Key.StartsWith("g", StringComparison.OrdinalIgnoreCase))
+                                        .Select(e => e.Key)));
+
+        var ghRename = DefaultSettings.Create();
+        ghRename.QbarKeyVersion = 0;
+        ghRename.Web.RemoveAll(e => e.Key.Equals("github", StringComparison.OrdinalIgnoreCase));
+        ghRename.Web.Add(new QEntry { Key = "gh", Value = "https://github.com" });
+        SettingsStore.MigrateBuiltinWebAndRunForTest(ghRename);
+        Check("Qbar 关键字清理：孤零零的网址 gh 仍会改名为 github",
+            !ghRename.Web.Any(e => e.Key.Equals("gh", StringComparison.OrdinalIgnoreCase)) &&
+            ghRename.Web.Any(e => e.Key.Equals("github", StringComparison.OrdinalIgnoreCase)),
+            string.Join(",", ghRename.Web.Where(e => e.Key.StartsWith("g", StringComparison.OrdinalIgnoreCase))
+                                          .Select(e => e.Key)));
+
+        var biliQbar = DefaultSettings.Create();
+        biliQbar.QbarKeyVersion = 0;
+        biliQbar.Search.Add(new QEntry { Key = "bili", Value = "https://search.bilibili.com/all?keyword={q}" });
+        SettingsStore.MigrateBuiltinWebAndRunForTest(biliQbar);
+        Check("Qbar 关键字清理：搜索 bili 与 bilis 重复时移除旧 bili（保留 bilis）",
+            !biliQbar.Search.Any(e => e.Key.Equals("bili", StringComparison.OrdinalIgnoreCase)) &&
+            HasBilis(biliQbar), BiliKeys(biliQbar));
+
+        var biliRename = DefaultSettings.Create();
+        biliRename.QbarKeyVersion = 0;
+        biliRename.Search.RemoveAll(e => e.Key.Equals("bilis", StringComparison.OrdinalIgnoreCase));
+        biliRename.Search.Add(new QEntry { Key = "bili", Value = "https://search.bilibili.com/all?keyword={q}" });
+        SettingsStore.MigrateBuiltinWebAndRunForTest(biliRename);
+        Check("Qbar 关键字清理：孤零零的搜索 bili 仍会改名为 bilis",
+            !biliRename.Search.Any(e => e.Key.Equals("bili", StringComparison.OrdinalIgnoreCase)) &&
+            HasBilis(biliRename), BiliKeys(biliRename));
+
+        /* 新装配置的搜索表本来就没有历史键 —— 门禁直接是"已完成"，
+         * 保证任何一个刚装的用户都不会有一次"关键字被偷偷改名"的机会。 */
+        CheckEqual("Qbar 关键字清理：新装配置直接标记为已完成",
+            DefaultSettings.Create().QbarKeyVersion, DefaultSettings.QbarKeyVersion);
     }
 
     private static void TestEvaluator()
@@ -1198,6 +1305,27 @@ public static partial class SelfTest
         Check("深色判为非浅色", !IsLight("#1C1F27"));
         Check("纯黑判为非浅色", !IsLight("#000000"));
         Check("中蓝判为非浅色", !IsLight("#2B6CF6"));
+
+        /* 液态磨砂的**首帧**（2026-12-04）。
+         *
+         * 现象：双击 CapsLock 唤起 Qbar 时，先出现"完全透明、只剩文字"的样式，
+         * 随后才被玻璃盖住。底板那两个颜色的边界必须钉死，否则改了没人发现：
+         *   · 玻璃出图前用 PendingGlassTint（和玻璃同一份 0x38 染色）—— 不能是全透明，
+         *     也不能是不透明白（那会把液态磨砂观感换成一块白板）；
+         *   · 玻璃出图后用 GlassHitTint（alpha=1）—— **不能是 0**：
+         *     分层窗口的命中测试按像素 alpha 走，alpha=0 的地方鼠标直接穿过去
+         *     （2026-11-30 现场："面板拖不动、只能点到文字"）。 */
+        Section("Qbar 液态磨砂 · 首帧底板与命中色");
+        var panel = System.Windows.Media.Color.FromRgb(0x20, 0x21, 0x24);
+        var pending = InputPlus.UI.Windows.QbarWindow.PendingGlassTint(panel);
+        Check("首帧底板：顶住色有底色（alpha = 0x38，与玻璃同浓度）", pending.A == 0x38, $"A=0x{pending.A:X2}");
+        Check("首帧底板：顶住色跟面板主色同色相（不是白板）",
+            pending.R == panel.R && pending.G == panel.G && pending.B == panel.B, pending.ToString());
+        Check("首帧底板：顶住色不是全透明", pending.A > 0, $"A=0x{pending.A:X2}");
+        var hitTint = InputPlus.UI.Windows.QbarWindow.GlassHitTint();
+        Check("玻璃出图后：命中色是 1/255（看不见但可命中）", hitTint.A == 1, $"A=0x{hitTint.A:X2}");
+        Check("玻璃出图后：命中色必须是黑色系（不能带颜色抢观感）",
+            hitTint.R == 0 && hitTint.G == 0 && hitTint.B == 0, hitTint.ToString());
     }
 
     /// <summary>

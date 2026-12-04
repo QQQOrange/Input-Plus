@@ -2847,8 +2847,18 @@ public sealed partial class GestureService : IDisposable
 
         var overlay = EnsureOverlay();
         overlay.ShowPassive();
-        /* 认出来的这一刻轨迹换成「已识别」色（WG2 是 A/T.cs:130 一次性切色）。 */
-        overlay.MarkRecognized();
+        /* ★ 2026-12-04：**这里不再切色**。
+         *
+         * 以前这里调 `overlay.MarkRecognized()`，注释写的是"认出来的这一刻轨迹换成
+         * 「已识别」色（WG2 是 A/T.cs:130 一次性切色）"。问题是"预览标题"不是"认出来" ——
+         * `PickStroke` 只要够 MinMove（30px）就一定给出**最像的那一条**，
+         * 于是用户按住右键刚滑出 30px，轨迹就在几帧之内变成「已识别」色（出厂 #FF5900FF
+         * 橙红）。用户报的就是这个：「起手滑动阶段轨迹是红色，预期应为灰色」。
+         *
+         * 轨迹的颜色语义因此收成两段：
+         *   · 画的过程中（含预览出名字）→ 一直是「未识别/正在画」的灰，见 GestureOverlayWindow.Begin；
+         *   · 松手结算那一刻 → 才切「已识别」色，见 SettleOverlay（那时轨迹同帧清空）。
+         * 名字照常预览 —— 用户要的是"这条线别变色"，不是"别看名字"。 */
         overlay.ShowLabel(title, px, py, keepTrail: true);
     }
 

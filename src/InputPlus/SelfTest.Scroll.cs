@@ -458,6 +458,68 @@ public static partial class SelfTest
             SmoothScrollService.SendForTest = null;
         }
 
+        /* ---- ★ 2026-12-04：第二段动画必须还能滚起来（常驻定时器要重新排表）----
+         *
+         * 用户报「平滑滚动疑似失效」。根因既不在曲线也不在注入：
+         * 定时器在 2026-12-03 改成"常驻、只 Change 不重建"，但 `StartTimerLocked` 的守卫
+         * 还是 `if (_timer != null) return;` —— 那是"每段各建一个、跑完 Dispose"时代的写法。
+         * 常驻之后它**恒为真**：第一段动画走完 `StopTimerLocked` 把表停到 Infinite，
+         * 从此再没有任何代码把它排回来。于是整场会话只有第一段会滚，之后每一格都被
+         * `OnWheel` 吞掉、脉冲堆在队列里永不推进（屏幕上 0 像素），拖到回响判死才退化成
+         * 原生滚动 —— 用户看到的就是"平滑滚动失效"。
+         *
+         * 这里用**两次独立的手势**钉住它：第二段必须也滚满一格。
+         * 只测一次的话这个 bug 完全测不出来（旧自检正好是这么漏掉的）。 */
+        {
+            var twiceSettings = new AppSettings
+            {
+                Scroll = new ScrollOptions { Enabled = true, AnimationTime = 80, HorizontalShift = false },
+            };
+            var twiceTotal = 0;
+            var savedTargetTwo = SmoothScrollService.DefaultTargetForTest;
+            var savedKeysTwo = SmoothScrollService.DefaultIsKeyDownForTest;
+            SmoothScrollService.SendForTest = (delta, _) => Interlocked.Add(ref twiceTotal, delta);
+
+            try
+            {
+                /* 目标窗口与修饰键都钉死：不然指针下正好是 Edit / 管理员窗口时，
+                 * 这一格会被闸放行，测出来跟机器状态有关。 */
+                SmoothScrollService.DefaultTargetForTest = ("Chrome_WidgetWin_1", @"C:\Apps\chrome.exe");
+                SmoothScrollService.DefaultIsKeyDownForTest = _ => false;
+
+                using var twice = new SmoothScrollService(() => twiceSettings);
+
+                twice.OnWheel(120, false, false);
+                var firstWait = Stopwatch.StartNew();
+                while (firstWait.ElapsedMilliseconds < 1500 && Volatile.Read(ref twiceTotal) < 120)
+                    Thread.Sleep(5);
+                Thread.Sleep(150);   // 等这一段自己走完、表停下来
+
+                CheckEqual("两段滚动：第一段滚满一格", Volatile.Read(ref twiceTotal), 120);
+                Check("两段滚动：第一段走完表确实停了（常驻定时器不该自己空转）",
+                    !twice.TimerArmedForTest);
+                CheckEqual("两段滚动：队列已清空", twice.PendingPulsesForTest, 0);
+
+                int beforeSecond = Volatile.Read(ref twiceTotal);
+                twice.OnWheel(120, false, false);
+                var secondWait = Stopwatch.StartNew();
+                while (secondWait.ElapsedMilliseconds < 1500
+                       && Volatile.Read(ref twiceTotal) < beforeSecond + 120)
+                    Thread.Sleep(5);
+                Thread.Sleep(150);
+
+                CheckEqual("两段滚动：第二段也必须滚满一格（2026-12-04 修的正是这条失效）",
+                    Volatile.Read(ref twiceTotal) - beforeSecond, 120);
+                CheckEqual("两段滚动：两次合计 240 像素", Volatile.Read(ref twiceTotal), 240);
+            }
+            finally
+            {
+                SmoothScrollService.DefaultTargetForTest = savedTargetTwo;
+                SmoothScrollService.DefaultIsKeyDownForTest = savedKeysTwo;
+                SmoothScrollService.SendForTest = null;
+            }
+        }
+
         // ---- 全局暂停（标题栏的「暂停」）：滚轮原样交给系统 ----
         {
             var pauseSettings = new AppSettings { Scroll = new ScrollOptions { Enabled = true, AnimationTime = 60 } };

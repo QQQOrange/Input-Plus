@@ -347,6 +347,16 @@ public sealed partial class AppHost : IDisposable
     }
 
     /// <summary>
+    /// 补订用的单次定时器。**必须挂在字段上**（2026-12-04）。
+    ///
+    /// 以前它是方法里的局部变量 + 一句 `GC.KeepAlive(timer)`：那句只保证"到这一行为止还活着"，
+    /// 方法一返回就没根了 —— `System.Threading.Timer` 不被运行时钉住，GC 一收就 Dispose，
+    /// 回调永远不来。表现正是"平滑滚动整场会话没反应"，而且只在**偶发**的一次 GC 后出现，
+    /// 极难复现。挂到字段上，下一次排期时把上一个停掉即可。
+    /// </summary>
+    private System.Threading.Timer? _scrollAttachTimer;
+
+    /// <summary>
     /// 把手势钩子补订到平滑滚动上（见构造处的说明）。
     /// 每秒试一次，最多 10 次；成功就停，失败留一行日志。
     /// </summary>
@@ -354,25 +364,51 @@ public sealed partial class AppHost : IDisposable
     {
         try
         {
-            if (Gestures.Hook is { } hook)
+            /* ★ 2026-12-04：判据从「`Hook` 非 null」改成「**鼠标钩子真的装着**」。
+             *
+             * G5 之后 `Hook` 有两个层次：对象在 ≠ 表装着。`MouseHookInstalled` 才是
+             * "滚轮事件真的会喂进来"的判据 —— 全仓只有一处 `ScrollWheelEvent?.Invoke`，
+             * 就在进程内那条 WH_MOUSE_LL 的泵里（钩子宿主只接管键盘，见 HookHost）。
+             *
+             * 只看"对象非 null"的后果：`Gestures.Attach()` 里 `Start(mouseOnly:true)`
+             * 装失败（别的鼠标钩子先占、桌面临时不可用）时对象照样存在，这里就判"补上了"、
+             * 订死在一只没有事件的钩子上；而 `Scroll.Installed` 随即为 true，
+             * 设置页显示"已接上"，用户那边一格都没平滑过，日志里一个字都没有。
+             * 现在"没装上"和"还是 null"一样算没准备好，并且顺手让它重装一次。 */
+            if (Gestures.Hook is { MouseHookInstalled: true } hook)
             {
                 Scroll.Attach(hook);
-                if (attempt > 0) CoreLog.Info($"平滑滚动：第 {attempt} 次重试把订阅补上了（钩子之前是 null）");
+                if (attempt > 0)
+                    CoreLog.Info($"平滑滚动：第 {attempt} 次重试把订阅补上了（之前钩子没建起来/没装上）");
+                StopScrollAttachTimer();
                 return;
             }
             if (attempt >= 10)
             {
-                CoreLog.Warn("平滑滚动：手势钩子 10 秒内都没建起来，本次会话不会平滑（滚轮按原样交给系统）");
+                CoreLog.Warn("平滑滚动：手势鼠标钩子 10 秒内都没装上，本次会话不会平滑（滚轮按原样交给系统）");
+                StopScrollAttachTimer();
                 return;
             }
+            /* 没装上就再装一次：`EnsureMouseHook` 只在自己装的钩子 `MouseHookInstalled == false`
+             * 时才 Restart（幂等，不会去动引擎那颗），正好是这里要的。 */
+            Gestures.EnsureMouseHook();
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "补订平滑滚动"); }
 
-        var timer = new System.Threading.Timer(_ =>
+        StopScrollAttachTimer();
+        _scrollAttachTimer = new System.Threading.Timer(_ =>
         {
             try { _dispatcher.BeginInvoke(() => RetryScrollAttach(attempt + 1)); } catch { }
         }, null, 1000, System.Threading.Timeout.Infinite);
-        GC.KeepAlive(timer);
+    }
+
+    /// <summary>停掉上一次排的补订（幂等；没排过就什么都不做）。</summary>
+    private void StopScrollAttachTimer()
+    {
+        System.Threading.Timer? timer = _scrollAttachTimer;
+        _scrollAttachTimer = null;
+        if (timer == null) return;
+        try { timer.Dispose(); } catch (Exception ex) { CoreLog.Swallow(ex, "停补订定时器"); }
     }
 
     private void WireEvents()

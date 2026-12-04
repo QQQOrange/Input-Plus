@@ -572,11 +572,19 @@ public sealed class GestureOptions
     public string PathColorNormal { get; set; } = Wg2Color.PathColorNormal;
 
     /// <summary>
-    /// **正在画**时的轨迹颜色，RGBA（T2，2026-12-04）。默认 <c>#FF3B82F6</c> = 不透明蓝。
+    /// 【已停用，只为兼容老配置保留】「正在画」的轨迹颜色，RGBA。
     ///
-    /// 与 <see cref="PathColorNormal"/> 拆开的理由见 <see cref="Wg2Color.PathColorDrawing"/>：
-    /// 改造前两者共用一个 19% 的黑，白窗口上只有 1.56:1。
-    /// 老配置没有这个键 → 走默认值，不需要迁移代码。
+    /// 历史：T2（2026-12-04 上午）把它从 <see cref="PathColorNormal"/> 里拆出来，
+    /// 出厂给不透明蓝 <c>#FF3B82F6</c>，起手就铺这个色 —— 因为 19% 的黑在白窗口上
+    /// 只有 1.56:1，用户以为"轨迹没开"。
+    ///
+    /// 2026-12-04 晚：**用户明确要求起手/滑动阶段是灰色**，蓝色同样属于"一上来就有颜色"。
+    /// 现在起手、滑动、未识别统一用 <see cref="PathColorNormal"/>（见
+    /// GestureOverlayWindow.Begin），本字段**不再参与渲染**。
+    ///
+    /// 为什么不删：老设置文件里还留着这个键，删掉属性会让反序列化多一条"未知字段"，
+    /// 也白白丢掉用户的取值（将来若真的要区分三态，这个键还在）。界面从来没有暴露过它
+    /// （设置页只有「已识别 / 未识别」两个色块），所以不存在"面板上调了没反应"的问题。
     /// </summary>
     public string PathColorDrawing { get; set; } = Wg2Color.PathColorDrawing;
 

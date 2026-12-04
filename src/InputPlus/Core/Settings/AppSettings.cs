@@ -1739,6 +1739,18 @@ public sealed class AppSettings
     public int BuiltinRunVersion { get; set; }
 
     /// <summary>
+    /// 「Qbar 关键字历史冲突」清理做过了没有（2026-12-04）。
+    ///
+    /// 0 = 没做过（老配置，或者升级上来的配置），1 = 做过一次，以后不再动。
+    ///
+    /// 为什么必须持久化：那组清理（gh→github、bili→bilis、bl→bilis）原来是
+    /// **每次读配置都跑一遍**，于是用户把「哔哩哔哩搜索」的关键字手动改成 bl，
+    /// 下一次启动 / 重载就被当成"历史遗留"改回 bilis —— 用户怎么改都改不回来。
+    /// 它本来就是"一次性迁移"，这次给它补上和 Builtin*Version 一样的门禁。
+    /// </summary>
+    public int QbarKeyVersion { get; set; }
+
+    /// <summary>
     /// 基础层（第 1 层）默认绑定的版本号：0 = 还是 Keyboard enhance 的老默认表。
     ///
     /// 和上面几个 Builtin*Version 是同一个套路，但这里升级的是**绑定**，
