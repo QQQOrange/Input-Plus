@@ -1,4 +1,78 @@
-﻿## v1.7.100 — 还是那三个缺陷：v1.7.99 只修掉了各一半
+﻿## v1.7.101 — 按住键没松，轨迹自己没了（真凶是 800ms 那个"键卡住"自愈）
+
+### 本版内容
+
+用户第四次报同一类现象，这次的说法最准确：「**按键尚未松开**，鼠标轨迹会提前自动消失。
+预期是只要没松手就一直显示，满 8 秒才提示超时、变灰，变灰之后再消失。」
+
+`%TEMP%\inputplus-gesture.log` 里一次就抓到了根因：从 `ClearTrail caller=Begin` 到
+`ResetActive tracking=True` 的间隔**恒为 830~1040ms**，与笔画长短、画法无关，同一份日志里
+15 次同款。
+
+```text
+20:50:49.602  ClearTrail caller=Begin
+20:50:50.433  ResetActive tracking=True activeSince=49635734 lastMove=49636218 points=286
+20:50:50.434  hide delay=0 tracking=False epoch=51 immediateHold=0
+```
+
+凶手是 v1.7.46 加的 `HealStuckButton`：每 800ms 查一次 `GetAsyncKeyState(vk)`，
+查到"没按下"就 `ResetActive()` + 补发一次点击。它的前提是"系统能看见这颗键的按下"，
+**而起手那一下的按下正是被我们吞掉的**（`OnButton` 末尾"按下必须吞掉"）——
+系统队列里从来没有这次按下，`GetAsyncKeyState` 对这一整笔永远返回 0。
+于是它等于"每一笔手势画到第 800ms 就被收掉"。
+
+同一个缺陷还有两处连带伤害：
+
+- `_swallowUpVk` 那一支同样被清 → 「立即执行后等松手」的保护被拆
+  （日志里 `ResetActive tracking=False ... immediateHold=2` 那一行）；
+- 每次误判都 `QueueReplayTap` 注入一次点击 —— 按住不放反而凭空点一下。
+
+---
+
+### 一、轨迹在按键未松开时提前消失
+
+**修法**：整段删掉 `HealStuckButton` 与它的 `_stuckSince`（连注释里的教训一起留下，
+写明判据为什么不成立）。"抬起丢了"只由三条既有机制兜底，口径统一：
+
+| 场景 | 兜底 |
+|---|---|
+| 停手满 8 秒 | `StrokeExpired` → `ExpireStrokeOnHold`（本次新增的时序） |
+| 同一颗键再次按下（鼠标键没有自动重复） | `OnButton` 里直接复位重来 |
+| 钩子真被系统摘掉 | `WatchInputHealth` ① 的 `MouseEventCount` 体检重装 |
+
+顺带把「这颗键还按着吗」的判据从 `GetAsyncKeyState` / `IsPhysicallyDown` 上摘下来 ——
+两者查的是同一个源，对被吞掉按下的键一律报"没按下"，这正是误判的来源。
+
+### 二、8 秒到点必须"先变灰 + 提示，再消失"
+
+以前 8 秒走的是裸 `ResetActive()` → `HideOverlay(0)`：轨迹**同一帧**硬清，
+屏幕上既没有"超时"两个字，也没有变灰那一帧。
+
+新增 `ExpireStrokeOnHold`（`OnPoll` 与覆盖层看门狗共用）与 `ExpireImmediateHold`
+（「立即执行」那一支），两者都走同一套：`ResetActive(hideOverlay: false)` 只收状态不擦屏
+→ 轨迹换成「未识别」那支灰笔 + 名称框写「手势超时」→ 停 `HoldTimeoutLingerMs`
+（600ms，明显长于未识别的 250ms）→ 自己收。
+
+`ResetActive` 因此多了一个 `bool hideOverlay = true` 参数，其余全部调用点行为不变。
+
+### 三、顺手钉住的回归点
+
+- `ImmediateHoldExpired(now, holdAt)` 抽出成纯函数，并规定 `holdAt == 0`（两个字段被单独
+  清掉后的半拍）必须判"没超时" —— 否则看门狗会在 100ms 内收掉刚执行完的那一屏。
+- `too-many-segments` / `start-timeout` / `drag-timeout` 三条"会收掉轨迹"的中止路径
+  全部写进 `%TEMP%\inputplus-gesture.log`，下次再报"线自己没了"能一眼分开是哪条。
+
+**验证**：
+
+- `TestGestureHold` 从 7 条扩到 21 条：8 秒边界、`hideOverlay` 参数存在且默认 true、
+  超时停留 400~1000ms 且长于未识别、`ExpireStrokeOnHold` / `ShowHoldTimeout` /
+  `ExpireImmediateHold` 三个入口存在、`HealStuckButton` 与 `_stuckSince` **不许回来**，
+  以及真建一个覆盖层验「手势超时」四个字 + 轨迹确实是灰的（R=G=B）。
+- 全量 `--selftest`：**8375 通过 / 0 失败**（v1.7.100 是 8361，+14）。
+
+---
+
+## v1.7.100 — 还是那三个缺陷：v1.7.99 只修掉了各一半
 
 ### 本版内容
 

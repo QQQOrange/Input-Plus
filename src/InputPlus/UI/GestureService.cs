@@ -190,6 +190,21 @@ public sealed partial class GestureService : IDisposable
     /// </summary>
     internal static bool StrokeExpired(long now, long lastActivityAt) => now - lastActivityAt > GestureHoldLimitMs;
 
+    /// <summary>
+    /// 「立即执行之后按住不放」是不是也撑满 8 秒了（v1.7.101 抽出成纯函数）。
+    ///
+    /// 与 <see cref="StrokeExpired"/> 同一个上限，但起点是**动作执行那一刻**
+    /// （`_immediateHoldAt`，见 <see cref="ImmediateHit"/>）—— 那一笔早就收笔了，
+    /// 没有"最后动过"可言。
+    ///
+    /// `holdAt == 0` 必须判"没超时"：`_immediateHoldVk` 与 `_immediateHoldAt` 是两个字段，
+    /// 任何一边被单独清掉（`HideOverlay(0)` / `BeginStrokeVisual`）都会留下
+    /// 「有 vk 但没有时间戳」的一拍。这时如果返回 true，看门狗会在 100ms 内
+    /// 把刚执行的这一屏收掉 —— 正是"手还按着就没了"。
+    /// </summary>
+    internal static bool ImmediateHoldExpired(long now, long holdAt)
+        => holdAt != 0 && now - holdAt > GestureHoldLimitMs;
+
     /* ── 「按下被吞、却什么都没补发」的那几条路（v1.4.4 修） ──────────────
      *
      * 起始超时（按住不动 ≥ StartTimeoutMs）、分段过多、看门狗判定抬起丢了 ——
@@ -2002,22 +2017,17 @@ public sealed partial class GestureService : IDisposable
      *      此后鼠标事件根本不会到我们手里。键盘钩子早就有这道体检（"10 秒没收到任何按键"），
      *      鼠标钩子一直没有：被摘了只能等用户重启。这里补上：**光标在动、钩子却 0 个事件**
      *      就重装。
-     *   ② 引擎"吞下按下、再补发点击"的机制，遇到抬起丢了（钩子被摘的那一拍正是这样）
-     *      会把 `_active` 永久挂在"按着"。此时前台窗口收到了一个没有配对的 MouseUp、
-     *      或者干脆什么都没收到 —— 手感就是"键卡住了"。这里 800ms 复查一次：
-     *      系统已经松开而我们还记着按着 → 复位 + 补发一次完整点击。
+     *   ② 曾经的"键卡住"自愈（`HealStuckButton`，每 800ms 查一次 `GetAsyncKeyState`）
+     *      **已经在 v1.7.101 整段删掉** —— 它的判据根本不成立，见下面那段说明。
      */
     private long _mouseHealthAt;
     private long _mouseHealthEvents;
     private int _mouseHealthX;
     private int _mouseHealthY;
-    private long _stuckSince;
 
     private void WatchInputHealth()
     {
         long now = Environment.TickCount64;
-
-        HealStuckButton(now);
 
         if (now - _mouseHealthAt < 1000) return;
         _mouseHealthAt = now;
@@ -2051,30 +2061,36 @@ public sealed partial class GestureService : IDisposable
         }
     }
 
-    /// <summary>引擎记着"按着"，可系统那边早就松开了 → 复位并补发一次点击，别把键卡住。</summary>
-    private void HealStuckButton(long now)
-    {
-        int vk;
-        lock (_gate)
-        {
-            if (_active) vk = _vk;
-            else if (_swallowUpVk != 0) vk = _swallowUpVk;
-            else { _stuckSince = 0; return; }
-        }
-
-        if (vk is < 1 or > 6) { _stuckSince = 0; return; }   // 只治鼠标键；键盘有输入法/长按的语义
-
-        bool down = (NativeMethods.GetAsyncKeyState(vk) & 0x8000) != 0;
-        if (down) { _stuckSince = 0; return; }
-        if (_stuckSince == 0) { _stuckSince = now; return; }
-        if (now - _stuckSince < 800) return;
-
-        _stuckSince = 0;
-        CoreLog.Warn($"[手势] 键 0x{vk:X2} 系统已松开、引擎还记着按着 → 复位并补发一次点击");
-        ResetActive();
-        Interlocked.Exchange(ref _swallowUpVk, 0);
-        QueueReplayTap(vk, countAsTap: false);
-    }
+    /* ── 为什么这里**不再**有「系统已经松开、引擎还记着按着」的 800ms 自愈（v1.7.101）──
+     *
+     * 原来那段是 `HealStuckButton`：每 800ms 查一次 `GetAsyncKeyState(vk)`，
+     * 只要查到"没按下"就 `ResetActive()` + 补发一次点击。它的前提是
+     * "系统能看见这颗键的按下"，而**起手那一下的按下正是被我们吞掉的**
+     * （`OnButton` 末尾"按下必须吞掉"）—— 系统队列里从来没有这次按下，
+     * `GetAsyncKeyState` 对这一整笔永远返回 0。
+     *
+     * 于是它变成了"每一笔手势画到第 800ms 就被收掉"。用户 2026-12-04 的现场
+     * （<c>%TEMP%\inputplus-gesture.log</c>，连着两笔，都是 Begin 之后 831ms / 941ms）：
+     *
+     *   20:50:49.602  ClearTrail caller=Begin
+     *   20:50:50.433  ResetActive tracking=True activeSince=49635734 lastMove=49636218 points=286
+     *   20:50:50.434  hide delay=0 tracking=False epoch=51 immediateHold=0
+     *
+     * 同一份日志里这种 `ResetActive tracking=True` 有 15 次，从 Begin 到它恒为
+     * 830~1040ms（= `_stuckSince` 的 800ms 加一拍轮询抖动），与笔画长短、画法无关
+     * —— 用户看到的就是"手还按着，轨迹自己没了"。同一个缺陷还有两处连带伤害：
+     *   · `_swallowUpVk` 那一支同样被它清掉 → "立即执行后等松手"的保护被拆
+     *     （日志里 `ResetActive tracking=False ... immediateHold=2` 那一行）；
+     *   · 每次误判都 `QueueReplayTap` 注入一次点击 —— 按住不放反而会凭空点一下。
+     *
+     * 现在"抬起丢了"只由两条既有机制兜底，口径统一：
+     *   · 停手满 8 秒 → <see cref="ExpireStrokeOnHold"/>（变灰 + 提示 + 再收，用户要求的时序）；
+     *   · 同一颗键再次按下（鼠标键没有自动重复）→ `OnButton` 里直接复位重来；
+     *   · 钩子真的被摘掉 → 上面 ① 的 `MouseEventCount` 体检重装。
+     *
+     * ⚠ 以后要判"这颗键还按着吗"，**不许**再用 `GetAsyncKeyState`：
+     * 对任何被我们吞掉按下的键它都只会说"没按下"（同一条教训见 `OnPoll` 里那段长注释）。
+     */
 
     /// <summary>
     /// 鼠标钩子线程：记下最新位置，把"判定"折成一次界面线程上的采样。
@@ -2453,9 +2469,19 @@ public sealed partial class GestureService : IDisposable
         catch (Exception ex) { CoreLog.Swallow(ex, "手势改认目标"); }
     }
 
-    private void ResetActive()
+    /// <summary>
+    /// 丢掉当前这一笔，把状态机退回"什么都没在画"。
+    /// </summary>
+    /// <param name="hideOverlay">
+    /// 收完状态之后要不要**立刻**擦屏。默认 true（挂起/禁用/取消这一笔，这一屏不要了）。
+    /// 只有"按住满 8 秒"那条路传 false：它要先把轨迹换成灰色、写一句「手势超时」，
+    /// 让人看清"是超时了"再收（用户 2026-12-04 的时序要求：变灰 → 再消失）。
+    /// 传 false 时**调用方必须自己排一次 <see cref="HideOverlay"/>**，否则轨迹会赖在屏上
+    /// （看门狗兜底那头由 <see cref="_overlayHoldUntil"/> 放行，不会替它收）。
+    /// </param>
+    private void ResetActive(bool hideOverlay = true)
     {
-        GestureTrace.Write($"ResetActive tracking={IsTracking} activeSince={_activeSince} lastMove={_lastMoveAt} points={_points.Count}");
+        GestureTrace.Write($"ResetActive tracking={IsTracking} activeSince={_activeSince} lastMove={_lastMoveAt} points={_points.Count} hide={hideOverlay}");
         /* G1：作废还在路上的预判结果 —— 否则它回投时会把标签重新贴到一笔已经收掉的轨迹上。 */
         Interlocked.Increment(ref _previewGen);
         Interlocked.Exchange(ref _swallowUpVk, 0);
@@ -2486,7 +2512,7 @@ public sealed partial class GestureService : IDisposable
         /* 等待窗里挂着的那条普通手势：这一笔已经作废（挂起/禁用/丢掉），
          * 它也不该再补执行 —— 用户的意图是"这一下不要了"。 */
         DropPendingChord();
-        HideOverlay(0);
+        if (hideOverlay) HideOverlay(0);
     }
 
     /// <summary>
@@ -2511,10 +2537,13 @@ public sealed partial class GestureService : IDisposable
             int holdVk = Volatile.Read(ref _immediateHoldVk);
             if (holdVk != 0)
             {
-                if (Environment.TickCount64 - _immediateHoldAt > GestureHoldLimitMs)
+                if (ImmediateHoldExpired(Environment.TickCount64, _immediateHoldAt))
                 {
                     AttachDiag($"guard: 立即执行的一笔按住超过 8 秒，收掉 vk=0x{holdVk:X2}");
-                    CompleteImmediateHold(holdVk);
+                    /* v1.7.101：这里以前直接走 CompleteImmediateHold（= 执行后淡出），
+                     * 屏幕上没有任何"超时"的迹象。现在同样先变灰 + 提示再收，
+                     * 和普通笔画那条路一致（用户要的是同一套时序）。 */
+                    ExpireImmediateHold(holdVk);
                 }
                 return;
             }
@@ -2527,17 +2556,21 @@ public sealed partial class GestureService : IDisposable
                  * 它绝不能被收掉；只有停手满 8 秒才按"抬手丢了"处理。 */
                 long lastMove;
                 int vk;
-                lock (_gate) { lastMove = _lastMoveAt; vk = _vk; }
+                double lx, ly;
+                lock (_gate)
+                {
+                    lastMove = _lastMoveAt;
+                    vk = _vk;
+                    lx = _last.X;
+                    ly = _last.Y;
+                }
                 if (vk != 0 && StrokeExpired(Environment.TickCount64, lastMove))
                 {
                     AttachDiag($"guard: 抬手丢了，收掉这一笔 vk=0x{vk:X2}");
-                    /* 按下早被我们吞了。抬起既然没回来，这一下就必须还回去 ——
-                     * 以前这里只 ResetActive，右键/左键的这一次点击就彻底消失了。
-                     * 物理键还按着就先记着，等它真抬起来再补（不要凭空多一次按下）。 */
-                    bool stillDown = InputSender.IsPhysicallyDown(vk);
-                    ResetActive();
-                    if (stillDown) Interlocked.Exchange(ref _replayClickOnUpVk, vk);
-                    else if (!IsMenuButton(vk)) QueueReplayTap(vk, countAsTap: false);
+                    /* 按下早被我们吞了，`IsPhysicallyDown` 对它一律报"没按下"，
+                     * 所以不能拿它判"还按着吗"（v1.7.101 删掉的那个 800ms 自愈
+                     * 就是栽在这上面）。这里和 OnPoll 共用同一条收尾。 */
+                    ExpireStrokeOnHold(vk, lx, ly);
                 }
                 return;
             }
@@ -2597,21 +2630,20 @@ public sealed partial class GestureService : IDisposable
         if (stale)
         {
             /* 8 秒还没收笔 = 抬起丢了，或者用户真的按着不放。
-             * 按下已经吞掉了：这一下必须还回去（物理键还按着就等它抬起来再补），
-             * 否则这一次点击就这么凭空消失。 */
+             *
+             * 两种可能**分不出来**，因为按下是被我们吞掉的（见上面那段）：
+             * `IsPhysicallyDown` 查的也是 `GetAsyncKeyState`，对这一整笔永远说"没按下"。
+             * 以前这里据此判成"键已经松了"，于是按住 8 秒的代价是
+             * ① 轨迹当场消失（用户要的是先变灰、再消失）、
+             * ② 凭空补发一次点击（手指还按着，屏幕上却多出一下）。
+             * 现在按"我们没收到抬起"处理：把这一下记成「抬起要吞掉并补发一次点击」，
+             * 等它真的抬起来再配对 —— 和起始超时、分段过多那两条路同一套口径。 */
             int lostVk;
             lock (_gate) lostVk = _vk;
-            bool stillDown = lostVk != 0 && InputSender.IsPhysicallyDown(lostVk);
             /* 中键的命中结论要在 ResetActive 之前取走 —— 它会把 _middleTap 一起清掉。 */
-            bool menuTook = lostVk != 0 && !stillDown && MiddleMenuOnSilentCancel(lostVk, 0, 0);
-            ResetActive();
-            if (lostVk != 0)
-            {
-                if (stillDown) Interlocked.Exchange(ref _replayClickOnUpVk, lostVk);
-                /* 抬起真的丢了（键已经松了）：中键不能只是"没反应" —— 菜单没接手就补发一次，
-                 * 和右键走同一条兜底（v1.5）。 */
-                else if (!menuTook) QueueReplayTap(lostVk, countAsTap: false);
-            }
+            bool menuTook = lostVk != 0 && MiddleMenuOnSilentCancel(lostVk, 0, 0);
+            var (hx, hy) = CursorPos();
+            ExpireStrokeOnHold(lostVk, hx, hy, showHint: !menuTook);
             return;
         }
 
@@ -2673,6 +2705,7 @@ public sealed partial class GestureService : IDisposable
                 if (dragTimeout > 0 && now - _activeSince > dragTimeout)
                 {
                     AttachDiag($"  -> 起手越过门限用了 {now - _activeSince}ms > {dragTimeout}ms：判为拖拽，不收笔");
+                    GestureTrace.Write($"drag-timeout: 越过门限用了 {now - _activeSince}ms > {dragTimeout}ms → 判为拖拽，收笔");
                     int dragVk = _vk;
                     ResetActive();
                     Interlocked.Exchange(ref _swallowUpVk, dragVk);
@@ -2706,6 +2739,9 @@ public sealed partial class GestureService : IDisposable
 
         if (tooManySegments)
         {
+            /* 这一条会把屏上的轨迹直接收掉：写进明文追踪，下次再有人说"线自己没了"
+             * 时能一眼分开是"划太多"还是别的路径（v1.7.101，见 GestureTrace 的用途）。 */
+            GestureTrace.Write($"too-many-segments: 图案已 {pattern.Length} 段（上限 {GestureSegmentLimit}）→ 收笔 + 提示");
             ResetActive();
             Interlocked.Exchange(ref _swallowUpVk, vk);
             /* 按下吞了、抬起也吞了 —— 这一下必须补发，否则"划太多"的代价是这颗键彻底没反应。
@@ -2719,6 +2755,7 @@ public sealed partial class GestureService : IDisposable
 
         if (startTimedOut)
         {
+            GestureTrace.Write($"start-timeout: 停手 {Environment.TickCount64 - _lastMoveAt}ms 且位移不足 → 收笔 + 红点");
             /* 中键菜单：按下后半天不动，这一笔同样"没成笔"。慢按一次中键也要算一次点击 ——
              * 少了这一句，慢按的观感是"菜单不弹、原生中键还被吞了"，最难解释。
              * 必须在 ResetActive 之前问：它会把 _middleTap 一起清掉。 */
@@ -3206,6 +3243,30 @@ public sealed partial class GestureService : IDisposable
             HideOverlay(0);
         }
     }
+
+    /// <summary>
+    /// 立即执行的那一笔**按住超过 8 秒**：动作早就执行完了，这里只负责收画面。
+    ///
+    /// v1.7.101 之前这里走 <see cref="CompleteImmediateHold"/>（= 执行后淡出），
+    /// 屏幕上没有任何"超时"的痕迹：手还按着、名字淡出、轨迹没了 —— 和普通笔画
+    /// 那条路的观感还不一致。现在与 <see cref="ExpireStrokeOnHold"/> 对齐：
+    /// 变灰 + 「手势超时」→ 停 <see cref="HoldTimeoutLingerMs"/> → 自己收。
+    ///
+    /// 不用动 `_swallowUpVk`：`ApplyImmediate` 早就把它设成这颗键了，抬起到来时
+    /// 会走 OnButton 的配对分支正常收尾。
+    /// </summary>
+    private void ExpireImmediateHold(int vk)
+    {
+        if (Interlocked.CompareExchange(ref _immediateHoldVk, 0, vk) != vk) return;
+
+        double x = _immediateHoldX, y = _immediateHoldY;
+        _immediateHoldGesture = null;
+        _immediateHoldAt = 0;
+
+        GestureTrace.Write($"hold-expired(立即执行): 按住满 {GestureHoldLimitMs}ms（vk=0x{vk:X2}）→ 变灰 + 提示，稍后收起");
+        ShowHoldTimeout(x, y);
+    }
+
     private void Execute(MouseGesture g, double px, double py)
     {
         if (string.IsNullOrWhiteSpace(g.Action)) return;
@@ -4202,16 +4263,72 @@ public sealed partial class GestureService : IDisposable
     /// </summary>
     private void ShowUnrecognized(double px, double py)
     {
+        ShowGrayFlash(Loc.T("未识别"), px, py, UnrecognizedHoldMs(Settings().GestureOptions));
+        CoreLog.Info("手势未识别：已提示（轨迹变灰 + 「未识别」）");
+    }
+
+    /// <summary>
+    /// 按住超时（停手满 8 秒）：轨迹变灰 + 写一句「手势超时」，停
+    /// <see cref="HoldTimeoutLingerMs"/> 之后再收。
+    ///
+    /// 用户 2026-12-04 的时序要求（原话）：「只要对应按键没有松开，该轨迹就应当持续显示；
+    /// 只有当持续时间达到 8 秒后，才应提示超时并将轨迹变灰，随后再消失」。
+    /// 以前 8 秒到点走的是裸 `ResetActive()` → `HideOverlay(0)`：轨迹**同一帧**消失，
+    /// 屏幕上既没有"超时"两个字，也没有变灰那一帧 —— 用户只看到线自己没了。
+    /// 现在照「未识别」那条路的做法：先换灰色（<see cref="MarkUnrecognized"/> 那支笔），
+    /// 再写文字，最后按排期收（灰色这一帧必须真的合成出去，否则等于没变）。
+    /// </summary>
+    private void ShowHoldTimeout(double px, double py)
+    {
+        ShowGrayFlash(Loc.T("手势超时"), px, py, HoldTimeoutLingerMs);
+        CoreLog.Info("手势按住超时：轨迹变灰 + 「手势超时」，稍后收起");
+    }
+
+    /// <summary>
+    /// 「变灰 + 一句话」然后延迟收起 —— 「未识别」和「按住超时」共用这一段
+    /// （两者的区别只有文案与停留时长）。
+    ///
+    /// ⚠ <paramref name="holdMs"/> 必须 &gt; 0：`HideOverlay(0)` 是**同帧**硬清，
+    /// 灰色与文字都来不及合成（WPF 只会提交最终状态），用户看到的还是"凭空消失"。
+    /// </summary>
+    private void ShowGrayFlash(string text, double px, double py, int holdMs)
+    {
         Ui(() =>
         {
             var overlay = EnsureOverlay();
             overlay.ShowPassive();
-            overlay.ShowUnrecognized(px, py);
-            /* 「未识别」和轨迹一起留、一起变灰、一起消失（同一个定时器，
-             * 见 HideOverlay）。留多久见 UnrecognizedFlashMs。 */
-            HideOverlay(UnrecognizedHoldMs(Settings().GestureOptions));
+            overlay.ShowUnrecognized(px, py, text);
+            /* 文字与变灰的轨迹一起留、一起收（同一个定时器，见 HideOverlay）。 */
+            HideOverlay(holdMs);
         });
-        CoreLog.Info("手势未识别：已提示（轨迹变灰 + 「未识别」）");
+    }
+
+    /// <summary>
+    /// 「这一笔撑满了 8 秒」的统一收尾（OnPoll 与覆盖层看门狗共用，v1.7.101）。
+    ///
+    /// 做三件事，顺序不能换：
+    ///   1. <see cref="ResetActive"/> 但**先不擦屏**（`hideOverlay: false`）——
+    ///      状态机退回空闲，屏幕上那条轨迹原样留着；
+    ///   2. 把这一下按下记成「抬起要吞掉并补发一次点击」—— 按下是我们吞的，
+    ///      `IsPhysicallyDown` 判不出来（同 <see cref="StrokeExpired"/> 上面那段），
+    ///      按"还按着"处理才不会凭空多一次点击、也不会把这一次点击弄丢；
+    ///   3. <see cref="ShowHoldTimeout"/>：变灰 + 「手势超时」→ 停一下 → 自己收。
+    /// </summary>
+    /// <param name="showHint">false = 这一屏有别的反馈（中键菜单接走了），按原来那样直接收。</param>
+    private void ExpireStrokeOnHold(int vk, double px, double py, bool showHint = true)
+    {
+        GestureTrace.Write($"hold-expired: 停手满 {GestureHoldLimitMs}ms（vk=0x{vk:X2}）→ "
+            + (showHint ? "变灰 + 提示，稍后收起" : "直接收起（有别的反馈接手）"));
+        ResetActive(hideOverlay: false);
+        if (vk != 0)
+        {
+            /* 抬起还没到：等它来时按"配对的那一下"吞掉并补发一次点击（见 OnButton 的 !down 分支）。 */
+            Interlocked.Exchange(ref _swallowUpVk, vk);
+            Interlocked.Exchange(ref _replayClickOnUpVk, vk);
+        }
+
+        if (showHint) ShowHoldTimeout(px, py);
+        else HideOverlay(0);
     }
 
     /// <summary>
@@ -4240,6 +4357,19 @@ public sealed partial class GestureService : IDisposable
 
     /// <summary>未识别的停留毫秒数（保留 <paramref name="opts"/> 参数是为了不动调用点与自检签名）。</summary>
     internal static int UnrecognizedHoldMs(GestureOptions opts) => UnrecognizedFlashMs;
+
+    /// <summary>
+    /// 「手势超时」在屏幕上停留多久（v1.7.101）。
+    ///
+    /// 为什么不复用 <see cref="UnrecognizedFlashMs"/>（250）：
+    ///   · 「未识别」是**每次画错**都会出现的常态反馈，250ms 够、也不烦人；
+    ///   · 「超时」是"按住 8 秒没动"这种罕见状态，用户此刻已经等了 8 秒，
+    ///     屏幕上突然变灰又立刻消失只会更困惑 —— 要留够读完三个字的时间；
+    ///   · 600ms 与起始超时红点的 1.5 秒、未识别的 250ms 处在同一量级，
+    ///     不会让一条已经作废的轨迹在屏幕上赖着。
+    /// 自检会钉住「明显长于未识别、但不超过 1 秒」这个区间。
+    /// </summary>
+    internal const int HoldTimeoutLingerMs = 600;
 
     /// <summary>
     /// 命中并执行之后覆盖层怎么收 —— WGestures 2 的「执行后淡出」：

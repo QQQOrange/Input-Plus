@@ -557,10 +557,16 @@ public sealed partial class GestureOverlayWindow : Window
     /// 出厂 #00000030 = 19% 的黑，看起来就是灰的）；名字用的是「未识别」标签色
     /// （<c>LabelColorNormal</c>），同样是灰的。两者由调用方同一个定时器一起收。
     /// </summary>
-    public void ShowUnrecognized(double px, double py)
+    /// <param name="text">
+    /// 名称框里写什么；null = 「未识别」。
+    /// v1.7.101 起多这一支：按住超时（停手满 8 秒）要的是**同一套变灰 + 文字**，
+    /// 只是文案换成「手势超时」—— 两者共用这一支笔，颜色语义才一致
+    /// （都是"这一笔已经作废"，不是"认出来了"）。
+    /// </param>
+    public void ShowUnrecognized(double px, double py, string? text = null)
     {
         ApplyPathColor(NormalColor());
-        ShowLabel(Loc.T("未识别"), px, py, keepTrail: true);
+        ShowLabel(text ?? Loc.T("未识别"), px, py, keepTrail: true);
     }
 
     /// <summary>仅供自检：名称框里写的字（没写字时为空串）。</summary>
