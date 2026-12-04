@@ -407,8 +407,8 @@ public partial class GestureOptionsView : UserControl
         if (_host == null) return;
         var o = _host.Settings.GestureOptions;
 
-        /* 没配分键颜色时，画出来的是 WG2 的「未识别」色（RGBA），
-           色块也跟着显示它 —— 老版本这里显示的是统一色，而那个色已经不再参与绘制。 */
+        /* 没配分键颜色时，画出来的是上面那颗「轨迹色」（PathColorRecognized），
+           色块也跟着显示它 —— 显示「未识别」色会误导（那个色只出现在"认不出来"的收尾帧）。 */
         SetButtonSwatch(RightSwatch, o, "right");
         SetButtonSwatch(MiddleSwatch, o, "middle");
         SetButtonSwatch(X1Swatch, o, "x1");
@@ -423,10 +423,10 @@ public partial class GestureOptionsView : UserControl
             SetSwatch(swatch, o.TrailColorFor(key), true);
             return;
         }
-        SetRgbaSwatch(swatch, o.PathColorNormal);
+        SetRgbaSwatch(swatch, o.PathColorRecognized);
         /* 淡到看得出是「跟随」，不是真的配了这色。 */
         swatch.Opacity = 0.28;
-        swatch.ToolTip = Loc.T("未单独配色，跟随「未识别」色");
+        swatch.ToolTip = Loc.T("未单独配色，跟随「轨迹色」");
     }
 
     private static bool HasOverride(GestureOptions o, string key) =>

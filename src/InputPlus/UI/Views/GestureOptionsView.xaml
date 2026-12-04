@@ -132,13 +132,13 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,8,16,8">
                             <TextBlock Text="{loc:T '轨迹颜色'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '还没认出来时一种色，认出来之后换成另一种。取色后按 100% 不透明上屏，浓淡用上面的「轨迹透明度」调。'}"
+                            <TextBlock Text="{loc:T '按住键起手就用「轨迹色」，认出后不变；只有认不出来时，轨迹才换成「未识别」的灰。取色后按 100% 不透明上屏，浓淡用上面的「轨迹透明度」调。'}"
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button Style="{StaticResource Button.Ghost}" Padding="8,3"
                                     Tag="pathNormal" Click="OnPickWg2Color"
-                                    ToolTip="{loc:T '还没认出、以及认不出来的轨迹颜色。'}">
+                                    ToolTip="{loc:T '认不出来时，轨迹换成这个颜色。'}">
                                 <StackPanel Orientation="Horizontal">
                                     <Border x:Name="PathNormalSwatch" Width="16" Height="16" CornerRadius="{DynamicResource Radius.All}"
                                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" />
@@ -147,11 +147,11 @@
                             </Button>
                             <Button Style="{StaticResource Button.Ghost}" Padding="8,3" Margin="6,0,0,0"
                                     Tag="pathRecognized" Click="OnPickWg2Color"
-                                    ToolTip="{loc:T '认出手势之后，轨迹换成这个颜色。'}">
+                                    ToolTip="{loc:T '起手到认出后，轨迹都是这个颜色。'}">
                                 <StackPanel Orientation="Horizontal">
                                     <Border x:Name="PathRecognizedSwatch" Width="16" Height="16" CornerRadius="{DynamicResource Radius.All}"
                                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" />
-                                    <TextBlock Text="{loc:T '已识别'}" Margin="6,0,0,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="{loc:T '轨迹色'}" Margin="6,0,0,0" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
                         </WrapPanel>
@@ -168,16 +168,16 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,8,16,8">
                             <TextBlock Text="{loc:T '分键颜色'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '每个鼠标键各配一色；不配就跟随上面的「未识别」。'}"
+                            <TextBlock Text="{loc:T '每个鼠标键各配一色；不配就跟随上面的「轨迹色」。'}"
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
-                            <Button Content="{loc:T '全部回落到未识别色'}" Style="{StaticResource Button.Ghost}"
+                            <Button Content="{loc:T '全部回落到轨迹色'}" Style="{StaticResource Button.Ghost}"
                                     HorizontalAlignment="Left" Padding="0" Margin="0,3,0,0"
                                     Foreground="{DynamicResource Brush.Accent}" Click="OnResetTrailColors"
-                                    ToolTip="{loc:T '清掉所有分键颜色，五个键都回落到上面的「未识别」色。'}" />
+                                    ToolTip="{loc:T '清掉所有分键颜色，五个键都回落到上面的「轨迹色」。'}" />
                         </StackPanel>
                         <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" MaxWidth="520">
                             <Button Style="{StaticResource Button.Ghost}" Padding="8,3" Tag="right" Click="OnPickTrailColor"
-                                    ToolTip="{loc:T '单独配色；不配就用上面的「未识别」色。'}">
+                                    ToolTip="{loc:T '单独配色；不配就用上面的「轨迹色」。'}">
                                 <StackPanel Orientation="Horizontal">
                                     <Border x:Name="RightSwatch" Width="16" Height="16" CornerRadius="{DynamicResource Radius.All}"
                                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" />
@@ -186,7 +186,7 @@
                             </Button>
                             <Button Style="{StaticResource Button.Ghost}" Padding="8,3" Margin="6,0,0,0" Tag="middle"
                                     Click="OnPickTrailColor"
-                                    ToolTip="{loc:T '单独配色；不配就用上面的「未识别」色。'}">
+                                    ToolTip="{loc:T '单独配色；不配就用上面的「轨迹色」。'}">
                                 <StackPanel Orientation="Horizontal">
                                     <Border x:Name="MiddleSwatch" Width="16" Height="16" CornerRadius="{DynamicResource Radius.All}"
                                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" />
@@ -195,7 +195,7 @@
                             </Button>
                             <Button Style="{StaticResource Button.Ghost}" Padding="8,3" Margin="6,0,0,0" Tag="x1"
                                     Click="OnPickTrailColor"
-                                    ToolTip="{loc:T '单独配色；不配就用上面的「未识别」色。'}">
+                                    ToolTip="{loc:T '单独配色；不配就用上面的「轨迹色」。'}">
                                 <StackPanel Orientation="Horizontal">
                                     <Border x:Name="X1Swatch" Width="16" Height="16" CornerRadius="{DynamicResource Radius.All}"
                                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" />
@@ -204,7 +204,7 @@
                             </Button>
                             <Button Style="{StaticResource Button.Ghost}" Padding="8,3" Margin="6,0,0,0" Tag="x2"
                                     Click="OnPickTrailColor"
-                                    ToolTip="{loc:T '单独配色；不配就用上面的「未识别」色。'}">
+                                    ToolTip="{loc:T '单独配色；不配就用上面的「轨迹色」。'}">
                                 <StackPanel Orientation="Horizontal">
                                     <Border x:Name="X2Swatch" Width="16" Height="16" CornerRadius="{DynamicResource Radius.All}"
                                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" />
@@ -213,7 +213,7 @@
                             </Button>
                             <Button Style="{StaticResource Button.Ghost}" Padding="8,3" Margin="6,0,0,0" Tag="left"
                                     Click="OnPickTrailColor"
-                                    ToolTip="{loc:T '单独配色；不配就用上面的「未识别」色。'}">
+                                    ToolTip="{loc:T '单独配色；不配就用上面的「轨迹色」。'}">
                                 <StackPanel Orientation="Horizontal">
                                     <Border x:Name="LeftSwatch" Width="16" Height="16" CornerRadius="{DynamicResource Radius.All}"
                                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" />

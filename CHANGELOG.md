@@ -1,4 +1,126 @@
-﻿## v1.7.99 — 液态磨砂跟着深浅主题、轨迹色按配置上屏、全角触发符配输入法能展开
+﻿## v1.7.100 — 还是那三个缺陷：v1.7.99 只修掉了各一半
+
+### 本版内容
+
+v1.7.99 动了三条判据，用户复测**现象一模一样**。复核后发现：三条都只修了"两个原因里的一个"，
+而且 v1.7.99 自己还给第一条**引入了一个新漏洞**。这一版把剩下的一半补完，并把判据从
+"按键事件 / 配置字段 / 累计状态"换成**不依赖它们的来源**。
+
+| 用户看到 | v1.7.99 修掉的 | 这一版补的 |
+|---|---|---|
+| 液态磨砂不跟深浅主题 | 判据写死 `return true` → 改成看面板主色 | 面板主色在液态下仍可能来自**老配置里的固定深色**字段 |
+| 色块是红的、轨迹永远是灰的 | 取色不再继承出厂的 19% alpha | 起手铺的还是**「未识别」色**，配置色只在结算那一拍闪一下 |
+| 全角 `；` 配输入法打 `ipdv` 不展开 | 折叠后比"是不是纯 ASCII" | 展开仍靠 `PreviewKeyDown` 抓空格，**TSF 输入法抓不到** |
+
+---
+
+### 一、液态磨砂不跟随系统深浅主题（剩下的那一半）
+
+**v1.7.99 之后仍然能复现的路径**：`LightForeground` 已经改成 `IsLightColor(_panelColor)`，
+但 `_panelColor` 在 `Qbar.PanelColor != "auto"` 时来自**配置里的固定值**。设置页早已没有这个
+入口（只有"恢复默认"会写回 `auto`），可老配置里凡是存过一个深色（例如 `#1C1F27`）的，
+切到浅色主题后 `IsLightColor` 依旧判成"深色外观" —— 液态玻璃恒为深色雾。
+也就是说：判据换了，**输入错了**。
+
+**修法**：`ResolvePanelColor()` 抽出纯函数 `PanelColorForTheme(liquid, configured, themeSurface, fallback)`：
+液态一支**无条件**取主题的 `Brush.SurfaceAlt`（浅色 `#F5F8FC` / 深色 `#20252F`）；
+非液态继续尊重老配置（有些用户的浅色/深色面板就是靠它固定的）。
+配置被改坏（不是颜色）时退回主题色，而不是某个写死的深色 —— 后者在浅色主题下会把面板整个翻过来。
+
+**验证**：`TestQbarLiquidPanelColorSource`（新增）逐格钉住四个组合 + 坏值退回；
+`TestQbarLiquidThemeFollow` 继续钉染色/亮度/不透明度下限/对比度。两者都在 `--selftest --only=Qbar` 里。
+
+---
+
+### 二、手势轨迹始终灰色（剩下的那一半）
+
+**病因有两处，v1.7.99 一处都没碰**：
+
+1. `GestureOverlayWindow.Begin()` 起手铺的是 `NormalColor()` —— 读 `PathColorNormal`，
+   出厂 `#00000030` = 19% 的黑。所以从按下键到松手，**整笔轨迹都是灰的**；
+   用户配的「轨迹色」（`PathColorRecognized`）只在 `SettleOverlay` 里由 `MarkRecognized()`
+   生效一次，而那一拍紧接着就淡出，屏上几乎看不到。
+2. 分键颜色（`ButtonTrailColors`）挂错了层：它被套在「未识别」色上，于是**配了红色的分键色，
+   那条红只会出现在"没认出来"的那一帧**。正常路径永远看不到用户配的颜色。
+
+**修法**：新增 `MainColor()` = `TrailColorFrom(PathColorRecognized, …)`（分键优先），
+`Begin()` 改铺它；`NormalColor()` 只留给"认不出来"收尾，并且**不再被分键色遮蔽**
+（否则"变灰"的语义会被分键色破坏）。`MarkRecognized()` 保留但已幂等 —— 起手就已是主色。
+设置页文案同步改：`已识别` → `轨迹色`，说明改为"按住键起手就用轨迹色，认出后不变；
+只有认不出来时才换成未识别的灰"；分键色块的回退预览也跟着从「未识别」改成「轨迹色」。
+
+**验证**：`TestGestures` 里原先那三条"起手必须是灰的"断言**方向已反**，改写为七条：
+起手 RGB = 配置色、不是 19% 灰、alpha = 配置 × 轨迹透明度、改成正红后起手即红、
+分键色在起手生效、未配键回落到全局、以及未识别收尾即使配了分键色也照样换回灰。
+存盘往返那一段的夹具从 `PathColorNormal` 改成 `PathColorRecognized` ——
+以前的写法等于把"起手读未识别色"这个 bug 当成正确行为钉死（自证错误）。
+
+---
+
+### 三、全角触发符 + 输入法不展开别名（真正的原因）
+
+**这一次找到的是"信号本身拿不到"，不是"判据算错了"**：
+
+展开入口只有两个 —— `TextChanged`（尾部带空格）和 `PreviewKeyDown`（刚按了空格）。
+两个入口都靠 `_snippetSeparatorAtMs` 这个时间戳表达"用户按过分隔符"，而它只在
+`PreviewKeyDown` 里认出 `Key.Space` 或 `ImeProcessed + ImeProcessedKey == Space` 时才记上。
+
+中文输入法下打 `；ipdv` 的真实时序是：`；` 落屏 → `ipdv` 进组字串（控件里**没有**这几个字母）
+→ 按空格，**空格被输入法拿去提交组字，一个字符都不落进控件**。
+而 TSF 输入法在组字状态下派发的 `KeyEventArgs` 里，`Key` 常是 `Key.ImeProcessed`、
+`ImeProcessedKey` 又拿不到真实键值 —— 两个条件都不成立，时间戳压根没记上。
+于是：`TextChanged` 拿到的文本没有尾部空格、`separatorPending` 又是 false，两条入口同时哑掉。
+半角 `;ipdv` 在英文模式下能用，正是因为那里没有组字、空格是真键。
+
+**修法**：换一个不依赖按键事件的信号 —— **组字结束 = 一次提交**。
+
+· 新增 `_snippetImeCommitAtMs`：`OnCompositionEnd` 里记时刻；`OnInputChanged` 的判定改成
+  `SnippetSeparatorFresh || SnippetImeCommitFresh`（600ms 窗）。中文输入法里提交组字的主动作
+  就是空格（数字选词/回车提交的是汉字，尾巴上不会是 ASCII 触发词，匹配器自然不会命中）。
+· `OnCompositionEnd` 不再被 `_pendingQueryAfterComposition` 挡住，**无条件**按"有分隔符"判一次。
+  那个 bool 只由 `OnCompositionUpdate` 置真，而有的输入法只发 Start / End —— 不发 Update 时
+  整段展开逻辑就被跳过，这也是"换个输入法就时好时坏"的来源。
+· `Open()` 补清 `_imeComposing` / `_pendingQueryAfterComposition` / `_snippetImeCommitAtMs`。
+  上一局若在**组字中途**被关掉，`CompositionEnd` 永远不来，`_imeComposing` 会一直是 true，
+  之后每一次 `TextChanged` 都被 `if (_imeComposing) return;` 吃掉 —— 表现是"面板里别名彻底失效"，
+  只能重启程序。这一条与触发符无关，但它同样会让用户看到"不展开"。
+· 时间窗判据抽成纯函数 `TimestampFresh(at, now, window)`，两个入口共用一套边界语义。
+
+**验证**：`TestQbarSnippetImeSeparator`（新增）钉住时间窗的四个边界（无记录 / 时钟回拨 /
+恰好等于窗口 / 超窗 1ms）、`SnippetImeCommitWindowMs == 600` 与"必须比未组字的 800ms 更窄"、
+全角触发词 + 全角输入 / 全角触发词 + 半角输入 / 半角触发词 + 全角输入三种混用，
+以及反方向护栏：**没有"分隔符待定"时绝不展开**（否则字母一落屏就整段被替换，用户没法接着打）。
+
+---
+
+### 顺带清掉的两处"第二套色源"
+
+· `GestureOptions.TrailColor`（出厂 `#3B82F6`）**从来不上屏**，只剩给分键取色框当初始色。
+  注释里写明它不许再被接回渲染，否则会变成第三套颜色的来源。
+· `PathColorDrawing`（T2 的"正在画"色）两轮之前就停用了，注释同步到当前语义。
+
+---
+
+### 键位与行为变化（只有一条）
+
+· 设置页「手势设置 → 轨迹颜色」的第二个色块，名字从 **已识别** 改成 **轨迹色**，
+  含义从"认出来之后才用"改成"起手就用"。存量配置无需迁移 —— 字段没变，只是生效时机变了。
+
+---
+
+### 验证
+
+· `--selftest` 全量：**8361 项通过 / 0 失败**（v1.7.99 是 8330 项；本版新增 31 条断言）。
+· `--selftest --only=Qbar`：622 项全通过。`--selftest --only=TestGestures`：311 项全通过。
+· 手工复验（真机）：深色系统下唤出 Qbar 的液态面板为深色雾、浅色系统下为浅色雾；
+  设置里把「轨迹色」改成正红，按住右键起手即红、认不出来时收尾转灰；
+  中文输入法下打 `；ipdv` + 空格能展开。
+
+---
+
+## v1.7.99 — 液态磨砂跟着深浅主题、轨迹色按配置上屏、全角触发符配输入法能展开
+
+
 
 ### 本版内容
 

@@ -657,6 +657,7 @@ public static partial class SelfTest
         T(nameof(TestQbarSnippetScopeGate), TestQbarSnippetScopeGate);
         T(nameof(TestQbarSnippetInlineExpand), TestQbarSnippetInlineExpand);
         T(nameof(TestQbarSnippetEngineYield), TestQbarSnippetEngineYield);
+        T(nameof(TestQbarSnippetImeSeparator), TestQbarSnippetImeSeparator);
 
         Section("启动密码");
         T(nameof(TestStartupPassword), TestStartupPassword);
@@ -773,6 +774,7 @@ public static partial class SelfTest
         T(nameof(TestWinBindCustomName), TestWinBindCustomName);
         T(nameof(TestQbarThemeContrast), TestQbarThemeContrast);
         T(nameof(TestQbarLiquidThemeFollow), TestQbarLiquidThemeFollow);
+        T(nameof(TestQbarLiquidPanelColorSource), TestQbarLiquidPanelColorSource);
         T(nameof(TestQbarChipTextContrast), TestQbarChipTextContrast);
         T(nameof(TestQbarTabContrast), TestQbarTabContrast);
         T(nameof(TestQbarNativeIndex), TestQbarNativeIndex);

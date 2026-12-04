@@ -1188,55 +1188,86 @@ public static partial class SelfTest
             Check("未识别：覆盖层能画出「未识别」", false, ex.GetType().Name + ": " + ex.Message);
         }
 
-        /* ---- 起手/滑动阶段必须是灰色（2026-12-04 用户反馈）----
+        /* ---- 起手就必须是「用户配的那个色」（2026-12-04 晚 T6）----
          *
-         * 用户原话：「鼠标手势起手滑动阶段轨迹是红色，预期应为灰色」。
+         * 用户原话：「轨迹颜色始终显示为灰色，与软件设置中配置的颜色不一致，
+         * 应从上手开始就使用用户设定的颜色，而非仅在识别完成后才变色」。
          *
-         * 改坏有两条路，两条都曾经发生过：
-         *   1. `Begin()` 起手铺的是「正在画」色（T2 的 #FF3B82F6 不透明蓝）——
-         *      一按住右键就是彩色；
-         *   2. 边画边判只要越过 MinMove（30px），`PickStroke` 就给出"最像的那一条"，
-         *      `ApplyPreviewTitle` 立刻 `MarkRecognized()` 切「已识别」色（出厂橙红）——
-         *      于是"起手没几帧就变红"。
-         * 现在：起手到收笔全程用「未识别」灰，只有松手结算那一刻才切已识别色。
-         *
-         * 这里钉三件事：起手是灰的、alpha 和「未识别」同源、**没有**「正在画」单独配色的入口。 */
+         * 这条全程灰的病根有两处，两处都在同一句话里：
+         *   1. `Begin()` 铺的是「未识别」色（出厂 #00000030 = 19% 的黑）→ 起手到收笔全灰；
+         *   2. 用户配的「轨迹色」（PathColorRecognized）只在 `SettleOverlay` 里
+         *      由 `MarkRecognized()` 生效一次，紧接着轨迹就淡出，屏上几乎看不到；
+         *      分键颜色更糟 —— 它挂在「未识别」色上，配了红也只出现在"没认出来"那一帧。
+         * 现在：起手 → 滑动 → 认出后 = `MainColor()`（轨迹色，分键优先）；
+         *      只有"认不出来"才换回灰色。四件事分别钉住。 */
         try
         {
             var beginOverlay = new InputPlus.UI.Windows.GestureOverlayWindow();
             var beginOpts = new GestureOptions();
             beginOverlay.Begin(beginOpts);
             var beginColor = beginOverlay.TrailColorForTest;
+            var mainColor = Wg2Color.Parse(beginOpts.PathColorRecognized, System.Windows.Media.Colors.Black);
             var normalColor = Wg2Color.Parse(beginOpts.PathColorNormal, System.Windows.Media.Colors.Black);
             byte expectedA = (byte)Math.Clamp(
-                Math.Round(normalColor.A * 1.0 * Math.Clamp(beginOpts.TrailOpacity, 0.05, 1.0)), 0, 255);
+                Math.Round(mainColor.A * 1.0 * Math.Clamp(beginOpts.TrailOpacity, 0.05, 1.0)), 0, 255);
 
-            Check("起手：轨迹是灰的（R=G=B）",
-                beginColor.R == beginColor.G && beginColor.G == beginColor.B, beginColor.ToString());
-            Check("起手：用的是「未识别」色的 alpha（不是「已识别」橙红）",
-                beginColor.A == expectedA && beginColor.A < 0xFF,
-                $"A=0x{beginColor.A:X2} 期望 0x{expectedA:X2}");
-            Check("起手：不再有「正在画」单独配色的入口（DrawingColor 已删）",
+            Check("起手：用的是配置的「轨迹色」RGB（不再是灰的）",
+                beginColor.R == mainColor.R && beginColor.G == mainColor.G && beginColor.B == mainColor.B,
+                $"{beginColor} vs 配置 {mainColor}");
+            Check("起手：不再是「未识别」那个 19% 的灰",
+                !(beginColor.R == normalColor.R && beginColor.G == normalColor.G && beginColor.B == normalColor.B),
+                $"{beginColor} vs 未识别 {normalColor}");
+            Check("起手：alpha = 轨迹色 alpha × 轨迹透明度",
+                beginColor.A == expectedA, $"A=0x{beginColor.A:X2} 期望 0x{expectedA:X2}");
+
+            /* 换个用户自己挑的红，起手必须立刻变成那个红 —— 这才是"与设置一致"。 */
+            beginOpts.PathColorRecognized = "#FF0000FF";
+            beginOverlay.Begin(beginOpts);
+            var userRed = beginOverlay.TrailColorForTest;
+            Check("起手：用户把轨迹色改成正红，起手就是正红",
+                userRed.R == 0xFF && userRed.G == 0 && userRed.B == 0, userRed.ToString());
+
+            /* 分键颜色必须也落在起手上（它以前只影响"未识别"那一帧）。 */
+            beginOpts.ButtonTrailColors["right"] = "#00FF00";
+            beginOverlay.Begin(beginOpts, "right");
+            var byButton = beginOverlay.TrailColorForTest;
+            Check("起手：分键颜色在起手就生效（右键 = 绿）",
+                byButton.R == 0 && byButton.G == 0xFF && byButton.B == 0, byButton.ToString());
+            beginOverlay.Begin(beginOpts, "middle");
+            var noButton = beginOverlay.TrailColorForTest;
+            Check("起手：没配的键回落到全局轨迹色（中键 = 红，不是分键的绿）",
+                noButton.R == 0xFF && noButton.G == 0 && noButton.B == 0, noButton.ToString());
+
+            Check("起手：仍然没有「正在画」单独配色的入口（DrawingColor 已删）",
                 typeof(InputPlus.UI.Windows.GestureOverlayWindow).GetMethod("DrawingColor",
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic) == null);
+
+            /* 反方向也要钉：未识别收尾必须换回灰，不能被分键的绿带跑。 */
+            beginOverlay.MarkUnrecognized();
+            var unrecognized = beginOverlay.TrailColorForTest;
+            Check("未识别收尾：即使配了分键色，也换回灰（R=G=B）",
+                unrecognized.R == unrecognized.G && unrecognized.G == unrecognized.B, unrecognized.ToString());
             try { beginOverlay.Close(); } catch { }
         }
         catch (Exception ex)
         {
-            Check("起手：覆盖层能画出灰轨迹", false, ex.GetType().Name + ": " + ex.Message);
+            Check("起手：覆盖层能画出配置色的轨迹", false, ex.GetType().Name + ": " + ex.Message);
         }
 
         /* ---- 轨迹颜色必须以**配置**为准（T5）----
          *
          * 用户报的：设置里配了颜色，轨迹始终是出厂 19% 黑 #00000030。
          * 三个可疑点全部量一遍，别靠猜：
-         *   ① 分键颜色 ButtonTrailColors 会不会把全局「未识别」色遮蔽掉；
+         *   ① 分键颜色 ButtonTrailColors 会不会把全局「轨迹色」遮蔽掉；
          *   ② 取色器把 alpha 钉死在旧值 —— 出厂 alpha 是 0x30，挑什么色都成"19% 的色"；
          *   ③ _opts 是不是陈旧快照（Begin 每次重新赋值，两处调用点传的都是
          *      `_host.Settings.GestureOptions` 这个活对象 → 不是快照，见 GestureService.cs:1343/1675）。
          * ②③ 是"配了色上不上屏"，① 是"谁赢"，三段分开断言，失败时能一眼看出是哪一环。
-         */
-        Section("手势轨迹色 · 从配置到上屏（T5）");
+         *
+         * ★ T6：这里改口径 —— 上屏的是 **PathColorRecognized（设置页「轨迹色」）**，
+         * 不再是 PathColorNormal。以前这一段拿「未识别」色当"用户配的色"来验，
+         * 恰好把"起手读的是未识别色"这个 bug 当成正确行为钉死了。 */
+        Section("手势轨迹色 · 从配置到上屏（T5/T6）");
 
         /* ② 取色语义：取色框只决定色相，**轨迹色**一律不透明（浓淡交给「轨迹透明度」）。
          * 以前轨迹这条也走"把原 alpha 贴回去"，从出厂 0x30 出发挑正红得到 #FF000030 ——
@@ -1271,17 +1302,18 @@ public static partial class SelfTest
         }
         else
         {
-            string originalNormal = "";
+            string originalRecognized = "";
             try
             {
-                /* 第 1 步：存盘往返（存盘丢 = 持久化 bug） */
+                /* 第 1 步：存盘往返（存盘丢 = 持久化 bug）。写的是「轨迹色」那一格 ——
+                 * 它才是上屏的色源，写「未识别」色再断言它在屏上出现，等于自证错误。 */
                 var s = SettingsStore.Load();
-                originalNormal = s.GestureOptions.PathColorNormal;
-                s.GestureOptions.PathColorNormal = "#FF0000FF";
+                originalRecognized = s.GestureOptions.PathColorRecognized;
+                s.GestureOptions.PathColorRecognized = "#FF0000FF";
                 Check("轨迹色存盘：Save 返回成功", SettingsStore.Save(s));
                 var reloaded = SettingsStore.Load();
                 CheckEqual("轨迹色存盘：重新读回来仍是 #FF0000FF",
-                    reloaded.GestureOptions.PathColorNormal, "#FF0000FF");
+                    reloaded.GestureOptions.PathColorRecognized, "#FF0000FF");
 
                 /* 第 2 步：渲染（存盘对但画不对 = 渲染 bug）。两步分开报，才能定位。 */
                 var trailOverlay = new InputPlus.UI.Windows.GestureOverlayWindow();
@@ -1302,7 +1334,7 @@ public static partial class SelfTest
                     masked.R == 0x80 && masked.G == 0x80 && masked.B == 0x80, masked.ToString());
                 buttonOverlay.Begin(reloaded.GestureOptions, "middle");
                 var fallback = buttonOverlay.TrailColorForTest;
-                Check("轨迹色遮蔽：没配的键回落到全局「未识别」色（不是分键的灰）",
+                Check("轨迹色遮蔽：没配的键回落到全局「轨迹色」（正红，不是分键的灰）",
                     fallback.R == 0xFF && fallback.G == 0 && fallback.B == 0, fallback.ToString());
                 try { buttonOverlay.Close(); } catch { }
             }
@@ -1316,8 +1348,8 @@ public static partial class SelfTest
                 try
                 {
                     var restore = SettingsStore.Load();
-                    restore.GestureOptions.PathColorNormal = originalNormal.Length > 0
-                        ? originalNormal : "#00000030";
+                    restore.GestureOptions.PathColorRecognized = originalRecognized.Length > 0
+                        ? originalRecognized : InputPlus.Core.Gestures.Wg2Color.PathColorRecognized;
                     restore.GestureOptions.ButtonTrailColors.Remove("right");
                     SettingsStore.Save(restore);
                 }

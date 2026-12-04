@@ -166,24 +166,32 @@ public sealed partial class GestureOverlayWindow : Window
     // ───────────────── 轨迹颜色（照 WGestures 2 的两色模型） ─────────────────
 
     /// <summary>
-    /// 灰色：**起手、正在画、以及没认出来**，共用这一个颜色（分键自定义优先，否则用 WG2 的 PathColorNormal）。
+    /// 「未识别」色：**只在"认不出来"收尾时**用（分键颜色不参与这一支）。
     ///
-    /// ★ 2026-12-04：T2 曾经把「正在画」单独拆出一个不透明蓝 <see cref="Wg2Color.PathColorDrawing"/>
-    /// （理由是出厂 19% 的黑在白窗口上只有 1.56:1、用户以为"轨迹没开"），起手就铺蓝。
-    /// 用户明确否掉了这个改法：**起手滑动阶段要的就是灰色**（WG2 的原始观感），
-    /// 轨迹一上来就带颜色反而像"已经认出来了"。用户期望优先，所以拆出去的那个状态收回，
-    /// 起手重新用这个灰色（见 <see cref="Begin"/>）。
-    ///
-    /// 可读性怎么保证（T2 当初的顾虑）：
-    ///   · 主线只有 19% 的黑，但 <see cref="ApplyPathColor"/> 画的三层里，
-    ///     **白色描边（75%）和黑色阴影（7.5%）不乘主色 alpha**（T2 已改），
-    ///     浅色背景靠黑阴影、深色背景靠白描边，轮廓始终在；
-    ///   · 真"看不见"的是 1:1 的极端同色背景，而那种场景下任何单色线条都不成立；
-    ///   · 想更清楚就调「手势设置 → 未识别色」的 alpha —— 那是用户自己的旋钮，
-    ///     比我们替他决定一个"更好看的蓝"更合适。
+    /// ★ 2026-12-04 晚（T6）：这一支以前还兼着"起手 / 正在画"，于是整笔轨迹
+    /// 都是出厂 19% 的黑 —— 用户报的"轨迹始终灰色、跟设置里配的颜色不一致"就是它。
+    /// 现在起手改用 <see cref="MainColor"/>，这里只剩"没认出来"这一种用法。
+    /// 分键颜色也从这里搬走了：分键色属于"轨迹色"那一层，不是"未识别色"的子集
+    /// （以前配了红色的分键色，那条红只会出现在"没认出来"那一帧上）。
     /// </summary>
     private Color NormalColor()
-        => TrailColorFrom(_opts.PathColorNormal, Colors.Black);
+        => Wg2Color.Parse(_opts.PathColorNormal, Colors.Black);
+
+    /// <summary>
+    /// 主色：**起手、滑动、认出来之后**全程这一个色 —— 取「轨迹颜色 → 轨迹色」那一格，
+    /// 分键颜色优先（见 <see cref="TrailColorFrom"/>）。
+    ///
+    /// ★ 2026-12-04 晚（T6，用户第二次反馈）：原话是"轨迹颜色始终显示为灰色，与软件
+    /// 设置中配置的颜色不一致，应从上手开始就使用用户设定的颜色"。之前起手铺的是
+    /// <see cref="NormalColor"/>（19% 的黑），配置色只在松手结算那一拍由
+    /// <see cref="MarkRecognized"/> 生效 —— 那一拍紧接着就淡出，屏上几乎看不到。
+    ///
+    /// WG2 上游是两色模型：<c>PathColorNormal</c>（画的时候）/ <c>PathColorRecognized</c>
+    /// （认出来之后）。我们只把**起手**从前者挪到后者，收尾的"未识别灰"保留 ——
+    /// "没认出来"仍然有明确反馈，而正常路径上是用户自己挑的颜色。
+    /// </summary>
+    private Color MainColor()
+        => TrailColorFrom(_opts.PathColorRecognized, Color.FromRgb(0x59, 0x00, 0xFF));
 
     /// <summary>分键自定义优先（老功能），否则用给定的配置键与兜底色。</summary>
     private Color TrailColorFrom(string configKey, Color fallback)
@@ -195,9 +203,6 @@ public sealed partial class GestureOverlayWindow : Window
             custom = value;
         return Wg2Color.Parse(custom, Wg2Color.Parse(configKey, fallback));
     }
-
-    private Color RecognizedColor()
-        => Wg2Color.Parse(_opts.PathColorRecognized, Color.FromRgb(0x59, 0x00, 0xFF));
 
     /* 描边和阴影不是独立的配置项，而是主色的两个派生：
      * 描边把主色的 RGB 提亮成白、只留 75% 的透明度，阴影 7.5%，
@@ -327,18 +332,15 @@ public sealed partial class GestureOverlayWindow : Window
     // ───────────────── 起手 ─────────────────
 
     /// <summary>
-    /// 一次手势开始时调用：清干净上一笔，按配置铺好**灰色**。
+    /// 一次手势开始时调用：清干净上一笔，按配置铺好**主色**。
     ///
-    /// ★ T2：这里以前铺的是「未识别」色（出厂 19% 的黑），于是用户按住右键画的那条线
-    /// 本身就是灰的 —— 白窗口上 1.56:1、纯黑上 1.00:1。T2 那一刻改成「正在画」色的
-    /// 不透明蓝 <see cref="Wg2Color.PathColorDrawing"/>（该方法 2026-12-04 已删，见下）。
-    ///
-    /// ★ 2026-12-04（用户反馈）：改蓝之后**起手阶段是有颜色的**，用户的原话是
-    /// 「起手滑动阶段轨迹是红色/彩色，预期应为灰色」。用户期望优先于 T2 的设计，
-    /// 所以起手重新铺回灰色（<see cref="NormalColor"/>）；可读性由描边/阴影兜底，
-    /// 详见 <see cref="NormalColor"/> 的说明。
-    /// 副作用提醒：起手到收笔，轨迹**一直是灰的**，只有结算那一刻才切「已识别」色
-    /// （见 GestureService.SettleOverlay，那时轨迹同帧清空）。
+    /// ★ 2026-12-04 晚（T6）：这里铺的色改了三轮，最终定在用户配的轨迹色：
+    ///   · T2 之前：铺「未识别」色（19% 的黑）→ 整笔轨迹都是灰的，白窗口上 1.56:1；
+    ///   · T2：改铺不透明蓝 <see cref="Wg2Color.PathColorDrawing"/>，理由是"看不见"；
+    ///   · T2 当晚：用户说"起手滑动阶段要的是灰色"，退回灰色 → **又回到"全程灰"**；
+    ///   · 现在：铺 <see cref="MainColor"/>（设置里那颗「轨迹色」，分键优先）。
+    /// 用户最新诉求是"从上手开始就使用我设定的颜色"，所以起手必须是配置色；
+    /// "没认出来"的反馈仍然保留 —— 结算时 <see cref="MarkUnrecognized"/> 会换成灰。
     /// </summary>
     public void Begin(GestureOptions opts, string? button = null)
     {
@@ -352,7 +354,7 @@ public sealed partial class GestureOverlayWindow : Window
         _firstPaintPending = true;
         TimeoutDot.Visibility = Visibility.Collapsed;
         LabelBox.Visibility = Visibility.Collapsed;
-        ApplyPathColor(NormalColor());
+        ApplyPathColor(MainColor());
         ApplyLabelStyle(executed: false);
         LabelBox.Opacity = 1.0;
         LabelBox.BeginAnimation(OpacityProperty, null);
@@ -521,10 +523,14 @@ public sealed partial class GestureOverlayWindow : Window
     private Point ToCanvasPointOf(Point device) => ToCanvas(device.X, device.Y);
 
     /// <summary>
-    /// 认出来了：三支笔一起换成「已识别」色。WG2 只在命中这一刻换一次色，
-    /// 之后哪怕继续画也不回退（<c>A/T.cs:130</c>）。
+    /// 认出来了：把三支笔刷成主色。
+    ///
+    /// ★ T6 起这条基本是**幂等**的 —— 起手（<see cref="Begin"/>）铺的就已经是
+    /// <see cref="MainColor"/>，所以"认出来"不再有颜色跳变。保留这个方法是为了
+    /// 调用点（<c>GestureService.SettleOverlay</c>）语义完整：万一将来又要区分
+    /// "画的时候"与"认出来之后"，改这一处就够，不必再动服务层。
     /// </summary>
-    public void MarkRecognized() => ApplyPathColor(RecognizedColor());
+    public void MarkRecognized() => ApplyPathColor(MainColor());
 
     /// <summary>
     /// 未识别收尾：把轨迹换成"未识别"配色。

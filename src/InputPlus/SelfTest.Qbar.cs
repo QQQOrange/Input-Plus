@@ -1451,8 +1451,62 @@ public static partial class SelfTest
     }
 
     /// <summary>
-    /// Qbar 里"引擎胶囊"的文字必须两种明暗下都看得清。
+    /// 液态磨砂的面板主色**必须只来自主题**（T6）。
     ///
+    /// 用户报的："液态磨砂不随浅色/深色模式切换"。上一轮（T5）把判据从
+    /// "液态恒为浅色"改成了"跟面板主色走"，但面板主色在 <c>PanelColor</c> 非
+    /// <c>auto</c> 时取的是配置里那个固定值 —— 设置页早就没有这个入口了，
+    /// 可老配置里存过的深色会一直生效，于是浅色主题下仍判成深色玻璃。
+    ///
+    /// 这里逐格钉住 <see cref="UI.Windows.QbarWindow.PanelColorForTheme"/>：
+    /// 液态两支都必须等于主题色（与配置里写了什么无关），非液态才尊重配置。
+    /// </summary>
+    private static void TestQbarLiquidPanelColorSource()
+    {
+        Section("Qbar 液态磨砂 · 面板色只认主题（T6）");
+
+        Color C(string hex) => (Color)ColorConverter.ConvertFromString(hex);
+        Color lightSurface = C("#F5F8FC");
+        Color darkSurface = C("#20252F");
+        Color fallback = C("#1C1F27");
+
+        /* ① 液态 + 浅色主题：配置里不管写着什么，都必须用主题的浅色。
+         *    这里故意用一个"看起来像深色"的历史值，正是老配置的形态。 */
+        CheckEqual("液态 + 浅色主题：忽略历史 PanelColor，取主题浅色",
+            UI.Windows.QbarWindow.PanelColorForTheme(true, "#1C1F27", lightSurface, fallback).ToString(),
+            lightSurface.ToString());
+        CheckEqual("液态 + 浅色主题：PanelColor=auto 时同样取主题浅色",
+            UI.Windows.QbarWindow.PanelColorForTheme(true, "auto", lightSurface, fallback).ToString(),
+            lightSurface.ToString());
+
+        /* ② 液态 + 深色主题：反过来，也必须跟着主题变深。 */
+        CheckEqual("液态 + 深色主题：忽略历史 PanelColor，取主题深色",
+            UI.Windows.QbarWindow.PanelColorForTheme(true, "#F5F8FC", darkSurface, fallback).ToString(),
+            darkSurface.ToString());
+
+        /* ③ 判据端点：这两套主题色必须真的把 LightForeground 推到相反两侧，
+         *    否则上面两条即使通过，玻璃外观仍可能一样。 */
+        Check("液态·浅色主题判为浅色外观（深字）",
+            UI.Windows.QbarWindow.LightForegroundForTest(lightSurface));
+        Check("液态·深色主题判为深色外观（浅字）",
+            !UI.Windows.QbarWindow.LightForegroundForTest(darkSurface));
+
+        /* ④ 非液态继续尊重老配置：有些用户的面板色就是固定的，不能被顺手改掉。 */
+        CheckEqual("非液态：配置的固定色原样生效",
+            UI.Windows.QbarWindow.PanelColorForTheme(false, "#123456", lightSurface, fallback).ToString(),
+            C("#123456").ToString());
+        CheckEqual("非液态：auto 仍跟主题",
+            UI.Windows.QbarWindow.PanelColorForTheme(false, "auto", darkSurface, fallback).ToString(),
+            darkSurface.ToString());
+
+        /* ⑤ 配置被改坏（不是颜色）：退回主题色，不许退回某个写死的深色 ——
+         *    那会在浅色主题下把面板反过来，正是这次要修的病。 */
+        CheckEqual("非液态：坏值退回主题色（不是写死深色）",
+            UI.Windows.QbarWindow.PanelColorForTheme(false, "not-a-color", lightSurface, fallback).ToString(),
+            lightSurface.ToString());
+    }
+
+    /// <summary>
     /// 用户报的是：胶囊里表示引擎（备注）的字颜色不对，白天看着发糊。
     /// 根因有两个，都出在"字色跟着面板明暗走"这件事上：
     ///   1. 引擎名用的是**次级灰**（浅色 #5B6478 / 深色 #C9D6EC），

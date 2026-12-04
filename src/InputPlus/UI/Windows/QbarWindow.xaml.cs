@@ -339,6 +339,61 @@ public partial class QbarWindow : Window, IComponentConnector
 	private bool _snippetSeparatorViaIme;
 
 	/// <summary>
+	/// 最近一次"输入法**提交**组字"的时刻（0 = 本局还没提交过）。
+	///
+	/// ★ 2026-12-04 晚（T6）：这是全角触发符那条路的**唯一可靠信号**。
+	///
+	/// 病根：中文输入法下打 `；ipdv`，那颗空格被输入法拿去提交组字 —— 它从来不作为
+	/// 字符落进控件。我们原本靠 <see cref="_snippetSeparatorAtMs"/>（`PreviewKeyDown`
+	/// 里记的时间戳）来代表"用户刚按过分隔符"，但 TSF 输入法在组字状态下派发的
+	/// <c>KeyEventArgs</c> 里 <c>Key</c> 常常已经是 <see cref="Key.ImeProcessed"/>、
+	/// 而 <c>ImeProcessedKey</c> 拿不到真实键值 —— <see cref="IsSeparatorKey"/> 判不出来，
+	/// 时间戳压根没记上，于是 `TextChanged` 里 `separatorPending` 恒为 false，
+	/// 而文本尾部又没有空格（被输入法吃掉了），两条入口同时失效 → 别名不展开。
+	///
+	/// 现在换一个不依赖按键事件的信号：**组字结束 = 一次提交**。中文输入法里提交组字
+	/// 的主动作就是空格（数字选词/回车提交的是汉字，尾巴上不会是一条 ASCII 触发词，
+	/// 匹配器自然不会命中）。组字结束之后的那几次文本变化，一律按"有分隔符"再判一次。
+	///
+	/// 时间窗只开 600ms：正常提交到文本落进控件是个位数毫秒；开太长会让"刚打完一句
+	/// 中文、紧接着用全角符号敲了一条触发词"在没有空格的情况下被展开。
+	/// </summary>
+	private long _snippetImeCommitAtMs;
+
+	/// <summary>组字提交的宽限窗（毫秒），见 <see cref="_snippetImeCommitAtMs"/>。</summary>
+	internal const int SnippetImeCommitWindowMs = 600;
+
+	/// <summary>
+	/// 一个"事件时刻戳"还在窗口内吗（纯函数，`--selftest` 逐条钉住）。
+	///
+	/// 抽出来是因为这条判据有三个容易写错的边界，而它们全都在**真实输入时序**里
+	/// 出现过：时间戳为 0（本局还没发生过）、时钟回拨（`age &lt; 0`，此时宁可这次不展开）、
+	/// 以及恰好等于窗口（算新鲜 —— 用户不会感觉到 1ms 的差别，但"边界到底算不算"
+	/// 必须先定死，否则两个入口会给出不同答案）。
+	/// </summary>
+	internal static bool TimestampFresh(long atMs, long nowMs, int windowMs)
+	{
+		if (atMs == 0) return false;
+		long age = nowMs - atMs;
+		if (age < 0) return false;
+		return age <= windowMs;
+	}
+
+	/// <summary>
+	/// 刚刚有输入法提交过组字吗（见 <see cref="_snippetImeCommitAtMs"/>）。
+	///
+	/// 与 <see cref="SnippetSeparatorFresh"/> 是**互补**的两条路，任一条成立就按
+	/// "分隔符还没落进控件"处理：前者管"按键事件抓得到空格"，后者管"抓不到"。
+	/// </summary>
+	private bool SnippetImeCommitFresh
+	{
+		get
+		{
+			return TimestampFresh(_snippetImeCommitAtMs, Environment.TickCount64, SnippetImeCommitWindowMs);
+		}
+	}
+
+	/// <summary>
 	/// 这颗分隔符还算"刚刚按下的"吗（见 <see cref="_snippetSeparatorAtMs"/>）。
 	///
 	/// 两个时间窗，理由见 <see cref="_snippetSeparatorViaIme"/>：
@@ -352,12 +407,8 @@ public partial class QbarWindow : Window, IComponentConnector
 	{
 		get
 		{
-			long at = _snippetSeparatorAtMs;
-			if (at == 0) return false;
-
-			long age = Environment.TickCount64 - at;
-			if (age < 0) return false;      // 时钟回拨：宁可这次不展开
-			return age <= (_snippetSeparatorViaIme ? 2500 : 800);
+			return TimestampFresh(_snippetSeparatorAtMs, Environment.TickCount64,
+				_snippetSeparatorViaIme ? 2500 : 800);
 		}
 	}
 
@@ -1657,9 +1708,14 @@ public partial class QbarWindow : Window, IComponentConnector
 	/// 用户报的"液态磨砂不跟随浅色/深色主题"就是它。
 	///
 	/// 现在**四种材质共用同一条判据**：只看面板主色。而面板主色在 `auto` 时就是主题的
-	/// `Brush.SurfaceAlt`（深色 `#20252F` / 浅色 `#F5F8FC`，见 `Theme/Theme.Dark.xaml:8`），
+	/// `Brush.SurfaceAlt`（深色 `#20252F` / 浅色 `#F5F8FC`，见 `Theme/Dark.xaml:8` 与
+	/// `Theme/Light.xaml:8`；`Theme/Theme.*.xaml` 只是把这两份 merge 进来），
 	/// 所以主题一变它自动跟着变，不需要在这里再读一次 `ThemeManager` ——
 	/// 多一个判据就多一处能走岔的地方（T1 的教训）。
+	///
+	/// ★ T6（2026-12-04 晚）：液态一支的面板主色现在**无条件**取主题（见
+	/// <see cref="PanelColorForTheme"/>）。老配置里残留的固定 <c>PanelColor</c>
+	/// 不再影响液态外观 —— 否则浅色主题下仍会被那个深色字段判成"深色雾"。
 	///
 	/// 为什么这样不会回到 1.71:1：那次事故的根子是"字色与玻璃各判一次、判据不同源"。
 	/// 现在深色一支由 <see cref="ResolveGlassLook"/> **同步**给出深色染色与不透明度下限，
@@ -1674,16 +1730,46 @@ public partial class QbarWindow : Window, IComponentConnector
 	internal static bool LightForegroundForTest(Color panelColor) => IsLightColor(panelColor);
 
 	/// <summary>
-	/// 面板底色（配置值；`auto` 时跟主题走）。三处调用点原先各写一遍同样的表达式，
+	/// 面板底色的**纯计算**：液态磨砂只认主题，其余材质才看配置里的 <c>PanelColor</c>。
+	///
+	/// 为什么液态这一支必须无视 <c>PanelColor</c>（T6，2026-12-04）：
+	/// 那个字段是"实心面板"时代的遗留项，设置页里早就没有它的入口（只有
+	/// <c>QbarSettingsView</c> 的"恢复默认"会把它写回 <c>auto</c>）。老配置里凡是
+	/// 存过一个固定深色（例如 <c>#1C1F27</c>）的，切到浅色主题后
+	/// <c>IsLightColor(_panelColor)</c> 仍然判成"深色外观" —— 液态玻璃恒为深色雾，
+	/// 这就是"液态磨砂不跟着系统日间/夜间变"剩下的那一半原因。
+	///
+	/// 液态的语义是"一层材质"，材质的明暗理应由主题决定；用户真要调色，
+	/// 用的是「染色浓度 / 材质档位」这一组**还在界面上**的旋钮，不是这个死字段。
+	/// 非液态继续尊重老配置（有些用户的浅色/深色面板就是靠它固定的）。
+	///
+	/// 抽成 static 纯函数是为了自检能直接喂两套主题色，不必真开一个分层窗口。
+	/// </summary>
+	internal static Color PanelColorForTheme(bool liquid, string? configured, Color themeSurface, Color fallback)
+	{
+		if (liquid) return themeSurface;
+		if (string.IsNullOrWhiteSpace(configured)
+			|| configured.Equals("auto", StringComparison.OrdinalIgnoreCase))
+			return themeSurface;
+		try
+		{
+			return (Color)ColorConverter.ConvertFromString(configured);
+		}
+		catch
+		{
+			/* 配置被改坏：退回主题色，而不是某个写死的深色 —— 后者在浅色主题下
+			 * 会让整个面板反过来（正是这一条要修的病）。 */
+			return themeSurface == Colors.Transparent ? fallback : themeSurface;
+		}
+	}
+
+	/// <summary>
+	/// 面板底色（`auto` 或液态时跟主题走）。三处调用点原先各写一遍同样的表达式，
 	/// 现在收在这里，避免以后改一处漏两处。
 	/// </summary>
 	private Color ResolvePanelColor()
-	{
-		QbarOptions qbar = _host.Settings.Qbar;
-		return (string.IsNullOrWhiteSpace(qbar.PanelColor) || qbar.PanelColor.Equals("auto", StringComparison.OrdinalIgnoreCase))
-			? ThemePanelColor()
-			: ParseColor(qbar.PanelColor);
-	}
+		=> PanelColorForTheme(LiquidMaterial, _host.Settings.Qbar.PanelColor,
+			ThemePanelColor(), Color.FromRgb(0x1C, 0x1F, 0x27));
 
 	/// <summary>
 	/// 前景色板。液态磨砂走 <see cref="LiquidPrimary"/> 那一套，其余按面板色选。
@@ -3024,6 +3110,17 @@ public partial class QbarWindow : Window, IComponentConnector
 		_snippetSeparatorAtMs = 0;
 		_snippetSeparatorViaIme = false;
 
+		/* ★ T6：组字状态必须一起清。
+		 *
+		 * 上一局如果是在**组字中途**被关掉的（Esc / 点到面板外面），`CompositionEnd`
+		 * 就永远不会来，`_imeComposing` 会一直停在 true —— 之后每一次 TextChanged
+		 * 都在 `if (_imeComposing) { …; return; }` 那一行被吃掉：别名不展开、查询不刷新，
+		 * 整个面板看起来"功能没了"，而原因只是上一次关窗时正好在打字。
+		 * `_pendingQueryAfterComposition` 同理（留着会让下次组字多排一次查询）。 */
+		_imeComposing = false;
+		_pendingQueryAfterComposition = false;
+		_snippetImeCommitAtMs = 0;
+
 		_imeApplied = false;
 		_imeKey = "";
 		_imeAt = DateTime.MinValue;
@@ -4093,13 +4190,18 @@ public partial class QbarWindow : Window, IComponentConnector
 			 * "组字串算不算屏幕上的字"这个问题（引擎那条链为了处理它写了上百行）。
 			 * 而且天然幂等：每次文本变化都重新判一次，展开完就再也匹配不上。
 			 *
-			 * 两条路都走同一个判定（见 TryExpandSnippetInPlace）：
+			 * 三条路都走同一个判定（见 TryExpandSnippetInPlace）：
 			 *   · 尾部真的带着空格（粘贴 / 输入法把空格一起提交上来）；
-			 *   · 或者刚才那颗空格被输入法拿去提交了组字（见 `_snippetSeparatorAtMs`）。
+			 *   · 或者刚才那颗空格被输入法拿去提交了组字（见 `_snippetSeparatorAtMs`）；
+			 *   · 或者**输入法刚刚提交完一次组字**（见 `_snippetImeCommitAtMs`，T6）。
+			 *
+			 * 第三条是 2026-12-04 晚补的：中文输入法在组字状态下派发的 KeyEventArgs 里
+			 * `Key` 已是 `ImeProcessed`、`ImeProcessedKey` 又拿不到真实键值，前两条会
+			 * **同时**落空 —— 那正是"全角触发符 + 输入法打 ipdv 不展开"的根因。
 			 *
 			 * 展开成功时方法内部已经排好了查询，这里直接 return —— 再排一遍
 			 * 等于把文件索引问两次（Qbar 的查询是要走磁盘的）。 */
-			if (TryExpandSnippetInPlace(SnippetSeparatorFresh))
+			if (TryExpandSnippetInPlace(SnippetSeparatorFresh || SnippetImeCommitFresh))
 			{
 				return;
 			}
@@ -4313,18 +4415,32 @@ public partial class QbarWindow : Window, IComponentConnector
 	private void OnCompositionEnd(object sender, TextCompositionEventArgs e)
 	{
 		_imeComposing = false;
-		if (_pendingQueryAfterComposition)
+
+		/* ★ 2026-12-04 晚（T6）：组字结束 = 用户**提交**了这次输入，这是全角触发符那条路
+		 * 唯一不依赖按键事件的信号（见 `_snippetImeCommitAtMs`）。
+		 * 记下来之后，紧跟着的那一次 TextChanged 无论落在哪个优先级上，都能按
+		 * "有分隔符"再判一次 —— 而以前这里要靠 `PreviewKeyDown` 抓到空格，抓不到就全哑。 */
+		_snippetImeCommitAtMs = Environment.TickCount64;
+
+		/* ★ 不再拿 `_pendingQueryAfterComposition` 当闸门。
+		 *
+		 * 那个 bool 只由 `OnCompositionUpdate`（和组字期间的 TextChanged）置真，
+		 * 而**有的输入法只发 Start / End、不发 Update** —— 那次置真就永远不会发生，
+		 * 于是组字一提交，这里整段跳过：不判展开、不排查询，屏幕上什么都不会变。
+		 * 现在：展开**无条件**判一次（判定本身严格，没命中就是没命中）；
+		 * 查询/联想仍按 pending 走（TextChanged 会各自排一次，不必重复问磁盘）。 */
+		bool pending = _pendingQueryAfterComposition;
+		_pendingQueryAfterComposition = false;
+
+		/* separatorPending 直接给 true：组字刚提交，那颗分隔空格**已经被输入法吃掉**，
+		 * 它不会出现在控件里。尾部要真是一条完整触发词才会命中，否则原样放行。 */
+		if (TryExpandSnippetInPlace(separatorPending: true))
 		{
-			_pendingQueryAfterComposition = false;
-			/* 组字提交的这一刻，文本才**第一次**真的落进控件。两件事要在这里补：
-			 *   · 有些输入法会把分隔空格连同候选一起提交（TextChanged 发生在
-			 *     `_imeComposing == true` 期间，被上面挡掉了）；
-			 *   · 用户按的那颗分隔符空格被输入法拿去**提交**了（见 _snippetSeparatorAtMs），
-			 *     屏幕上不会有空格，但触发词已经落屏 —— 这正是真机上的常态。 */
-			if (TryExpandSnippetInPlace(SnippetSeparatorFresh))
-			{
-				return;
-			}
+			return;
+		}
+
+		if (pending)
+		{
 			ScheduleQuery();
 			ScheduleSuggestions();
 		}

@@ -365,7 +365,15 @@ public sealed class GestureOptions
     /// 升级后仍然是关的，不必再跑一次迁移。
     /// </summary>
     public bool ShowTrail { get; set; } = true;
-    /// <summary>轨迹颜色（#RRGGBB）。</summary>
+    /// <summary>
+    /// 【仅作取色起点】统一轨迹色（#RRGGBB）。
+    ///
+    /// ★ 2026-12-04 晚（T6）：这个字段**不上屏**。渲染侧只有两条来源：
+    /// <see cref="PathColorRecognized"/>（起手/滑动/已识别）与
+    /// <see cref="PathColorNormal"/>（未识别收尾）；分键覆盖走
+    /// <see cref="ButtonTrailColors"/>。这里只剩 <see cref="TrailColorFor"/> 的兜底，
+    /// 用来给分键取色框填一个初始色，别再把它接回渲染（会变成第三套颜色的来源）。
+    /// </summary>
     public string TrailColor { get; set; } = "#3B82F6";
 
     public double TrailWidth { get; set; } = 3.0;
@@ -375,7 +383,12 @@ public sealed class GestureOptions
 
     /// <summary>
     /// 分按键轨迹颜色：#RRGGBB。键为 left / right / middle / x1 / x2。
-    /// 没配的键回退到 <see cref="TrailColor"/>；清空字典就是“所有按键统一颜色”。
+    /// 没配的键回退到 <see cref="PathColorRecognized"/>（设置页的「轨迹色」）；
+    /// 清空字典就是"所有按键统一颜色"。
+    ///
+    /// ★ 2026-12-04 晚（T6）：这一层以前挂在"未识别"色上（<c>NormalColor</c>），
+    /// 于是用户配的红色只在"没认出来"那一帧闪一下，正常路径永远看不到。
+    /// 现在挂在主色上（<c>GestureOverlayWindow.TrailColorFrom</c>），一律优先。
     /// </summary>
     public Dictionary<string, string> ButtonTrailColors { get; set; } = new();
 
@@ -568,7 +581,14 @@ public sealed class GestureOptions
     /// <summary>轨迹描边（WG2 的 ShowPathBorder）。关掉就是一条没有白边的实线。</summary>
     public bool ShowPathBorder { get; set; } = true;
 
-    /// <summary>未识别时的轨迹颜色，RGBA。默认 #00000030 = 19% 的黑。</summary>
+    /// <summary>
+    /// 未识别的轨迹颜色，RGBA。默认 #00000030 = 19% 的黑。
+    ///
+    /// ★ 2026-12-04 晚（T6）：这个色现在**只在"认不出来"收尾时**出现
+    /// （<c>GestureOverlayWindow.MarkUnrecognized</c> / <c>ShowUnrecognized</c>）。
+    /// 起手、滑动、认出之后一律用 <see cref="PathColorRecognized"/>，见
+    /// <c>GestureOverlayWindow.MainColor</c>。
+    /// </summary>
     public string PathColorNormal { get; set; } = Wg2Color.PathColorNormal;
 
     /// <summary>
@@ -579,16 +599,22 @@ public sealed class GestureOptions
     /// 只有 1.56:1，用户以为"轨迹没开"。
     ///
     /// 2026-12-04 晚：**用户明确要求起手/滑动阶段是灰色**，蓝色同样属于"一上来就有颜色"。
-    /// 现在起手、滑动、未识别统一用 <see cref="PathColorNormal"/>（见
-    /// GestureOverlayWindow.Begin），本字段**不再参与渲染**。
+    /// 现在起手、滑动统一用 <see cref="PathColorRecognized"/>（设置页那颗「轨迹色」），
+    /// 只有"认不出来"收尾才用 <see cref="PathColorNormal"/>；本字段**不再参与渲染**。
     ///
     /// 为什么不删：老设置文件里还留着这个键，删掉属性会让反序列化多一条"未知字段"，
     /// 也白白丢掉用户的取值（将来若真的要区分三态，这个键还在）。界面从来没有暴露过它
-    /// （设置页只有「已识别 / 未识别」两个色块），所以不存在"面板上调了没反应"的问题。
+    /// （设置页只有「轨迹色 / 未识别」两个色块），所以不存在"面板上调了没反应"的问题。
     /// </summary>
     public string PathColorDrawing { get; set; } = Wg2Color.PathColorDrawing;
 
-    /// <summary>识别出结果后的轨迹颜色，RGBA。默认 #FF5900FF = WGestures 的橙红。</summary>
+    /// <summary>
+    /// 轨迹主色，RGBA。默认 #FF5900FF = WGestures 的橙红。设置页上叫「轨迹色」。
+    ///
+    /// ★ 2026-12-04 晚（T6）：**起手就用它**，不再等到"认出来"才换色 ——
+    /// 用户要的是"从上手开始就是我配的颜色"。分键颜色
+    /// （<see cref="ButtonTrailColors"/>）在这支上优先。
+    /// </summary>
     public string PathColorRecognized { get; set; } = Wg2Color.PathColorRecognized;
 
     /// <summary>

@@ -313,4 +313,65 @@ public static partial class SelfTest
             SnippetScope.Reset();
         }
     }
+
+    /// <summary>
+    /// 「全角触发符 + 输入法」这条路的两个判据（T6）。
+    ///
+    /// 用户报的：Qbar 里用全角触发符（`；`）配合中文输入法打 `ipdv`，别名不展开。
+    ///
+    /// 根因不是匹配规则（匹配器折叠得好好的），而是**"用户按没按过空格"这个信号丢了**：
+    /// 中文输入法把分隔空格拿去提交组字，它从来不落进控件；而原本代表这件事的
+    /// `_snippetSeparatorAtMs` 只有在 `PreviewKeyDown` 里认出 `Key.Space` /
+    /// `ImeProcessed + ImeProcessedKey==Space` 时才会记上。TSF 输入法在组字状态下
+    /// 派发的事件里这两样都不可靠 —— 时间戳压根没记上，两条入口于是同时哑掉。
+    ///
+    /// 修法：改用「组字结束 = 一次提交」这个不依赖按键事件的信号，并把时间窗判据
+    /// 抽成纯函数 <c>QbarWindow.TimestampFresh</c>。这里钉的就是这个纯函数 ——
+    /// 它的三个边界（没记录 / 时钟回拨 / 恰好等于窗口）全都在真实输入时序里出现过。
+    /// </summary>
+    private static void TestQbarSnippetImeSeparator()
+    {
+        /* ① 纯函数的那三个边界。 */
+        Check("时间窗：没有记录（0）一律不算新鲜",
+            !UI.Windows.QbarWindow.TimestampFresh(0, 1_000_000, 600));
+        Check("时间窗：时钟回拨（age < 0）不算新鲜 —— 宁可这次不展开",
+            !UI.Windows.QbarWindow.TimestampFresh(2_000, 1_000, 600));
+        Check("时间窗：恰好等于窗口算新鲜",
+            UI.Windows.QbarWindow.TimestampFresh(1_000, 1_600, 600));
+        Check("时间窗：超出窗口 1ms 就不算新鲜",
+            !UI.Windows.QbarWindow.TimestampFresh(1_000, 1_601, 600));
+
+        /* ② 窗口值本身也是判据：组字提交窗必须比"未组字"的 800ms 短 ——
+         *    它盖的是"提交 → 文本落进控件"这段个位数毫秒的延迟，开长了会让
+         *    "刚打完一句中文、紧接着敲了一条触发词"在没有空格的情况下被展开。 */
+        Check("组字提交窗：600ms（够文本落定，又不至于咬到下一次输入）",
+            UI.Windows.QbarWindow.SnippetImeCommitWindowMs == 600,
+            UI.Windows.QbarWindow.SnippetImeCommitWindowMs + "ms");
+        Check("组字提交窗：比未组字的 800ms 更窄",
+            UI.Windows.QbarWindow.SnippetImeCommitWindowMs < 800);
+
+        /* ③ 匹配这一半是好的（别把根因赖到折叠上）：全角触发词 + 全角输入，
+         *    只要"分隔符待定"为真就必须展开。之前配的是半角 `;ipdv` 那条。 */
+        var one = new List<Snippet> { new() { Trigger = "；ipdv", Text = "身份证号码" } };
+        var opt = new HotstringOptions { ExpandOnSpace = true, Prefix = "；" };
+        CheckEqual("全角触发词 + 组字提交：展开",
+            SnippetInlineExpand.TryApply("；ipdv", one, opt, separatorPending: true)?.Text ?? "<null>",
+            "身份证号码");
+
+        /* ④ 全角/半角混用也得过（触发词写 `；`、输入法送 `;`，或者反过来）。 */
+        CheckEqual("全角触发词 + 半角输入：折叠加后仍展开",
+            SnippetInlineExpand.TryApply(";ipdv", one, opt, separatorPending: true)?.Text ?? "<null>",
+            "身份证号码");
+        var half = new List<Snippet> { new() { Trigger = ";ipdv", Text = "身份证号码" } };
+        CheckEqual("半角触发词 + 全角输入：折叠加后仍展开",
+            SnippetInlineExpand.TryApply("；ipdv", half, opt, separatorPending: true)?.Text ?? "<null>",
+            "身份证号码");
+
+        /* ⑤ 反方向护栏：没有"分隔符待定"时**绝不**展开。
+         *    否则组字一提交、字母刚落屏就整段被替换 —— 用户再想接着打 `ipdvx` 就没机会了。
+         *    这条正是把 `separatorPending` 一路传成 true 会踩的坑，必须钉住。 */
+        CheckEqual("没有分隔符待定：不展开（组字提交本身不算分隔符）",
+            SnippetInlineExpand.TryApply("；ipdv", one, opt)?.Text ?? "<null>",
+            "<null>");
+    }
 }
