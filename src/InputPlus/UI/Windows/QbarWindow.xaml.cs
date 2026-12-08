@@ -1849,36 +1849,10 @@ public partial class QbarWindow : Window, IComponentConnector
 		Resources["Brush.OverlayText"] = solidColorBrush;
 		Resources["Brush.OverlayTextSecondary"] = solidColorBrush2;
 		Resources["Brush.OverlayTextTertiary"] = value;
-		/* ★ T4：液态磨砂下行状态指示条换成更深的一档。
-		 * 主题里的 #2B6CF6 / #5B93FF 是按"底色固定为面板色"选的；玻璃最暗时是 #9FA0A2，
-		 * #2B6CF6 压上去只有 1.75:1，#5B93FF 只有 1.14:1 —— 都看不出是"哪一行被选中"。
-		 * #1E40AF 在最坏玻璃上 3.33:1、白玻璃上 8.72:1；#3A3F4B 是 4.03 / 10.54:1。
-		 *
-		 * ⚠ 行底色那层半透明**没有**跟着加深：它垫在文字下面，加深会把 T1 刚保住的
-		 * 文字对比度拉掉（最坏玻璃上"条 vs 玻璃"与"文字 vs 条"互斥，见 Controls.xaml 注释）。
-		 *
-		 * ★ T5：深色玻璃上那两条深蓝/深灰等于没有（#1E40AF 在 #62666E 上只有 1.51:1），
-		 * 所以深色一支换成**浅**条 —— 非文字 UI 组件的门槛是 3:1，按最坏深色玻璃
-		 * `#62666E`（L 0.132019）算：
-		 *   #A9CBFF → L 0.5837 → 3.48:1 ✅（选中，蓝，比悬停更亮 = 更显眼）
-		 *   #B4BDCB → L 0.5042 → 3.05:1 ✅（悬停，中性灰）
-		 * 浅色一支一个数都没动。 */
-		if (LiquidMaterial)
-		{
-			bool lightBars = LightForeground;
-			Resources["Brush.QbarRowSelBar"] = Frozen(lightBars
-				? Color.FromRgb(0x1E, 0x40, 0xAF)
-				: Color.FromRgb(0xA9, 0xCB, 0xFF));
-			Resources["Brush.QbarRowHoverBar"] = Frozen(lightBars
-				? Color.FromRgb(0x3A, 0x3F, 0x4B)
-				: Color.FromRgb(0xB4, 0xBD, 0xCB));
-		}
-		else
-		{
-			/* 非液态：交回主题定义（窗口级覆盖必须撤掉，否则切回默认材质后还留着深蓝条）。 */
-			Resources.Remove("Brush.QbarRowSelBar");
-			Resources.Remove("Brush.QbarRowHoverBar");
-		}
+		/* 1.7.110：行状态只用底色表达，左侧强调条已删（用户 2026-12-08：那根竖线
+		 * "没有必要，不能加深美观，相反会让人不舒服"）。所以这里原来给两条竖线
+		 * 按玻璃明暗挑颜色的那套覆盖也一并删掉 —— 底色本身是半透明的，跟玻璃走，
+		 * 不需要窗口级换色。 */
 		ModeIcon.Foreground = solidColorBrush2;
 		Input.Foreground = solidColorBrush;
 		ChipLabel.Foreground = solidColorBrush;

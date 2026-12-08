@@ -62,9 +62,6 @@
 
     <SolidColorBrush x:Key="Brush.QbarRowHover" Color="#14FFFFFF" />
     <SolidColorBrush x:Key="Brush.QbarRowSelected" Color="#2E5B93FF" />
-    <!-- T4：行状态指示条。液态磨砂下由 QbarWindow 覆盖成更深的一档。 -->
-    <SolidColorBrush x:Key="Brush.QbarRowSelBar" Color="#5B93FF" />
-    <SolidColorBrush x:Key="Brush.QbarRowHoverBar" Color="#7F8DA8" />
     <SolidColorBrush x:Key="Brush.Keycap" Color="{DynamicResource Color.Keycap}" />
     <SolidColorBrush x:Key="Brush.KeycapBorder" Color="{DynamicResource Color.KeycapBorder}" />
     <SolidColorBrush x:Key="Brush.KeycapShadow" Color="{DynamicResource Color.KeycapShadow}" />

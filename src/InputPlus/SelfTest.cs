@@ -898,6 +898,9 @@ public static partial class SelfTest
         Section("窗口与进程");
         T(nameof(TestWindows), TestWindows);
 
+        Section("Qbar 结果行外观");
+        T(nameof(TestQbarRowChrome), TestQbarRowChrome);
+
         Section("输入注入");
         T(nameof(TestInput), TestInput);
 

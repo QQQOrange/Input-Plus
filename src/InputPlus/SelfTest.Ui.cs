@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Media;
@@ -1785,6 +1785,73 @@ public static partial class SelfTest
              * 200 是给内边距和不同缩放留的余量。被拉伸时通常是 400+。 */
             Check($"按钮「{label}」没有被拉长", w < 200, $"{w:F0} DIP");
         }
+    }
+
+    /// <summary>
+    /// Qbar 结果行的外观契约（用户 2026-12-08 反馈定了两条）。
+    ///
+    /// 1. **不要左侧那根竖条**：T4（2026-12-04）加它是为了"不压文字也能看出哪行被选中"，
+    ///    但用户看到的是"前面的这一根竖线没有必要，不能加深美观，相反会让人不舒服"。
+    ///    状态只留整行底色（Brush.QbarRowHover / Brush.QbarRowSelected）。
+    /// 2. **行圆角 = 弹窗圆角**：行贴着弹窗内壁，行比弹窗更圆时，最上/最下一行的弧
+    ///    会顶出弹窗轮廓，看起来就是"圆角对不上"（同一条反馈的第二句）。
+    ///
+    /// 这两条都是"删一行/改个数字"就会被后来的人恢复成 T4 的样子，
+    /// 所以在运行时把模板真的实例化出来检查，而不是只写在注释里。
+    /// </summary>
+    private static void TestQbarRowChrome()
+    {
+        var app = System.Windows.Application.Current;
+        if (app == null)
+        {
+            Check("Qbar 结果行：能拿到 Application 资源", false, "Application.Current 为空");
+            return;
+        }
+
+        if (app.TryFindResource("QbarRow") is not System.Windows.Style style)
+        {
+            Check("Qbar 结果行：样式 QbarRow 存在", false, "资源里找不到 QbarRow");
+            return;
+        }
+        Check("Qbar 结果行：样式 QbarRow 存在", true);
+
+        /* 模板在 Measure 时才展开 —— 不量一次就拿不到视觉树。 */
+        var item = new System.Windows.Controls.ListBoxItem { Style = style, Content = "示例" };
+        item.Measure(new System.Windows.Size(420, 42));
+        item.Arrange(new System.Windows.Rect(0, 0, 420, 42));
+        item.UpdateLayout();
+
+        var borders = new System.Collections.Generic.List<System.Windows.Controls.Border>();
+        CollectBorders(item, borders);
+        Check("Qbar 结果行：模板里有底色块", borders.Count > 0, $"Border 数 {borders.Count}");
+
+        /* 竖条的形状是"3 DIP 宽 + 靠左"。按形状找而不是按名字找：
+         * 换一个 x:Name 把它加回来，这条断言照样能抓住。 */
+        var bars = borders.Where(b => Math.Abs(b.Width - 3) < 0.01
+                                      && b.HorizontalAlignment == System.Windows.HorizontalAlignment.Left)
+                          .ToList();
+        Check("Qbar 结果行：没有左侧竖条（用户明确不要）", bars.Count == 0, $"找到 {bars.Count} 根");
+
+        var bd = borders.FirstOrDefault(b => b.Name == "Bd");
+        Check("Qbar 结果行：底色块存在", bd != null);
+
+        double rowRadius = bd == null ? -1 : bd.CornerRadius.TopLeft;
+        double wantRadius = app.TryFindResource("Radius.Qbar") is System.Windows.CornerRadius cr
+            ? cr.TopLeft : -1;
+        Check("Qbar 结果行：圆角取自 Radius.Qbar（与弹窗同值）",
+            Math.Abs(rowRadius - wantRadius) < 0.01, $"行 {rowRadius} / 资源 {wantRadius}");
+        /* 8 是 DWM 原生圆角的档位（C# 侧 ThemeMetrics.NativeRadius）：
+         * 弹窗外形是 8，玻璃层的圆角才和它对得上。 */
+        Check("Qbar 结果行：Radius.Qbar = 8", Math.Abs(wantRadius - 8) < 0.01, $"实际 {wantRadius}");
+    }
+
+    private static void CollectBorders(System.Windows.DependencyObject root,
+        System.Collections.Generic.List<System.Windows.Controls.Border> into)
+    {
+        if (root is System.Windows.Controls.Border b) into.Add(b);
+        int n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < n; i++)
+            CollectBorders(System.Windows.Media.VisualTreeHelper.GetChild(root, i), into);
     }
 
     private static void TestWindows()

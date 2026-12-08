@@ -40,6 +40,14 @@
          两端成了半圆 —— 用户 2026-11-24 的原话是"怎么左右两边都是半圆形，
          应该是一个方形加上圆角"。8 在 32 高上是方角、在 18 高的图标块上也不糊。 -->
     <CornerRadius x:Key="Radius.Chip">6</CornerRadius>
+    <!-- ★ 1.7.110：Qbar 弹窗**和它里面的结果行**共用这一个圆角。
+         行是贴着弹窗内壁的，两者不同值时最上/最下一行的弧会顶出弹窗轮廓 ——
+         用户 2026-12-08 报的"这个圆角跟 Qbar 弹窗的圆角不一致"就是这个
+         （行用 Radius.All=12，弹窗是 8）。改圆角只改这一行。
+         为什么是 8 而不是 Radius.All：弹窗要跟 DWM 的原生圆角对齐
+         （C# 侧 ThemeMetrics.NativeRadius = 8，原生只有 8/4/0 三档），
+         窗口外形一旦不是 8，玻璃层的圆角和它就对不上。 -->
+    <CornerRadius x:Key="Radius.Qbar">8</CornerRadius>
     <!-- 行级容器（菜单行 / 列表行）。
          为什么不是 Radius.All(12)：行高只有 24–28，12 的圆角会让两端看起来是**半圆**
          （12 ≈ 高度的一半），整行像一颗胶囊。用户的原话是"选中态显示为半圆而非方形加圆角"。
@@ -824,12 +832,17 @@
          高亮色跟随主题：深色面板用白色半透明，浅色面板用黑色半透明
          （写死白色会在浅色主题下变成"白底白高亮"，看不见）。
 
-         ★ T4（2026-12-04）：底色那层半透明**故意不再加深**。
-         玻璃底色会在 #9FA0A2–#FFFFFF 之间随背后内容浮动，底色是垫在文字下面的：
-         加深它能提高"条 vs 玻璃"，但同时把"文字 vs 条"拉低 —— 在最坏玻璃上
-         这两个要求互斥（黑 6% → 条 1.13 / 字 5.88；黑 50% → 条 3.08 / 字 2.16，
-         没有任何一档能同时到 3:1 和 5.5:1）。所以状态指示改用**左侧强调条**：
-         它画在行的最左边、不垫在文字下面，不影响任何文字的对比度。 -->
+         状态只用**整行底色**表达：悬停更浅、选中更蓝。
+
+         ★ 1.7.110：去掉左侧那根 3 DIP 的强调条。
+         它本来是 T4（2026-12-04）为了"不压文字也能看出哪一行被选中"加的 ——
+         半透明底色垫在文字下面，加深底色会把文字对比度拉掉。但实测用户
+         觉得"前面的这一根竖线没有必要，不能加深美观，相反会让人不舒服"。
+         竖条还有个副作用：左内边距看起来只剩 7（条 3 + 文字 10），右边是 10，
+         整行文字视觉上偏右。现在保留的底色（Brush.QbarRowHover /
+         Brush.QbarRowSelected）在两种主题、两种材质下都够分辨。
+
+         圆角必须与弹窗同值，见 Radius.Qbar 的注释。 -->
     <Style x:Key="QbarRow" TargetType="ListBoxItem">
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Padding" Value="0" />
@@ -838,30 +851,18 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ListBoxItem">
-                    <Grid>
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource Radius.All}" Padding="10,2">
-                            <ContentPresenter />
-                        </Border>
-                        <!-- T4：状态指示条。3 DIP 宽、上下各留 7，行高 42 → 28 DIP 高。
-                             与文字不重叠（Bd 的 Padding=10,2，文字从 x=10 起）。 -->
-                        <Border x:Name="SelBar" Width="3" HorizontalAlignment="Left" Margin="0,7"
-                                CornerRadius="1.5" Background="{DynamicResource Brush.QbarRowSelBar}"
-                                Visibility="Collapsed" />
-                    </Grid>
+                    <Border x:Name="Bd" Background="Transparent"
+                            CornerRadius="{DynamicResource Radius.Qbar}" Padding="10,2">
+                        <ContentPresenter />
+                    </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background"
                                     Value="{DynamicResource Brush.QbarRowHover}" />
-                            <Setter TargetName="SelBar" Property="UIElement.Visibility" Value="Visible" />
-                            <Setter TargetName="SelBar" Property="Background"
-                                    Value="{DynamicResource Brush.QbarRowHoverBar}" />
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="Background"
                                     Value="{DynamicResource Brush.QbarRowSelected}" />
-                            <Setter TargetName="SelBar" Property="UIElement.Visibility" Value="Visible" />
-                            <Setter TargetName="SelBar" Property="Background"
-                                    Value="{DynamicResource Brush.QbarRowSelBar}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
