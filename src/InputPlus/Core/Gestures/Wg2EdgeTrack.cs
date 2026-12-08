@@ -128,6 +128,43 @@ public sealed class Wg2EdgeTrack
         return true;
     }
 
+    /// <summary>
+    /// **一个点**落在哪个边/角上 —— 无状态版本，只看距离、不管迟滞。
+    ///
+    /// <see cref="Update"/> 是给"指针在动"用的（要记住上次在哪、带 16/20px 迟滞），
+    /// 而这里回答的是另一个问题：**这一笔是从哪儿起手的**。
+    /// 手势识别早就拿到整条轨迹了，不能再去喂一次有状态的对象 ——
+    /// 那会把真实的边角状态搞乱。所以单独给一个纯函数，判定规则与
+    /// <see cref="Check"/> 的"进入"分支逐条一致：
+    ///   · 主方向 6px 内 → 到了这条边；
+    ///   · 垂直方向也 6px 内 → 是个角（两位掩码）；
+    ///   · 都不在 6px 内、但有任一边 &lt; 100px → 那是角的地盘，**不算纯边**。
+    /// 返回掩码（0 = 不在任何边角上），语义与 <see cref="Current"/> 完全相同。
+    /// </summary>
+    public static int ZoneOf(double left, double top, double right, double bottom, double x, double y)
+    {
+        double dTop = Math.Abs(y - top);
+        double dBottom = Math.Abs(bottom - y);
+        double dRight = Math.Abs(right - x);
+        double dLeft = Math.Abs(x - left);
+
+        /* 顺序和 Update 一样：上 → 下 → 右 → 左。正好在角上时先被"上"认走。 */
+        if (dTop <= EnterPx) return Enter(dLeft, dRight, Wg2Triggers.EdgeLeft, Wg2Triggers.EdgeRight, Wg2Triggers.EdgeTop);
+        if (dBottom <= EnterPx) return Enter(dLeft, dRight, Wg2Triggers.EdgeLeft, Wg2Triggers.EdgeRight, Wg2Triggers.EdgeBottom);
+        if (dRight <= EnterPx) return Enter(dTop, dBottom, Wg2Triggers.EdgeTop, Wg2Triggers.EdgeBottom, Wg2Triggers.EdgeRight);
+        if (dLeft <= EnterPx) return Enter(dTop, dBottom, Wg2Triggers.EdgeTop, Wg2Triggers.EdgeBottom, Wg2Triggers.EdgeLeft);
+        return 0;
+    }
+
+    /// <summary><see cref="Check"/> 里"当前不在任何区"那一支的纯函数版。</summary>
+    private static int Enter(double sideA, double sideB, int edgeA, int edgeB, int main)
+    {
+        if (sideA <= EnterPx) return main | edgeA;
+        if (sideB <= EnterPx) return main | edgeB;
+        if (sideA < CornerBlockPx || sideB < CornerBlockPx) return 0;   // 角的地盘，不许当纯边
+        return main;
+    }
+
     /* ── 位掩码 → Input Plus 自己的编号 ─────────────────────────────────── */
 
     /// <summary>掩码是不是一个角（两位）。</summary>

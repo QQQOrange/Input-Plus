@@ -65,6 +65,31 @@ public sealed class MouseGesture
     public int Edge { get; set; }
 
     /// <summary>
+    /// 起手位置约束（仅 Kind=stroke）：这一笔必须**从哪条边开始画**。0 = 不限。
+    /// 1 上、2 右、3 下、4 左。和 <see cref="StartCorner"/> 互斥，同时写只认角。
+    ///
+    /// ★ v1.7.116：WG2 的「先甩到边/角，再画一笔」是**两步**手势 ——
+    /// <c>MoveToEdgeCorner</c> + <c>Stroke</c>。以前导入器只取那一笔，
+    /// 把前面"到边上"这一步丢了，于是：
+    ///   · 「休眠」（左边缘 + 右键 + ↓→）变成普通「↓→」，
+    ///     和「关闭」（就是 ↓→）**形状一模一样** —— probe 实测两条距离 0.0000，
+    ///     各 1/3 的识别率，互相认成对方；
+    ///   · 「任务管理器」（上边缘 + ↑↓↑↓）变成任何地方画都触发。
+    /// 用户 2026-12-08 说的"角落/边缘手势要抬手才生效"就落在这一族上：
+    /// 本该在边上才成立的动作用别的位置也能画，真正在边上画时又被同形的全局手势抢走。
+    /// </summary>
+    public int StartEdge { get; set; }
+
+    /// <summary>
+    /// 起手位置约束（仅 Kind=stroke）：这一笔必须**从哪个角开始画**。0 = 不限。
+    /// 1 左上、2 右上、3 左下、4 右下。见 <see cref="StartEdge"/>。
+    /// </summary>
+    public int StartCorner { get; set; }
+
+    /// <summary>这条手势是不是"必须从某个边/角起手"。没约束的随时都能画。</summary>
+    public bool HasStartConstraint => StartEdge != 0 || StartCorner != 0;
+
+    /// <summary>
     /// 多步手势的步骤序列（v1.5.0，照 WGestures 2 的 Stroke / MoveToEdgeCorner /
     /// KeyDown / Scroll 四种步）。空 = 普通单笔手势，识别完全走原来的路径。
     ///
@@ -197,6 +222,8 @@ public sealed class MouseGesture
         Wheel = Wheel,
         Corner = Corner,
         Edge = Edge,
+        StartEdge = StartEdge,
+        StartCorner = StartCorner,
         Action = Action,
         Arg = Arg,
         AppPath = AppPath,
@@ -226,6 +253,8 @@ public sealed class MouseGesture
         Wheel = other.Wheel;
         Corner = other.Corner;
         Edge = other.Edge;
+        StartEdge = other.StartEdge;
+        StartCorner = other.StartCorner;
         Action = other.Action;
         Arg = other.Arg;
         AppPath = other.AppPath;

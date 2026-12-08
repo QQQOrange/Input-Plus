@@ -3697,25 +3697,90 @@ public sealed partial class GestureService : IDisposable
     internal static (MouseGesture? Hit, double Score) PickStroke(
         AppSettings settings, int vk, string app,
         IReadOnlyList<GestureMath.Pt> points, GestureOptions opts)
+        => PickStroke(settings, vk, app, points, opts, StartZoneMask(points));
+
+    /// <summary>
+    /// 这一笔是从哪个边/角起手的（掩码，0 = 不在任何边角上）。
+    ///
+    /// 用**第一个点**判：它就是用户按下去的地方。没有用 <see cref="Wg2EdgeTrack"/>
+    /// 那个有状态的对象 —— 识别是"事后"算的，再喂一次指针位置会把真实的边角状态搞乱。
+    /// 判定规则看过 <see cref="Wg2EdgeTrack.ZoneOf"/>（和 O.cs 的进入分支逐条一致）。
+    /// </summary>
+    private static int StartZoneMask(IReadOnlyList<GestureMath.Pt> points)
+    {
+        if (points == null || points.Count == 0) return 0;
+        var p = points[0];
+        if (!MonitorRectAt(p.X, p.Y, out double left, out double top, out double right, out double bottom))
+            return 0;
+        return Wg2EdgeTrack.ZoneOf(left, top, right, bottom, p.X, p.Y);
+    }
+
+    /// <summary>
+    /// <param name="startMask">这一笔的起手边/角掩码，见 <see cref="StartZoneMask"/>。</param>
+    /// </summary>
+    internal static (MouseGesture? Hit, double Score) PickStroke(
+        AppSettings settings, int vk, string app,
+        IReadOnlyList<GestureMath.Pt> points, GestureOptions opts, int startMask)
     {
         var strokes = Candidates(settings, vk, app, includeWheel: false)
             .Where(g => g.Kind == "stroke")
             .ToList();
         foreach (var g in strokes) g.EnsurePattern();
 
-        var scoped = strokes.Where(g => !string.IsNullOrWhiteSpace(g.AppPath)).ToList();
-        var global = strokes.Where(g => string.IsNullOrWhiteSpace(g.AppPath)).ToList();
+        return MatchLayered(strokes, points, opts, startMask);
+    }
 
-        /* ① 应用专属 → ② 全局：都交给 GestureEngine 打分（记过轨迹的比形状；
-         * 只有方向串的先合成折线再比形状）。分数刻度 1.0 = 刚好卡在阈上。 */
-        foreach (var bucket in new[] { scoped, global })
+    /// <summary>
+    /// 在一批笔画候选里按**起手位置分层**挑最像的一条。
+    ///
+    /// 分成四轮（+ 通配兜底），顺序是硬的：
+    /// <list type="number">
+    /// <item>应用专属 + 起手约束对上了；</item>
+    /// <item>全局 + 起手约束对上了；</item>
+    /// <item>应用专属、无起手约束；</item>
+    /// <item>全局、无起手约束；</item>
+    /// </list>
+    ///
+    /// ★ v1.7.116 为什么要有前两轮：「休眠」（左边缘 + ↓→）和「关闭」（↓→）
+    /// 形状完全相同（probe 实测距离 0.0000）。以前只有"应用专属 → 全局"两档，
+    /// 两条只能靠列表顺序决胜负，各 1/3 的识别率、互相认成对方。
+    /// WG2 那边它们不是同一条（第一步 MoveToEdgeCorner，位置不对就不可比），
+    /// 所以让"约束真的对上了"的独占一轮：左边起手画 ↓→ 是休眠，
+    /// 屏幕中间画 ↓→ 是关闭。
+    ///
+    /// 抽成独立方法是为了让 `--gesture-probe` 走**同一份**分层 ——
+    /// 诊断自己再写一遍迟早会和运行期漂开，那比不诊断更糟。
+    /// </summary>
+    internal static (MouseGesture? Hit, double Score) MatchLayered(
+        List<MouseGesture> strokes, IReadOnlyList<GestureMath.Pt> points,
+        GestureOptions opts, int startMask)
+        => MatchLayered(strokes, points, opts, GestureEngine.ZoneOfMask(startMask));
+
+    /// <summary>
+    /// <param name="zone">已经解好的起手边/角（`--gesture-probe` 用这条路，
+    /// 它要模拟"从这条手势自己要求的那个位置起手"）。</param>
+    /// </summary>
+    internal static (MouseGesture? Hit, double Score) MatchLayered(
+        List<MouseGesture> strokes, IReadOnlyList<GestureMath.Pt> points,
+        GestureOptions opts, InputPlus.Core.Gestures.WG.WgCorner zone)
+    {
+        bool IsScoped(MouseGesture g) => !string.IsNullOrWhiteSpace(g.AppPath);
+
+        var scopedStarted = strokes.Where(g => IsScoped(g) && g.HasStartConstraint).ToList();
+        var globalStarted = strokes.Where(g => !IsScoped(g) && g.HasStartConstraint).ToList();
+        var scopedPlain = strokes.Where(g => IsScoped(g) && !g.HasStartConstraint).ToList();
+        var globalPlain = strokes.Where(g => !IsScoped(g) && !g.HasStartConstraint).ToList();
+
+        foreach (var bucket in new[] { scopedStarted, globalStarted, scopedPlain, globalPlain })
         {
-            var (hit, score) = MatchWithScope(bucket, points, opts);
+            if (bucket.Count == 0) continue;
+            var (hit, score) = MatchWithScope(bucket, points, opts, zone);
             if (hit != null) return (hit, score);
         }
 
-        /* ③④ 通配 * 永远最后，不会抢走一条真配了笔画的手势。 */
-        foreach (var bucket in new[] { scoped, global })
+        /* ③④ 通配 * 永远最后，不会抢走一条真配了笔画的手势。
+         * 通配按定义没有形状，也就不会有起手约束，只可能落在 plain 两个桶里。 */
+        foreach (var bucket in new[] { scopedPlain, globalPlain })
         {
             var wild = bucket.Where(g => g.IsWildcard).ToList();
             if (wild.Count == 0) continue;
@@ -3871,14 +3936,15 @@ public sealed partial class GestureService : IDisposable
     /// 分桶顺序（应用专属先于全局）不变，这里只处理"同一个桶里也有层级"的情况。
     /// </summary>
     internal static (MouseGesture? Hit, double Score) MatchWithScope(
-        List<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> points, GestureOptions opts)
+        List<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> points, GestureOptions opts,
+        InputPlus.Core.Gestures.WG.WgCorner startZone = InputPlus.Core.Gestures.WG.WgCorner.None)
     {
-        var (hit, score) = GestureEngine.Match(bucket, points, opts);
+        var (hit, score) = GestureEngine.Match(bucket, points, opts, false, startZone);
         if (hit == null) return (null, score);
 
         double threshold = Math.Max(GestureEngine.ThresholdOf(opts, false), 1e-6);
         MouseGesture best = hit;
-        double bestDistance = GestureEngine.Distance(hit, points);
+        double bestDistance = GestureEngine.Distance(hit, points, startZone);
 
         foreach (var g in bucket)
         {
@@ -3886,7 +3952,7 @@ public sealed partial class GestureService : IDisposable
             if (ScopeRank(g) <= ScopeRank(best)) continue;
             if (!GestureEngine.CanMatch(g)) continue;
 
-            double d = GestureEngine.Distance(g, points);
+            double d = GestureEngine.Distance(g, points, startZone);
             if (d <= threshold && d <= bestDistance + 0.02)
             {
                 best = g;

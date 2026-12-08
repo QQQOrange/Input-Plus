@@ -194,6 +194,21 @@ public static class WGesturesImporter
         else if (path != null)
         {
             g.Kind = "stroke";
+
+            /* ★ v1.7.116：「先甩到边/角，再画这一笔」—— 把那一"甩"落成起手约束。
+             *
+             * WG2 的手势是**步序列**，`MoveToEdgeCorner + Stroke` 是两步：
+             * 位置不对就不可比。以前这里只取后面那一笔，位置条件整个丢掉，于是：
+             *   · 「休眠」（左边缘 + ↓→）退化成普通 ↓→，和「关闭」（↓→）
+             *     形状一模一样 —— probe 实测两条距离 0.0000，各 1/3 的识别率；
+             *   · 「任务管理器」（上边缘 + ↑↓↑↓）变成在任何地方画都触发。
+             * 用户 2026-12-08 报的"角落/边缘手势要抬手才生效"就落在这一族上。
+             *
+             * 只在**真的写过** MoveToEdgeCorner 时才写：普通手势的这两个字段保持 0，
+             * 也就是"随便在哪画都算"，一个都没被收紧。 */
+            if (corner != 0) g.StartCorner = corner;
+            else if (edge != 0) g.StartEdge = edge;
+
             g.Path = GestureMath.ToFlat(GestureMath.Normalize(path));
             if (g.Path.Count < 4) return null;      // 起止点重合，画不出一条线
 
@@ -212,6 +227,23 @@ public static class WGesturesImporter
         else
         {
             return null;                            // 既没有键也没有笔画/角落/滚轮，无从还原
+        }
+
+        /* ★ v1.7.116：WG2 的 ExecuteOnRecognize = 认出来就执行，不等松手。
+         *
+         * 以前没搬，于是「任务管理器」（上边缘 + ↑↓↑↓）在 WG2 里画完就炸，
+         * 在我们这边得抬手才执行 —— 用户 2026-12-08 说的"要抬手才生效"就是这个。
+         * 只对笔画有意义：边角/滚轮手势本来就不用等松手。
+         *
+         * 代价要知道：Immediate 用的是更严的一档阈值（0.035 对 0.05），
+         * 「两条都像」也不给结论（见 GestureEngine.Match）。所以只对
+         * WG2 自己标了 ExecuteOnRecognize 的那几条开，不搞全局。 */
+        if (g.Kind == "stroke"
+            && intent.TryGetProperty("ExecuteOnRecognize", out var eor)
+            && eor.ValueKind == JsonValueKind.True)
+        {
+            g.Immediate = true;
+            g.Note = Join(g.Note, "原手势是认出来就执行（不等松手）");
         }
 
         return g;

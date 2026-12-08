@@ -42,13 +42,17 @@ public static class GestureEngine
     internal static bool CanonicalizeEnabled = true;
 
     /// <summary>
-    /// 模板指纹：轨迹点数 + 内容哈希 + 方向串。
-    /// 轨迹或方向串改了就要重建模板。
+    /// 模板指纹：轨迹点数 + 内容哈希 + 方向串 + 起手位置约束。
+    /// 轨迹、方向串或起手边/角改了就要重建模板。
+    /// （起手约束也算进来：它决定模板是"一步"还是"先到边再一笔"两步，
+    /// 漏了它只改约束不重建，会拿旧的一步模板去比两步的路径。）
     /// </summary>
     private readonly record struct Signature(
         int PathCount,
         int PathHash,
-        string Pattern);
+        string Pattern,
+        int StartEdge,
+        int StartCorner);
 
     private sealed class Template
     {
@@ -60,14 +64,15 @@ public static class GestureEngine
         new ConditionalWeakTable<MouseGesture, Template>();
 
     /// <summary>
-    /// 存档轨迹的指纹（点数 + 内容哈希 + 方向串）。
+    /// 存档轨迹的指纹（点数 + 内容哈希 + 方向串 + 起手位置约束）。
     /// </summary>
     private static Signature Fingerprint(MouseGesture g)
     {
         var path = g.Path;
         return new Signature(
             path?.Count ?? 0, HashOf(path),
-            g.Pattern ?? "");
+            g.Pattern ?? "",
+            g.StartEdge, g.StartCorner);
     }
 
     private static int HashOf(List<int>? values)
@@ -83,6 +88,61 @@ public static class GestureEngine
     /// （既没有轨迹、方向串也是空的或通配）。
     /// </summary>
     public static WgPath? TemplateFor(MouseGesture g) => EntryFor(g)?.Built;
+
+    /// <summary>
+    /// 手势的起手约束 → <see cref="WgCorner"/>（<see cref="WgCorner.None"/> = 不限）。
+    ///
+    /// 角优先于边：两个字段同时写了只认角（写入侧本来也不会两个都写）。
+    /// </summary>
+    internal static WgCorner StartZoneOf(MouseGesture? g)
+    {
+        if (g == null) return WgCorner.None;
+        if (g.StartCorner != 0) return CornerOf(g.StartCorner);
+        return g.StartEdge != 0 ? EdgeOf(g.StartEdge) : WgCorner.None;
+    }
+
+    /// <summary>
+    /// 边角掩码（同 <see cref="Wg2EdgeTrack.Current"/> 的位掩码）→ <see cref="WgCorner"/>。
+    /// 0 或认不出的一律 <see cref="WgCorner.None"/>。
+    ///
+    /// 用常量组合而不是写死 9/3/12/6：掩码值来自 <see cref="Wg2Triggers"/>，
+    /// 那边一改这里就不该跟着错。
+    /// </summary>
+    internal static WgCorner ZoneOfMask(int mask)
+    {
+        const int top = Wg2Triggers.EdgeTop, right = Wg2Triggers.EdgeRight;
+        const int bottom = Wg2Triggers.EdgeBottom, left = Wg2Triggers.EdgeLeft;
+
+        if (mask == (top | left)) return WgCorner.LeftTop;
+        if (mask == (top | right)) return WgCorner.RightTop;
+        if (mask == (left | bottom)) return WgCorner.LeftBottom;
+        if (mask == (right | bottom)) return WgCorner.RightBottom;
+        if (mask == top) return WgCorner.TopEdge;
+        if (mask == right) return WgCorner.RightEdge;
+        if (mask == bottom) return WgCorner.BottomEdge;
+        if (mask == left) return WgCorner.LeftEdge;
+        return WgCorner.None;
+    }
+
+    /// <summary>手势数据里的角编号（1 左上…4 右下）→ <see cref="WgCorner"/>。</summary>
+    private static WgCorner CornerOf(int corner) => corner switch
+    {
+        1 => WgCorner.LeftTop,
+        2 => WgCorner.RightTop,
+        3 => WgCorner.LeftBottom,
+        4 => WgCorner.RightBottom,
+        _ => WgCorner.None,
+    };
+
+    /// <summary>手势数据里的边编号（1 上 / 2 右 / 3 下 / 4 左）→ <see cref="WgCorner"/>。</summary>
+    private static WgCorner EdgeOf(int edge) => edge switch
+    {
+        1 => WgCorner.TopEdge,
+        2 => WgCorner.RightEdge,
+        3 => WgCorner.BottomEdge,
+        4 => WgCorner.LeftEdge,
+        _ => WgCorner.None,
+    };
 
     /// <summary>
     /// 一条手势的几何形状（归一化到 1000 空间的折线），优先级：
@@ -113,7 +173,17 @@ public static class GestureEngine
 
         WgPath? built = null;
         if (stroke != null && stroke.Count >= 2 && stroke.Count <= MaxTemplatePoints)
-            built = WgPath.FromStroke(stroke);
+        {
+            /* ★ v1.7.116：带起手约束的手势，模板是**两步**（先到边/角，再画这一笔）。
+             *
+             * 识别侧构造"用户画的路径"时也会在同样的条件下先加一个角步
+             * （见 GestureService.PickStroke 的 startMask），两边同构才比得起来。
+             * 不加这一步的话，带约束的手势会被当成普通单笔 —— 形状一撞就分不开。 */
+            var zone = StartZoneOf(g);
+            built = zone == WgCorner.None
+                ? WgPath.FromStroke(stroke)
+                : new WgPath().Add(new WgCornerStep(zone)).Add(new WgStrokeStep(stroke));
+        }
 
         tpl.Sig = sig;
         tpl.Built = built;
@@ -350,12 +420,38 @@ public static class GestureEngine
         return stroke == null ? null : WgPath.FromStroke(stroke);
     }
 
-    /// <summary>一条手势对一条轨迹的原始形状距离；+∞ = 不可比（点数差太远、压成 1 点等）。</summary>
-    public static double Distance(MouseGesture g, IReadOnlyList<GestureMath.Pt> points)
+    /// <summary>
+    /// "这一笔是从某个边/角起手的" → **两步**路径（先把指针甩到那儿，再画这一笔）。
+    ///
+    /// 和 <see cref="EntryFor"/> 里带起手约束的模板一一对应：模板两步、用户两步，
+    /// 步数相等才比得起来。传 <see cref="WgCorner.None"/> 就退回普通单步路径 ——
+    /// 那种情况下带约束的模板是两步、这边一步，距离自然是 +∞（也就是"不在边上画就不算"）。
+    /// </summary>
+    public static WgPath? DrawnWithStart(WgCorner zone, IReadOnlyList<GestureMath.Pt> points)
+    {
+        if (zone == WgCorner.None) return DrawnPath(points);
+        var stroke = DrawnStroke(points);
+        return stroke == null
+            ? null
+            : new WgPath().Add(new WgCornerStep(zone)).Add(new WgStrokeStep(stroke));
+    }
+
+    /// <summary>
+    /// 一条手势对一条轨迹的原始形状距离；+∞ = 不可比（点数差太远、压成 1 点等）。
+    ///
+    /// <paramref name="startZone"/> 是这一笔的起手边/角（<see cref="WgCorner.None"/> = 不在任何边上）。
+    /// 带起手约束的手势只跟"两步路径"比，所以不在边上起手时它整条都是 +∞。
+    /// </summary>
+    public static double Distance(
+        MouseGesture g, IReadOnlyList<GestureMath.Pt> points, WgCorner startZone = WgCorner.None)
     {
         var tpl = TemplateFor(g);
-        var drawn = DrawnPath(points);
-        if (tpl == null || drawn == null) return double.PositiveInfinity;
+        if (tpl == null) return double.PositiveInfinity;
+
+        var drawn = g is { HasStartConstraint: true }
+            ? DrawnWithStart(startZone, points)
+            : DrawnPath(points);
+        if (drawn == null) return double.PositiveInfinity;
 
         /* 方向要照抄引擎：模板是 receiver、手绘是参数 ——
          * 128 点上限卡在参数侧（见 WgStroke.DistanceTo）。 */
@@ -384,11 +480,16 @@ public static class GestureEngine
     /// <param name="immediate">
     /// true = 画到一半就执行：阈值再收紧一档、对"两条都像"零容忍（猜错就是误触发）。
     /// </param>
+    /// <param name="startZone">
+    /// 这一笔的起手边/角。带起手约束的手势（<see cref="MouseGesture.HasStartConstraint"/>）
+    /// 只跟"两步路径"比；不在任何边角上起手时它们一律不可比。
+    /// </param>
     public static (MouseGesture? Hit, double Score) Match(
         IReadOnlyList<MouseGesture> bucket,
         IReadOnlyList<GestureMath.Pt> points,
         GestureOptions opts,
-        bool immediate = false)
+        bool immediate = false,
+        WgCorner startZone = WgCorner.None)
     {
         if (bucket == null || bucket.Count == 0) return (null, 1);
 
@@ -396,8 +497,12 @@ public static class GestureEngine
         double tie = opts.WgTieMargin > 0 ? opts.WgTieMargin : 0.01;
         if (immediate) tie = Math.Max(tie, 0.02);
 
-        var drawn = DrawnPath(points);
-        if (drawn == null) return (null, 1);
+        /* 两条"用户画的路径"：普通单步、以及"从边角起手"的两步。
+         * 每条手势按自己的约束去挑对应的那一条 —— 步数不等就是 +∞，
+         * 引擎没有"部分匹配"这回事。没从边角起手时两步那条根本不构造。 */
+        var plain = DrawnPath(points);
+        var started = startZone == WgCorner.None ? null : DrawnWithStart(startZone, points);
+        if (plain == null && started == null) return (null, 1);
 
 
         MouseGesture? best = null;
@@ -410,6 +515,9 @@ public static class GestureEngine
             var entry = EntryFor(g);
             var tpl = entry?.Built;
             if (tpl == null) continue;
+
+            var drawn = g.HasStartConstraint ? started : plain;
+            if (drawn == null) continue;
 
             double d = tpl.DistanceTo(drawn);
             if (double.IsNaN(d) || double.IsPositiveInfinity(d)) continue;

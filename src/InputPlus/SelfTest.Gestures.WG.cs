@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using InputPlus.Core.Gestures;
 using InputPlus.Core.Gestures.WG;
 
 namespace InputPlus;
@@ -411,5 +412,171 @@ public static partial class SelfTest
         var importRun = typeof(InputPlus.Core.Gestures.GestureImport)
             .GetMethod("PrefsPath", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
         Check("偏好导入：导入流程里有「找 prefs.json」这一步", importRun != null);
+    }
+
+    /// <summary>
+    /// 起手位置约束（v1.7.116）：「先甩到边/角，再画这一笔」。
+    ///
+    /// 现场（用户 2026-12-08 的配置 + `--gesture-probe` 实测）：
+    ///   · 「休眠」= 左边缘 + 右键 + ↓→，「关闭」= ↓→ —— 导入时前者那个
+    ///     MoveToEdgeCorner 步被丢掉，两条形状一模一样（probe 距离 **0.0000**），
+    ///     各 1/3 的识别率，互相认成对方；
+    ///   · 「任务管理器」= 上边缘 + ↑↓↑↓，退化成"在任何地方画都触发"。
+    /// 修法是把它存成 MouseGesture.StartEdge/StartCorner，让模板变成**两步**
+    /// （角步 + 笔画），识别时按"这一笔从哪儿起手"分层。
+    ///
+    /// 下面钉三件事：位置判得对、位置不同就不可比、分层能分出胜负。
+    /// </summary>
+    private static void TestStartConstraint()
+    {
+        Section("手势起手位置约束（边/角 + 笔画）");
+
+        const double W = 1920, H = 1080;
+        int top = InputPlus.Core.Gestures.Wg2Triggers.EdgeTop;
+        int right = InputPlus.Core.Gestures.Wg2Triggers.EdgeRight;
+        int bottom = InputPlus.Core.Gestures.Wg2Triggers.EdgeBottom;
+        int left = InputPlus.Core.Gestures.Wg2Triggers.EdgeLeft;
+
+        int Zone(double x, double y) =>
+            InputPlus.Core.Gestures.Wg2EdgeTrack.ZoneOf(0, 0, W, H, x, y);
+
+        /* ── 1. 边角判定：规则照 O.cs 的"进入"分支 ───────────────────── */
+        Check("起手判定：左上角 = 上+左", Zone(2, 2) == (top | left), $"{Zone(2, 2)}");
+        Check("起手判定：右上角 = 上+右", Zone(W - 2, 2) == (top | right), $"{Zone(W - 2, 2)}");
+        Check("起手判定：右下角 = 右+下", Zone(W - 2, H - 2) == (right | bottom), $"{Zone(W - 2, H - 2)}");
+        Check("起手判定：左下角 = 左+下", Zone(2, H - 2) == (left | bottom), $"{Zone(2, H - 2)}");
+        Check("起手判定：左边缘中段 = 纯左", Zone(2, H / 2) == left, $"{Zone(2, H / 2)}");
+        Check("起手判定：屏幕中间什么都不算", Zone(W / 2, H / 2) == 0, $"{Zone(W / 2, H / 2)}");
+        /* 离角不到 100px 的地方**不算边** —— 那是角的地盘（O.cs 的 b_f=100）。
+         * 少了这一条，"贴着上边缘从角上往右蹭"会在角与边之间来回切换。 */
+        Check("起手判定：贴左边但离上角只有 50px → 不算边（角的地盘）",
+            Zone(2, 50) == 0, $"{Zone(2, 50)}");
+        Check("起手判定：贴左边且离两端都远 → 算左边缘",
+            Zone(2, H / 2) == left, $"{Zone(2, H / 2)}");
+
+        /* ── 2. 两套编号的映射 ───────────────────────────────────────── */
+        Check("映射：掩码(上+左) → 左上角", GestureEngine.ZoneOfMask(top | left) == WgCorner.LeftTop);
+        Check("映射：掩码(左) → 左边缘", GestureEngine.ZoneOfMask(left) == WgCorner.LeftEdge);
+        Check("映射：掩码(2,右) → 右边缘", GestureEngine.ZoneOfMask(right) == WgCorner.RightEdge);
+        Check("映射：掩码(4,下) → 下边缘", GestureEngine.ZoneOfMask(bottom) == WgCorner.BottomEdge);
+        Check("映射：掩码(0) → 不限", GestureEngine.ZoneOfMask(0) == WgCorner.None);
+
+        Check("映射：StartCorner=1 → 左上角",
+            GestureEngine.StartZoneOf(new MouseGesture { StartCorner = 1 }) == WgCorner.LeftTop);
+        Check("映射：StartEdge=4 → 左边缘",
+            GestureEngine.StartZoneOf(new MouseGesture { StartEdge = 4 }) == WgCorner.LeftEdge);
+        Check("映射：没约束 → 不限",
+            GestureEngine.StartZoneOf(new MouseGesture()) == WgCorner.None);
+        Check("映射：同时写了角和边 → 只认角",
+            GestureEngine.StartZoneOf(new MouseGesture { StartCorner = 2, StartEdge = 4 })
+                == WgCorner.RightTop);
+
+        /* ── 3. 模板：带约束的是两步，不带约束的是一步 ───────────────── */
+        var down = new List<GestureMath.Pt>();
+        for (int i = 0; i <= 20; i++) down.Add(new GestureMath.Pt(500, 200 + i * 20));   // 下 400px
+        for (int i = 1; i <= 20; i++) down.Add(new GestureMath.Pt(500 + i * 20, 600));   // 右 400px
+
+        var shape = GestureMath.ToFlat(GestureMath.Normalize(down));
+
+        var close = new MouseGesture
+        {
+            Id = "c", Name = "关闭", Kind = "stroke", Button = "right",
+            Path = new List<int>(shape), Pattern = "↓→"
+        };
+        var sleep = new MouseGesture
+        {
+            Id = "s", Name = "休眠", Kind = "stroke", Button = "right",
+            Path = new List<int>(shape), Pattern = "↓→", StartEdge = 4
+        };
+
+        var tplClose = GestureEngine.TemplateFor(close);
+        var tplSleep = GestureEngine.TemplateFor(sleep);
+        Check("模板：无约束是一条", tplClose is { Count: 1 }, tplClose?.Count.ToString() ?? "null");
+        Check("模板：带起手约束是两步（先到边上，再画这一笔）",
+            tplSleep is { Count: 2 }, tplSleep?.Count.ToString() ?? "null");
+        Check("模板：带约束的第一步是角步、第二步是笔画",
+            tplSleep is { Count: 2 }
+            && tplSleep.Steps[0] is WgCornerStep { Corner: WgCorner.LeftEdge }
+            && tplSleep.Steps[1] is WgStrokeStep);
+
+        /* ── 4. 位置不对就不可比（这是"两条不同手势"的全部依据） ─────── */
+        double plainDist = GestureEngine.Distance(close, down, WgCorner.None);
+        double edgeDist = GestureEngine.Distance(sleep, down, WgCorner.LeftEdge);
+        double wrongPlace = GestureEngine.Distance(sleep, down, WgCorner.None);
+        double wrongEdge = GestureEngine.Distance(sleep, down, WgCorner.TopEdge);
+
+        Check("距离：普通手势随时能比", !double.IsPositiveInfinity(plainDist), $"{plainDist:0.0000}");
+        Check("距离：带约束的从左边起手 → 能比", !double.IsPositiveInfinity(edgeDist), $"{edgeDist:0.0000}");
+        Check("距离：带约束的没从边上起手 → 不可比", double.IsPositiveInfinity(wrongPlace),
+            $"{wrongPlace}");
+        Check("距离：带约束的从**别的**边上起手 → 也不可比", double.IsPositiveInfinity(wrongEdge),
+            $"{wrongEdge}");
+
+        /* ── 5. 分层：左边起手是休眠，屏幕中间是关闭 ─────────────────── */
+        var opts = new Core.Settings.AppSettings().GestureOptions;
+        var both = new List<MouseGesture> { close, sleep };
+
+        var atLeft = InputPlus.UI.GestureService.MatchLayered(both, down, opts, WgCorner.LeftEdge);
+        var atMiddle = InputPlus.UI.GestureService.MatchLayered(both, down, opts, WgCorner.None);
+
+        Check("分层：在左边缘起手画 ↓→ → 休眠（不是关闭）",
+            ReferenceEquals(atLeft.Hit, sleep), atLeft.Hit?.Name ?? "未命中");
+        Check("分层：在屏幕中间画 ↓→ → 关闭（不是休眠）",
+            ReferenceEquals(atMiddle.Hit, close), atMiddle.Hit?.Name ?? "未命中");
+
+        /* ── 6. 导入器：MoveToEdgeCorner + Stroke 的位置要落到 StartEdge ── */
+        const string json = """
+        {
+          "General": { "Intents": [
+            { "Name": "休眠", "Gesture": [
+                { "$type": "MoveToEdgeCorner", "EdgeCorner": { "Value": 1 } },
+                { "$type": "KeyDown", "Key": "MOUSE:1" },
+                { "$type": "Stroke", "P": [0,0, 0,50, 50,50] } ],
+              "Command": { "$type": "Cmd", "Code": "shutdown /h" } },
+            { "Name": "任务管理器", "ExecuteOnRecognize": true, "Gesture": [
+                { "$type": "MoveToEdgeCorner", "EdgeCorner": { "Value": 2 } },
+                { "$type": "Stroke", "P": [50,50, 50,0, 50,50, 50,0, 50,50] } ],
+              "Command": { "$type": "Cmd", "Code": "taskmgr" } },
+            { "Name": "关闭", "Gesture": [
+                { "$type": "KeyDown", "Key": "MOUSE:1" },
+                { "$type": "Stroke", "P": [0,0, 0,50, 50,50] } ],
+              "Command": { "$type": "SendKeys", "Keys": "^w" } }
+          ] }
+        }
+        """;
+
+        string path = System.IO.Path.Combine(
+            System.IO.Path.GetTempPath(), "wg-start-" + Guid.NewGuid().ToString("N") + ".json");
+        System.IO.File.WriteAllText(path, json, new System.Text.UTF8Encoding(false));
+        try
+        {
+            var settings = new Core.Settings.AppSettings();
+            InputPlus.Core.Gestures.WGesturesImporter.ImportFile(path, settings);
+            var list = settings.Gestures;
+
+            MouseGesture? Find(string name) => list.Find(g => g.Name == name);
+
+            var impSleep = Find("休眠");
+            var impTask = Find("任务管理器");
+            var impClose = Find("关闭");
+
+            Check("导入：休眠 带上了「左边缘」起手约束",
+                impSleep != null && impSleep.StartEdge == 4,
+                impSleep == null ? "没导进来" : $"StartEdge={impSleep.StartEdge}");
+            Check("导入：任务管理器 带上了「上边缘」起手约束",
+                impTask != null && impTask.StartEdge == 1,
+                impTask == null ? "没导进来" : $"StartEdge={impTask.StartEdge}");
+            Check("导入：关闭 没有起手约束（它本来就是全局笔画）",
+                impClose != null && !impClose.HasStartConstraint,
+                impClose == null ? "没导进来" : $"edge={impClose.StartEdge} corner={impClose.StartCorner}");
+            Check("导入：任务管理器的「认出来就执行」也搬了",
+                impTask != null && impTask.Immediate, impTask?.Immediate.ToString() ?? "没导进来");
+            Check("导入：普通手势不会被误加上「认出来就执行」",
+                impClose != null && !impClose.Immediate, impClose?.Immediate.ToString() ?? "没导进来");
+        }
+        finally
+        {
+            try { System.IO.File.Delete(path); } catch { /* 临时文件删不掉不影响结论 */ }
+        }
     }
 }

@@ -58,16 +58,22 @@ internal static class GestureProbe
                 if (shape == null) continue;
 
                 var bucket = Bucket(strokes, g);
+
+                /* 模拟"从这条手势自己要求的位置起手"：带起手约束的那两条
+                 * （休眠 / 任务管理器）模板是两步，不从这里起手就永远不可比 ——
+                 * 那会把它们一律报成 0/3，其实是诊断没模拟对。 */
+                var startZone = GestureEngine.StartZoneOf(g);
+
                 int ok = 0;
                 var notes = new List<string>();
                 foreach (var jitter in new[] { 0.5, 1.5, 3.0 })
                 {
                     total++;
                     var drawn = Simulate(shape, jitter, 1.0, 0, 100 + (int)(jitter * 10));
-                    var (hit, score) = RuntimeMatch(bucket, drawn, opts);
+                    var (hit, score) = RuntimeMatch(bucket, drawn, opts, startZone);
                     if (hit == g) { ok++; okAll++; continue; }
 
-                    var measured = Measure(bucket, drawn);
+                    var measured = Measure(bucket, drawn, startZone);
                     string why = hit != null
                         ? $"认成了 {hit.Name}"
                         : measured.Count == 0
@@ -142,6 +148,9 @@ internal static class GestureProbe
             sb.AppendLine($"方向串：{(string.IsNullOrEmpty(target.Pattern) ? "-" : target.Pattern)}");
             sb.AppendLine();
             var targetBucket = Bucket(strokes, target);
+            var targetZone = GestureEngine.StartZoneOf(target);
+            if (targetZone != WgCorner.None)
+                sb.AppendLine($"起手位置：{targetZone}（这条手势要求先从那里起手，模板是两步）");
             var trials = new (string Label, double Jitter, double Scale, double Rotate, int Seed)[]
             {
                 ("一模一样", 0.0, 1.00, 0, 1),
@@ -160,8 +169,8 @@ internal static class GestureProbe
                 double step = trial.Label.Contains("画快") ? 4.0 : 2.0;
                 var drawn = Simulate(targetShape, trial.Jitter, trial.Scale, trial.Rotate, trial.Seed, step);
                 var st = GestureEngine.DrawnStroke(drawn);
-                var measured = Measure(targetBucket, drawn);
-                var (hit, score) = RuntimeMatch(targetBucket, drawn, opts);
+                var measured = Measure(targetBucket, drawn, targetZone);
+                var (hit, score) = RuntimeMatch(targetBucket, drawn, opts, targetZone);
 
                 string verdict;
                 if (hit == target) verdict = "命中";
@@ -204,30 +213,30 @@ internal static class GestureProbe
             .ToList();
 
     /// <summary>
-    /// 跟运行期一样分两轮：先只在"这个程序的"里找，找不到再退回全局。
-    /// 少了这一层，一条专门给某个程序配的手势会被全局的同形手势抢走，
-    /// 诊断就会报"认成了别人"，而实际运行时它是对的。
+    /// 跟运行期**同一份**分层（起手约束优先 → 应用专属 → 全局 → 通配）。
+    ///
+    /// ★ v1.7.116：以前这里自己写了一遍"应用专属 → 全局"，而运行期多了
+    /// "起手约束对上了的独占一轮"。两份逻辑一漂开，诊断就会把运行期根本不会发生的
+    /// 撞车报成撞车 —— 那比不诊断更误导人。所以这里直接转发给
+    /// <see cref="InputPlus.UI.GestureService.MatchLayered"/>。
     /// </summary>
     private static (MouseGesture? Hit, double Score) RuntimeMatch(
-        List<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> drawn, GestureOptions opts)
-    {
-        var scoped = bucket.Where(g => !string.IsNullOrWhiteSpace(g.AppPath)).ToList();
-        var global = bucket.Where(g => string.IsNullOrWhiteSpace(g.AppPath)).ToList();
-        foreach (var round in new[] { scoped, global })
-        {
-            if (round.Count == 0) continue;
-            var (hit, score) = GestureEngine.Match(round, drawn, opts);
-            if (hit != null) return (hit, score);
-        }
-        return (null, 1);
-    }
+        List<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> drawn, GestureOptions opts,
+        WgCorner startZone)
+        => InputPlus.UI.GestureService.MatchLayered(bucket, drawn, opts, startZone);
 
-    private static List<(MouseGesture G, double D)> Measure(List<MouseGesture> bucket, List<GestureMath.Pt> drawn)
+    /// <summary>
+    /// 每条候选对这条轨迹的原始距离。<paramref name="startZone"/> 要跟着传：
+    /// 带起手约束的手势只跟"两步路径"比，不传的话它在诊断里会显示 +∞，
+    /// 看起来像"模板是空的"，实际只是没从它要求的位置起手。
+    /// </summary>
+    private static List<(MouseGesture G, double D)> Measure(
+        List<MouseGesture> bucket, List<GestureMath.Pt> drawn, WgCorner startZone)
     {
         var measured = new List<(MouseGesture G, double D)>();
         foreach (var g in bucket)
         {
-            double d = GestureEngine.Distance(g, drawn);
+            double d = GestureEngine.Distance(g, drawn, startZone);
             if (!double.IsNaN(d) && !double.IsPositiveInfinity(d)) measured.Add((g, d));
         }
         measured.Sort((a, b) => a.D.CompareTo(b.D));
