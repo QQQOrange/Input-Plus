@@ -1,4 +1,98 @@
-﻿## v1.7.111 — 写入一次之后浮层不再消失
+﻿## v1.7.112 — 鼠标手势全量对齐上游 WGestures 2
+
+### 一、要求
+
+> 各个方面我都想跟上游项目一致，好好修一修。
+
+不是修某个 bug，是拿上游当基准逐项对照。基准取 `full/Resources/prefs.json` +
+反编译源码，**不看字段初值**（v1.7.7 的教训：`FadeOutExecuted` 初值 false、出厂 prefs 是 true）。
+
+### 二、四项确认（都是用户自己提过的增强，逐条问过）
+
+| 项 | 上游 | 处理 |
+|---|---|---|
+| 未识别提示 | 同帧透明、一个字不留 | **保留**「灰轨迹 + 未识别」250ms（v1.7.17 的诉求） |
+| 立即执行按住 | 识别即收 | **退回上游** |
+| 轨迹配色 | 起手灰 → 识别紫 | **退回上游** |
+| 名称框最小尺寸 120×52 | 没有 | **删掉**，完全照上游 |
+
+### 三、改了什么
+
+**1. 名称框外观**（`GestureOverlayWindow.xaml` / `.xaml.cs`、`GestureOptionsView.xaml`）
+
+| 项 | 改前 | 改后（= 上游 `GestureLabelView.xaml`） |
+|---|---|---|
+| 圆角 | `Radius.All` = 12 | **16** |
+| 投影 | `BlurRadius 16 / Opacity 0.45` | **`BlurRadius 8 / Opacity 0.5 / Direction -90 / ShadowDepth 0`** |
+| 文字阴影 | 多挂一圈 `8 / 0.55` 黑晕 | **删掉**（上游只给边框挂投影，字是干净的白） |
+| 最小尺寸 | `120 × 52` | **删掉**（尺寸只由 Padding + 文字决定） |
+| 文字截断 | `NoWrap` | 补 `TextTrimming="CharacterEllipsis"` |
+
+⚠ 第一遍只改了 XAML，**没生效**：`ApplyLabelLook` 里有一行
+`box.CornerRadius = new CornerRadius(ThemeMetrics.RadiusCard)`，运行时会覆盖 XAML。
+现在圆角走 `LabelCornerRadius = 16`，投影也搬进 `ApplyLabelLook` ——
+设置页预览（`LabelPreviewNormal/Executed`）跟着共用同一份。
+预览的 XAML 里此前还各挂着一份 `16 / 0.45`，正是因为各写一份，改一处另一处就漏了。
+
+**2. 淡出四格**（`FadeOutTiming`）
+
+上游 `A/T.cs` 两处**本来就不对称**，照抄这份不对称：
+
+| `FadeOutExecuted` | 立即执行（`:519`） | 松手执行（`:540`） |
+|---|---|---|
+| `true`（出厂） | 停 100ms / 淡 1ms | 停 100ms / 淡 1ms |
+| `false` | 停 250ms / 淡 250ms | 停 **50ms** / 淡 250ms |
+
+**3. 删掉「立即执行后按住不收」（推翻 v1.7.11）**
+
+`ImmediateHit` 改成执行完就地 `SettleOverlay(immediate: true)`，整条链一起删：
+
+- 字段 `_immediateHoldVk` / `_immediateHoldGesture` / `_immediateHoldX,Y` / `_immediateHoldAt`
+- `CompleteImmediateHold`、`ExpireImmediateHold`、`ImmediateHoldExpired`
+- `HideOverlay` 里"排期收起一律不受理"那道门
+- `OnOverlayGuard` 里那一支
+
+**保留两样**：`_swallowUpVk`（抬起必须吞，否则前台收到一个没有配对的 MouseUp）、
+`GestureHoldLimitMs = 8000`（现在只对**还在跟踪**的笔画生效，停手 8 秒 = 抬手丢了）。
+
+**4. 轨迹两色模型（推翻 2026-12-04 晚的 T6）**
+
+`Begin` 铺 `NormalColor()`（PathColorNormal，出厂 `#00000030` 灰），
+`MarkRecognized()` 才换 `MainColor()`（PathColorRecognized，分键优先）。
+
+T6 当时把起手挪到配置色，理由是"配置的颜色只闪一帧看不见"——而它只闪一帧，
+**正是因为**当时也只在结算那一拍才变色。现在识别到就换，长手势有一整段是配置色。
+
+**5. 删掉 `HitLabelLingerMs`**
+
+`GestureService.HitLabelLingerMs = 250` 从来没被 `SettleOverlay` 读过
+（那条路走 `HideOverlayFading` → `HoldOverlay(600)`），但自检一直在给它打包票 ——
+等于"真实行为（100/1）一条断言没有，没人用的数字倒有断言"。
+删掉，断言改成 `FadeOutTiming` 四格 + 真建一个覆盖层问 `FadeOutLabel()` 的返回值。
+
+### 四、验证
+
+Debug 形态：
+
+- `--selftest --only=Gesture`：**462 / 0**
+- 全量 `--selftest`：**8438 / 1**；唯一失败是「按住拖拽：抓右边框中段竖着拖不改高度」
+  （宽度 429 vs 420），`--only=Drag` 单跑 **237 / 0**，第二次全量 **8440 / 0** ——
+  全量跑时的偶发（flaky），不是回归。
+
+发布形态（`dist/1.7.112/InputPlus.exe`，19,567,655 B，FileVersion 1.7.112）：
+
+- `--selftest --only=Gesture`：**462 / 0**
+- 全量 `--selftest`：**8440 / 0**
+
+即打包后的产物与 Debug 行为一致，没有「只在发布剪裁下才炸」的分支。
+
+### 五、与上游仍然不同的一处
+
+未识别提示：上游同帧透明、不留字，我们保留「灰轨迹 + 未识别」250ms。
+这是 v1.7.17 用户明确要求的（不加就分不清"没认出来"和"根本没触发"），
+2026-12-08 确认时他也选了保留。见 `DECISIONS.md` D15-05。
+
+## v1.7.111 — 写入一次之后浮层不再消失
 
 ### 一、现场
 

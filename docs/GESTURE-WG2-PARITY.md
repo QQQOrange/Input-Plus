@@ -66,12 +66,19 @@
 | 抽稀 | 20px（`A/U.cs:27 C_f = 20f`） | `GestureTrail.MinDistance = 20` | ✅ |
 | 重绘节流 | 16ms（`B/X.cs:119-122`） | `PaintIntervalMs`（16ms） | ✅ |
 | 平滑 | ≤128 点做 1 轮 Chaikin，t=0.05+0.5×0.4（`A/U.cs` `F()`、`A/G.cs:251-266`） | `GestureTrail.Build` → `Chaikin(points, 1)`，同 t | ✅ |
-| 线宽 | `PathLineWidth` 默认 **2f**（`A/a.cs:90`） | 默认 **1.5** | ❌ 待改 2.0 |
+| 线宽 | `PathLineWidth` 出厂 **1.5**（`full/Resources/prefs.json`）。`A/a.cs:90` 的字段初值是 2f，但那是反编译出来的**初值**、不是出厂值 —— 同一份 prefs 里 `ShowPath=True`、`FadeOutExecuted=True` 都跟字段初值不同，一律以 prefs.json 为准 | 默认 **1.5** | ✅ |
 | 三支笔 | 主色 / 白描边 alpha×0.75 / 外黑 alpha×0.075（`A/U.cs:137-172`） | 同结构，描边按亮度取自黑/白 | ✅ |
+| 轨迹配色 | 两色模型：画的全程 `PathColorNormal`，识别结果一出来换 `PathColorRecognized`（`A/T.cs:506` 的 `A_f3.A(c())`） | 两色模型：`Begin` 铺 `NormalColor()`、`MarkRecognized()` 换 `MainColor()`（分键优先）。出厂值 `#00000030` → `#FF5900FF` | ✅ |
 | 谁来喂轨迹 | 每个移动事件都进 `U.A()`（`A/D.cs:207`） | ~~被 `if (!add) return;` 挡住，几乎不喂~~ → 2026-11-24 每拍都喂，钩子采到的点逐个补上 | ✅ |
 | 轨迹层 | 分层窗口 + 脏矩形，`WS_EX_TRANSPARENT`（`B/X.cs:125-126`） | WPF 全屏透明窗 + `ToGeometry` 重建 | ⚠️ 实现不同，效果等价 |
-| 标签位置 | 跟随**轨迹包围盒**，`GestureNamePos` 默认 0.75（`A/T.cs:387-393`、`A/a.cs:99`） | 跟随**鼠标**，`GestureLabelStyle.Position` 默认 0.25 | ❌ 待改 |
-| 标签停留 | 执行：延迟 100 / 250ms，淡出 1 / 250ms（`A/T.cs:519`）；未执行：100 / 50ms（`A/T.cs:540`） | `FadeOutExecuted` 同规则（`FadeOutLabel`）；2026-11-24 曾误加 280ms 下限，已撤 | ✅ |
+| 标签位置 | 取**鼠标所在屏幕**的 `WorkingArea`（`Screen.FromPoint(cursor)`），纵向 `top + (h − 标签高) × (1 − GestureNamePos)`，水平居中，出厂 `GestureNamePos=0.25`（`A/T.cs:387-393`、`prefs.json`） | 同：`Screen.FromPoint(鼠标)` + `GestureLabelStyle.Position` 默认 `0.25`，同一条算式 | ✅ |
+| 标签停留 | `FadeOutExecuted`（出厂 **true**）→ 停 100ms / 淡 1ms；关掉 → **立即执行** 停 250ms、**松手执行** 停 50ms，淡出都 250ms（`A/T.cs:519` / `:540`） | `GestureOverlayWindow.FadeOutTiming(exec, immediate)`，四格逐一对齐 | ✅ |
+| 标签外观 | `CornerRadius=16` / `BorderThickness=2` / `Background=#55000000` / `BorderBrush=White` / `Padding=24,14,24,16` / `FontSize=24` / `TextTrimming=CharacterEllipsis`；`DropShadowEffect Opacity=0.5 Direction=-90 ShadowDepth=0 BlurRadius=8`（`GestureLabelView.xaml`） | 逐项相同（v1.7.112 对齐：圆角 12→16、阴影 16/0.45→8/0.5、去掉多余的文字阴影） | ✅ |
+| 标签进场动画 | **没有** —— `ExOpacity` 就是 `UIElement.Opacity`，直接赋 1.0（`A/T.cs` 的 `A(...)`、`GestureLabelView.xaml.cs:14-24`） | 同：`Opacity=1.0` + 清掉动画 | ✅ |
+
+> 2026-12-08 订正：「标签位置」此前写成"跟随**轨迹包围盒**、默认 0.75"，两处都错 ——
+> 上游入参是**鼠标所在屏幕**的矩形，0.75 是 `1 − Position(0.25)` 折算出来的屏幕比例，
+> 不是配置值。
 
 ## 六、未命中与执行
 
@@ -80,15 +87,19 @@
 | 未命中 | 抬起时用 SendInput 重放 **Up**；先把光标挪回按下点；左键永不重放（`B/d.cs:141-158`） | `QueueReplayTap`：按下→Sleep 40ms→抬起，绝对坐标，不挪光标 | ⚠️ 补发的是"完整点击"而不是"只补 Up" |
 | 自注入识别 | `dwExtraInfo = 20210421`（`A/D.cs:331`） | `InjectionTag` 同理 | ✅ |
 | 执行线程 | hook 线程（`A/D.cs:524-581`） | UI 线程（WPF 必须） | ⚠️ 不可对齐，影响仅在时序 |
+| 立即执行的收尾时机 | 识别到就结算画面，**不等松手**（`A/T.cs:497-527`） | 同（v1.7.112 删掉了 v1.7.11 那套"按住不收"） | ✅ |
+| 未命中提示 | 同帧透明、一个字不留（`A/T.cs:511` 的 `a(0.0)`） | 灰轨迹 + 「未识别」250ms 后收起 | ⚠️ **有意保留**，见第九节 |
 
 ## 七、仍未对齐（下一步）
 
-1. **线宽 1.5 → 2.0**（一行）。
-2. **标签位置**：跟随轨迹包围盒 + `Position` 默认 0.75。
-3. **沿边再走一步**：20px / 250ms 的边缘步重触发。
-4. **离开角落即结算**：WG2 在指针离开角落/边缘时立刻结算执行，Input Plus 没有这条路径。
-5. **补点**：`GetMouseMovePointsEx`（32px 判据），快划时能补回被系统合并的移动。
-6. **候选排序的 Level 规则**：WG2 按 `target.Level()` 升序 + 模板近似取高 Level；Input Plus 用 2/1/0 作用域覆盖。
+1. **沿边再走一步**：20px / 250ms 的边缘步重触发。
+2. **离开角落即结算**：WG2 在指针离开角落/边缘时立刻结算执行，Input Plus 没有这条路径。
+3. **补点**：`GetMouseMovePointsEx`（32px 判据），快划时能补回被系统合并的移动。
+4. **候选排序的 Level 规则**：WG2 按 `target.Level()` 升序 + 模板近似取高 Level；Input Plus 用 2/1/0 作用域覆盖。
+
+> 2026-12-08 删掉两条**假缺口**：
+> · "线宽 1.5 → 2.0" —— 上游出厂就是 1.5（prefs.json），我们本来就对；
+> · "标签位置跟随轨迹包围盒 + 0.75" —— 上游跟的是鼠标所在屏幕 + 0.25，我们本来就对。
 
 ## 八、本轮修掉的（2026-11-24）
 
@@ -103,3 +114,20 @@
 | 识别与上游不是一个尺子 | 识别链路多了滑动平均 + RDP | 去掉两步（对齐 `A/P.cs` 的输入口径） |
 | 实时识别慢半拍 | 6 点 / 60ms 节流 | 每点一次 |
 | 多笔只能靠停顿切段 | 松手即结算 | 加 900ms 待命窗口（同键再按下接第二笔） |
+
+## 九、有意偏离：不打算改的（2026-12-08 与用户逐项确认）
+
+| 项 | 上游 | Input Plus | 为什么保留 |
+|---|---|---|---|
+| 未命中提示 | 同帧透明、一个字不留（`A/T.cs:511` 的 `a(0.0)`） | 灰轨迹 + 「未识别」250ms 后收起 | v1.7.17 用户明确要求：v1.7.8 按上游删干净之后，他分不清"没认出来"和"根本没触发" |
+| 提示停留下限 | 上游没有这个概念 | `LabelHoldMs` 不低于 1200ms | 只作用于**预览 / 滚轮换层**这类本项目独有的提示；太短的提示来不及读完 |
+
+这两条是**唯一**主动保留的偏离，做对照时不要再当成"待修"。
+
+原先的几处偏离已在 v1.7.112 全部退回上游（细节见 `CHANGELOG.md` 与 `DECISIONS.md` D15）：
+
+- 立即执行后「按住不收」 → 删，改回识别即收；
+- 起手就用配置色（2026-12-04 T6） → 删，改回"起手灰、认出变色"；
+- 名称框 `MinWidth=120 / MinHeight=52` → 删；
+- 名称框圆角 12 / 投影 16-0.45 / 文字黑晕 → 对齐上游 16 / 8-0.5 / 无；
+- `HitLabelLingerMs = 250` 死常量 → 删，改成断言 `FadeOutTiming` 的四格。

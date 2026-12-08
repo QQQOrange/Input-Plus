@@ -162,21 +162,18 @@ public sealed partial class GestureService : IDisposable
      * 0 = 没有待收尾的立即执行；否则是那个鼠标键的 vk。 */
     private int _swallowUpVk;
 
-    /* ── 「没松手之前，这一笔不许自己消失」（v1.7.11）─────────────────────
+    /* ── 「跟踪中，这一笔不许自己消失」───────────────────────────────────
      *
-     * 现场：用户配了 8 条「识别手势立即执行」的手势。画中一条 → 动作当场执行 →
-     * 旧实现紧接着 SettleOverlay()（100~350ms 的淡出）→ **手指还按着，轨迹和名字已经没了**。
-     * 用户的规则：不松手就一直留着，唯一的例外是按住超过 8 秒（那多半是抬手丢了）。
+     * 现场（v1.7.101 用户反馈）：画着画着，手还按着，线自己没了。
+     * 规则：**正在跟踪的这一笔**只要还有新轨迹点就一直留着；只有停手满 8 秒
+     * （几乎肯定是抬起丢了）才收掉，而且要先变灰 + 提示再收。
      *
-     * 所以立即执行之后只把"要收"这件事**记下来**：松手时（抬起被吞的那一下）
-     * 才真正走 SettleOverlay；按住期间覆盖层看门狗也不许收（见 OnOverlayGuard）。
+     * ⚠ v1.7.112：原来还有半条「立即执行之后按住也不许收」，整套
+     * `_immediateHoldVk` / `CompleteImmediateHold` / `ExpireImmediateHold` 机制
+     * 已经删掉 —— 上游 A/T.cs:497-527 在识别到的那一刻就结算画面，不等松手，
+     * 用户 2026-12-08 明确要求一致。这个 8 秒现在只对**还在跟踪**的笔画生效。
      */
     internal const int GestureHoldLimitMs = 8000;
-
-    private int _immediateHoldVk;
-    private MouseGesture? _immediateHoldGesture;
-    private double _immediateHoldX, _immediateHoldY;
-    private long _immediateHoldAt;
 
     /// <summary>
     /// 这一笔是不是"早就该结束了"——**从最后一个轨迹点**算，不是从按下算（v1.7.14 修）。
@@ -190,20 +187,6 @@ public sealed partial class GestureService : IDisposable
     /// </summary>
     internal static bool StrokeExpired(long now, long lastActivityAt) => now - lastActivityAt > GestureHoldLimitMs;
 
-    /// <summary>
-    /// 「立即执行之后按住不放」是不是也撑满 8 秒了（v1.7.101 抽出成纯函数）。
-    ///
-    /// 与 <see cref="StrokeExpired"/> 同一个上限，但起点是**动作执行那一刻**
-    /// （`_immediateHoldAt`，见 <see cref="ImmediateHit"/>）—— 那一笔早就收笔了，
-    /// 没有"最后动过"可言。
-    ///
-    /// `holdAt == 0` 必须判"没超时"：`_immediateHoldVk` 与 `_immediateHoldAt` 是两个字段，
-    /// 任何一边被单独清掉（`HideOverlay(0)` / `BeginStrokeVisual`）都会留下
-    /// 「有 vk 但没有时间戳」的一拍。这时如果返回 true，看门狗会在 100ms 内
-    /// 把刚执行的这一屏收掉 —— 正是"手还按着就没了"。
-    /// </summary>
-    internal static bool ImmediateHoldExpired(long now, long holdAt)
-        => holdAt != 0 && now - holdAt > GestureHoldLimitMs;
 
     /* ── 「按下被吞、却什么都没补发」的那几条路（v1.4.4 修） ──────────────
      *
@@ -1090,9 +1073,8 @@ public sealed partial class GestureService : IDisposable
          * 否则前台窗口会收到一个没有配对的 MouseUp。 */
         if (!down && !injected && Interlocked.CompareExchange(ref _swallowUpVk, 0, vk) == vk)
         {
-            /* 立即执行的那一笔：动作早在按住期间就做完了，覆盖层一直留到现在 ——
-             * 松手这一刻才按 WG2 的「执行后淡出」收掉（v1.7.11，见 _immediateHoldVk）。 */
-            CompleteImmediateHold(vk);
+            /* 立即执行那一笔的画面，在命中那一刻就收掉了（v1.7.112 对齐上游）。
+             * 这里只剩两件事：这次抬起必须吞掉（配对上面的按下），以及中键菜单判定。 */
 
             /* 中键菜单：路径 A 的收尾（按下被吞、抬起必须配对吞）。
              * 顺手判"用户其实在划还是只点了一下" —— 这里是唯一收得到这次抬起的地方，
@@ -2626,22 +2608,6 @@ public sealed partial class GestureService : IDisposable
     {
         try
         {
-            /* 立即执行完、手指还按着（v1.7.11）：这一屏要一直留着，只有按住超过
-             * 8 秒才收（那多半是抬手真的丢了，再留就永远留在屏幕上）。 */
-            int holdVk = Volatile.Read(ref _immediateHoldVk);
-            if (holdVk != 0)
-            {
-                if (ImmediateHoldExpired(Environment.TickCount64, _immediateHoldAt))
-                {
-                    AttachDiag($"guard: 立即执行的一笔按住超过 8 秒，收掉 vk=0x{holdVk:X2}");
-                    /* v1.7.101：这里以前直接走 CompleteImmediateHold（= 执行后淡出），
-                     * 屏幕上没有任何"超时"的迹象。现在同样先变灰 + 提示再收，
-                     * 和普通笔画那条路一致（用户要的是同一套时序）。 */
-                    ExpireImmediateHold(holdVk);
-                }
-                return;
-            }
-
             if (IsTracking)
             {
                 /* 按下重新被吞掉之后，`GetAsyncKeyState` 查不出真实状态（系统队列里根本没有这次按下），
@@ -3074,12 +3040,10 @@ public sealed partial class GestureService : IDisposable
         }
         _poll?.Stop();
 
-        /* 从现在起：这一笔"已经执行完、但手指还按着"。
-         * 覆盖层保持原样（轨迹 + 已识别名字），直到抬起（CompleteImmediateHold）
-         * 或者按住超过 8 秒（OnOverlayGuard）。 */
-        Interlocked.Exchange(ref _immediateHoldVk, vk);
-
-        /* 立即执行模式：命令当场下去，画面等松手再收（见 _immediateHoldVk 的注释）。 */
+        /* 立即执行模式：命令当场下去，画面也**当场收** ——
+         * 对齐上游 A/T.cs:497-527（识别到就结算，不等松手）。v1.7.112 之前
+         * 这里是把"等松手再收"记进 _immediateHoldVk，那套机制已删除。
+         * 抬起仍然要吞：那由上面的 `_swallowUpVk` 负责，跟画面留多久是两件事。 */
         ImmediateHit(hit, px, py, score);
         return true;
     }
@@ -3307,71 +3271,24 @@ public sealed partial class GestureService : IDisposable
     }
 
     /// <summary>
-    /// 立即执行（画到一半就命中）：动作当场下去，覆盖层按「执行后淡出」收。
+    /// 立即执行（画到一半就命中）：动作当场下去，画面也**当场收**。
     /// 调用点在 UI 线程（轮询回调），这里直接碰覆盖层。
+    ///
+    /// ★ v1.7.112：退回上游行为。上游 <c>A/T.cs:497-527</c> 在识别到意图的那一刻
+    /// 就把这一笔结算掉 —— 收轨迹、名称框按 FadeOutExecuted 淡出，没有"等松手"。
+    /// 这里以前是 v1.7.11 那套「手指还按着就不许收」（`_immediateHoldVk` + 看门狗 +
+    /// `HideOverlay` 的门），用户 2026-12-08 要求与上游一致，整套机制已删除。
+    ///
+    /// ⚠ 抬起仍然要吞（`_swallowUpVk`，在 ApplyImmediate 里设）—— 否则前台会收到
+    /// 一个没有配对的 MouseUp。这跟"画面留多久"是两件事，别顺手一起删了。
     /// </summary>
     private void ImmediateHit(MouseGesture hit, double px, double py, double score)
     {
         Execute(hit, px, py);
-
-        /* 覆盖层**先不收**：物理键还按着（v1.7.11）。
-         * 记下"这一笔已经执行完、等松手再收"，松手由 CompleteImmediateHold 接手；
-         * 按住超过 8 秒则由看门狗按 _immediateHoldAt 兜底收掉。 */
-        _immediateHoldGesture = hit;
-        _immediateHoldX = px;
-        _immediateHoldY = py;
-        _immediateHoldAt = Environment.TickCount64;
-
+        /* immediate: true —— 这一笔是「识别即执行」，走上游 A/T.cs:519 那一档淡出
+         * （关掉「执行后淡出」时停 250ms；松手才执行的走 :540 的 50ms）。 */
+        SettleOverlay(hit, px, py, immediate: true);
         CoreLog.Info($"手势立即执行：{hit.Title(ActionCatalogTitle(hit))}（偏差 {score:0.000}）");
-    }
-
-    /// <summary>
-    /// 立即执行的那一笔收尾：只有**松手**（或者按住超过 8 秒）才会走到这里。
-    ///
-    /// 走 WG2 的「执行后淡出」（<see cref="SettleOverlay"/>）：先按 FadeOutExecuted
-    /// 决定停 100ms 还是 250ms，再淡出。执行本身早在按住期间就做完了，这里只负责收画面。
-    /// </summary>
-    private void CompleteImmediateHold(int vk)
-    {
-        if (Interlocked.CompareExchange(ref _immediateHoldVk, 0, vk) != vk) return;
-
-        MouseGesture? gesture = _immediateHoldGesture;
-        double x = _immediateHoldX, y = _immediateHoldY;
-        _immediateHoldGesture = null;
-        _immediateHoldAt = 0;
-
-        if (gesture != null)
-        {
-            try { SettleOverlay(gesture, x, y); }
-            catch (Exception ex) { CoreLog.Swallow(ex, "手势：立即执行的覆盖层收尾"); }
-        }
-        else
-        {
-            HideOverlay(0);
-        }
-    }
-
-    /// <summary>
-    /// 立即执行的那一笔**按住超过 8 秒**：动作早就执行完了，这里只负责收画面。
-    ///
-    /// v1.7.101 之前这里走 <see cref="CompleteImmediateHold"/>（= 执行后淡出），
-    /// 屏幕上没有任何"超时"的痕迹：手还按着、名字淡出、轨迹没了 —— 和普通笔画
-    /// 那条路的观感还不一致。现在与 <see cref="ExpireStrokeOnHold"/> 对齐：
-    /// 变灰 + 「手势超时」→ 停 <see cref="HoldTimeoutLingerMs"/> → 自己收。
-    ///
-    /// 不用动 `_swallowUpVk`：`ApplyImmediate` 早就把它设成这颗键了，抬起到来时
-    /// 会走 OnButton 的配对分支正常收尾。
-    /// </summary>
-    private void ExpireImmediateHold(int vk)
-    {
-        if (Interlocked.CompareExchange(ref _immediateHoldVk, 0, vk) != vk) return;
-
-        double x = _immediateHoldX, y = _immediateHoldY;
-        _immediateHoldGesture = null;
-        _immediateHoldAt = 0;
-
-        GestureTrace.Write($"hold-expired(立即执行): 按住满 {GestureHoldLimitMs}ms（vk=0x{vk:X2}）→ 变灰 + 提示，稍后收起");
-        ShowHoldTimeout(x, y);
     }
 
     private void Execute(MouseGesture g, double px, double py)
@@ -4296,8 +4213,8 @@ public sealed partial class GestureService : IDisposable
 
     /// <param name="holdMs">
     /// 这次提示停留多久；null = 用配置里的 <see cref="LabelHoldMs"/>。
-    /// 命中并执行了动作时**不走这里**（直接 <see cref="HideOverlay"/> 收掉，
-    /// 见 <see cref="HitLabelLingerMs"/>），这里只剩预览 / 滚轮换层。
+    /// 命中并执行了动作时**不走这里**（走 <see cref="SettleOverlay"/>，由覆盖层
+    /// 自己的 <c>FadeOutLabel</c> 按 FadeOutExecuted 淡出），这里只剩预览 / 滚轮换层。
     /// </param>
     private void ShowLabel(string text, double px, double py, int? holdMs = null)
     {
@@ -4345,17 +4262,6 @@ public sealed partial class GestureService : IDisposable
     /// </summary>
     internal static int LabelHoldMs(GestureOptions opts)
         => Math.Max(1200, opts.LabelLingerMs);
-
-    /// <summary>
-    /// 命中并执行、但这一条不显示名称时（勾了「执行时不显示手势名称」，或全局关了
-    /// 「显示手势名称」），覆盖层还等多久再收。
-    ///
-    /// 250ms 是 WG2 的标签停留值（`A/T.cs:519` 的 `E()?100:250` 那一档）。
-    /// 这一版代码里原来是 0（"执行完就没、不留尾巴"），但自测
-    /// 「命中后名称停留 250 毫秒」断言的是 250 —— 两者对不上，自检会红一条。
-    /// 按 WG2 取 250。
-    /// </summary>
-    internal const int HitLabelLingerMs = 250;
 
     /// <summary>
     /// 没有匹配到任何手势时的反馈：轨迹和「未识别」两个字一起变灰，留一小会儿再消失。
@@ -4450,8 +4356,9 @@ public sealed partial class GestureService : IDisposable
     ///   · **本版 = 250ms**：用户反馈"轨迹变灰后停留太久"。
     ///
     /// 为什么是 250 而不是更小：
-    ///   · 与 <see cref="HitLabelLingerMs"/>（命中后名称停留 250ms）对称 ——
-    ///     "认出来"和"没认出来"的反馈同一档，用户不会觉得失败提示比成功提示还赖着；
+    ///   · 与「命中后名称消失」的那一档对称（<c>GestureOverlayWindow.FadeOutTiming</c>
+    ///     关掉「执行后淡出」时的 250ms）—— "认出来"和"没认出来"的反馈同一档，
+    ///     用户不会觉得失败提示比成功提示还赖着；
     ///   · 上游 WGestures 2 对"未命中"是 **0 停留**（<c>A/T.cs:115-130</c>，同帧清空），
     ///     所以 500 是本项目独有的增量，缩到 250 只是收掉一半增量，不是照抄上游；
     ///   · 120 试过，"闪一下看不出"（上面 v1.0.0 那条），所以不取更小。
@@ -4481,10 +4388,15 @@ public sealed partial class GestureService : IDisposable
     /// <summary>
     /// 命中并执行之后覆盖层怎么收 —— WGestures 2 的「执行后淡出」：
     /// 勾了 FadeOutExecuted（默认）→ 名称换「已执行」配色，停 100ms 后消失；
-    /// 没勾 → 停 250ms，再用 250ms 缓入淡出。手势自己勾了「执行时不显示手势名称」
+    /// 没勾 → 停 250ms（立即执行那条路是 50ms，见覆盖层的 <c>FadeOutTiming</c>），
+    /// 再用 250ms 缓入淡出。手势自己勾了「执行时不显示手势名称」
     /// 或者全局关了「显示手势名称」，就当场清掉，一个像素都不留。
     /// </summary>
-    private void SettleOverlay(MouseGesture g, double px, double py)
+    /// <param name="immediate">
+    /// 这一笔是「识别即执行」（上游 <c>A/T.cs:519</c>）还是「松手才执行」（<c>:540</c>）。
+    /// 两者只在关掉「执行后淡出」时差 200ms 的延迟 —— 上游就是不对称的，照抄。
+    /// </param>
+    private void SettleOverlay(MouseGesture g, double px, double py, bool immediate = false)
     {
         var opts = Settings().GestureOptions;
         if (g.HideLabel || !opts.ShowGestureName)
@@ -4508,7 +4420,7 @@ public sealed partial class GestureService : IDisposable
              * 轨迹陪着名称多挂 130~530ms —— 看起来就是"手势都做完了线还赖着"。 */
             overlay.ShowLabel(title, px, py, keepTrail: false, executed: true);
         });
-        HideOverlayFading();
+        HideOverlayFading(immediate);
     }
 
     /// <summary>
@@ -4525,11 +4437,6 @@ public sealed partial class GestureService : IDisposable
     private void BeginStrokeVisual()
     {
         Interlocked.Increment(ref _hideEpoch);
-        /* 上一笔"立即执行、等松手再收"的状态作废：新的一笔接手这一屏，
-         * 老那一笔的抬起（如果还欠着）不该再把旧名字显示回来。 */
-        Interlocked.Exchange(ref _immediateHoldVk, 0);
-        _immediateHoldGesture = null;
-        _immediateHoldAt = 0;
         /* 新手势接手这一屏：上一笔的"还留着给人看"的排期一律作废，
          * 否则看门狗会拿上一笔的截止时间放行，反而漏收新一笔的残留。 */
         /* 新手势接手这一屏：上一笔还挂在"组合键等待窗"里的普通手势先结算掉 ——
@@ -4541,8 +4448,12 @@ public sealed partial class GestureService : IDisposable
         _lastRaiseAt = 0;
     }
 
-    /// <summary>立刻开始淡出名称框，淡完再清窗口（WG2 的 T.cs:141-150）。</summary>
-    private void HideOverlayFading()
+    /// <summary>
+    /// 立刻开始淡出名称框，淡完再清窗口（WG2 的 <c>T.cs:141-150</c>）。
+    /// <paramref name="immediate"/> 透传给覆盖层，决定用 <c>A/T.cs:519</c>
+    /// 还是 <c>:540</c> 那一档延迟（只在关掉「执行后淡出」时有差别）。
+    /// </summary>
+    private void HideOverlayFading(bool immediate = false)
     {
         _linger?.Stop();
         int epoch = Interlocked.Increment(ref _hideEpoch);
@@ -4552,7 +4463,7 @@ public sealed partial class GestureService : IDisposable
         Ui(() =>
         {
             if (epoch != Volatile.Read(ref _hideEpoch)) return;      // 新手势已经起手，这一笔的回报作废
-            int fade = _overlay?.FadeOutLabel() ?? 0;
+            int fade = _overlay?.FadeOutLabel(immediate) ?? 0;
             if (fade <= 0)
             {
                 _overlay?.HideWhenBlank();
@@ -4583,18 +4494,7 @@ public sealed partial class GestureService : IDisposable
 
     private void HideOverlay(int delayMs)
     {
-        GestureTrace.Write($"hide delay={delayMs} tracking={IsTracking} epoch={_hideEpoch} immediateHold={_immediateHoldVk}");
-        /* 立即执行后手指还按着：**排期收起一律不受理**（v1.7.11）。
-         * 那段时间里唯一该收画面的时刻是"松手"，由 CompleteImmediateHold 显式调用。
-         * 立刻收（delayMs <= 0）照常放行 —— 那是"这一屏不要了"（禁用/挂起/新手势），
-         * 顺手把"等松手"这件事一并作废，免得松手时又把名字重新显示出来。 */
-        if (delayMs > 0 && Volatile.Read(ref _immediateHoldVk) != 0) return;
-        if (delayMs <= 0)
-        {
-            Interlocked.Exchange(ref _immediateHoldVk, 0);
-            _immediateHoldGesture = null;
-            _immediateHoldAt = 0;
-        }
+        GestureTrace.Write($"hide delay={delayMs} tracking={IsTracking} epoch={_hideEpoch}");
 
         _linger?.Stop();
         _fade?.Stop();

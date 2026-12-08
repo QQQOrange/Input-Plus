@@ -58,13 +58,19 @@
                  Visibility="Collapsed"
                  IsHitTestVisible="False" />
 
-        <!-- 手势名称：圆角 16、白色描边、白字 24 号，尺寸和 WGestures 的 GestureLabelView 对齐 -->
+        <!-- 手势名称：**逐项照抄**上游 WGestures 2 的 GestureLabelView.xaml ——
+             圆角 16 / 白描边 2px / 底色 #55000000 / 内边距 24,14,24,16 / 白字 24 号。
+
+             ★ 没有 MinWidth / MinHeight：上游也没有，框的大小只由 Padding + 文字决定。
+             以前这里钉过 120×52，短名字（「上」「右」）的框会凭空宽一圈，跟上游对不上。
+
+             ★ 圆角写死 16，**真正生效的那一行在 code-behind 的 ApplyLabelLook**
+             （它会给 CornerRadius 赋值、覆盖这里的 XAML）。两边都写 16 是为了
+             设计器里看着就是对的；要改只改 ApplyLabelLook 的 LabelCornerRadius。 -->
         <Border x:Name="LabelBox"
                 Canvas.Left="0" Canvas.Top="0"
                 Padding="24,14,24,16"
-                MinWidth="120"
-                MinHeight="52"
-                CornerRadius="{DynamicResource Radius.All}"
+                CornerRadius="16"
                 Background="#55000000"
                 BorderBrush="#FFFFFFFF"
                 BorderThickness="2"
@@ -72,13 +78,16 @@
                 IsHitTestVisible="False">
             <!-- VerticalAlignment/HorizontalAlignment=Center 缺一不可：
                  Border 的子元素默认 Stretch，MinHeight 时文字会被顶到上边缘，
-                 看上去"没在方框正中间"。 -->
+                 看上去"没在方框正中间"。
+                 TextTrimming 照上游给上（上游配合固定宽度才起作用，这里框由内容撑开，
+                 实际不触发，留着是为了"逐项一致"这件事本身可核对）。 -->
             <TextBlock x:Name="LabelText"
                        Foreground="#FFFFFFFF"
                        FontSize="24"
                        FontFamily="Microsoft YaHei UI, Microsoft YaHei, Segoe UI"
                        TextAlignment="Center"
                        TextWrapping="NoWrap"
+                       TextTrimming="CharacterEllipsis"
                        HorizontalAlignment="Center"
                        VerticalAlignment="Center" />
         </Border>

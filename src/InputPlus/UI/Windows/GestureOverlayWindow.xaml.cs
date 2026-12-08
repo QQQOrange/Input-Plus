@@ -166,29 +166,28 @@ public sealed partial class GestureOverlayWindow : Window
     // ───────────────── 轨迹颜色（照 WGestures 2 的两色模型） ─────────────────
 
     /// <summary>
-    /// 「未识别」色：**只在"认不出来"收尾时**用（分键颜色不参与这一支）。
+    /// 「未识别」色，同时也是**起手 / 正在画**时的色 —— 这就是上游 WG2 的两色模型：
+    /// <c>PathColorNormal</c>（画的时候）/ <c>PathColorRecognized</c>（认出来之后）。
     ///
-    /// ★ 2026-12-04 晚（T6）：这一支以前还兼着"起手 / 正在画"，于是整笔轨迹
-    /// 都是出厂 19% 的黑 —— 用户报的"轨迹始终灰色、跟设置里配的颜色不一致"就是它。
-    /// 现在起手改用 <see cref="MainColor"/>，这里只剩"没认出来"这一种用法。
-    /// 分键颜色也从这里搬走了：分键色属于"轨迹色"那一层，不是"未识别色"的子集
-    /// （以前配了红色的分键色，那条红只会出现在"没认出来"那一帧上）。
+    /// ★ v1.7.112（用户 2026-12-08 要求"各个方面都跟上游一致"）：起手改回这一支。
+    /// 2026-12-04 晚的 T6 曾把起手挪到 <see cref="MainColor"/>（当时的原话是
+    /// "应从上手开始就使用用户设定的颜色"），但那与上游正好相反 —— 上游画的过程
+    /// 一直是淡淡的 <c>PathColorNormal</c>，**识别到那一刻**才换
+    /// <c>PathColorRecognized</c>（<c>A/T.cs:506</c> 的 <c>A_f3.A(c())</c>）。
+    /// 现在按上游分工：起手/滑动 = 这一支；认出来 = <see cref="MainColor"/>；
+    /// 没认出来 = 继续这一支（观感不变，但有「未识别」三个字说明原因）。
     /// </summary>
     private Color NormalColor()
         => Wg2Color.Parse(_opts.PathColorNormal, Colors.Black);
 
     /// <summary>
-    /// 主色：**起手、滑动、认出来之后**全程这一个色 —— 取「轨迹颜色 → 轨迹色」那一格，
+    /// 识别之后的色（上游 <c>PathColorRecognized</c>）：取「轨迹颜色 → 轨迹色」那一格，
     /// 分键颜色优先（见 <see cref="TrailColorFrom"/>）。
     ///
-    /// ★ 2026-12-04 晚（T6，用户第二次反馈）：原话是"轨迹颜色始终显示为灰色，与软件
-    /// 设置中配置的颜色不一致，应从上手开始就使用用户设定的颜色"。之前起手铺的是
-    /// <see cref="NormalColor"/>（19% 的黑），配置色只在松手结算那一拍由
-    /// <see cref="MarkRecognized"/> 生效 —— 那一拍紧接着就淡出，屏上几乎看不到。
-    ///
-    /// WG2 上游是两色模型：<c>PathColorNormal</c>（画的时候）/ <c>PathColorRecognized</c>
-    /// （认出来之后）。我们只把**起手**从前者挪到后者，收尾的"未识别灰"保留 ——
-    /// "没认出来"仍然有明确反馈，而正常路径上是用户自己挑的颜色。
+    /// ★ 2026-12-04 晚（T6）：当时起手就用这个色，理由是"配置的颜色只闪一帧看不见"。
+    /// ★ v1.7.112：起手退回 <see cref="NormalColor"/>，这一支只在**认出来之后**生效 ——
+    /// 与上游两色模型一致。识别到就换色这件事本身仍然保留，所以配置色依然看得见
+    /// （从识别那一刻到松手，长的手势有一整段）。
     /// </summary>
     private Color MainColor()
         => TrailColorFrom(_opts.PathColorRecognized, Color.FromRgb(0x59, 0x00, 0xFF));
@@ -267,30 +266,26 @@ public sealed partial class GestureOverlayWindow : Window
         _labelExecuted = executed;
         ApplyLabelLook(LabelBox, GestureLabelStyles.Current, executed);
 
-        /* 白字 + 黑晕：配置里的底色可能很淡（出厂 #00000030），
-         * 光靠底色在浅色窗口上会看不清白字，加一圈黑影兜住可读性。 */
+        /* 白字，**不加文字阴影** —— 上游 GestureLabelView 只给边框挂了投影，字是干净的白。
+         *
+         * 这里以前挂过一圈 BlurRadius=8 / Opacity=0.55 的黑晕，起因是"配置里的底色
+         * 可能很淡（出厂 #00000030），白字在浅色窗口上看不清"。那个问题现在已经在
+         * 渲染侧解决了：ApplyLabelLook 把底色 alpha 钳到不低于 #8C（55% 的黑），
+         * 白窗口上合成 #737373，白字对它是 4.74:1，本来就达标。留着文字阴影
+         * 只会让 24 号字看着发糊，还多一层软件渲染的 Effect。 */
         LabelText.Foreground = Brushes.White;
-        LabelText.Effect = new DropShadowEffect
-        {
-            Color = Colors.Black,
-            BlurRadius = 8,
-            ShadowDepth = 0,
-            Opacity = 0.55
-        };
-        LabelBox.Effect = new DropShadowEffect
-        {
-            Color = Colors.Black,
-            BlurRadius = 16,
-            ShadowDepth = 0,
-            Opacity = 0.45
-        };
+        /* 投影（8 / 0.5 / Direction -90）由 ApplyLabelLook 统一设，预览也吃同一份。 */
     }
 
+    /// <summary>名称框圆角：上游 <c>GestureLabelView.xaml</c> 里写死的 <c>CornerRadius="16"</c>。</summary>
+    internal const double LabelCornerRadius = 16;
+
     /// <summary>
-    /// 名称框的「配色」部分：底色 / 圆角 / 描边 / 描边粗细。
+    /// 名称框的「外观」：底色 / 圆角 / 描边 / 投影 —— 逐项照上游 <c>GestureLabelView.xaml</c>。
     ///
     /// 抽成静态方法是为了让「手势设置」页里的预览跟真正弹出来的框共用同一份算式 ——
-    /// 预览另写一遍的话，改完设置和真弹出来的样子迟早会对不上。
+    /// 预览另写一遍的话，改完设置和真弹出来的样子迟早会对不上（投影就漏改过一次：
+    /// 运行时早改成 8/0.5，预览的 XAML 里还挂着 16/0.45）。
     /// </summary>
     internal static void ApplyLabelLook(Border box, GestureLabelStyle style, bool executed)
     {
@@ -316,7 +311,14 @@ public sealed partial class GestureOverlayWindow : Window
         }
 
         box.Background = new SolidColorBrush(color);
-        box.CornerRadius = new CornerRadius(InputPlus.UI.ThemeMetrics.RadiusCard);
+
+        /* 圆角 16：上游 GestureLabelView.xaml 里写死的 CornerRadius="16"。
+         *
+         * ⚠ **不能走 ThemeMetrics.RadiusCard(12)**：那是全站卡片的圆角，名称框是
+         * 浮在桌面上的独立标记，两者不是一套规格 —— 而且这个赋值会覆盖 XAML 里的
+         * CornerRadius，所以只改 XAML 是没用的（v1.7.112 上一版就踩在这里）。
+         * 设置页预览也调这个方法，所以预览和真弹出来的框一定是同一个圆角。 */
+        box.CornerRadius = new CornerRadius(LabelCornerRadius);
 
         /* 描边是主线两侧各 BorderWidth 像素，而 WPF 的 BorderThickness 只往内量，
          * 所以画出来的粗细要乘 2 —— 和 WG2 的 LabelBorderWidth 是两套口径。 */
@@ -327,20 +329,35 @@ public sealed partial class GestureOverlayWindow : Window
         box.BorderBrush = border > 0
             ? new SolidColorBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF))
             : Brushes.Transparent;
+
+        /* 投影：上游 `DropShadowEffect Opacity="0.5" Direction="-90" ShadowDepth="0" BlurRadius="8"`。
+         * 放在这里而不是只给运行时窗口设，是为了让设置页预览也吃到同一份 ——
+         * 以前预览的 XAML 里各写了一份 BlurRadius=16 / Opacity=0.45，改一处另一处就漏。 */
+        box.Effect = new DropShadowEffect
+        {
+            Color = Colors.Black,
+            Direction = -90,
+            ShadowDepth = 0,
+            BlurRadius = 8,
+            Opacity = 0.5
+        };
     }
 
     // ───────────────── 起手 ─────────────────
 
     /// <summary>
-    /// 一次手势开始时调用：清干净上一笔，按配置铺好**主色**。
+    /// 一次手势开始时调用：清干净上一笔，按配置铺好**「正在画」的颜色**。
     ///
-    /// ★ 2026-12-04 晚（T6）：这里铺的色改了三轮，最终定在用户配的轨迹色：
-    ///   · T2 之前：铺「未识别」色（19% 的黑）→ 整笔轨迹都是灰的，白窗口上 1.56:1；
-    ///   · T2：改铺不透明蓝 <see cref="Wg2Color.PathColorDrawing"/>，理由是"看不见"；
-    ///   · T2 当晚：用户说"起手滑动阶段要的是灰色"，退回灰色 → **又回到"全程灰"**；
-    ///   · 现在：铺 <see cref="MainColor"/>（设置里那颗「轨迹色」，分键优先）。
-    /// 用户最新诉求是"从上手开始就使用我设定的颜色"，所以起手必须是配置色；
-    /// "没认出来"的反馈仍然保留 —— 结算时 <see cref="MarkUnrecognized"/> 会换成灰。
+    /// ★ v1.7.112：退回上游的两色模型 —— 起手铺 <see cref="NormalColor"/>（淡灰），
+    /// 认出来之后由 <see cref="MarkRecognized"/> 换成 <see cref="MainColor"/>。
+    ///
+    /// 这个色一共改过四轮，别再翻回去：
+    ///   · T2 之前：铺「未识别」色 → 整笔轨迹都是 19% 的黑，白窗口上 1.56:1；
+    ///   · T2：改铺不透明蓝，理由是"看不见"；
+    ///   · T2 当晚：用户说"起手滑动阶段要的是灰色"，退回灰色；
+    ///   · 2026-12-04 晚：改成"从上手就用我设定的颜色"（全程配置色）；
+    ///   · **现在**：用户要求与上游一致 → 起手/滑动灰、识别后配置色。
+    /// 前三轮的分歧都在"起手用什么色"，结论是上游那套：灰 → 识别变色。
     /// </summary>
     public void Begin(GestureOptions opts, string? button = null)
     {
@@ -354,7 +371,7 @@ public sealed partial class GestureOverlayWindow : Window
         _firstPaintPending = true;
         TimeoutDot.Visibility = Visibility.Collapsed;
         LabelBox.Visibility = Visibility.Collapsed;
-        ApplyPathColor(MainColor());
+        ApplyPathColor(NormalColor());
         ApplyLabelStyle(executed: false);
         LabelBox.Opacity = 1.0;
         LabelBox.BeginAnimation(OpacityProperty, null);
@@ -523,12 +540,11 @@ public sealed partial class GestureOverlayWindow : Window
     private Point ToCanvasPointOf(Point device) => ToCanvas(device.X, device.Y);
 
     /// <summary>
-    /// 认出来了：把三支笔刷成主色。
+    /// 认出来了：把三支笔刷成 <see cref="MainColor"/>（上游 <c>PathColorRecognized</c>）。
     ///
-    /// ★ T6 起这条基本是**幂等**的 —— 起手（<see cref="Begin"/>）铺的就已经是
-    /// <see cref="MainColor"/>，所以"认出来"不再有颜色跳变。保留这个方法是为了
-    /// 调用点（<c>GestureService.SettleOverlay</c>）语义完整：万一将来又要区分
-    /// "画的时候"与"认出来之后"，改这一处就够，不必再动服务层。
+    /// 对应上游 <c>A/T.cs:506</c> 的 <c>A_f3.A(gestureIntent != null ? c() : C())</c>：
+    /// 识别结果一出来就换色。v1.7.112 起起手铺的是灰（<see cref="NormalColor"/>），
+    /// 所以这里**会**有一次颜色跳变 —— 这正是上游的观感，不要当成 bug 再改回去。
     /// </summary>
     public void MarkRecognized() => ApplyPathColor(MainColor());
 
@@ -540,8 +556,9 @@ public sealed partial class GestureOverlayWindow : Window
     /// 以前 InputPlus 的未命中分支直接 <c>Clear + Hide</c> 同一拍，屏幕上连
     /// "变灰"的那一帧都没有，看起来就是"划完凭空消失"。
     ///
-    /// 这里只负责换色；什么时候收、怎么让那一帧真的画出去，由
-    /// <see cref="GestureService"/> 的未命中分支决定。
+    /// v1.7.112 起起手本来就是这一支的颜色，所以这里多数时候是**幂等**的；
+    /// 真正让人看出"没认出来"的，是紧接着写的「未识别」三个字
+    /// （上游没这条提示，是用户 v1.7.17 要求加的）。
     /// </summary>
     public void MarkUnrecognized() => ApplyPathColor(NormalColor());
 
@@ -635,26 +652,52 @@ public sealed partial class GestureOverlayWindow : Window
     }
 
     /// <summary>
-    /// 名称框淡出（WG2 的「执行后淡出」语义）：勾了 FadeOutExecuted → 停 100ms 后
-    /// 1ms 直接消失；没勾 → 停 250ms 再花 250ms 缓入淡出。
+    /// 名称框淡出的时长，照搬上游 <c>A/T.cs</c> 的两处：
+    ///
+    ///   · <c>:519</c>「识别并（立即）执行」→ <c>A(name, E()?100:250, E()?1:250, ..)</c>
+    ///   · <c>:540</c>「松手才执行」        → <c>A(name, E()?100:50,  E()?1:250, ..)</c>
+    ///
+    /// 展开成表（<c>E()</c> = FadeOutExecuted，出厂 <c>prefs.json</c> 里是 <c>True</c>）：
+    ///
+    ///   FadeOutExecuted | 立即执行        | 松手执行
+    ///   true（出厂）     | 停 100ms / 1ms  | 停 100ms / 1ms
+    ///   false           | 停 250ms / 250ms | 停 50ms / 250ms
+    ///
+    /// ⚠ 上游那两处**本身就不对称** —— 同一个开关，延迟一处写 250、另一处写 50。
+    /// 这里照抄、不"顺手统一"：一旦统一，用户关掉「执行后淡出」之后的行为
+    /// 就跟上游分叉了，而这正是本轮要对齐的东西。
+    ///
+    /// 抽成纯函数是为了让自检能直接钉住这四格 —— <see cref="FadeOutLabel"/> 是
+    /// 实例方法，得真建一个窗口才能调，自检里没法便宜地在那里数帧。
+    /// </summary>
+    internal static (int DelayMs, int DurationMs) FadeOutTiming(bool fadeOutExecuted, bool immediate = false)
+        => fadeOutExecuted ? (100, 1) : (immediate ? 250 : 50, 250);
+
+    /// <summary>
+    /// 名称框淡出（WG2 的「执行后淡出」语义），时长见 <see cref="FadeOutTiming"/>。
+    /// <paramref name="immediate"/> 为 true 表示这一笔是「识别即执行」，走 <c>:519</c> 那一档。
     /// 返回还需要多少毫秒才能彻底看不见（0 = 没有名称框，可以立刻清）。
     /// </summary>
-    public int FadeOutLabel()
+    public int FadeOutLabel(bool immediate = false)
     {
         if (LabelBox.Visibility != Visibility.Visible) return 0;
 
-        bool fast = _opts.FadeOutExecuted;
-        double delay = fast ? 100 : 250;
-        double duration = fast ? 1 : 250;
+        var (delay, duration) = FadeOutTiming(_opts.FadeOutExecuted, immediate);
 
+        /* 缓动两档都给 CubicEaseIn —— 上游 t.A(...) 的最后一个参数
+         * 无论哪一档都传 ScaleFuncs.CubicEaseIn，没有"快档就不缓动"这回事。
+         * 1ms 的动画上加缓动视觉上看不出来，但代码要跟上游同形，
+         * 免得以后有人对着两份实现猜"这里为什么不一样"。 */
         var fade = new DoubleAnimation(1.0, 0.0, new Duration(TimeSpan.FromMilliseconds(duration)))
         {
-            BeginTime = TimeSpan.FromMilliseconds(delay)
+            BeginTime = TimeSpan.FromMilliseconds(delay),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }
         };
-        if (!fast)
-            fade.EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn };
         LabelBox.BeginAnimation(OpacityProperty, fade);
-        return (int)Math.Ceiling(delay + duration) + 30;
+
+        /* delay / duration 都是整毫秒，直接相加；30ms 是留给最后一帧合成的余量
+         * （动画结束到 Opacity 真正落地之间还隔一次 compositor 提交）。 */
+        return delay + duration + 30;
     }
 
     /// <summary>只收起名称框，保留正在画的轨迹（实时预览换名时用）。</summary>

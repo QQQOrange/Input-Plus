@@ -5,16 +5,20 @@ using InputPlus.UI;
 namespace InputPlus;
 
 /// <summary>
-/// 自检：「没松手之前，这一笔不许自己消失」（v1.7.11）。
+/// 自检：「跟踪中，这一笔不许自己消失」。
 ///
-/// 这条规则有三半：
-///   ① 覆盖层在**跟踪中**不许被排期收起 —— 靠 `HideOverlay`/`OnOverlayGuard` 里的
-///      `IsTracking` 与 `_immediateHoldVk` 两道闸；
-///   ② 「立即执行」之后手指还按着时，画面留到松手才按 FadeOutExecuted 收；
-///   ③ 唯一的例外：按住超过 8 秒（多半是抬手丢了）由看门狗收掉。
+/// 规则（v1.7.112 之后的最终形态）只有两条：
+///   ① 覆盖层在**跟踪中**不许被排期收起 —— 靠 `HideOverlay` / `OnOverlayGuard`
+///      里的 `IsTracking` 闸；
+///   ② 唯一的例外：停手满 8 秒（多半是抬手丢了）由看门狗收掉，而且必须
+///      「变灰 + 提示 → 停一下 → 才收」，不能同帧硬清。
 ///
-/// 前两条要真窗口才能验，这里钉的是**规则本身**（③ 的口径 + 常量），
-/// 免得以后有人把 8 秒改成"多久没动"那种各算各的写法。
+/// ⚠ v1.7.112 删掉了原来的第 ②③ 条 ——「立即执行之后手指还按着也不许收」
+/// （v1.7.11 加，v1.7.101 又给它补了 8 秒超时提示）。上游 <c>A/T.cs:497-527</c>
+/// 是**识别到就结算画面、不等松手**，用户 2026-12-08 明确要求与上游一致。
+/// 配套的 `_immediateHoldVk` / `CompleteImmediateHold` / `ExpireImmediateHold` /
+/// `ImmediateHoldExpired` 已整体删除，这里的用例只保留还成立的部分。
+/// 抬起照旧要吞（`_swallowUpVk`）—— 那是"配对 MouseUp"的问题，跟画面留多久无关。
 ///
 /// ── v1.7.101：用户第四次报"按键没松，轨迹提前消失" ─────────────────────
 ///
@@ -27,14 +31,8 @@ namespace InputPlus;
 /// 从 `Begin` 到 `ResetActive` 恒为 830~1040ms，与笔画长短无关 —— 那个 800ms
 /// 就是已经删掉的 `HealStuckButton`：它拿 `GetAsyncKeyState` 判"键还按着吗"，
 /// 而这一笔的**按下正是被我们吞掉的**，查询永远返回 0，于是每一笔都在第 800ms
-/// 被判成"抬手丢了"硬收。同一段还顺手清掉 `_swallowUpVk`（把"立即执行等松手"拆了）
-/// 并补发一次点击（按住不放反而凭空点一下）。
-///
-/// 现在这段自检钉四件事：
-///   · 那个 `GetAsyncKeyState` 自愈不许回来；
-///   · 8 秒到点必须是「变灰 + 提示 → 停一下 → 才收」，不是同帧硬清；
-///   · `ResetActive` 得留一条"只收状态、不擦屏"的路给上面那条用；
-///   · 「立即执行」那一支与普通笔画共用同一套时序。
+/// 被判成"抬手丢了"硬收。同一段还顺手清掉 `_swallowUpVk`
+/// （把"立即执行等松手"拆了）并补发一次点击（按住不放反而凭空点一下）。
 /// </summary>
 public static partial class SelfTest
 {
@@ -63,22 +61,9 @@ public static partial class SelfTest
         TestGestureStuckHealGone();
     }
 
-    /// <summary>「立即执行」那一支的 8 秒判据（v1.7.101 抽成纯函数）。</summary>
+    /// <summary>超时那一屏的观感：变灰 + 「手势超时」→ 停一下 → 才收。</summary>
     private static void TestGestureHoldExpiryUx()
     {
-        long t0 = 2_000_000;
-        CheckEqual("立即执行：刚执行完不算超时",
-            GestureService.ImmediateHoldExpired(t0, t0), false);
-        CheckEqual("立即执行：正好 8 秒仍不算超时",
-            GestureService.ImmediateHoldExpired(t0 + 8000, t0), false);
-        CheckEqual("立即执行：超过 8 秒算超时",
-            GestureService.ImmediateHoldExpired(t0 + 8001, t0), true);
-        /* ★ 两个字段可能被单独清掉（HideOverlay(0)/BeginStrokeVisual），
-         * 留下「有 vk、没有时间戳」的一拍。这一刻绝不能判超时 ——
-         * 否则看门狗 100ms 内就把刚执行完的那一屏收掉。 */
-        CheckEqual("立即执行：时间戳是 0（残留的半拍）不判超时",
-            GestureService.ImmediateHoldExpired(t0, 0), false);
-
         /* 「变灰 + 提示」要真的停留：0 就是同帧硬清（WPF 只提交最终状态），
          * 用户看到的还是"凭空消失"。上限 1 秒，免得一条作废的轨迹赖在屏上。 */
         int linger = GestureService.HoldTimeoutLingerMs;
@@ -94,9 +79,10 @@ public static partial class SelfTest
         Check("手势服务：8 秒收尾统一走 ExpireStrokeOnHold", expire != null);
         Check("手势服务：「变灰 + 提示」入口存在", typeof(GestureService).GetMethod("ShowHoldTimeout",
             BindingFlags.Instance | BindingFlags.NonPublic) != null);
-        Check("手势服务：「立即执行」也有同一套超时收尾",
-            typeof(GestureService).GetMethod("ExpireImmediateHold",
-                BindingFlags.Instance | BindingFlags.NonPublic) != null);
+
+        /* v1.7.112：这里原来还有一条「「立即执行」也有同一套超时收尾」
+         * （断言 ExpireImmediateHold 存在）—— 那套机制已整体删除，断言跟着删。
+         * 留着它会逼着以后的人把死方法加回来。 */
 
         var reset = typeof(GestureService).GetMethod("ResetActive",
             BindingFlags.Instance | BindingFlags.NonPublic);

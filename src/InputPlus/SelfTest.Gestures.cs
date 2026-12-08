@@ -1160,8 +1160,8 @@ public static partial class SelfTest
          * "没认出来"和"根本没触发" —— 画完凭空消失，只能猜。现在两条断言反过来：
          * 入口必须在，停留时长必须够看清（旧实现 120ms，用户说"闪一下就没了"）。
          *
-         * 2026-12-03：用户反馈"变灰后停留太久"，500 → 250（与命中后名称停留
-         * HitLabelLingerMs 对称，上游 WG2 对未命中是 0 停留）。所以上限收到 300 ——
+         * 2026-12-03：用户反馈"变灰后停留太久"，500 → 250（与命中后名称消失
+         * 的 250ms 那一档对称；上游 WG2 对未命中是 0 停留）。所以上限收到 300 ——
          * 再改回 500 会红，这正是要盯的回归。 */
         Check("覆盖层有「未识别」文案入口（轨迹 + 文字一起变灰）",
             typeof(InputPlus.UI.Windows.GestureOverlayWindow).GetMethod("ShowUnrecognized") != null);
@@ -1188,18 +1188,16 @@ public static partial class SelfTest
             Check("未识别：覆盖层能画出「未识别」", false, ex.GetType().Name + ": " + ex.Message);
         }
 
-        /* ---- 起手就必须是「用户配的那个色」（2026-12-04 晚 T6）----
+        /* ---- 轨迹两色模型：起手/滑动 = PathColorNormal，认出来 = PathColorRecognized ----
          *
-         * 用户原话：「轨迹颜色始终显示为灰色，与软件设置中配置的颜色不一致，
-         * 应从上手开始就使用用户设定的颜色，而非仅在识别完成后才变色」。
+         * 上游 WGestures 2 就是这么分工的：淡灰（出厂 #00000030）画的时候用，
+         * 识别结果一出来由 `A/T.cs:506` 的 `A_f3.A(c())` 换成 PathColorRecognized
+         * （出厂 #FF5900FF 紫）。
          *
-         * 这条全程灰的病根有两处，两处都在同一句话里：
-         *   1. `Begin()` 铺的是「未识别」色（出厂 #00000030 = 19% 的黑）→ 起手到收笔全灰；
-         *   2. 用户配的「轨迹色」（PathColorRecognized）只在 `SettleOverlay` 里
-         *      由 `MarkRecognized()` 生效一次，紧接着轨迹就淡出，屏上几乎看不到；
-         *      分键颜色更糟 —— 它挂在「未识别」色上，配了红也只出现在"没认出来"那一帧。
-         * 现在：起手 → 滑动 → 认出后 = `MainColor()`（轨迹色，分键优先）；
-         *      只有"认不出来"才换回灰色。四件事分别钉住。 */
+         * ★ v1.7.112（用户 2026-12-08："各个方面都跟上游一致"）：这组断言整体反转。
+         * 2026-12-04 晚的 T6 当时把起手改成了配置色（用户原话是"应从上手开始就使用
+         * 用户设定的颜色"），与上游正相反；现在起手必须是**灰**，认出之后才变色。
+         * 别再照着 T6 的注释把它改回去 —— 那一版的理由已经被这条新要求覆盖了。 */
         try
         {
             var beginOverlay = new InputPlus.UI.Windows.GestureOverlayWindow();
@@ -1209,40 +1207,44 @@ public static partial class SelfTest
             var mainColor = Wg2Color.Parse(beginOpts.PathColorRecognized, System.Windows.Media.Colors.Black);
             var normalColor = Wg2Color.Parse(beginOpts.PathColorNormal, System.Windows.Media.Colors.Black);
             byte expectedA = (byte)Math.Clamp(
-                Math.Round(mainColor.A * 1.0 * Math.Clamp(beginOpts.TrailOpacity, 0.05, 1.0)), 0, 255);
+                Math.Round(normalColor.A * 1.0 * Math.Clamp(beginOpts.TrailOpacity, 0.05, 1.0)), 0, 255);
 
-            Check("起手：用的是配置的「轨迹色」RGB（不再是灰的）",
-                beginColor.R == mainColor.R && beginColor.G == mainColor.G && beginColor.B == mainColor.B,
-                $"{beginColor} vs 配置 {mainColor}");
-            Check("起手：不再是「未识别」那个 19% 的灰",
-                !(beginColor.R == normalColor.R && beginColor.G == normalColor.G && beginColor.B == normalColor.B),
-                $"{beginColor} vs 未识别 {normalColor}");
-            Check("起手：alpha = 轨迹色 alpha × 轨迹透明度",
+            Check("起手：用的是「正在画」的色（上游 PathColorNormal）",
+                beginColor.R == normalColor.R && beginColor.G == normalColor.G && beginColor.B == normalColor.B,
+                $"{beginColor} vs PathColorNormal {normalColor}");
+            Check("起手：还不是配置的「轨迹色」（那要等认出来才换）",
+                !(beginColor.R == mainColor.R && beginColor.G == mainColor.G && beginColor.B == mainColor.B),
+                $"{beginColor} vs 轨迹色 {mainColor}");
+            Check("起手：alpha = PathColorNormal 的 alpha × 轨迹透明度",
                 beginColor.A == expectedA, $"A=0x{beginColor.A:X2} 期望 0x{expectedA:X2}");
 
-            /* 换个用户自己挑的红，起手必须立刻变成那个红 —— 这才是"与设置一致"。 */
+            /* 认出来之后必须换成用户配的色 —— 设置里的颜色得真的用上。
+             * 换个正红来验，免得跟出厂那个紫撞在一起看不出差别。 */
             beginOpts.PathColorRecognized = "#FF0000FF";
             beginOverlay.Begin(beginOpts);
+            beginOverlay.MarkRecognized();
             var userRed = beginOverlay.TrailColorForTest;
-            Check("起手：用户把轨迹色改成正红，起手就是正红",
+            Check("认出之后：换成配置的轨迹色（正红）",
                 userRed.R == 0xFF && userRed.G == 0 && userRed.B == 0, userRed.ToString());
 
-            /* 分键颜色必须也落在起手上（它以前只影响"未识别"那一帧）。 */
+            /* 分键颜色属于「轨迹色」那一层，所以也只在认出来之后生效。 */
             beginOpts.ButtonTrailColors["right"] = "#00FF00";
             beginOverlay.Begin(beginOpts, "right");
+            beginOverlay.MarkRecognized();
             var byButton = beginOverlay.TrailColorForTest;
-            Check("起手：分键颜色在起手就生效（右键 = 绿）",
+            Check("认出之后：分键颜色生效（右键 = 绿）",
                 byButton.R == 0 && byButton.G == 0xFF && byButton.B == 0, byButton.ToString());
             beginOverlay.Begin(beginOpts, "middle");
+            beginOverlay.MarkRecognized();
             var noButton = beginOverlay.TrailColorForTest;
-            Check("起手：没配的键回落到全局轨迹色（中键 = 红，不是分键的绿）",
+            Check("认出之后：没配的键回落到全局轨迹色（中键 = 红，不是分键的绿）",
                 noButton.R == 0xFF && noButton.G == 0 && noButton.B == 0, noButton.ToString());
 
             Check("起手：仍然没有「正在画」单独配色的入口（DrawingColor 已删）",
                 typeof(InputPlus.UI.Windows.GestureOverlayWindow).GetMethod("DrawingColor",
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic) == null);
 
-            /* 反方向也要钉：未识别收尾必须换回灰，不能被分键的绿带跑。 */
+            /* 反方向也要钉：未识别收尾必须回到灰，不能被分键的绿带跑。 */
             beginOverlay.MarkUnrecognized();
             var unrecognized = beginOverlay.TrailColorForTest;
             Check("未识别收尾：即使配了分键色，也换回灰（R=G=B）",
@@ -1251,7 +1253,7 @@ public static partial class SelfTest
         }
         catch (Exception ex)
         {
-            Check("起手：覆盖层能画出配置色的轨迹", false, ex.GetType().Name + ": " + ex.Message);
+            Check("起手：覆盖层能画出两色模型的轨迹", false, ex.GetType().Name + ": " + ex.Message);
         }
 
         /* ---- 轨迹颜色必须以**配置**为准（T5）----
@@ -1318,8 +1320,11 @@ public static partial class SelfTest
                 /* 第 2 步：渲染（存盘对但画不对 = 渲染 bug）。两步分开报，才能定位。 */
                 var trailOverlay = new InputPlus.UI.Windows.GestureOverlayWindow();
                 trailOverlay.Begin(reloaded.GestureOptions, "right");
+                /* v1.7.112：起手铺的是灰（上游 PathColorNormal），配置色要等认出来。
+                 * 这里必须显式走一步 MarkRecognized，否则量到的是灰。 */
+                trailOverlay.MarkRecognized();
                 var drawn = trailOverlay.TrailColorForTest;
-                Check("轨迹色渲染：Begin 之后主线 RGB = 配置的正红",
+                Check("轨迹色渲染：认出来之后主线 RGB = 配置的正红",
                     drawn.R == 0xFF && drawn.G == 0 && drawn.B == 0, drawn.ToString());
                 Check("轨迹色渲染：主线不透明度 = 配置 alpha × 轨迹透明度（100% → 255）",
                     drawn.A == 0xFF, "A=0x" + drawn.A.ToString("X2"));
@@ -1329,10 +1334,12 @@ public static partial class SelfTest
                 reloaded.GestureOptions.ButtonTrailColors["right"] = "#808080";
                 var buttonOverlay = new InputPlus.UI.Windows.GestureOverlayWindow();
                 buttonOverlay.Begin(reloaded.GestureOptions, "right");
+                buttonOverlay.MarkRecognized();
                 var masked = buttonOverlay.TrailColorForTest;
                 Check("轨迹色遮蔽：配了分键色时**分键色赢**（右=#808080）",
                     masked.R == 0x80 && masked.G == 0x80 && masked.B == 0x80, masked.ToString());
                 buttonOverlay.Begin(reloaded.GestureOptions, "middle");
+                buttonOverlay.MarkRecognized();
                 var fallback = buttonOverlay.TrailColorForTest;
                 Check("轨迹色遮蔽：没配的键回落到全局「轨迹色」（正红，不是分键的灰）",
                     fallback.R == 0xFF && fallback.G == 0 && fallback.B == 0, fallback.ToString());
@@ -1373,10 +1380,48 @@ public static partial class SelfTest
             typeof(InputPlus.UI.Windows.GestureOverlayWindow).GetMethod("CancelPendingHide") != null);
 
         /* 命中的手势是"命令已经发出去了"，用户要的是动作，不是名字。
-         * 规则（用户原话）：勾了「识别手势立即执行」的，生效那一刻就消失；
-         * 没勾的，画的过程中方框跟着预览，松手结算执行时立刻消失。
-         * 两种情况都不留尾巴 —— 所以常量必须是 0。 */
-        CheckEqual("命中后名称停留 250 毫秒（WG2 的标签停留值）", GestureService.HitLabelLingerMs, 250);
+         *
+         * 收尾时长**不再有任何"停留 X 毫秒"的常量** —— 完全由覆盖层的
+         * FadeOutTiming 按上游 A/T.cs 的两处决定（出厂 FadeOutExecuted=true）：
+         *   · :519「识别即执行」→ 勾：停 100ms / 1ms；不勾：停 250ms / 250ms
+         *   · :540「松手才执行」→ 勾：停 100ms / 1ms；不勾：停  50ms / 250ms
+         *
+         * ⚠ 上游那两处**本身就是不对称的**（同一个开关，延迟写成 250 和 50）。
+         * 这四条断言就是在钉"我们照抄了这份不对称"，谁要是"顺手统一"就会红。
+         *
+         * 以前这里钉过一个 GestureService.HitLabelLingerMs = 250，但那是个**死常量**：
+         * SettleOverlay 走 HideOverlayFading()（内部只 HoldOverlay(600) 兜底），
+         * 从头到尾没读过它。断言等于在给一个没人用的数字打包票，而真实行为
+         * （100ms/1ms）反而没人测。 */
+        var fadeExec = InputPlus.UI.Windows.GestureOverlayWindow.FadeOutTiming(true);
+        CheckEqual("执行后淡出（立即执行）：停 100ms（A/T.cs:519 的 E()?100）", fadeExec.DelayMs, 100);
+        CheckEqual("执行后淡出（立即执行）：1ms 内消失（:519 的 E()?1）", fadeExec.DurationMs, 1);
+        var fadeExecOnRelease = InputPlus.UI.Windows.GestureOverlayWindow.FadeOutTiming(true, immediate: false);
+        CheckEqual("执行后淡出（松手执行）：停 100ms（:540 的 E()?100）", fadeExecOnRelease.DelayMs, 100);
+        CheckEqual("执行后淡出（松手执行）：1ms 内消失（:540 的 E()?1）", fadeExecOnRelease.DurationMs, 1);
+
+        var fadeSlowImmediate = InputPlus.UI.Windows.GestureOverlayWindow.FadeOutTiming(false, immediate: true);
+        CheckEqual("关掉执行后淡出（立即执行）：停 250ms（:519 的 250）", fadeSlowImmediate.DelayMs, 250);
+        CheckEqual("关掉执行后淡出（立即执行）：再花 250ms 淡完", fadeSlowImmediate.DurationMs, 250);
+
+        var fadeSlowOnRelease = InputPlus.UI.Windows.GestureOverlayWindow.FadeOutTiming(false, immediate: false);
+        CheckEqual("关掉执行后淡出（松手执行）：停 50ms（:540 的 50，上游就是不对称）",
+            fadeSlowOnRelease.DelayMs, 50);
+        CheckEqual("关掉执行后淡出（松手执行）：再花 250ms 淡完", fadeSlowOnRelease.DurationMs, 250);
+
+        try
+        {
+            var fadeOverlay = new InputPlus.UI.Windows.GestureOverlayWindow();
+            CheckEqual("没有名称框时不用等，可以立刻清", fadeOverlay.FadeOutLabel(), 0);
+            fadeOverlay.ShowLabel("右", 200, 200);
+            CheckEqual("有名称框：按 FadeOutExecuted=true 排期（100+1，另加 30ms 余量）",
+                fadeOverlay.FadeOutLabel(), 101 + 30);
+            try { fadeOverlay.Close(); } catch { }
+        }
+        catch (Exception ex)
+        {
+            Check("覆盖层能排出名称框淡出", false, ex.GetType().Name + ": " + ex.Message);
+        }
 
         /* ---- 轨迹几何：20px 采样（WG2 的绘制口径 C_f=20f）/ ≤128 点 1 轮切角 / 立刻清空 ----
          * 采样距离在 2026-11-24 改过两轮：20 → 8 → **回到 20**。

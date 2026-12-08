@@ -857,3 +857,65 @@ refr_strength / refr_band / chroma / highlight / shadow_strength），以及几�
 - 边缘类：`tbl_fill 0` 2.38、`light1 0` 3.46、`lens 关` 3.44（最大差 19~28）—— 只在边缘带，平均值天然小。
 - 三档两两 1.2~1.5 —— 见 D14-02 的代价。
 - `--glass-diag` rc=0，换参数中心像素会变。
+
+## D15 手势全量对齐上游 WGestures 2（v1.7.112，2026-12-08）
+
+用户的指令只有一句：「各个方面我都想跟上游项目一致，好好修一修。」
+所以这一轮不是"修某个 bug"，是拿上游当基准逐项对照、凡不一致就按上游改 ——
+只有那些**用户自己提过要求**的增强例外（逐条问过，一项保留、三项撤回）。
+
+基准统一取 `full/Resources/prefs.json` + 反编译源码，**不看反编译出来的字段初值**
+（v1.7.7 的教训：`FadeOutExecuted` 字段初值 false，出厂 prefs 是 true）。
+
+### D15-01 名称框外观逐项对照 GestureLabelView.xaml
+- **决定**：`CornerRadius` 12 → **16**；投影 `BlurRadius 16 / Opacity 0.45` →
+  **`BlurRadius 8 / Opacity 0.5 / Direction -90 / ShadowDepth 0`**；去掉 `LabelText` 上那圈黑晕；
+  补 `TextTrimming="CharacterEllipsis"`；删 `MinWidth=120 / MinHeight=52`。
+- **理由**：上游 `GestureLabelView.xaml` 就是这组数。`MinWidth/MinHeight` 是纯增量 ——
+  上游没有，短名字（「上」「右」）的框在我们这儿会凭空宽一圈。
+- **⚠ 踩坑**：`ApplyLabelLook` 里有一行 `box.CornerRadius = new CornerRadius(ThemeMetrics.RadiusCard)`，
+  **运行时会覆盖 XAML** —— 只改 XAML 等于没改（这一版第一遍就白改了）。
+  现在圆角取 `GestureOverlayWindow.LabelCornerRadius = 16`，投影也搬进 `ApplyLabelLook`，
+  于是设置页预览和真弹出来的框共用同一份，不可能再对不上。
+- **代价**：名称框比之前小一圈（没有最小尺寸了），圆角比全站卡片大 4px。
+
+### D15-02 淡出四格逐一对齐 A/T.cs:519 与 :540
+- **决定**：`FadeOutTiming(exec, immediate)` 四格 ——
+  `exec=true → (100,1)`（两路相同）；`exec=false → 立即执行 (250,250)、松手执行 (50,250)`。
+- **理由**：上游**两处本来就写得不对称**：同一个开关，延迟一处 250、另一处 50。
+  照抄这份不对称，才能说"开关一关，行为也跟上游一样"；"顺手统一"反而会分叉。
+- **代价**：多一个 `immediate` 参数，从 `SettleOverlay` 透传到 `HideOverlayFading` 再到 `FadeOutLabel`。
+
+### D15-03 删掉「立即执行后按住不收」整套机制（推翻 v1.7.11）
+- **决定**：删 `_immediateHoldVk` / `_immediateHoldGesture` / `_immediateHoldX,Y` / `_immediateHoldAt`、
+  `CompleteImmediateHold`、`ExpireImmediateHold`、`ImmediateHoldExpired`、`HideOverlay` 的受理门、
+  `OnOverlayGuard` 里那一支。`ImmediateHit` 改成执行完就地 `SettleOverlay(immediate: true)`。
+- **理由**：上游 `A/T.cs:497-527` 识别到就结算，不等松手。用户 2026-12-08 明确选了"跟上游一致"。
+- **⚠ 必须保留的两样**：
+  · `_swallowUpVk` —— 抬起必须吞，否则前台收到一个没有配对的 MouseUp（这是"配对"问题，与画面无关）；
+  · `GestureHoldLimitMs = 8000` —— 但它现在只对**还在跟踪**的笔画生效（停手 8 秒 = 抬手丢了）。
+- **代价**：按住不放时画面会先走完淡出（默认 100ms 后就没了），v1.7.11 那个诉求回到原点。
+  用户是在知道这条历史的前提下重新选的。
+
+### D15-04 轨迹两色模型退回上游（推翻 2026-12-04 晚的 T6）
+- **决定**：`Begin` 铺 `NormalColor()`（PathColorNormal，出厂 #00000030 灰），
+  `MarkRecognized()` 才换 `MainColor()`（PathColorRecognized，分键优先）。
+- **理由**：上游 `A/T.cs:506` 的 `A_f3.A(gestureIntent != null ? c() : C())` 就是这个分工。
+  T6 当时把起手挪到配置色，理由是"配置的颜色只闪一帧看不见" —— 而它只闪一帧，
+  **正是因为**当时也只在结算那一拍才变色。现在识别到就换，长手势有一整段是配置色。
+- **代价**：起手是 19% 的黑，白窗口上对比度低；这就是上游的观感，别再当 bug 修。
+
+### D15-05 保留「未识别」提示（四项里唯一没退的）
+- **决定**：起手灰 → 没认出来还是灰 + 「未识别」250ms 后收起。上游是"同帧透明、一个字不留"。
+- **理由**：用户 v1.7.17 明确要求过 —— v1.7.8 按上游删干净之后，他分不清"没认出来"和"根本没触发"。
+  2026-12-08 的确认里他也选了保留。
+- **代价**：未命中路径与上游不一致（多 250ms 的灰 + 三个字）。这是**唯一**一处主动保留的偏离，
+  以后做对照表时别再当成"待修"。
+
+### D15-06 删掉 `HitLabelLingerMs` 这个死常量
+- **决定**：删 `GestureService.HitLabelLingerMs = 250`；自检改成断言 `FadeOutTiming` 四格
+  + 真建一个覆盖层问一次 `FadeOutLabel()` 的返回值。
+- **理由**：它从来没被 `SettleOverlay` 读过（那条路走 `HideOverlayFading` → `HoldOverlay(600)`），
+  而自检一直在给它打包票。结果是"真实行为（100/1）一条断言没有，没人用的数字倒有断言"。
+- **代价**：自检少 1 条、多 10 条（四格 + 实例返回值）。
+
