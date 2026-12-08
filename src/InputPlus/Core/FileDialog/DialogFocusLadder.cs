@@ -16,8 +16,9 @@ namespace InputPlus.Core.FileDialog;
 /// 这两件事会分家：浮层是对话框的 owned window 时，SetForegroundWindow 往往只把激活
 /// 带到 owner 链上，`GetForegroundWindow()` 返回浮层，键盘焦点却仍留在对话框线程的
 /// 输入队列里 —— 用户看到的就是"前台明明是这个搜索栏，打出来的字全进了下面的文件名框"。
-/// 所以每一级都要额外做 `SetFocus`（必要时先 AttachThreadInput），并用
-/// `GetGUIThreadInfo(本线程).hwndFocus` 复核：焦点真在浮层上，这一级才算成功。
+/// 所以每一级都要把三件事一起做（前台窗口 / 线程激活窗口 / 输入队列焦点），
+/// 再复核**两个条件**：前台窗口属于本线程 + 本线程的 `hwndFocus` 是浮层。
+/// 两个都成立，键才会真的落在这里；少任何一个都是"看起来成功、字进了对话框"。
 /// </summary>
 internal static class DialogFocusLadder
 {
@@ -152,6 +153,18 @@ internal static class DialogFocusLadder
     {
         if (barHwnd == 0) return false;
         uint tid = DialogNative.GetCurrentThreadId();
+
+        /* **两个条件缺一不可**：
+         *   ① 前台窗口属于本线程 —— 决定"键盘被送进哪个输入队列"；
+         *   ② 本队列的 hwndFocus 是浮层 —— 决定"队列里谁收键"。
+         *
+         * 只查 ② 会重犯同一个错：`SetFocus` 只改**本队列**，队列本身不在前台时
+         * hwndFocus 明明是我们、键盘却全归前台线程 —— 又是一个"假成功"。
+         * 这正是用户报的现象，所以判据必须两头都成立。 */
+        nint fg = DialogNative.GetForegroundWindow();
+        if (fg == 0) return false;
+        if (DialogNative.GetWindowThreadProcessId(fg, out _) != tid) return false;
+
         nint focus = DialogNative.FocusOfThread(tid);
         if (focus == 0) return false;
         if (focus == barHwnd) return true;

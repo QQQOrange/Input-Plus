@@ -144,6 +144,17 @@ FocusEdit → Ctrl+A → ClipboardPaster.TryPaste(path)（内部备份/还原+�
 所以每一级都必须补 `SetFocus` 并用 `GetGUIThreadInfo(本线程).hwndFocus` 复核，
 焦点不在浮层这一级就不算成功。
 
+**还不够**（1.7.109）：`SetFocus` 只改"本队列里谁收键"，改不了"键盘送到哪个队列"。
+判据必须是两条同时成立：
+
+| 条件 | 判据 | 管什么 |
+| --- | --- | --- |
+| ① | `GetForegroundWindow()` 的线程 == 本线程 | 键盘被送进**哪个**输入队列 |
+| ② | `GetGUIThreadInfo(本线程).hwndFocus` 是浮层 | 队列里**谁**收键 |
+
+只查 ② 会在"`SetForegroundWindow` 被前台锁挡住、但 `SetFocus` 照旧成功"时误判成功 ——
+那正是用户看到的现象。缺任何一条都继续降级。
+
 | 级 | 动作 | 结果 |
 | --- | --- | --- |
 | 1 | `SetForegroundWindow` + `SetActiveWindow` + `SetFocus`(浮层)，10ms × 8 拍轮询复核焦点 | Foreground |
@@ -155,6 +166,10 @@ FocusEdit → Ctrl+A → ClipboardPaster.TryPaste(path)（内部备份/还原+�
 抢到之后还有一层**焦点看守**（`ArmFocusGuard`，120ms × 8 拍 ≈ 1 秒）：对话框常在显示后
 把自己的输入框重新设成焦点，把刚抢到的顶回去。看守发现焦点被顶走 → 前两拍重抢一次 →
 仍不行就转第 4 级直通。用户一开始打字（输入框非空）立即停手。
+
+**抢了要还**：`HideBar()` 里若这次确实抢过键盘，会用 `SetForegroundWindow(_dialog)`
+把前台还给对话框（1.7.109）。不还的话，按 Esc 关掉浮层后前台会落到 z 序里的下一个窗口
+（实测有时直接是 0），用户接着在对话框里打字就打给了别人。
 
 
 ## 6. 配置（AppSettings.FileDialogBar）

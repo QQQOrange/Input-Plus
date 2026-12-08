@@ -1006,6 +1006,16 @@ public partial class FileDialogBarWindow : Window
 
         if (IsVisible) Hide();
 
+        /* 抢过键盘就要**还回去**：Hide() 之后如果不管，前台会落到 z 序里的下一个窗口
+         * （实测有时直接变成 0），用户按 Esc 关掉浮层、接着在对话框里打字就打给了别人。
+         * 还回对话框即可 —— 它自己队列里的 hwndFocus 仍在「文件名」框上，
+         * 前台一回去，键盘自然落回原处。 */
+        if (_keyboardTaken && _dialog != 0)
+        {
+            try { DialogNative.SetForegroundWindow(_dialog); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "隐藏浮层后把前台还给对话框"); }
+        }
+
         nint hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != 0) DialogNative.SetWindowLongPtr(hwnd, DialogNative.GWLP_HWNDPARENT, 0);
         _dialog = 0;
