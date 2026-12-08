@@ -756,6 +756,15 @@ public sealed class FileDialogBarService : IDisposable
         }
     }
 
+    /// <summary>
+    /// 回填成功之后**要不要留着浮层**：对话框还活着就留。
+    ///
+    /// 抽成一个纯函数只为一件事：让自检能盯住这条语义。以前这里是写死的
+    /// <c>HideBar("回填成功")</c>，谁改回去都看不出毛病，只能等用户报
+    /// 「用一次就消失」再回头查一遍（见 <see cref="AfterSubmit"/> 的现场记录）。
+    /// </summary>
+    internal static bool KeepBarAfterSubmit(bool dialogAlive) => dialogAlive;
+
     private void AfterSubmit(DialogWindowInfo info, DialogSelection item, BackfillOutcome outcome)
     {
         if (_disposed) return;
@@ -763,7 +772,34 @@ public sealed class FileDialogBarService : IDisposable
         if (outcome.Success)
         {
             CoreLog.Info($"[文件对话框] 回填成功 route={outcome.Route} path=\"{item.Path}\" —— {outcome.Detail}");
-            HideBar("回填成功");
+
+            /* ★ 1.7.111：写入成功**不再收起浮层**（以前是无条件 HideBar("回填成功")）。
+             *
+             * 现场（用户 2026-12-08）：「浮条使用一次之后它要消失了，除非我把文件名的
+             * 这个编辑框点击一下，它才会再次弹出来。」
+             * 原因是回填正好发生在"对话框就是前台"的时刻：收起之后既不会有新的
+             * EVENT_SYSTEM_FOREGROUND，也没有别的触发器，于是浮层再也不会自己回来；
+             * 用户点一下对话框里的编辑框，恰好凑出一个前台事件，它才跟着弹回来。
+             *
+             * 现在与 <see cref="AfterNavigate"/> 对齐：**只有对话框真的没了才收**。
+             * 对话框还在，这条搜索栏就还有用（再挑一个文件、看一眼写进去的是哪个），留着。 */
+            if (!KeepBarAfterSubmit(DialogNative.IsWindow(info.Hwnd)))
+            {
+                HideBar("回填成功，对话框已关闭");
+                return;
+            }
+
+            if (_bar is { IsOpen: true })
+            {
+                /* 键盘还给对话框：浮层留着只是"还在"，用户接下来要去点「打开 / 保存」
+                 * 或者改文件名，键不该继续被输入框吃掉。 */
+                _bar.GiveKeyboardBack();
+
+                string written = System.IO.Path.GetFileName(item.Path);
+                if (written.Length == 0) written = item.Path;
+                _bar.SetStatus("已写入：" + written);
+                ScheduleStatusClear();
+            }
             return;
         }
 

@@ -31,6 +31,7 @@ public static partial class SelfTest
         TestQuickSwitchCatalog();
         TestDialogBarMenuActions();
         TestDialogBarKeyboardContract();
+        TestDialogBarSubmitKeepsBar();
         TestDialogBarFollow();
         TestDialogBarAnchorGeometry();
         TestDialogBarContactOffset();
@@ -378,6 +379,75 @@ public static partial class SelfTest
         catch (Exception ex)
         {
             Check("浮层：抢键盘契约不抛异常", false, ex.Message);
+        }
+        finally
+        {
+            try { bar?.Close(); } catch { }
+            if (hwnd != 0) DestroyWindow(hwnd);
+        }
+    }
+
+    /// <summary>
+    /// 写入一次之后，浮层**不许消失**。
+    ///
+    /// 现场（用户 2026-12-08）：「浮条使用一次之后它要消失了，除非我把文件名的这个
+    /// 编辑框点击一下，它才会再次弹出来。」
+    /// 根因在 <c>FileDialogBarService.AfterSubmit</c> 的成功分支：无条件
+    /// <c>HideBar("回填成功")</c>。而回填恰好发生在"对话框就是前台"的时刻 ——
+    /// 收起之后再不会有新的 EVENT_SYSTEM_FOREGROUND，也就没有人把浮层拉回来，
+    /// 只能等用户去点一下对话框、凑出一个前台事件（就是他那句"点一下编辑框才回来"）。
+    ///
+    /// 这里钉三件事：
+    ///   1. 判定"留不留"看的是**对话框是否还活着**，而不是"提交完成了"；
+    ///   2. 交还键盘这件事本身不许把窗口收掉；
+    ///   3. 交还键盘不许顺手清掉关键词（用户可能还要接着搜下一个）。
+    /// </summary>
+    private static void TestDialogBarSubmitKeepsBar()
+    {
+        Check("回填成功：对话框还开着 → 浮层留着（用完不消失）",
+            FileDialogBarService.KeepBarAfterSubmit(true));
+        Check("回填成功：对话框已关闭 → 浮层才收起",
+            !FileDialogBarService.KeepBarAfterSubmit(false));
+
+        nint hwnd = 0;
+        UI.Windows.FileDialogBarWindow? bar = null;
+        try
+        {
+            hwnd = CreateWindowExW(0, "#32770", "inputplus-fdb-submit", 0x80000000u /*WS_POPUP*/,
+                260, 240, 560, 380, 0, 0, 0, 0);
+            if (hwnd == 0)
+            {
+                Check("回填成功：自检对话框建不出来（跳过）", true, "CreateWindowEx 返回 0");
+                return;
+            }
+
+            bar = new UI.Windows.FileDialogBarWindow();
+            bar.WarmUp();
+            var info = new DialogWindowInfo
+            {
+                Hwnd = hwnd,
+                ProcessId = (uint)Environment.ProcessId,
+                ProcessName = "selftest",
+                ClassName = DialogProbe.DialogClass,
+                Title = "inputplus-fdb-submit",
+            };
+
+            DialogRect bounds = DialogNative.FrameBounds(hwnd);
+            bool shown = bar.ShowFor(info, bounds, takeKeyboard: true, out string detail);
+            bar.SetQuery("报告");
+            bar.GiveKeyboardBack();
+
+            Check("回填成功：交还键盘之后浮层仍在屏幕上",
+                shown && bar.IsOpen, $"shown={shown} open={bar.IsOpen}（{detail}）");
+            Check("回填成功：交还键盘之后键盘不再归浮层",
+                !bar.KeyboardTaken && !bar.UsingKeyboardHook,
+                $"抢键盘={bar.KeyboardTaken} 直通={bar.UsingKeyboardHook}");
+            Check("回填成功：交还键盘不清掉已经输入的关键词",
+                bar.QueryText == "报告", $"「{bar.QueryText}」");
+        }
+        catch (Exception ex)
+        {
+            Check("回填成功：浮层保留契约不抛异常", false, ex.Message);
         }
         finally
         {

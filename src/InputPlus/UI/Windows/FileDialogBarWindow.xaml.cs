@@ -1023,6 +1023,33 @@ public partial class FileDialogBarWindow : Window
         QueryBox.Text = "";
     }
 
+    /// <summary>
+    /// 把键盘（前台 + 焦点 + 临时直通钩子）**还给对话框**，浮层继续留在屏幕上。
+    ///
+    /// 专门给"一次写入已经完成"那一刻用：浮层不许消失（用户 2026-12-08：
+    /// 「浮条使用一次之后它要消失了」），但键盘必须交回去 —— 用户接下来要去点
+    /// 「打开 / 保存」、或者自己改文件名，键要是还被浮层的输入框吃着，
+    /// 就是另一种"打了字不知道去哪了"。
+    ///
+    /// 与 <see cref="HideBar"/> 的差别只有这一件事：**不**隐藏窗口、**不**清空输入框、
+    /// **不**解绑 owner。所以用户随时还能点一下浮层，接着搜下一个文件。
+    /// </summary>
+    internal void GiveKeyboardBack()
+    {
+        bool taken = _keyboardTaken;
+        _keyboardTaken = false;
+
+        /* 直通钩子必须撤：它把原按键 return 1 吞掉。留着的话键盘名义上还给了对话框，
+         * 字符却仍然被浮层截走 —— 比不还更糟（用户看到的是"键全没了"）。 */
+        DisposeRedirect();
+        StopFocusGuard();
+        SetNoActivate(true);
+
+        if (!taken || _dialog == 0) return;
+        try { DialogNative.SetForegroundWindow(_dialog); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "写完一次后把键盘还给对话框"); }
+    }
+
     // ---------------- 结果 ----------------
 
     /// <summary>数字键最多到 9：Ctrl+1..9 是按位置对应的，条数再多也没有键可按。</summary>
