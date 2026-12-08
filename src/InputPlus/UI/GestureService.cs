@@ -716,6 +716,24 @@ public sealed partial class GestureService : IDisposable
 
             var (imported, skipped) = WGesturesImporter.ImportFile(file, settings);
             options.AutoImportSource = file;
+
+            /* ★ v1.7.115：首次自动导入时，外观/时序偏好也一并搬过来。
+             *
+             * 只搬 gestures.json 的话，手势是同一套、用起来却不像：WG2 那边是
+             * 1.73 的细线、0.17 的标签位置、半透明青、执行后 250ms 淡出，
+             * 我们这边是 2.0、0.25、不透明橙红、执行后瞬消。
+             * 只在真正发生了"迁入"（上面手势为空才会走到这里）时做一次。 */
+            var wgPrefs = WGesturesPrefs.ReadFile(Path.Combine(dir, "prefs.json"));
+            if (wgPrefs != null)
+            {
+                var skippedPrefs = new List<string>();
+                var changed = WGesturesPrefs.Apply(wgPrefs, settings, skippedPrefs);
+                if (changed.Count > 0)
+                    CoreLog.Info($"[手势] 随手势一起导入了 {changed.Count} 项 WG2 外观/时序偏好：{string.Join("；", changed)}");
+                foreach (string note in skippedPrefs)
+                    CoreLog.Info($"[手势] WG2 偏好跳过：{note}");
+            }
+
             _host.SaveSettings();
 
             if (imported > 0)

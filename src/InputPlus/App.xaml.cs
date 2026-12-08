@@ -309,6 +309,13 @@ public partial class App : Application
             return;
         }
 
+        /* `--gesture-prefs <路径>`：只搬外观/时序偏好，手势一条都不动（可 --dry 演练）。 */
+        if (Core.CliFlags.Has(e.Args, "--gesture-prefs"))
+        {
+            Environment.Exit(Core.Gestures.GesturePrefsCli.Run(e.Args));
+            return;
+        }
+
         /* `--dump-snippets`：只读地打印别名清单（当前配置或指定副本），排查"别名不见了"。 */
         if (Core.CliFlags.Has(e.Args, "--dump-snippets"))
         {

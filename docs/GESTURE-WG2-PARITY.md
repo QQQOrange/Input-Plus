@@ -66,7 +66,7 @@
 | 抽稀 | 20px（`A/U.cs:27 C_f = 20f`） | `GestureTrail.MinDistance = 20` | ✅ |
 | 重绘节流 | 16ms（`B/X.cs:119-122`） | `PaintIntervalMs`（16ms） | ✅ |
 | 平滑 | ≤128 点做 1 轮 Chaikin，t=0.05+0.5×0.4（`A/U.cs` `F()`、`A/G.cs:251-266`） | `GestureTrail.Build` → `Chaikin(points, 1)`，同 t | ✅ |
-| 线宽 | `PathLineWidth` 出厂 **1.5**（`full/Resources/prefs.json`）。`A/a.cs:90` 的字段初值是 2f，但那是反编译出来的**初值**、不是出厂值 —— 同一份 prefs 里 `ShowPath=True`、`FadeOutExecuted=True` 都跟字段初值不同，一律以 prefs.json 为准 | 默认 **1.5** | ✅ |
+| 线宽 | `PathLineWidth` 出厂 **1.5**（`full/Resources/prefs.json`）。`A/a.cs:90` 的字段初值是 2f，但那是反编译出来的**初值**、不是出厂值 —— 同一份 prefs 里 `ShowPath=True`、`FadeOutExecuted=True` 都跟字段初值不同，一律以 prefs.json 为准 | 默认 **2.0**（T2 主动提到 2.0：1.5 DIP 在 100% 缩放下不足 2 物理像素）。**本机 WG2 实测 1.73** | ⚠️ 有意偏离；导入时按 `prefs.json` 搬（v1.7.115） |
 | 三支笔 | 主色 / 白描边 alpha×0.75 / 外黑 alpha×0.075（`A/U.cs:137-172`） | 同结构，描边按亮度取自黑/白 | ✅ |
 | 轨迹配色 | 两色模型（`A/T.cs:506` 的 `A_f.A_f3.A(gestureIntent != null ? c() : C())`）：画的全程 `PathColorNormal`，**每一次识别事件**里换 —— 意图来了换 `PathColorRecognized`，意图没了退回 `PathColorNormal` | 同：`Begin` 铺 `PathColorNormal`；预览命中（`ApplyPreviewTitle` → `ApplyPreviewStep`）换 `PathColorRecognized`，命中丢了退回灰；结算那一拍再换一次后同帧清空轨迹。出厂 `#00000030` → `#FF5900FF` | ✅ v1.7.113 补齐接线（v1.7.112 只在结算那一拍换，看不见） |
 | 谁来喂轨迹 | 每个移动事件都进 `U.A()`（`A/D.cs:207`） | ~~被 `if (!add) return;` 挡住，几乎不喂~~ → 2026-11-24 每拍都喂，钩子采到的点逐个补上 | ✅ |
@@ -131,3 +131,34 @@
 - 名称框 `MinWidth=120 / MinHeight=52` → 删；
 - 名称框圆角 12 / 投影 16-0.45 / 文字黑晕 → 对齐上游 16 / 8-0.5 / 无；
 - `HitLabelLingerMs = 250` 死常量 → 删，改成断言 `FadeOutTiming` 的四格。
+
+## 十、外观与收尾节奏：靠 prefs.json 迁移（v1.7.115）
+
+2026-12-08 用户反馈"我感觉两者在使用上存在一些差别"。把两边摊开对完，**手势逻辑本身没差多少**，
+差的是**外观与收尾节奏** —— 导入器以前只读 `gestures.json`，从不读 `prefs.json`。
+
+本机 WG2 2.9.1 的真实取值（`%APPDATA%\WGestures2\2.9.1\prefs.json`）与我们原来的默认：
+
+| 项 | WG2（本机） | 我们原默认 | 现在 |
+|---|---|---|---|
+| `PathColorRecognized` | `#35B3FFFF` | `#FF5900FF` | 导入后跟随 WG2 |
+| `PathColorNormal` | `#00000030` | `#00000030` | 本来就一致 |
+| `LabelColorExecuted` | `#20D678E6` | `#FF5900FF` | 导入后跟随 WG2 |
+| `PathLineWidth` | 1.73 | 2.0 | 导入后跟随 WG2 |
+| `GestureNamePos` | 0.17 | 0.25 | 导入后跟随 WG2 |
+| `LabelBorderWidth` | 1.0 | 1 | 一致 |
+| `PathBorderWidth` | 1.0 | `ShowPathBorder=true` | 按 >0 折算成开关 |
+| `FadeOutExecuted` | **false** | true | 导入后跟随 WG2 |
+| `StrokeMinMove` | 30 | 30 | 一致 |
+| `StartDragTimeout` | 500 | 0 | **只报告、不写入**（见下） |
+| `ShowStartDragTimeoutIndicator` | true | true | 一致 |
+
+**`StartDragTimeout` 为什么不写**：WG2 的语义是"按住超过 500ms 没动 → 当场把按键还给你"，
+菜单在按着的时候就弹出来（`B/d.cs:237-250`）；我们这条路径只在**抬起时**补发点击。
+照搬数字 → "手势被取消，菜单还要等松手"，只添堵不对齐。要真正对齐得让超时那一刻就补发，
+那是另一件事（记在这里，别当成"忘了"）。
+
+**第二件没动的**：同形撞车（`粘贴` / `粘贴并 Enter` / `刷新` / `系统设置` = 右键 ↓）。
+WG2 靠**尾步**区分（松手 vs 中键），我们的导入器把尾步丢了，四条变一条。
+`gesture-probe` 里这四条是 0/3 —— 要修得让"步序列 + 松手步"进识别，牵动 `PickSteps`
+与会话生命周期，单独一版做。

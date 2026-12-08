@@ -24,7 +24,7 @@ public static class CliFlags
         "--selftest", "--render", "--render-diag", "--osd", "--diag",
         "--hwtest", "--webdav-test", "--svg2png", "--reveal", "--pick-test",
         "--help", "--hooktest", "--dump-triggers", "--dump-bindings",
-        "--probe-key", "--selection-test", "--gesture-probe", "--gesture-import",
+        "--probe-key", "--selection-test", "--gesture-probe", "--gesture-import", "--gesture-prefs",
         "--drag-e2e", "--drag-target", "--qbar-query", "--qbar-bench",
         "--index-status", "--settings-dump", "--qbar-command", "--dict", "--holddrag-config",
         "--content-status", "--content-build", "--content-query", "--content-extract",
@@ -63,6 +63,7 @@ public static class CliFlags
          "  --menu-diag                     实测附加菜单有没有真的画到屏幕上（自己采屏数墨迹像素，写 %TEMP%\\inputplus-menu-diag）\n" +
          "  --menu-live-test                实机验收：真弹菜单 → 点卡片外必须收、中键再按必须关（含无引擎钩子，报告同上）\n" +
         "  --gesture-import <文件> [--keep]  把手势表整表换成 WGestures 2 的配置（.wg28bw 或 gestures.json）\n" +
+        "  --gesture-prefs <路径> [--dry]   只搬 WGestures 2 的外观/时序偏好（线宽、颜色、标签位置、收尾节奏），一条手势都不动\n" +
         "  --hwtest                        硬件测试：真的调一次音量与亮度（会出声/变亮）\n" +
         "  --pick-test <结果文件>           验证「选中文字直接搜索」的取词链路，结果写进文件\n" +
         "  --selection-test <结果文件>      在本进程读一次当前选区（UIA/复制各通道），结果写进文件\n" +

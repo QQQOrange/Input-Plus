@@ -317,4 +317,99 @@ public static partial class SelfTest
             try { System.IO.File.Delete(path); } catch { }
         }
     }
+
+    /// <summary>
+    /// v1.7.115：从 WG2 导入时，外观/时序偏好也要跟着搬（prefs.json）。
+    ///
+    /// 这一批断言盯的是三件事：
+    ///   ① 该读的读进来了（用户 2026-12-08 那份 prefs 的真实数值）；
+    ///   ② 文件里没写的键**不许**拿默认值去覆盖用户已经调好的设置；
+    ///   ③ 越界/坏值当"没写"（手改坏的配置不该把手感带歪）。
+    /// 另外"第二次应用必须一条都不改"—— 导入是幂等的，重复导不该反复写盘。
+    /// </summary>
+    private static void TestWgPrefs()
+    {
+        Section("WGestures 偏好导入（外观/时序）");
+
+        /* 用户 2026-12-08 的真机 prefs 摘录（只留与本用例相关的键）。 */
+        const string real = """
+        {"AutoStart":false,"ShowPath":true,"ShowGestureName":true,
+         "PathColorNormal":"#00000030","PathColorRecognized":"#35B3FFFF",
+         "LabelColorNormal":"#00000030","LabelColorExecuted":"#20D678E6",
+         "PathLineWidth":1.73,"LabelBorderWidth":1.0,"PathBorderWidth":1.0,
+         "GestureNamePos":0.17,"FadeOutExecuted":false,
+         "ShowStartDragTimeoutIndicator":true,"StrokeMinMove":30,"StartDragTimeout":500}
+        """;
+
+        var prefs = InputPlus.Core.Gestures.WGesturesPrefs.Read(
+            System.Text.Json.JsonDocument.Parse(real).RootElement);
+        Check("偏好导入：认出了 prefs 里的项", prefs != null && prefs.Count >= 10,
+            prefs == null ? "null" : prefs.Count.ToString());
+
+        var settings = new InputPlus.Core.Settings.AppSettings();
+        var skipped = new List<string>();
+        var lines = InputPlus.Core.Gestures.WGesturesPrefs.Apply(prefs!, settings, skipped);
+        var go = settings.GestureOptions;
+        var label = settings.GestureLabel;
+
+        Check("偏好导入：轨迹粗细 1.73（出厂 2.0 被改掉）",
+            Math.Abs(go.PathLineWidth - 1.73) < 1e-9, go.PathLineWidth.ToString("0.##"));
+        Check("偏好导入：轨迹色 #35B3FFFF",
+            go.PathColorRecognized == "#35B3FFFF", go.PathColorRecognized);
+        Check("偏好导入：未识别轨迹色 #00000030",
+            go.PathColorNormal == "#00000030", go.PathColorNormal);
+        Check("偏好导入：执行后不淡出（WG2 的 FadeOutExecuted=false）",
+            go.FadeOutExecuted == false, go.FadeOutExecuted.ToString());
+        Check("偏好导入：名称框位置 0.17",
+            Math.Abs(label.Position - 0.17) < 1e-9, label.Position.ToString("0.##"));
+        Check("偏好导入：名称框描边 1",
+            Math.Abs(label.BorderWidth - 1) < 1e-9, label.BorderWidth.ToString("0.##"));
+        Check("偏好导入：已执行名称色 #20D678E6",
+            label.ColorExecuted == "#20D678E6", label.ColorExecuted);
+        Check("偏好导入：判拖拽门限只报告、不写入（我们的补发在松手时，WG2 在超时当场）",
+            go.StartDragTimeoutMs == 0 && skipped.Count == 1 && skipped[0].Contains("判拖拽"),
+            $"timeout={go.StartDragTimeoutMs} skipped={skipped.Count}");
+        Check("偏好导入：最小识别距离 30px",
+            go.MinMove == 30, go.MinMove.ToString());
+        Check("偏好导入：有改动就留痕（每条都带旧值→新值）",
+            lines.Count >= 4 && lines.TrueForAll(l => l.Contains('→')), "×" + lines.Count);
+
+        /* 幂等：同一份 prefs 再应用一次，一条都不该改。 */
+        var again = InputPlus.Core.Gestures.WGesturesPrefs.Apply(prefs!, settings);
+        Check("偏好导入：重复应用不再改动（幂等）", again.Count == 0, "×" + again.Count);
+
+        /* 只写了一个键的 prefs：其余项必须保持默认，不许被"默认值"冲掉。 */
+        var only = InputPlus.Core.Gestures.WGesturesPrefs.Read(
+            System.Text.Json.JsonDocument.Parse("""{"PathColorRecognized":"#11223344"}""").RootElement);
+        var s2 = new InputPlus.Core.Settings.AppSettings();
+        s2.GestureOptions.PathLineWidth = 3.25;      // 用户自己调过的值
+        s2.GestureLabel.Position = 0.6;
+        InputPlus.Core.Gestures.WGesturesPrefs.Apply(only!, s2);
+        Check("偏好导入：没写的键不动用户的设置（线宽 3.25 保住）",
+            Math.Abs(s2.GestureOptions.PathLineWidth - 3.25) < 1e-9,
+            s2.GestureOptions.PathLineWidth.ToString("0.##"));
+        Check("偏好导入：没写的键不动用户的设置（位置 0.6 保住）",
+            Math.Abs(s2.GestureLabel.Position - 0.6) < 1e-9,
+            s2.GestureLabel.Position.ToString("0.##"));
+        Check("偏好导入：写了的键照改（#11223344）",
+            s2.GestureOptions.PathColorRecognized == "#11223344", s2.GestureOptions.PathColorRecognized);
+
+        /* 越界与坏值：一律当"没写"。 */
+        var bad = InputPlus.Core.Gestures.WGesturesPrefs.Read(
+            System.Text.Json.JsonDocument.Parse(
+                """{"PathLineWidth":99,"GestureNamePos":-3,"PathColorRecognized":"红色","StrokeMinMove":"abc"}""")
+                .RootElement);
+        Check("偏好导入：越界/坏值全部忽略（读不出任何一项）", bad == null,
+            bad == null ? "ok" : "×" + bad.Count);
+
+        /* 一个键都没有 → null，调用方据此说"外观保持当前设置"。 */
+        Check("偏好导入：空对象不产生任何改动",
+            InputPlus.Core.Gestures.WGesturesPrefs.Read(
+                System.Text.Json.JsonDocument.Parse("{}").RootElement) == null);
+
+        /* 接线：导入流程真的会去找 prefs.json（CLI 那条路 + 首次自动导入那条路）。 */
+        var importRun = typeof(InputPlus.Core.Gestures.GestureImport)
+            .GetMethod("PrefsPath", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        Check("偏好导入：导入流程里有「找 prefs.json」这一步", importRun != null);
+    }
 }

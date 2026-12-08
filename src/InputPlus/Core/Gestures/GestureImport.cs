@@ -36,6 +36,7 @@ internal static class GestureImport
         sb.AppendLine();
 
         string? temp = null;
+        string? tempPrefs = null;
         try
         {
             string? source = Value(args);
@@ -67,6 +68,37 @@ internal static class GestureImport
 
             var (imported, skipped) = WGesturesImporter.ImportFile(json, settings);
             sb.AppendLine($"导入：{imported} 条；跳过：{skipped} 条（翻译不了的动作类型）");
+
+            /* ★ v1.7.115：外观/时序偏好也要搬。
+             *
+             * 以前只搬 gestures.json —— 手势是同一套，用起来却"看着不像"：
+             * WG2 那边是 1.73 的细线、0.17 的标签位置、半透明青、执行后 250ms 淡出；
+             * 我们这边是 2.0、0.25、不透明橙红、执行后瞬消。
+             * 用户 2026-12-08 说"使用上存在一些差别"，这是最直接的一处。
+             *
+             * 只在**文件里真的写了**的项上动手，并在报告里逐项留痕（旧值 → 新值）。 */
+            string? prefsPath = PrefsPath(source, ref tempPrefs, sb);
+            var prefs = prefsPath == null ? null : WGesturesPrefs.ReadFile(prefsPath);
+            if (prefs != null)
+            {
+                var skippedPrefs = new List<string>();
+                var changes = WGesturesPrefs.Apply(prefs, settings, skippedPrefs);
+                sb.AppendLine();
+                sb.AppendLine($"== 外观/时序偏好（prefs.json，认出 {prefs.Count} 项） ==");
+                if (changes.Count == 0)
+                    sb.AppendLine("  与你现在的设置一致，没有改动");
+                else
+                    foreach (string line in changes) sb.AppendLine("  " + line);
+                foreach (string line in skippedPrefs) sb.AppendLine("  跳过：" + line);
+            }
+            else
+            {
+                sb.AppendLine();
+                sb.AppendLine("== 外观/时序偏好 ==");
+                sb.AppendLine(prefsPath == null
+                    ? "  来源里没有 prefs.json，外观保持当前设置"
+                    : "  prefs.json 读不出可识别的项，外观保持当前设置");
+            }
 
             /* 顺手清掉"不按键 + 滚轮"这种永远触发不了的条目：
              * 老导入器把 WG2 的「贴边 + 滚轮」写成了这种形态（Button 空、Kind=wheel），
@@ -160,6 +192,10 @@ internal static class GestureImport
             {
                 try { File.Delete(temp); } catch { /* 临时文件删不掉不影响结果 */ }
             }
+            if (tempPrefs != null)
+            {
+                try { File.Delete(tempPrefs); } catch { /* 同上 */ }
+            }
         }
     }
 
@@ -174,6 +210,45 @@ internal static class GestureImport
             return args[j];
         }
         return null;
+    }
+
+    /// <summary>
+    /// 找一个能和 <paramref name="source"/> 配套的 prefs.json：压缩包（.wg28bw）里解出来，
+    /// 或者 gestures.json 的同目录。找不到返回 null —— 调用方据此说"外观保持当前设置"。
+    /// </summary>
+    private static string? PrefsPath(string source, ref string? temp, StringBuilder sb)
+    {
+        try
+        {
+            using var probe = File.OpenRead(source);
+            if (probe.Length < 4) return null;
+
+            Span<byte> magic = stackalloc byte[2];
+            probe.ReadExactly(magic);
+            probe.Position = 0;
+
+            if (magic[0] == (byte)'P' && magic[1] == (byte)'K')
+            {
+                using var zip = new ZipArchive(probe, ZipArchiveMode.Read);
+                var entry = zip.Entries.FirstOrDefault(e => e.Name.Equals("prefs.json", StringComparison.OrdinalIgnoreCase));
+                if (entry == null) return null;
+
+                temp = Path.Combine(Path.GetTempPath(), "ke-prefs-" + Guid.NewGuid().ToString("N") + ".json");
+                entry.ExtractToFile(temp, overwrite: true);
+                sb.AppendLine($"压缩包：prefs.json（{entry.Length} 字节）");
+                return temp;
+            }
+
+            string dir = Path.GetDirectoryName(Path.GetFullPath(source)) ?? "";
+            string sibling = Path.Combine(dir, "prefs.json");
+            return File.Exists(sibling) ? sibling : null;
+        }
+        catch (Exception ex)
+        {
+            /* 外观是"锦上添花"：读不出来也不该让整次导入手势失败。 */
+            sb.AppendLine("prefs.json 读取失败（外观保持当前设置）：" + ex.Message);
+            return null;
+        }
     }
 
     /// <summary>
