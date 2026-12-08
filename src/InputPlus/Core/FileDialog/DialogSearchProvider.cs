@@ -134,14 +134,23 @@ internal sealed class DialogSearchProvider
             return DialogSearchResult.Empty(note, pending);
         }
 
-        /* ② 索引答了有，但全被优先级规则挡住了 —— 静默吞掉是最招骂的行为。 */
+        /* ② 索引在，但这一次它没答上来（查询报错 / 正文索引被关 / 沿用了一份空索引）。
+         *    必须单独说一句 —— 否则 `content:报表` 在正文索引关闭时会被写成"没有这个文件"，
+         *    用户会去怀疑自己记错了文件名。 */
+        if (string.Equals(outcome.Backend, "off", StringComparison.Ordinal))
+        {
+            string detail = outcome.BackendDetail.Length > 0 ? "：" + outcome.BackendDetail : "";
+            return DialogSearchResult.Empty("索引这次没答上来" + detail, false);
+        }
+
+        /* ③ 索引答了有，但全被优先级规则挡住了 —— 静默吞掉是最招骂的行为。 */
         if (outcome.HiddenCount > 0)
         {
             return DialogSearchResult.Empty(
                 $"没有匹配的结果（{outcome.HiddenCount} 条被优先级规则隐藏，见 设置 → 搜索 → 优先级）", false);
         }
 
-        /* ③ 索引有命中，但范围把它们全筛掉了：Tab 切一下就有了，得说清楚。 */
+        /* ④ 索引有命中，但范围把它们全筛掉了：Ctrl+Tab 切一下就有了，得说清楚。 */
         if (outcome.Hits.Count > 0)
         {
             string scope = query.Scope == DialogScope.Folders ? "文件夹" : "文件";
@@ -149,7 +158,7 @@ internal sealed class DialogSearchProvider
                 $"没有匹配的{scope}（换 Ctrl+Tab 切到{DialogSearchQuery.ScopeLabel(DialogScope.All)}试试）", false);
         }
 
-        /* ④ 索引确实没有这个文件。给出下一步，而不是让用户对着空白怀疑自己。 */
+        /* ⑤ 索引确实没有这个文件。给出下一步，而不是让用户对着空白怀疑自己。 */
         return DialogSearchResult.Empty("没有匹配的结果 · 试试更短的关键词", false);
     }
 
