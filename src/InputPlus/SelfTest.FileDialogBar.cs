@@ -341,13 +341,33 @@ public static partial class SelfTest
             DialogRect bounds = DialogNative.FrameBounds(hwnd);
 
             bool shown = bar.ShowFor(info, bounds, takeKeyboard: true, out string detail);
+            nint barHwnd = new System.Windows.Interop.WindowInteropHelper(bar).Handle;
+            bool focusOurs = DialogFocusLadder.FocusIsOurs(barHwnd);
             InputPlus.Core.CoreLog.Info($"[浮层键盘] 要键盘：shown={shown} open={bar.IsOpen} "
-                         + $"KeyboardTaken={bar.KeyboardTaken} 原因=「{detail}」");
+                         + $"KeyboardTaken={bar.KeyboardTaken} 焦点在浮层={focusOurs} "
+                         + $"直通={bar.UsingKeyboardHook} 原因=「{detail}」");
+            /* 主日志是加密的，自检又只在 PASS 行留名字 —— 这一条单独落到数据目录的
+             * 明文文件里，交付报告与复盘才有"这次到底走了哪一级"的硬证据。 */
+            try
+            {
+                System.IO.File.AppendAllText(
+                    System.IO.Path.Combine(InputPlus.Core.AppPaths.DataDir, "bar-focus-probe.txt"),
+                    $"shown={shown} open={bar.IsOpen} KeyboardTaken={bar.KeyboardTaken} "
+                    + $"焦点在浮层={focusOurs} 直通={bar.UsingKeyboardHook} 原因=「{detail}」"
+                    + Environment.NewLine);
+            }
+            catch { /* 自检诊断写不进去就算了 */ }
             Check("浮层：要键盘时一定显示（抢不到也不许藏）", shown && bar.IsOpen,
                 $"shown={shown} open={bar.IsOpen} 抢键盘={bar.KeyboardTaken} 原因={detail}");
             Check("浮层：显示后就能打字或给出替代通道",
                 bar.KeyboardTaken || detail.Contains("退回只显示"),
                 $"KeyboardTaken={bar.KeyboardTaken} detail=「{detail}」");
+            /* **这条是本版的关键**：以前判据是"我是不是前台"，于是"前台是浮层、焦点在对话框"
+             * 也算成功（用户现场：字全进了文件名框）。现在只要 It's taken，就必须真的拿到焦点
+             * 或明确改用直通，二者必居其一。 */
+            Check("浮层：接管键盘后焦点必须真的在浮层上（或已启用直通）",
+                !bar.KeyboardTaken || focusOurs || bar.UsingKeyboardHook,
+                $"KeyboardTaken={bar.KeyboardTaken} 焦点在浮层={focusOurs} 直通={bar.UsingKeyboardHook} 原因=「{detail}」");
 
             /* 关掉"接管键盘"这条（设置里取消勾选）时，只显示不抢焦点仍然要能显示。 */
             bar.HideBar();

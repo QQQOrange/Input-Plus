@@ -185,6 +185,12 @@ internal static class DialogNative
     [DllImport("user32.dll")]
     public static extern nint SetFocus(nint hwnd);
 
+    /* 只对本线程创建的窗口生效 —— 浮层就是本线程建的，所以这条能补上
+     * "前台换了、激活没换"的那一半（SetForegroundWindow 只保证前者）。
+     * 见 DialogFocusLadder 里"前台与焦点会分家"的说明。 */
+    [DllImport("user32.dll")]
+    public static extern nint SetActiveWindow(nint hwnd);
+
     [DllImport("user32.dll")]
     public static extern nint GetFocus();
 
@@ -205,6 +211,36 @@ internal static class DialogNative
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool AllowSetForegroundWindow(uint pid);
+
+    /* 交叉核对"键盘到底在谁手上"的唯一可靠办法。
+     *
+     * GetForegroundWindow 只说"哪个窗口是前台"，**不说焦点在哪** —— 两者可以分家：
+     * 浮层是对话框的 owned window 时，把浮层设为前台往往只把激活带到 owner 链上，
+     * 键盘焦点仍留在对话框线程的输入队列里（实测：前台是浮层，字却进了「文件名」框）。
+     * GetGUIThreadInfo 能直接读出某线程当前的 hwndFocus，跨进程也读得到。 */
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GUITHREADINFO
+    {
+        public int cbSize;
+        public uint flags;
+        public nint hwndActive;
+        public nint hwndFocus;
+        public nint hwndCapture;
+        public nint hwndMenuOwner;
+        public nint hwndMoveSize;
+        public nint hwndCaret;
+        public RECT rcCaret;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO info);
+
+    /// <summary>某线程当前持有键盘焦点的窗口（读不到时返回 0）。</summary>
+    public static nint FocusOfThread(uint threadId)
+    {
+        var info = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+        return GetGUIThreadInfo(threadId, ref info) ? info.hwndFocus : 0;
+    }
 
     [DllImport("dwmapi.dll")]
     public static extern int DwmGetWindowAttribute(nint hwnd, int attribute, out RECT value, int size);

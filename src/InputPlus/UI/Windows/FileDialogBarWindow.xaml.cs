@@ -144,7 +144,7 @@ public partial class FileDialogBarWindow : Window
         {
             if (_inApply) _sizeChangedInApply++;
         };
-        Closed += (_, _) => DisposeRedirect();
+        Closed += (_, _) => { StopFocusGuard(); DisposeRedirect(); };
     }
 
     private bool _keyboardTaken;
@@ -224,6 +224,7 @@ public partial class FileDialogBarWindow : Window
                 _keyboardTaken = true;
                 SetStatus("");
                 FocusQueryBox(activate: true);
+                ArmFocusGuard();
                 break;
 
             case DialogFocusLadder.Result.NeedsKeyboardHook:
@@ -258,6 +259,9 @@ public partial class FileDialogBarWindow : Window
 
     /// <summary>键盘是不是已经归浮层（抢到前台，或装了临时转发钩子）。</summary>
     internal bool KeyboardTaken => _keyboardTaken;
+
+    /// <summary>自检用：现在是不是靠第四级键盘直通在收字符。</summary>
+    internal bool UsingKeyboardHook => _redirect != null;
 
     /// <summary>
     /// 把 WPF 的键盘焦点摆到输入框上。
@@ -347,6 +351,7 @@ public partial class FileDialogBarWindow : Window
             case DialogFocusLadder.Result.AltTap:
                 _keyboardTaken = true;
                 FocusQueryBox(activate: true);
+                ArmFocusGuard();
                 return true;
 
             case DialogFocusLadder.Result.NeedsKeyboardHook:
@@ -989,6 +994,7 @@ public partial class FileDialogBarWindow : Window
 
     public void HideBar()
     {
+        StopFocusGuard();
         DisposeRedirect();
         _queryTimer.Stop();
         _rows.Clear();
@@ -1765,6 +1771,9 @@ public partial class FileDialogBarWindow : Window
 
     private bool InstallRedirect()
     {
+        /* 钩子只能装一次：装第二个就把第一个漏在系统里（没有变量指向它，永远卸不掉）。 */
+        if (_redirect != null) return true;
+
         var redirect = TemporaryKeyboardRedirect.Install();
         if (redirect == null) return false;
 
@@ -1804,5 +1813,86 @@ public partial class FileDialogBarWindow : Window
         var redirect = _redirect;
         _redirect = null;
         redirect?.Dispose();
+    }
+
+    // ---------------- 焦点看守（抢到之后盯一小会儿） ----------------
+
+    /* 对话框（尤其自绘的那种）常在显示后几十~几百毫秒把自己的输入框重新设成焦点，
+     * 把刚抢到的焦点顶回去。现场表现就是用户报的那句：
+     * 「前台明明是这条搜索栏，打出来的字全进了下面的文件名框」。
+     *
+     * 所以"一次抢赢"不足以说明问题 —— 抢到之后盯 8 拍（≈1 秒）：
+     *   · 焦点还在我们这 → 什么都不做；
+     *   · 被顶回去 → 前两拍再抢一次（可能只是没赶上它的初始化）；
+     *   · 还不行 → 改用第四级键盘直通（钩子 return 1 吞掉原按键，字不会漏进文件名框）。
+     * 用户一开始打字（QueryBox 有字）就立刻停手：那说明焦点本来就是对的。 */
+    private DispatcherTimer? _focusGuard;
+    private int _focusGuardTicks;
+
+    private void ArmFocusGuard()
+    {
+        try
+        {
+            _focusGuardTicks = 0;
+            _focusGuard ??= new DispatcherTimer(DispatcherPriority.Input)
+            {
+                Interval = TimeSpan.FromMilliseconds(120),
+            };
+            _focusGuard.Tick -= OnFocusGuardTick;
+            _focusGuard.Tick += OnFocusGuardTick;
+            _focusGuard.Start();
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "安排焦点看守"); }
+    }
+
+    private void StopFocusGuard()
+    {
+        try
+        {
+            if (_focusGuard == null) return;
+            _focusGuard.Stop();
+            _focusGuard.Tick -= OnFocusGuardTick;
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "停止焦点看守"); }
+    }
+
+    private void OnFocusGuardTick(object? sender, EventArgs e)
+    {
+        try
+        {
+            if (!IsVisible || !_keyboardTaken) { StopFocusGuard(); return; }
+            if (QueryBox.Text.Length > 0) { StopFocusGuard(); return; }
+            if (++_focusGuardTicks > 8) { StopFocusGuard(); return; }
+
+            nint hwnd = new WindowInteropHelper(this).Handle;
+            if (DialogFocusLadder.FocusIsOurs(hwnd)) return;
+
+            /* 焦点不在我们这：先把现场写进明文日志（下次排查不用再靠复述）。 */
+            nint fg = DialogNative.GetForegroundWindow();
+            nint ours = DialogNative.FocusOfThread(DialogNative.GetCurrentThreadId());
+            DialogTrace.Write($"焦点被顶回去（第 {_focusGuardTicks} 拍）：前台 0x{fg:X} {DialogNative.ClassOf(fg)}"
+                              + $" · 本线程焦点 0x{ours:X}");
+
+            if (_focusGuardTicks <= 2
+                && DialogFocusLadder.TryTakeKeyboard(hwnd, out string detail)
+                    is not DialogFocusLadder.Result.NeedsKeyboardHook)
+            {
+                FocusQueryBox(activate: true);
+                DialogTrace.Write($"重抢一次成功：{detail}");
+                return;
+            }
+
+            if (InstallRedirect())
+            {
+                DialogTrace.Write("焦点反复被对话框抢回 → 改用键盘直通（原按键被吞，不会再漏进文件名框）");
+                CoreLog.Info("[文件对话框] 焦点反复被对话框抢回，改用键盘直通");
+            }
+            StopFocusGuard();
+        }
+        catch (Exception ex)
+        {
+            StopFocusGuard();
+            CoreLog.Swallow(ex, "焦点看守");
+        }
     }
 }

@@ -1,4 +1,98 @@
-﻿## v1.7.107 — 文件对话框浮层"打了字却进了对话框"：自动显示那条路径写死了"不抢焦点"
+﻿## v1.7.108 — 判据错了：`GetForegroundWindow()` 是浮层，键盘焦点却在对话框
+
+### 本版内容
+
+1.7.107 把"自动显示也抢键盘"接上之后，用户实测还是不行：
+
+> 浮层出现就接管键盘这个功能是打开的，但是为什么在文件对话框浮层出来的时候，
+> 我打字它却不会落脚在文件对话框浮层，而是会在文件名这里。
+
+按 1.7.107 的逻辑，`ShowFor` 只要报告 `Result.Foreground` 就算成功，而现场明文日志
+（`%TEMP%\inputplus-dialog-bar.log`）里三次触发全是这一行：
+
+```
+浮层已显示：SetForegroundWindow（weixin.exe …）
+```
+
+**"成功"是假成功。** 本版改的是一句判据。
+
+### 一、根因：把"我是前台"当成了"我有键盘"
+
+`GetForegroundWindow()` 和键盘焦点是**两个不同的东西**。浮层是文件对话框的
+owned window，`SetForegroundWindow(bar)` 经常只是把前台/激活带到 owner 链上：
+
+* `GetForegroundWindow()` 返回浮层 —— 旧代码据此判定抢到了；
+* 键盘焦点其实还在对话框线程的输入队列里，`hwndFocus` 仍是 `#32770` 下面的
+  Edit 控件 —— 所以打出来的字一个不少地进了「文件名」框。
+
+唯一可靠的判据是 `GetGUIThreadInfo(threadId).hwndFocus`，跨进程可读：
+
+```csharp
+internal static bool FocusIsOurs(nint barHwnd)
+{
+    nint focus = DialogNative.FocusOfThread(DialogNative.GetCurrentThreadId());
+    if (focus == 0) return false;
+    if (focus == barHwnd) return true;
+    return DialogNative.GetAncestor(focus, 2 /* GA_ROOT */) == barHwnd;
+}
+```
+
+### 二、改法
+
+**1. 判据反转，每一级都要复核焦点。** `DialogFocusLadder` 的 `TryForeground` 换成
+`TryForegroundAndFocus`：拿不到焦点这一级就不算成功，继续往下走。三级（前台 /
+`AttachThreadInput` / `AltTap`）全败才落到临时键盘钩子。全败时的诊断文案带上
+现场三要素，下次出问题不用猜：
+
+```
+三级都没拿到焦点（前台 0x… class=…，本线程焦点 0x…，前台线程 …）
+```
+
+**2. 三件套补齐。** 只做 `SetForegroundWindow` 会漏掉另外两半：
+
+| 调用 | 管什么 |
+|---|---|
+| `SetForegroundWindow` | 全局前台窗口 |
+| `SetActiveWindow` | **本线程**的激活窗口（浮层正是本线程建的，所以这一半能补） |
+| `SetFocus` | 输入队列的焦点 |
+
+`SetActiveWindow` 只对本线程创建的窗口生效 —— 这也是它以前被漏掉的原因，
+但对浮层恰好有效。复核用 10ms × 8 拍轮询，避免和 WPF 的布局/激活抢时序。
+
+**3. 焦点看守（`ArmFocusGuard`）。** 抢到之后 120ms × 8 拍（≈1 秒）盯着焦点：
+
+* 被对话框顶回去 → 前两拍重抢一次；
+* 还被顶 → 转键盘直通（临时 `WH_KEYBOARD_LL`，`return 1` 吞掉原按键，
+  字由程序自己送进搜索框，不会再漏进文件名框，15s 无输入自动卸）；
+* 用户已经开始打字（`QueryBox.Text.Length > 0`）或浮层关了 → 立刻停手。
+
+**4. `InstallRedirect` 幂等。** 装第二个钩子会把第一个漏在系统里（没有变量指向它，
+永远卸不掉）。补一行 `if (_redirect != null) return true;`。
+
+### 三、验证
+
+* `--only=FileDialog` **150 通过 / 0 失败**（1.7.107 是 149，+1 —— 新增的就是
+  「焦点必须真的在浮层上」那条，也就是这次漏过去的那一格）。
+* `--selftest` 全量 **8418 通过 / 0 失败 / 1 跳过**。总数比上一版少 1 是因为有
+  按环境条件执行的项（索引是否已建、更新源是否可达等），不是删了断言；
+  判据只看失败数为 0。
+* 新增断言把这次的坑钉住：**"接管键盘后，焦点必须真的在浮层上，或者已经启用直通"** ——
+  1.7.107 只断言了"要键盘时一定显示"和"要么接管要么给原因"，所以假成功能溜过去。
+* 明文探针 `<数据目录>\bar-focus-probe.txt`：
+
+```
+shown=True open=True KeyboardTaken=True 焦点在浮层=True 直通=False
+原因=「SetForegroundWindow + SetActiveWindow + SetFocus（焦点已复核）」
+```
+
+### 四、代价
+
+多了一次 `GetGUIThreadInfo` 复核（微秒级）+ 最长 80ms 的轮询，只在浮层显示的那一下发生。
+抢不到键盘时不再"假装成功"，状态栏会明说「没抢到键盘：点一下搜索栏就能打字」。
+
+---
+
+## v1.7.107 — 文件对话框浮层"打了字却进了对话框"：自动显示那条路径写死了"不抢焦点"
 
 ### 本版内容
 

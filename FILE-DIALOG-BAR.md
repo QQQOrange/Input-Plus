@@ -137,13 +137,25 @@ FocusEdit → Ctrl+A → ClipboardPaster.TryPaste(path)（内部备份/还原+�
 
 ## 5. 焦点阶梯
 
+**判据是"焦点在不在浮层"，不是"我是不是前台窗口"**（1.7.108 起）。
+两者会分家：浮层是对话框的 owned window 时，`SetForegroundWindow` 往往只把前台/激活
+带到 owner 链上，`GetForegroundWindow()` 返回浮层，键盘焦点却仍留在对话框线程的输入队列里 ——
+用户看到的就是「前台明明是这个搜索栏，打出来的字全进了下面的文件名框」。
+所以每一级都必须补 `SetFocus` 并用 `GetGUIThreadInfo(本线程).hwndFocus` 复核，
+焦点不在浮层这一级就不算成功。
+
 | 级 | 动作 | 结果 |
 | --- | --- | --- |
-| 1 | SetForegroundWindow(bar) + 80ms 轮询校验 | Foreground |
-| 2 | AttachThreadInput(前台线程, 本线程) 后重试，再 detach | AttachThreadInput |
-| 3 | InputSender.Tap(VK.Menu) 模拟 Alt 解锁前台限制后重试 | AltTap |
-| 4 | 临时 WH_KEYBOARD_LL：字符/退格/回车/Esc 重定向进 Bar，状态栏「已接管键盘：直接输入关键词」；15s 无输入自动卸 | NeedsKeyboardHook |
-| 5 | 仍失败：去掉 NOACTIVATE 后仍抢不到 → **退回只显示**，脚注行写「没抢到键盘：点一下搜索栏就能打字」，浮层不隐藏 | （降级成功，不是失败） |
+| 1 | `SetForegroundWindow` + `SetActiveWindow` + `SetFocus`(浮层)，10ms × 8 拍轮询复核焦点 | Foreground |
+| 2 | `AttachThreadInput(前台线程, 本线程)` 后重做第 1 级，再 detach | AttachThreadInput |
+| 3 | `InputSender.Tap(VK.Menu)` 模拟 Alt 解锁前台限制后重做第 1 级 | AltTap |
+| 4 | 临时 WH_KEYBOARD_LL：字符/退格/回车/Esc 重定向进 Bar（**return 1 吞掉原按键**，不会再漏进对话框），状态栏「已接管键盘：直接输入关键词」；15s 无输入自动卸 | NeedsKeyboardHook |
+| 5 | 仍失败：去掉 NOACTIVATE 后仍拿不到焦点 → **退回只显示**，脚注行写「没抢到键盘：点一下搜索栏就能打字」，浮层不隐藏 | （降级成功，不是失败） |
+
+抢到之后还有一层**焦点看守**（`ArmFocusGuard`，120ms × 8 拍 ≈ 1 秒）：对话框常在显示后
+把自己的输入框重新设成焦点，把刚抢到的顶回去。看守发现焦点被顶走 → 前两拍重抢一次 →
+仍不行就转第 4 级直通。用户一开始打字（输入框非空）立即停手。
+
 
 ## 6. 配置（AppSettings.FileDialogBar）
 

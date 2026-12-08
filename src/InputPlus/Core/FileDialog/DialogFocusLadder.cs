@@ -11,6 +11,13 @@ namespace InputPlus.Core.FileDialog;
 /// 背景：本程序不是前台进程，Windows 默认拒绝后台进程 SetForegroundWindow。
 /// 四级降级分别是：直接抢 → AttachThreadInput 后抢 → 模拟一次 Alt 解锁前台限制后抢
 /// → 临时低级键盘钩子把字符重定向进浮层。全部失败就放弃本次显示，只写日志。
+///
+/// **判据是"焦点在不在我这里"，不是"我是不是前台窗口"**（1.7.108）。
+/// 这两件事会分家：浮层是对话框的 owned window 时，SetForegroundWindow 往往只把激活
+/// 带到 owner 链上，`GetForegroundWindow()` 返回浮层，键盘焦点却仍留在对话框线程的
+/// 输入队列里 —— 用户看到的就是"前台明明是这个搜索栏，打出来的字全进了下面的文件名框"。
+/// 所以每一级都要额外做 `SetFocus`（必要时先 AttachThreadInput），并用
+/// `GetGUIThreadInfo(本线程).hwndFocus` 复核：焦点真在浮层上，这一级才算成功。
 /// </summary>
 internal static class DialogFocusLadder
 {
@@ -35,27 +42,28 @@ internal static class DialogFocusLadder
 
         DialogNative.ShowWindow(barHwnd, DialogNative.SW_SHOWNOACTIVATE);
 
-        if (TryForeground(barHwnd))
-        {
-            detail = "SetForegroundWindow";
+        /* ① 直接抢前台 + 设焦点。 */
+        if (TryForegroundAndFocus(barHwnd, out detail))
             return Result.Foreground;
-        }
 
+        /* ② 附到当前前台线程再抢：这是 Windows 文档里"跨进程把焦点交过去"的标准做法。
+         *    只 SetForegroundWindow 不 attach 的话，焦点会继续留在原线程的队列里。 */
         nint foreground = DialogNative.GetForegroundWindow();
         uint foregroundThread = foreground != 0
             ? DialogNative.GetWindowThreadProcessId(foreground, out _)
             : 0;
-        uint selfThread = 0;
+        uint selfThread = DialogNative.GetCurrentThreadId();
         bool attached = false;
         try
         {
-            selfThread = DialogNative.GetCurrentThreadId();
             if (foregroundThread != 0 && foregroundThread != selfThread)
                 attached = DialogNative.AttachThreadInput(foregroundThread, selfThread, true);
 
-            if (TryForeground(barHwnd))
+            if (TryForegroundAndFocus(barHwnd, out detail))
             {
-                detail = attached ? "AttachThreadInput + SetForegroundWindow" : "AttachThreadInput 失败后仍抢到前台";
+                detail = attached
+                    ? "AttachThreadInput + SetForegroundWindow + SetFocus（焦点已复核）"
+                    : "AttachThreadInput 失败后仍拿到前台与焦点";
                 return Result.AttachThreadInput;
             }
         }
@@ -82,9 +90,9 @@ internal static class DialogFocusLadder
         {
             InputSender.Tap(VK.Menu);
             Thread.Sleep(30);
-            if (TryForeground(barHwnd))
+            if (TryForegroundAndFocus(barHwnd, out detail))
             {
-                detail = "模拟 Alt 后 SetForegroundWindow";
+                detail = "模拟 Alt 后 SetForegroundWindow + SetFocus（焦点已复核）";
                 return Result.AltTap;
             }
         }
@@ -93,25 +101,62 @@ internal static class DialogFocusLadder
             CoreLog.Swallow(ex, "模拟 Alt 抢前台");
         }
 
-        detail = $"四级抢前台全部失败（前台线程 {foregroundThread}）";
+        /* 到这一步把"我们看到了什么"写清楚：前台是谁、焦点在哪个窗口。
+         * 排查"字进了文件名框"这类问题时，这两行是唯一能自证的信息。 */
+        nint fgNow = DialogNative.GetForegroundWindow();
+        nint focusNow = DialogNative.FocusOfThread(selfThread);
+        detail = $"三级都没拿到焦点（前台 0x{fgNow:X} class={DialogNative.ClassOf(fgNow)}，"
+                 + $"本线程焦点 0x{focusNow:X}，前台线程 {foregroundThread}）";
         return Result.NeedsKeyboardHook;
     }
 
-    private static bool TryForeground(nint hwnd)
+    /// <summary>
+    /// 抢前台 **并且** 把键盘焦点真的设到浮层上。两步都成立才算成功。
+    ///
+    /// 为什么必须 SetFocus：`SetForegroundWindow` 只改"谁是前台窗口"，
+    /// 键盘焦点属于**线程输入队列**里的某个窗口。前台换过来了、焦点没跟过来，
+    /// 结果就是"浮层是前台，字却打在对话框里"（用户 2026-12-08 第二次报的现象）。
+    /// </summary>
+    private static bool TryForegroundAndFocus(nint barHwnd, out string why)
     {
+        why = "";
         try
         {
-            DialogNative.SetForegroundWindow(hwnd);
+            DialogNative.SetForegroundWindow(barHwnd);
+            /* 三个一起做才算"把键盘拿过来"：
+             *   前台窗口（全局） / 激活窗口（本线程） / 焦点窗口（输入队列）。
+             * 只做第一个就是用户看到的现象：浮层是前台，字打在对话框里。 */
+            DialogNative.SetActiveWindow(barHwnd);
+            DialogNative.SetFocus(barHwnd);
+
             for (int i = 0; i < 8; i++)
             {
-                if (DialogNative.GetForegroundWindow() == hwnd) return true;
+                if (FocusIsOurs(barHwnd))
+                {
+                    why = "SetForegroundWindow + SetActiveWindow + SetFocus（焦点已复核）";
+                    return true;
+                }
                 Thread.Sleep(10);
+                DialogNative.SetFocus(barHwnd);
             }
         }
         catch (Exception ex)
         {
-            CoreLog.Swallow(ex, "SetForegroundWindow");
+            CoreLog.Swallow(ex, "SetForegroundWindow/SetFocus");
         }
         return false;
+    }
+
+    /// <summary>浮层（或它的子窗口）现在是否真的持有键盘焦点。</summary>
+    internal static bool FocusIsOurs(nint barHwnd)
+    {
+        if (barHwnd == 0) return false;
+        uint tid = DialogNative.GetCurrentThreadId();
+        nint focus = DialogNative.FocusOfThread(tid);
+        if (focus == 0) return false;
+        if (focus == barHwnd) return true;
+        /* HwndSource 有时会把焦点交给自己的子窗口；只要根祖先还是浮层就算。
+         * 反过来（焦点在对话框里）根祖先会是对话框，这条不会误判。 */
+        return DialogNative.GetAncestor(focus, 2 /* GA_ROOT */) == barHwnd;
     }
 }
