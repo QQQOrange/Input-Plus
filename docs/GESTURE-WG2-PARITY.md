@@ -24,6 +24,7 @@
 |---|---|---|---|
 | 平滑 | 识别链路**没有** Chaikin / RDP / 滑动平均；Chaikin 只在 UI 预览（`A/G.cs:251-266`） | ~~滑动平均 + RDP~~ → 2026-11-24 去掉，只剩归一化 + 等距重采样 | ✅ |
 | 同向合并 | 方向差 < 0.1 rad 时替换末点（`A/P.cs:238-267`） | `WgStroke.MergeAngle = 0.1` | ✅ |
+| 手绘采点步长 | 按**固定 32 设备像素**记点（`A/D.cs:357`，`A_f8 = 1024` 平方判据）。300px 一笔只存 ~10 点 | v1.7.118 起 `GestureEngine.Decimate(points, CollectStepPx=32)`，**只抽手绘那一侧**；模板是 0~1000 归一化坐标，套 32 等于按整笔 3% 改形状，不能抽 | ✅ |
 | 签名 | (累计弧长 s, 方向角 θ/π)，惰性缓存（`A/P.cs:194-212`） | `WgStroke.Signature()` | ✅ |
 | 距离 | 带剪枝的 DP，格初值 0.2（`A/G.cs:300-323`） | `WgStrokeDistance.Compute`，`MaxDistance = 0.2` | ✅ |
 | 点数门限 | 任一侧 <2 / 参数侧 >128 / 点数比 >10 → +∞（`A/P.cs:307-316`） | `WgStroke.DistanceTo` 同上 | ✅ |

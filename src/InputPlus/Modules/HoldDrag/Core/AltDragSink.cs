@@ -1148,10 +1148,18 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 		HookProbe.W("BeginDrag：接管 hwnd=0x" + num2.ToString("X") + " action=" + action + " rect=" + wnd.Left + "," + wnd.Top + " " + wnd.Width + "x" + wnd.Height);
 		Log.Info("按住拖拽：接管 hwnd=0x" + num2.ToString("X") + "（" + AppRules.ProcessNameOf(num2) + "）action=" + action + " rect=" + wnd.Left + "," + wnd.Top + " " + wnd.Width + "x" + wnd.Height);
 		_action = action;
-		if (_snap == 0)
-		{
-			_snap = cfg.AutoSnap;
-		}
+		/* 起拖时按「当前配置 + Shift 是不是真按着」重算吸附档位。
+		 *
+		 * 以前这里是 `if (_snap == 0) { _snap = cfg.AutoSnap; }`，本意只有一条：
+		 * 空格在拖动中把吸附临时关掉（_snap=0），下一次拖动要能恢复。
+		 * 但这一条把**设置里改档位**也一起挡住了：只要 _snap 曾经是 3
+		 * （上一次拖动时开着吸附，或者按过一次 Shift），之后无论 AutoSnap 改成几都不生效 ——
+		 * 用户看到的就是「吸附关不掉」。v1.7.118 自检当场抓到：配置里已经写了 AutoSnap=0，
+		 * 起拖仍是 snap=3，右边框被吸走 16px（420 → 436）。
+		 *
+		 * Shift 按着起拖仍然拉满（hooks.c:958-963 就是无条件设 3）；
+		 * 空格的作用范围本来就只是"这一次拖动"，下一次起拖从配置重算正是它要的。 */
+		_snap = _shift ? 3 : cfg.AutoSnap;
 		_activated = true;
 		_blockAltUp = true;
 		_hwnd = num2;
@@ -1475,6 +1483,17 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 			if (_snap > 0 && num > 0)
 			{
 				SnapEngine.Resize(_snap, num, _hwnd, altState.EdgeX, altState.EdgeY, ref posx, ref posy, ref wndwidth, ref wndheight);
+			}
+			/* 探针：这一帧几何的输入与输出。只在 HOLDRAG_PROBE=1 时才拼字符串 ——
+			 * 钩子回调里每帧拼一串不便宜的字符串，不能白拼。 */
+			if (HookProbe.Enabled)
+			{
+				HookProbe.W("Resize几何 pt=" + pt.X + "," + pt.Y
+					+ " track=" + wnd.Left + "," + wnd.Top + " " + wnd.Width + "x" + wnd.Height
+					+ " edge=" + altState.EdgeX + "/" + altState.EdgeY
+					+ " off=" + altState.OffsetX + "," + altState.OffsetY
+					+ " snap=" + _snap + "/" + num
+					+ " → " + posx + "," + posy + " " + wndwidth + "x" + wndheight);
 			}
 		}
 		// hooks.c:927：算完就写 —— 不挑帧、不比较几何、不交给别的线程。

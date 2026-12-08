@@ -186,4 +186,67 @@ public static partial class SelfTest
         }
         return true;
     }
+
+    /// <summary>
+    /// 采点步长 32px（v1.7.118）。
+    ///
+    /// 上游从钩子环按 32 设备像素记点（`A/D.cs:357`，`A_f8 = 1024`），
+    /// 我们按 2px 灌点却原样搬了它的 `10 倍点数比` 闸 —— ±3px 白噪声在 2px 步长上
+    /// 是 56° 的方向噪声，18° 合并吃不掉，一条直线被打散成 9~20 个折点。
+    ///
+    /// v1.7.105 的 Dejitter 是"按估出来的抖动幅度抽稀"，抖动一白就估不准；
+    /// 这一版补的是上游真正的机制：**按固定步长记点**。这里把步长本身钉住。
+    /// </summary>
+    private static void TestCollectStep()
+    {
+        Section("手势采点步长（32px）");
+
+        CheckEqual("采点步长就是上游的 32 设备像素", GestureEngine.CollectStepPx, 32.0);
+
+        /* ① 纯几何：200px 直线、2px 一个点（101 个），按 32px 抽完应该只剩 7 个上下。 */
+        var line = new List<GestureMath.Pt>();
+        for (int x = 0; x <= 200; x += 2) line.Add(new GestureMath.Pt(x, 0));
+        var thin = GestureEngine.Decimate(line, GestureEngine.CollectStepPx);
+        Check("抽稀：101 点 → 7 点左右", thin.Count is >= 6 and <= 9, thin.Count.ToString());
+        Check("抽稀：首点保留", Math.Abs(thin[0].X) < 1e-9, thin[0].X.ToString("0.#"));
+        Check("抽稀：尾点保留（收笔那一点不能丢）",
+            Math.Abs(thin[^1].X - 200) < 1e-9, thin[^1].X.ToString("0.#"));
+
+        double minStep = double.MaxValue;
+        for (int i = 1; i < thin.Count; i++)
+            minStep = Math.Min(minStep, Math.Abs(thin[i].X - thin[i - 1].X));
+        Check("抽稀：相邻保留点间距 ≥ 32px（尾点除外）",
+            minStep >= GestureEngine.CollectStepPx - 1e-9, minStep.ToString("0.#"));
+
+        /* ② 退化输入不许改点数、不许抛。 */
+        CheckEqual("抽稀：步长 0 = 原样返回", GestureEngine.Decimate(line, 0).Count, line.Count);
+        CheckEqual("抽稀：少于 3 点原样返回",
+            GestureEngine.Decimate(new List<GestureMath.Pt> { new(0, 0), new(1, 1) }, 32).Count, 2);
+        CheckEqual("抽稀：空输入不抛", GestureEngine.Decimate(new List<GestureMath.Pt>(), 32).Count, 0);
+
+        /* ③ 端到端：一条直线 + ±3px 白噪声，进引擎后必须还是一两条折线。
+         *
+         * 修前（v1.7.117）probe 的实测是「手绘折点 9，距离 0.126 超阈」，
+         * 用户看到的就是"手抖一点就不认"。 */
+        var tpl = new MouseGesture { Id = MouseGesture.NewId(), Name = "↗", Kind = "stroke", Pattern = "↗" };
+        var clean = new List<GestureMath.Pt>();
+        for (int i = 0; i <= 150; i++) clean.Add(new GestureMath.Pt(i * 2, i * 2));
+        tpl.Path = GestureMath.ToFlat(GestureMath.Normalize(clean));
+
+        var rnd = new Random(20261208);
+        var noisy = clean.Select(p => new GestureMath.Pt(
+            p.X + (rnd.NextDouble() * 2 - 1) * 3,
+            p.Y + (rnd.NextDouble() * 2 - 1) * 3)).ToList();
+
+        int folds = GestureEngine.DrawnStroke(noisy)?.Count ?? 0;
+        double dist = GestureEngine.Distance(tpl, noisy);
+        Log.AppendLine($"  [数值] ±3px 白噪声：手绘 {folds} 折点，距离 {dist:0.00000}");
+        Check("白噪声 ±3px：折点被压回 3 个以内（修前是 9 个）", folds is >= 2 and <= 3, folds.ToString());
+        Check("白噪声 ±3px：距离仍在阈值内（修前 0.126 超阈）", dist < 0.05, dist.ToString("0.0000"));
+
+        /* ④ 干净轨迹不能被抽稀改变判定：同一形状画大画小，距离都要接近 0。 */
+        var big = clean.Select(p => new GestureMath.Pt(p.X * 1.6, p.Y * 1.6)).ToList();
+        Check("画大 60% 仍然命中（抽稀不引入尺度敏感）",
+            GestureEngine.Distance(tpl, big) < 0.05, GestureEngine.Distance(tpl, big).ToString("0.0000"));
+    }
 }

@@ -690,6 +690,14 @@ public static partial class SelfTest
             fy = a0.Top + a0.Height / 2;
             var a1Down = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
             sink.OnMouse(Native.WM_RBUTTONDOWN, ref a1Down);
+            var st0 = sink.StateForTest;
+            string stx0 = st0 == null ? "state=null"
+                : "edge=" + st0.EdgeX + "/" + st0.EdgeY + " off=" + st0.OffsetX + "," + st0.OffsetY
+                  + " min=" + st0.MinTrack.X + "x" + st0.MinTrack.Y
+                  + " max=" + st0.MaxTrack.X + "x" + st0.MaxTrack.Y
+                  + " tv=" + st0.TrackValid
+                  + " track=" + st0.Track.Left + "," + st0.Track.Top + " " + st0.Track.Width + "x" + st0.Track.Height
+                  + " origin=" + st0.OriginWidth + "x" + st0.OriginHeight + " right=" + st0.OriginRight;
             // 竖直方向 12 小步共 60：Center 轴整段锁死，矩形一点不动。
             for (int i = 0; i < 12; i++)
             {
@@ -698,10 +706,30 @@ public static partial class SelfTest
                 sink.OnMouse(Native.WM_MOUSEMOVE, ref a1Step);
                 Thread.Sleep(3);
             }
+            /* 这条断言 v1.7.118 发版前红过，红法是 420 → 436（右边框自己长出去 16px）。
+             *
+             * 一开始以为是"落地层读太早"（SetWindowPos 投给窗口线程，最后一帧晚到），
+             * 加了"等稳定再读"也没救 —— 稳定下来就是 436。真正的原因是**产品缺陷**：
+             * BeginDrag 里写的是 `if (_snap == 0) _snap = cfg.AutoSnap`，
+             * 于是只要 _snap 曾经是 3（上面 ④ 段把 AutoSnap 调成 3 跑过一遍），
+             * 后面即使把 AutoSnap 改回 0 也不生效 —— 吸附还在，右边缘被吸到 696，
+             * 宽度就从 420 变成 436。修在 AltDragSink 的 BeginDrag（见那里的注释）。
+             *
+             * 所以这里按"挪完立刻读"就行：这条断言本来就是对的层，错的是产品。
+             * 下面留一次 +80ms 复读和状态回显，是给下一次红的时候省一轮排查。 */
             Native.GetWindowRect(hwnd, out Native.RECT a1);
+            Thread.Sleep(80);
+            Native.GetWindowRect(hwnd, out Native.RECT a1Late);
+            var st1 = sink.StateForTest;
+            string stx1 = st1 == null ? "state=null"
+                : "edge=" + st1.EdgeX + "/" + st1.EdgeY + " off=" + st1.OffsetX + "," + st1.OffsetY
+                  + " tv=" + st1.TrackValid
+                  + " track=" + st1.Track.Left + "," + st1.Track.Top + " " + st1.Track.Width + "x" + st1.Track.Height;
             Check("按住拖拽：抓右边框中段竖着拖不改高度（九宫格 Center 轴锁死，同 AltDrag）",
-                Near(a1.Height, a0.Height) && Near(a1.Top, a0.Top) && Near(a1.Width, a0.Width),
-                Fmt(a1) + " 起点 " + Fmt(a0));
+                Near(a1.Height, a0.Height) && Near(a1.Top, a0.Top) && Near(a1.Width, a0.Width)
+                && Near(a1Late.Height, a0.Height) && Near(a1Late.Top, a0.Top) && Near(a1Late.Width, a0.Width),
+                Fmt(a1) + " 起点 " + Fmt(a0) + " +80ms " + Fmt(a1Late)
+                + "\n        起手[" + stx0 + "]\n        收尾[" + stx1 + "]");
             // 横着拉 70：右边缘跟着光标走，高度仍然不动 —— 这才是"调整能用、而且跟手"。
             //
             // 断言拆成两层，因为这两件事本来就是两层：
@@ -943,6 +971,31 @@ public static partial class SelfTest
             var sup = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
             sink.OnMouse(Native.WM_LBUTTONUP, ref sup);
             Check("按住拖拽：收尾干净（不在拖动）", !sink.IsDragging);
+
+            // ---- 吸附档位必须跟着配置走（v1.7.118）----
+            // 以前 BeginDrag 写的是 `if (_snap == 0) _snap = cfg.AutoSnap`：只要 _snap
+            // 曾经是 3（上一次拖动开着吸附，或者按过一次 Shift），把设置改成 0 也不生效。
+            // 用户那边看到的就是「吸附关不掉」；自检里发作成「抓右边框竖着拖，宽度自己长 16px」。
+            Thread.Sleep(600);
+            cfg.AutoSnap = 0;
+            var snapOffDown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+            sink.OnMouse(Native.WM_LBUTTONDOWN, ref snapOffDown);
+            Check("按住拖拽：设置里关掉吸附，下一次起拖立刻不吸附（v1.7.118）",
+                sink.SnapForTest == 0, "snap=" + sink.SnapForTest + " 上一步是 3");
+            var snapOffUp = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+            sink.OnMouse(Native.WM_LBUTTONUP, ref snapOffUp);
+            Thread.Sleep(600);
+            // 反过来：Shift 按着起拖，就算配置是 0 也照样拉满（hooks.c:958-963）。
+            var shiftPre = new Native.KBDLLHOOKSTRUCT { vkCode = 0x10, scanCode = 0x2A };
+            sink.OnKeyboard(true, ref shiftPre);
+            sink.OnMouse(Native.WM_LBUTTONDOWN, ref snapOffDown);
+            Check("按住拖拽：Shift 按着起拖照样拉满吸附档位（配置 0 时也是 3）",
+                sink.SnapForTest == 3, "snap=" + sink.SnapForTest);
+            sink.OnMouse(Native.WM_LBUTTONUP, ref snapOffUp);
+            cfg.AutoSnap = 1;                     // 下面还要用 1，先放回去再松 Shift
+            sink.OnKeyboard(false, ref shiftPre);
+            Check("按住拖拽：松 Shift 回到配置档位（这次配置是 0 → 1 的复原）",
+                sink.SnapForTest == 1, "snap=" + sink.SnapForTest);
             // ---- 写窗口把光标挤走：锚点必须跟着更新，否则补帧定时器会自激 ----
             // 用户报过的严重 bug：在 kelivo 里右键拖右下角，手早就不动了、键也松了，窗口还在一直放大，
             // 只有 Esc 能停。最后一环是 MoveWindow 把光标挤走十几像素，旧代码把这个位移当成新输入，

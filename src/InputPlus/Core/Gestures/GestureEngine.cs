@@ -208,7 +208,54 @@ public static class GestureEngine
     public static WgStroke? DrawnStroke(IReadOnlyList<GestureMath.Pt> points)
     {
         if (points == null || points.Count < 3) return null;
-        return StrokeOf(points);
+        return StrokeOf(points, CollectStepPx);
+    }
+
+    /// <summary>
+    /// 上游的采点门槛：**32 设备像素**（`A/D.cs:357`，`A_f8 = 1024`，判据
+    /// <c>DistanceSquared &gt;= 1024</c>）。也就是说用户画 300px 的一条手势，
+    /// 引擎只看到 10 个点。
+    ///
+    /// 我们是从钩子环按 **2px** 灌点的，比上游密 16 倍。不先按这个步长抽稀，
+    /// ±3px 的白噪声在 2px 步长上就是 56° 的方向噪声 —— 18° 合并吃不掉，
+    /// 一条直线会被打散成 9~20 个折点，然后撞上 `10 倍点数比` 那道闸（+∞）。
+    /// v1.7.105 的 `Dejitter` 只是"按估出来的抖动幅度补一遍抽稀"，抖动一白就估不准；
+    /// 这一版直接补上上游真正的机制：**按固定步长记点**。
+    /// </summary>
+    internal const double CollectStepPx = 32.0;
+
+    /// <summary>
+    /// 按固定步长抽稀（上游采点阶段的等效实现）：从上一个保留点算起，
+    /// 走够 <paramref name="step"/> 像素才记一个新点。首尾两点一定保留 ——
+    /// 收笔那一点丢了，短手势的终点就被截掉一截。
+    /// 纯函数，自检直接喂值。
+    /// </summary>
+    internal static List<GestureMath.Pt> Decimate(IReadOnlyList<GestureMath.Pt> points, double step)
+    {
+        int n = points?.Count ?? 0;
+        var all = new List<GestureMath.Pt>(n);
+        if (n == 0) return all;
+        if (n < 3 || !(step > 0))
+        {
+            for (int i = 0; i < n; i++) all.Add(points![i]);
+            return all;
+        }
+
+        double step2 = step * step;
+        all.Add(points![0]);
+        for (int i = 1; i < n - 1; i++)
+        {
+            var p = points[i];
+            var last = all[all.Count - 1];
+            double dx = p.X - last.X, dy = p.Y - last.Y;
+            if (dx * dx + dy * dy >= step2) all.Add(p);
+        }
+
+        var end = points[n - 1];
+        var prev = all[all.Count - 1];
+        double ex = end.X - prev.X, ey = end.Y - prev.Y;
+        if (ex * ex + ey * ey > 1e-12) all.Add(end);
+        return all;
     }
 
     /// <summary>
@@ -221,10 +268,16 @@ public static class GestureEngine
     /// 「最大化」从 3/3 掉到 0/3。校正是同一个道理，而且要求更硬：
     /// 模板和手绘必须过**同一个函数**（见 <see cref="StrokeCanonicalizer"/>）。
     /// </summary>
-    private static WgStroke? StrokeOf(IReadOnlyList<GestureMath.Pt> shape)
+    private static WgStroke? StrokeOf(IReadOnlyList<GestureMath.Pt> shape, double collectStep = 0)
     {
         double extent = GestureMath.Extent(shape);
         if (extent < 1) return null;                              // 没动过的轨迹不是一笔
+
+        /* ★ 先按上游的 32px 步长记点（v1.7.118）。只有手绘那一侧走这一步：
+         * 模板本来就是"按同样步长录下来的"，再抽一次只会把折点抹掉。
+         * 坐标也是两套 —— 手绘是设备像素，模板是 0~1000 的归一化空间，
+         * 拿 32 去套模板等于按"整笔的 3%"抽稀，会改掉既有手势的形状。 */
+        if (collectStep > 0) shape = Decimate(shape, collectStep);
 
         /* ★ 先按「抖动有多大」去一遍抖（v1.7.105）。
          *
