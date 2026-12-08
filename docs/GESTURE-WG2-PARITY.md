@@ -95,7 +95,7 @@
 | 轨迹层 | 分层窗口 + 脏矩形，`WS_EX_TRANSPARENT`（`B/X.cs:125-126`） | WPF 全屏透明窗 + `ToGeometry` 重建 | ⚠️ 实现不同，效果等价 |
 | 标签位置 | 取**鼠标所在屏幕**的 `WorkingArea`（`Screen.FromPoint(cursor)`），纵向 `top + (h − 标签高) × (1 − GestureNamePos)`，水平居中，出厂 `GestureNamePos=0.25`（`A/T.cs:387-393`、`prefs.json`） | 同：`Screen.FromPoint(鼠标)` + `GestureLabelStyle.Position` 默认 `0.25`，同一条算式 | ✅ |
 | 标签停留 | `FadeOutExecuted`（出厂 **true**）→ 停 100ms / 淡 1ms；关掉 → **立即执行** 停 250ms、**松手执行** 停 50ms，淡出都 250ms（`A/T.cs:519` / `:540`） | `GestureOverlayWindow.FadeOutTiming(exec, immediate)`，四格逐一对齐 | ✅ |
-| 标签外观 | `CornerRadius=16` / `BorderThickness=2` / `Background=#55000000` / `BorderBrush=White` / `Padding=24,14,24,16` / `FontSize=24` / `TextTrimming=CharacterEllipsis`；`DropShadowEffect Opacity=0.5 Direction=-90 ShadowDepth=0 BlurRadius=8`（`GestureLabelView.xaml`） | 逐项相同（v1.7.112 对齐：圆角 12→16、阴影 16/0.45→8/0.5、去掉多余的文字阴影） | ✅ |
+| 标签外观 | `CornerRadius=16` / `BorderThickness=2` / `Background=#55000000` / `BorderBrush=White` / `Padding=24,14,24,16` / `FontSize=24` / `TextTrimming=CharacterEllipsis`；`DropShadowEffect Opacity=0.5 Direction=-90 ShadowDepth=0 BlurRadius=8`（`GestureLabelView.xaml`） | 逐项相同（v1.7.112 对齐：圆角 12→16、阴影 16/0.45→8/0.5、去掉多余的文字阴影）。**v1.7.121 补了 26 条断言**（`TestGestureLabelLook`）把这份对齐钉住 —— 圆角真正生效的是 `ApplyLabelLook` 覆盖后的那一份，只改 XAML 既看不出也测不出 | ✅ |
 | 标签进场动画 | **没有** —— `ExOpacity` 就是 `UIElement.Opacity`，直接赋 1.0（`A/T.cs` 的 `A(...)`、`GestureLabelView.xaml.cs:14-24`） | 同：`Opacity=1.0` + 清掉动画 | ✅ |
 
 > 2026-12-08 订正：「标签位置」此前写成"跟随**轨迹包围盒**、默认 0.75"，两处都错 ——

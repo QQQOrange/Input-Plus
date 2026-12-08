@@ -1,4 +1,35 @@
-﻿## v1.7.120 — 角落手势不用再抬手；「静音」「右键+左键」这两族零笔画触发也补上了
+﻿## v1.7.121 — 名称框外观补上回归护栏（只加断言，产品行为一字未改）
+
+### 一、为什么现在补
+
+v1.7.112 把名称框对齐到上游 `GestureLabelView.xaml`（圆角 12→16、投影 16/0.45→8/0.5、
+去掉文字阴影、删掉 MinWidth/MinHeight 120×52），但**那份对齐只写在文档里**
+（`docs/GESTURE-WG2-PARITY.md` 第四节「标签外观」那一行 ✅），一条断言都没有。
+等于说：下次谁"顺手把圆角统一成全站卡片规格"，跑完全量自检照样全绿。
+
+圆角这一项尤其隐蔽 —— **真正生效的是 code-behind 的 `ApplyLabelLook`**，
+它会给 `Border.CornerRadius` 赋值、把 XAML 里那份覆盖掉。只改 XAML 既看不出效果、
+也测不出问题（v1.7.112 上一版就踩在这里）。所以断言必须同时钉住"覆盖前"和"覆盖后"两份。
+
+### 二、钉了什么（新增 26 条，`SelfTest.Gestures.Label.cs`）
+
+- **圆角**：`LabelCornerRadius = 16`；`ApplyLabelLook` 会覆盖 XAML 的圆角
+  （先故意塞 12，再断言变成 16 —— 只改 XAML 的改法在这条上必红）。
+- **投影**：`BlurRadius=8` / `Opacity=0.5` / `Direction=-90` / `ShadowDepth=0`，
+  「正常」「已执行」两档逐项相同（两档若各写一份，迟早对不上 —— 投影就漏改过一次）。
+- **框的大小只由 Padding + 文字决定**：XAML 的 `MinWidth`/`MinHeight` 必须是 0。
+  钉的是"别再把它加回来"（加回去 = 短名字「上」「右」的框凭空宽一圈）。
+- **XAML 那一份**：`Padding=24,14,24,16` / `BorderThickness=2` / `Background=#55000000` /
+  描边白 / `FontSize=24` / 白字 / `CharacterEllipsis` / 水平垂直都居中。
+- **字上不许有 Effect**：XAML 里没有，走一遍真实 `ShowLabel` 之后也没有
+  （`ApplyLabelStyle` 是可以偷偷加回来的，只在 XAML 上断言抓不到）。
+
+### 三、验证
+
+- `--selftest --only=TestGestureLabelLook`：**31 项全过**（26 条新增 + 5 条基础用例）。
+- 全量 Debug：**8602 / 0**（v1.7.120 是 8576，差值正好 26）。
+
+## v1.7.120 — 角落手势不用再抬手；「静音」「右键+左键」这两族零笔画触发也补上了
 
 ### 一、现场
 
