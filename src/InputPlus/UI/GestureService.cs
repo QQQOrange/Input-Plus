@@ -187,6 +187,24 @@ public sealed partial class GestureService : IDisposable
     /// </summary>
     internal static bool StrokeExpired(long now, long lastActivityAt) => now - lastActivityAt > GestureHoldLimitMs;
 
+    /// <summary>
+    /// 这一下按下是不是证明"上一次的抬起丢了" —— 是的话必须把抬起配对标记
+    /// （<c>_swallowUpVk</c>）当场作废。纯函数，自检直接喂值。
+    ///
+    /// 标记的语义只有一句：**这一次按下的抬起还没还回去**。所以它的寿命上限
+    /// 就是"一次按压"。以前它没有到期条件，只在被抬起消费时清零 —— 一旦那次
+    /// 抬起丢了（钩子重装 / 锁屏 / 回调抢不到状态锁而放行），标记会一直挂着，
+    /// 去吞后面某一次**按下已放行**的普通点击的抬起：
+    ///   系统只看到按下、看不到抬起 → 前台程序卡在"键还按着" →
+    ///   右键菜单不弹、拖拽粘住、点什么都没反应。
+    /// 用户的描述是"鼠标失灵一段时间"，本质是按键状态没配对，不是卡。
+    ///
+    /// 判据只用"同一颗键又按下了"：鼠标键没有自动重复，组合手势按的是另一颗键
+    /// （那时这颗主键的抬起还该吞，不能作废 —— 见下面的 <c>pendingVk != downVk</c> 分支）。
+    /// </summary>
+    internal static bool DropStaleUpSwallow(int pendingVk, int downVk)
+        => pendingVk != 0 && pendingVk == downVk;
+
 
     /* ── 「按下被吞、却什么都没补发」的那几条路（v1.4.4 修） ──────────────
      *
@@ -1068,6 +1086,22 @@ public sealed partial class GestureService : IDisposable
          * 否则某次抬起丢了之后，下一次由**别的**分支吞掉的抬起会凭空多补一次点击
          * （用户看到的是动作被执行两遍）。 */
         if (down && !injected) Interlocked.Exchange(ref _replayClickOnUpVk, 0);
+
+        /* ★ v1.7.114：「按下被吞、抬起要配对吞」这条标记只能活在**一次按压**里（见 DropStaleUpSwallow）。
+         *
+         * 现场（用户 2026-12-08）：「划完手势之后有一段时间鼠标会失灵，这是不是你导致的 bug」。
+         * 这是本模块唯一能产生那种手感的路径：某次"立即执行"的**抬起丢了**
+         * （钩子被重装、锁屏/安全桌面、回调抢不到状态锁而放行……），标记留在
+         * `_swallowUpVk` 上没人收，之后它会去吞**后来某一次普通点击的抬起** ——
+         * 而那一次点击的**按下是放行的**。前台程序于是只收到按下、收不到抬起：
+         * 右键菜单不弹、拖拽粘在光标上、点什么都没反应，直到下一次按下把它顶回来。
+         * 用户嘴里的"鼠标失灵一段时间"，在系统看来就是"某个键一直按着"。
+         *
+         * 判据与上面 `_active` 那条（"同一颗键还没收笔又按下 = 抬起丢了"）完全一致：
+         * 鼠标键没有自动重复，同一颗键在抬起还没配对时又按下，只能是上一拍丢了。 */
+        if (down && !injected
+            && DropStaleUpSwallow(Interlocked.CompareExchange(ref _swallowUpVk, 0, vk), vk))
+            AttachDiag($"  ~~ 上一拍的抬起丢了：抬起配对标记当场作废 vk=0x{vk:X2}");
 
         /* 立即执行发生在鼠标键还按着的时候。那一下抬起不能放给系统，
          * 否则前台窗口会收到一个没有配对的 MouseUp。 */

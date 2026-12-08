@@ -1001,14 +1001,57 @@ public static class InputSender
         if (!IsMouseVk(vk)) { Tap(vk); return; }
         if (SenderForTest is { } spy) { spy(vk, false); spy(vk, true); return; }
 
-        SendMouseAtCursor(vk, down: true);
+        /* ★ v1.7.114：按下与抬起必须落在**同一个点**上。
+         *
+         * SendInput 的按键消息是发给"消息到达那一刻光标下的窗口"的，而这两条之间
+         * 隔了 holdMs（默认 40ms）。以前两条各自 `GetCursorPos` 取一次坐标，
+         * 中间光标只要挪过一条窗口边（贴边点、动画中的窗口、刚被切成前台的窗口），
+         * 抬起就落到**另一个**窗口上 —— 前一个窗口只收到按下、永远等不到抬起，
+         * 于是它一直以为键还按着：右键菜单不弹、拖着的东西粘在光标上、
+         * 点什么都像"失灵"，直到下一次在这个窗口里按下再抬起。
+         * 用户 2026-12-08 报的"划完手势之后鼠标失灵一阵子"就是这一类。
+         *
+         * 坐标只取一次，两条事件共用（WGestures 2 的补发也是这么发的）。 */
+        var (dx, dy, position) = CursorAsAbsolute();
+        SendMouseAt(vk, down: true, dx, dy, position);
         try
         {
             int wait = Math.Clamp(holdMs, 0, 200);
             if (wait > 0) Thread.Sleep(wait);
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "补发鼠标点击：按住时间"); }
-        SendMouseAtCursor(vk, down: false);
+        SendMouseAt(vk, down: false, dx, dy, position);
+    }
+
+    /// <summary>
+    /// 光标当前位置 → <c>SendInput</c> 要的绝对坐标（整个虚拟桌面）。
+    ///
+    /// 单独抽出来是为了让"补发一次点击"的按下与抬起**共用同一份坐标**
+    /// （见 <see cref="TapMouseWithHold"/>）：按键消息是发给"那一刻光标下的窗口"的，
+    /// 两条事件之间取两次坐标就可能落到两个窗口上，前一个窗口便永远等不到抬起。
+    ///
+    /// 换算按虚拟桌面做：多显示器时只用主屏尺寸会把右屏的点击落回左屏。
+    /// 取不到位置时返回 (0,0,0) —— 不带坐标的裸事件，行为与老版本一致。
+    /// </summary>
+    private static (int dx, int dy, uint position) CursorAsAbsolute()
+    {
+        try
+        {
+            if (!NativeMethods.GetCursorPos(out NativeMethods.POINT pt)) return (0, 0, 0);
+            int vx = NativeMethods.GetSystemMetrics(76);   // SM_XVIRTUALSCREEN
+            int vy = NativeMethods.GetSystemMetrics(77);   // SM_YVIRTUALSCREEN
+            int vw = NativeMethods.GetSystemMetrics(78);   // SM_CXVIRTUALSCREEN
+            int vh = NativeMethods.GetSystemMetrics(79);   // SM_CYVIRTUALSCREEN
+            if (vw <= 1 || vh <= 1) return (0, 0, 0);
+            return ((int)Math.Round((pt.X - vx) * 65535.0 / (vw - 1)),
+                    (int)Math.Round((pt.Y - vy) * 65535.0 / (vh - 1)),
+                    0x0001u /*MOVE*/ | 0x8000u /*ABSOLUTE*/ | 0x4000u /*VIRTUALDESK*/);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "补发鼠标：取绝对坐标");
+            return (0, 0, 0);
+        }
     }
 
     /// <summary>
@@ -1020,7 +1063,7 @@ public static class InputSender
     /// 会当成合成事件、跳过默认动作（右键不弹菜单、中键不开新标签页）。
     /// 顺带把 XBUTTON 的 mouseData 一起带上，侧键补发才不会变成"XBUTTON1"。
     /// </summary>
-    private static void SendMouseAtCursor(int vk, bool down)
+    private static void SendMouseAt(int vk, bool down, int dx, int dy, uint position)
     {
         uint flag = down
             ? vk switch
@@ -1040,28 +1083,6 @@ public static class InputSender
                 _ => 0u,
             };
         if (flag == 0) return;
-
-        int dx = 0, dy = 0;
-        uint position = 0;
-        try
-        {
-            if (NativeMethods.GetCursorPos(out NativeMethods.POINT pt))
-            {
-                /* 绝对坐标按"虚拟桌面"换算：多显示器时只用主屏尺寸会把右屏的点击
-                 * 落回左屏，补发的点击就点到了别的地方。 */
-                int vx = NativeMethods.GetSystemMetrics(76);   // SM_XVIRTUALSCREEN
-                int vy = NativeMethods.GetSystemMetrics(77);   // SM_YVIRTUALSCREEN
-                int vw = NativeMethods.GetSystemMetrics(78);   // SM_CXVIRTUALSCREEN
-                int vh = NativeMethods.GetSystemMetrics(79);   // SM_CYVIRTUALSCREEN
-                if (vw > 1 && vh > 1)
-                {
-                    dx = (int)Math.Round((pt.X - vx) * 65535.0 / (vw - 1));
-                    dy = (int)Math.Round((pt.Y - vy) * 65535.0 / (vh - 1));
-                    position = 0x0001u /*MOVE*/ | 0x8000u /*ABSOLUTE*/ | 0x4000u /*VIRTUALDESK*/;
-                }
-            }
-        }
-        catch (Exception ex) { CoreLog.Swallow(ex, "补发鼠标：取绝对坐标"); }
 
         var input = new INPUT
         {

@@ -59,6 +59,100 @@ public static partial class SelfTest
 
         TestGestureHoldExpiryUx();
         TestGestureStuckHealGone();
+        TestGestureUpSwallowPairing();
+    }
+
+    /// <summary>
+    /// 「按下被吞、抬起要配对吞」这条标记只能活在一次按压里（v1.7.114）。
+    ///
+    /// 现场（用户 2026-12-08）：「划完手势之后有一段时间鼠标会失灵」。
+    /// 能产生那种手感的只有这一条：某次立即执行的**抬起丢了**，标记留在
+    /// `_swallowUpVk` 上，之后吞掉**后来某一次普通点击的抬起** —— 那一下的按下
+    /// 是放行的，前台程序只收到按下、收不到抬起，于是"某个键一直按着"：
+    /// 右键菜单不弹、拖拽粘在光标上、点什么都没反应，直到下一次按下把它顶回来。
+    ///
+    /// 判据只有"同一颗键又按下"（鼠标键没有自动重复）。组合手势按的是**另一颗**键，
+    /// 那时主键的抬起还该吞 —— 所以不能让"任意按下"都清掉它，必须按 vk 比。
+    /// </summary>
+    private static void TestGestureUpSwallowPairing()
+    {
+        /* 作废：同一颗键又按下 = 上一拍的抬起丢了。 */
+        CheckEqual("配对：同一颗右键又按下 → 上一拍的抬起标记作废",
+            GestureService.DropStaleUpSwallow(0x02, 0x02), true);
+        CheckEqual("配对：中键同样成立",
+            GestureService.DropStaleUpSwallow(0x04, 0x04), true);
+
+        /* 不作废：换了一颗键 —— 这正是组合手势（按住右键补左键），
+         * 主键的抬起还没到，清掉它就会漏一个没有配对的 MouseUp 给前台。 */
+        CheckEqual("配对：按住右键补左键时，右键的标记不许被清",
+            GestureService.DropStaleUpSwallow(0x02, 0x01), false);
+        CheckEqual("配对：本来就没挂着标记 → 什么都不用做",
+            GestureService.DropStaleUpSwallow(0, 0x02), false);
+
+        /* 接线必须真的在按下入口上：只写纯函数不调用，等于没修。
+         * 判据取 OnButtonCore 的 IL 里有没有出现那个方法的元数据令牌 ——
+         * 改名字、搬到别处不调用，这里都会红。 */
+        var core = typeof(GestureService).GetMethod("OnButtonCore",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        var drop = typeof(GestureService).GetMethod("DropStaleUpSwallow",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        Check("配对：按下入口真的调用了「作废旧标记」",
+            core != null && drop != null && CallsToken(core, drop));
+
+        /* 补发一次点击时，按下与抬起必须用**同一个点**（v1.7.114）。
+         *
+         * 以前两条各自取一次光标：中间 40ms 里光标只要挪过一条窗口边，抬起就落到
+         * 另一个窗口上 —— 前一个窗口只收到按下、永远等不到抬起，"点什么都像失灵"。
+         * 判据钉在 IL 上：坐标只算一次（CursorAsAbsolute ×1），事件发两次（SendMouseAt ×2）。 */
+        var sender = typeof(InputPlus.Core.Input.InputSender);
+        var tap = sender.GetMethod("TapMouseWithHold",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var abs = sender.GetMethod("CursorAsAbsolute",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        var at = sender.GetMethod("SendMouseAt",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        Check("补发：坐标只取一次",
+            tap != null && abs != null && CountToken(tap, abs) == 1,
+            tap == null || abs == null ? "方法缺失" : "×" + CountToken(tap, abs));
+        Check("补发：按下与抬起各发一条（共用同一份坐标）",
+            tap != null && at != null && CountToken(tap, at) == 2,
+            tap == null || at == null ? "方法缺失" : "×" + CountToken(tap, at));
+        Check("补发：不再有「各取一次坐标」的老函数",
+            sender.GetMethod("SendMouseAtCursor",
+                BindingFlags.Static | BindingFlags.NonPublic) == null);
+    }
+
+    /// <summary>
+    /// <paramref name="caller"/> 的 IL 里有没有调用 <paramref name="callee"/>。
+    ///
+    /// 找的是**元数据令牌**（call 指令后面那 4 个字节），不是方法名字符串 ——
+    /// 名字在元数据堆里，方法体里一个字节都没有（第一版按名字找，红了）。
+    /// 4 字节随机撞上的概率是 2⁻³²，不需要再逐个 opcode 走一遍 IL。
+    /// </summary>
+    private static bool CallsToken(System.Reflection.MethodBase caller, System.Reflection.MethodBase callee)
+        => CountToken(caller, callee) > 0;
+
+    /// <summary>见 <see cref="CallsToken"/>：数出现次数（用来钉"只取一次坐标 / 发两条事件"）。</summary>
+    private static int CountToken(System.Reflection.MethodBase caller, System.Reflection.MethodBase callee)
+    {
+        try
+        {
+            var il = caller.GetMethodBody()?.GetILAsByteArray();
+            if (il == null) return 0;
+            byte[] token = BitConverter.GetBytes(callee.MetadataToken);
+            int count = 0;
+            for (int i = 0; i + token.Length <= il.Length; i++)
+            {
+                bool hit = true;
+                for (int j = 0; j < token.Length; j++)
+                {
+                    if (il[i + j] != token[j]) { hit = false; break; }
+                }
+                if (hit) count++;
+            }
+            return count;
+        }
+        catch { return 0; }
     }
 
     /// <summary>超时那一屏的观感：变灰 + 「手势超时」→ 停一下 → 才收。</summary>
