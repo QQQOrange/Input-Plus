@@ -191,10 +191,7 @@ public partial class FileDialogBarWindow : Window
         Dispatcher.BeginInvoke(new Action(() =>
         {
             if (!IsVisible) return;
-            Activate();
-            QueryBox.Focus();
-            Keyboard.Focus(QueryBox);
-            FocusManager.SetFocusedElement(this, QueryBox);
+            FocusQueryBox(activate: true);
         }), DispatcherPriority.Input);
     }
 
@@ -207,17 +204,26 @@ public partial class FileDialogBarWindow : Window
         if (_keyboardTaken) return;
         SetNoActivate(false);
         nint hwnd = new WindowInteropHelper(this).Handle;
-        var result = DialogFocusLadder.TryTakeKeyboard(hwnd, out string detail);
+        DialogFocusLadder.Result result;
+        string detail;
+        try
+        {
+            result = DialogFocusLadder.TryTakeKeyboard(hwnd, out detail);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "抢键盘（点击时）");
+            result = DialogFocusLadder.Result.NeedsKeyboardHook;
+            detail = "抢键盘抛异常：" + ex.GetType().Name;
+        }
         switch (result)
         {
             case DialogFocusLadder.Result.Foreground:
             case DialogFocusLadder.Result.AttachThreadInput:
             case DialogFocusLadder.Result.AltTap:
-                Activate();
-                QueryBox.Focus();
-                Keyboard.Focus(QueryBox);
                 _keyboardTaken = true;
                 SetStatus("");
+                FocusQueryBox(activate: true);
                 break;
 
             case DialogFocusLadder.Result.NeedsKeyboardHook:
@@ -248,6 +254,43 @@ public partial class FileDialogBarWindow : Window
         long ex = (long)DialogNative.GetWindowLongPtr(hwnd, DialogNative.GWL_EXSTYLE);
         long next = on ? (ex | DialogNative.WS_EX_NOACTIVATE) : (ex & ~DialogNative.WS_EX_NOACTIVATE);
         DialogNative.SetWindowLongPtr(hwnd, DialogNative.GWL_EXSTYLE, (nint)next);
+    }
+
+    /// <summary>键盘是不是已经归浮层（抢到前台，或装了临时转发钩子）。</summary>
+    internal bool KeyboardTaken => _keyboardTaken;
+
+    /// <summary>
+    /// 把 WPF 的键盘焦点摆到输入框上。
+    ///
+    /// <paramref name="activate"/> = 只在**已经抢到前台**时才允许调 <c>Activate()</c>：
+    /// 我们这个进程不是前台进程，裸调 Activate() 失败时 Windows 会把前台交给 z 序里
+    /// 下一个程序（实测是 Edge，见 <see cref="OpenOverlay"/> 的注释）——那样浮条直接消失。
+    ///
+    /// 末尾再排队补一次焦：Show() 之后第一帧还在布局，WPF 有可能把焦点交还给窗口，
+    /// 用户的第一下按键就漏进对话框了。已经聚焦时这一拍什么都不做。
+    /// </summary>
+    private void FocusQueryBox(bool activate)
+    {
+        try
+        {
+            if (activate) Activate();
+            QueryBox.Focus();
+            Keyboard.Focus(QueryBox);
+            FocusManager.SetFocusedElement(this, QueryBox);
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "把焦点摆到输入框"); }
+
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            try
+            {
+                if (!IsVisible || QueryBox == null) return;
+                if (ReferenceEquals(Keyboard.FocusedElement, QueryBox)) return;
+                QueryBox.Focus();
+                Keyboard.Focus(QueryBox);
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "补一次输入框焦点"); }
+        }), DispatcherPriority.Input);
     }
 
     // ---------------- 显示 / 定位 ----------------
@@ -284,27 +327,51 @@ public partial class FileDialogBarWindow : Window
 
         SetNoActivate(false);
         nint hwnd = new WindowInteropHelper(this).Handle;
-        var result = DialogFocusLadder.TryTakeKeyboard(hwnd, out detail);
+        /* 阶梯本身已经对每一级做了降级，这里再兜一层：
+         * 抢键盘失败可以"退回只显示"，但绝不能把异常放大成"浮层不显示"。 */
+        DialogFocusLadder.Result result;
+        try
+        {
+            result = DialogFocusLadder.TryTakeKeyboard(hwnd, out detail);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "抢键盘（显示时）");
+            result = DialogFocusLadder.Result.NeedsKeyboardHook;
+            detail = "抢键盘抛异常：" + ex.GetType().Name;
+        }
         switch (result)
         {
             case DialogFocusLadder.Result.Foreground:
             case DialogFocusLadder.Result.AttachThreadInput:
             case DialogFocusLadder.Result.AltTap:
-                Activate();
-                QueryBox.Focus();
-                Keyboard.Focus(QueryBox);
                 _keyboardTaken = true;
+                FocusQueryBox(activate: true);
                 return true;
 
             case DialogFocusLadder.Result.NeedsKeyboardHook:
-                if (InstallRedirect()) { _keyboardTaken = true; return true; }
-                detail += "；键盘钩子也未装上";
-                HideBar();
-                return false;
+                if (InstallRedirect())
+                {
+                    _keyboardTaken = true;
+                    /* 钩子接管的只是"字符"，窗口本身还没前台：焦点仍留在对话框里。
+                     * 把输入框的 WPF 焦点也摆好，等用户点一下浮层就能直接续着打。
+                     * 这里**不能**activate —— 见 FocusQueryBox 的注释。 */
+                    FocusQueryBox(activate: false);
+                    return true;
+                }
+                /* 钩子也没装上：**不许把浮层藏掉**。以前这里 HideBar + 返回 false，
+                 * 于是在抢不到前台的机器上，浮层连同"点一下就能打字"的退路一起消失，
+                 * 用户只看到"这个功能有时候有、有时候没有"。 */
+                detail += "；抢不到键盘，退回只显示（点输入框即可打字）";
+                SetNoActivate(true);
+                FocusQueryBox(activate: false);
+                return true;
 
             default:
-                HideBar();
-                return false;
+                detail += "；抢不到键盘，退回只显示（点输入框即可打字）";
+                SetNoActivate(true);
+                FocusQueryBox(activate: false);
+                return true;
         }
     }
 

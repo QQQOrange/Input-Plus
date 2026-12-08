@@ -45,10 +45,11 @@ internal static class DialogFocusLadder
         uint foregroundThread = foreground != 0
             ? DialogNative.GetWindowThreadProcessId(foreground, out _)
             : 0;
-        uint selfThread = DialogNative.GetCurrentThreadId();
+        uint selfThread = 0;
         bool attached = false;
         try
         {
+            selfThread = DialogNative.GetCurrentThreadId();
             if (foregroundThread != 0 && foregroundThread != selfThread)
                 attached = DialogNative.AttachThreadInput(foregroundThread, selfThread, true);
 
@@ -58,9 +59,21 @@ internal static class DialogFocusLadder
                 return Result.AttachThreadInput;
             }
         }
+        catch (Exception ex)
+        {
+            /* 这一级里的 P/Invoke 出任何问题（入口点解析失败、attach 被拒）都只许降级，
+             * 不许把异常扔给调用方 —— 调用方一炸，整条浮层就不显示了，
+             * 用户看到的是"这功能有时候有、有时候没有"，而真正的原因留在日志里。 */
+            CoreLog.Swallow(ex, "焦点阶梯第 2 级（AttachThreadInput）");
+            detail = "第 2 级异常：" + ex.GetType().Name;
+        }
         finally
         {
-            if (attached) DialogNative.AttachThreadInput(foregroundThread, selfThread, false);
+            if (attached)
+            {
+                try { DialogNative.AttachThreadInput(foregroundThread, selfThread, false); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "焦点阶梯 detach 输入队列"); }
+            }
         }
 
         /* 模拟一次 Alt 按下抬起：系统看到"用户刚操作过键盘"，会临时放开前台限制。

@@ -191,7 +191,13 @@ internal static class DialogNative
     [DllImport("user32.dll")]
     public static extern bool BringWindowToTop(nint hwnd);
 
-    [DllImport("user32.dll")]
+    /* GetCurrentThreadId 在 **kernel32**，不在 user32。
+     * 以前这里写成 user32.dll，P/Invoke 只在**调用那一刻**才解析入口点 ——
+     * 于是焦点阶梯第 1 级（SetForegroundWindow）成功时完全看不出来，
+     * 一旦第 1 级被前台锁挡住、走到第 2 级 AttachThreadInput，就抛
+     * EntryPointNotFoundException，整条阶梯崩掉、浮层直接不显示。
+     * 这正是"有时候有、有时候没有"的一种成因（自检里能稳定复现）。 */
+    [DllImport("kernel32.dll")]
     public static extern uint GetCurrentThreadId();
 
     [DllImport("user32.dll", SetLastError = true)]

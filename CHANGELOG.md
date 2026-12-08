@@ -1,4 +1,94 @@
-﻿## v1.7.106 — 文件对话框浮层"输入关键词搜不到"：索引从没被叫醒，空态文案也从没画出来
+﻿## v1.7.107 — 文件对话框浮层"打了字却进了对话框"：自动显示那条路径写死了"不抢焦点"
+
+### 本版内容
+
+用户报的是：浮层出来的时候，键盘打的字应该默认落进浮层。查下来是**能力没接上**，
+不是焦点阶梯不灵 —— 阶梯本身有四级降级，但**自动显示那条路径从来没叫过它**。
+顺着这条线还挖出一个真 bug：焦点阶梯第 2 级的 P/Invoke 一直指错 DLL，
+也就是说"第 1 级抢不到就整条崩"，以前因为自动显示根本不抢焦点，所以几乎碰不到。
+
+### 一、根因一：`takeKeyboard: false` 是写死的，热键那条路才是 `true`
+
+自动显示走的是 `FileDialogBarService.AttachAndShow`，最后一行是：
+
+```csharp
+ShowBar(info, classification, takeKeyboard: false);   // ← 打开「另存为」走的就是这条
+```
+
+`ShowFor(..., takeKeyboard: false)` 的分支只做一件事：
+
+```csharp
+SetNoActivate(true);
+detail = "只显示不抢焦点（点输入框即可打字）";
+```
+
+全仓给 `takeKeyboard: true` 的只有一处 —— 热键 `ToggleBar()`。于是：
+
+* 对话框一出现 → 浮层带 `WS_EX_NOACTIVATE` 显示 → **键盘焦点还在下面那个对话框的「文件名」框**；
+* 用户看到搜索栏就在眼前，直接打关键词 → 字符全进了对话框；
+* 想搜文件，必须先**用鼠标点一下搜索栏**。
+
+补显示的三条路也一样：`ScheduleAppearRetry` 的重试命中、`TryReShowOnce`、
+`OnForegroundChanged` 里前台回到对话框时，原来都是 `takeKeyboard: false`。
+**四条路全都不拿键盘**，所以"浮层在眼前但字不进来"不是偶发，是必然。
+
+### 二、根因二：`DialogNative.GetCurrentThreadId` 绑在 `user32.dll`（应在 `kernel32.dll`）
+
+写这条自检用例时它当场炸了：
+
+```text
+[FAIL] 浮层：抢键盘契约不抛异常
+       → Unable to find an entry point named 'GetCurrentThreadId' in DLL 'user32.dll'.
+```
+
+P/Invoke 的入口点**只在调用那一刻**才解析，所以：
+
+* 第 1 级 `SetForegroundWindow` 成功的机器上，永远看不出来；
+* 第 1 级被前台锁挡住、走到第 2 级 `AttachThreadInput` 时 → 抛
+  `EntryPointNotFoundException` → `ShowFor` 抛出 → 被 `ShowBar` 的 `catch` 吞掉 →
+  **浮层直接不显示**，日志里只有一句"显示文件对话框浮层"。
+
+这就是"这功能有时候有、有时候没有"的又一种成因。**如果只做本版的第一条改动、不修这条**，
+等于把"搜不到"换成"浮层不出来" —— 新默认一上线就必然踩到，所以它必须同一个版本里修掉。
+
+同一行错误还在 `ThreadKeyboardSender.SendCtrlChord` 里（`ThreadInput` 兜底通道）：
+每次调用都在 `GetCurrentThreadId` 那一行炸掉，调用方一律当成"这条路不通"，
+线程级注入等于从来没生效过。两处一起改成 `kernel32.dll`。
+
+### 三、改法
+
+1. 新增 `FileDialogBar.TakeKeyboardOnShow`（默认 **true**）。自动显示、补显示重试、
+   前台回归重显示三条路统一按它传 `takeKeyboard`；热键那条保持不变（一直是 true）。
+2. **抢不到键盘不许把浮层藏掉**。`ShowFor` 的失败分支原来是 `HideBar(); return false;`，
+   在提升进程（微信 4.x 那种）或前台被锁死的机器上，浮层连同"点一下就能打字"的退路
+   一起消失。现在改成退回带 `WS_EX_NOACTIVATE` 的"只显示"，返回 `true`，
+   脚注行写 **「没抢到键盘：点一下搜索栏就能打字」**（`HintNoKeyboard`）。
+3. `FocusQueryBox(activate)` 统一"抢到前台后聚焦输入框"这件事，并**排队再补一拍**
+   （`Show()` 之后第一帧还在布局，WPF 可能把焦点交还窗口，用户第一下按键就漏进对话框）。
+   `activate` 只在**真抢到了前台**时传 true —— 裸调 `Activate()` 失败时 Windows 会把前台
+   交给 z 序里下一个程序（实测是 Edge，见 `OpenOverlay` 的注释），那浮条就没了。
+4. 焦点阶梯第 2 级整段套 `try/catch`：attach 被拒、入口点异常都只降级到第 4 级，
+   不再把异常扔给调用方。
+5. 设置页「文件对话框浮层」里加一条勾选：**浮层出现就接管键盘（直接打字搜索）**，
+   带上"抢不到会自动退回点一下才打字"的说明。想先在对话框里改文件名的用户可以取消勾选，
+   回到 1.7.106 的行为。
+
+### 验证
+
+* 全量自检：**8419 通过 / 0 失败 / 1 跳过**（v1.7.106 是 8410，本版 +9 条断言）。
+* `--only=FileDialog` 子集：**149 通过 / 0 失败**。
+* 新增断言（8 条）：
+  * 默认就接管键盘；老配置缺这一条时也按默认接管；关掉能存下来（JSON 往返）；
+  * `GetCurrentThreadId` 能从 `kernel32` 解析（调用不抛入口点异常）——
+    **这条在修之前必 FAIL**，实测报的就是上面那段 `Unable to find an entry point …`；
+  * `ThreadKeyboardSender.GetCurrentThreadId` 的 `DllImport` 值以 `kernel32` 开头；
+  * 要键盘时一定显示（抢不到也不许藏）；显示后要么已接管、要么给出"退回只显示"的原因；
+  * 不接管键盘时照样显示、且确实没接管。
+* 抢键盘这条自检是**在真实抢前台的条件下跑的**：同一个用例在两次运行里分别走了
+  `Foreground`（第 1 级抢到）和 `AttachThreadInput` 分支 —— 这次第 1 级被挡住，
+  正好把上面那个 P/Invoke 的洞照出来。
+
+## v1.7.106 — 文件对话框浮层"输入关键词搜不到"：索引从没被叫醒，空态文案也从没画出来
 
 ### 本版内容
 

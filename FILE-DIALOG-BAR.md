@@ -120,8 +120,12 @@ FocusEdit → Ctrl+A → ClipboardPaster.TryPaste(path)（内部备份/还原+�
   接触边 **gap=0、直角**，外侧两角圆角；不挡输入框，列表/浮层最大高度 320px。
 - 右侧三个按钮（收藏/历史/菜单）与推荐文件夹 chip 的语义见 [QUICK-SWITCH-BUTTONS.md](QUICK-SWITCH-BUTTONS.md)。
 - 结果行显示**资源管理器同款图标**（shell 图标 + 快捷方式叠加箭头），异步加载，未到时先显示通用字形。
-- 点输入框才拿键盘：自动显示时窗口带 `WS_EX_NOACTIVATE`，不抢对话框焦点；点击后临时去掉该样式，
-  走同一套焦点阶梯并显式聚焦。拿不到键盘就在状态栏写原因，不弹框。
+- 出现就接管键盘（v1.7.107 起默认）：浮层一显示就走焦点阶梯把键盘接过来并聚焦输入框，
+  键盘打的字直接落进搜索栏。
+  抢不到键盘时**不隐藏浮层**，退回带 `WS_EX_NOACTIVATE` 的"只显示"，脚注行写
+  「没抢到键盘：点一下搜索栏就能打字」。
+  想先在对话框里改文件名的用户，可以在设置里取消「浮层出现就接管键盘」。
+  （1.3.5–1.7.106 是反过来的：固定 `WS_EX_NOACTIVATE` 起步，必须先用鼠标点一下输入框。）
 - Enter = 写入对话框；Alt+Enter = 不碰对话框，直接在资源管理器里选中；回填失败自动定位文件所在文件夹。
 - 热键被别的程序占用时自动尝试 `Ctrl+Shift+Alt+F` / `Ctrl+Alt+Shift+F` / `Ctrl+Alt+D`，失败只记日志（不影响自动显示）。
 
@@ -138,8 +142,8 @@ FocusEdit → Ctrl+A → ClipboardPaster.TryPaste(path)（内部备份/还原+�
 | 1 | SetForegroundWindow(bar) + 80ms 轮询校验 | Foreground |
 | 2 | AttachThreadInput(前台线程, 本线程) 后重试，再 detach | AttachThreadInput |
 | 3 | InputSender.Tap(VK.Menu) 模拟 Alt 解锁前台限制后重试 | AltTap |
-| 4 | 临时 WH_KEYBOARD_LL：字符/退格/回车/Esc 重定向进 Bar，状态栏「输入中」；15s 无输入自动卸 | NeedsKeyboardHook |
-| 5 | 仍失败：只写日志，本次不显示 Bar | Failed |
+| 4 | 临时 WH_KEYBOARD_LL：字符/退格/回车/Esc 重定向进 Bar，状态栏「已接管键盘：直接输入关键词」；15s 无输入自动卸 | NeedsKeyboardHook |
+| 5 | 仍失败：去掉 NOACTIVATE 后仍抢不到 → **退回只显示**，脚注行写「没抢到键盘：点一下搜索栏就能打字」，浮层不隐藏 | （降级成功，不是失败） |
 
 ## 6. 配置（AppSettings.FileDialogBar）
 
@@ -147,6 +151,7 @@ FocusEdit → Ctrl+A → ClipboardPaster.TryPaste(path)（内部备份/还原+�
 | --- | --- | --- |
 | Enabled | true | 总开关；关掉即卸载 watcher/热键/定时器/浮层 |
 | ShowOnAppear | true | 对话框一出现就显示（1.3.5 起默认开；老配置迁移一次） |
+| TakeKeyboardOnShow | true | 浮层出现就把键盘接过来（1.7.107 起默认开，直接打字搜索）；关掉 = 只显示，点一下输入框才打字 |
 | ShowOnHotkey | true | 按热键显示（默认，避免打扰） |
 | Hotkey | Ctrl+Alt+F | 空串 = 关闭热键 |
 | Types | FileDialog=true / FolderDialog=true / ExplorerWindow=false | 按类型开关 |

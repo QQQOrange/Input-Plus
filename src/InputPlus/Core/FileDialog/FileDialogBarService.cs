@@ -375,7 +375,10 @@ public sealed class FileDialogBarService : IDisposable
             return;
         }
 
-        ShowBar(info, classification, takeKeyboard: false);
+        /* 一出现就把键盘接过来（用户 2026-12-08："浮层出来的时候打字应该默认落进来"）。
+         * 以前固定 false = 只显示不抢焦点，于是浮层在眼前、字却进了对话框的「文件名」框。
+         * 想先在对话框里改名字的用户可以在设置里关掉这条，回到"点一下才打字"。 */
+        ShowBar(info, classification, takeKeyboard: options.TakeKeyboardOnShow);
     }
 
     private void OnDestroyed(nint hwnd)
@@ -457,6 +460,10 @@ public sealed class FileDialogBarService : IDisposable
             bar.CloseOverlay(false);
             bar.SetRows(Array.Empty<DialogSelection>(), HintIdle);
             bar.SetStatus(HintIdle);
+            /* 抢不到键盘（提升进程的对话框、前台被系统锁死等）：把"点一下就能打字"
+             * 直接写在脚注行上。不写的话，用户打的字全进了下面的对话框，
+             * 眼睛里就是"这条搜索栏不理我"。 */
+            if (takeKeyboard && !bar.KeyboardTaken) bar.SetStatus(HintNoKeyboard);
             bar.SetFolderChip(null);
             StartChipTimer();
             RefreshChipNow();
@@ -574,6 +581,9 @@ public sealed class FileDialogBarService : IDisposable
 
     /// <summary>浮层一条结果都没有时要显示的那句话（也是"这个框能干什么"的说明书）。</summary>
     private const string HintIdle = "输入关键词搜索文件 · Ctrl+Tab 切换文件/文件夹";
+
+    /// <summary>抢不到键盘时的替代提示（浮层仍然在显示，点一下就能打字）。</summary>
+    private const string HintNoKeyboard = "没抢到键盘：点一下搜索栏就能打字";
 
     private void OnQueryChanged(string text, DialogScope scope)
     {
@@ -1108,7 +1118,7 @@ public sealed class FileDialogBarService : IDisposable
                 _appearRetryTimer = null;
                 if (!_settings().FileDialogBar.ShowOnAppear) return;
                 CoreLog.Info("[文件对话框] 对话框已到前台，补显示浮层（重试命中）");
-                ShowBar(info, _classification, takeKeyboard: false);
+                ShowBar(info, _classification, takeKeyboard: _settings().FileDialogBar.TakeKeyboardOnShow);
             };
             _appearRetryTimer.Start();
         }
@@ -1123,7 +1133,7 @@ public sealed class FileDialogBarService : IDisposable
             if (_sessionHiddenHwnd == info.Hwnd) return;
             if (!_settings().FileDialogBar.ShowOnAppear) return;
             if (!IsForegroundWindow(info.Hwnd)) return;
-            ShowBar(info, _classification, takeKeyboard: false);
+            ShowBar(info, _classification, takeKeyboard: _settings().FileDialogBar.TakeKeyboardOnShow);
             CoreLog.Info("[文件对话框] 浮层立即重显示（不等 250ms）");
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "重新显示文件对话框浮层"); }
@@ -1501,7 +1511,7 @@ public sealed class FileDialogBarService : IDisposable
         }
 
         if (_bar is { IsOpen: true } && _bar.DialogHandle == info.Hwnd) return;
-        ShowBar(info, _classification, takeKeyboard: false);
+        ShowBar(info, _classification, takeKeyboard: options.TakeKeyboardOnShow);
     }
 
     private void ApplyFallbackTimer(int pollMs)

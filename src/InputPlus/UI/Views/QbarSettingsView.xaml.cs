@@ -3683,6 +3683,7 @@ public partial class QbarSettingsView : UserControl
         FileDialogBarOptions o = _host.Settings.FileDialogBar;
         o.Enabled = FdEnabledBox.IsChecked == true;
         o.ShowOnAppear = FdShowOnAppearBox.IsChecked == true;
+        o.TakeKeyboardOnShow = FdTakeKeyboardBox.IsChecked == true;
         o.ShowOnHotkey = FdShowOnHotkeyBox.IsChecked == true;
         o.UiaBackfill = FdUiaBox.IsChecked == true;
         o.MaxResults = (int)Math.Round(FdMaxSlider.Value);
@@ -3815,6 +3816,7 @@ public partial class QbarSettingsView : UserControl
         FileDialogBarOptions o = _host.Settings.FileDialogBar;
         FdEnabledBox.IsChecked = o.Enabled;
         FdShowOnAppearBox.IsChecked = o.ShowOnAppear;
+        FdTakeKeyboardBox.IsChecked = o.TakeKeyboardOnShow;
         FdShowOnHotkeyBox.IsChecked = o.ShowOnHotkey;
         FdUiaBox.IsChecked = o.UiaBackfill;
         FdHotkeyBox.Text = o.Hotkey ?? "";

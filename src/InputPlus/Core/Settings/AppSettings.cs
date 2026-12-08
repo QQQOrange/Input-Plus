@@ -1650,6 +1650,19 @@ public sealed class FileDialogBarOptions
     public bool ShowOnAppear { get; set; } = true;
 
     /// <summary>
+    /// 浮层一出现就把键盘接过来（默认开）：搜索栏出来的那一刻，键盘打的字就落在这里。
+    ///
+    /// 以前这条是写死的 false —— 窗口带 <c>WS_EX_NOACTIVATE</c> 起步，要用户先用鼠标
+    /// 点一下输入框才拿键盘（当时的理由是"别打扰对话框"）。实际用起来是：浮层明明就在
+    /// 眼前，一打关键词全进了下面对话框的「文件名」框，还得回头用鼠标点一下搜索栏
+    /// （用户 2026-12-08 报的就是这个）。所以改成默认抢，并留一个开关退回老行为。
+    ///
+    /// **抢不到不算失败**：焦点阶梯四级全挂时就退回"只显示不抢焦点"并写一行提示，
+    /// 绝不因此把浮层整个藏掉（那会连"点一下就能打字"的退路一起消失）。
+    /// </summary>
+    public bool TakeKeyboardOnShow { get; set; } = true;
+
+    /// <summary>
     /// 收藏的目录（QuickSwitch 的 ★）。这是普通设置项，跟 Favorites 一起走
     /// settings.json 的保存/备份/同步，不另建一套存储。
     /// </summary>

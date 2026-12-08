@@ -20,7 +20,11 @@ namespace InputPlus.Core.Text;
 public static class ThreadKeyboardSender
 {
 
-    [DllImport("user32.dll")]
+    /* GetCurrentThreadId 在 kernel32 —— 写成 user32 时 P/Invoke 会在**调用那一刻**
+     * 抛 EntryPointNotFoundException（入口点只在首次调用时才解析）。
+     * 结果就是：SendCtrlChord 每次都在第 78 行炸掉，调用方一律当成"这条路不行"，
+     * 线程级注入这条兜底通道等于从来没生效过。 */
+    [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
 
     [DllImport("user32.dll", SetLastError = true)]

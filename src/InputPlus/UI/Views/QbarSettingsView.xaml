@@ -1058,6 +1058,9 @@
                                     <TextBlock Text="{loc:T '什么时候显示'}" Style="{StaticResource Text.Secondary}" Margin="0,14,0,6" />
                                     <CheckBox x:Name="FdShowOnAppearBox" Content="{loc:T '对话框一出现就浮出'}"
                                               Style="{StaticResource CheckBox.Text}" Click="OnFileDialogBarChanged" />
+                                    <CheckBox x:Name="FdTakeKeyboardBox" Content="{loc:T '浮层出现就接管键盘（直接打字搜索）'}"
+                                              Style="{StaticResource CheckBox.Text}" Margin="0,6,0,0" Click="OnFileDialogBarChanged"
+                                              ToolTip="{loc:T '勾上：搜索栏一出来，键盘打的字就落进搜索栏。取消：浮层只显示，要先用鼠标点一下输入框才能打字（适合想先在对话框里改文件名的场景）。抢不到键盘时会自动退回「点一下才打字」。'}" />
                                     <CheckBox x:Name="FdShowOnHotkeyBox" Content="{loc:T '按热键才浮出（推荐，不打扰）'}"
                                               Style="{StaticResource CheckBox.Text}" Margin="0,6,0,0" Click="OnFileDialogBarChanged" />
 

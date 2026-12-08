@@ -30,6 +30,7 @@ public static partial class SelfTest
         TestQuickSwitchHistory();
         TestQuickSwitchCatalog();
         TestDialogBarMenuActions();
+        TestDialogBarKeyboardContract();
         TestDialogBarFollow();
         TestDialogBarAnchorGeometry();
         TestDialogBarContactOffset();
@@ -250,6 +251,113 @@ public static partial class SelfTest
         catch (Exception ex)
         {
             Check("跟随：60 次移动不抛异常", false, ex.Message);
+        }
+        finally
+        {
+            try { bar?.Close(); } catch { }
+            if (hwnd != 0) DestroyWindow(hwnd);
+        }
+    }
+
+    /// <summary>
+    /// "浮层一出来，键盘打的字就该落进搜索栏"的契约（v1.7.107）。
+    ///
+    /// 用户报的是：浮层明明就在眼前，一打关键词全进了下面对话框的「文件名」框，
+    /// 还得先用鼠标点一下搜索栏才认得字。根因不在焦点阶梯，而在**自动显示那条路径
+    /// 写死了 takeKeyboard: false** —— 窗口带 WS_EX_NOACTIVATE 起步 = 只显示不抢焦点，
+    /// 而这条路径（<c>AttachAndShow</c> → <c>ShowBar</c>）正是"打开另存为"走的那条。
+    ///
+    /// 这里钉三件事：
+    ///   1. 设置默认就是"抢键盘"；
+    ///   2. 老配置文件里**没有**这一条时也按默认抢（新增字段不能因为缺失而当成 false）；
+    ///   3. 抢不到键盘**不许把浮层藏掉** —— 以前 ShowFor 的失败分支是 HideBar + 返回 false，
+    ///      于是在提升进程（微信 4.x 那种）或前台被锁死的机器上，浮层连同"点一下就能打字"
+    ///      的退路一起消失，表现出来的就是"这功能有时候有、有时候没有"。
+    /// </summary>
+    private static void TestDialogBarKeyboardContract()
+    {
+        try
+        {
+            var d = new InputPlus.Core.Settings.FileDialogBarOptions();
+            Check("浮层：默认出现就接管键盘", d.TakeKeyboardOnShow);
+
+            var old = System.Text.Json.JsonSerializer.Deserialize<InputPlus.Core.Settings.FileDialogBarOptions>(
+                "{\"Enabled\":true,\"ShowOnAppear\":true,\"ShowOnHotkey\":true,\"Hotkey\":\"Ctrl+Alt+F\"}");
+            Check("浮层：老配置缺这一条时也按默认接管键盘",
+                old != null && old.TakeKeyboardOnShow,
+                old == null ? "反序列化返回 null" : "TakeKeyboardOnShow=" + old.TakeKeyboardOnShow);
+
+            string json = System.Text.Json.JsonSerializer.Serialize(
+                new InputPlus.Core.Settings.FileDialogBarOptions { TakeKeyboardOnShow = false });
+            var back = System.Text.Json.JsonSerializer.Deserialize<InputPlus.Core.Settings.FileDialogBarOptions>(json);
+            Check("浮层：关掉接管键盘能存下来", back != null && !back.TakeKeyboardOnShow,
+                json.Length > 160 ? json.Substring(0, 160) + "…" : json);
+
+            /* P/Invoke 的入口点只在**调用那一刻**解析 —— 写错 DLL 名时，
+             * 第 1 级（SetForegroundWindow）成功的机器上永远看不出来，
+             * 第 1 级被挡住的机器上第 2 级直接抛 EntryPointNotFoundException，
+             * 整条焦点阶梯崩掉、浮层不显示。这里在"最便宜的地方"把它钉死。 */
+            Check("浮层：GetCurrentThreadId 能从 kernel32 解析（不是 user32）",
+                InputPlus.Core.FileDialog.DialogNative.GetCurrentThreadId() != 0, "调用未抛入口点异常");
+
+            var tid = typeof(InputPlus.Core.Text.ThreadKeyboardSender)
+                .GetMethod("GetCurrentThreadId",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            string tidDll = tid?.GetCustomAttributes(typeof(System.Runtime.InteropServices.DllImportAttribute), false)
+                .OfType<System.Runtime.InteropServices.DllImportAttribute>()
+                .Select(a => a.Value).FirstOrDefault() ?? "(没有 DllImport)";
+            Check("线程级注入：GetCurrentThreadId 也绑定 kernel32",
+                tidDll.StartsWith("kernel32", StringComparison.OrdinalIgnoreCase), tidDll);
+        }
+        catch (Exception ex)
+        {
+            Check("浮层：设置项的默认值与存档往返不抛异常", false, ex.Message);
+        }
+
+        // ── 抢键盘失败也必须显示 ───────────────────────────────────────────
+        nint hwnd = 0;
+        UI.Windows.FileDialogBarWindow? bar = null;
+        try
+        {
+            hwnd = CreateWindowExW(0, "#32770", "inputplus-fdb-keyboard", 0x80000000u /*WS_POPUP*/,
+                240, 220, 560, 380, 0, 0, 0, 0);
+            if (hwnd == 0)
+            {
+                Check("浮层：抢键盘自检对话框建不出来（跳过）", true, "CreateWindowEx 返回 0");
+                return;
+            }
+
+            bar = new UI.Windows.FileDialogBarWindow();
+            bar.WarmUp();
+
+            var info = new InputPlus.Core.FileDialog.DialogWindowInfo
+            {
+                Hwnd = hwnd,
+                ProcessId = (uint)Environment.ProcessId,
+                ProcessName = "selftest",
+                ClassName = DialogProbe.DialogClass,
+                Title = "inputplus-fdb-keyboard",
+            };
+            DialogRect bounds = DialogNative.FrameBounds(hwnd);
+
+            bool shown = bar.ShowFor(info, bounds, takeKeyboard: true, out string detail);
+            InputPlus.Core.CoreLog.Info($"[浮层键盘] 要键盘：shown={shown} open={bar.IsOpen} "
+                         + $"KeyboardTaken={bar.KeyboardTaken} 原因=「{detail}」");
+            Check("浮层：要键盘时一定显示（抢不到也不许藏）", shown && bar.IsOpen,
+                $"shown={shown} open={bar.IsOpen} 抢键盘={bar.KeyboardTaken} 原因={detail}");
+            Check("浮层：显示后就能打字或给出替代通道",
+                bar.KeyboardTaken || detail.Contains("退回只显示"),
+                $"KeyboardTaken={bar.KeyboardTaken} detail=「{detail}」");
+
+            /* 关掉"接管键盘"这条（设置里取消勾选）时，只显示不抢焦点仍然要能显示。 */
+            bar.HideBar();
+            bool shown2 = bar.ShowFor(info, bounds, takeKeyboard: false, out string detail2);
+            Check("浮层：不接管键盘时照样显示", shown2 && bar.IsOpen && !bar.KeyboardTaken,
+                $"shown={shown2} open={bar.IsOpen} 抢键盘={bar.KeyboardTaken} 原因={detail2}");
+        }
+        catch (Exception ex)
+        {
+            Check("浮层：抢键盘契约不抛异常", false, ex.Message);
         }
         finally
         {
