@@ -205,6 +205,7 @@ public sealed class MouseGesture
             "hotcorner" => "热角触发",
             "wheel" => "滚轮触发",
             "edgewheel" => "边缘滚轮",
+            "tap" => "按键触发",
             _ => "手势"
         };
     }

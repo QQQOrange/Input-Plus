@@ -126,7 +126,14 @@ public static partial class SelfTest
 
         var settings = new AppSettings();
         var (imported, skipped) = WGesturesImporter.ImportFile(path, settings);
-        CheckEqual("导入两条笔画/角落、跳过一条脚本", $"{imported}/{skipped}", "2/3");
+        /* ★ v1.7.120：这里的期望从 2/3 改成 3/2 ——「右键加左键」不再被丢掉。
+         * 它不是"纯单击"，而是**零笔画组合**（WG2 的「新建」就是这一族），
+         * 现在落成 Kind="tap" + Chord（见下面的断言）。
+         * 「静音」（只写了中键、没有位置也没有第二颗键）仍然不导：
+         * 那是 Input Plus「单击也触发」那套的分工，导进来只会是一条触发不了的死条目。
+         * 「自家脚本」仍然跳过：脚本动作翻译不了。 */
+        CheckEqual("导入三条（笔画/角落/零笔画组合）、跳过两条（纯单击与脚本）",
+            $"{imported}/{skipped}", "3/2");
         /* 动作 5.13 起统一走「自定义按键」：参数是 CustomKeySpec 的 JSON，
          * 键序本身放在 Key 里 —— 断言要看 Key，不能再看旧动作 ID 和裸串。 */
         Check("粘贴导入成笔画 + customKey",
@@ -134,9 +141,15 @@ public static partial class SelfTest
                                        g.Action == "customKey" &&
                                        InputPlus.Core.Actions.CustomKeySpec.FromArg(g.Arg).Key == "ctrl+v" &&
                                        g.HasPath));
-        Check("纯单击配置不再导入",
-            !settings.Gestures.Any(g => g.Kind == "click" ||
-                                        g.Name is "静音" or "右键加左键"));
+        Check("纯单击配置仍然不导入（那是「单击也触发」的分工）",
+            !settings.Gestures.Any(g => g.Kind == "click" || g.Name is "静音"));
+        /* ★ v1.7.120：零笔画组合要导进来，并且导成运行期**真能触发**的形状：
+         * Kind="tap"、起始键右键、第二颗键左键、没有位置约束。 */
+        var impChordTap = settings.Gestures.Find(g => g.Name == "右键加左键");
+        Check("右键 + 左键导入成零笔画组合（Kind=tap、右键 + 左键、无位置）",
+            impChordTap is { Kind: "tap", Edge: 0, Corner: 0 }
+            && impChordTap.Button == "right" && impChordTap.Chord == "left",
+            impChordTap == null ? "缺失" : $"{impChordTap.Kind} button={impChordTap.Button} chord={impChordTap.Chord}");
         Check("角落 + 侧键导入成 corner（3=左上角，角编号 1）",
             settings.Gestures.Any(g => g.Name == "任务管理器" && g.Kind == "corner" &&
                                        g.Corner == 1 && g.Button == "x2" && g.Action == "runProgram"));

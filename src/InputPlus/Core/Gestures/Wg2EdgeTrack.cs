@@ -199,4 +199,20 @@ public sealed class Wg2EdgeTrack
         Wg2Triggers.EdgeLeft => 4,
         _ => 0,
     };
+
+    /// <summary>
+    /// <c>GestureService.EdgeAt</c> 的编号（1 上 / 2 右 / 3 下 / 4 左）→ 掩码位（1 / 2 / 4 / 8）。
+    ///
+    /// <see cref="MaskEdge"/> 的逆运算，但**不要求是纯边**：用于"指针贴着哪几条边"这种
+    /// 宽松判定（贴边按键，v1.7.120）。落在角上时掩码有两位，两个方向都算贴着 ——
+    /// 否则「贴左边缘按中键」在离上角不到 100px 的地方就会失效，而 WG2 里它照样触发。
+    /// </summary>
+    public static int MaskOfEdge(int edge) => edge switch
+    {
+        1 => Wg2Triggers.EdgeTop,
+        2 => Wg2Triggers.EdgeRight,
+        3 => Wg2Triggers.EdgeBottom,
+        4 => Wg2Triggers.EdgeLeft,
+        _ => 0,
+    };
 }

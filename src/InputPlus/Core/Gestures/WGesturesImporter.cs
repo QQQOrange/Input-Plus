@@ -220,9 +220,29 @@ public static class WGesturesImporter
         }
         else if (button != null)
         {
-            /* 只写了起始键 = 旧版的“单击这个键”。按钮式触发已经移除，
-             * 这种配置没有笔画可还原，直接跳过。 */
-            return null;
+            /* ★ v1.7.120：只写了键、没有笔画的条目 —— 以前这里 `return null` 丢掉，
+             * 于是用户 WG2 里的「静音（贴边 + 中键）」「新建（右键 + 左键）」导进来
+             * 是"死条目"甚至根本不存在。这两条恰恰是**零笔画**的触发方式：
+             *   · 静音：指针贴边 + 按中键，不划；
+             *   · 新建：右键按住 + 点一下左键，也不划。
+             *
+             * 现在落成 Kind="tap"（按键触发）：位置约束放 Edge/Corner，第二颗键放 Chord，
+             * 运行时按"贴边/角落 + 按键"去匹配 —— 见 GestureService.TryTap / TryTapChord。
+             *
+             * ⚠ 但**纯单击**（没有位置、也没有第二颗键）还是不导：那正是 Input Plus
+             * 自己「单击也触发」那套的分工，导成 Kind="tap" 既触发不了（试过：
+             * 位置约束、第二颗键一个都没有，两条路都进不去），又会在手势表里留一条死条目。
+             * v1.7.120 的自检盯这条（"纯单击配置不再导入"）。 */
+            if (edge == 0 && corner == 0 && chord == null) return null;
+
+            g.Kind = "tap";
+            g.Edge = edge;
+            g.Corner = corner;
+            g.Note = Join(g.Note, edge != 0
+                ? "原触发位置：" + EdgeName(edge) + " + " + ButtonName(button)
+                : corner != 0
+                    ? "原触发位置：" + CornerName(corner) + " + " + ButtonName(button)
+                    : "原触发位置：" + ButtonName(button) + (chord == null ? "" : " + " + ButtonName(chord)));
         }
         else
         {
@@ -295,6 +315,17 @@ public static class WGesturesImporter
         3 => "下边缘",
         4 => "左边缘",
         _ => "屏幕边缘",
+    };
+
+    /// <summary>按键的中文名（只用于导入时写 Note，认不出来就原样回显）。</summary>
+    private static string ButtonName(string button) => button switch
+    {
+        GestureButtons.Left => "左键",
+        GestureButtons.Right => "右键",
+        GestureButtons.Middle => "中键",
+        GestureButtons.X1 => "侧键1",
+        GestureButtons.X2 => "侧键2",
+        _ => button,
     };
 
     private static string MouseButton(string code) => code switch

@@ -99,6 +99,13 @@ public sealed partial class GestureService : IDisposable
     private bool _active;
     private string _appPath = "";
     private MouseGesture? _cornerCandidate;
+    /// <summary>
+    /// 这一笔是否已经因为「离开角落」结算过了（v1.7.120）。
+    ///
+    /// 结算之后这一笔就结束了（`_active = false`），松手既不该再判一次、
+    /// 也不该补发一次点击 —— 用户已经拿到动作了。每次按下清一次。
+    /// </summary>
+    private bool _cornerFired;
     private GesturePattern.Tracker? _tracker;
     private long _activeSince;
     private long _lastMoveAt;
@@ -274,6 +281,27 @@ public sealed partial class GestureService : IDisposable
     /// 400ms 之内同一个角只认一次；真要再来一次，正常人手也做不到这么快。
     /// </summary>
     private const int CornerFireMinGapMs = 400;
+
+    /// <summary>
+    /// 「离开角/边即结算」的位移上限（像素，v1.7.120）：指针离开那个角的那一拍，
+    /// **离最近的边不超过这么远**才把角落手势执行掉。
+    ///
+    /// 上游 <c>A/K.cs:491-512</c> 的判据就是这个位移：`dist &lt; 阈值` 才
+    /// `fire_async(true)`，否则只复位、什么都不做。`dist` 来自 `B/E.cs:74-92`，
+    /// 是"离开那一刻指针到最近一条边的距离"，和我们 <see cref="Wg2EdgeTrack.LastDistance"/> 同源。
+    ///
+    /// 为什么必须留这个阈值（抄漏了就出事）：从角上**划出去**一大段的那一笔属于
+    /// **笔画手势**（`↘`/`↓` 这类从角落起手的形状），不是角落手势。只看"离开就执行"
+    /// 会把它们全吃掉 —— 而 v1.7.116 刚修好「角落 + 笔画」，两边正好打架。
+    ///
+    /// 取 60 的依据：
+    ///   · 沿边滑（贴着上边往右走）时 `dist` 里有一条恒为 0，永远 ≤ 60 → 照常结算，这是对的；
+    ///   · 一次 125Hz 的鼠标事件里，人手快速斜着甩出去通常已经越过 60px —— 交给笔画手势；
+    ///   · 慢速离开（20~60px，恰好是 <see cref="Wg2EdgeTrack.LeaveCornerPx"/> = 20 触发状态变化
+    ///     之后的一两帧）仍然算角落手势，和 WG2 的手感一致。
+    /// 这个值必须大于 <see cref="Wg2EdgeTrack.LeaveCornerPx"/>（20），否则连"正常松手"都结算不了。
+    /// </summary>
+    internal const double CornerLeaveFirePx = 60.0;
 
     private long _lastCornerFireAt;
     private int _lastCornerFired;
@@ -1376,8 +1404,14 @@ public sealed partial class GestureService : IDisposable
             /* 边缘双击转角落：贴边连点两下也认那条角落手势。
              * 这时指针在边附近、不一定落在角里，所以先把角落手势放进候选。 */
             bool edgeDoubleTap = IsEdgeDoubleTap(px, py, opts);
+            /* 「按键触发」的候选要**此刻真能触发**那几条，理由见 CanStart 里 tap 那段。
+             * 位置用无状态的判定（不动状态机）。 */
+            int zoneNow = ZoneAt(px, py);
+            string buttonNow = GestureButtons.FromVk(vk);
             var candidates = Candidates(settings, vk, app, includeWheel: false)
-                .Where(g => CanStart(g, opts, cornerAt) || (edgeDoubleTap && g.Kind == "corner"))
+                .Where(g => g.Kind == "tap"
+                    ? TapCandidate(g, buttonNow, zoneNow, app, opts)
+                    : CanStart(g, opts, cornerAt) || (edgeDoubleTap && g.Kind == "corner"))
                 .ToList();
             if (candidates.Count == 0)
             {
@@ -1387,6 +1421,17 @@ public sealed partial class GestureService : IDisposable
                 if (MiddleMenuTryPlainDown(vk, settings, hasMiddleGesture: false)) return true;
                 return false;
             }
+
+            /* ★ v1.7.120：零笔画的「贴边/角落 + 按键」在这里就结算（Kind="tap"）。
+             *
+             * 为什么在按下这一刻：这类手势的全部条件（哪颗键 + 指针贴哪条边/哪个角）
+             * 在按下的那一拍就齐了，没有"画"这件事要等 —— 上游 WG2 的
+             * `MoveToEdgeCorner + KeyDown` 就是按下即触发。
+             * 用户 WG2 里的「静音（贴边 + 中键）」就是这一族，以前导进来是死条目。
+             *
+             * 放在 candidates 判空之后：一颗键什么都没配时仍然走上面那条放行，
+             * 不会因为这里多一次查找就把中键吞掉。 */
+            if (TryTap(vk, settings, opts, app, px, py, targetWindow)) return true;
 
             /* 补发这条路根本走不通（SendInput 被环境吞掉 / 受限）：整下都不接管（fail-open）。
              * 绝不能吞了用户又还不出一次点击 —— 那正是"右键在任何地方都没反应"。
@@ -1457,6 +1502,9 @@ public sealed partial class GestureService : IDisposable
                 _shellOverlayAt = 0;
                 _cornerCandidate = CornerCandidate(candidates, px, py, opts.CornerSize)
                     ?? (edgeDoubleTap ? CornerCandidateFor(candidates, NearestCorner(px, py)) : null);
+                /* 新的一笔：上一笔"已按离开角结算"的印记必须清掉，否则按过一次之后
+                 * 这个角永久失效（_active 那次已经被结算收掉，抬手路径不会走到 ResetActive）。 */
+                _cornerFired = false;
                 /* 这一次按下有可能做成多步手势：OnPoll 就会按"停顿"切步骤。 */
                 _stepsDrawn.Clear();
                 _segStart = 0;
@@ -1509,6 +1557,169 @@ public sealed partial class GestureService : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// 零笔画的「贴边/角落 + 按键」（<c>Kind="tap"</c>，v1.7.120）：**按下即触发**。
+    ///
+    /// 这是 WG2 里 <c>MoveToEdgeCorner + KeyDown</c> 这种配法的落点 ——
+    /// 典型例子是「静音」：指针贴在屏幕边上按一下中键，一笔都不划。
+    /// 以前导入器把这种条目直接丢掉（说"按钮式触发已移除"），用户那边就是"静音没了"。
+    ///
+    /// 触发的三个条件都必须在按下这一拍核对：
+    ///   · 键对得上（`Button`）；
+    ///   · 指针真在配的那条边/那个角里（`Edge` / `Corner`，0 = 不限）；
+    ///   · 没有第二颗键（带 Chord 的走 <see cref="TryChord"/>，那条要等第二颗键）。
+    ///
+    /// 不做的事：不记"手势太频繁"、不开笔、不补发点击 —— 这一下从此到松手都吞掉。
+    /// </summary>
+    private bool TryTap(int vk, AppSettings settings, GestureOptions opts, string app,
+        double px, double py, IntPtr targetWindow)
+    {
+        string button = GestureButtons.FromVk(vk);
+        if (button.Length == 0) return false;
+
+        /* 用**无状态**的判定，不喂 `_edgeTrack`：这里是"我该不该接管这一下"的提问，
+         * 不该顺手改掉边角状态机 —— 改了以后采样线程看不到"状态变了"，
+         * 同一个位置上真正该响的热角反而不会响。 */
+        int zone = ZoneAt(px, py);
+
+        var hit = settings.Gestures.FirstOrDefault(g => TapMatches(g, button, zone, app, opts));
+
+        if (hit == null) return false;
+
+        lock (_gate)
+        {
+            /* 按下与抬起都要吞：动作已经做完了，再让系统收到一次中键点击
+             * 就会变成"静音 + 浏览器自动滚动"两件事。 */
+            _swallowUpVk = vk;
+            _active = false;
+            _tracker = null;
+            _cornerCandidate = null;
+            _cornerFired = false;
+            /* 动作的收件人必须换成"这一次按下时算出来的那个窗口"：
+             * 走 `_active = true` 那条路时是开笔时写的，我们这里在它之前就结算了，
+             * 留着上一笔的目标窗口会让「按键触发」把动作发给上一次的程序。 */
+            _targetWindow = targetWindow;
+        }
+        Execute(hit, px, py);
+        SettleOverlay(hit, px, py, immediate: true);
+        CoreLog.Info($"按键触发：{hit.Title(ActionCatalogTitle(hit))}"
+                     + $"（{button} @ 边角掩码 {zone}）");
+        GestureTrace.Write($"按键触发：{hit.Title(ActionCatalogTitle(hit))} 掩码={zone}");
+        return true;
+    }
+
+    /// <summary>
+    /// 一个点落在哪个边/角上（**无状态**，只看距离）。
+    /// 与 <see cref="UpdateEdgeZone"/> 的区别：不改 <see cref="Wg2EdgeTrack"/> 的状态，
+    /// 也不做 16/20px 迟滞 —— 回答的是"此刻指针贴着什么"，不是"状态机走到哪了"。
+    /// </summary>
+    private static int ZoneAt(double px, double py)
+        => MonitorRectAt(px, py, out double left, out double top, out double right, out double bottom)
+            ? Wg2EdgeTrack.ZoneOf(left, top, right, bottom, px, py)
+            : 0;
+
+    /// <summary>
+    /// 这条手势算不算「贴边/角落 + 按键」（<c>Kind="tap"</c> + 位置，v1.7.120）。
+    /// 纯函数 —— 真跑起来要输入钩子，自检里只能靠它验矩阵。
+    /// </summary>
+    /// <param name="zone">此刻指针的边角掩码（<see cref="ZoneAt"/> 或 <see cref="Wg2EdgeTrack.ZoneOf"/>）。</param>
+    internal static bool TapMatches(MouseGesture g, string button, int zone, string app, GestureOptions opts)
+    {
+        if (g is not { Enabled: true } || g.Kind != "tap") return false;
+        if (!string.Equals(g.Button, button, StringComparison.OrdinalIgnoreCase)) return false;
+        /* 带第二颗键的另走一条（TryTapChord）—— 那条要等第二颗键按下来。 */
+        if (g.Chord.Length != 0) return false;
+        if (g.HasSteps) return false;
+        /* 一定要有位置约束：没有位置的"纯单击"是「单击也触发」那套的事，
+         * 不归这里管 —— 否则一次普通点击就会被当成手势吞掉。 */
+        if (g.Edge == 0 && g.Corner == 0) return false;
+        /* 贴边按**掩码位**比，不要求"纯边"：指针在角上时两条边都算贴着，
+         * 于是「贴左边缘」在左上角附近也会触发（WG2 就是这么判的，见 MaskOfEdge）。 */
+        if (g.Edge != 0 && (zone & Wg2EdgeTrack.MaskOfEdge(g.Edge)) == 0) return false;
+        if (g.Corner != 0 && Wg2EdgeTrack.MaskCorner(zone) != g.Corner) return false;
+        return AppMatches(g, app, opts);
+    }
+
+    /// <summary>
+    /// 这条「按键触发」要不要进这一次按下的候选 —— 也就是"这一下吞不吞"（v1.7.120）。
+    ///
+    /// 两种进候选的情形，缺一不可：
+    ///   ① **此刻就能触发**（贴边/角落 + 按键）：进候选 → 按下即结算（<see cref="TryTap"/>）；
+    ///   ② **在等第二颗键**（右键 + 左键）：必须先进候选开一笔，否则第二颗键按下来时
+    ///      根本没有"正在进行的一笔"可组合，<see cref="TryTapChord"/> 永远轮不到。
+    ///
+    /// 其余一律不进候选 —— 位置不对的贴边按键放进候选，会让每一次普通中键都走
+    /// "吞掉 → 注入补发"，而在提权窗口里补发会被 UIPI 丢掉，用户看到的就是"中键没反应"。
+    /// </summary>
+    internal static bool TapCandidate(MouseGesture g, string button, int zone, string app, GestureOptions opts)
+    {
+        if (g is not { Enabled: true } || g.Kind != "tap") return false;
+        if (!string.Equals(g.Button, button, StringComparison.OrdinalIgnoreCase)) return false;
+        if (TapMatches(g, button, zone, app, opts)) return true;
+        return g.Chord.Length != 0 && TapChordMatches(g, button, g.Chord, zone, app, opts);
+    }
+
+    /// <summary>
+    /// 这条手势算不算「零笔画按键组合」（<c>Kind="tap"</c> + 第二颗键，v1.7.120）。
+    /// 位置约束可以是 0（「新建 = 右键 + 左键」就没有位置）。纯函数。
+    /// </summary>
+    internal static bool TapChordMatches(
+        MouseGesture g, string button, string chord, int zone, string app, GestureOptions opts)
+    {
+        if (g is not { Enabled: true } || g.Kind != "tap") return false;
+        if (!string.Equals(g.Button, button, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.Equals(g.Chord, chord, StringComparison.OrdinalIgnoreCase)) return false;
+        if (g.HasSteps) return false;
+        if (g.Edge != 0 && (zone & Wg2EdgeTrack.MaskOfEdge(g.Edge)) == 0) return false;
+        if (g.Corner != 0 && Wg2EdgeTrack.MaskCorner(zone) != g.Corner) return false;
+        return AppMatches(g, app, opts);
+    }
+
+    /// <summary>
+    /// 零笔画的组合手势（<c>Kind="tap"</c> + <c>Chord</c>，v1.7.120）：
+    /// 按住起始键、**一笔都不划**、点一下第二颗键就触发。
+    ///
+    /// 典型例子是「新建」：按住右键点左键。以前这种条目在导入时被丢掉，
+    /// 因为 <see cref="TryChord"/> 有一条"还没起手就按第二颗键不算组合"的护栏
+    /// （那是防手抖的，见那里的注释）—— 而零笔画手势恰恰要求"没起手"。
+    /// 两者用 <c>Kind</c> 分开，不是放宽那条护栏：手抖防的是"形状手势"，
+    /// 不是"用户明确配了一个不划的按键组合"。
+    /// </summary>
+    private bool TryTapChord(AppSettings settings, int primaryVk, int chordVk, GestureOptions opts)
+    {
+        string button = GestureButtons.FromVk(primaryVk);
+        string chordName = GestureButtons.FromVk(chordVk);
+        if (button.Length == 0 || chordName.Length == 0) return false;
+
+        string app;
+        lock (_gate) app = _appPath;
+        var (cx, cy) = CursorPos();
+        /* 同样是"此刻指针贴着什么"，不动状态机（见 TryTap 里的说明）。 */
+        int zone = ZoneAt(cx, cy);
+
+        var hit = settings.Gestures.FirstOrDefault(
+            g => TapChordMatches(g, button, chordName, zone, app, opts));
+
+        if (hit == null) return false;
+
+        lock (_gate)
+        {
+            _active = false;
+            _tracker = null;
+            _cornerCandidate = null;
+            _cornerFired = false;
+            /* 第二颗键自己也要吞（否则前台会收到一次没有按下的 MouseUp），
+             * 起始键的抬起同样吞 —— 与带笔画的组合手势同一套。 */
+            _chordSwallow = chordVk;
+            _swallowUpVk = primaryVk;
+        }
+        Execute(hit, cx, cy);
+        SettleOverlay(hit, cx, cy, immediate: true);
+        CoreLog.Info($"按键组合触发：{hit.Title(ActionCatalogTitle(hit))}（{button} + {chordName}）");
+        GestureTrace.Write($"按键组合触发：{hit.Title(ActionCatalogTitle(hit))} {button}+{chordName}");
+        return true;
+    }
+
     /// <summary>按住 <paramref name="primaryVk"/> 时又点了 <paramref name="chordVk"/>：按组合手势处理。</summary>
     private bool TryChord(AppSettings settings, int primaryVk, int chordVk, GestureOptions opts)
     {
@@ -1524,8 +1735,13 @@ public sealed partial class GestureService : IDisposable
         }
 
         /* 还没起手就按第二颗键，不能当成组合手势：那只是用户起手时手抖带了一下别的键。
-         * "起手"看指针走了多远（起手距离），不再看方向串 —— v5.13 起没有方向串判定。 */
-        if (GestureMath.Extent(drawn) < opts.ActivationDistance) return false;
+         * "起手"看指针走了多远（起手距离），不再看方向串 —— v5.13 起没有方向串判定。
+         *
+         * ★ v1.7.120：但有一族手势**就是**"一笔都不划"的（Kind="tap" + Chord，
+         * 例如「新建 = 右键 + 左键」）。它们和"手抖"长得很像，区别只在配置里
+         * 明确写了这么一条 —— 所以先问它们，问不到才按老规矩当作手抖放行。 */
+        if (GestureMath.Extent(drawn) < opts.ActivationDistance)
+            return TryTapChord(settings, primaryVk, chordVk, opts);
 
         var sameKey = Candidates(settings, primaryVk, app, includeWheel: false, includeChords: true)
             .Where(g => string.Equals(g.Chord, chordName, StringComparison.OrdinalIgnoreCase))
@@ -2448,6 +2664,11 @@ public sealed partial class GestureService : IDisposable
          * 把边角判成了什么，光看触发记录永远推不出来。 */
         GestureTrace.Write($"边角 {before}→{zone} 于 ({px:0},{py:0}) 距离={_edgeTrack.LastDistance:0.0}");
 
+        /* ★ v1.7.120：离开角落就结算，**不用抬手**（用户第二类差别的后半）。
+         * 必须放在 `zone == 0 → return` 之前：离开角时新状态就是 0，
+         * 放在后面这条路径永远走不到 —— v1.7.116 只做到"认得出"，就差在这里。 */
+        if (TryFireCornerOnLeave(px, py, before, zone, opts)) return zone;
+
         if (zone == 0) return zone;                          // 离开了 → 什么都不做
 
         /* 不参与的时候状态照常跟着走，但不触发：这样"拖窗口贴到角上"不会误触，
@@ -2489,6 +2710,105 @@ public sealed partial class GestureService : IDisposable
         Execute(hit, px, py);
         ShowLabelOnly(hit, px, py);
         return zone;
+    }
+
+    /// <summary>
+    /// 指针离开角落区域时**当场结算**那一笔角落手势（v1.7.120）。
+    ///
+    /// 用户原话：「角落/边缘手势要抬手才生效」。WG2 里不是这样 ——
+    /// 指针一离开角落就把动作执行掉，手指还按着也照做。上游两处：
+    ///   · <c>B/E.cs:74-92</c>：边角状态一变，回调 `leave(ec, pos, dist)`，
+    ///     `dist` 是**离开那一刻**指针到最近边的距离；
+    ///   · <c>A/K.cs:491-512</c>：`dist` 小于阈值才 `fire(true)`，否则只复位。
+    ///
+    /// 为什么阈值不能省（这是最容易抄错的一条）：`dist` 大 = 用户是**划出去**的，
+    /// 那一笔属于笔画手势。只看"离开就执行"会把从角落起手的 ↓、↘ 全吃掉 ——
+    /// 而 v1.7.116 刚把「角落 + 笔画」这类手势修好，两边正好会打架。
+    ///
+    /// 触发后这一笔立刻结束（`_active = false`）：松手既不再判一次，也不补发点击。
+    /// </summary>
+    private bool TryFireCornerOnLeave(double px, double py, int before, int zone, GestureOptions opts)
+    {
+        MouseGesture? armed;
+        int vk;
+        bool active, fired;
+        lock (_gate)
+        {
+            armed = _cornerCandidate;
+            vk = _vk;
+            active = _active;
+            fired = _cornerFired;
+        }
+
+        if (!CornerLeaveVerdict(before, zone, active, fired,
+                hasCandidate: armed != null,
+                hasSteps: armed?.HasSteps ?? false,
+                mouseDown: AnyMouseButtonDown(),
+                lastDistance: _edgeTrack.LastDistance,
+                opts: opts, suspended: Suspended, recording: IsRecording))
+            return false;
+
+        lock (_gate)
+        {
+            /* 复核：判决与落地之间状态可能被抬起 / 超时抢先改掉 —— 与 ApplyImmediate 同一套写法。 */
+            if (!_active || _cornerFired || _cornerCandidate == null) return false;
+            _cornerFired = true;
+            _cornerCandidate = null;
+            _active = false;
+            _tracker = null;
+            _points.Clear();
+            /* 抬起要吞：动作已经做了，再让前台收到一次没有按下的 MouseUp
+             * 会被某些程序当成"拖拽结束"，窗口跟着跳。 */
+            _swallowUpVk = vk;
+            /* 中键那一笔也要在这里认掉：动作已经执行完，抬起时若还按"只点了一下"
+             * 去判中键菜单，用户会看到"角落动作 + 菜单"同时发生。 */
+            _middleTap = default;
+        }
+        _poll?.Stop();
+
+        int wasCorner = Wg2EdgeTrack.MaskCorner(before);
+        Execute(armed, px, py);
+        SettleOverlay(armed, px, py, immediate: true);
+        CoreLog.Info($"离开角落即执行：角 {wasCorner}「{armed.Title(ActionCatalogTitle(armed))}」"
+                     + $"（距边 {_edgeTrack.LastDistance:0.0}px，未抬手）");
+        GestureTrace.Write($"离开角落即执行：角 {wasCorner} 距边={_edgeTrack.LastDistance:0.0}");
+        return true;
+    }
+
+    /// <summary>
+    /// 「离开角就结算」的**全部判据**，纯函数（v1.7.120）。
+    ///
+    /// 抽出来是为了能自检：上面 <see cref="TryFireCornerOnLeave"/> 里那串 if
+    /// 每一条都连着用户能感知的行为，而真跑起来要靠输入钩子，没法在自检里点鼠标。
+    /// 这里的参数就是那串 if 的全部输入，一条不多一条不少。
+    /// </summary>
+    /// <param name="before">离开前那一拍的边角掩码。</param>
+    /// <param name="zone">此刻的边角掩码。</param>
+    /// <param name="active">是否有一笔正在进行（按着键）。</param>
+    /// <param name="fired">这一笔是不是已经结算过了（结算过就只等抬手，不再重复执行）。</param>
+    /// <param name="hasCandidate">按下那一刻是否找到了这个角上的角落手势。</param>
+    /// <param name="hasSteps">那条手势是不是多步（多步的要靠停顿/按键往下走，不能在此结算）。</param>
+    /// <param name="mouseDown">此刻是否真有一个鼠标键按着。</param>
+    /// <param name="lastDistance">离开那一拍"到最近一条边的距离"（<see cref="Wg2EdgeTrack.LastDistance"/>）。</param>
+    /// <param name="opts">手势选项（要 <c>Enabled</c>）。</param>
+    /// <param name="suspended">手势被挂起（锁屏/演示/用户暂停）。</param>
+    /// <param name="recording">正在录制新手势。</param>
+    internal static bool CornerLeaveVerdict(
+        int before, int zone, bool active, bool fired, bool hasCandidate, bool hasSteps,
+        bool mouseDown, double lastDistance, GestureOptions opts, bool suspended, bool recording)
+    {
+        int wasCorner = Wg2EdgeTrack.MaskCorner(before);
+        if (wasCorner == 0) return false;                             // 之前不在角里：没有可结算的
+        if (Wg2EdgeTrack.MaskCorner(zone) == wasCorner) return false;  // 还在同一个角
+        if (!active || fired || !hasCandidate) return false;
+        if (opts is not { Enabled: true } || suspended || recording) return false;
+        /* 必须是"按着键"的那一笔 —— 光把指针从角上移开（悬停）不归这里管，
+         * 那是热角（Kind=hotcorner）的地盘，由热角分支处理。 */
+        if (!mouseDown) return false;
+        /* 多步角落手势不能在这里结算：它的后续步骤还要靠停顿/按键往下走。 */
+        if (hasSteps) return false;
+        /* 离开那一刻离边太远 = 用户是划出去的，那是笔画手势，不能抢。 */
+        return lastDistance <= CornerLeaveFirePx;
     }
 
     /// <summary>
@@ -2641,6 +2961,7 @@ public sealed partial class GestureService : IDisposable
             _activeInjected = false;
             _tracker = null;
             _cornerCandidate = null;
+            _cornerFired = false;
             _previewTitle = "";
             _previewCount = 0;
             _stepsDrawn.Clear();
@@ -3683,6 +4004,13 @@ public sealed partial class GestureService : IDisposable
          * 以前这里把它漏掉了 —— 某颗键**只配了贴边手势**时，按下根本不开笔，
          * 那条手势永远轮不到 PickEdge，等于配了不生效。 */
         "edge" => true,
+        /* 「按键触发」（Kind=tap，v1.7.120）：零笔画 —— 按下那一拍全齐（见 TryTap）。
+         * 但它**不能**在这里无脑放行：这类手势大多带位置约束，
+         * 位置不对时它一点机会都没有，放进候选只会让每一次中键都走
+         * "吞掉 → 补发"（提权窗口里补发被 UIPI 丢掉 = 中键没反应）。
+         * 所以它的判据放在调用点，由 TapCandidate 同时在"位置对不对"和
+         * "是不是在等第二颗键"两件事上裁决。 */
+        "tap" => false,
         _ => false
     };
 
