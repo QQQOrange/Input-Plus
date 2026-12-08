@@ -367,8 +367,8 @@ public static partial class SelfTest
             Math.Abs(label.BorderWidth - 1) < 1e-9, label.BorderWidth.ToString("0.##"));
         Check("偏好导入：已执行名称色 #20D678E6",
             label.ColorExecuted == "#20D678E6", label.ColorExecuted);
-        Check("偏好导入：判拖拽门限只报告、不写入（我们的补发在松手时，WG2 在超时当场）",
-            go.StartDragTimeoutMs == 0 && skipped.Count == 1 && skipped[0].Contains("判拖拽"),
+        Check("偏好导入：判拖拽门限照搬 500ms（v1.7.117 起补发在超时当场，与 WG2 一致）",
+            go.StartDragTimeoutMs == 500 && skipped.Count == 0,
             $"timeout={go.StartDragTimeoutMs} skipped={skipped.Count}");
         Check("偏好导入：最小识别距离 30px",
             go.MinMove == 30, go.MinMove.ToString());
@@ -578,5 +578,63 @@ public static partial class SelfTest
         {
             try { System.IO.File.Delete(path); } catch { /* 临时文件删不掉不影响结论 */ }
         }
+    }
+
+    /// <summary>
+    /// 「判拖拽」门限与"当场补发"（v1.7.117）。
+    ///
+    /// 上游语义（`B/d.cs:237-250` + `B/d.cs:267-269`）：按下之后过了 StartDragTimeout
+    /// 才越过起手门限 → 判为拖拽，取消手势并把这一次点击**当场**还给你，
+    /// 右键菜单在还按着的时候就弹出来。以前我们只在抬起时补发，用户看到的是
+    /// "按住右键停一下，菜单不出来"。
+    ///
+    /// 这里只断言判定本身（纯函数）；"当场 vs 抬起"由调用点保证，
+    /// 调用点只有一处，见 OnPoll 的 drag-timeout 分支。
+    /// </summary>
+    private static void TestDragTimeout()
+    {
+        Section("手势判拖拽（超时当场还键）");
+
+        const int Right = 0x02, X1 = 0x05, X2 = 0x06, Left = 0x01;
+
+        CheckEqual("判拖拽：0 = 关闭，再久也不算超时",
+            InputPlus.UI.GestureService.IsDragTimeout(Right, 0, 100000), false);
+        CheckEqual("判拖拽：0 = 关闭时门限也是 0",
+            InputPlus.UI.GestureService.DragLimitFor(Right, 0), 0);
+
+        CheckEqual("判拖拽：右键 500ms 门限，400ms 不算",
+            InputPlus.UI.GestureService.IsDragTimeout(Right, 500, 400), false);
+        CheckEqual("判拖拽：右键 500ms 门限，501ms 算（严格大于，与上游 `>` 一致）",
+            InputPlus.UI.GestureService.IsDragTimeout(Right, 500, 501), true);
+        CheckEqual("判拖拽：正好 500ms 不算（边界）",
+            InputPlus.UI.GestureService.IsDragTimeout(Right, 500, 500), false);
+
+        /* 侧键下限 500ms（WG2 `B/d.cs:237-244`）：配置比 500 小时按 500 算。 */
+        CheckEqual("判拖拽：侧键 X1 的门限被抬到 500ms",
+            InputPlus.UI.GestureService.DragLimitFor(X1, 250), 500);
+        CheckEqual("判拖拽：侧键 X2 的门限被抬到 500ms",
+            InputPlus.UI.GestureService.DragLimitFor(X2, 250), 500);
+        CheckEqual("判拖拽：侧键 250ms 配置下，300ms 还不算（下限挡住了）",
+            InputPlus.UI.GestureService.IsDragTimeout(X1, 250, 300), false);
+        CheckEqual("判拖拽：侧键 250ms 配置下，600ms 才算",
+            InputPlus.UI.GestureService.IsDragTimeout(X1, 250, 600), true);
+        CheckEqual("判拖拽：右键不受侧键下限影响（250 就是 250）",
+            InputPlus.UI.GestureService.DragLimitFor(Right, 250), 250);
+        CheckEqual("判拖拽：左键同样不受下限影响",
+            InputPlus.UI.GestureService.DragLimitFor(Left, 250), 250);
+        CheckEqual("判拖拽：配置大于 500 时侧键保持配置值",
+            InputPlus.UI.GestureService.DragLimitFor(X1, 800), 800);
+
+        /* 导入：WG2 的 prefs 里 StartDragTimeout=500 现在要写进去。 */
+        var prefs = InputPlus.Core.Gestures.WGesturesPrefs.Read(
+            System.Text.Json.JsonDocument.Parse("""{"StartDragTimeout":500}""").RootElement);
+        var settings = new Core.Settings.AppSettings();
+        var skipped = new List<string>();
+        var lines = InputPlus.Core.Gestures.WGesturesPrefs.Apply(prefs!, settings, skipped);
+        CheckEqual("导入：StartDragTimeout 500 真的写进设置",
+            settings.GestureOptions.StartDragTimeoutMs, 500);
+        Check("导入：这一项不再进「跳过」清单", skipped.Count == 0, "×" + skipped.Count);
+        Check("导入：改动留痕带旧值→新值",
+            lines.Count == 1 && lines[0].Contains('→'), string.Join(" | ", lines));
     }
 }

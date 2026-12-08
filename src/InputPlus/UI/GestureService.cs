@@ -188,6 +188,27 @@ public sealed partial class GestureService : IDisposable
     internal static bool StrokeExpired(long now, long lastActivityAt) => now - lastActivityAt > GestureHoldLimitMs;
 
     /// <summary>
+    /// 「判拖拽」的门限：越过起手门限时，按下已经过了这么久才算"其实想拖拽"。
+    /// 0 = 关闭。纯函数，自检直接喂值。
+    ///
+    /// 侧键 X1/X2 有 **500ms 下限**（WG2 `B/d.cs:237-244`：`Math.Max(500, num)`）。
+    /// 侧键在浏览器/资源管理器里本来就是"前进/后退"，判错一次就是跳一页，
+    /// 上游给它们单独抬高了门槛，这里照抄。
+    /// </summary>
+    internal static int DragLimitFor(int vk, int configured)
+        => configured <= 0 ? 0 : (vk is 0x05 or 0x06 ? Math.Max(500, configured) : configured);
+
+    /// <summary>
+    /// 这一笔是不是"按太久才动"——是的话判为拖拽：取消手势 + **当场**补发点击
+    /// （v1.7.117 对齐 WG2，见 OnPoll 里的调用点）。纯函数，自检直接喂值。
+    /// </summary>
+    internal static bool IsDragTimeout(int vk, int configured, long pressElapsedMs)
+    {
+        int limit = DragLimitFor(vk, configured);
+        return limit > 0 && pressElapsedMs > limit;
+    }
+
+    /// <summary>
     /// 这一下按下是不是证明"上一次的抬起丢了" —— 是的话必须把抬起配对标记
     /// （<c>_swallowUpVk</c>）当场作废。纯函数，自检直接喂值。
     ///
@@ -2772,6 +2793,7 @@ public sealed partial class GestureService : IDisposable
         int timeoutMs = Math.Clamp(Settings().GestureOptions.StartTimeoutMs, 100, 3000);
         List<GestureMath.Pt>? snapshot = null;
         double extent = 0;
+        int replayNowVk = 0;   // 判拖拽要**当场**补发的键（v1.7.117，出锁后再发）
         lock (_gate)
         {
             if (!_active) return;
@@ -2814,14 +2836,31 @@ public sealed partial class GestureService : IDisposable
             if (!_startGateCrossed && extent >= startGate)
             {
                 _startGateCrossed = true;
-                if (dragTimeout > 0 && now - _activeSince > dragTimeout)
+                if (IsDragTimeout(_vk, dragTimeout, now - _activeSince))
                 {
-                    AttachDiag($"  -> 起手越过门限用了 {now - _activeSince}ms > {dragTimeout}ms：判为拖拽，不收笔");
-                    GestureTrace.Write($"drag-timeout: 越过门限用了 {now - _activeSince}ms > {dragTimeout}ms → 判为拖拽，收笔");
+                    int dragLimit = DragLimitFor(_vk, dragTimeout);
+                    AttachDiag($"  -> 起手越过门限用了 {now - _activeSince}ms > {dragLimit}ms：判为拖拽，不收笔");
+                    GestureTrace.Write($"drag-timeout: 越过门限用了 {now - _activeSince}ms > {dragLimit}ms → 判为拖拽，收笔");
                     int dragVk = _vk;
                     ResetActive();
                     Interlocked.Exchange(ref _swallowUpVk, dragVk);
-                    Interlocked.Exchange(ref _replayClickOnUpVk, dragVk);
+                    /* ★ v1.7.117：**当场**补发这一次点击，不再等抬起（对齐 WG2）。
+                     *
+                     * 上游在移动处理里判出超时后走的就是"抬起"那条路径
+                     * （`B/d.cs:267-269` 调 `A()`，而 `A()` 是 B/d.cs:101 的抬起收尾），
+                     * 于是右键菜单在**还按着**的时候就弹出来了。我们以前只挂
+                     * `_replayClickOnUpVk`，补发要等到松手 —— 用户看到的是
+                     * "按住右键停一下，菜单不出来"，这正是四类差别里的第三条。
+                     *
+                     * 补发走 QueueReplayTap（线程池 + 按下抬起之间留 40ms），
+                     * 所以这一下是完整的 Down+Up；随后真实的抬起由 `_swallowUpVk`
+                     * 配对吞掉，菜单不会被自己关掉。
+                     *
+                     * 注意**不在这里发**：SendInput 会同步把事件送回钩子线程，
+                     * 而钩子那边要抢 `_gate`（OnButton 的 TryEnter 只等 20ms）。
+                     * 在锁里发等于让它先卡一下，抢不到就被记成"补发没回来"，
+                     * 连着三次就把整个手势接管熔断了。所以只记下来，出锁再发。 */
+                    replayNowVk = dragVk;
                     return;
                 }
             }
@@ -2847,6 +2886,13 @@ public sealed partial class GestureService : IDisposable
                 _lastPreviewAt = now;
                 snapshot = new List<GestureMath.Pt>(_points);
             }
+        }
+
+        /* 判拖拽的补发在这里发（锁外）：见上面 replayNowVk 那段注释。 */
+        if (replayNowVk != 0)
+        {
+            QueueReplayTap(replayNowVk, countAsTap: false);
+            return;
         }
 
         if (tooManySegments)

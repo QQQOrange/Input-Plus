@@ -168,17 +168,23 @@ public static class WGesturesPrefs
             lines.Add($"起手超时提示　{(go.ShowStartTimeoutIndicator ? "开" : "关")} → {(si ? "开" : "关")}");
             go.ShowStartTimeoutIndicator = si;
         }
-        /* ★ 判拖拽门限：**只报告、不写入**（2026-12-08 的决定，理由必须留在这里）。
+        /* ★ 判拖拽门限：v1.7.117 起**照搬**（以前只报告、不写入）。
          *
-         * WG2 的 StartDragTimeout 是"按住超过 500ms 没动 → 判定你想拖拽/要右键菜单，
-         * 当场把按键还给你"，菜单在**按着的时候**就弹出来了（B/d.cs:237-250）。
-         * 我们这条路径（GestureService 起手门限那段）只在**抬起时**才补发点击 ——
-         * 照搬这个数字的结果是：手势被取消，菜单却还要等到松手才出现，
-         * 既没拿到 WG2 的好处，又平白多一个"按住想一下再画就画不出来"的坑。
-         * 要真正对齐，得让这条路径在超时那一刻就补发；那是另一件事，没做之前不写这个值。 */
-        if (p.StartDragTimeout is { } sdt)
-            skipped?.Add($"判拖拽门限 {sdt}ms —— 我们的补发在松手时、WG2 在超时当场，"
-                         + "照搬会变成「手势被取消但菜单仍要等松手」，所以先不写（设置里可手动改）");
+         * 上游的语义是"按住超过 StartDragTimeout 才越过起手门限 → 判定你想拖拽/要右键菜单，
+         * **当场**把按键还给你"：`B/d.cs:267-269` 判出超时后直接调 `A()`，
+         * 而 `A()`（B/d.cs:101）就是抬起收尾那条路径，补发在里面发生。
+         *
+         * v1.7.116 及以前我们只在**抬起时**补发，所以那会儿照搬这个数字的后果是
+         * "手势被取消、菜单还要等松手" —— 比不写更糟，于是当时故意跳过并留了报告。
+         * v1.7.117 把补发改成当场（见 GestureService.OnPoll 的 drag-timeout 分支），
+         * 两边语义一致了，这里才可以照搬。侧键 X1/X2 的 500ms 下限在识别侧生效
+         * （`GestureService.DragLimitFor`），与上游同位置。 */
+        if (p.StartDragTimeout is { } sdt && sdt != go.StartDragTimeoutMs)
+        {
+            lines.Add($"判拖拽门限　{(go.StartDragTimeoutMs <= 0 ? "关" : go.StartDragTimeoutMs + "ms")}"
+                      + $" → {(sdt <= 0 ? "关" : sdt + "ms")}");
+            go.StartDragTimeoutMs = sdt;
+        }
         if (p.StrokeMinMove is { } mm && mm != go.MinMove)
         {
             lines.Add($"最小识别距离　{go.MinMove}px → {mm}px");
