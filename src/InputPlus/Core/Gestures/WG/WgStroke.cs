@@ -237,6 +237,28 @@ public sealed class WgStroke
         WgVec2[] b = other.Signature();
         return WgStrokeDistance.Compute(a, a.Length, b, b.Length);
     }
+
+    /// <summary>
+    /// 「为什么不可比」—— 只给日志/自检用，不参与判定。
+    ///
+    /// 存在的理由：<see cref="DistanceTo"/> 把所有失败都折成 +∞，而界面和日志
+    /// 只能显示"偏差 1.000"。用户报"画出来没对上"时，这一句能立刻分开
+    /// 「形状不像（差 0.06）」和「根本不是一类东西（点数差 40 倍）」。
+    /// 可比较时返回空串。
+    /// </summary>
+    public string RejectReason(WgStroke other)
+    {
+        if (other == null) return "对方为空";
+        if (_pts.Count < 2) return $"模板只有 {_pts.Count} 个折点";
+        if (other._pts.Count < 2) return $"手绘只有 {other._pts.Count} 个折点";
+        if (other._pts.Count > MaxPoints) return $"手绘 {other._pts.Count} 个折点，超过 {MaxPoints} 上限";
+        if (Length <= 0.0 || other.Length <= 0.0) return "有一侧长度为零";
+        if (_pts.Count > other._pts.Count * MaxPointRatio)
+            return $"折点数比 {_pts.Count} : {other._pts.Count}，模板侧超 {MaxPointRatio:0} 倍";
+        if (other._pts.Count > _pts.Count * MaxPointRatio)
+            return $"折点数比 {other._pts.Count} : {_pts.Count}，手绘侧超 {MaxPointRatio:0} 倍";
+        return "";
+    }
 }
 
 /// <summary>

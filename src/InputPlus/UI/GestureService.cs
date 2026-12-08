@@ -3277,7 +3277,20 @@ public sealed partial class GestureService : IDisposable
             if (extent >= opts.MinMove)
             {
                 ShowUnrecognized(px, py);
-                CoreLog.Info($"手势未命中（偏差 {score:0.000}）");
+                /* 未命中的原因必须写在明处（v1.7.105）：
+                 * 原来只有一句「偏差 1.000」，读不出是"形状差 0.06"还是
+                 * "折点数差 40 倍根本没比"——这两种的处置完全不同。
+                 * 代价只在未命中这一笔上多跑一遍候选，命中路径不经过这里。 */
+                string why = "";
+                try
+                {
+                    var bucket = Candidates(Settings(), vk, app, includeWheel: false)
+                        .Where(g => g.Kind == "stroke").ToList();
+                    why = "；" + GestureEngine.Explain(bucket, points, opts);
+                }
+                catch (Exception ex) { CoreLog.Swallow(ex, "手势未命中说明"); }
+                CoreLog.Info($"手势未命中（偏差 {score:0.000}）{why}");
+                GestureTrace.Write($"未命中明细：偏差={score:0.000} extent={extent:0.0} 点数={points.Count}{why}");
             }
             else HideOverlay(0);
         }

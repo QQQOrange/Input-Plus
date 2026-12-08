@@ -467,6 +467,7 @@ public static partial class SelfTest
         T(nameof(TestGestureHold), TestGestureHold);
         T(nameof(TestGestureChordIdentity), TestGestureChordIdentity);
         T(nameof(TestGestureEngine), TestGestureEngine);
+        T(nameof(TestGestureMargin), TestGestureMargin);
         T(nameof(TestWGesturesEngine), TestWGesturesEngine);
         T(nameof(TestWgImportEdgeCorner), TestWgImportEdgeCorner);
         T(nameof(TestWg2Layer), TestWg2Layer);

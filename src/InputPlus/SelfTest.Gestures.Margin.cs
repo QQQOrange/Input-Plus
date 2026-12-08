@@ -1,0 +1,189 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using InputPlus.Core.Gestures;
+using InputPlus.UI;
+
+namespace InputPlus;
+
+/// <summary>
+/// 自检：识别的「余量」——同一条手势重画一次，距离还剩多少。
+///
+/// 用户的现场是"有时候划出来，但没跟已有的手势对应上"。阈值 0.05 是 WG2 的常量，
+/// 本身没问题；关键在"同一笔重画一次"的距离离阈值有多远：
+///   · 画大画小、两段长短比例、起笔过冲都不能改判定（形状判定与尺度无关）；
+///   · 画快画慢（采样稀/密、直角被抹成圆角）也不能改判定 ——
+///     这一条是现场最可能的差别，必须钉住。
+/// </summary>
+public static partial class SelfTest
+{
+    /// <summary>
+    /// 造一条「先竖再横」的轨迹。
+    /// <paramref name="step"/> 是采样间距（"这次画得多快"），
+    /// <paramref name="cornerRadius"/> 是拐角的圆滑半径（快画时手拐不出直角）。
+    /// </summary>
+    private static List<GestureMath.Pt> ArrowUpRight(
+        double x, double y, double vLen, double hLen,
+        double skewDeg = 0, double step = 2, double cornerRadius = 0)
+    {
+        var pts = new List<GestureMath.Pt>();
+        double rad = skewDeg * Math.PI / 180.0;
+        double dx = Math.Sin(rad), dy = -Math.Cos(rad);
+
+        double r = Math.Max(0, Math.Min(cornerRadius, Math.Min(vLen, hLen) * 0.4));
+        double vStraight = vLen - r, hStraight = hLen - r;
+
+        int steps = Math.Max(4, (int)Math.Round(vStraight / step));
+        for (int i = 0; i <= steps; i++)
+        {
+            double t = (double)i / steps;
+            pts.Add(new GestureMath.Pt(x + dx * vStraight * t, y + dy * vStraight * t));
+        }
+
+        double cx = x + dx * vStraight, cy = y + dy * vStraight;
+
+        // 圆弧过渡：从"竖"转到"横"
+        if (r > 0)
+        {
+            int arc = Math.Max(3, (int)Math.Round(Math.PI / 2 * r / Math.Max(1.0, step)));
+            double a0 = Math.Atan2(dy, dx);
+            for (int i = 1; i <= arc; i++)
+            {
+                double a = a0 + (Math.PI / 2) * i / arc;
+                pts.Add(new GestureMath.Pt(cx + Math.Cos(a) * r, cy + Math.Sin(a) * r));
+            }
+        }
+
+        double ax = cx + (r > 0 ? r : 0);
+        double ay = cy;
+
+        int steps2 = Math.Max(4, (int)Math.Round(hStraight / step));
+        for (int i = 1; i <= steps2; i++)
+        {
+            double t = (double)i / steps2;
+            pts.Add(new GestureMath.Pt(ax + hStraight * t, ay));
+        }
+        return pts;
+    }
+
+    private static void TestGestureMargin()
+    {
+        var opts = GestureOptions.Default;
+        double threshold = opts.WgThreshold;
+
+        /* 模板照录制口径存：竖 240、横 240、2px 采样、直角，归一化到 0~1000。 */
+        var tpl = RecentredGesture(
+            ArrowUpRight(0, 0, 240, 240).Select(p => (p.X, p.Y)).ToArray());
+
+        // ── ① 尺度：同一个相对形状画 80px / 200px / 600px ──
+        double dSmall = GestureEngine.Distance(tpl, ArrowUpRight(0, 0, 80, 80, 8));
+        double dMid = GestureEngine.Distance(tpl, ArrowUpRight(0, 0, 200, 200, 8));
+        double dLarge = GestureEngine.Distance(tpl, ArrowUpRight(0, 0, 600, 600, 8));
+        Log.AppendLine($"  [数值] 尺度：80px={dSmall:0.00000} 200px={dMid:0.00000} 600px={dLarge:0.00000}");
+        Check("手势距离与画多大无关（尺度不变）",
+            Math.Abs(dSmall - dLarge) <= 0.004,
+            $"80px={dSmall:0.0000} 200px={dMid:0.0000} 600px={dLarge:0.0000}");
+
+        // ── ② 采样密度：同一形状，2px / 8px / 25px / 50px 一个点 ──
+        double d2 = GestureEngine.Distance(tpl, ArrowUpRight(0, 0, 240, 240, 8, step: 2));
+        double d8 = GestureEngine.Distance(tpl, ArrowUpRight(0, 0, 240, 240, 8, step: 8));
+        double d25 = GestureEngine.Distance(tpl, ArrowUpRight(0, 0, 240, 240, 8, step: 25));
+        double d50 = GestureEngine.Distance(tpl, ArrowUpRight(0, 0, 240, 240, 8, step: 50));
+        Log.AppendLine($"  [数值] 采样间距：2px={d2:0.00000} 8px={d8:0.00000} 25px={d25:0.00000} 50px={d50:0.00000}");
+        Check("快画（采样稀到 25px 一个点）仍然认得",
+            d25 < threshold,
+            $"25px 间距距离={d25:0.0000}（阈值 {threshold}）");
+
+        // ── ③ 拐角圆滑：快画时直角被抹成半径 30 / 60 的圆弧 ──
+        double dRound30 = GestureEngine.Distance(tpl, ArrowUpRight(0, 0, 240, 240, 8, step: 8, cornerRadius: 30));
+        double dRound60 = GestureEngine.Distance(tpl, ArrowUpRight(0, 0, 240, 240, 8, step: 8, cornerRadius: 60));
+        Log.AppendLine($"  [数值] 拐角圆角：r30={dRound30:0.00000} r60={dRound60:0.00000}");
+        Check("拐角被抹成 30px 圆弧仍然认得",
+            dRound30 < threshold,
+            $"距离={dRound30:0.0000}（阈值 {threshold}）");
+
+        // ── ④ 两段长短比例变化 ──
+        double dUnequal = GestureEngine.Distance(tpl, ArrowUpRight(0, 0, 300, 90, 8));
+        Log.AppendLine($"  [数值] 段长 3:1 ={dUnequal:0.00000}");
+        Check("两段长短比例变了仍然认得", dUnequal < threshold,
+            $"距离={dUnequal:0.0000}（阈值 {threshold}）");
+
+        // ── ⑤ 起笔过冲（先往下甩一点再往上） ──
+        var overshoot = new List<GestureMath.Pt> { new(0, 40) };
+        overshoot.AddRange(ArrowUpRight(0, 0, 240, 240, 8));
+        double dOver = GestureEngine.Distance(tpl, overshoot);
+        Log.AppendLine($"  [数值] 起笔过冲 40px ={dOver:0.00000}");
+        Check("起笔过冲一点点仍认得", dOver < threshold, $"距离={dOver:0.0000}");
+
+        // ── ⑥ 只有方向串的老手势：模板是等长折线，实际画的两段不等长 ──
+        var sketch = new MouseGesture
+        {
+            Id = MouseGesture.NewId(), Name = "↑→", Kind = "stroke", Pattern = "↑→",
+        };
+        var drawnSkewed = ArrowUpRight(0, 0, 320, 96, 6);
+        double dSketch = GestureEngine.Distance(sketch, drawnSkewed);
+        Log.AppendLine($"  [数值] 方向串↑→（等长折线）vs 竖320横96 ={dSketch:0.00000}");
+        Check("只有方向串的手势，段长不相等也认得", dSketch < threshold,
+            $"距离={dSketch:0.0000}（阈值 {threshold}）");
+
+        /* ── ⑦ 手抖余量：这条是 v1.7.105 的核心回归 ────────────────────────
+         *
+         * 现场（"%TEMP%\inputplus-gesture.log" + iplog 里一串「偏差 1.000」）的机制：
+         * WG2 采点门槛是 32 像素（`A/D.cs:357` `A_f8 = 1024`），一条 300px 的手势
+         * 在引擎里只有 10 个点，±6px 手抖在 32px 步长上只是 ~10° 方向噪声，
+         * 18° 合并直接吃掉。InputPlus 按 2px 采点，却把 `>128 点` / `10 倍点数比`
+         * 那两道上限原样搬了过来 —— 于是手抖 4px 就超阈值、6px 直接判「不可比」。
+         *
+         * 修法见 GestureEngine.Dejitter。这里逐档钉住：**手抖多少都还得认得出**。 */
+        var rnd = new Random(20261208);
+        var jitterRows = new List<string>();
+        double jitterWorst = 0;
+        foreach (double jitter in new[] { 0.0, 2.0, 4.0, 6.0, 8.0 })
+        {
+            var raw = ArrowUpRight(0, 0, 240, 240, 10, step: 3, cornerRadius: 20);
+            var noisy = raw.Select(p => new GestureMath.Pt(
+                p.X + (rnd.NextDouble() - 0.5) * 2 * jitter,
+                p.Y + (rnd.NextDouble() - 0.5) * 2 * jitter)).ToList();
+
+            var fixedUp = StrokeCanonicalizer.Canonicalize(noisy);
+            bool applied = !SameShape(noisy, fixedUp);
+            double dist = GestureEngine.Distance(tpl, noisy);
+            int drawnPts = GestureEngine.DrawnStroke(noisy)?.Count ?? 0;
+            jitterWorst = Math.Max(jitterWorst, dist);
+            jitterRows.Add($"±{jitter:0}px→{dist:0.000}({drawnPts}折点,校正{(applied ? "生效" : "放弃")})");
+        }
+        Log.AppendLine("  [数值] 手抖余量：" + string.Join(" ", jitterRows));
+        Check("手抖 ±8px 仍然认得（修前是「不可比」判 +∞）",
+            jitterWorst < threshold,
+            $"最差 {jitterWorst:0.0000}（阈值 {threshold}）；{string.Join(" ", jitterRows)}");
+
+        /* ── ⑧ 未命中必须能读懂 ────────────────────────────────────────────
+         * 原来只有一句「偏差 1.000」，分不出"形状差一点"和"根本没比"。
+         * GestureEngine.Explain 是给日志用的，这里钉住它会说出最近的那条 + 数值。 */
+        var explained = GestureEngine.Explain(new[] { tpl },
+            Pts((0, 0), (0, 240), (240, 0)), opts);   // 竖着下去再往回右：形状完全不同
+        Log.AppendLine($"  [数值] 未命中说明：{explained}");
+        Check("未命中的说明里带上了最接近的手势和距离",
+            explained.Contains("距离") && explained.Contains("阈值"),
+            explained);
+
+        // ── ⑨ 校正放弃时的余量 ──
+        var worst = ArrowUpRight(0, 0, 240, 240, 10, step: 3, cornerRadius: 20);
+        double worstDist = GestureEngine.Distance(tpl, worst);
+        Log.AppendLine($"  [数值] 校正放弃（10° 歪 + 20px 圆角）：{worstDist:0.00000}");
+        Check("校正放弃时（10° 歪 + 20px 圆角）距离仍在阈值内",
+            worstDist < threshold,
+            $"距离={worstDist:0.0000}（阈值 {threshold}）");
+    }
+
+    /// <summary>两条轨迹是不是同一个东西（校正放弃时会原样返回）。</summary>
+    private static bool SameShape(IReadOnlyList<GestureMath.Pt> a, IReadOnlyList<GestureMath.Pt> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (Math.Abs(a[i].X - b[i].X) > 1e-9 || Math.Abs(a[i].Y - b[i].Y) > 1e-9) return false;
+        }
+        return true;
+    }
+}

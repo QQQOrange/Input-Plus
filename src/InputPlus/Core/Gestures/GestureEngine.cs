@@ -156,6 +156,28 @@ public static class GestureEngine
         double extent = GestureMath.Extent(shape);
         if (extent < 1) return null;                              // 没动过的轨迹不是一笔
 
+        /* ★ 先按「抖动有多大」去一遍抖（v1.7.105）。
+         *
+         * 这是"手势画出来却对不上"的主因，而且是**对照上游才发现漏了前提**：
+         *
+         * WG2 采点门槛是 **32 像素**（`A/D.cs:357` `A_f8 = 1024`，
+         * 判据 `DistanceSquared >= 1024`）。也就是说用户画 300px 的一条手势，
+         * 引擎只看到 10 个点，±6px 的手抖在 32px 的步长上只造成约 10° 的方向噪声，
+         * 18° 合并直接吃掉 —— 所以 WG2 里 `>128 点` / `10 倍点数比` 那两道上限
+         * 根本碰不到。
+         *
+         * InputPlus 从钩子环里按 **2px** 灌点（比上游密 16 倍），却原样搬来了
+         * 那两道上限和 18° 合并。实测（自检 TestGestureMargin）：
+         *     ±0px 抖动 → 手绘 5 折点，距离 0.016，命中
+         *     ±4px     → 手绘 23 折点，距离 0.093，超阈值
+         *     ±6px     → 手绘 107 折点，10 倍点数比判「不可比」→ 偏差 1.000
+         * 表现就是"手稳就中、手稍微一抖就完全不中"，中间没有过渡。
+         *
+         * 修法：进引擎之前，先按**估出来的抖动幅度**抽稀一遍。容差不是写死的像素，
+         * 是从轨迹自己身上量的（三点垂直偏差的中位数）—— 干净的轨迹容差≈0，
+         * 所以"同一个形状画大画小"这件事一点没被影响（自检钉着这一条）。 */
+        shape = Dejitter(shape);
+
         /* 轨迹校正放在这里，是因为模板（EntryFor）和手绘（DrawnStroke）都从这条路走 ——
          * 一个入口，只校正一次，不会双重校正；缓存指纹仍按原始 Path 算，不受影响。
          * 守门不通过时 Canonicalize 原样返回，所以这一步对识别是"只赚不赔"。 */
@@ -163,11 +185,14 @@ public static class GestureEngine
 
         /* 照抄 WG2：这里**不重采样、不平滑**。
          *
-         * WG2 的识别输入就是「U.cs 那个 20 设备像素采样出来的点」直接过 18° 合并
-         * （A/P.cs 的 A(Vec2)），中间没有任何等距化或滑动平均。
+         * WG2 的识别输入就是「`A/D.cs` 那个 32 设备像素门槛采样出来的点」直接过
+         * 18° 合并（A/P.cs 的 A(Vec2)），中间没有任何等距化或滑动平均。
          * InputPlus 以前多做了 Resample + Smooth 两件事，删掉是为了让"你画什么"
          * 和"模板是什么"严格同源 —— 平滑会把直角磨圆、重采样会把短手势的折点摊平，
-         * 两边一起偏之后阈值就没法对着 WG2 校准了。 */
+         * 两边一起偏之后阈值就没法对着 WG2 校准了。
+         *
+         * 注意：上面那次 Dejitter 不是"平滑"，它是把**上游采点阶段本来就抹掉的
+         * 抖动**补回来 —— 上游在采集时抹，我们在入引擎前抹，位置不同，等价。 */
         var norm = GestureMath.Normalize(shape);
 
         /* 容差跟整笔尺度走（归一化后最长边 1000）：4 个单位 ≈ 千分之四屏宽。 */
@@ -175,7 +200,7 @@ public static class GestureEngine
         var stroke = Build(norm, epsilon);
 
         /* 兜底：WG2 在 A/P.cs:307 是"模板 >128 点直接不可比"，没有重压这一步。
-         * 这里留着它只是不想让长手势一律判死（输入仍是 20px 采样点，一般情况下碰不到）；
+         * 这里留着它只是不想让长手势一律判死（Dejitter 之后一般碰不到）；
          * 它只调 RDP 容差，不引入任何平滑。 */
         for (int guard = 0; stroke != null && stroke.Count > MaxTemplatePoints && guard < 8; guard++)
         {
@@ -184,6 +209,67 @@ public static class GestureEngine
         }
 
         return stroke == null || stroke.Count < 2 ? null : stroke;
+    }
+
+    /// <summary>
+    /// 估一条轨迹的抖动幅度：相邻三点「中间点到底边连线」垂直距离的中位数。
+    ///
+    /// 用中位数不用最大值：一个真实的拐角会产生一个很大的偏差，最大值会被它带飞，
+    /// 而抖动是**到处都是**的小偏差，中位数量的就是它。
+    /// 三点共线（干净采样）时是 0，所以干净的轨迹不会被这一道动到。
+    /// </summary>
+    internal static double NoiseScale(IReadOnlyList<GestureMath.Pt> points)
+    {
+        int n = points?.Count ?? 0;
+        if (n < 5) return 0;
+
+        var devs = new List<double>(n);
+        for (int i = 1; i < n - 1; i++)
+        {
+            double ax = points![i - 1].X, ay = points[i - 1].Y;
+            double dx = points[i + 1].X - ax, dy = points[i + 1].Y - ay;
+            double len2 = dx * dx + dy * dy;
+            double px = points[i].X - ax, py = points[i].Y - ay;
+            if (len2 <= 1e-12)
+            {
+                devs.Add(Math.Sqrt(px * px + py * py));
+                continue;
+            }
+            double t = (px * dx + py * dy) / len2;
+            if (t < 0) t = 0;
+            else if (t > 1) t = 1;
+            double ex = px - dx * t, ey = py - dy * t;
+            devs.Add(Math.Sqrt(ex * ex + ey * ey));
+        }
+
+        if (devs.Count == 0) return 0;
+        devs.Sort();
+        return devs[devs.Count / 2];
+    }
+
+    /// <summary>
+    /// 按自身抖动幅度抽稀（在**原始坐标**里做，容差是像素，因为抖动就是像素级的）。
+    ///
+    /// 容差 = 抖动幅度 × 3，并夹到 [2, 长边 × 6%]：
+    ///   · 下限 2px：干净轨迹基本不动（守住"画大画小都一样"）；
+    ///   · 上限 6%：再抖的轨迹也不许把真实形状磨掉。
+    /// 顺带把「滤波器的尺度跟采样密度对齐」这件事写死在这里 —— 上游用 32px 采点
+    /// 达到的效果，我们在这一步等效达成。
+    /// </summary>
+    private static List<GestureMath.Pt> Dejitter(IReadOnlyList<GestureMath.Pt> points)
+    {
+        int n = points?.Count ?? 0;
+        if (n < 5) return points as List<GestureMath.Pt> ?? new List<GestureMath.Pt>(points ?? Array.Empty<GestureMath.Pt>());
+
+        double noise = NoiseScale(points!);
+        if (noise <= 0) return points as List<GestureMath.Pt> ?? new List<GestureMath.Pt>(points!);
+
+        double extent = GestureMath.Extent(points!);
+        double epsilon = Math.Clamp(noise * 3.0, 2.0, extent * 0.06);
+        if (epsilon <= 0.01) return points as List<GestureMath.Pt> ?? new List<GestureMath.Pt>(points!);
+
+        var thin = Simplify(points!, epsilon);
+        return thin.Count >= 2 ? thin : new List<GestureMath.Pt>(points!);
     }
 
     private static WgStroke? Build(IReadOnlyList<GestureMath.Pt> points, double epsilon)
@@ -351,6 +437,78 @@ public static class GestureEngine
             return (null, score);
 
         return (best, score);
+    }
+
+    /// <summary>
+    /// 未命中时说清「差多少、差在哪」—— 只给日志用，不参与判定。
+    ///
+    /// 为什么需要：<see cref="Match"/> 把所有失败都折成 <c>(null, 1)</c>，
+    /// 日志里就只有一句「手势未命中（偏差 1.000）」。这一句读不出任何信息 ——
+    /// 是"形状差了 0.06"，还是"折点数差 40 倍根本没比"，处置办法完全不同。
+    /// 用户报"画出来没对上"时，靠这一行就能直接分开两类原因。
+    ///
+    /// 代价：只在未命中那一笔上多跑一遍候选（命中路径完全不经过它）。
+    /// </summary>
+    public static string Explain(
+        IReadOnlyList<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> points, GestureOptions opts)
+    {
+        if (bucket == null || bucket.Count == 0) return "没有候选手势";
+        double threshold = ThresholdOf(opts, false);
+
+        MouseGesture? nearest = null;
+        double nearestDistance = double.MaxValue;
+        string nearestReject = "";
+        int comparable = 0;
+
+        foreach (var g in bucket)
+        {
+            if (g == null || g.IsWildcard) continue;
+            var tpl = EntryFor(g)?.Built;
+            var drawn = DrawnStroke(points);
+            if (tpl == null)
+            {
+                if (nearest == null) nearestReject = "模板为空（这条手势没有可比形状）";
+                nearest ??= g;
+                continue;
+            }
+            if (drawn == null)
+            {
+                nearestReject = "手绘折点不足 2 个（画得太短）";
+                nearest ??= g;
+                continue;
+            }
+
+            var stroke = (tpl.Steps.Count > 0 && tpl.Steps[0] is WgStrokeStep s) ? s.Stroke : null;
+            string why = stroke == null ? "模板不是单笔" : stroke.RejectReason(drawn);
+            double d = stroke == null ? double.PositiveInfinity : stroke.DistanceTo(drawn);
+            if (double.IsNaN(d) || double.IsPositiveInfinity(d))
+            {
+                if (nearest == null || nearestDistance == double.MaxValue)
+                {
+                    nearest = g;
+                    nearestReject = why.Length > 0 ? why : "距离为无穷";
+                }
+                continue;
+            }
+
+            comparable++;
+            if (d < nearestDistance)
+            {
+                nearest = g;
+                nearestDistance = d;
+                nearestReject = "";
+            }
+        }
+
+        double score = nearestDistance >= threshold || double.IsPositiveInfinity(nearestDistance)
+            ? 1
+            : nearestDistance / threshold;
+        if (nearest == null) return "没有候选手势";
+        if (comparable == 0)
+            return $"没有一条可比：{nearest.Title("")} —— {nearestReject}";
+        if (score >= 1)
+            return $"最接近的是 {nearest.Title("")}，距离 {nearestDistance:0.000}（阈值 {threshold:0.000}，超了 {nearestDistance - threshold:0.000}）";
+        return $"最接近的是 {nearest.Title("")}，距离 {nearestDistance:0.000}（被歧义判掉）";
     }
 
 }
