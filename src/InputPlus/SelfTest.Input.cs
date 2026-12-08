@@ -1681,6 +1681,40 @@ public static partial class SelfTest
                 Core.Input.InputDesktop.OverrideForTest(savedDesktop);
             }
 
+            /* 档位衰减 + "成功即归零"（2026-12-08 补）：
+             *
+             * 老缺陷：`_blockStrikes = 0` 写在 `if (_blockedUntilMs == 0) return;` **后面**，
+             * 语义成了"只有正在熔断时解除才清零"。而熔断期间手势不接管、补发不会发生，
+             * 等补发真的成功时熔断早已自然到期 —— 那段清零从来没执行过。
+             * 于是档位只增不减：攒到第 6 次以后，每一次失败都直接判 5 分钟不接管，
+             * 尽管每次成功补发都在证明"这台机器能注入"。 */
+            {
+                /* 同样要把"输入桌面"钉成可用：锁屏期间 Block 会故意不计打击。 */
+                var savedDesktop = Core.Input.InputDesktop.IsAvailable;
+                Core.Input.InputDesktop.OverrideForTest(true);
+
+                CheckEqual("熔断档位：9 分 59 秒内算同一段故障",
+                    Core.Input.InputSender.StrikesForNextFault(1_000_000, 1_000_000 - 599_000, 3), 3);
+                CheckEqual("熔断档位：满 10 分钟归零（下一次重新从 15 秒起算）",
+                    Core.Input.InputSender.StrikesForNextFault(1_000_000, 1_000_000 - 600_000, 3), 0);
+                CheckEqual("熔断档位：没有故障时间戳时保持原档（不凭空归零）",
+                    Core.Input.InputSender.StrikesForNextFault(1_000_000, 0, 3), 3);
+
+                /* 复现老缺陷的那条路：失败一次 → 熔断自然到期（没人调解除）→ 补发成功。 */
+                Core.Input.InputSender.ClearInjectionBlocked("自检准备");
+                Core.Input.InputSender.MarkInjectionBlocked("自检·档位");
+                CheckEqual("熔断档位：失败一次就是一档", Core.Input.InputSender.BlockStrikesForTest, 1);
+                Core.Input.InputSender.ExpireBlockForTest();
+                Check("熔断档位：自然到期后已经在熔断之外", !Core.Input.InputSender.InjectionBlocked, "");
+                CheckEqual("熔断档位：自然到期不会自己清零（清零要靠成功补发）",
+                    Core.Input.InputSender.BlockStrikesForTest, 1);
+                Core.Input.InputSender.ClearInjectionBlocked("自检·到期后补发成功");
+                CheckEqual("熔断档位：到期之后的一次成功也把档位清零",
+                    Core.Input.InputSender.BlockStrikesForTest, 0);
+
+                Core.Input.InputDesktop.OverrideForTest(savedDesktop);
+            }
+
             /* 热角连响去抖（2026-12-08）：同一个角 400ms 内只认一次。 */
             Check("热角去抖：同一角 51ms 内第二下被挡",
                 UI.GestureService.CornerFireSuppressed(10_051, 1, 1, 10_000), "");

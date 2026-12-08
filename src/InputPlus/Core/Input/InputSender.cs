@@ -173,17 +173,45 @@ public static class InputSender
 
     /* 熔断时长：15s → 30s → 60s → … 封顶 5 分钟。
      * 为什么逐次加长：真是"这台机器注不了入"的环境，重试太勤会每 15 秒吃掉一次点击；
-     * 而开机的瞬时故障只需要一次 15 秒的等待。 */
+     * 而开机的瞬时故障只需要一次 15 秒的等待。
+     *
+     * 加长只在**同一段故障**里生效，两条出口把它拉回一档：
+     *   ① 补发真的回到了钩子（见 ClearInjectionBlocked）—— 这台机器能注入，没理由继续罚；
+     *   ② 距上次故障超过 StrikeDecayMs —— 用户可能几小时没用手势，档位不该冻在那儿。 */
     private static long _blockedUntilMs;
     private static int _blockStrikes;
     private static long _lastStrikeAtMs;
 
-    /// <summary>「锁屏期间注不进去」这条 Info 的限频时间戳 —— 与打击窗口分开记，
-    /// 否则这条日志会顺手把下一次**真**故障挤进防抖窗口里（自检 <c>熔断：解锁后第一次失败照常熔断</c> 盯的就是它）。</summary>
+    /// <summary>
+    /// 「锁屏期间注不进去」这条 Info 的限频时间戳 —— 与打击窗口分开记，
+    /// 否则这条日志会顺手把下一次**真**故障挤进防抖窗口里（自检 <c>熔断：解锁后第一次失败照常熔断</c> 盯的就是它）。
+    /// </summary>
     private static long _lastLockedNoteAtMs;
 
     private const int BlockBaseMs = 15_000;
     private const int BlockMaxMs = 300_000;
+
+    /// <summary>
+    /// 档位衰减窗口（毫秒）：距上次故障超过它，下一次故障重新从一档（15 秒）起算。
+    ///
+    /// ★ 2026-12-08：档位以前**只增不减**，因为唯一的清零路径是
+    /// <see cref="ClearInjectionBlocked"/>，而那里的清零写在"正在熔断"的分支后面 ——
+    /// 熔断期间手势不接管、补发不会发生，等补发真的成功时熔断早已自然到期，
+    /// 于是那段清零从来没执行过。结果：进程活多久，惩罚就攒多久，
+    /// 一台"偶尔卡一下"的机器用半天之后，每次失败都直接判 5 分钟不接管。
+    /// 十分钟是"人手一段连续操作"的量级：这段时间里一次都没再失败，
+    /// 就不该把它算进同一段故障。
+    /// </summary>
+    private const int StrikeDecayMs = 10 * 60_000;
+
+    /// <summary>
+    /// 下一次故障该从第几档起算（0 = 归零，重新从 15 秒开始）。纯函数，自检直接喂时间戳。
+    /// </summary>
+    /// <param name="nowMs">现在（<c>Environment.TickCount64</c>）。</param>
+    /// <param name="lastStrikeAtMs">上一次记打击的时刻（0 = 没记过）。</param>
+    /// <param name="strikes">当前档位。</param>
+    internal static int StrikesForNextFault(long nowMs, long lastStrikeAtMs, int strikes)
+        => lastStrikeAtMs != 0 && nowMs - lastStrikeAtMs >= StrikeDecayMs ? 0 : strikes;
 
     /// <summary>
     /// 同一次故障里最多记一次打击的窗口（毫秒）。
@@ -212,21 +240,30 @@ public static class InputSender
     internal static void MarkInjectionBlocked(string reason) => Block(reason);
 
     /// <summary>
-    /// 补发**真的**回到了钩子：立刻解除熔断并把连击清零（v1.5.1）。
+    /// 补发**真的**回到了钩子：立刻解除熔断并把档位清零（v1.5.1 / v1.7.103）。
     ///
     /// 这是自愈的那一半：开机时的瞬时故障只该让手势停十几秒；
-    /// 只要有一次补发成功，就没有理由继续 fail-open。
+    /// 只要有一次补发成功，就没有理由继续 fail-open，也没有理由让下一次失败从更高的档位起算。
     /// </summary>
     internal static void ClearInjectionBlocked(string reason)
     {
-        /* 打击计数连着清零：上一次故障已经过去了，下一次失败该从 15 秒重新起算。
-         * `_lastStrikeAtMs` 也要清 —— 否则"解除后 1.5 秒内的第一次真失败"会被
+        /* 档位与时间戳一起清零 —— **不管当时是不是正熔断**。
+         *
+         * ★ 2026-12-08：以前这两行在 `if (_blockedUntilMs == 0) return;` 后面，
+         * 语义成了"只有正在熔断时解除才清零"。可熔断期间手势根本不接管、补发不会发生，
+         * 等补发真的成功时熔断早已自然到期 —— 那段清零等于永远不执行，
+         * 档位只增不减（第 6 次之后每次都是 5 分钟），而每次成功都在证明"这台机器能注入"。
+         *
+         * `_lastStrikeAtMs` 也必须清：否则"解除后 1.5 秒内的第一次真失败"会被
          * 防抖窗口吃掉，熔断不生效、手势继续 fail-open（该关的不关）。 */
         Interlocked.Exchange(ref _lastStrikeAtMs, 0);
-        if (Interlocked.Exchange(ref _blockedUntilMs, 0) == 0) return;
         Interlocked.Exchange(ref _blockStrikes, 0);
+        if (Interlocked.Exchange(ref _blockedUntilMs, 0) == 0) return;
         CoreLog.Info("[注入] 补发已恢复到钩子，解除熔断（" + reason + "）");
     }
+
+    /// <summary>自检专用：把熔断窗"人为到点"（模拟自然到期 —— 档位保留，这正是老缺陷的现场）。</summary>
+    internal static void ExpireBlockForTest() => Interlocked.Exchange(ref _blockedUntilMs, 0);
 
     private static void Block(string reason)
     {
@@ -254,8 +291,12 @@ public static class InputSender
          * 后面这几批是同一件事的余波。 */
         long last = Interlocked.Read(ref _lastStrikeAtMs);
         if (last != 0 && now - last < StrikeDedupeMs) return;
-        Interlocked.Exchange(ref _lastStrikeAtMs, now);
 
+        /* 档位衰减：十分钟没有新故障就重新从一档起算（见 StrikeDecayMs）。 */
+        if (StrikesForNextFault(now, last, Volatile.Read(ref _blockStrikes)) == 0)
+            Interlocked.Exchange(ref _blockStrikes, 0);
+
+        Interlocked.Exchange(ref _lastStrikeAtMs, now);
         int strike = Interlocked.Increment(ref _blockStrikes);
         long ms = Math.Min(BlockMaxMs, (long)BlockBaseMs << Math.Min(strike - 1, 6));
         Interlocked.Exchange(ref _blockedUntilMs, now + ms);

@@ -579,18 +579,27 @@ public static partial class SelfTest
             Check("附加菜单会话：整张卡片仍远小于工作区", win.CardForTest.ActualHeight <= 12 * 24 + 70,
                 $"卡片高={win.CardForTest.ActualHeight:0.#} DIP");
 
-            /* 几何快照：卡片中心必须命中，卡片四周 40 像素外必须不命中。
-             * 单位是屏幕物理像素（PointToScreen 的返回值），和钩子里的 GetCursorPos 同一套。 */
+            /* 几何快照：卡片中心必须命中，**两张卡片的并集**外 40 像素必须不命中。
+             * 单位是屏幕物理像素（PointToScreen 的返回值），和钩子里的 GetCursorPos 同一套。
+             *
+             * ★ 2026-12-08：以前左边界只取二级卡片自己的左边 —— 二级贴在主卡**右边**时，
+             * "左边 40px"正好落进主卡，这条就会偶发失败（同一份代码单跑通过、全量跑失败，
+             * 差别只在当时指针停在哪、菜单被摆到哪一侧）。取并集就不晃了，
+             * 判的还是同一件事：命中区不许比卡片大出 40 像素。 */
             var card = win.SubCardForTest;
+            var mainCard = win.CardForTest;
             Point tl = card.PointToScreen(new Point(0, 0));
             Point br = card.PointToScreen(new Point(card.ActualWidth, card.ActualHeight));
+            Point mtl = mainCard.PointToScreen(new Point(0, 0));
+            Point mbr = mainCard.PointToScreen(new Point(mainCard.ActualWidth, mainCard.ActualHeight));
             double cx = (tl.X + br.X) / 2, cy = (tl.Y + br.Y) / 2;
+            double unionLeft = Math.Min(tl.X, mtl.X), unionRight = Math.Max(br.X, mbr.X);
             Check("附加菜单会话：几何快照已发布（卡片中心命中）",
                 UI.Windows.MenuSession.Hit(cx, cy), $"中心=({cx:0},{cy:0})");
             Check("附加菜单会话：卡片左外 40px 不命中",
-                !UI.Windows.MenuSession.Hit(tl.X - 40, cy));
+                !UI.Windows.MenuSession.Hit(unionLeft - 40, cy), $"并集左={unionLeft:0}");
             Check("附加菜单会话：卡片右外 40px 不命中",
-                !UI.Windows.MenuSession.Hit(br.X + 40, cy));
+                !UI.Windows.MenuSession.Hit(unionRight + 40, cy), $"并集右={unionRight:0}");
 
             /* 外部判据（钩子 / 前台巡检）调的就是这一条：必须真的关窗 + 关会话。 */
             win.DismissFromOutside();
