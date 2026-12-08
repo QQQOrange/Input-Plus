@@ -111,6 +111,18 @@ CI 机器没有真实桌面，个别用例会因环境限制跳过）。
 用同一份 `tools/release.ps1` 出齐四个形态并创建 / 更新 GitHub Release，
 附带 `SHA256SUMS.txt` 与 `manifest.json`。
 
+> **发布资产的正本是 CI 的产物**（2026-12-08 踩过）。
+> 推 tag 之后 CI 会重新构建、并用同名文件**覆盖**该 Release 的资产；
+> 本地 `tools/publish-release.py` 先传上去的那个 exe 会被替换掉。
+> 两次构建出来的是同一个提交、同一个脚本，功能一致，但**字节不同**
+> （构建环境/时间戳），所以"本机部署的哈希 == Release 资产哈希"只在
+> **CI 跑完之后**才成立。
+>
+> 正确顺序：改 csproj → `tools/release.ps1` 出包并本地自检 →
+> `git push` 含 tag → **等 release 工作流跑完** → 下载 Release 里的
+> `InputPlus.exe` 与 `SHA256SUMS.txt` → 核对 → 用这个文件部署到本机。
+> `publish-release.py` 只在 CI 不可用时手动补传，别和 tag 推送抢跑。
+
 > **只有一个 exe**。曾经拆成"启动器 + 主程序"两个文件来解决
 > "没装 .NET 点了没反应"，但那让用户不知道该双击哪个；
 > 也试过把运行时整个打进去，体积从 5 MB 涨到 75 MB。
