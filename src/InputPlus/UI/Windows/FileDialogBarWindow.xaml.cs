@@ -981,7 +981,39 @@ public partial class FileDialogBarWindow : Window
             ResultList.ScrollIntoView(_rows[0]);
         }
         _status = any ? "" : (emptyHint ?? "");
+        Panel.ToolTip = _status.Length == 0 ? null : _status;
+        RenderHint();
         GeometryChanged();
+    }
+
+    /// <summary>
+    /// 把 <see cref="_status"/> 真正画出来（脚注行里的第三份内容）。
+    /// 返回 true = 脚注行的显隐变了，调用方要重算一次几何。
+    ///
+    /// 为什么单独抽一个：空态文案以前只赋值不渲染 ——
+    /// <c>SetRows(items, "没有匹配的结果")</c> 那一句、以及 <c>SetStatus</c> 的每一条
+    /// （"正在写入对话框…"、"已添加收藏"、"导航失败：…"）用户从来都看不到，
+    /// 只有鼠标停在浮层上才会以 ToolTip 冒出来。于是"搜不到"和"搜不了"在眼睛里完全一样。
+    /// </summary>
+    private bool RenderHint()
+    {
+        if (HintText == null || Footer == null || FooterText == null || FooterPath == null) return false;
+
+        bool hasHint = _status.Length > 0;
+        bool any = _rows.Count > 0;
+
+        HintText.Text = _status;
+        HintText.Visibility = hasHint ? Visibility.Visible : Visibility.Collapsed;
+
+        /* 有结果时脚注留给快捷键/面包屑；没结果时这句话就是唯一的说法。 */
+        FooterText.Visibility = hasHint ? Visibility.Collapsed : (any ? Visibility.Visible : Visibility.Collapsed);
+        FooterPath.Visibility = Visibility.Collapsed;
+
+        /* 没有结果也没有话要说 → 这一行整个收起来（回到"只有输入框"的最小形态）。 */
+        bool show = any || hasHint;
+        bool changed = (Footer.Visibility == Visibility.Visible) != show;
+        if (changed) Footer.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        return changed;
     }
 
     private void LoadIcon(BarRow row)
@@ -1051,7 +1083,8 @@ public partial class FileDialogBarWindow : Window
         if (FooterText == null || FooterPath == null) return;
         FooterPath.Inlines.Clear();
         FooterPath.Visibility = Visibility.Collapsed;
-        FooterText.Visibility = Visibility.Visible;
+        /* 恢复成"本该显示的那一句"：有状态就是状态，没状态才是快捷键提示。 */
+        RenderHint();
     }
 
     private void ShowPathBreadcrumb(string? path)
@@ -1105,6 +1138,8 @@ public partial class FileDialogBarWindow : Window
             FooterPath.Inlines.Add(run);
         }
 
+        /* 面包屑优先于空态/状态那句话：鼠标指着哪一条，这一行就说哪一条的完整路径。 */
+        if (HintText != null) HintText.Visibility = Visibility.Collapsed;
         FooterText.Visibility = Visibility.Collapsed;
         FooterPath.Visibility = Visibility.Visible;
     }
@@ -1455,11 +1490,16 @@ public partial class FileDialogBarWindow : Window
 
     private string _status = "";
 
+    /// <summary>脚注行里那一句话（空态提示 / 状态消息）。**会真的画出来**，不是只进 ToolTip。</summary>
     public void SetStatus(string text)
     {
         _status = text ?? "";
         Panel.ToolTip = _status.Length == 0 ? null : _status;
+        if (RenderHint()) GeometryChanged();
     }
+
+    /// <summary>输入框里现在是啥（服务层判断"要不要拿旧词重查"用）。</summary>
+    public string QueryText => QueryBox.Text.Trim();
 
     /// <summary>外部（服务层）预填查询串，不触发一次无意义的重查。</summary>
     public void SetQuery(string? text)
@@ -1502,10 +1542,14 @@ public partial class FileDialogBarWindow : Window
         return 0;
     }
 
-    /* 自检用：行数与行尾编号是"看到什么就按什么"的契约，必须能直接断言。 */
+    /* 自检用：行数与行尾编号是"看到什么就按什么"的契约，必须能直接断言。
+       空态/状态那一行同理 —— 它以前只赋值不渲染，正是"输什么都没反应"的一半原因。 */
     internal int ResultRowCountForTest => _rows.Count;
     internal IReadOnlyList<string> RowBadgesForTest => _rows.Select(r => r.Badge).ToList();
     internal static int DigitSlotForTest(Key key) => DigitSlot(key);
+    internal string HintForTest => HintText?.Text ?? "";
+    internal bool HintVisibleForTest => HintText?.Visibility == Visibility.Visible;
+    internal bool FooterVisibleForTest => Footer?.Visibility == Visibility.Visible;
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
@@ -1677,7 +1721,7 @@ public partial class FileDialogBarWindow : Window
             else if (vk == VK.Down) MoveSelection(1);
         }));
 
-        SetStatus("输入中");
+        SetStatus("已接管键盘：直接输入关键词");
         CoreLog.Info("浮层使用键盘重定向收字符（第四级兜底）");
         return true;
     }

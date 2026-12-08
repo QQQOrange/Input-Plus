@@ -28,7 +28,7 @@ public static class CliFlags
         "--drag-e2e", "--drag-target", "--qbar-query", "--qbar-bench",
         "--index-status", "--settings-dump", "--qbar-command", "--dict", "--holddrag-config",
         "--content-status", "--content-build", "--content-query", "--content-extract",
-        "--shell-probe", "--dialogprobe", "--filedialog-e2e", "--suggestions-probe", "--scroll-probe",
+        "--shell-probe", "--dialogprobe", "--filedialog-e2e", "--dialog-search", "--suggestions-probe", "--scroll-probe",
         "--foreground-file", "--reveal-file", "--office-recent",
         "--gesture-overlay-diag", "--capture-test", "--menu-diag","--menu-live-test",
         "--glass-diag",
@@ -72,6 +72,7 @@ public static class CliFlags
         "  --shell-probe [文件] [--dismiss] 前台是不是开始菜单/搜索这类 shell 浮层，并试收起一次\n" +
         "  --dialogprobe                  打印当前所有文件对话框的子控件清单与判型结果（写数据目录 logs\\dialog-probe.txt）\n" +
         "  --filedialog-e2e               起一个真对话框，实测一次回填能不能被它接受（写数据目录 logs\\filedialog-e2e.txt）\n" +
+        "  --dialog-search \"词\" [--folders]  只跑浮层那条搜索链路：索引开没开、这次为什么 0 条、等它就绪后能不能出结果（写 %TEMP%\\clp-dialog-search.txt）\n" +
         "  --suggestions-probe            真机跑一遍「搜索前建议」采集：各来源条数、首屏耗时、前 20 条（写数据目录 logs\\suggestions-probe.txt）\n" +
         "  --office-recent <文件名>         只在 WPS/Office 的「最近文件」里按名字找真实路径（写 %TEMP%\\clp-office-recent.txt）\n" +
         "  --foreground-file [pid]         认一次「这个程序当前打开的文件」，打印命中/耗时/为什么没命中（写 %TEMP%\\clp-foreground-file.txt）\n" +

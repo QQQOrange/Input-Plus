@@ -566,6 +566,14 @@ public partial class App : Application
             return;
         }
 
+        /* --dialog-search 「词」：只跑浮层那条搜索链路（不建浮层、不开对话框），
+         * 看清"索引开没开、这次为什么 0 条"。排「文件对话框里搜不到」的第一条命令。 */
+        if (Core.CliFlags.Has(e.Args, "--dialog-search"))
+        {
+            Environment.Exit(Core.FileDialog.DialogSearchCli.Run(e.Args));
+            return;
+        }
+
         /* 测试类模式一律"干跑"：只走逻辑，不真的往系统里发按键。
          *
          * 这些流程会经过「输入文本」「播放宏」「复制」这些真实动作 ——

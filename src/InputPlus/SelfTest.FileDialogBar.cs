@@ -207,6 +207,29 @@ public static partial class SelfTest
                 && UI.Windows.FileDialogBarWindow.DigitSlotForTest(System.Windows.Input.Key.A) == 0,
                 "D3→3 NumPad5→5 A→0");
 
+            /* ── 空态文案必须真的画出来（v1.7.106）──────────────────────────
+             * 以前 SetRows(items, "没有匹配的结果") 和 SetStatus("正在写入对话框…")
+             * 都只写进私有字段，界面上一行都不显示（只有 ToolTip）。
+             * 于是"搜不到"和"搜不了"在眼睛里完全一样 —— 这正是用户报的那个现象。 */
+            bar.SetRows(Array.Empty<InputPlus.Core.FileDialog.DialogSelection>(), "没有匹配的结果");
+            bar.UpdateLayout();
+            Check("浮层：空态文案真的画出来了",
+                bar.HintVisibleForTest && bar.HintForTest == "没有匹配的结果",
+                $"visible={bar.HintVisibleForTest} text=「{bar.HintForTest}」");
+            Check("浮层：空态时脚注行是可见的", bar.FooterVisibleForTest, bar.FooterVisibleForTest.ToString());
+
+            bar.SetStatus("正在打开文件索引");
+            bar.UpdateLayout();
+            Check("浮层：状态消息与空态共用同一行",
+                bar.HintVisibleForTest && bar.HintForTest == "正在打开文件索引", bar.HintForTest);
+
+            bar.SetRows(new[]
+            {
+                new InputPlus.Core.FileDialog.DialogSelection(@"C:\Temp\甲.txt", false, "甲.txt"),
+            }, "没有匹配的结果");
+            bar.UpdateLayout();
+            Check("浮层：有结果时不让空态文案占住这一行", !bar.HintVisibleForTest, bar.HintForTest);
+
             /* 把数字写进日志（PASS 行不带明细），交付报告直接引用这几行。 */
             double p50 = bar.LatencyP50Us, p99 = bar.LatencyP99Us;
             InputPlus.Core.CoreLog.Info($"[跟随度量] 新路径：{moves} 次移动 p50={p50:0}µs p99={p99:0}µs "
@@ -668,13 +691,31 @@ public static partial class SelfTest
             var provider = new DialogSearchProvider(() => new InputPlus.Core.Settings.AppSettings());
             var empty = provider.Search(DialogSearchQuery.Create("", DialogScope.All), 200);
             CheckEqual("搜索提供者：空查询取记录层两条", empty.Count, 2);
-            CheckEqual("搜索提供者：空查询第一条是最新项", empty[0].DisplayName, "乙.txt");
+            CheckEqual("搜索提供者：空查询第一条是最新项", empty.Items[0].DisplayName, "乙.txt");
+
+            /* 空查询只读记录层：绝不能为了"最近使用"把 400MB 的索引拉起来。
+             * 这一条钉的是"索引按需打开"的代价边界，不是实现细节。 */
+            CheckEqual("搜索提供者：空查询不唤醒文件索引", provider.WakeCount, 0);
 
             var limited = provider.Search(DialogSearchQuery.Create("", DialogScope.All), 1);
             CheckEqual("搜索提供者：limit 生效", limited.Count, 1);
 
             var keyword = provider.Search(DialogSearchQuery.Create("不存在的关键词zzz", DialogScope.All), 20);
-            Check("搜索提供者：查无结果返回空数组而不是 null", keyword != null);
+            Check("搜索提供者：查无结果返回空列表而不是 null", keyword.Items != null);
+
+            /* ★ v1.7.106 的两条红线。
+             * ① 非空查询必须去"叫醒"索引 —— 索引是按需打开的，不叫就恒为 0 条，
+             *    浮层里搜什么都说没有（这正是用户报的那个 bug）。
+             * ② 一条都没有时**必须**给一句原因：自检进程不建索引，所以这里一定是
+             *    "索引没就绪"而不是"没有这个文件"。以前这句话被丢在搜索层内部，
+             *    浮层只能写"没有匹配的结果"，跟真的搜不到长得一模一样。 */
+            Check("搜索提供者：非空查询会唤醒文件索引", provider.WakeCount >= 1, provider.WakeCount.ToString());
+            Check("搜索提供者：没结果时必须给出原因", keyword.Note.Length > 0, keyword.Note);
+            Check("搜索提供者：索引没就绪时原因必须提到索引",
+                  InputPlus.Core.Qbar.QbarIndex.Ready || keyword.Note.Contains("索引"), keyword.Note);
+            /* 自检进程是"等也没用"那一档（QbarIndex.CannotStart）：这时不许挂重查定时器，
+             * 否则每敲一个字符都要空转 10 秒。 */
+            Check("搜索提供者：等也没用时不许标成待重查", !keyword.IndexPending, keyword.Note);
         }
         catch (Exception ex)
         {

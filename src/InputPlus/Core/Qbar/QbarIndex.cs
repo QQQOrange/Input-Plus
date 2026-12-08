@@ -207,8 +207,16 @@ internal static class QbarIndex
     private static readonly Stopwatch SinceCommit = Stopwatch.StartNew();
     private static int _pendingSinceCommit;
 
+    /* 「等也没用」标记：自检进程 / CLP_NO_INDEX / 原生库缺失。
+     * 界面层靠它区分"索引正在打开（等一会儿就有）"和"这条路根本不通"，
+     * 免得挂一个永远不会成功重查定时器，或者让用户对着"正在打开"干等。 */
+    private static int _cannotStart;
+
     /// <summary>索引目录里有可用索引（至少一条文件）。</summary>
     internal static bool Ready => Volatile.Read(ref _ready) == 1;
+
+    /// <summary>索引在这个进程里**永远**不会就绪（自检 / 显式禁用 / 原生库缺失）。</summary>
+    internal static bool CannotStart => Volatile.Read(ref _cannotStart) == 1;
 
     /// <summary>后台线程是否正在建索引。</summary>
     internal static bool Building => Volatile.Read(ref _building) == 1;
@@ -310,12 +318,18 @@ internal static class QbarIndex
     {
         /* 自检会构造大量测试数据，绝不能顺手把用户整块盘扫一遍。
          * 自检里要验真实索引时显式调 PublishForTest（它只索引给定的一棵夹具树）。 */
-        if (IsSelfTestProcess()) { _status = "自检进程不建索引"; return false; }
+        if (IsSelfTestProcess())
+        {
+            _status = "自检进程不建索引";
+            Volatile.Write(ref _cannotStart, 1);
+            return false;
+        }
 
         /* 诊断开关：CLP_NO_INDEX=1 时完全不碰索引（不打开、不扫、不提交）。 */
         if (Environment.GetEnvironmentVariable("CLP_NO_INDEX") == "1")
         {
             _status = "索引已禁用（CLP_NO_INDEX=1）";
+            Volatile.Write(ref _cannotStart, 1);
             CoreLog.Warn("CLP_NO_INDEX=1：本次运行不建索引、不挂监视，搜索只剩非索引来源");
             return false;
         }
@@ -324,6 +338,7 @@ internal static class QbarIndex
         {
             _status = "索引库不可用";
             _problem = TantivyApi.StatusText;
+            Volatile.Write(ref _cannotStart, 1);
             CoreLog.Warn("文件索引未启动：" + TantivyApi.StatusText);
             NoticeOnce("文件搜索不可用：" + TantivyApi.StatusText
                        + " · 设置 → 搜索 →「索引与后端」可查看状态");

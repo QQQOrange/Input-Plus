@@ -319,13 +319,22 @@
                              最后一级（真正要看的那个目录 / 文件名）加粗并用主文字色。 -->
                         <TextBlock x:Name="FooterText"
                                    FontSize="11"
-                                   Text="↑↓ 选择 · Enter 填入对话框 · Alt+Enter 定位文件 · Tab 切换范围 · Esc 关闭"
+                                   Text="↑↓ 选择 · Enter 填入对话框 · Alt+Enter 定位文件 · Ctrl+Tab 切换范围 · Esc 关闭"
                                    TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource Brush.OverlayTextTertiary}" />
                         <TextBlock x:Name="FooterPath"
                                    FontSize="11"
                                    Visibility="Collapsed"
                                    TextTrimming="CharacterEllipsis" />
+                        <!-- 空态 / 状态一句话（"输入关键词搜索文件"、"正在打开文件索引"、
+                             "没有匹配的结果"、"已添加收藏"…）。
+                             v1.7.106 之前这些文案只写进 _status 字段和 Panel.ToolTip，
+                             屏幕上一个字都没有 —— 用户看到的就是"输入什么都没反应"。 -->
+                        <TextBlock x:Name="HintText"
+                                   FontSize="11"
+                                   Visibility="Collapsed"
+                                   TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
                     </Grid>
                 </Border>
             </Grid>

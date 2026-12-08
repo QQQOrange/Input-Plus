@@ -9,6 +9,7 @@ using System.Windows.Interop;
 using System.Windows.Threading;
 using InputPlus.Core.Input;
 using InputPlus.Core.Memory;
+using InputPlus.Core.Qbar;
 using InputPlus.Core.Settings;
 using InputPlus.Core.Suggestions;
 using InputPlus.UI.Windows;
@@ -77,6 +78,15 @@ public sealed class FileDialogBarService : IDisposable
 
     /* 「对话框出现了但还不是前台」的短重试：120ms 一次，最多 6 次。 */
     private DispatcherTimer? _appearRetryTimer;
+
+    /* 「索引正在打开」的重查：250ms 一拍，最多 40 拍（10 秒）。见 ArmIndexWake。 */
+    private DispatcherTimer? _indexWakeTimer;
+
+    /* "这次没结果是因为 X"每次浮层会话只记一遍日志，别让每敲一个字符都刷一行。 */
+    private bool _searchNoteLogged;
+
+    /* 最后一次查询的范围：索引就绪后那一拍重查要用（Ctrl+Tab 切过范围也不会查错）。 */
+    private DialogScope _lastQueryScope = DialogScope.All;
 
     /* 「判型是 Unknown」的短重试：150ms 一次，最多 4 次（见 ScheduleClassifyRetry）。 */
     private DispatcherTimer? _classifyRetryTimer;
@@ -438,12 +448,15 @@ public sealed class FileDialogBarService : IDisposable
 
             _current = info;
             _classification = classification;
+            _searchNoteLogged = false;
 
             /* 一出现只给一条输入栏：列表不展开、不盖住对话框。
-             * 用户开始打字才查；清空时再给"最近用过"作为空态。 */
+             * 用户开始打字才查；清空时再给"最近用过"作为空态。
+             * 这一行的提示必须**真的画出来** —— 输入框没有占位符，空白输入框
+             * 只会让人以为这个浮层坏了（见 FileDialogBarWindow.SetStatus 的注释）。 */
             bar.CloseOverlay(false);
-            bar.SetRows(Array.Empty<DialogSelection>(), "输入关键词搜索文件 · Tab 切换文件/文件夹");
-            bar.SetStatus("输入关键词开始搜索");
+            bar.SetRows(Array.Empty<DialogSelection>(), HintIdle);
+            bar.SetStatus(HintIdle);
             bar.SetFolderChip(null);
             StartChipTimer();
             RefreshChipNow();
@@ -539,6 +552,7 @@ public sealed class FileDialogBarService : IDisposable
             _chipTimer = null;
             _statusTimer?.Stop();
             _statusTimer = null;
+            StopIndexWake();
             _bar?.CloseOverlay(false);
             if (_bar == null || !_bar.IsOpen) return;
             _bar.HideBar();
@@ -558,6 +572,9 @@ public sealed class FileDialogBarService : IDisposable
 
     // ---------------- 搜索 ----------------
 
+    /// <summary>浮层一条结果都没有时要显示的那句话（也是"这个框能干什么"的说明书）。</summary>
+    private const string HintIdle = "输入关键词搜索文件 · Ctrl+Tab 切换文件/文件夹";
+
     private void OnQueryChanged(string text, DialogScope scope)
     {
         try
@@ -566,25 +583,95 @@ public sealed class FileDialogBarService : IDisposable
 
             var options = _settings().FileDialogBar;
             var query = DialogSearchQuery.Create(text, scope);
+            _lastQueryScope = scope;
 
             var sw = Stopwatch.StartNew();
-            var rows = _search.Search(query, Math.Max(5, Math.Min(options.MaxResults, 200)));
+            DialogSearchResult result = _search.Search(query, Math.Max(5, Math.Min(options.MaxResults, 200)));
             _bar.RowLimit = options.RowLimit;
             sw.Stop();
             NoteQueryTime(sw.Elapsed.TotalMilliseconds);
 
-            string empty = query.IsEmpty
-                ? "输入关键词搜索文件 · Tab 切换文件/文件夹"
-                : "没有匹配的结果";
-            _bar.SetRows(rows, empty);
-            _bar.SetStatus(query.IsEmpty
-                ? (rows.Count > 0 ? "最近使用" : DialogSearchQuery.ScopeLabel(scope))
-                : $"{rows.Count} 条 · {DialogSearchQuery.ScopeLabel(scope)}");
+            string hint = HintFor(query, result);
+            _bar.SetRows(result.Items, hint);
+            _bar.SetStatus(hint);
+
+            /* 索引正在打开：等它就绪后用**输入框里现在这句话**再查一次。
+             * 没有这一步，"第一下必然空"就只能等用户再敲一个字符来救 ——
+             * 而他往往就在这一步把浮层关掉，结论是"搜不到"。 */
+            if (result.IndexPending) ArmIndexWake();
+            else StopIndexWake();
+
+            if (result.Note.Length > 0 && !_searchNoteLogged)
+            {
+                _searchNoteLogged = true;
+                CoreLog.Info($"[文件对话框] 这次查询没有结果：{result.Note}"
+                             + $"（关键词「{query.Keyword}」· {result.Count} 条 · {sw.Elapsed.TotalMilliseconds:0.0}ms）");
+            }
         }
         catch (Exception ex)
         {
             CoreLog.Swallow(ex, "文件对话框搜索");
         }
+    }
+
+    /// <summary>
+    /// 这一行要显示什么。空串 = 不占用（列表自己有内容，脚注留给"↑↓ 选择 · Enter 填入"）；
+    /// 没结果时**必须**说清楚为什么，这是这个浮层以前最缺的一件事。
+    /// </summary>
+    private static string HintFor(DialogSearchQuery query, DialogSearchResult result)
+    {
+        if (result.Count > 0) return "";
+        if (query.IsEmpty) return HintIdle;
+        return result.Note.Length > 0 ? result.Note : "没有匹配的结果";
+    }
+
+    /// <summary>
+    /// 索引就绪后把**输入框里现在这句话**重查一次（250ms 一拍，最多 10 秒）。
+    ///
+    /// 为什么要定时器而不是在搜索里等：这条链路跑在界面线程上（预算 80ms），
+    /// 打开一份 77 万条的索引是几百毫秒到几秒，阻塞就等于"浮层卡住"。
+    ///
+    /// 为什么重查时读"现在这句话"而不是当初那个词：用户一边等一边在继续打字，
+    /// 拿旧词去查会把新结果盖掉（而且旧词一旦和新词不等，定时器就自己停了，
+    /// 用户正好在这一拍停手 → 永远停在"正在打开"）。
+    /// </summary>
+    private void ArmIndexWake()
+    {
+        if (_indexWakeTimer != null) return;
+
+        var timer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(250) };
+        int ticks = 0;
+        timer.Tick += (_, _) =>
+        {
+            ticks++;
+            FileDialogBarWindow? bar = _bar;
+
+            /* 40 拍 = 10 秒。真等不到就让这一行留着"正在打开…"，下一次按键还会再叫一次；
+             * 浮层关了就更不用转（用户已经不在看这些结果了）。 */
+            if (bar is not { IsOpen: true } || ticks >= 40)
+            {
+                StopIndexWake();
+                return;
+            }
+
+            if (!QbarIndex.Ready) return;
+
+            StopIndexWake();
+            string typed = bar.QueryText;
+            if (typed.Length == 0) return;
+
+            CoreLog.Info($"[文件对话框] 索引已就绪（等了 {ticks * 250}ms），重查「{typed}」");
+            OnQueryChanged(typed, _lastQueryScope);
+        };
+
+        _indexWakeTimer = timer;
+        timer.Start();
+    }
+
+    private void StopIndexWake()
+    {
+        _indexWakeTimer?.Stop();
+        _indexWakeTimer = null;
     }
 
     private void NoteQueryTime(double ms)
@@ -1479,6 +1566,7 @@ public sealed class FileDialogBarService : IDisposable
         /* 先撤倒计时：它在界面线程上排队，服务都释放了还回来摸一次 _bar，
          * 会把整个服务对象钉在内存里。 */
         try { _barIdle.CancelAll(); } catch (Exception ex) { CoreLog.Swallow(ex, "停浮层空闲倒计时"); }
+        StopIndexWake();
 
         if (_bar != null)
         {

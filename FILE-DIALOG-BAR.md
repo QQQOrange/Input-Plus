@@ -5,7 +5,8 @@
 
 - 代码根：src/InputPlus/Core/FileDialog/、src/InputPlus/UI/Windows/FileDialogBarWindow.xaml(.cs)
 - 设置页：Qbar 面板 →「文件对话框浮层」
-- 诊断：--dialogprobe（控件清单 + 判型）、--filedialog-e2e（真对话框回填矩阵）、--selftest
+- 诊断：--dialogprobe（控件清单 + 判型）、--filedialog-e2e（真对话框回填矩阵）、
+  --dialog-search（只跑搜索链路：索引开没开、为什么 0 条）、--selftest
 
 ---
 
@@ -194,8 +195,19 @@ InputPlus.exe --dialogprobe          # 控制台 + 数据目录\logs\dialog-prob
 # 2) 回填矩阵（会真的操作 5 个对话框；不需要浮层）
 InputPlus.exe --filedialog-e2e       # logs\filedialog-e2e.txt，退出码 0 = 全通过
 
-# 3) 自检（含判型/策略/记录/搜索/热键校验）
+# 3) 只跑搜索链路（不建浮层、不开对话框）：索引开没开、这次为什么 0 条
+InputPlus.exe --dialog-search "报表"          # %TEMP%\clp-dialog-search.txt，退出码 0 = 有结果
+InputPlus.exe --dialog-search "src" --folders
+
+# 4) 自检（含判型/策略/记录/搜索/热键校验）
 InputPlus.exe --selftest
 ~~~
+
+搜索层有一个**不属于"搜索结果"的前置条件**：文件索引是**按需打开**的
+（启动只 `QbarIndex.Arm()` 上膛，状态写"索引按需加载"）。浮层必须在第一次非空查询时
+自己 `QbarIndex.Start()`，否则 `Ready` 恒为 false、`Backend="off"`、结果恒 0 条 ——
+v1.7.106 之前就是这样，用户看到的是"输入什么都没反应"。
+打开是后台的：浮层用一个 250ms 的短定时器等 `Ready` 后拿**输入框里现在这句话**重查，
+不许在界面线程上阻塞（那条线程的预算只有 80ms）。
 
 设置页复现：Qbar 面板 → 右栏最下方「文件对话框浮层」。

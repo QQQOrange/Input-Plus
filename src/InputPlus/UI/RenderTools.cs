@@ -164,6 +164,16 @@ public static class RenderTools
                     bar.Show();
                     Pump(500);
                     Save(bar, Path.Combine(outDir, "filedialog-bar.png"));
+
+                    /* v1.7.106：空态这一行以前**什么都不画**（文案只写进私有字段 + ToolTip），
+                       用户看到的就是"输入什么都没反应"。这张图是那条 bug 的对照组：
+                       一句话必须在输入框上方那一行真的出现。 */
+                    bar.SetRows(Array.Empty<InputPlus.Core.FileDialog.DialogSelection>(),
+                        "输入关键词搜索文件 · Ctrl+Tab 切换文件/文件夹");
+                    Pump(160);
+                    Save(bar, Path.Combine(outDir, "filedialog-bar-empty.png"));
+                    bar.SetRowsForRender();            // 恢复 6 行，给下面那张悬停图用
+
                     /* 脚注面包屑只在鼠标悬停时出现，单独拍一张才看得到 */
                     bar.ShowBreadcrumbForRender(3);
                     Pump(160);
