@@ -392,6 +392,20 @@ public sealed partial class GestureService : IDisposable
     private long _lastInjectedMouseSeenAt;
     private int _replayUnobserved;
 
+    /// <summary>上一次"补发没回到钩子"的时刻（0 = 没记过）。用来判断两次失败算不算"连续"。</summary>
+    private long _lastReplayMissAt;
+
+    /// <summary>
+    /// 这一段"补发连击"是不是已经过期 —— 过期就从这一次重新数。
+    ///
+    /// ★ 2026-12-08（v1.7.104）：<c>_replayUnobserved</c> 以前只有"补发成功"才清零，
+    /// 于是"**连续** 3 次没回到钩子"实际上可以是"昨天 2 次 + 今天 1 次"：
+    /// 两次孤立的事件被凑成一段故障，照样记一档打击（15 秒不接管鼠标按键）。
+    /// 现在两次失败间隔超过 <see cref="InputSender.FaultEpisodeMs"/> 就不算同一段。
+    /// </summary>
+    internal static bool ReplayMissRunExpired(long nowMs, long lastMissAtMs)
+        => lastMissAtMs == 0 || nowMs - lastMissAtMs >= InputSender.FaultEpisodeMs;
+
     /* ── 开机宽限（v1.5.1）──────────────────────────────────────────
      *
      * 开机后的头 20 秒里，前台/桌面还在抖动（UAC 安全桌面、启动静默期、
@@ -1005,6 +1019,8 @@ public sealed partial class GestureService : IDisposable
             if (Interlocked.Read(ref _lastInjectedMouseSeenAt) >= issuedAt)
             {
                 Interlocked.Exchange(ref _replayUnobserved, 0);
+                /* 这一段故障到此为止：下一次失败重新数，不该接着上一次的 2/3 往下走。 */
+                Interlocked.Exchange(ref _lastReplayMissAt, 0);
                 bool wasBlocked = InputSender.InjectionBlocked;
                 InputSender.ClearInjectionBlocked("补发回到了钩子");
                 if (wasBlocked) AttachDiag("  ok 补发回到钩子：解除熔断，手势恢复接管");
@@ -1016,6 +1032,13 @@ public sealed partial class GestureService : IDisposable
                 AttachDiag($"  ~~ 开机 {BootGraceMs / 1000}s 内补发没回来（vk=0x{vk:X2}）：不计失败");
                 return;
             }
+
+            /* "连续"必须真的是连续：跟上一次失败隔了十分钟以上，就从这一次重新数
+             * （见 ReplayMissRunExpired —— 以前两次孤立的失败能被凑成一段故障）。 */
+            long now = Environment.TickCount64;
+            if (ReplayMissRunExpired(now, Interlocked.Read(ref _lastReplayMissAt)))
+                Interlocked.Exchange(ref _replayUnobserved, 0);
+            Interlocked.Exchange(ref _lastReplayMissAt, now);
 
             int misses = Interlocked.Increment(ref _replayUnobserved);
             AttachDiag($"  !! 补发没有回到钩子：vk=0x{vk:X2} 第 {misses}/3 次");

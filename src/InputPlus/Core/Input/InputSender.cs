@@ -177,7 +177,7 @@ public static class InputSender
      *
      * 加长只在**同一段故障**里生效，两条出口把它拉回一档：
      *   ① 补发真的回到了钩子（见 ClearInjectionBlocked）—— 这台机器能注入，没理由继续罚；
-     *   ② 距上次故障超过 StrikeDecayMs —— 用户可能几小时没用手势，档位不该冻在那儿。 */
+     *   ② 距上次故障超过 FaultEpisodeMs —— 用户可能几小时没用手势，档位不该冻在那儿。 */
     private static long _blockedUntilMs;
     private static int _blockStrikes;
     private static long _lastStrikeAtMs;
@@ -192,7 +192,7 @@ public static class InputSender
     private const int BlockMaxMs = 300_000;
 
     /// <summary>
-    /// 档位衰减窗口（毫秒）：距上次故障超过它，下一次故障重新从一档（15 秒）起算。
+    /// 「一段故障」的时间窗（毫秒）：超过它，所有跟"连续失败"有关的状态都重新起算。
     ///
     /// ★ 2026-12-08：档位以前**只增不减**，因为唯一的清零路径是
     /// <see cref="ClearInjectionBlocked"/>，而那里的清零写在"正在熔断"的分支后面 ——
@@ -201,8 +201,11 @@ public static class InputSender
     /// 一台"偶尔卡一下"的机器用半天之后，每次失败都直接判 5 分钟不接管。
     /// 十分钟是"人手一段连续操作"的量级：这段时间里一次都没再失败，
     /// 就不该把它算进同一段故障。
+    ///
+    /// v1.7.104：手势那边的"补发连续 3 次"也用这个窗口（见 GestureService.ReplayMissRunExpired）——
+    /// 同一个概念只该有一个定义，否则两边迟早对不上。
     /// </summary>
-    private const int StrikeDecayMs = 10 * 60_000;
+    internal const int FaultEpisodeMs = 10 * 60_000;
 
     /// <summary>
     /// 下一次故障该从第几档起算（0 = 归零，重新从 15 秒开始）。纯函数，自检直接喂时间戳。
@@ -211,7 +214,7 @@ public static class InputSender
     /// <param name="lastStrikeAtMs">上一次记打击的时刻（0 = 没记过）。</param>
     /// <param name="strikes">当前档位。</param>
     internal static int StrikesForNextFault(long nowMs, long lastStrikeAtMs, int strikes)
-        => lastStrikeAtMs != 0 && nowMs - lastStrikeAtMs >= StrikeDecayMs ? 0 : strikes;
+        => lastStrikeAtMs != 0 && nowMs - lastStrikeAtMs >= FaultEpisodeMs ? 0 : strikes;
 
     /// <summary>
     /// 同一次故障里最多记一次打击的窗口（毫秒）。
@@ -292,7 +295,7 @@ public static class InputSender
         long last = Interlocked.Read(ref _lastStrikeAtMs);
         if (last != 0 && now - last < StrikeDedupeMs) return;
 
-        /* 档位衰减：十分钟没有新故障就重新从一档起算（见 StrikeDecayMs）。 */
+        /* 档位衰减：十分钟没有新故障就重新从一档起算（见 FaultEpisodeMs）。 */
         if (StrikesForNextFault(now, last, Volatile.Read(ref _blockStrikes)) == 0)
             Interlocked.Exchange(ref _blockStrikes, 0);
 

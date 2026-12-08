@@ -1715,6 +1715,20 @@ public static partial class SelfTest
                 Core.Input.InputDesktop.OverrideForTest(savedDesktop);
             }
 
+            /* "连续 3 次"必须是真的连续（v1.7.104）：
+             *
+             * 以前 `_replayUnobserved` 只有"补发成功"才清零，于是"连续 3 次没回到钩子"
+             * 可以是"昨天 2 次 + 今天 1 次" —— 两次孤立事件凑成一段故障，照样记一档打击。
+             * 现在两次失败间隔超过 InputSender.FaultEpisodeMs 就从这一次重新数。 */
+            Check("补发连击：没记过时间戳就是新的一段",
+                UI.GestureService.ReplayMissRunExpired(1_000_000, 0), "");
+            Check("补发连击：隔了 1 分钟仍算同一段",
+                !UI.GestureService.ReplayMissRunExpired(1_000_000, 1_000_000 - 60_000), "");
+            Check("补发连击：隔了 9 分 59 秒仍算同一段",
+                !UI.GestureService.ReplayMissRunExpired(1_000_000, 1_000_000 - 599_000), "");
+            Check("补发连击：满 10 分钟算新的一段（昨天的两次不该凑进今天）",
+                UI.GestureService.ReplayMissRunExpired(1_000_000, 1_000_000 - 600_000), "");
+
             /* 热角连响去抖（2026-12-08）：同一个角 400ms 内只认一次。 */
             Check("热角去抖：同一角 51ms 内第二下被挡",
                 UI.GestureService.CornerFireSuppressed(10_051, 1, 1, 10_000), "");
