@@ -159,6 +159,39 @@ public static class InputSafety
      */
     private static int _sessionWatchInstalled;
 
+    /// <summary>
+    /// 会话重新变成"可操作"了（解锁 / 登录 / 远程连接 / 睡眠唤醒）。
+    ///
+    /// 订阅方（<c>GestureService</c>）要做的只有一件事：把边角状态复位成"什么都没进"，
+    /// 让解锁后的第一拍只记录、不触发 —— 否则指针正好停在角上会凭空执行一次动作。
+    ///
+    /// 参数是一句可读的原因，直接可以进日志。
+    /// </summary>
+    public static event Action<string>? SessionBecameActive;
+
+    /// <summary>
+    /// 会话恢复后要做的三件事。
+    ///
+    /// ★ 2026-12-08：以前这里只补发抬起（<see cref="ResetAfterSessionChange"/>），
+    /// 而**注入熔断**是另一本账 —— 锁屏期间注入必然失败（错误 5），熔断照旧在累加，
+    /// 解锁之后没人把它清掉，于是用户看到"开机自启后手势/平滑滚动五分钟不响应"。
+    /// 现在解锁即清账：锁屏期间的失败本来就不该算在这台机器头上。
+    /// </summary>
+    private static void OnSessionBecameActive(string reason)
+    {
+        try { ResetAfterSessionChange(reason); }
+        catch (Exception ex) { CoreLog.Swallow(ex, reason + "：复位输入状态"); }
+
+        try { InputSender.ClearInjectionBlocked(reason); }
+        catch (Exception ex) { CoreLog.Swallow(ex, reason + "：解除注入熔断"); }
+
+        try { InputDesktop.Invalidate(); }
+        catch (Exception ex) { CoreLog.Swallow(ex, reason + "：刷新输入桌面缓存"); }
+
+        try { SessionBecameActive?.Invoke(reason); }
+        catch (Exception ex) { CoreLog.Swallow(ex, reason + "：通知订阅方"); }
+    }
+
     /// <summary>装上会话/电源事件的监听（幂等；没有界面的事件循环时静默跳过）。</summary>
     public static void InstallSessionWatch()
     {
@@ -170,7 +203,15 @@ public static class InputSafety
                 try
                 {
                     CoreLog.Info($"[输入] 会话切换（{e.Reason}）→ 复位修饰键与按下状态");
-                    ResetAfterSessionChange("会话切换");
+
+                    /* 只有"回到可操作"的那几种才算恢复：锁屏 / 注销 / 断开会话时
+                     * 恰恰是熔断该保留的时刻（那时候本来也注不进去）。 */
+                    bool active = e.Reason is Microsoft.Win32.SessionSwitchReason.SessionUnlock
+                                            or Microsoft.Win32.SessionSwitchReason.SessionLogon
+                                            or Microsoft.Win32.SessionSwitchReason.ConsoleConnect
+                                            or Microsoft.Win32.SessionSwitchReason.RemoteConnect;
+                    if (active) OnSessionBecameActive("会话切换");
+                    else ResetAfterSessionChange("会话切换");
                 }
                 catch (Exception ex) { CoreLog.Swallow(ex, "会话切换复位"); }
             };
@@ -180,7 +221,7 @@ public static class InputSafety
                 try
                 {
                     CoreLog.Info("[输入] 系统从睡眠唤醒 → 复位修饰键与按下状态");
-                    ResetAfterSessionChange("睡眠唤醒");
+                    OnSessionBecameActive("睡眠唤醒");
                 }
                 catch (Exception ex) { CoreLog.Swallow(ex, "唤醒复位"); }
             };

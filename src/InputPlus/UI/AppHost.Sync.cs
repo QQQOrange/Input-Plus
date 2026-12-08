@@ -29,6 +29,12 @@ public sealed partial class AppHost
     /// <summary>
     /// 启动同步：延后几秒再跑，等界面和钩子都就绪。
     /// 联网在后台线程，不阻塞界面。
+    ///
+    /// ★ 2026-12-08：**锁屏 / 登录界面期间不跑**。
+    /// 开机自启是计划任务在"登录"时拉起的，实测比解锁早一分钟（08:34:45 起，08:35:49 解锁）。
+    /// 那一分钟里没人用这台机器，却完整跑了一遍启动同步：重建本地备份（382KB）、
+    /// WebDAV 上传两份、拉建议…… 全是在和"解锁后首屏"抢磁盘、CPU 与网络，
+    /// 还顺手把注入失败记进了熔断账本。现在每 4 秒看一眼，等用户真的回来了再开始。
     /// </summary>
     public void ScheduleStartupSync()
     {
@@ -39,12 +45,25 @@ public sealed partial class AppHost
             return;
         }
 
+        /* 最多等 5 分钟（4s × 75）。等不到就跳过 —— 说明这台机器一直没人操作，
+         * 那时同步本来也没有意义；下次启动/手动同步照常。 */
+        const int MaxSessionWaitRetries = 75;
+        int retries = 0;
+
         var timer = new System.Windows.Threading.DispatcherTimer
         {
             Interval = TimeSpan.FromSeconds(4),
         };
         timer.Tick += async (_, _) =>
         {
+            if (!InputDesktop.IsAvailable)
+            {
+                if (++retries <= MaxSessionWaitRetries) return;   // 继续等，定时器不停
+                timer.Stop();
+                CoreLog.Warn("启动同步：等了 5 分钟仍不在输入桌面（锁屏 / 登录界面），本次跳过");
+                return;
+            }
+
             timer.Stop();
             await RunStartupSyncAsync();
         };

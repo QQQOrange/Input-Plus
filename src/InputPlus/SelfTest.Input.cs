@@ -1629,13 +1629,67 @@ public static partial class SelfTest
              * 现场事故：2026-11-23 开机后一次瞬时失败把标记永久置真，
              * 之后整个会话里手势一条都不触发（日志全是"补发熔断中：按下原样放行"）。 */
             {
+                /* 先把"输入桌面"探针钉成"可用"：这条用例验的是熔断逻辑本身，
+                 * 不该被自检机器当时是不是锁屏影响（锁屏期间我们**故意**不计打击）。 */
+                Core.Input.InputDesktop.OverrideForTest(true);
+
                 bool wasBlocked = Core.Input.InputSender.InjectionBlocked;
+                Core.Input.InputSender.ClearInjectionBlocked("自检准备");
                 Core.Input.InputSender.MarkInjectionBlocked("自检");
                 Check("注入熔断：置真后 InjectionBlocked 为真", Core.Input.InputSender.InjectionBlocked, "");
                 Core.Input.InputSender.ClearInjectionBlocked("自检");
                 Check("注入熔断：补发成功回到钩子后立刻解除", !Core.Input.InputSender.InjectionBlocked, "");
                 if (wasBlocked) Core.Input.InputSender.MarkInjectionBlocked("自检还原");
             }
+
+            /* 熔断的**两处 2026-12-08 修复**（开机自启现场）：
+             *
+             *   现场：计划任务在登录时拉起（08:34:45），锁屏要到 08:35:49 才解开。
+             *   08:34:55 指针被读成 (0,0) → 左上热角 → 执行「上一个应用」；
+             *   注入在安全桌面上必然失败（错误 5），而 <c>Block</c> 是**按批次**记打击的
+             *   （一个动作要发三批），那一毫秒就 15s→30s→60s，08:35:48 再吃五档到 300s。
+             *   解锁之后熔断还在跑，手势与平滑滚动一直哑到 08:40:48 ——
+             *   平滑滚动"首次接管滚轮"记的正是 08:40:49，一秒不差。
+             *
+             * 两条判据：①**不在输入桌面**（锁屏 / 登录界面）期间的失败不算打击；
+             *          ②同一次故障的多批事件只算一次（1.5s 内）。 */
+            {
+                var savedDesktop = Core.Input.InputDesktop.IsAvailable;
+
+                Core.Input.InputSender.ClearInjectionBlocked("自检准备");
+                Core.Input.InputDesktop.OverrideForTest(false);
+                Core.Input.InputSender.MarkInjectionBlocked("自检·锁屏期间");
+                Check("熔断：锁屏 / 登录界面期间的注入失败不计打击",
+                    !Core.Input.InputSender.InjectionBlocked && Core.Input.InputSender.BlockStrikesForTest == 0,
+                    $"blocked={Core.Input.InputSender.InjectionBlocked} strikes={Core.Input.InputSender.BlockStrikesForTest}");
+
+                Core.Input.InputDesktop.OverrideForTest(true);
+                Core.Input.InputSender.MarkInjectionBlocked("自检·首次");
+                long window = Core.Input.InputSender.BlockedUntilForTest;
+                Check("熔断：解锁后第一次失败照常熔断", Core.Input.InputSender.InjectionBlocked, "");
+                CheckEqual("熔断：第一次是一档", Core.Input.InputSender.BlockStrikesForTest, 1);
+
+                /* 同一毫秒里再来两批（真实情况就是一个动作分三批发）—— 不该升档。 */
+                Core.Input.InputSender.MarkInjectionBlocked("自检·同一事件第 2 批");
+                Core.Input.InputSender.MarkInjectionBlocked("自检·同一事件第 3 批");
+                CheckEqual("熔断：一次动作的多批事件只算一次打击", Core.Input.InputSender.BlockStrikesForTest, 1);
+                CheckEqual("熔断：余波不该把熔断窗续长", Core.Input.InputSender.BlockedUntilForTest, window);
+
+                Core.Input.InputSender.ClearInjectionBlocked("自检收尾");
+                Check("熔断：解除后不再接管",
+                    !Core.Input.InputSender.InjectionBlocked && Core.Input.InputSender.BlockStrikesForTest == 0, "");
+                Core.Input.InputDesktop.OverrideForTest(savedDesktop);
+            }
+
+            /* 热角连响去抖（2026-12-08）：同一个角 400ms 内只认一次。 */
+            Check("热角去抖：同一角 51ms 内第二下被挡",
+                UI.GestureService.CornerFireSuppressed(10_051, 1, 1, 10_000), "");
+            Check("热角去抖：同一角隔了 401ms 就放行",
+                !UI.GestureService.CornerFireSuppressed(10_401, 1, 1, 10_000), "");
+            Check("热角去抖：换一个角立刻放行",
+                !UI.GestureService.CornerFireSuppressed(10_051, 2, 1, 10_000), "");
+            Check("热角去抖：第一次触发（没触发过）永远放行",
+                !UI.GestureService.CornerFireSuppressed(10_051, 1, 0, 0), "");
 
             var s = DefaultSettings.Create();
             foreach (var t in s.Triggers) t.Enabled = false;

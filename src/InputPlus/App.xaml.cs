@@ -51,6 +51,24 @@ public partial class App : Application
         }
     }
 
+    /// <summary>
+    /// 系统正在关机 / 注销（<c>WM_QUERYENDSESSION</c>）。
+    ///
+    /// 只做"很快"的三件事，绝不跑退出同步 —— Windows 给的时间很短，
+    /// 拖住了反而会被强杀（那才是真的没退出干净）。见 <see cref="OnStartup"/> 里的说明。
+    /// </summary>
+    private static void OnAppSessionEnding(object? sender, SessionEndingCancelEventArgs e)
+    {
+        try
+        {
+            CoreLog.Info($"[退出] 系统会话结束（{e.ReasonSessionEnding}）：落盘设置、标记正常退出");
+            try { SettingsStore.FlushPending(); } catch { }
+            try { Core.Health.CrashGuard.MarkCleanExit(Core.AppPaths.DataDir); } catch { }
+            try { CoreLog.Flush(); } catch { }
+        }
+        catch { /* 关机路径上任何异常都不该冒出来 */ }
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -66,6 +84,21 @@ public partial class App : Application
          * 1809 是选出来的下限：`DWMWA_USE_IMMERSIVE_DARK_MODE`（属性 20）从 1809 起才有，
          * 清单里的 PerMonitorV2 需要 1703+，而 1607/1703/1803 早已全部停止支持。 */
         if (!EnsureSupportedOs()) return;
+
+        /* ---- 关机 / 注销 = 正常结束，不是崩溃 ----
+         *
+         * 现场（2026-12-08 开机日志）：每次开机都多出一对噪声 ——
+         *   「上次没有正常退出（标记时间 …）」
+         *   「已保存崩溃现场：crash-context-….log」
+         * 而真相是上一次是**关机**走的：Windows 结束会话时不会等我们走完
+         * `OnExit` 里那 8 秒的退出同步，进程被直接收掉，标记也就留在了盘上。
+         * 后果不只是日志难看 —— 真出问题时要翻的那份"崩溃现场"里躺着的是关机记录，
+         * 会把排查方向带偏。
+         *
+         * 这里只做三件很快的事（不跑同步、不动界面）：把防抖中的设置落盘、
+         * 删掉崩溃标记、把日志刷出去。剩下的交给系统。
+         */
+        SessionEnding += OnAppSessionEnding;
 
         /* ---- 软件渲染逃生口 ----
          *

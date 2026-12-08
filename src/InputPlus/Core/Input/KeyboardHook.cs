@@ -864,6 +864,11 @@ public sealed class KeyboardHook : IDisposable
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
         long t0 = Stopwatch.GetTimestamp();
+        /* 进程累计 GC 停顿的入口快照（.NET 7+）。为什么要它见 ObserveCallbackCost：
+         * 回调慢有两种完全不同的原因 —— "我们的活重"和"整个进程被 GC 挂起"，
+         * 计时器分不出来，只有对 GC 停顿做差才分得出来。一次 QCall 十几纳秒，
+         * 键盘这条路一秒也就十几次，可以忽略。 */
+        double gcPauseMs0 = GC.GetTotalPauseDuration().TotalMilliseconds;
         try
         {
         if (nCode < 0) return CallNextHookEx(_hook, nCode, wParam, lParam);
@@ -952,17 +957,9 @@ public sealed class KeyboardHook : IDisposable
         }
             return CallNextHookEx(_hook, nCode, wParam, lParam);
         }
-        finally { ObserveCallbackCost(t0, lParam); }
+        finally { ObserveCallbackCost(t0, lParam, gcPauseMs0); }
     }
 
-    /// <summary>
-    /// 钩子回调耗时统计。
-    ///
-    /// 系统有一条硬限制：低级钩子回调超过 LowLevelHooksTimeout（默认 300ms）
-    /// 就会被**静默摘掉** —— 之后所有按键都收不到，而句柄还在，IsHookAlive 照样是 true。
-    /// 表现就是「录制宏时一个键都没有」「组合键突然全失灵」。
-    /// 所以这里把每次回调的耗时量出来：慢的当场记一条，最快能定位是谁卡住了钩子线程。
-    /// </summary>
     /// <summary>
     /// 回调"进行中"打点：进入时记时间戳，退出时清零。
     ///
@@ -988,7 +985,20 @@ public sealed class KeyboardHook : IDisposable
     /// <summary>卡住时正在处理的那个键（诊断用）。</summary>
     internal int StuckVk => Volatile.Read(ref _callbackVk);
 
-    private void ObserveCallbackCost(long t0, IntPtr lParam)
+    /// <summary>
+    /// 钩子回调耗时统计。
+    ///
+    /// 系统有一条硬限制：低级钩子回调超过 LowLevelHooksTimeout（默认 300ms）
+    /// 就会被**静默摘掉** —— 之后所有按键都收不到，而句柄还在，IsHookAlive 照样是 true。
+    /// 表现就是「录制宏时一个键都没有」「组合键突然全失灵」。
+    /// 所以这里把每次回调的耗时量出来：慢的当场记一条，最快能定位是谁卡住了钩子线程。
+    ///
+    /// ★ 2026-12-08：光有耗时还分不清责任。一次 gen2 回收会把**所有**托管线程挂起，
+    /// TIME_CRITICAL 的钩子线程也躲不掉，几十毫秒从计时器里看和"回调里干了重活"一模一样
+    /// （现场就有两条 `34ms / 35ms`，照着注释去查代码，其实一行都不用改）。
+    /// 所以再取一次进程累计 GC 停顿做差：差值占了大部分，就是 GC 的账。
+    /// </summary>
+    private void ObserveCallbackCost(long t0, IntPtr lParam, double gcPauseMs0)
     {
         double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
         if (ms > _maxCallbackCostMs) _maxCallbackCostMs = ms;
@@ -1001,7 +1011,13 @@ public sealed class KeyboardHook : IDisposable
 
         int vk = 0;
         try { vk = (int)Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam).vkCode; } catch { }
-        CoreLog.Warn($"钩子回调耗时 {ms:F0}ms（vk=0x{vk:X2}）—— 超过 300ms 系统会直接摘钩，之后不再收到任何按键");
+
+        double gcMs = GC.GetTotalPauseDuration().TotalMilliseconds - gcPauseMs0;
+        string why = gcMs >= ms * 0.6
+            ? $"其中 GC 停顿 {gcMs:F0}ms —— 不是回调里的活，不用改代码"
+            : "GC 没停，是本进程或别的钩子占住了这条线程";
+        CoreLog.Warn($"钩子回调耗时 {ms:F0}ms（vk=0x{vk:X2}）：{why}；"
+                     + "超过 300ms 系统会直接摘钩，之后不再收到任何按键");
     }
 
     /// <summary>
@@ -1096,11 +1112,16 @@ public sealed class KeyboardHook : IDisposable
     /// <summary>
     /// **鼠标**回调的最长耗时（毫秒）。
     ///
-    /// 以前只有键盘那份统计（<see cref="MaxCallbackCostMs"/>），鼠标回调完全没量过 ——
-    /// 而恰恰是它最重：一次按下要解析作用目标（OpenProcess）、跑候选匹配、
-    /// 中键还要做 LVM_HITTEST/UIA；滚轮每格都要再来一次。
-    /// 这些都在钩子线程上同步跑，超过 LowLevelHooksTimeout 就是"点了没反应"。
-    /// 没有这条统计，出问题只能靠猜。
+    /// 以前只有键盘那份统计（<see cref="MaxCallbackCostMs"/>），鼠标回调完全没量过。
+    /// 它值得量：回调跑在整机的输入路径上，一旦超过 LowLevelHooksTimeout(300ms)，
+    /// 系统会静默摘钩 —— 之后就是"点了没反应、滚一格卡一下"。
+    ///
+    /// ★ 2026-12-08 更正：这里以前写着"一次按下要解析作用目标（OpenProcess）、
+    /// 跑候选匹配，中键还要做 LVM_HITTEST/UIA"。**这句话是错的**，逐行核对过：
+    /// 回调里一个 OpenProcess / UIA 都没有（作用目标解析在 Core/App/ElevationState，
+    /// 动作执行在动作队列线程上），鼠标回调只剩取指针位置、滚轮 delta、按键分支和几次转发。
+    /// 留着错话的代价是实打实的：现场出现 `34ms（msg=0x200）` 时照着它去查"命中判定"，
+    /// 白查；真正的解释是 GC 停顿或线程被抢占（现在日志会直接写出来）。
     /// </summary>
     public double MaxMouseCallbackCostMs { get; private set; }
 
@@ -1129,7 +1150,7 @@ public sealed class KeyboardHook : IDisposable
 
     private long _lastMouseSlowLogAt;
 
-    private void ObserveMouseCallbackCost(long t0)
+    private void ObserveMouseCallbackCost(long t0, double gcPauseMs0)
     {
         double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
         if (ms > MaxMouseCallbackCostMs) MaxMouseCallbackCostMs = ms;
@@ -1140,8 +1161,20 @@ public sealed class KeyboardHook : IDisposable
         _lastMouseSlowLogAt = now;
 
         int msg = Volatile.Read(ref _mCallbackMsg);
-        CoreLog.Warn($"鼠标钩子回调耗时 {ms:F0}ms（msg=0x{msg:X}）—— 超过 LowLevelHooksTimeout 会被摘钩，"
-                     + "期间点击/滚动全部排队；请查作用目标解析、命中判定是否又在钩子里做了");
+
+        /* 先把"我们的活慢"和"整个进程被挂起"分开（理由同键盘那份）。
+         * 移动消息尤其要分开：它下面只有一次 O(1) 写环和一次 BeginInvoke，
+         * 而且 BeginInvoke 是"同一时刻最多排一个"（_edgeSamplePending 挡着），
+         * 这条路上根本不存在能跑出几十毫秒的代码 —— 慢只可能是被抢占或 GC。 */
+        double gcMs = GC.GetTotalPauseDuration().TotalMilliseconds - gcPauseMs0;
+        string why = gcMs >= ms * 0.6
+            ? $"其中 GC 停顿 {gcMs:F0}ms —— 不是回调里的活，不用改代码"
+            : msg == 512
+                ? "GC 没停；移动路径只有 O(1) 写环 + 一次 BeginInvoke，慢在这里是线程被抢占"
+                : "GC 没停；请查这条消息上挂的按键 / 滚轮分支";
+
+        CoreLog.Warn($"鼠标钩子回调耗时 {ms:F0}ms（msg=0x{msg:X}）：{why}；"
+                     + "超过 LowLevelHooksTimeout(300ms) 会被摘钩，期间点击/滚动全部排队");
     }
 
     private long _lastSlowLogAt;
@@ -1150,11 +1183,11 @@ public sealed class KeyboardHook : IDisposable
     {
         /* 计时 + 计数 + 卡点打点。
          *
-         * 这条回调是整台机器输入路径上最容易被堵住的地方：一次按下要解析作用目标
-         * （OpenProcess）、跑候选匹配，中键还要 LVM_HITTEST/UIA；滚轮每格再来一次。
-         * 全都在钩子线程上同步跑，堵住就是"点了没反应 / 滚一格卡一下"，
-         * 而以前这里**一点数字都没有**，只能靠猜。 */
+         * 这条回调在整台机器的输入路径上，鼠标移动最高能到每秒上千次 ——
+         * 它一慢就是"点了没反应 / 滚一格卡一下"，所以这里每一笔都要有数。
+         * 慢的原因分两类（自己的活 / GC 挂起），入口这一行就是为了区分它们。 */
         long t0 = Stopwatch.GetTimestamp();
+        double gcPauseMs0 = GC.GetTotalPauseDuration().TotalMilliseconds;
         Interlocked.Increment(ref _mouseEvents);
         Volatile.Write(ref _mCallbackMsg, (int)wParam);
         Interlocked.Exchange(ref _mCallbackStartedTick, Environment.TickCount64);
@@ -1165,7 +1198,7 @@ public sealed class KeyboardHook : IDisposable
         finally
         {
             Interlocked.Exchange(ref _mCallbackStartedTick, 0);
-            ObserveMouseCallbackCost(t0);
+            ObserveMouseCallbackCost(t0, gcPauseMs0);
         }
     }
 

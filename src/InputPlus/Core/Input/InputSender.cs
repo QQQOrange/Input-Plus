@@ -176,9 +176,31 @@ public static class InputSender
      * 而开机的瞬时故障只需要一次 15 秒的等待。 */
     private static long _blockedUntilMs;
     private static int _blockStrikes;
+    private static long _lastStrikeAtMs;
+
+    /// <summary>「锁屏期间注不进去」这条 Info 的限频时间戳 —— 与打击窗口分开记，
+    /// 否则这条日志会顺手把下一次**真**故障挤进防抖窗口里（自检 <c>熔断：解锁后第一次失败照常熔断</c> 盯的就是它）。</summary>
+    private static long _lastLockedNoteAtMs;
 
     private const int BlockBaseMs = 15_000;
     private const int BlockMaxMs = 300_000;
+
+    /// <summary>
+    /// 同一次故障里最多记一次打击的窗口（毫秒）。
+    ///
+    /// ★ 2026-12-08：一个动作往往要发好几批 `SendInput`（例如「上一个应用」是
+    /// `alt↓ shift↓ tab↓ tab↑ shift↑ alt↑` 分三批），而每批失败都会走到 <see cref="Block"/>。
+    /// 以前是按**批次**加长熔断：08:34:55.785 那一毫秒就吃了 3 档（15s→30s→60s），
+    /// 08:35:48 又吃 5 档，直接顶到 300s —— 一次开机瞬间的失败换来**五分钟**没有手势与平滑滚动。
+    /// 现在 1.5 秒内只算一次"事件"：熔断照样逐次加长，但粒度从"批次"回到"故障"。
+    /// </summary>
+    private const int StrikeDedupeMs = 1_500;
+
+    /// <summary>自检专用：当前打击档位（0 = 没记过）。</summary>
+    internal static int BlockStrikesForTest => Volatile.Read(ref _blockStrikes);
+
+    /// <summary>自检专用：熔断到期时刻（<see cref="Environment.TickCount64"/> 口径）。</summary>
+    internal static long BlockedUntilForTest => Interlocked.Read(ref _blockedUntilMs);
 
     /// <summary>
     /// 由手势服务报告：补发出去的事件连续几次都没回到钩子 —— 这台机器上 SendInput
@@ -197,6 +219,10 @@ public static class InputSender
     /// </summary>
     internal static void ClearInjectionBlocked(string reason)
     {
+        /* 打击计数连着清零：上一次故障已经过去了，下一次失败该从 15 秒重新起算。
+         * `_lastStrikeAtMs` 也要清 —— 否则"解除后 1.5 秒内的第一次真失败"会被
+         * 防抖窗口吃掉，熔断不生效、手势继续 fail-open（该关的不关）。 */
+        Interlocked.Exchange(ref _lastStrikeAtMs, 0);
         if (Interlocked.Exchange(ref _blockedUntilMs, 0) == 0) return;
         Interlocked.Exchange(ref _blockStrikes, 0);
         CoreLog.Info("[注入] 补发已恢复到钩子，解除熔断（" + reason + "）");
@@ -204,9 +230,35 @@ public static class InputSender
 
     private static void Block(string reason)
     {
+        long now = Environment.TickCount64;
+
+        /* ★ 2026-12-08（开机自启现场）：锁屏 / 登录界面 / UAC 安全桌面期间，
+         * 我们这张桌面不是输入桌面，`SendInput` **必然**返回错误 5 —— 那不是
+         * "这台机器注不了入"，只是"现在没人能操作这台机器"。
+         * 拿它去加长熔断的后果：开机自启（计划任务在登录时拉起，比解锁早一分钟）
+         * 一次误触就把熔断顶到 300 秒，用户解锁后手势、平滑滚动整整五分钟不接管，
+         * 退出重开又好了 —— 正是本次要修的那个现场。
+         * 这段时间里只留一行（限频）说明，不动任何状态。 */
+        if (!InputDesktop.IsAvailable)
+        {
+            if (now - Interlocked.Read(ref _lastLockedNoteAtMs) > 10_000)
+            {
+                Interlocked.Exchange(ref _lastLockedNoteAtMs, now);
+                CoreLog.Info("[注入] 锁屏 / 登录界面期间注不进去是正常的（不在输入桌面），本次不计入熔断");
+            }
+            return;
+        }
+
+        /* 同一次故障的多批事件只算一次（见 StrikeDedupeMs）。
+         * 注意**不能**顺手把熔断窗续长：第一下已经按当前档位设好了窗口，
+         * 后面这几批是同一件事的余波。 */
+        long last = Interlocked.Read(ref _lastStrikeAtMs);
+        if (last != 0 && now - last < StrikeDedupeMs) return;
+        Interlocked.Exchange(ref _lastStrikeAtMs, now);
+
         int strike = Interlocked.Increment(ref _blockStrikes);
         long ms = Math.Min(BlockMaxMs, (long)BlockBaseMs << Math.Min(strike - 1, 6));
-        Interlocked.Exchange(ref _blockedUntilMs, Environment.TickCount64 + ms);
+        Interlocked.Exchange(ref _blockedUntilMs, now + ms);
         CoreLog.Warn($"[注入] 补发不生效（{reason}）—— {ms / 1000}s 内手势不接管鼠标按键，之后自动重试（第 {strike} 次）");
     }
 
@@ -391,7 +443,12 @@ public static class InputSender
         }
         else if (error == 5)
         {
-            CoreLog.Warn("[注入] 原因：目标窗口拒绝输入（UIPI 拦截，错误 5）");
+            /* ★ 2026-12-08：错误 5 有两种完全不同的来源，日志以前一律写成"UIPI 拦截"，
+             * 开机自启那次排查就是被这句话带偏的 —— 真实原因是当时在锁屏 / 登录界面，
+             * 我们不在输入桌面上。两者排查方向完全不同，必须分开写。 */
+            CoreLog.Warn(InputDesktop.IsAvailable
+                ? "[注入] 原因：目标窗口拒绝输入（UIPI 拦截，错误 5）"
+                : "[注入] 原因：当前不在输入桌面（锁屏 / 登录界面 / UAC 安全桌面），错误 5");
         }
     }
 

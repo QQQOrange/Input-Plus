@@ -241,6 +241,32 @@ public sealed partial class GestureService : IDisposable
     /// 否则指针本来就停在角上，启动那一下会凭空执行一次动作。</summary>
     private bool _edgePrimed;
 
+    /// <summary>
+    /// 同一个角两次触发之间的最小间隔（毫秒）。
+    ///
+    /// ★ 2026-12-08：WG2 的迟滞是"离角 20px 才算离开"，而我们的触发是**悬停**（WG2 要求按着键）。
+    /// 指针在角上"甩出去一点又回来"时，50ms 内就能凑出一次"离开 + 重新进入"，
+    /// 于是同一个动作连做两遍。现场（明文轨迹）：
+    ///   · 22:28:04.527 与 .567 角 3「开始菜单」连响两次（40ms）—— 菜单开了又立刻被关掉；
+    ///   · 08:40:37.886 与 .937 角 1「上一个应用」连响两次（51ms）—— 切了**两个**应用。
+    /// 400ms 之内同一个角只认一次；真要再来一次，正常人手也做不到这么快。
+    /// </summary>
+    private const int CornerFireMinGapMs = 400;
+
+    private long _lastCornerFireAt;
+    private int _lastCornerFired;
+
+    /// <summary>
+    /// 这一次"进入同一个角"要不要被去抖掉。纯函数，自检直接喂时间戳。
+    /// </summary>
+    /// <param name="nowMs">现在（<c>Environment.TickCount64</c>）。</param>
+    /// <param name="corner">这次要触发的角（1~4）。</param>
+    /// <param name="lastCorner">上一次触发的角（0 = 还没触发过）。</param>
+    /// <param name="lastAtMs">上一次触发的时刻（0 = 还没触发过）。</param>
+    internal static bool CornerFireSuppressed(long nowMs, int corner, int lastCorner, long lastAtMs)
+        => lastCorner != 0 && corner == lastCorner
+           && lastAtMs != 0 && nowMs - lastAtMs < CornerFireMinGapMs;
+
     /// <summary>钩子线程记下的最新指针位置（后台线程写、界面线程读）。</summary>
     private int _edgeSampleX, _edgeSampleY;
 
@@ -405,6 +431,21 @@ public sealed partial class GestureService : IDisposable
          * 启动时先按当前设置注册一次。 */
         _host.SettingsChanged += ApplyMiddleHotkey;
         ApplyMiddleHotkey();
+
+        /* 解锁 / 唤醒之后边角状态要重新"上膛"。
+         *
+         * ★ 2026-12-08：锁屏期间输入桌面不是我们的，指针读数不可信（`GetCursorPos` 会失败）；
+         * 那一会儿留下的边角状态一律作废。`InputSafety` 在解锁时会同时解除注入熔断 ——
+         * 两件事必须一起做，否则"解锁后功能还在哑"就只修了一半。 */
+        InputPlus.Core.Input.InputSafety.SessionBecameActive += _ =>
+        {
+            try
+            {
+                if (dispatcher.CheckAccess()) RearmEdgeTrack();
+                else dispatcher.BeginInvoke(new Action(RearmEdgeTrack), DispatcherPriority.Background);
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "会话恢复后重新武装边角判定"); }
+        };
     }
 
     /// <summary>是否正在等用户画一笔（设置页的「录制」按钮）。</summary>
@@ -1999,7 +2040,23 @@ public sealed partial class GestureService : IDisposable
     {
         try
         {
-            var (px, py) = CursorPos();
+            /* ★ 2026-12-08（开机自启现场）：锁屏 / 登录界面 / UAC 安全桌面期间**不判边角**。
+             *
+             * 这一段以前无条件跑：开机自启比解锁早一分钟，`GetCursorPos` 读不到输入桌面上的
+             * 光标（回落 (0,0) = 左上角），于是 08:34:55 凭空触发「上一个应用」；
+             * 动作在安全桌面上注入必然失败（错误 5），熔断按批次连升 5 档到 300 秒，
+             * 解锁（08:35:49）之后一直哑到 08:40:48 —— 用户的原话就是
+             * "开机自启之后功能失效，退出重开才好"。平滑滚动 08:40:49 才第一次接管，一秒不差。
+             *
+             * 这里还要顺手复位边角状态：解锁后从"什么都没进"重新上膛，
+             * 免得指针真的停在角上时解锁那一刻直接执行一次动作。 */
+            if (!InputPlus.Core.Input.InputDesktop.IsAvailable)
+            {
+                if (_edgePrimed) RearmEdgeTrack();
+                return;
+            }
+
+            if (!TryCursorPos(out double px, out double py)) return;
             SampleEdgeZone(px, py, allowFire: true);
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "边角手势采样"); }
@@ -2337,6 +2394,17 @@ public sealed partial class GestureService : IDisposable
 
         if (hit == null) return zone;
 
+        /* 同一个角 400ms 内只触发一次：指针在角上"甩出去又回来"时，
+         * 50ms 就能凑出一次"离开 + 重新进入"，同一个动作会连做两遍（见字段上的注释）。 */
+        long nowMs = Environment.TickCount64;
+        if (CornerFireSuppressed(nowMs, corner, _lastCornerFired, _lastCornerFireAt))
+        {
+            GestureTrace.Write($"热角连响被去抖：角 {corner}（距上次 {nowMs - _lastCornerFireAt}ms）");
+            return zone;
+        }
+        _lastCornerFired = corner;
+        _lastCornerFireAt = nowMs;
+
         SetActionTarget(hotTarget);
         CoreLog.Info($"热角触发：角 {corner}「{hit.Name}」→ {hit.Action}");
         GestureTrace.Write($"热角触发：角 {corner}「{hit.Name}」→ {hit.Action}");
@@ -2391,6 +2459,9 @@ public sealed partial class GestureService : IDisposable
     {
         _edgeTrack.Reset();
         _edgePrimed = false;
+        /* 去抖窗口一起清掉：重新武装之后的第一下触发是用户真实的动作，不该被上一次挡住。 */
+        _lastCornerFired = 0;
+        _lastCornerFireAt = 0;
     }
 
 
@@ -4570,12 +4641,33 @@ public sealed partial class GestureService : IDisposable
 
     private static (double X, double Y) CursorPos()
     {
+        return TryCursorPos(out double x, out double y) ? (x, y) : (0, 0);
+    }
+
+    /// <summary>
+    /// 读指针位置；读不到返回 false（**不要**拿 (0,0) 顶上）。
+    ///
+    /// ★ 2026-12-08（开机自启现场）：锁屏 / 登录界面期间 `GetCursorPos` 会失败，
+    /// 而老代码回落到 (0,0) —— 那正好是**左上热角**。于是开机那 10 秒里凭空触发
+    /// 「上一个应用」，动作在安全桌面上注入又必然失败（错误 5），
+    /// 把注入熔断直接顶到 5 分钟，解锁后手势与平滑滚动全不响应。
+    /// 边角判定这种"位置就是语义"的地方必须能分清"在(0,0)"与"不知道在哪儿"。
+    /// </summary>
+    private static bool TryCursorPos(out double x, out double y)
+    {
+        x = 0;
+        y = 0;
         try
         {
-            if (GetCursorPos(out var p)) return (p.X, p.Y);
+            if (GetCursorPos(out var p))
+            {
+                x = p.X;
+                y = p.Y;
+                return true;
+            }
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "读取指针位置"); }
-        return (0, 0);
+        return false;
     }
 }
 
