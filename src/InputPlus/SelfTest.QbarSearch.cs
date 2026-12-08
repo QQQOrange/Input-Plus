@@ -307,7 +307,9 @@ public static partial class SelfTest
 
     private static void TestSpecSearchAndEngine()
     {
-        string root = Path.Combine(Path.GetTempPath(), "inputplus-qbar-test-" + Guid.NewGuid().ToString("N"));
+        /* 根名走 NewFixtureRoot：里面不许有数字，否则「取反词匹配父目录全路径」
+         * 会让数字型取反词以随机概率把整棵夹具树剔光（见那个方法的注释）。 */
+        string root = NewFixtureRoot("inputplus-qbar-test");
         try
         {
             BuildIndexFixture(root);

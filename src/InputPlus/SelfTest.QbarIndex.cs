@@ -51,6 +51,31 @@ public static partial class SelfTest
         return root;
     }
 
+    /// <summary>
+    /// 给夹具造一个临时根目录名。**后缀里不许有任何数字**（v1.7.119）。
+    ///
+    /// 为什么：取反词（`-002`）匹配的是「文件名 **或** 父目录全路径」—— 和肯定词共用
+    /// 同一套 name_or_dir（Rust `build_parts` 的 `spec.neg` 分支，C# 侧
+    /// `QbarSpecFilter.cs:110-111` 的 `leaf`/`dir` 两行同义）。夹具根名过去是
+    /// `...-<32 位随机十六进制>`，那串里**偶尔正好出现 `002`**，于是
+    /// `Spec(["filler"], NegTerms=["002"])` 会把整棵树一次性剔光，
+    /// 表现成「取 0 条 · 本地复核剔除 0 条」—— 看着像索引坏了，其实是夹具自己撞的。
+    /// v1.7.117 / v1.7.118 的全量里各红过一次，单跑却永远是绿的，
+    /// 就是这个"每次随机串不同"在作祟。
+    ///
+    /// 根目录是测试自己造的，就该是确定的：去掉数字之后，任何数字型取反词
+    /// 都不再可能命中它。十六进制只剩 a~f，6^32 种组合，够唯一。
+    /// </summary>
+    internal static string NewFixtureRoot(string prefix)
+    {
+        var letters = new StringBuilder(32);
+        foreach (char c in Guid.NewGuid().ToString("N"))
+        {
+            if (char.IsLetter(c)) letters.Append(c);
+        }
+        return Path.Combine(Path.GetTempPath(), prefix + "-" + letters);
+    }
+
     /// <summary>并发用例用：在某个目录下建 200 个不重叠文件，返回它们的路径（顺序固定）。</summary>
     private static List<string> BuildFanout(string dir, string tag)
     {
@@ -131,10 +156,23 @@ public static partial class SelfTest
         Check("索引：根目录互不包含", nested.Length == 0,
             roots.Length < 2 ? "根太少（" + roots.Length + " 个），无法判包含" : nested);
 
-        string root = Path.Combine(Path.GetTempPath(), "inputplus-qbar-idxfix-" + Guid.NewGuid().ToString("N"));
+        string root = NewFixtureRoot("inputplus-qbar-idxfix");
         try
         {
             BuildIndexFixture(root);
+
+            /* 钉住上一条注释里的前提。这两条看起来"在测测试自己"，守的却是一个
+             * 会让整组用例**无声变红**的坑：只要有人把根名改回带随机数字的样子，
+             * 下面「取反词剔除对应条目」就会以千分之几的概率假红，
+             * 而且红的时候信息量几乎为零（0 条、剔除 0 条）。有这两条在，
+             * 下次改夹具的人会在同一屏里看到真正的原因。
+             *
+             * 第一条只看**文件名**：`C:\Users\64381\...` 那段前缀自带数字，
+             * 它是环境给的、不是夹具造的，拿它去判"有没有数字"只会天天红。 */
+            Check("索引：夹具根名字不含数字（随机串不能再撞数字型取反词）",
+                !Path.GetFileName(root).Any(char.IsDigit), Path.GetFileName(root));
+            Check("索引：夹具根路径不含 002（否则下面那条取反词断言会把整棵树剔光）",
+                root.IndexOf("002", StringComparison.Ordinal) < 0, root);
 
             /* 先把入口作废，验"未就绪时查询给空而不是抛异常"。 */
             QbarPinyinIndex.Invalidate();
@@ -311,7 +349,7 @@ public static partial class SelfTest
             List<FileSearchHit> negTerm = SearchFixture(Spec(new List<string> { "filler" }, s => s.NegTerms.Add("002")));
             Check("索引：取反词剔除对应条目",
                 negTerm.Count > 0 && negTerm.All(h => h.Path.IndexOf("002", StringComparison.Ordinal) < 0),
-                DescribeHits(negTerm) + " · " + QbarTantivyBackend.LastDetail);
+                DescribeHits(negTerm) + " · " + QbarTantivyBackend.LastDetail + " · 根 " + root);
 
             /* ---- 短语（当作整体子串） ---- */
             List<FileSearchHit> phrase = SearchFixture(Spec(new List<string> { "报告-2026" }));
