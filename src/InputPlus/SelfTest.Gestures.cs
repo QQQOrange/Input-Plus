@@ -1256,6 +1256,58 @@ public static partial class SelfTest
             Check("起手：覆盖层能画出两色模型的轨迹", false, ex.GetType().Name + ": " + ex.Message);
         }
 
+        /* ---- 预览阶段真的会把颜色换过去（v1.7.113）----
+         *
+         * 上一版把 `MarkRecognized()` 从预览路径里删了，只留 `SettleOverlay` 里那一次 ——
+         * 而那一拍 `keepTrail:false` 把轨迹同帧清空，于是**颜色一次都不会变**：
+         * 起手灰、收笔还是灰，只有名称框换了个底色。用户 2026-12-08 报的就是这个。
+         *
+         * 上游是两处都换：`A/T.cs:506` 在识别事件里 `A_f3.A(intent != null ? c() : C())`，
+         * 意图来了换、意图没了也换回去。这里把「预览标题变化」这层决策连同落地一起钉住：
+         * 纯函数四个格子 + 真覆盖层上的颜色跳变 + 「关掉名称也照样换色」。 */
+        CheckEqual("预览标题：从无到有 = 认出来了",
+            GestureService.ClassifyPreviewTitle("右", ""), GestureService.PreviewTitleStep.Show);
+        CheckEqual("预览标题：换成另一条也走同一步",
+            GestureService.ClassifyPreviewTitle("上右", "右"), GestureService.PreviewTitleStep.Show);
+        CheckEqual("预览标题：没变就不动它",
+            GestureService.ClassifyPreviewTitle("右", "右"), GestureService.PreviewTitleStep.Ignore);
+        CheckEqual("预览标题：认出来又丢了 = 退回灰",
+            GestureService.ClassifyPreviewTitle(null, "右"), GestureService.PreviewTitleStep.RevertToPending);
+        CheckEqual("预览标题：一直没认出来就一直是灰",
+            GestureService.ClassifyPreviewTitle(null, ""), GestureService.PreviewTitleStep.Ignore);
+
+        try
+        {
+            var wireOverlay = new InputPlus.UI.Windows.GestureOverlayWindow();
+            var wireOpts = new GestureOptions { PathColorNormal = "#00000030", PathColorRecognized = "#FF0000FF" };
+            wireOverlay.Begin(wireOpts);
+            var wirePending = wireOverlay.TrailColorForTest;
+            Check("预览换色：起手是灰（R=G=B）",
+                wirePending.R == wirePending.G && wirePending.G == wirePending.B, wirePending.ToString());
+
+            GestureService.ApplyPreviewStep(wireOverlay, GestureService.PreviewTitleStep.Show, "右", showName: true, 300, 300);
+            var wireHit = wireOverlay.TrailColorForTest;
+            Check("预览换色：认出来的那一刻换成正红（配置的「轨迹色」）",
+                wireHit.R == 0xFF && wireHit.G == 0 && wireHit.B == 0, wireHit.ToString());
+            CheckEqual("预览换色：名字也摆出来了", wireOverlay.LabelTextForTest, "右");
+
+            GestureService.ApplyPreviewStep(wireOverlay, GestureService.PreviewTitleStep.RevertToPending, null, showName: true, 300, 300);
+            var wireReverted = wireOverlay.TrailColorForTest;
+            Check("预览换色：认出来又不像了，颜色跟着退回灰",
+                wireReverted.R == wireReverted.G && wireReverted.G == wireReverted.B, wireReverted.ToString());
+
+            /* 关掉「显示手势名称」只挡名字，不挡颜色 —— 上游换色那一行在 if 外面。 */
+            GestureService.ApplyPreviewStep(wireOverlay, GestureService.PreviewTitleStep.Show, "右", showName: false, 300, 300);
+            var wireNoName = wireOverlay.TrailColorForTest;
+            Check("预览换色：关掉名称不影响换色", wireNoName.R == 0xFF && wireNoName.G == 0, wireNoName.ToString());
+            Check("预览换色：关掉名称时名称框不显示", !wireOverlay.LabelVisibleForTest);
+            try { wireOverlay.Close(); } catch { }
+        }
+        catch (Exception ex)
+        {
+            Check("预览换色：覆盖层能跟着识别结果换色", false, ex.GetType().Name + ": " + ex.Message);
+        }
+
         /* ---- 轨迹颜色必须以**配置**为准（T5）----
          *
          * 用户报的：设置里配了颜色，轨迹始终是出厂 19% 黑 #00000030。

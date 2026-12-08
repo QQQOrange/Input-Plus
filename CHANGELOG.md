@@ -1,4 +1,75 @@
-﻿## v1.7.112 — 鼠标手势全量对齐上游 WGestures 2
+﻿## v1.7.113 — 识别之后轨迹真的换色了（补上 v1.7.112 漏掉的接线）
+
+### 一、现场
+
+> 如果未识别的是灰色，那么识别之后呢？识别之后颜色会更改，但是现在识别之后的颜色没有做更改，
+> 在上游是有这个逻辑的。
+
+v1.7.112 把「起手」改回灰（对齐 `PathColorNormal`），但换色的调用点只剩 `SettleOverlay` 那一处，
+而它紧接着 `keepTrail:false` 把轨迹同帧清空。结果：**起手灰、收笔还是灰，颜色一次都没变**，
+屏上唯一的变化是名称框底色。用户看到的就是"识别之后颜色没有更改"。
+
+### 二、根因：换色跑在了"看不见的那一拍"
+
+上游 `A/T.cs:506` 的 `A_f.A_f3.A(gestureIntent != null ? c() : C())` 在**每一次识别事件**里跑
+（`A/m.cs` 的识别主循环 `A_f5?.Invoke((gestureIntent3, value2, false))`），所以是
+"画的过程中、认出来的那一刻"换色；意图丢了还会退回 `C()`。
+
+我们 2026-12-04 把这一行从预览路径里删了，理由是「`PickStroke` 只要够 30px 就一定给出最像的那一条」。
+**这个前提是错的**：`GestureEngine.Match` 要同时满足"距离 ≤ 阈值"和"与次佳差距 > `WgTieMargin`"，
+超了直接 `return (null, 1)`。所以预览出名字 ⟺ 真的认出来了，与上游同一套刻度。
+那条注释把"通配 `*` 的兜底"当成了普遍行为。
+
+### 三、改了什么
+
+**1. 预览阶段换色（`GestureService.ApplyPreviewTitle`）**
+
+| 时机 | 行为 |
+|---|---|
+| 画到阈值之前 | 灰（`Begin` 铺 `PathColorNormal`） |
+| 认出来的那一刻 | 换 `PathColorRecognized`（分键色优先），整条线一起换 |
+| 继续画到不像了 | 名字撤掉，颜色退回灰（上游同样会退） |
+| 松手结算 | 名称框换「已执行」配色，轨迹同帧清空 |
+
+决策抽成纯函数 `ClassifyPreviewTitle(title, previous)` → `Ignore / Show / RevertToPending`，
+落地抽成 `ApplyPreviewStep(overlay, step, title, showName, px, py)`。
+抽出来是为了**能被测到** —— 这一行删过两次（2026-12-04 删、v1.7.112 忘补），
+两次都没人测到这条接线。
+
+**2. 名字的显隐不再跟换色绑在一起**
+
+`showName = ShowGestureName && !gesture.HideLabel`，只挡名称框。上游换色那行在
+`if (A_f.D() && ...)` 外面，关掉名称照样换色；名字才受两道闸。此前我们只在
+`SettleOverlay` 里认这两道闸，画的过程中无论设置如何都会弹名字。
+
+**3. 自检**（`SelfTest.Gestures.cs`，新增 11 条）
+
+- `ClassifyPreviewTitle` 五个格子：无→有 = Show、换成另一条 = Show、没变 = Ignore、
+  有→无 = RevertToPending、一直无 = Ignore；
+- 真覆盖层上量颜色：起手灰 → `Show` 后是配置的正红 → `RevertToPending` 后回到灰；
+- 关掉名称时：颜色照样换、名称框 `Visibility` 是 `Collapsed`。
+
+为此给覆盖层加了 `LabelVisibleForTest`（只读可见性，`LabelTextForTest` 读不出这个）。
+
+### 四、验证
+
+Debug 形态：
+
+- `--selftest --only=Gesture`：**473 / 0**（462 + 11 条新增）
+- 全量 `--selftest`：**8451 / 0**
+
+发布形态（`dist/1.7.113/InputPlus.exe`，19,571,751 B，FileVersion 1.7.113）：
+
+- 全量 `--selftest`：**8452 / 0**
+
+多出来的那 1 条是"发布形态"专项探测（Debug 下跳过），两侧都是 0 失败。
+
+### 五、与上游的关系
+
+v1.7.112 那次对照表里「轨迹配色 ✅」其实是**登记早了**：`Begin` 对、`MarkRecognized` 有，
+但调用点在看不见的那一拍。这一版才真的补齐。仍然保留的唯一偏离还是未识别提示 250ms（D15-05）。
+
+## v1.7.112 — 鼠标手势全量对齐上游 WGestures 2
 
 ### 一、要求
 

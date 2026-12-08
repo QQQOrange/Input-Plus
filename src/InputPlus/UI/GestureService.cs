@@ -2918,7 +2918,11 @@ public sealed partial class GestureService : IDisposable
                     /* 标题在**界面线程**上算：它要读动作目录与语言包，
                      * 不是纯计算 —— 不该在后台线程碰。 */
                     string? title = preview?.Title(ActionCatalogTitle(preview));
-                    ApplyPreviewTitle(title, px, py);
+                    /* 「名字显不显示」和「认没认出来」是两件事，上游也是分开的：
+                     * 换色（A/T.cs:506）在 if 外面，关掉名称照样换色；
+                     * 名字才受 `A_f.D()`（= 显示手势名称）与 `intent.DontShowName` 两道闸。 */
+                    bool showName = title != null && opts.ShowGestureName && !preview!.HideLabel;
+                    ApplyPreviewTitle(title, showName, px, py);
                     if (immediate != null) ApplyImmediate(vk, immediate, score, px, py);
                 }
                 catch (Exception ex) { CoreLog.Swallow(ex, "应用后台预判结果"); }
@@ -2928,35 +2932,91 @@ public sealed partial class GestureService : IDisposable
 
     /// <summary>
     /// 把后台算好的"现在最像哪条"落到覆盖层上（G1）。**只在界面线程调用**。
+    ///
+    /// ★ v1.7.113：这里**要切色**，而且两个方向都切 —— 上游 `A/T.cs:506` 就是
+    /// <c>A_f.A_f3.A(gestureIntent != null ? c() : C())</c>：意图一来换「已识别」色，
+    /// 意图没了退回「未识别」色，每一次识别事件都重算，不是"一次性"。
+    ///
+    /// 2026-12-04 把这一行删掉过一次，注释里的前提是错的：它说
+    /// "`PickStroke` 只要够 MinMove（30px）就一定给出最像的那一条"。实际不是 ——
+    /// <see cref="GestureEngine.Match"/> 判两件事：距离必须 **≤ 阈值**（`bestDistance > threshold`
+    /// 直接返回 null），且与次佳的差距要超过容差（"两条都像"也不给结论）。
+    /// 所以"预览出名字" ⟺ "真的认出来了"，与上游的意图判定是同一套刻度。
+    ///
+    /// v1.7.112 只留了 <see cref="SettleOverlay"/> 里那一次切色，而那一拍 `keepTrail:false`
+    /// 把轨迹同帧清空 —— 结果是**颜色一次都没变**（起手灰、收笔还是灰），
+    /// 用户 2026-12-08 报的就是这个。现在切回预览阶段：
+    ///   · 画出阈值之前 → 灰（`Begin`）；
+    ///   · 认出来的那一刻 → 换配置色，整条线一起换（只有一个 Path，与上游一致）；
+    ///   · 继续画到不像了 → 名字撤掉，颜色跟着退回灰；
+    ///   · 松手结算 → 名称框换「已执行」配色，轨迹同帧清空。
     /// </summary>
-    private void ApplyPreviewTitle(string? title, double px, double py)
+    private void ApplyPreviewTitle(string? title, bool showName, double px, double py)
+    {
+        switch (ClassifyPreviewTitle(title, _previewTitle))
+        {
+            case PreviewTitleStep.Ignore:
+                return;
+
+            /* 认出来的结论又没了（继续画、形状跑偏）：名字撤掉，颜色退回「正在画」的灰。
+             * 上游同样会退 —— 只有 intent 非空才用 c()。 */
+            case PreviewTitleStep.RevertToPending:
+                _previewTitle = "";
+                if (_overlay != null) ApplyPreviewStep(_overlay, PreviewTitleStep.RevertToPending, null, showName, px, py);
+                return;
+
+            default:
+                _previewTitle = title!;
+                ApplyPreviewStep(EnsureOverlay(), PreviewTitleStep.Show, title, showName, px, py);
+                return;
+        }
+    }
+
+    /// <summary>「预览标题」这一步该做什么 —— 纯函数，自检直接盯这四个格子。</summary>
+    internal enum PreviewTitleStep
+    {
+        /// <summary>标题没变（或本来就没标题）：不动。</summary>
+        Ignore,
+        /// <summary>刚认出来 / 换成另一条：换「已识别」色 + 摆名字。</summary>
+        Show,
+        /// <summary>认出来的结论又没了：撤名字 + 退回「正在画」的灰。</summary>
+        RevertToPending
+    }
+
+    internal static PreviewTitleStep ClassifyPreviewTitle(string? title, string previous)
     {
         if (string.IsNullOrEmpty(title))
+            return previous.Length == 0 ? PreviewTitleStep.Ignore : PreviewTitleStep.RevertToPending;
+        return title == previous ? PreviewTitleStep.Ignore : PreviewTitleStep.Show;
+    }
+
+    /// <summary>
+    /// 把「预览标题」这一步落到覆盖层上（**只在界面线程**）。
+    ///
+    /// 单独抽成静态方法，是为了让自检能直接喂一个真覆盖层实例、断言颜色真的变了 ——
+    /// 这一行（<c>MarkRecognized</c>）2026-12-04 被当成"起手就红"的元凶删过一次，
+    /// 结果 v1.7.112 变成"从头到尾都灰"，两次都是**没人能测到这条接线**。
+    /// </summary>
+    internal static void ApplyPreviewStep(
+        GestureOverlayWindow overlay, PreviewTitleStep step, string? title, bool showName, double px, double py)
+    {
+        switch (step)
         {
-            if (_previewTitle.Length == 0) return;
-            _previewTitle = "";
-            _overlay?.HideLabelOnly();
-            return;
+            case PreviewTitleStep.RevertToPending:
+                overlay.HideLabelOnly();
+                overlay.MarkUnrecognized();
+                break;
+
+            case PreviewTitleStep.Show:
+                overlay.ShowPassive();
+                /* 先换色再摆名字：ShowLabel 只重算名称框的尺寸与位置，不动轨迹笔刷。 */
+                overlay.MarkRecognized();
+                /* 名称可以被「显示手势名称」/ 手势自己的「不显示名称」关掉，但**颜色不受影响** ——
+                 * 上游 A/T.cs:506 的换色在 if 外面。 */
+                if (showName) overlay.ShowLabel(title!, px, py, keepTrail: true);
+                else overlay.HideLabelOnly();
+                break;
         }
-
-        if (title == _previewTitle) return;
-        _previewTitle = title;
-
-        var overlay = EnsureOverlay();
-        overlay.ShowPassive();
-        /* ★ 2026-12-04：**这里不再切色**。
-         *
-         * 以前这里调 `overlay.MarkRecognized()`，注释写的是"认出来的这一刻轨迹换成
-         * 「已识别」色（WG2 是 A/T.cs:130 一次性切色）"。问题是"预览标题"不是"认出来" ——
-         * `PickStroke` 只要够 MinMove（30px）就一定给出**最像的那一条**，
-         * 于是用户按住右键刚滑出 30px，轨迹就在几帧之内变成「已识别」色（出厂 #FF5900FF
-         * 橙红）。用户报的就是这个：「起手滑动阶段轨迹是红色，预期应为灰色」。
-         *
-         * 轨迹的颜色语义因此收成两段：
-         *   · 画的过程中（含预览出名字）→ 一直是「未识别/正在画」的灰，见 GestureOverlayWindow.Begin；
-         *   · 松手结算那一刻 → 才切「已识别」色，见 SettleOverlay（那时轨迹同帧清空）。
-         * 名字照常预览 —— 用户要的是"这条线别变色"，不是"别看名字"。 */
-        overlay.ShowLabel(title, px, py, keepTrail: true);
     }
 
     /// <summary>

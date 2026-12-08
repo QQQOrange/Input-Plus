@@ -68,7 +68,7 @@
 | 平滑 | ≤128 点做 1 轮 Chaikin，t=0.05+0.5×0.4（`A/U.cs` `F()`、`A/G.cs:251-266`） | `GestureTrail.Build` → `Chaikin(points, 1)`，同 t | ✅ |
 | 线宽 | `PathLineWidth` 出厂 **1.5**（`full/Resources/prefs.json`）。`A/a.cs:90` 的字段初值是 2f，但那是反编译出来的**初值**、不是出厂值 —— 同一份 prefs 里 `ShowPath=True`、`FadeOutExecuted=True` 都跟字段初值不同，一律以 prefs.json 为准 | 默认 **1.5** | ✅ |
 | 三支笔 | 主色 / 白描边 alpha×0.75 / 外黑 alpha×0.075（`A/U.cs:137-172`） | 同结构，描边按亮度取自黑/白 | ✅ |
-| 轨迹配色 | 两色模型：画的全程 `PathColorNormal`，识别结果一出来换 `PathColorRecognized`（`A/T.cs:506` 的 `A_f3.A(c())`） | 两色模型：`Begin` 铺 `NormalColor()`、`MarkRecognized()` 换 `MainColor()`（分键优先）。出厂值 `#00000030` → `#FF5900FF` | ✅ |
+| 轨迹配色 | 两色模型（`A/T.cs:506` 的 `A_f.A_f3.A(gestureIntent != null ? c() : C())`）：画的全程 `PathColorNormal`，**每一次识别事件**里换 —— 意图来了换 `PathColorRecognized`，意图没了退回 `PathColorNormal` | 同：`Begin` 铺 `PathColorNormal`；预览命中（`ApplyPreviewTitle` → `ApplyPreviewStep`）换 `PathColorRecognized`，命中丢了退回灰；结算那一拍再换一次后同帧清空轨迹。出厂 `#00000030` → `#FF5900FF` | ✅ v1.7.113 补齐接线（v1.7.112 只在结算那一拍换，看不见） |
 | 谁来喂轨迹 | 每个移动事件都进 `U.A()`（`A/D.cs:207`） | ~~被 `if (!add) return;` 挡住，几乎不喂~~ → 2026-11-24 每拍都喂，钩子采到的点逐个补上 | ✅ |
 | 轨迹层 | 分层窗口 + 脏矩形，`WS_EX_TRANSPARENT`（`B/X.cs:125-126`） | WPF 全屏透明窗 + `ToGeometry` 重建 | ⚠️ 实现不同，效果等价 |
 | 标签位置 | 取**鼠标所在屏幕**的 `WorkingArea`（`Screen.FromPoint(cursor)`），纵向 `top + (h − 标签高) × (1 − GestureNamePos)`，水平居中，出厂 `GestureNamePos=0.25`（`A/T.cs:387-393`、`prefs.json`） | 同：`Screen.FromPoint(鼠标)` + `GestureLabelStyle.Position` 默认 `0.25`，同一条算式 | ✅ |

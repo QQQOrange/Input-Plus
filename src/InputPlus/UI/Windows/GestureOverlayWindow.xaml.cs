@@ -589,6 +589,9 @@ public sealed partial class GestureOverlayWindow : Window
     /// <summary>仅供自检：名称框里写的字（没写字时为空串）。</summary>
     internal string LabelTextForTest => LabelText.Text ?? "";
 
+    /// <summary>仅供自检：名称框当前是否真的可见（关掉「显示手势名称」时必须是 false）。</summary>
+    internal bool LabelVisibleForTest => LabelBox.Visibility == Visibility.Visible;
+
     /// <summary>仅供自检：轨迹主线的颜色（ARGB）。</summary>
     internal Color TrailColorForTest
         => Trail.Stroke is SolidColorBrush brush ? brush.Color : Colors.Transparent;
