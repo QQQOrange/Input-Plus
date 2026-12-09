@@ -540,6 +540,32 @@ public static partial class SelfTest
             cfg.ResizeRate = 1;
             sink = new AltDragSink(() => cfg);
 
+            /* 两条钉住 v1.7.126 那条**未解现场**的断言（QA 在 %TEMP%\InputPlus-selftest-17340 抓到的）：
+             *
+             *   报告里写着 `skip=黑名单 class=Static title=inputplus-holddrag-selftest`，
+             *   同一行里 `at=Static"…" (就是我)` —— 抓点明明归自检窗口，起手却被判成黑名单。
+             *   按出厂黑名单（`*|MultitaskingViewFrame, Volume Control|Windows.UI.Core.CoreWindow,
+             *   *|TaskSwitcherWnd, *|TaskSwitcherOverlayWnd, |#32770`）`#32770` 匹配不上 `STATIC`，
+             *   这个组合**按配置不可能出现**。
+             *
+             * 真凶不是 `_beginSkip` 赋值放错分支，也不是多出来的第 6 条拦截分支：是
+             * `AppRules.Describe` 曾经**按句柄缓存 (进程名, 类名)**。自检前面造过的 `#32770`
+             * 对话框销毁后句柄被复用给这扇 `STATIC` 靶窗，`Describe` 仍答 "#32770"，
+             * `|#32770`（左边为空 = 任何进程）当场命中。生产里的形态就是"这扇窗明明能拖却拖不动，
+             * 攒够 256 条缓存自己好"。修法是把"类名 + 标题"当指纹校验（见 AppRules.Describe）。
+             *
+             * 这两条就是那个 bug 的回归钉子，判据是纯函数，不依赖屏幕层叠（不 Skip、也不受外来窗口影响）：
+             *   1) 靶窗绝不能命中出厂黑名单；红了就把命中的那条规则原文打出来；
+             *   2) `Describe` 报的类名必须等于**现查**的类名（句柄被回收也不会沿用上一个窗口的旧值）。
+             */
+            Check("按住拖拽：出厂黑名单认不出自检靶窗（若命中，起手必被拒，且诊断会打出误导的「黑名单」）",
+                !AppRules.IsBlacklisted(cfg, hwnd),
+                "class=" + AppRules.ClassNameOf(hwnd) + " title=" + AppRules.TitleOf(hwnd)
+                + " 命中=" + AppRules.BlacklistHit(cfg, hwnd));
+            Check("按住拖拽：窗口描述里的类名是现查的（句柄被回收也不会沿用旧值）",
+                string.Equals(AppRules.Describe(hwnd).ClassName, AppRules.ClassNameOf(hwnd), StringComparison.Ordinal),
+                "Describe=" + AppRules.Describe(hwnd).ClassName + " 现查=" + AppRules.ClassNameOf(hwnd));
+
             int fx = start.Left + 200;
             int fy = start.Top + 150;
             AltDragSink.CursorProbeForTest = () => new Native.POINT(fx, fy);
@@ -549,21 +575,33 @@ public static partial class SelfTest
             static bool Near(int a, int b) => Math.Abs(a - b) <= 2;
             static string Fmt(Native.RECT r) => r.Left + "," + r.Top + " " + r.Width + "x" + r.Height;
 
-            /* 起手前的前置条件：**那个像素现在真的归自检窗口**。
+            /* 起手前的**环境闸门**：那个像素现在真的归自检窗口吗。
              *
              * 为什么必须显式做：断言写的是「按下就接管」，可它悄悄依赖了「WindowFromPoint(fx,fy)
              * 就是我们这扇窗」。全量自检要跑七十多秒，屏幕上随时可能多出一扇更上层的窗口压在这点上
-             * —— shell 的任务切换器、别的用例留下的浮层、系统通知、别的程序的对话框。压上了，
+             * —— shell 的任务切换器、系统通知、别的程序（或另一份自检）的窗口。压上了，
              * BeginDrag 会**按设计**拒绝接管（出厂黑名单里 `|#32770`、`*|TaskSwitcherWnd`、
              * `MultitaskingViewFrame` 都在），于是 WasTaken=false 被读成「产品坏了」。
              *
-             * 这是断言打错了层：窗口层叠从来不是被测逻辑（黑名单本身由上面的纯函数用例逐条钉着），
-             * 所以照 TryOwned 的老办法把自检窗口重新顶到最上层再看一次。
+             * 处置分两步：**先救，救不回才判**（v1.7.126 收尾；QA 用故障注入实测后定的）：
+             *   ① 先救：三次 `SetWindowPos(HWND_TOPMOST)`；还不行再来一轮**强恢复**
+             *      （AttachThreadInput 到前台线程 → BringWindowToTop + SetForegroundWindow
+             *      → 再三次置顶）。偶发层叠基本都在这一步救回来，代价只有失败路径 ~0.6s。
+             *   ② 救不回才判：`Skip` 一条（说明"这一组本次不判"）+ `Check(false)` 一条
+             *      （说明"本轮结果不可信"）。
              *
-             * 它是**布景**，不是断言：断言条数一条不动（240 → 240）。
-             * 布景没成功时不会变成"静默放水" —— 紧跟着的那条 Check 会把
-             * `skip=<哪一道闸挡住的>` 与 `at=<那个像素下到底是谁>` 一起打出来，
-             * 报告里直接能分辨"窗口被压住"和"起手逻辑坏了"。 */
+             * 为什么②必须带 `Check` 而不能只 `Skip` —— 这是 QA 注入实测出来的硬事实：
+             * 5 个闸门的出口都是 `return`，**一次失败就把这一组剩下的 54 条断言全部跳过**
+             * （实测 242 → 188、FAIL=0、exit=0）。只 Skip 的话，报告是"通过数少一截 + 跳过 1 项"，
+             * 发布门**仍然是绿的** —— 等于把唯一能发现"自检靶窗自己不可被命中"的证据关掉了。
+             * 先用①把假命中压到很低，剩下真命中就必须红。
+             *
+             * （先前试过"跳过预算"棘轮：累计到第 4 次再红。它在现结构里**永远走不到**——
+             *   第一处失败就 `return` 出方法，后 4 处根本不执行，计数器取值域只有 {0,1}，
+             *   所以 `== 4` 是死代码。要让它可达得把这一组拆成 5 个用例方法，代价是每段各自建窗、
+             *   耗时与 8669 那个基线全变，收尾阶段不值得。故改成"先强恢复，再判"。）
+             *
+             * `[观测]` 那几行只是现场记录（不计任何计数），用来区分"被谁压住"和"起手逻辑坏了"。 */
             static bool EnsureGrabOwned(nint h, int x, int y)
             {
                 nint first = Native.WindowFromPoint(new Native.POINT(x, y));
@@ -586,9 +624,122 @@ public static partial class SelfTest
                         return true;
                     }
                 }
+
+                /* ① 强恢复一轮。
+                 *
+                 * 只靠 HWND_TOPMOST 救不回某些层叠：前台窗口不属于我们、或者它自己也在抢 Z 序时，
+                 * topmost 会互相压。这时把自检窗**真的拿到前台**再顶一次。
+                 * `SetForegroundWindow` 在"前台锁"下会直接返回 false —— 所以先
+                 * `AttachThreadInput` 把**靶窗所在线程**接到当前前台线程上，用完立刻解开（finally）。
+                 * 拿不到前台窗（`GetForegroundWindow() == 0`，例如切到了别的桌面）就跳过这一步，
+                 * 只做置顶重试。
+                 *
+                 * **抢来的前台要还**（任务 #6）：`SelfTest.ElevatedPick` / `SelfTest.Ui` 那批用例
+                 * 的前置条件里有"前台是谁"，一次层叠把前台留在自检窗上，会连带改变它们几十条断言的
+                 * 环境 —— 与本轮"宁可一红、不可假绿"的方向正相反。所以记下原前台，在**强恢复段的
+                 * 两个出口**（成功 return true 前、失败 return false 前）都还回去。还的时机必须在
+                 * detach 之后，且**不能**放进上面那个 `finally`：那会在刚顶上去之后立刻撤掉激活，
+                 * 强恢复等于白做（Z 序不受影响，`WindowFromPoint` 仍判我们）。还原属于"卫生"、
+                 * 不是断言：拿不到原前台（0）就不还，还失败了也不改本次返回值。 */
+                uint targetThread = Native.GetWindowThreadProcessId(h, out _);
+                // 前台**在这里**才取：前面那三次置顶根本不碰前台，抓早了只是白记一个值。
+                nint foreground = Native.GetForegroundWindow();
+                uint foregroundThread = foreground == 0 ? 0u : Native.GetWindowThreadProcessId(foreground, out _);
+                bool attached = foregroundThread != 0 && foregroundThread != targetThread
+                    && Native.AttachThreadInput(targetThread, foregroundThread, true);
+                // 只有真的从"别人"手里把前台抢过来才需要还；本来就是自己、或取不到前台，都别碰。
+                bool stoleForeground = false;
+                try
+                {
+                    Native.BringWindowToTop(h);
+                    if (foreground != 0 && foreground != h)
+                    {
+                        stoleForeground = Native.SetForegroundWindow(h);
+                    }
+                }
+                finally
+                {
+                    if (attached)
+                    {
+                        Native.AttachThreadInput(targetThread, foregroundThread, false);
+                    }
+                }
+                Thread.Sleep(500);
+
+                // 「抢」这个动作本身也要有一行：不然日志里只看得见"还回去"，看不见"什么时候抢的"。
+                if (stoleForeground)
+                {
+                    Log.AppendLine("  [观测] 强恢复：已把自检窗抢到前台（原前台是 " + Native.GetClassName(foreground)
+                        + "\"" + Native.GetWindowTitle(foreground) + "\"），再顶三次，收尾时还回去");
+                }
+
+                /* 还原是卫生，不是断言：本次返回值、下面那条 Check 的结果都不受它影响。
+                 * 但**必须可观测** —— 没有 `[观测]` 行，"抢了前台又还回去"就是一段没人能验证的代码。
+                 * 所以成功还给谁、失败没还成，各打一行（`[观测]` 不参与任何计数）。 */
+                static void GiveForegroundBack(nint original)
+                {
+                    if (original == 0)
+                    {
+                        return;
+                    }
+                    if (Native.SetForegroundWindow(original))
+                    {
+                        Log.AppendLine("  [观测] 已把前台还给 " + Native.GetClassName(original)
+                            + "\"" + Native.GetWindowTitle(original) + "\"");
+                    }
+                    else
+                    {
+                        Log.AppendLine("  [观测] 前台没能还回去（原窗口可能已经关掉了，或被别的进程抢在前头）："
+                            + Native.GetClassName(original) + "\"" + Native.GetWindowTitle(original) + "\"");
+                    }
+                }
+                for (int i = 0; i < 3; i++)
+                {
+                    Native.SetWindowPos(h, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x0011u);
+                    Thread.Sleep(70);
+                    nint recovered = Native.WindowFromPoint(new Native.POINT(x, y));
+                    if (recovered == h)
+                    {
+                        Log.AppendLine("  [观测] 强恢复（前台 + 置顶）后拿回来了（说明前面是层叠问题，不是产品问题）");
+                        if (stoleForeground)
+                        {
+                            GiveForegroundBack(foreground);
+                        }
+                        return true;
+                    }
+                }
+
                 nint last = Native.WindowFromPoint(new Native.POINT(x, y));
-                Log.AppendLine("  [观测] 三次置顶都拿不回来，这一点仍是 "
+                Log.AppendLine("  [观测] 三次置顶 + 一次强恢复都拿不回来，这一点仍是 "
                     + Native.GetClassName(last) + "\"" + Native.GetWindowTitle(last) + "\" —— 下面那条红了就是这个原因");
+                if (stoleForeground)
+                {
+                    GiveForegroundBack(foreground);
+                }
+                return false;
+            }
+
+            /* 环境闸门的**唯一出口**：救不回来就判"本轮不可信"，并让调用方跳过后面的断言。
+             *
+             * 两件事一起做，缺一不可：
+             *   · `Skip` —— 让报告里**看得见**"这一组本次不判"（计入 `_skipped`、打 `[SKIP]`；
+             *     不是 `[观测]` 那种不参与任何计数、等于没发生的记录）；
+             *   · `Check(false)` —— 让发布门**必须响**。只 Skip 的话，一次失败静默吃掉
+             *     这一组 54 条断言、exit 还是 0（QA 注入实测 242 → 188、FAIL=0），那种绿没意义。
+             * 两处 detail 都带 class + title：读报告的人得知道是谁占着抓点，否则下次同样的红还得靠猜。 */
+            static bool GrabGate(nint h, int x, int y)
+            {
+                if (EnsureGrabOwned(h, x, y))
+                {
+                    return true;
+                }
+                nint at = Native.WindowFromPoint(new Native.POINT(x, y));
+                string who = "at=(" + x + "," + y + ") class=" + Native.GetClassName(at)
+                    + " title=" + Native.GetWindowTitle(at);
+                Skip("按住拖拽：抓点被外来窗口占用（环境闸门，不是产品断言）",
+                    who + " —— 这一组剩下的断言本次不判（窗口层叠不是被测逻辑）");
+                Check("按住拖拽：三次置顶 + 一次强恢复后仍拿不回抓点（屏幕层叠异常或自检靶窗不可被命中，本轮结果不可信）",
+                    false, who);
                 return false;
             }
 
@@ -648,8 +799,8 @@ public static partial class SelfTest
             cfg.SwallowTrigger = true;
 
             // ---- 移动：按下 → 跟手 → 手停就停 ----
-            // 整段的第一下就要先布景：抓点归自检窗口（理由见 EnsureGrabOwned）。
-            EnsureGrabOwned(hwnd, fx, fy);
+            // 整段的第一下先过环境闸门：抓点得归自检窗口；拿不回来就 Skip 并跳过这一组。
+            if (!GrabGate(hwnd, fx, fy)) return;
             var down = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
             Check("按住拖拽：按住 Enter + 左键按下能接管窗口", sink.OnMouse(Native.WM_LBUTTONDOWN, ref down),
                 "skip=" + sink.LastBeginSkipForTest);
@@ -709,9 +860,9 @@ public static partial class SelfTest
             Native.GetWindowRect(hwnd, out start);
             fx = start.Left + 200;
             fy = start.Bottom - 4;
-            // 先布景（抓点归自检窗口），再钉行为。以前这两件事揉在同一条断言里，
+            // 先过环境闸门（抓点归自检窗口），再钉行为。以前这两件事揉在同一条断言里，
             // 于是「窗口被别的置顶窗口压着」和「右键起不了手」在报告里长得一模一样。
-            EnsureGrabOwned(hwnd, fx, fy);
+            if (!GrabGate(hwnd, fx, fy)) return;
             var rdown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
             bool resizeStarted = sink.OnMouse(Native.WM_RBUTTONDOWN, ref rdown);
             Check("按住拖拽：右键按在底边能开始改大小", resizeStarted && sink.IsDragging,
@@ -1025,8 +1176,8 @@ public static partial class SelfTest
             // ---- 拖着的时候按别的键（hooks.c:1487-1489 / 958-968 / 970-975）----
             sink.OnKeyboard(true, ref enterAgain);
             var dragDown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(start.Left + 200, start.Top + 150) };
-            // 布景：这一点得归自检窗口（前一段拖过右边带，窗口几何已经变过）。
-            EnsureGrabOwned(hwnd, start.Left + 200, start.Top + 150);
+            // 闸门：这一点得归自检窗口（前一段拖过右边带，窗口几何已经变过）。
+            if (!GrabGate(hwnd, start.Left + 200, start.Top + 150)) return;
             Check("按住拖拽：复查修好以后能正常起拖", sink.OnMouse(Native.WM_LBUTTONDOWN, ref dragDown) && sink.IsDragging,
                 "skip=" + sink.LastBeginSkipForTest + " at=" + What(hwnd, start.Left + 200, start.Top + 150));
             var midDown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(start.Left + 200, start.Top + 150) };
@@ -1165,9 +1316,9 @@ public static partial class SelfTest
             // 用户那边看到的就是「吸附关不掉」；自检里发作成「抓右边框竖着拖，宽度自己长 16px」。
             WaitOutDoubleClick();
             cfg.AutoSnap = 0;
-            // 先布景（抓点归自检窗口），再钉"档位跟着配置走"。
+            // 先过闸门（抓点归自检窗口），再钉"档位跟着配置走"。
             // 两件事揉在一起时，起手被别的置顶窗口挡掉会伪装成"吸附关不掉"的产品缺陷（v1.7.118 那次的假红）。
-            EnsureGrabOwned(hwnd, fx, fy);
+            if (!GrabGate(hwnd, fx, fy)) return;
             var snapOffDown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
             sink.OnMouse(Native.WM_LBUTTONDOWN, ref snapOffDown);
             Check("按住拖拽：设置里关掉吸附，下一次起拖立刻不吸附（v1.7.118）",
@@ -1199,8 +1350,8 @@ public static partial class SelfTest
             fy = warp0.Bottom - 4;
             int warpCalls = 0;
             int warpTarget = fy - 11;
-            // 这一段同样要先布景：抓点归自检窗口，否则「起手不了」会被读成「挤光标把锚点搞坏了」。
-            EnsureGrabOwned(hwnd, fx, fy);
+            // 这一段同样要先过闸门：抓点归自检窗口，否则「起手不了」会被读成「挤光标把锚点搞坏了」。
+            if (!GrabGate(hwnd, fx, fy)) return;
             try
             {
                 AltDragSink.CursorProbeForTest = () => new Native.POINT(fx, (warpCalls++ == 0) ? fy : warpTarget);
