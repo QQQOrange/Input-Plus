@@ -360,10 +360,125 @@ public static partial class SelfTest
 
     // ---------------- 真窗口 + 假光标：整条链路 ----------------
 
+    /// <summary>
+    /// 把自检靶窗**在它自己的线程上**拆掉（v1.7.126）。
+    ///
+    /// 这一条是本文件「全量偶发红、单跑全绿」的根因修复，值得写清来龙去脉：
+    ///
+    /// `TestHoldDragLive` / `TestHoldDragSync` / `TestHoldDragRefreshThrottle` 都各造一扇
+    /// **同样矩形 (200,200,400,300) 的 STATIC 靶窗**，都调 `SetWindowPos(hwnd, HWND_TOPMOST, …)`，
+    /// 而收尾时：
+    ///   · 前两个根本没拆；
+    ///   · 第一个虽然写了 `Native.DestroyWindow(hwnd)`，但那是**跨线程**调用 ——
+    ///     Win32 规定拆窗必须由创建它的线程来做，别线程调用返回 false 就完事，窗口照旧留在屏幕上。
+    ///
+    /// 于是**只要进程还没退**（跑挂、被外部工具挂起，或者干脆只是同一时刻还有另一份自检），
+    /// 屏幕上就一直躺着那扇置顶靶窗 —— 它盖住的正是 (200,200,400,300) 这一块，
+    /// 而那是本文件所有"真像素"判断共用的矩形。之后任何一次按下都会读到它：
+    /// `WindowFromPoint` 返回别人的窗 → `BeginDrag` 按设计拒绝接管（或者把拖动交给那扇窗）
+    /// → 「按下就接管」「设置里关掉吸附」「右键按在底边能改大小」就红成"产品坏了"。
+    /// 这就是"偶发"的成因：只有一份、且它干净地退了才不红；叠上就红。与手势改动无关，
+    /// 也与断言松紧无关。`--only=TestHoldDrag` 看起来更稳，只是因为它跑得短、撞上的机会小。
+    ///
+    /// 两半动作：`WM_CLOSE`（泵线程派给 DefWindowProc，它内部才调 DestroyWindow）把窗拆掉；
+    /// `WM_QUIT` 让泵线程的 GetMessageW 退出。泵线程是后台线程，退不掉也不拦进程结束，
+    /// 但留着它抱一条消息队列没有意义。
+    /// </summary>
+    private static void CloseProbeWindow(nint hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        uint tid = Native.GetWindowThreadProcessId(hwnd, out uint _);
+        Native.PostMessageW(hwnd, 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);
+        for (int i = 0; i < 30 && Native.IsWindow(hwnd); i++)
+        {
+            Thread.Sleep(10);
+        }
+        if (tid != 0u)
+        {
+            Native.PostThreadMessageW(tid, 0x0012 /* WM_QUIT */, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+
+    /// <summary>
+    /// 真窗口用例的**屏幕独占闸**：跨进程命名互斥量（v1.7.126）。
+    ///
+    /// 为什么需要（这条不是"防 flaky"的撒手锏，是补一个结构性缺口）：
+    /// `TestHoldDragLive` / `TestHoldDragSync` / `TestHoldDragRefreshThrottle` 三段都用
+    /// **写死的矩形 (200,200,400,300)** 造置顶靶窗，靠 `WindowFromPoint` 判断"抓点归谁"。
+    /// 屏幕只有一块 —— 同一个用户同时跑两份自检（QA 复跑、命令行手跑、`--only` 并行、
+    /// 本机调试时忘了关上一份）时，两边的靶窗叠在同一个矩形上，
+    /// 谁的窗在上面谁就拿走抓点，两份自检互相把对方判成"按下不接管"。
+    ///
+    /// 实测形态（v1.7.126 修复过程里抓到的一次）：
+    /// `at=Static"inputplus-holddrag-selftest"` 而 `target` 是**另一个进程**里的同名窗口……
+    /// 这种红和产品一点关系都没有，但报告里长得和"起手逻辑坏了"一模一样。
+    ///
+    /// 处置：命名互斥量把这三段串起来 —— 谁先拿到谁先跑完，另一份等着。
+    /// 拿不到不许把自检挂死：最多等 3 分钟，超时就照常跑（退化成旧行为），
+    /// 并在报告里留一行 `[观测]`，免得"等了很久"变成又一个说不出原因的现象。
+    /// </summary>
+    private sealed class ScreenGate : IDisposable
+    {
+        /// <summary>会话内唯一；不加 Global\ —— 跨登录会话的两份自检本来就在不同的桌面/分辨率上，不冲突。</summary>
+        private const string GateName = "InputPlus-selftest-real-window-gate";
+
+        private readonly Mutex? _mutex;
+        private readonly bool _held;
+
+        private ScreenGate(Mutex? mutex, bool held)
+        {
+            _mutex = mutex;
+            _held = held;
+        }
+
+        /// <summary>拿闸。拿不到（超时 / 互斥量本身建不出来）都返回一个可用但没上锁的闸。</summary>
+        internal static ScreenGate Take()
+        {
+            Mutex? mutex = null;
+            bool held = false;
+            try
+            {
+                mutex = new Mutex(initiallyOwned: false, name: GateName);
+                try
+                {
+                    held = mutex.WaitOne(TimeSpan.FromMinutes(3));
+                }
+                catch (AbandonedMutexException)
+                {
+                    // 上一份自检跑到一半被杀（进程没了）：按 Win32 语义互斥量归我们。
+                    held = true;
+                }
+                if (!held)
+                {
+                    Log.AppendLine("  [观测] 等了三分钟没拿到屏幕独占闸 —— 多半还有一份自检在跑；"
+                                   + "本次照常继续，两边可能互相盖住靶窗");
+                }
+            }
+            catch (Exception ex)
+            {
+                // 互斥量建不出来（权限/配额）：不许因此让自检红或挂。
+                Log.AppendLine("  [观测] 屏幕独占闸建不出来（" + ex.GetType().Name + "），本次不加锁");
+                held = false;
+            }
+            return new ScreenGate(mutex, held);
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (_held) _mutex?.ReleaseMutex();
+            }
+            catch { }
+            try { _mutex?.Dispose(); } catch { }
+        }
+    }
+
     private static void TestHoldDragLive()
     {
+        // 这一段用真窗口 + 真像素判断"抓点归谁"，屏幕是独占资源（见 ScreenGate）。
+        using var screenGate = ScreenGate.Take();
         nint hwnd = IntPtr.Zero;
-        uint tid = 0u;
         var ready = new ManualResetEventSlim(initialState: false);
         var pump = new Thread(() =>
         {
@@ -372,7 +487,6 @@ public static partial class SelfTest
             // 0x00CF0000 = WS_OVERLAPPEDWINDOW：有标题栏、有可调边框，跟普通窗口一样。
             hwnd = Native.CreateWindowExW(0u, "STATIC", "inputplus-holddrag-selftest", 0x00CF0000u,
                 200, 200, 400, 300, IntPtr.Zero, IntPtr.Zero, Native.GetModuleHandleW(null), IntPtr.Zero);
-            tid = Native.GetCurrentThreadId();
             ready.Set();
             Native.MSG msg;
             while (Native.GetMessageW(out msg, IntPtr.Zero, 0u, 0u) > 0)
@@ -434,6 +548,66 @@ public static partial class SelfTest
 
             static bool Near(int a, int b) => Math.Abs(a - b) <= 2;
             static string Fmt(Native.RECT r) => r.Left + "," + r.Top + " " + r.Width + "x" + r.Height;
+
+            /* 起手前的前置条件：**那个像素现在真的归自检窗口**。
+             *
+             * 为什么必须显式做：断言写的是「按下就接管」，可它悄悄依赖了「WindowFromPoint(fx,fy)
+             * 就是我们这扇窗」。全量自检要跑七十多秒，屏幕上随时可能多出一扇更上层的窗口压在这点上
+             * —— shell 的任务切换器、别的用例留下的浮层、系统通知、别的程序的对话框。压上了，
+             * BeginDrag 会**按设计**拒绝接管（出厂黑名单里 `|#32770`、`*|TaskSwitcherWnd`、
+             * `MultitaskingViewFrame` 都在），于是 WasTaken=false 被读成「产品坏了」。
+             *
+             * 这是断言打错了层：窗口层叠从来不是被测逻辑（黑名单本身由上面的纯函数用例逐条钉着），
+             * 所以照 TryOwned 的老办法把自检窗口重新顶到最上层再看一次。
+             *
+             * 它是**布景**，不是断言：断言条数一条不动（240 → 240）。
+             * 布景没成功时不会变成"静默放水" —— 紧跟着的那条 Check 会把
+             * `skip=<哪一道闸挡住的>` 与 `at=<那个像素下到底是谁>` 一起打出来，
+             * 报告里直接能分辨"窗口被压住"和"起手逻辑坏了"。 */
+            static bool EnsureGrabOwned(nint h, int x, int y)
+            {
+                nint first = Native.WindowFromPoint(new Native.POINT(x, y));
+                if (first == h)
+                {
+                    return true;
+                }
+                // 挡路的是谁：这条是**观测**，不影响通过/失败计数，但全量偶发红时它就是现场证据
+                // （报告里能直接读成「被 TaskSwitcherWnd 压住了」而不是「起手逻辑坏了」）。
+                Log.AppendLine("  [观测] 抓点 (" + x + "," + y + ") 起先不归自检窗口，挡在前面的是 "
+                    + Native.GetClassName(first) + "\"" + Native.GetWindowTitle(first) + "\" —— 顶到最上层再试");
+                for (int i = 0; i < 3; i++)
+                {
+                    Native.SetWindowPos(h, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x0011u);
+                    Thread.Sleep(70);
+                    nint now = Native.WindowFromPoint(new Native.POINT(x, y));
+                    if (now == h)
+                    {
+                        Log.AppendLine("  [观测] 第 " + (i + 1) + " 次置顶后拿回来了（说明前面那次是层叠问题，不是产品问题）");
+                        return true;
+                    }
+                }
+                nint last = Native.WindowFromPoint(new Native.POINT(x, y));
+                Log.AppendLine("  [观测] 三次置顶都拿不回来，这一点仍是 "
+                    + Native.GetClassName(last) + "\"" + Native.GetWindowTitle(last) + "\" —— 下面那条红了就是这个原因");
+                return false;
+            }
+
+            /* 越过「双击判定窗口」。
+             *
+             * 判据本身是 **GetDoubleClickTime()**，它是**用户可调**的（控制面板 200~5000ms）。
+             * 原来这里写死 600ms，等于假设"系统一定是默认的 500" —— 换一台把双击速度调慢的机器，
+             * 这一段就全走双击分支（起手不成、档位不重算），红的是产品其实没错的那几条断言。
+             * 现在直接问系统真值，多给 60ms 余量；读不到才退回出厂默认。 */
+            static void WaitOutDoubleClick()
+            {
+                int limit = (int)Native.GetDoubleClickTime();
+                if (limit <= 0 || limit > 5000)
+                {
+                    limit = 500;
+                }
+                Thread.Sleep(limit + 60);
+            }
+
             // 抓点被别人（Windows 通知横幅就在右下角）压着时：把自检窗口再提到最上层试几次，
             // 还不行就沿右边框往上挪几个候选点。返回 false = 这个角落确实不归我们。
             static bool TryOwned(nint h, ref int fx2, ref int fy2, Native.RECT area)
@@ -474,8 +648,11 @@ public static partial class SelfTest
             cfg.SwallowTrigger = true;
 
             // ---- 移动：按下 → 跟手 → 手停就停 ----
+            // 整段的第一下就要先布景：抓点归自检窗口（理由见 EnsureGrabOwned）。
+            EnsureGrabOwned(hwnd, fx, fy);
             var down = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
-            Check("按住拖拽：按住 Enter + 左键按下能接管窗口", sink.OnMouse(Native.WM_LBUTTONDOWN, ref down));
+            Check("按住拖拽：按住 Enter + 左键按下能接管窗口", sink.OnMouse(Native.WM_LBUTTONDOWN, ref down),
+                "skip=" + sink.LastBeginSkipForTest);
             Check("按住拖拽：接管的是鼠标下的那个窗口", sink.TargetForTest == hwnd, sink.TargetForTest.ToString());
             Check("按住拖拽：左键按下后就已经在拖动", sink.IsDragging);
 
@@ -526,20 +703,27 @@ public static partial class SelfTest
             Check("按住拖拽：松手之后的鼠标移动不再动窗口", Near(afterUpRect.Left, still.Left), Fmt(afterUpRect));
 
             // ---- 缩放：抓底边往下拖，只长高 ----
-            Thread.Sleep(600);      // 越过双击判定窗口（GetDoubleClickTime 默认 500ms）
+            WaitOutDoubleClick();
             Native.SetWindowPos(hwnd, IntPtr.Zero, 200, 200, 400, 300, 0x0014u);
             Thread.Sleep(60);
             Native.GetWindowRect(hwnd, out start);
             fx = start.Left + 200;
             fy = start.Bottom - 4;
+            // 先布景（抓点归自检窗口），再钉行为。以前这两件事揉在同一条断言里，
+            // 于是「窗口被别的置顶窗口压着」和「右键起不了手」在报告里长得一模一样。
+            EnsureGrabOwned(hwnd, fx, fy);
             var rdown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
-            Check("按住拖拽：右键按在底边能开始改大小", sink.OnMouse(Native.WM_RBUTTONDOWN, ref rdown) && sink.IsDragging);
+            bool resizeStarted = sink.OnMouse(Native.WM_RBUTTONDOWN, ref rdown);
+            Check("按住拖拽：右键按在底边能开始改大小", resizeStarted && sink.IsDragging,
+                "OnMouse=" + resizeStarted + " dragging=" + sink.IsDragging + " skip=" + sink.LastBeginSkipForTest
+                + " at=" + What(hwnd, fx, fy));
             fy += 60;
             var rmove = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
             sink.OnMouse(Native.WM_MOUSEMOVE, ref rmove);
             Native.GetWindowRect(hwnd, out Native.RECT resized);
             Check("按住拖拽：抓底边往下 60，高度跟着长 60",
-                Near(resized.Height, start.Height + 60) && Near(resized.Top, start.Top) && Near(resized.Width, start.Width), Fmt(resized));
+                Near(resized.Height, start.Height + 60) && Near(resized.Top, start.Top) && Near(resized.Width, start.Width),
+                Fmt(resized) + " 起点 " + Fmt(start) + " skip=" + sink.LastBeginSkipForTest);
             var rdrop = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
             long beforeResizeDup = sink.FramesWritten;
             sink.OnMouse(Native.WM_MOUSEMOVE, ref rdrop);
@@ -551,7 +735,7 @@ public static partial class SelfTest
             // ---- 缩放 → 移动 → 再缩放：第二段缩放的高度必须还能跟着走 ----
             // 用户报的现象：先改一次大小、再移动窗口、然后第二次改大小，竖直方向拖不动高度（横向正常）。
             // 三段之间都要越过双击判定窗口（GetDoubleClickTime 默认 500ms），否则会走双击分支。
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             Native.GetWindowRect(hwnd, out Native.RECT seq0);
             // ① 抓右边框中段：只改宽（高度按 AltDrag 的九宫格规矩本来就锁死）
             fx = seq0.Right - 4;
@@ -568,7 +752,7 @@ public static partial class SelfTest
                 Near(seq1.Width, seq0.Width + 70) && Near(seq1.Height, seq0.Height), Fmt(seq1));
 
             // ② 移动窗口
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             fx = seq1.Left + seq1.Width / 2;
             fy = seq1.Top + 20;
             var seq2Down = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
@@ -584,7 +768,7 @@ public static partial class SelfTest
                 Near(seq2.Left, seq1.Left + 40) && Near(seq2.Top, seq1.Top + 30), Fmt(seq2));
 
             // ③ 移动之后再抓底边：高度必须照样跟着长
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             fx = seq2.Left + seq2.Width / 2;
             fy = seq2.Bottom - 4;
             var seq3Down = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
@@ -601,7 +785,7 @@ public static partial class SelfTest
             // ④ 出厂设置（AutoSnap=3、AeroSnap、MoveRate=2 / ResizeRate=5 的抽样 + 补帧）再走一遍。
             //    注意 OnMove 的抽样：_updateRate = (_updateRate + 1) % rate，单个 mousemove 有
             //    4/5 的概率被丢掉；真实拖动是 60~120Hz 的连续事件，这里也要一小步一小步地挪。
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             cfg.AutoSnap = 3;
             cfg.SnapThreshold = AltDragCore.DefaultSnapThreshold;
             cfg.AeroSnap = true;
@@ -629,7 +813,7 @@ public static partial class SelfTest
             Native.GetWindowRect(hwnd, out Native.RECT d1);
 
             // ② 移动 36/26，同样分步
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             fx = d1.Left + d1.Width / 2;
             fy = d1.Top + 18;
             var d2Down = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
@@ -648,7 +832,7 @@ public static partial class SelfTest
             Native.GetWindowRect(hwnd, out Native.RECT d2);
 
             // ③ 再抓底边，往下分 14 小步挪 70px
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             fx = d2.Left + d2.Width / 2;
             fy = d2.Bottom - 4;
             var d3Down = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
@@ -679,7 +863,7 @@ public static partial class SelfTest
             // ⑤ 九宫格原样（hooks.c:1700-1746）：抓右边框中段 —— 竖直那一条轴是 Center，锁死；
             //    横着拉才改宽。自创的"轴向收养"已经删掉（它让起手那一路的几何错位，用户看到的
             //    就是"调整功能失灵"）。这里两条都钉：竖着拖不动、横着拖跟手。
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             // 这一段钉的是**上游九宫格原样**（Center 轴锁死），所以先把 m05425 的「收养另一轴」关掉；
             // 收养本身由下面 ⑥ 与 TestResizeEdges 的纯几何断言覆盖。
             cfg.ResizeBothAxes = false;
@@ -777,7 +961,7 @@ public static partial class SelfTest
             // ⑥ m05425：边带起手 + 斜着拖 → 另一轴被收养，宽高一起变。
             //    这正是用户报的「右键缩放只能上下、或者只能左右，不能同时」。
             cfg.ResizeBothAxes = true;
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             Native.SetWindowPos(hwnd, IntPtr.Zero, 260, 240, 420, 320, 0x0014u);
             Thread.Sleep(80);
             Native.GetWindowRect(hwnd, out Native.RECT b0);
@@ -828,7 +1012,7 @@ public static partial class SelfTest
             sink.OnMouse(Native.WM_RBUTTONUP, ref b1Up);
 
             // ---- 触发键其实早松了：不许接管（hooks.c:1491-1508）----
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             var enterAgain = new Native.KBDLLHOOKSTRUCT { vkCode = 0x0D, scanCode = 0x1C };
             sink.OnKeyboard(true, ref enterAgain);
             AltDragSink.TriggerProbeForTest = () => false;
@@ -841,7 +1025,10 @@ public static partial class SelfTest
             // ---- 拖着的时候按别的键（hooks.c:1487-1489 / 958-968 / 970-975）----
             sink.OnKeyboard(true, ref enterAgain);
             var dragDown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(start.Left + 200, start.Top + 150) };
-            Check("按住拖拽：复查修好以后能正常起拖", sink.OnMouse(Native.WM_LBUTTONDOWN, ref dragDown) && sink.IsDragging);
+            // 布景：这一点得归自检窗口（前一段拖过右边带，窗口几何已经变过）。
+            EnsureGrabOwned(hwnd, start.Left + 200, start.Top + 150);
+            Check("按住拖拽：复查修好以后能正常起拖", sink.OnMouse(Native.WM_LBUTTONDOWN, ref dragDown) && sink.IsDragging,
+                "skip=" + sink.LastBeginSkipForTest + " at=" + What(hwnd, start.Left + 200, start.Top + 150));
             var midDown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(start.Left + 200, start.Top + 150) };
             Check("按住拖拽：拖着的过程中再按鼠标中键被吞掉（不会换成别的动作）",
                 sink.OnMouse(Native.WM_MBUTTONDOWN, ref midDown) && sink.IsDragging);
@@ -875,7 +1062,7 @@ public static partial class SelfTest
                 fx = cx;
                 fy = cy;
                 // ---- 最大化窗口：右键缩放要先把窗口还原成普通窗口（AltDrag hooks.c:1685-1712）----
-                Thread.Sleep(600);
+                WaitOutDoubleClick();
                 Native.ShowWindow(hwnd, Native.SW_MAXIMIZE);
                 Thread.Sleep(200);
                 Check("按住拖拽：自检窗口已经最大化（IsZoomed）", Native.IsZoomed(hwnd));
@@ -898,7 +1085,7 @@ public static partial class SelfTest
                 sink.OnMouse(Native.WM_RBUTTONUP, ref mup);
 
                 // ---- 假全屏（浏览器 F11 那种）：没最大化但铺满整块显示器 ----
-                Thread.Sleep(600);
+                WaitOutDoubleClick();
                 Native.MONITORINFO mi = Native.GetMonitorInfoAt(new Native.POINT(0, 0));
                 Native.RECT fmon = mi.rcMonitor;
                 Native.SetWindowPos(hwnd, IntPtr.Zero, fmon.Left, fmon.Top, fmon.Width, fmon.Height, 0x0040u);
@@ -926,7 +1113,7 @@ public static partial class SelfTest
             }
 
             // ---- Esc：立刻收手 ----
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             Native.SetWindowPos(hwnd, IntPtr.Zero, 200, 200, 400, 300, 0x0014u);
             Thread.Sleep(60);
             Native.GetWindowRect(hwnd, out start);
@@ -952,7 +1139,7 @@ public static partial class SelfTest
             sink.OnMouse(Native.WM_LBUTTONUP, ref eup);
 
             // ---- Shift：临时把吸附拉到最高档 ----
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             cfg.AutoSnap = 1;
             Native.SetWindowPos(hwnd, IntPtr.Zero, 200, 200, 400, 300, 0x0014u);
             Thread.Sleep(60);
@@ -976,15 +1163,18 @@ public static partial class SelfTest
             // 以前 BeginDrag 写的是 `if (_snap == 0) _snap = cfg.AutoSnap`：只要 _snap
             // 曾经是 3（上一次拖动开着吸附，或者按过一次 Shift），把设置改成 0 也不生效。
             // 用户那边看到的就是「吸附关不掉」；自检里发作成「抓右边框竖着拖，宽度自己长 16px」。
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             cfg.AutoSnap = 0;
+            // 先布景（抓点归自检窗口），再钉"档位跟着配置走"。
+            // 两件事揉在一起时，起手被别的置顶窗口挡掉会伪装成"吸附关不掉"的产品缺陷（v1.7.118 那次的假红）。
+            EnsureGrabOwned(hwnd, fx, fy);
             var snapOffDown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
             sink.OnMouse(Native.WM_LBUTTONDOWN, ref snapOffDown);
             Check("按住拖拽：设置里关掉吸附，下一次起拖立刻不吸附（v1.7.118）",
-                sink.SnapForTest == 0, "snap=" + sink.SnapForTest + " 上一步是 3");
+                sink.SnapForTest == 0, "snap=" + sink.SnapForTest + " 上一步是 3 skip=" + sink.LastBeginSkipForTest);
             var snapOffUp = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
             sink.OnMouse(Native.WM_LBUTTONUP, ref snapOffUp);
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             // 反过来：Shift 按着起拖，就算配置是 0 也照样拉满（hooks.c:958-963）。
             var shiftPre = new Native.KBDLLHOOKSTRUCT { vkCode = 0x10, scanCode = 0x2A };
             sink.OnKeyboard(true, ref shiftPre);
@@ -1001,7 +1191,7 @@ public static partial class SelfTest
             // 只有 Esc 能停。最后一环是 MoveWindow 把光标挤走十几像素，旧代码把这个位移当成新输入，
             // 100ms 后再写一帧、再挤一次 —— 10Hz 自激，屏幕上就是"窗口一直抖"。
             // 注意：这一段会改窗口几何，所以放在所有几何断言之后，避免污染前面那些用例。
-            Thread.Sleep(600);
+            WaitOutDoubleClick();
             Native.SetWindowPos(hwnd, IntPtr.Zero, 200, 200, 400, 300, 0x0014u);
             Thread.Sleep(60);
             Native.GetWindowRect(hwnd, out Native.RECT warp0);
@@ -1009,11 +1199,15 @@ public static partial class SelfTest
             fy = warp0.Bottom - 4;
             int warpCalls = 0;
             int warpTarget = fy - 11;
+            // 这一段同样要先布景：抓点归自检窗口，否则「起手不了」会被读成「挤光标把锚点搞坏了」。
+            EnsureGrabOwned(hwnd, fx, fy);
             try
             {
                 AltDragSink.CursorProbeForTest = () => new Native.POINT(fx, (warpCalls++ == 0) ? fy : warpTarget);
                 var wdown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
-                Check("按住拖拽：右键按在底边能开始改大小（挤光标场景）", sink.OnMouse(Native.WM_RBUTTONDOWN, ref wdown) && sink.IsDragging);
+                Check("按住拖拽：右键按在底边能开始改大小（挤光标场景）",
+                    sink.OnMouse(Native.WM_RBUTTONDOWN, ref wdown) && sink.IsDragging,
+                    "skip=" + sink.LastBeginSkipForTest + " at=" + What(hwnd, fx, fy));
                 fy += 60;
                 long framesAtMove = sink.FramesWritten;
                 var wmove = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
@@ -1111,8 +1305,9 @@ public static partial class SelfTest
                 if (hwnd != IntPtr.Zero)
                 {
                     Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, 0, 0, 0, 0, 0x0011u);
-                    Native.DestroyWindow(hwnd);
                 }
+                // 拆窗必须回到泵线程（跨线程 DestroyWindow 是空操作，见 CloseProbeWindow）。
+                CloseProbeWindow(hwnd);
             }
             catch { }
             try { CoordSpace.Init(); } catch { }
@@ -1402,6 +1597,8 @@ public static partial class SelfTest
     /// </summary>
     private static void TestHoldDragSync()
     {
+        // 同一块屏幕上的置顶靶窗：跟 TestHoldDragLive 排队（见 ScreenGate）。
+        using var screenGate = ScreenGate.Take();
         nint hwnd = IntPtr.Zero;
         var ready = new ManualResetEventSlim(initialState: false);
         var pump = new Thread(() =>
@@ -1534,6 +1731,9 @@ public static partial class SelfTest
             AltDragSink.InlineWriteForTest = previousInline;
             AltDragSink.CursorProbeForTest = previousCursor;
             AltDragSink.TriggerProbeForTest = previousTrigger;
+            // 靶窗必须拆掉：这扇窗是置顶的，留着就会压住后面用例（同一个矩形）的抓点，
+            // 那些用例的「按下就接管」会红成产品缺陷 —— 全量偶发红的根因（见 CloseProbeWindow）。
+            CloseProbeWindow(hwnd);
         }
     }
 
@@ -1555,6 +1755,9 @@ public static partial class SelfTest
     /// </summary>
     private static void TestHoldDragRefreshThrottle()
     {
+        // 建靶窗之前先排队（这扇窗同样是置顶 + 同一矩形，见 ScreenGate）。
+        using var screenGate = ScreenGate.Take();
+
         // ---- 没有自己发明上游没有的东西 ----
         Check("刷新节流：AppConfig 里没有 RefreshMode 字段（上游只有手填毫秒一档，没有自动/跟随屏幕模式）",
             typeof(AppConfig).GetProperty("RefreshMode") == null);
@@ -1748,6 +1951,8 @@ public static partial class SelfTest
             AltDragSink.ThrottleSleepForTest = previousThrottle;
             AltDragSink.CursorProbeForTest = previousCursor;
             AltDragSink.TriggerProbeForTest = previousTrigger;
+            // 同上：置顶靶窗不拆，后面的用例就抓不到自己的窗口（全量偶发红的根因，见 CloseProbeWindow）。
+            CloseProbeWindow(hwnd);
         }
     }
 

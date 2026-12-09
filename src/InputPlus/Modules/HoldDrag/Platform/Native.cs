@@ -908,6 +908,14 @@ internal static class Native
 	[DllImport("user32.dll")]
 	internal static extern bool PrintWindow(nint hwnd, nint hdcBlt, uint nFlags);
 
+	/// <summary>
+	/// 系统当前的**双击判定时间上限**（毫秒，控制面板可调 200~5000，出厂 500）。
+	///
+	/// 自检用：两次按下之间必须越过这个窗口，否则 AltDragSink 会按「双击」处理
+	/// （不重新起拖、也不重算档位）。过去自检里写死 `Thread.Sleep(600)`，等于
+	/// 假设用户没调过这个值 —— 把双击速度调慢的机器上整段用例都会滑进双击分支，
+	/// 红的是产品其实没错的断言。读真值才不挑机器。
+	/// </summary>
 	[DllImport("user32.dll", SetLastError = true)]
 	internal static extern uint GetDoubleClickTime();
 

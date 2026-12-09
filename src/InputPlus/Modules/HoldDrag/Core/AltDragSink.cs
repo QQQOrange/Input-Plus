@@ -298,6 +298,18 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 	internal static bool DragOwnWindowForTest;
 
 	/// <summary>
+	/// 自检用：**上一次按下为什么没能起手**（哪一道闸挡住的，起手成功就是空串）。
+	///
+	/// 存在的理由：那几条「按下就接管 / 按下就已经在拖动」的断言一旦红，现场只剩一个 false，
+	/// 而 BeginDrag 里有十来个 return false —— 黑名单、触发键复核、自己家的浮层、
+	/// 坐标下根本不是我们的窗口……每一种的处置完全不同，靠猜要白跑好几轮自检。
+	/// 这里把挡路的那一条落下来，断言红的时候直接带上（只读诊断，不影响任何行为）。
+	/// </summary>
+	internal string LastBeginSkipForTest => _beginSkip;
+
+	private volatile string _beginSkip = string.Empty;
+
+	/// <summary>
 	/// 按需装卸鼠标钩子（altdrag hooks.c:956 的 HookMouse / :1078 的 UnhookMouse 同款）。null = 不装。
 	/// </summary>
 	private readonly Action<bool>? _mouseHookWanted;
@@ -825,6 +837,7 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 			}
 			catch (Exception ex)
 			{
+				_beginSkip = "异常：" + ex.GetType().Name + "：" + ex.Message;
 				Log.Error(ex);
 				return false;
 			}
@@ -1014,8 +1027,10 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 	private bool BeginDrag(AppConfig cfg, int action, Native.POINT pt)
 	{
 		HookProbe.W("BeginDrag action=" + action + " pt=" + pt.X + "," + pt.Y + " alt=" + _alt + " pending=" + _triggerPending + " action0=" + _action);
+		_beginSkip = string.Empty;
 		if (_action != Actions.CodeNone)
 		{
+			_beginSkip = "手上还有一笔没收尾（_action=" + _action + "）";
 			return false;
 		}
 		// v1.7.0：这一次按压确实在拖窗口 —— 吞键模式下 keyup 就不能再补发按键了。
@@ -1038,6 +1053,7 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 			if (!TriggerStillHeld(cfg) || !deviceOk)
 			{
 				HookProbe.W("BeginDrag：触发键没按着（stillHeld=" + TriggerStillHeld(cfg) + " deviceKnown=" + _triggerDeviceKnown + " deviceOk=" + deviceOk + "）—— 放弃");
+				_beginSkip = "触发键没按着（stillHeld=" + TriggerStillHeld(cfg) + " deviceOk=" + deviceOk + "）";
 				return false;
 			}
 			ArmTrigger(cfg);
@@ -1047,6 +1063,7 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 		if (!_activated && !TriggerStillHeld(cfg))
 		{
 			HookProbe.W("BeginDrag：复查触发键失败（TriggerStillHeld=false）—— 放弃");
+			_beginSkip = "复查触发键失败";
 			_alt = false;
 			Interlocked.Exchange(ref _triggerHeld, 0);
 			_blockAltUp = false;
@@ -1058,6 +1075,7 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 		if (num == IntPtr.Zero)
 		{
 			HookProbe.W("BeginDrag：WindowFromPoint 返回 0");
+			_beginSkip = "WindowFromPoint(" + pt.X + "," + pt.Y + ")=0";
 			return false;
 		}
 		// hooks.c:1500-1510：Tooltip 窗口会盖住真正的目标，先藏掉再重取。
@@ -1071,6 +1089,7 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 		if (num2 == IntPtr.Zero)
 		{
 			HookProbe.W("BeginDrag：GetAncestor 返回 0");
+			_beginSkip = "GetAncestor(GA_ROOT)=0";
 			return false;
 		}
 		long windowLong = Native.GetWindowLong(num2, Native.GWL_STYLE);
@@ -1095,12 +1114,14 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 				+ " class=" + AppRules.ClassNameOf(num2) + " title=" + AppRules.TitleOf(num2)
 				+ " style=0x" + windowLong.ToString("X") + " ex=0x"
 				+ Native.GetWindowLong(num2, Native.GWL_EXSTYLE).ToString("X"));
+			_beginSkip = "自家浮层/菜单窗口 class=" + AppRules.ClassNameOf(num2);
 			return false;
 		}
 		// 黑名单（进程名 / 窗口标题 | 窗口类名），语义与 hooks.c 的 blacklisted 一致。
 		if (AppRules.IsBlacklisted(cfg, num2))
 		{
 			HookProbe.W("BeginDrag：窗口在黑名单里，跳过 hwnd=0x" + num2.ToString("X"));
+			_beginSkip = "黑名单 class=" + AppRules.ClassNameOf(num2) + " title=" + AppRules.TitleOf(num2);
 			return false;
 		}
 		Native.WINDOWPLACEMENT lpwndpl = new Native.WINDOWPLACEMENT
@@ -1110,11 +1131,13 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 		if (!Native.GetWindowPlacement(num2, ref lpwndpl))
 		{
 			HookProbe.W("BeginDrag：GetWindowPlacement 失败");
+			_beginSkip = "GetWindowPlacement 失败";
 			return false;
 		}
 		if (!Native.GetWindowRect(num2, out var wnd))
 		{
 			HookProbe.W("BeginDrag：GetWindowRect 失败");
+			_beginSkip = "GetWindowRect 失败";
 			return false;
 		}
 		// hooks.c:1560-1570：没有标题栏、又正好铺满整块屏幕的（全屏游戏/播放器）不接管。
@@ -1124,6 +1147,7 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 			if (wnd.Left == rcMonitor.Left && wnd.Top == rcMonitor.Top && wnd.Right == rcMonitor.Right && wnd.Bottom == rcMonitor.Bottom)
 			{
 				HookProbe.W("BeginDrag：无标题栏且铺满显示器 —— 当作全屏程序，不接管。rect=" + wnd + " monitor=" + rcMonitor);
+				_beginSkip = "无标题栏且铺满显示器";
 				return false;
 			}
 		}
