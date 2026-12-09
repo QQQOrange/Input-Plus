@@ -780,6 +780,14 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 
 	public bool OnMouse(int msg, ref Native.MSLLHOOKSTRUCT ms)
 	{
+		/* 「上一次按下为什么没能起手」在**入口**就清掉，而不是只在 BeginDrag 里清。
+		 *
+		 * 因为不是每条路都走到 BeginDrag：没配动作、`_config()` 为 null、事件不是按下、
+		 * 甚至是被别的分支先吞掉 —— 这些情况下 `LastBeginSkipForTest` 会留着上一轮的
+		 * 旧值，断言红的时候就把人往完全错误的分支上引（自检里已经踩过一次：
+		 * 抓点明明归我们自己，却打印出"黑名单"）。
+		 * 这一行只影响诊断取值，不参与任何判断。 */
+		_beginSkip = string.Empty;
 		AppConfig? appConfig = _config();
 		if (appConfig == null)
 		{
@@ -826,6 +834,7 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 				// Block mousedown so AltDrag.exe does not remove cursorwnd.
 				if (down && _action != Actions.CodeNone)
 				{
+					_beginSkip = "手上还有一笔没收尾（_action=" + _action + "）—— 这一下被吞掉，没走起手";
 					return true;
 				}
 				if (down)
@@ -1120,8 +1129,12 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 		// 黑名单（进程名 / 窗口标题 | 窗口类名），语义与 hooks.c 的 blacklisted 一致。
 		if (AppRules.IsBlacklisted(cfg, num2))
 		{
-			HookProbe.W("BeginDrag：窗口在黑名单里，跳过 hwnd=0x" + num2.ToString("X"));
-			_beginSkip = "黑名单 class=" + AppRules.ClassNameOf(num2) + " title=" + AppRules.TitleOf(num2);
+			// 把**命中的那条规则**一起记下来：只写「在黑名单里」的话，
+			// "本来不该命中" 和 "配置里真写了" 在报告里长得一样（v1.7.126 的排查教训，见 AppRules.Describe）。
+			string hit = AppRules.BlacklistHit(cfg, num2);
+			HookProbe.W("BeginDrag：窗口在黑名单里，跳过 hwnd=0x" + num2.ToString("X") + " 命中=" + hit);
+			_beginSkip = "黑名单 class=" + AppRules.ClassNameOf(num2) + " title=" + AppRules.TitleOf(num2)
+				+ " 命中=" + (hit.Length == 0 ? "(取不到规则)" : hit);
 			return false;
 		}
 		Native.WINDOWPLACEMENT lpwndpl = new Native.WINDOWPLACEMENT
