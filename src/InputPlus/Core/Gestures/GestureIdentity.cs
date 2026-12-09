@@ -195,16 +195,55 @@ public static class GestureIdentity
     }
 
     /// <summary>
-    /// 作用域说成人话（日志 / 导入报告用）：全局 / 桌面 / 任务栏 / exe 文件名。
-    /// 特殊目标以前会直接印出 `special:desktop`，那是内部标识，不该见人。
+    /// 作用域说成人话（日志 / 导入报告用）：全局 / 桌面 / 任务栏 / 分组名 / exe 文件名。
+    /// 特殊目标以前会直接印出 `special:desktop`、分组会印 `group:6f1c…`，
+    /// 那是内部标识，不该见人。
     /// </summary>
-    public static string ScopeText(string? appPath)
+    /// <param name="appPath">手势的作用域（<see cref="MouseGesture.AppPath"/>）。</param>
+    /// <param name="targets">
+    /// 目标清单（<see cref="GestureOptions.Targets2"/>）；只有分组作用域用得上 —— 分组名存在
+    /// <see cref="GestureTarget.Name"/> 里，光凭 `group:<guid>` 是猜不出来的。
+    /// 传 null 也能用（印「分组」），日志里那些拿不到设置的路径就不会因为缺名字而报错。
+    /// </param>
+    public static string ScopeText(string? appPath, IEnumerable<GestureTarget>? targets = null)
     {
         string path = (appPath ?? "").Trim();
         if (path.Length == 0) return "全局";
         if (path.Equals(GestureTarget.DesktopId, StringComparison.OrdinalIgnoreCase)) return "桌面";
         if (path.Equals(GestureTarget.TaskbarId, StringComparison.OrdinalIgnoreCase)) return "任务栏";
+
+        /* ★ v1.7.126：分组作用域（WG2 的 Groups 层）。
+         * 以前这里落到最后一行，`Path.GetFileNameWithoutExtension("group:…")`
+         * 会把内部标识原样印出来 —— 导入报告的作用域列就出现一列 "group:6f1c1d2e-…"。
+         * 现在能查到分组名就印名字，查不到（或名字是空的）印「分组」。 */
+        if (path.StartsWith("group:", StringComparison.OrdinalIgnoreCase))
+        {
+            string? name = targets?.FirstOrDefault(t =>
+                t != null && string.Equals(t.Id, path, StringComparison.OrdinalIgnoreCase))?.Name;
+            return string.IsNullOrWhiteSpace(name) ? "分组" : name.Trim();
+        }
+
         return System.IO.Path.GetFileNameWithoutExtension(path);
+    }
+
+    /// <summary>
+    /// 一个分组标识 → 本软件的 `group:` 作用域（v1.7.126）。
+    ///
+    /// 只做一件事，但很要紧：**同一个分组每次导入必须落到同一个 Id**。
+    /// WG2 落盘的是 `Guid`，序列化出来可能是 `{6f1c…}`、`6f1c…`（连字符版）
+    /// 或 `6f1c…`（无连字符版）。原样拼进作用域的话，同一次备份换个写法重导
+    /// 就会多出一层"看着一样、其实不是一个"的分组，手势也跟着重复一倍。
+    /// 所以能解析成 Guid 就统一成 `ToString("D")`（小写、带连字符），解析不了才用去空白原文。
+    ///
+    /// 返回空串 = 这个标识根本不成形（空 / 全空白），调用方应当整块跳过而不是造一个 `group:`。
+    /// </summary>
+    public static string GroupId(string? raw)
+    {
+        string text = (raw ?? "").Trim();
+        if (text.Length == 0) return "";
+        return Guid.TryParse(text, out Guid guid)
+            ? "group:" + guid.ToString("D")
+            : "group:" + text;
     }
 
     /// <summary>把触发方式说成人话（日志 / 提示用）：<c>[全局] 笔画 right ↓</c>。</summary>

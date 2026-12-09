@@ -40,12 +40,71 @@ public static class WGesturesImporter
         if (root.TryGetProperty("General", out var general))
             ReadIntents(general, "", fresh, seen, ref skipped);
 
+        /* ★ v1.7.126：Apps 这一遍顺带把 **Id → exe 全路径** 收下来 ——
+         * 下面的 Groups 只存 Children（一串 Guid），没有这张表就还原不出成员。
+         * 别为了分组再读一遍 JSON：同一份文件读两遍，出错时两份现场还容易对不上。 */
+        var appPaths = new Dictionary<string, string>(StringComparer.Ordinal);
         if (root.TryGetProperty("Apps", out var apps) && apps.ValueKind == JsonValueKind.Array)
         {
             foreach (var app in apps.EnumerateArray())
             {
                 string appPath = Str(app, "Path");
+                string appId = Str(app, "Id");
+                if (appId.Length > 0 && appPath.Trim().Length > 0)
+                {
+                    string key = IdKey(appId);
+                    if (key.Length > 0) appPaths[key] = appPath.Trim();
+                }
                 ReadIntents(app, appPath, fresh, seen, ref skipped);
+            }
+        }
+
+        /* ★ v1.7.126：Groups（分组层）—— WG2 设置根的第 2 个集合（`A/Q.cs:169-426`）。
+         *
+         * 分组的本意是「一组程序共用一套手势」，不是"给组另存一份手势"。WG2 把成员
+         * 记成 `RxSet<Guid> Children`（只存 App/Special 的 Id，`A/R.cs:78-110`），
+         * 于是这里必须先把 Children 还原成 exe 全路径，落成运行期认识的
+         * `group:<guid>` 作用域 + 一条 `Members` 非空的 <see cref="GestureTarget"/>。
+         *
+         * 为什么 Members 为空就必须整块跳过（同 v1.7.125 处理认不出的特殊目标那条原则）：
+         * 运行期 `GestureService.AppMatches` 的 `group:` 分支是
+         * `if (group?.Members == null || group.Members.Count == 0) return false;` ——
+         * 空目标在运行期**恒 false**，是一条永远不响的死条目。导进来只会让用户以为
+         * "这组手势明明配了却不生效"，比明确告诉用户"这几条没导"难查得多。 */
+        if (root.TryGetProperty("Groups", out var groups) && groups.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var group in groups.EnumerateArray())
+            {
+                string scope = GestureIdentity.GroupId(Str(group, "Id"));
+                if (scope.Length == 0)
+                {
+                    skipped += IntentCount(group);
+                    continue;
+                }
+
+                var members = new List<string>();
+                var memberSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (group.TryGetProperty("Children", out var children) && children.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var child in children.EnumerateArray())
+                    {
+                        if (child.ValueKind != JsonValueKind.String) continue;
+                        string key = IdKey(child.GetString() ?? "");
+                        if (key.Length == 0) continue;
+                        // 查不到的 Id = 已经被删掉的 App（WG2 自己加载时也会清这种孤儿），丢掉就好。
+                        if (!appPaths.TryGetValue(key, out string? member)) continue;
+                        if (memberSet.Add(member)) members.Add(member);
+                    }
+                }
+
+                if (members.Count == 0)
+                {
+                    skipped += IntentCount(group);
+                    continue;
+                }
+
+                EnsureGroupTarget(settings, scope, Str(group, "Name"), members);
+                ReadIntents(group, scope, fresh, seen, ref skipped);
             }
         }
 
@@ -53,7 +112,8 @@ public static class WGesturesImporter
          *
          * WG2 的设置根是**四个**集合：General / Groups / Apps / **Specials**
          * （`A/Q.cs:190-231`，`Specials` 的元素类型是 `a.s`，Level 10000）。
-         * 这里以前只读前两个和 Apps，于是用户在 WG2 里配在桌面、任务栏上的手势
+         * 这里以前只读 General 和 Apps（v1.7.126 补上了 Groups，见上面那一大段），
+         * 于是用户在 WG2 里配在桌面、任务栏上的手势
          * **导进来一条都没有** —— 而 v1.7.124 已经把运行期对齐到认 `special:*`，
          * 设置页那两栏也早就有（`GestureTarget.DesktopId/TaskbarId`）。
          * 结果是功能看着做了、实际永远空着：WG2 默认配置里本来就有一个桌面目标
@@ -126,6 +186,58 @@ public static class WGesturesImporter
            && intents.ValueKind == JsonValueKind.Array
             ? intents.GetArrayLength()
             : 0;
+
+    /// <summary>
+    /// WG2 里一个 Guid（App 的 Id / Groups.Children 的一项）→ 查表用的键（v1.7.126）。
+    ///
+    /// 必须归一化：同一个 Guid 在 JSON 里可能是 `{6f1c…}`、`6f1c…` 或 `6f1c…`（无连字符），
+    /// 原样当键会让 `Children` 明明指着某个 App 却"查不到"，那一组就白导了。
+    /// 解析不了就退回去空白原文 —— 至少同一种写法两次导入能对上。
+    /// 返回空串 = 这个值根本不成形，调用方丢掉它。
+    /// </summary>
+    private static string IdKey(string raw)
+    {
+        string text = (raw ?? "").Trim();
+        if (text.Length == 0) return "";
+        return Guid.TryParse(text, out Guid guid)
+            ? guid.ToString("D")
+            : text.ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// 把一个分组落成运行期的目标（v1.7.126）。
+    ///
+    /// 两条规矩写在前面：
+    ///   ① **幂等**：同一个 `group:<guid>` 只该有一条 <see cref="GestureTarget"/>。
+    ///      WG2 的备份可以连着导两次，第二次不能再长出一条来；
+    ///   ② **不冲掉用户的改动**：已经存在这一条时只补缺失的成员 ——
+    ///      名字是用户可能在设置页改过的东西，绝不能拿文件里的旧名字盖回去。
+    /// </summary>
+    private static void EnsureGroupTarget(AppSettings settings, string scope, string name, List<string> members)
+    {
+        settings.GestureOptions ??= new GestureOptions();
+        var targets = settings.GestureOptions.Targets2();
+
+        GestureTarget? target = targets.FirstOrDefault(t =>
+            t != null && string.Equals(t.Id, scope, StringComparison.OrdinalIgnoreCase));
+        if (target == null)
+        {
+            targets.Add(new GestureTarget
+            {
+                Id = scope,
+                Name = string.IsNullOrWhiteSpace(name) ? "分组" : name.Trim(),
+                Members = new List<string>(members),
+            });
+            return;
+        }
+
+        target.Members ??= new List<string>();
+        var have = new HashSet<string>(target.Members, StringComparer.OrdinalIgnoreCase);
+        foreach (string member in members)
+        {
+            if (have.Add(member)) target.Members.Add(member);
+        }
+    }
 
     /// <summary>一条 WGestures intent → 一条手势；翻译不了返回 null。</summary>
     private static MouseGesture? Parse(JsonElement intent, string appPath)

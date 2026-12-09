@@ -114,7 +114,49 @@ public static partial class SelfTest
               }
             ]
           },
-          "Apps": [],
+          "Apps": [
+            {
+              "Id": "A1B2C3D4-1111-2222-3333-444455556666",
+              "Name": "记事本",
+              "Path": "C:\\Windows\\System32\\notepad.exe",
+              "Intents": []
+            }
+          ],
+          "Groups": [
+            {
+              "Id": "{6F1C1D2E-3A4B-4C5D-8E9F-0A1B2C3D4E5F}",
+              "Name": "办公",
+              "Children": [
+                "{a1b2c3d4-1111-2222-3333-444455556666}",
+                "{DEADBEEF-0000-0000-0000-000000000000}"
+              ],
+              "Intents": [
+                {
+                  "Name": "分组复制",
+                  "Gesture": [
+                    { "$type": "KeyDown", "Key": "MOUSE:1" },
+                    { "$type": "Stroke", "P": [ 700, 200, 900, 200 ] }
+                  ],
+                  "Command": { "$type": "SendKeys", "Keys": "^c" }
+                }
+              ]
+            },
+            {
+              "Id": "{7A2B3C4D-5E6F-4A5B-9C8D-1E2F3A4B5C6D}",
+              "Name": "坏分组",
+              "Children": [ "{00000000-0000-0000-0000-0000000000AA}" ],
+              "Intents": [
+                {
+                  "Name": "坏分组手势",
+                  "Gesture": [
+                    { "$type": "KeyDown", "Key": "MOUSE:1" },
+                    { "$type": "Stroke", "P": [ 200, 600, 400, 600 ] }
+                  ],
+                  "Command": { "$type": "SendKeys", "Keys": "^x" }
+                }
+              ]
+            }
+          ],
           "Specials": [
             {
               "$type": "WinDesktopTarget",
@@ -179,8 +221,13 @@ public static partial class SelfTest
         /* ★ v1.7.125：期望从 3/2 变成 **5/3** —— 夹具里多了 Specials 三块：
          * 桌面、任务栏各一条（都该导进来），外加一块认不出的特殊目标（该整块跳过）。
          * 这三条一起钉住"特殊目标这一层不能丢、也不能降级成全局"。 */
-        CheckEqual("导入五条（笔画/角落/零笔画组合/桌面/任务栏）、跳过三条（纯单击、脚本、认不出的特殊目标）",
-            $"{imported}/{skipped}", "5/3");
+        /* ★ v1.7.126：期望从 5/3 变成 **6/4** —— 夹具里多了 Groups 两块：
+         *   · 「办公」组：Children 指着一个真实存在的 App（记事本）+ 一个查不到的 Guid，
+         *     组里一条手势「分组复制」→ 导进来 1 条（成员查不到的那个直接丢掉）；
+         *   · 「坏分组」：Children 全是查不到的 App → Members 为空，整块跳过并计数 1 条。
+         * 一起钉住"分组层不能丢、也不能落成空目标/全局"这两件事。 */
+        CheckEqual("导入六条（笔画/角落/零笔画组合/桌面/任务栏/分组）、跳过四条（纯单击、脚本、认不出的特殊目标、坏分组）",
+            $"{imported}/{skipped}", "6/4");
         /* 动作 5.13 起统一走「自定义按键」：参数是 CustomKeySpec 的 JSON，
          * 键序本身放在 Key 里 —— 断言要看 Key，不能再看旧动作 ID 和裸串。 */
         Check("粘贴导入成笔画 + customKey",
@@ -223,6 +270,51 @@ public static partial class SelfTest
             !settings.Gestures.Any(g => g.Name == "认不出的特殊目标")
             && !settings.Gestures.Any(g => string.IsNullOrWhiteSpace(g.AppPath) && g.Name.Contains("开始菜单")));
 
+        /* ★ v1.7.126：Groups（分组层）—— WG2 设置根的第 2 个集合（`A/Q.cs:169-426`）。
+         *
+         * 分组的本意是"一组程序共用一套手势"，WG2 把成员记成 `RxSet<Guid> Children`
+         * （只存 App 的 Id，`A/R.cs:78-110`）。所以导入必须落成**两半**，缺一半这一层就是白导：
+         *   ① 手势的作用域写成 `group:<guid>`（可被去重、排序、界面认出来）；
+         *   ② 目标清单里真有一条 Id 相同、**Members 非空**的 GestureTarget ——
+         *      运行期 `GestureService.AppMatches` 的 `group:` 分支是
+         *      `if (group?.Members == null || group.Members.Count == 0) return false;`，
+         *      没有目标 / 成员为空 = 这条手势**永远不响**，
+         *      用户看到的就是"导进来了，按下去没反应"。
+         *
+         * 上面那条 6/4 里的 +1 就是「分组复制」；它只证明"条数对"，下面这四条才证明"能用"。 */
+        string groupScope = GestureIdentity.GroupId("{6F1C1D2E-3A4B-4C5D-8E9F-0A1B2C3D4E5F}");
+        const string groupMember = @"C:\Windows\System32\notepad.exe";
+
+        var impGroupGesture = settings.Gestures.Find(g => g.Name == "分组复制");
+        Check("分组里的手势导成 group:<guid>（Guid 统一成小写连字符写法）",
+            impGroupGesture is { Kind: "stroke" } && impGroupGesture.AppPath == groupScope,
+            impGroupGesture == null ? "缺失" : "app=" + impGroupGesture.AppPath + " 期望=" + groupScope);
+
+        var impGroupTarget = settings.GestureOptions.Targets2().FirstOrDefault(t =>
+            t != null && string.Equals(t.Id, groupScope, StringComparison.OrdinalIgnoreCase));
+        Check("分组落成了真的目标：Id 对得上，Members 含组里那台程序的 exe 全路径（空 Members 在运行期恒不触发）",
+            impGroupTarget != null
+            && impGroupTarget.Members != null
+            && impGroupTarget.Members.Contains(groupMember, StringComparer.OrdinalIgnoreCase),
+            impGroupTarget == null
+                ? "目标缺失"
+                : "Members=" + string.Join(",", impGroupTarget.Members ?? new List<string>()));
+
+        Check("分组名能说成人话（导入报告的作用域列印「办公」，不是 group:6f1c…）",
+            GestureIdentity.ScopeText(groupScope, settings.GestureOptions.Targets2()) == "办公",
+            GestureIdentity.ScopeText(groupScope, settings.GestureOptions.Targets2()));
+
+        /* 坏分组：Children 全是查不到的 App（WG2 自己也这么清孤儿，`Q.cs:259-277`）——
+         * Members 为空 → 整块跳过、**绝不**建一条空目标，更**绝不**退回全局导。
+         * 降级成全局的后果是"只在这组程序里生效"变成"到处乱响"，比少导几条难查得多。 */
+        string badScope = GestureIdentity.GroupId("{7A2B3C4D-5E6F-4A5B-9C8D-1E2F3A4B5C6D}");
+        Check("坏分组（Children 全查不到）整块跳过：不建手势（更不降级成全局），也不建空目标",
+            !settings.Gestures.Any(g => g.Name == "坏分组手势")
+            && !settings.Gestures.Any(g => string.Equals(g.AppPath, badScope, StringComparison.OrdinalIgnoreCase))
+            && settings.GestureOptions.Targets2().All(t =>
+                !string.Equals(t?.Id, badScope, StringComparison.OrdinalIgnoreCase)),
+            "手势数=" + settings.Gestures.Count);
+
         /* 特殊目标必须和全局**分开**去重：同形笔画在桌面那层和全局是两条手势，
          * 签名里没有 AppPath 就会被合并掉一条（用户看到的就是"导进来少一条"）。 */
         Check("同形手势在不同作用域不算重复",
@@ -231,6 +323,19 @@ public static partial class SelfTest
 
         var again = WGesturesImporter.ImportFile(path, settings);
         CheckEqual("重复导入不产生重复手势", again.Imported, 0);
+        /* 分组目标同样要幂等：WG2 的备份用户可能连着导两次，
+         * 第二次不能再长出一条同名目标、也不能把同一个成员塞两遍
+         * （Members 里重复项不会导致误判，但会让设置页那一栏看着像出了 bug）。 */
+        Check("重复导入不重复建分组目标、也不重复塞成员",
+            settings.GestureOptions.Targets2()
+                    .Count(t => string.Equals(t?.Id, groupScope, StringComparison.OrdinalIgnoreCase)) == 1
+            && (impGroupTarget?.Members ?? new List<string>())
+                    .Count(m => string.Equals(m, groupMember, StringComparison.OrdinalIgnoreCase)) == 1,
+            "目标数=" + settings.GestureOptions.Targets2()
+                .Count(t => string.Equals(t?.Id, groupScope, StringComparison.OrdinalIgnoreCase))
+            + " 成员数=" + (impGroupTarget?.Members?.Count ?? -1));
+        /* 重复导入时跳过数照算（跳过计数是"这份文件里有几条翻不出来"，与去重无关）。 */
+        CheckEqual("重复导入时跳过数照样是四条", again.Skipped, 4);
         try { File.Delete(path); } catch { /* 临时文件删不掉不影响结论 */ }
 
         // ---- 应用手势优先于全局手势 ----

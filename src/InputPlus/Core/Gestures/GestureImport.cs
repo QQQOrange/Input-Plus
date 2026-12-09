@@ -67,7 +67,7 @@ internal static class GestureImport
             }
 
             var (imported, skipped) = WGesturesImporter.ImportFile(json, settings);
-            sb.AppendLine($"导入：{imported} 条；跳过：{skipped} 条（翻译不了的动作类型）");
+            sb.AppendLine($"导入：{imported} 条；跳过：{skipped} 条（翻译不了的动作，或分组的成员一个都还原不出来）");
 
             /* ★ v1.7.115：外观/时序偏好也要搬。
              *
@@ -151,9 +151,14 @@ internal static class GestureImport
 
             sb.AppendLine();
             sb.AppendLine("== 导入结果 ==");
+            /* 作用域列要把分组印成**分组名**（v1.7.126）：分组名存在目标清单里，
+             * 光凭 `group:<guid>` 拿不到，所以这里把一份目标清单递进去。
+             * 递不进去的话这一列会退化成「分组」，等于告诉用户"有一条分组手势"
+             * 却不说清是哪一组 —— 而用户手上往往有好几个组。 */
+            var scopeTargets = settings.GestureOptions?.Targets2();
             foreach (var g in settings.Gestures)
             {
-                string where = GestureIdentity.ScopeText(g.AppPath);
+                string where = GestureIdentity.ScopeText(g.AppPath, scopeTargets);
                 string trigger = g.Kind switch
                 {
                     "stroke" => $"笔画 {g.Button}{(string.IsNullOrEmpty(g.Chord) ? "" : "+" + g.Chord)} {g.Pattern}",
