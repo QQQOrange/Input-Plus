@@ -100,6 +100,20 @@ public sealed partial class GestureService : IDisposable
     private int _vk;
     private bool _active;
     private string _appPath = "";
+    /// <summary>
+    /// 按下那一刻指针是不是压在「特殊目标」上（桌面 / 任务栏）。
+    ///
+    /// 和 <see cref="_appPath"/> 一样是**按下一拍定死**的：识别在后台线程跑、
+    /// 结算在抬起那一拍，两次都重新问一次"指针在哪"会和状态机赛跑
+    /// （用户按下之后手一抬，指针已经挪走了）。
+    ///
+    /// WGestures 2 的目标树里这两项是独立一层（`a.s`，Level 10000）：
+    /// 指针在桌面上时，`explorer.exe` 的应用程序手势和「桌面」的手势**同时在候选里**，
+    /// 谁赢由 Level 决定 —— 所以这里不能像 <see cref="ResolveTarget"/> 那样
+    /// "看到壳窗口就退回前台程序"，那会把桌面那一层整个抹掉。
+    /// </summary>
+    private bool _specialDesktop;
+    private bool _specialTaskbar;
     private MouseGesture? _cornerCandidate;
     /// <summary>
     /// 这一笔是否已经因为「离开角落」结算过了（v1.7.120）。
@@ -1455,6 +1469,8 @@ public sealed partial class GestureService : IDisposable
              * 完全不吞、原样交给系统。判定顺序见 GestureTriggerMap.Allows：
              * 特殊目标（任务栏→桌面）→ 应用程序 → 所属分组 → 全局。 */
             var specials = SpecialTargetsAt();
+            _specialDesktop = specials.Desktop;
+            _specialTaskbar = specials.Taskbar;
             var triggers = new GestureTriggerMap(opts);
             if (triggers.IsBlocked(app, specials.Desktop, specials.Taskbar)) { AttachDiag("  -> triggers.IsBlocked"); return false; }
             string triggerKey = TriggerKeyOf(vk, cornerAt);
@@ -1480,9 +1496,9 @@ public sealed partial class GestureService : IDisposable
              * 位置用无状态的判定（不动状态机）。 */
             int zoneNow = ZoneAt(px, py);
             string buttonNow = GestureButtons.FromVk(vk);
-            var candidates = Candidates(settings, vk, app, includeWheel: false)
+            var candidates = Candidates(settings, vk, app, includeWheel: false, specials.Desktop, specials.Taskbar)
                 .Where(g => g.Kind == "tap"
-                    ? TapCandidate(g, buttonNow, zoneNow, app, opts)
+                    ? TapCandidate(g, buttonNow, zoneNow, app, opts, specials.Desktop, specials.Taskbar)
                     : CanStart(g, opts, cornerForStart) || (edgeDoubleTap && g.Kind == "corner"))
                 .ToList();
             if (candidates.Count == 0)
@@ -1658,7 +1674,8 @@ public sealed partial class GestureService : IDisposable
          * 同一个位置上真正该响的热角反而不会响。 */
         int zone = ZoneAt(px, py);
 
-        var hit = settings.Gestures.FirstOrDefault(g => TapMatches(g, button, zone, app, opts));
+        var hit = settings.Gestures.FirstOrDefault(
+            g => TapMatches(g, button, zone, app, opts, _specialDesktop, _specialTaskbar));
 
         if (hit == null) return false;
 
@@ -1699,7 +1716,8 @@ public sealed partial class GestureService : IDisposable
     /// 纯函数 —— 真跑起来要输入钩子，自检里只能靠它验矩阵。
     /// </summary>
     /// <param name="zone">此刻指针的边角掩码（<see cref="ZoneAt"/> 或 <see cref="Wg2EdgeTrack.ZoneOf"/>）。</param>
-    internal static bool TapMatches(MouseGesture g, string button, int zone, string app, GestureOptions opts)
+    internal static bool TapMatches(MouseGesture g, string button, int zone, string app, GestureOptions opts,
+        bool desktop = false, bool taskbar = false)
     {
         if (g is not { Enabled: true } || g.Kind != "tap") return false;
         if (!string.Equals(g.Button, button, StringComparison.OrdinalIgnoreCase)) return false;
@@ -1713,7 +1731,7 @@ public sealed partial class GestureService : IDisposable
          * 于是「贴左边缘」在左上角附近也会触发（WG2 就是这么判的，见 MaskOfEdge）。 */
         if (g.Edge != 0 && (zone & Wg2EdgeTrack.MaskOfEdge(g.Edge)) == 0) return false;
         if (g.Corner != 0 && Wg2EdgeTrack.MaskCorner(zone) != g.Corner) return false;
-        return AppMatches(g, app, opts);
+        return AppMatches(g, app, opts, desktop, taskbar);
     }
 
     /// <summary>
@@ -1727,12 +1745,13 @@ public sealed partial class GestureService : IDisposable
     /// 其余一律不进候选 —— 位置不对的贴边按键放进候选，会让每一次普通中键都走
     /// "吞掉 → 注入补发"，而在提权窗口里补发会被 UIPI 丢掉，用户看到的就是"中键没反应"。
     /// </summary>
-    internal static bool TapCandidate(MouseGesture g, string button, int zone, string app, GestureOptions opts)
+    internal static bool TapCandidate(MouseGesture g, string button, int zone, string app, GestureOptions opts,
+        bool desktop = false, bool taskbar = false)
     {
         if (g is not { Enabled: true } || g.Kind != "tap") return false;
         if (!string.Equals(g.Button, button, StringComparison.OrdinalIgnoreCase)) return false;
-        if (TapMatches(g, button, zone, app, opts)) return true;
-        return g.Chord.Length != 0 && TapChordMatches(g, button, g.Chord, zone, app, opts);
+        if (TapMatches(g, button, zone, app, opts, desktop, taskbar)) return true;
+        return g.Chord.Length != 0 && TapChordMatches(g, button, g.Chord, zone, app, opts, desktop, taskbar);
     }
 
     /// <summary>
@@ -1740,7 +1759,8 @@ public sealed partial class GestureService : IDisposable
     /// 位置约束可以是 0（「新建 = 右键 + 左键」就没有位置）。纯函数。
     /// </summary>
     internal static bool TapChordMatches(
-        MouseGesture g, string button, string chord, int zone, string app, GestureOptions opts)
+        MouseGesture g, string button, string chord, int zone, string app, GestureOptions opts,
+        bool desktop = false, bool taskbar = false)
     {
         if (g is not { Enabled: true } || g.Kind != "tap") return false;
         if (!string.Equals(g.Button, button, StringComparison.OrdinalIgnoreCase)) return false;
@@ -1748,7 +1768,7 @@ public sealed partial class GestureService : IDisposable
         if (g.HasSteps) return false;
         if (g.Edge != 0 && (zone & Wg2EdgeTrack.MaskOfEdge(g.Edge)) == 0) return false;
         if (g.Corner != 0 && Wg2EdgeTrack.MaskCorner(zone) != g.Corner) return false;
-        return AppMatches(g, app, opts);
+        return AppMatches(g, app, opts, desktop, taskbar);
     }
 
     /// <summary>
@@ -1774,7 +1794,7 @@ public sealed partial class GestureService : IDisposable
         int zone = ZoneAt(cx, cy);
 
         var hit = settings.Gestures.FirstOrDefault(
-            g => TapChordMatches(g, button, chordName, zone, app, opts));
+            g => TapChordMatches(g, button, chordName, zone, app, opts, _specialDesktop, _specialTaskbar));
 
         if (hit == null) return false;
 
@@ -1819,7 +1839,7 @@ public sealed partial class GestureService : IDisposable
         if (GestureMath.Extent(drawn) < opts.ActivationDistance)
             return TryTapChord(settings, primaryVk, chordVk, opts);
 
-        var sameKey = Candidates(settings, primaryVk, app, includeWheel: false, includeChords: true)
+        var sameKey = Candidates(settings, primaryVk, app, includeWheel: false, _specialDesktop, _specialTaskbar, includeChords: true)
             .Where(g => string.Equals(g.Chord, chordName, StringComparison.OrdinalIgnoreCase))
             .ToList();
         if (sameKey.Count == 0) return false;
@@ -1895,7 +1915,7 @@ public sealed partial class GestureService : IDisposable
     /// </summary>
     private bool HasChordTwin(AppSettings settings, int vk, string app, List<GestureMath.Pt> points, GestureOptions opts)
     {
-        var twins = Candidates(settings, vk, app, includeWheel: false, includeChords: true)
+        var twins = Candidates(settings, vk, app, includeWheel: false, _specialDesktop, _specialTaskbar, includeChords: true)
             .Where(WaitChordFor)
             .ToList();
         if (twins.Count == 0) return false;
@@ -1995,7 +2015,7 @@ public sealed partial class GestureService : IDisposable
 
         var settings = Settings();
         var opts = settings.GestureOptions;
-        var chordCandidates = Candidates(settings, primary, app, includeWheel: false, includeChords: true)
+        var chordCandidates = Candidates(settings, primary, app, includeWheel: false, _specialDesktop, _specialTaskbar, includeChords: true)
             .Where(g => string.Equals(g.Chord, chordName, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
@@ -2179,7 +2199,7 @@ public sealed partial class GestureService : IDisposable
 
             var hit = settings.Gestures.FirstOrDefault(g =>
                 g.Enabled && g.Kind == "wheel" && g.Wheel == wheel &&
-                GestureButtons.ToVk(g.Button) == vk && AppMatches(g, activeApp, settings.GestureOptions));
+                GestureButtons.ToVk(g.Button) == vk && AppMatches(g, activeApp, settings.GestureOptions, _specialDesktop, _specialTaskbar));
 
             if (hit == null) return false;
 
@@ -2203,7 +2223,7 @@ public sealed partial class GestureService : IDisposable
                 g.Enabled && g.Kind == "wheel" && g.Wheel == wheel &&
                 string.IsNullOrWhiteSpace(g.Button) &&
                 (g.Corner == 0 || g.Corner == corner) &&
-                AppMatches(g, app, settings.GestureOptions));
+                AppMatches(g, app, settings.GestureOptions, _specialDesktop, _specialTaskbar));
 
             if (cornerHit != null)
             {
@@ -2224,7 +2244,7 @@ public sealed partial class GestureService : IDisposable
         {
             var edgeHit = settings.Gestures.FirstOrDefault(g =>
                 g.Enabled && g.Kind == "edgewheel" && g.Edge == edge && g.Wheel == wheel &&
-                AppMatches(g, app, settings.GestureOptions));
+                AppMatches(g, app, settings.GestureOptions, _specialDesktop, _specialTaskbar));
 
             if (edgeHit != null)
             {
@@ -2243,7 +2263,7 @@ public sealed partial class GestureService : IDisposable
 
             var held = settings.Gestures.FirstOrDefault(g =>
                 g.Enabled && g.Kind == "wheel" && g.Wheel == wheel &&
-                GestureButtons.ToVk(g.Button) == buttonVk && AppMatches(g, app, settings.GestureOptions));
+                GestureButtons.ToVk(g.Button) == buttonVk && AppMatches(g, app, settings.GestureOptions, _specialDesktop, _specialTaskbar));
 
             if (held == null) continue;
 
@@ -2610,18 +2630,31 @@ public sealed partial class GestureService : IDisposable
     /* ── G4：把系统攒下的、被驱动合并掉的轨迹点补回来（2026-12-03）─────────
      *
      * 对照 WGestures 2：`A/D.cs:169-186` 在钩子回调里调 `GetMouseMovePointsEx`，
-     * 一次取最多 64 点、按 32px 过滤。它解决的是：1000Hz 鼠标在系统里被合并成
-     * 一次 `WM_MOUSEMOVE` 时，钩子只能看到"起点→终点"一跳，中间那些点从来没出现过。
+     * 一次取最多 64 点（`A_f8` 缓冲、`F.A(..., 64)` 是请求条数）。它解决的是：
+     * 1000Hz 鼠标在系统里被合并成一次 `WM_MOUSEMOVE` 时，钩子只能看到
+     * "起点→终点"一跳，中间那些点从来没出现过。
      *
-     * 这里只在一跳特别大（> 80px）时才去问一次，并且只接受**落在这一跳直线附近**的点
-     * （`|prev→p| + |p→cur| <= |prev→cur| * 1.15 + 8`）：
-     *   · 合并点本来就在那条直线上，这条判据不会误杀；
-     *   · 系统缓冲里更早的、属于上一段轨迹的点会被它挡掉 —— 那种点混进来会把形状带歪，
-     *     比少几个点严重得多。
-     * 一次最多补 8 个，够还原一段快甩的弧度。 */
+     * **v1.7.124 照上游补了三条判据**（其余两处差异是有意的，见下）：
+     *   ① `dwExtraInfo == IntPtr.Zero`（上游 `:176` 的 `mOUSEMOVEPOINT.dwExtraInfo == IntPtr.Zero`）
+     *      —— 只收真实硬件动出来的点，`SendInput` 注入的移动不算用户画的；
+     *   ② 请求条数 64（上游同值）；
+     *   ③ **锚点匹配**（上游 `:181-185`）：先在缓冲里找到"当前这一跳"在哪个位置，
+     *      只收比它**更老**的点。以前我们默认"缓冲第 0 个就是当前点"直接跳过，
+     *      系统一旦多推了一两个点进来，就会把"未来"的点当成"这一跳之间"的点塞进轨迹，
+     *      形状被拧一下 —— 这正是"偶尔一笔认不出"的来源之一。
+     *
+     * 有意不跟上游的两处：
+     *   · 触发条件：上游在**一笔的第一次移动**时问一次；我们在一跳 > 80px 且
+     *     距上次 > 50ms 时问。因为我们的采样环（`_moveRing`）已经把起笔那段全覆盖了，
+     *     照上游只在起笔问，等于对"一笔中间的合并跳"完全不补；
+     *   · 32px 栅格：上游要求相邻补点至少隔 32px 才收。我们的引擎按弧长积分算 `(s, θ)`，
+     *     32px 的栅格会把快甩的弧度拉直。所以这里只保留"落在这一跳直线上"这条判据
+     *     （`|prev→p| + |p→cur| <= |prev→cur| * 1.15 + 8`），它挡的是**别的**东西：
+     *     系统缓冲里属于上一段轨迹的点。 */
+    private const int BackfillCap = 64;
     private int _lastPushX, _lastPushY;
     private long _lastBackfillAt;
-    private readonly NativeMethods.MOUSEMOVEPOINT[] _backfillBuf = new NativeMethods.MOUSEMOVEPOINT[16];
+    private readonly NativeMethods.MOUSEMOVEPOINT[] _backfillBuf = new NativeMethods.MOUSEMOVEPOINT[BackfillCap];
 
     private void BackfillAndPush(int x, int y)
     {
@@ -2652,23 +2685,76 @@ public sealed partial class GestureService : IDisposable
                 NativeMethods.GMMP_USE_DISPLAY_POINTS);
             if (n <= 1) return;
 
-            double total = Math.Sqrt((double)((long)(x - px) * (x - px) + (long)(y - py) * (y - py)));
-            if (total <= 0) return;
-
-            /* 缓冲是**倒序**（[0] 最新）。从最老的开始走，跳过最新那个（就是当前点）。 */
-            int added = 0;
-            for (int i = n - 1; i >= 1 && added < 8; i--)
-            {
-                int bx = _backfillBuf[i].X, by = _backfillBuf[i].Y;
-                double a = Math.Sqrt((double)((long)(bx - px) * (bx - px) + (long)(by - py) * (by - py)));
-                double b = Math.Sqrt((double)((long)(x - bx) * (x - bx) + (long)(y - by) * (y - by)));
-                if (a + b > total * 1.15 + 8) continue;      // 不在这一跳上：丢掉
-                if (a < 3) continue;                          // 和上一个点重合：丢掉
-                PushMoveSample(bx, by);
-                added++;
-            }
+            foreach (var p in SelectBackfill(_backfillBuf, n, px, py, x, y))
+                PushMoveSample(p.X, p.Y);
         }
         catch { /* 补点是纯增益，取不到就当没这回事 */ }
+    }
+
+    /// <summary>
+    /// 自检用：拿真 API 走一遍补点的取点路径（取不到就返回 0），不改任何运行状态。
+    /// `GetMouseMovePointsEx` 在无输入时返回 1 或 0，两条都安全 —— 这里只验"不抛"。
+    /// </summary>
+    internal static int BackfillProbeForTest(int px, int py, int x, int y)
+    {
+        try
+        {
+            var seed = new NativeMethods.MOUSEMOVEPOINT { X = x, Y = y, Time = 0, ExtraInfo = IntPtr.Zero };
+            var buf = new NativeMethods.MOUSEMOVEPOINT[BackfillCap];
+            int n = NativeMethods.GetMouseMovePointsEx(
+                (uint)Marshal.SizeOf<NativeMethods.MOUSEMOVEPOINT>(),
+                ref seed, buf, buf.Length,
+                NativeMethods.GMMP_USE_DISPLAY_POINTS);
+            if (n <= 1) return 0;
+            return SelectBackfill(buf, Math.Min(n, buf.Length), px, py, x, y).Count;
+        }
+        catch { return 0; }
+    }
+
+    /// <summary>
+    /// 从 `GetMouseMovePointsEx` 的缓冲里挑出"这一跳之间"的点，**按时间从老到新**。
+    ///
+    /// 抽成纯函数是为了自检：这一段以前只有跑真鼠标才验得出来，改了三条判据
+    /// 却一条断言都没有（"注入的点被收进来"和"未来点被收进来"两种错都是偶发的）。
+    ///
+    /// 缓冲是**倒序**：`[0]` 最新，`[n-1]` 最老。
+    /// 步骤照上游 `A/D.cs:181-185`：
+    /// <list type="number">
+    /// <item>先找锚点 = 与当前这一跳坐标相同的那个（最新的一处）；找不到就一个都不收 ——
+    ///       缓冲里没有当前点，说明这一跳和缓冲已经错位了，宁可不补；</item>
+    /// <item>只收**比锚点更老**的点（下标更大），锚点自己已经在上一次 push 里进环了；</item>
+    /// <item>只收 `ExtraInfo == 0` 的点（注入的移动不算用户画的）；</item>
+    /// <item>只收落在 `prev→cur` 这条直线附近的点，且不和上一个点重合。</item>
+    /// </list>
+    /// </summary>
+    internal static List<(int X, int Y)> SelectBackfill(
+        NativeMethods.MOUSEMOVEPOINT[] buf, int n, int px, int py, int x, int y, int cap = BackfillCap)
+    {
+        var result = new List<(int X, int Y)>();
+        if (buf == null || n <= 1) return result;
+
+        int anchor = -1;
+        for (int i = 0; i < n; i++)
+        {
+            if (buf[i].X == x && buf[i].Y == y) { anchor = i; break; }
+        }
+        if (anchor < 0) return result;
+
+        double total = Math.Sqrt((double)((long)(x - px) * (x - px) + (long)(y - py) * (y - py)));
+        if (total <= 0) return result;
+
+        /* 从最老的往新的走（下标 n-1 → anchor+1），补进环里就是时间顺序。 */
+        for (int i = n - 1; i > anchor && result.Count < Math.Max(0, cap); i--)
+        {
+            if (buf[i].ExtraInfo != IntPtr.Zero) continue;    // 注入的点：不收
+            int bx = buf[i].X, by = buf[i].Y;
+            double a = Math.Sqrt((double)((long)(bx - px) * (bx - px) + (long)(by - py) * (by - py)));
+            double b = Math.Sqrt((double)((long)(x - bx) * (x - bx) + (long)(y - by) * (y - by)));
+            if (a + b > total * 1.15 + 8) continue;           // 不在这一跳上：丢掉
+            if (a < 3) continue;                              // 和上一个点重合：丢掉
+            result.Add((bx, by));
+        }
+        return result;
     }
 
     /// <summary>
@@ -2789,7 +2875,7 @@ public sealed partial class GestureService : IDisposable
         var hit = settings.Gestures.FirstOrDefault(g =>
             g.Enabled && g.Kind == "hotcorner" &&
             (g.Corner == 0 || g.Corner == corner) &&
-            AppMatches(g, app, settings.GestureOptions));
+            AppMatches(g, app, settings.GestureOptions, _specialDesktop, _specialTaskbar));
 
         if (hit == null) return zone;
 
@@ -3539,6 +3625,8 @@ public sealed partial class GestureService : IDisposable
         /* 起手掩码在**界面线程**上算好再投出去：`_startZoneOverride` 是可变字段，
          * 后台线程自己读会和"下一笔已经起手"赛跑。 */
         int startMask = _startZoneOverride != 0 ? _startZoneOverride : StartZoneMask(points);
+        /* 特殊目标同理：按下那一拍定死，别让后台线程再问一次"指针在哪"。 */
+        bool desktop = _specialDesktop, taskbar = _specialTaskbar;
         System.Threading.ThreadPool.UnsafeQueueUserWorkItem(_ =>
         {
             MouseGesture? preview = null;
@@ -3548,8 +3636,8 @@ public sealed partial class GestureService : IDisposable
             {
                 if (GestureMath.Extent(points) >= opts.MinMove)
                 {
-                    preview = PickStroke(settings, vk, app, points, opts, startMask).Hit;
-                    var (ih, isc) = MatchImmediate(settings, vk, app, points, opts);
+                    preview = PickStroke(settings, vk, app, points, opts, startMask, desktop, taskbar).Hit;
+                    var (ih, isc) = MatchImmediate(settings, vk, app, points, opts, desktop, taskbar);
                     if (ih != null) { immediate = ih; score = isc; }
                 }
             }
@@ -3677,11 +3765,12 @@ public sealed partial class GestureService : IDisposable
     /// 那些留在 <see cref="ApplyImmediate"/>（界面线程）。
     /// </summary>
     private static (MouseGesture? Hit, double Score) MatchImmediate(
-        AppSettings settings, int vk, string app, List<GestureMath.Pt> points, GestureOptions opts)
+        AppSettings settings, int vk, string app, List<GestureMath.Pt> points, GestureOptions opts,
+        bool desktop = false, bool taskbar = false)
     {
         if (GestureMath.Extent(points) < opts.MinMove) return (null, 1);
 
-        var strokes = Candidates(settings, vk, app, includeWheel: false)
+        var strokes = Candidates(settings, vk, app, includeWheel: false, desktop, taskbar)
             .Where(g => g.Kind == "stroke")
             .ToList();
         if (strokes.Count == 0) return (null, 1);
@@ -3856,17 +3945,18 @@ public sealed partial class GestureService : IDisposable
         double score = 1;
         /* 借用了刚落脚的角时，路径第一步是那个角（上游 A/K.cs:318 的 A_f11.A(ec, pos)）。 */
         int startMask = _startZoneOverride != 0 ? _startZoneOverride : StartZoneMask(points);
+        bool desktop = _specialDesktop, taskbar = _specialTaskbar;
         if (execute)
         {
             if (steps.Count >= 2)
-                (hit, score) = PickSteps(Settings(), vk, app, steps, opts);
+                (hit, score) = PickSteps(Settings(), vk, app, steps, opts, desktop, taskbar);
 
             if (hit == null && extent >= opts.MinMove)
-                (hit, score) = PickStroke(Settings(), vk, app, points, opts, startMask);
+                (hit, score) = PickStroke(Settings(), vk, app, points, opts, startMask, desktop, taskbar);
 
             /* 沿边移动：整条都贴着同一条边 → 那是「贴边手势」。 */
             if (hit == null && extent >= opts.MinMove)
-                (hit, score) = PickEdge(Settings(), vk, app, points, opts);
+                (hit, score) = PickEdge(Settings(), vk, app, points, opts, desktop, taskbar);
 
             if (hit == null && extent < opts.MinMove && corner != null)
                 hit = corner;
@@ -3969,7 +4059,7 @@ public sealed partial class GestureService : IDisposable
                 string why = "";
                 try
                 {
-                    var bucket = Candidates(Settings(), vk, app, includeWheel: false)
+                    var bucket = Candidates(Settings(), vk, app, includeWheel: false, _specialDesktop, _specialTaskbar)
                         .Where(g => g.Kind == "stroke").ToList();
                     why = "；" + GestureEngine.Explain(bucket, points, opts);
                 }
@@ -4255,7 +4345,8 @@ public sealed partial class GestureService : IDisposable
         _ => false
     };
 
-    private static List<MouseGesture> Candidates(AppSettings settings, int vk, string app, bool includeWheel, bool includeChords = false)
+    private static List<MouseGesture> Candidates(AppSettings settings, int vk, string app, bool includeWheel,
+        bool desktop = false, bool taskbar = false, bool includeChords = false)
     {
         var list = new List<MouseGesture>();
 
@@ -4290,7 +4381,7 @@ public sealed partial class GestureService : IDisposable
                 g.EnsurePattern();
                 if (!g.HasPath && string.IsNullOrEmpty(g.Pattern)) continue;
             }
-            if (!AppMatches(g, app, settings.GestureOptions)) continue;
+            if (!AppMatches(g, app, settings.GestureOptions, desktop, taskbar)) continue;
             list.Add(g);
         }
         return list;
@@ -4311,8 +4402,9 @@ public sealed partial class GestureService : IDisposable
     /// </summary>
     internal static (MouseGesture? Hit, double Score) PickStroke(
         AppSettings settings, int vk, string app,
-        IReadOnlyList<GestureMath.Pt> points, GestureOptions opts)
-        => PickStroke(settings, vk, app, points, opts, StartZoneMask(points));
+        IReadOnlyList<GestureMath.Pt> points, GestureOptions opts,
+        bool desktop = false, bool taskbar = false)
+        => PickStroke(settings, vk, app, points, opts, StartZoneMask(points), desktop, taskbar);
 
     /// <summary>
     /// 这一笔是从哪个边/角起手的（掩码，0 = 不在任何边角上）。
@@ -4332,12 +4424,14 @@ public sealed partial class GestureService : IDisposable
 
     /// <summary>
     /// <param name="startMask">这一笔的起手边/角掩码，见 <see cref="StartZoneMask"/>。</param>
-    /// </summary>
+    /// <param name="desktop">按下那一刻指针在桌面上（决定「桌面」特殊目标的手势是否进候选）。</param>
+    /// <param name="taskbar">同上，任务栏。</param>
     internal static (MouseGesture? Hit, double Score) PickStroke(
         AppSettings settings, int vk, string app,
-        IReadOnlyList<GestureMath.Pt> points, GestureOptions opts, int startMask)
+        IReadOnlyList<GestureMath.Pt> points, GestureOptions opts, int startMask,
+        bool desktop = false, bool taskbar = false)
     {
-        var strokes = Candidates(settings, vk, app, includeWheel: false)
+        var strokes = Candidates(settings, vk, app, includeWheel: false, desktop, taskbar)
             .Where(g => g.Kind == "stroke")
             .ToList();
         foreach (var g in strokes) g.EnsurePattern();
@@ -4538,17 +4632,35 @@ public sealed partial class GestureService : IDisposable
         GestureTrace.Write($"CloseStepLocked: 记下第 {_stepsDrawn.Count} 步（轨迹保留，不清屏）");
     }
 
-    /// <summary>作用域层级：具体程序 2、分组 1、全局 0（WG2 目标树的三层）。</summary>
+    /// <summary>
+    /// 作用域层级，顺序照抄 WGestures 2 的 `P.Level()`：
+    /// 全局 0（`a.R`=10）、分组 1（`a.r`=100）、程序 2（`a.S`=1000）、
+    /// 特殊目标（桌面/任务栏）3（`a.s`=10000，`B/F.cs:67-82`）。
+    /// 数值不用照抄，**顺序**必须照抄：越大越具体、越优先。
+    /// </summary>
     internal static int ScopeRank(MouseGesture g)
     {
         if (string.IsNullOrWhiteSpace(g.AppPath)) return 0;
+        if (g.AppPath.StartsWith("special:", StringComparison.OrdinalIgnoreCase)) return 3;
         return g.AppPath.StartsWith("group:", StringComparison.OrdinalIgnoreCase) ? 1 : 2;
     }
 
     /// <summary>
     /// 同形手势按目标层级择优（对照 WG2 的 A/m.cs:478）：两条手势画得一样像时，
-    /// 作用域更具体的那个赢 —— 具体程序 &gt; 分组 &gt; 全局。
+    /// 作用域更具体的那个赢 —— 特殊目标(桌面/任务栏) &gt; 具体程序 &gt; 分组 &gt; 全局。
     /// 分桶顺序（应用专属先于全局）不变，这里只处理"同一个桶里也有层级"的情况。
+    ///
+    /// **判据照抄上游 `A/m.cs:496-533`**（v1.7.124）：
+    /// <list type="number">
+    /// <item>每一档只留分数最好的那一条（`:501-505` 的 `A_f21`）；</item>
+    /// <item>按档位升序走一遍（`:100` 的比较器 `A_f2`）；</item>
+    /// <item>分数**严格**更好就换（`:523` 的 `num2 &lt; tuple.Item3`）；
+    ///       否则看"近似"：`min(两条模板的形状距离, |Δ分数|) &lt; 0.01` 也换（`:521-525`）。</item>
+    /// </list>
+    ///
+    /// 第三条是 WG2 的"近似即认更具体的目标"：程序里的「↑」和全局的「↑」形状一模一样时，
+    /// 分数差多少都该算程序的 —— 以前这里是"不比最优差 0.02 就赢"，
+    /// 那是一条拍脑袋的容差，不是上游的判据（0.01 与"形状距离"这半个维度都没有）。
     /// </summary>
     internal static (MouseGesture? Hit, double Score) MatchWithScope(
         List<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> points, GestureOptions opts,
@@ -4558,17 +4670,39 @@ public sealed partial class GestureService : IDisposable
         if (hit == null) return (null, score);
 
         double threshold = Math.Max(GestureEngine.ThresholdOf(opts, false), 1e-6);
-        MouseGesture best = hit;
-        double bestDistance = GestureEngine.Distance(hit, points, startZone);
 
+        /* ① 每一档留一条最优。d 顺手算一次就存下来 —— 下面还要拿它做 |Δ分数|，
+         *    重复算一遍等于把每条候选的 DP 再跑一次（钱包手势 20 条就是 20 次）。 */
+        var perRank = new Dictionary<int, (MouseGesture G, double D)>();
         foreach (var g in bucket)
         {
-            if (ReferenceEquals(g, hit) || g.IsWildcard) continue;
-            if (ScopeRank(g) <= ScopeRank(best)) continue;
+            if (g == null || g.IsWildcard) continue;
             if (!GestureEngine.CanMatch(g)) continue;
 
-            double d = GestureEngine.Distance(g, points, startZone);
-            if (d <= threshold && d <= bestDistance + 0.02)
+            double d = ReferenceEquals(g, hit)
+                ? GestureEngine.Distance(hit, points, startZone)
+                : GestureEngine.Distance(g, points, startZone);
+            if (!(d <= threshold)) continue;      // 上游 `if (!(num > b()))` 的反面
+
+            int rank = ScopeRank(g);
+            /* 同分时后到的赢（上游 `num <= value.Item3` 也是 `<=`）。 */
+            if (!perRank.TryGetValue(rank, out var cur) || d <= cur.D) perRank[rank] = (g, d);
+        }
+
+        /* 只有一档（绝大多数情况：一桶里全全局、或全程序）就照 Match 的结论，
+         * 不要再走一遍"近似"—— 那会在同一档内部凭空改变平局的结果。 */
+        if (perRank.Count <= 1) return (hit, score);
+
+        var order = new List<KeyValuePair<int, (MouseGesture G, double D)>>(perRank);
+        order.Sort((a, b) => a.Key.CompareTo(b.Key));
+
+        MouseGesture best = order[0].Value.G;
+        double bestDistance = order[0].Value.D;
+
+        for (int i = 1; i < order.Count; i++)
+        {
+            var (g, d) = order[i].Value;
+            if (PreferHigherScope(d, bestDistance, TemplateDistance(g, best)))
             {
                 best = g;
                 bestDistance = d;
@@ -4576,6 +4710,44 @@ public sealed partial class GestureService : IDisposable
         }
 
         return (best, bestDistance / threshold);
+    }
+
+    /// <summary>
+    /// 「更高档位要不要赢」这一拍，逐字照抄上游 `A/m.cs:521-525`：
+    /// <c>if (num2 &lt; tuple.Item3 || val &lt; C())</c>，其中
+    /// <c>val = min(模板距离, |Δ分数|)</c>、<c>C() = 0.01</c>。
+    ///
+    /// 抽成纯函数是为了自检能直接钉边界：`< 0.01` 与 `&lt;= 0.01` 差一条边界，
+    /// 少一个等号就会让"刚好近似"变成"不近似"，而这种差别在真鼠标上要几百笔才撞一次。
+    /// </summary>
+    /// <param name="dNext">更高档位那条的原始距离。</param>
+    /// <param name="dBest">当前最优的原始距离。</param>
+    /// <param name="templateDistance">两条模板之间的形状距离；+∞ = 比不了（不参与近似）。</param>
+    internal static bool PreferHigherScope(double dNext, double dBest, double templateDistance)
+        => dNext < dBest || Math.Min(templateDistance, Math.Abs(dNext - dBest)) < ScopeTieEpsilon;
+
+    /// <summary>
+    /// 「近似」判据的门槛（上游 `A/m.cs:129` 的 `a_f = 0.01`，setter 在 `:328`）。
+    /// 和 <see cref="GestureEngine"/> 的距离用同一把尺：上游的 `b()` 阈值也是 0.05
+    /// （`A/m.cs:126`），我们的 `WgThreshold` 默认值就是 0.05，所以这个 0.01
+    /// 可以原样搬过来，不需要换算。
+    /// </summary>
+    internal const double ScopeTieEpsilon = 0.01;
+
+    /// <summary>
+    /// 两条**模板**之间的形状距离（上游 `A/m.cs:521` 的 `GestureIntent2.Gesture.A(GestureIntent1.Gesture)`）。
+    /// 任意一条带起手约束时返回 +∞ —— 比较两步路径要一个真实的起手边角，
+    /// 拿"此刻的边角"凑上去，等于把两步路径和普通路径混着比，
+    /// 那种"近似"是假的，宁可只按分数判。
+    /// </summary>
+    private static double TemplateDistance(MouseGesture a, MouseGesture b)
+    {
+        if (a.HasStartConstraint || b.HasStartConstraint) return double.PositiveInfinity;
+        if (!a.HasPath || !b.HasPath) return double.PositiveInfinity;
+        if (ReferenceEquals(a, b)) return 0;
+        /* 方向照抄引擎：模板是 receiver、另一条的路径当 drawn（见 GestureEngine.Distance）。 */
+        double d = GestureEngine.Distance(b, a.Points());
+        return double.IsNaN(d) ? double.PositiveInfinity : d;
     }
 
     /// <summary>
@@ -4639,13 +4811,14 @@ public sealed partial class GestureService : IDisposable
     /// 只比"序列"，不做单笔手势那套闭环变体 —— 多步手势本来就没有闭环容错的余地。
     /// </summary>
     internal static (MouseGesture? Hit, double Score) PickSteps(
-        AppSettings settings, int vk, string app, IReadOnlyList<GestureStep> steps, GestureOptions opts)
+        AppSettings settings, int vk, string app, IReadOnlyList<GestureStep> steps, GestureOptions opts,
+        bool desktop = false, bool taskbar = false)
     {
         if (steps == null || steps.Count < 2) return (null, 1);
 
         MouseGesture? best = null;
         double bestScore = 1;
-        foreach (var g in Candidates(settings, vk, app, includeWheel: false, includeChords: true))
+        foreach (var g in Candidates(settings, vk, app, includeWheel: false, desktop, taskbar, includeChords: true))
         {
             if (!g.HasSteps || g.Steps.Count != steps.Count) continue;
             double score = StepDistance(g, steps, opts);
@@ -4662,7 +4835,8 @@ public sealed partial class GestureService : IDisposable
 
     /// <summary>「沿边移动」：整条轨迹都贴着同一条屏幕边，长度也够。</summary>
     internal static (MouseGesture? Hit, double Score) PickEdge(
-        AppSettings settings, int vk, string app, IReadOnlyList<GestureMath.Pt> points, GestureOptions opts)
+        AppSettings settings, int vk, string app, IReadOnlyList<GestureMath.Pt> points, GestureOptions opts,
+        bool desktop = false, bool taskbar = false)
     {
         if (points == null || points.Count < 2) return (null, 1);
 
@@ -4678,7 +4852,7 @@ public sealed partial class GestureService : IDisposable
         if (edge == 0) edge = EdgeAt(first.X, first.Y, band);
         if (edge == 0 || !HugsEdge(points, edge, band)) return (null, 1);
 
-        var hit = Candidates(settings, vk, app, includeWheel: false)
+        var hit = Candidates(settings, vk, app, includeWheel: false, desktop, taskbar)
             .FirstOrDefault(g => g.Kind == "edge" && (g.Edge == 0 || g.Edge == edge));
         return hit == null ? (null, 1) : (hit, 0);
     }
@@ -4739,10 +4913,26 @@ public sealed partial class GestureService : IDisposable
     /// 这条手势在这个程序里算不算数。作用域为空 = 全局，任何程序都算。
     /// 分组作用域（group:xxx）按组里的程序列表匹配 —— 这是 WGestures 分组的本意：
     /// 一组程序共用一套手势，不是给组另存一份。
+    ///
+    /// <paramref name="desktop"/> / <paramref name="taskbar"/>：指针此刻是不是压在
+    /// 桌面上/任务栏上（同一拍算出来的，见 <see cref="SpecialTargetsAt"/>）。
+    /// WGestures 2 里「桌面」「任务栏」是不看 exe 的独立目标
+    /// （`B/F.cs:67-82` 按 `WinDesktopTarget` / `WinTaskbarTarget` 判壳窗口），
+    /// 所以它们跟 `explorer.exe` 的应用程序手势**同时**在候选里，靠 Level 分胜负。
     /// </summary>
-    internal static bool AppMatches(MouseGesture g, string foreground, GestureOptions options)
+    internal static bool AppMatches(MouseGesture g, string foreground, GestureOptions options,
+        bool desktop = false, bool taskbar = false)
     {
         if (string.IsNullOrWhiteSpace(g.AppPath)) return true;
+        if (g.AppPath.StartsWith("special:", StringComparison.OrdinalIgnoreCase))
+        {
+            /* `special:desktop` / `special:taskbar`（见 `GestureTarget.DesktopId/TaskbarId`）。
+             * 认不出的特殊作用域一律不匹配 —— 宁可这条手势不生效，
+             * 也不要让它变成"在任何地方都生效"的第二个全局层。 */
+            if (g.AppPath.Equals(GestureTarget.DesktopId, StringComparison.OrdinalIgnoreCase)) return desktop;
+            if (g.AppPath.Equals(GestureTarget.TaskbarId, StringComparison.OrdinalIgnoreCase)) return taskbar;
+            return false;
+        }
         if (g.AppPath.StartsWith("group:", StringComparison.OrdinalIgnoreCase))
         {
             var group = options.TargetList?.FirstOrDefault(t =>
