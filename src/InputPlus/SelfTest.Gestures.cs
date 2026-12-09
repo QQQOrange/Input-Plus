@@ -1166,26 +1166,34 @@ public static partial class SelfTest
         holdOpts.LabelLingerMs = -500;
         Check("配置写了负数也不会提前收", GestureService.LabelHoldMs(holdOpts) >= 1200);
 
-        /* 未识别要有反馈（v1.7.17 恢复；旧注释写成 v1.7.12，已订正）：
-         * 轨迹和「未识别」两个字一起变灰、一起消失。
+        /* 未识别的收尾：v1.7.122 起**同帧清空**，屏幕上什么都不留 —— 照上游。
          *
-         * v1.7.8 按 WG2 把这段删干净过（"屏幕上什么都不留"），代价是用户分不清
-         * "没认出来"和"根本没触发" —— 画完凭空消失，只能猜。现在两条断言反过来：
-         * 入口必须在，停留时长必须够看清（旧实现 120ms，用户说"闪一下就没了"）。
+         * 上游的证据是两条，缺一不可：
+         *   · `A/T.cs:492-496` —— 抬起事件 `A_f7` 的唯一处理是 `A_f3.D()`（清轨迹）+ `e()`；
+         *     它**不看**有没有识别出来，所有收尾都走这一句；
+         *   · `A/T.cs:509-514` —— 未识别（intent == null）时名称框 `a(0)`，连字都不写。
          *
-         * 2026-12-03：用户反馈"变灰后停留太久"，500 → 250（与命中后名称消失
-         * 的 250ms 那一档对称；上游 WG2 对未命中是 0 停留）。所以上限收到 300 ——
-         * 再改回 500 会红，这正是要盯的回归。 */
-        Check("覆盖层有「未识别」文案入口（轨迹 + 文字一起变灰）",
+         * 历史：v1.0.0 留 120ms、v1.2.4 整段删（照抄上游）、v1.7.17 恢复 500ms、
+         * 之后收到 250ms。这次用户实测"松手了线还赖着"，要求与上游一致 → 0。
+         * 这条断言就是**别再改回去**的闸门：非 0 就红。 */
+        CheckEqual("未识别：松手同帧清空（上游 A/T.cs:492-496 + :511）",
+            GestureService.UnrecognizedHoldMs, 0);
+        Check("覆盖层仍保留「变灰 + 一句话」这套笔（按住超时在用）",
             typeof(InputPlus.UI.Windows.GestureOverlayWindow).GetMethod("ShowUnrecognized") != null);
-        Check("手势服务有未识别停留时长",
-            typeof(GestureService).GetMethod("UnrecognizedHoldMs",
-                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic) != null);
-        int unrecognizedMs = GestureService.UnrecognizedHoldMs(new GestureOptions());
-        Check("未识别停留够看清（200~300ms）", unrecognizedMs is >= 200 and <= 300, unrecognizedMs + "ms");
+
+        /* 更硬的一道闸门：抬起收尾 `Finish` 里**不许再出现**「变灰 + 一句话」这条调用。
+         * 只钉常量不够 —— 有人可以绕开常量直接调 ShowGrayFlash 把提示加回来。
+         * 判据走 IL 令牌（见 SelfTest.GestureHold 的 CountToken）。 */
+        var finishMethod = typeof(GestureService).GetMethod("Finish",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var grayFlash = typeof(GestureService).GetMethod("ShowGrayFlash",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Check("未识别：抬起收尾不再走「变灰 + 一句话」（上游 A/T.cs:492-496 同帧清）",
+            finishMethod != null && grayFlash != null && !CallsToken(finishMethod, grayFlash),
+            finishMethod == null || grayFlash == null ? "方法缺失" : "调用了 ShowGrayFlash");
 
         /* 真建一个覆盖层把「未识别」画出来：名称框里必须是那三个字，
-         * 轨迹主线必须是**灰的**（R=G=B）且够淡 —— 用户要的是"轨迹和文字一起变灰"。 */
+         * 轨迹主线必须是**灰的**（R=G=B）且够淡 —— 「按住超时」那一屏要的正是这一套。 */
         try
         {
             var overlay = new InputPlus.UI.Windows.GestureOverlayWindow();

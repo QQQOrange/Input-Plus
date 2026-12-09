@@ -106,10 +106,9 @@ internal static class GestureOverlayDiag
                 timer.Stop();
                 Log.AppendLine($"① 正常一笔：Show {showMs}ms，首帧 {firstSeen}ms，峰值 {maxPx} 像素，"
                                + $"此刻 {px} 像素，IsVisible={_overlay.IsVisible}");
-                /* 收笔：未识别时 GestureService 会 ShowUnrecognized →
-                 * 轨迹变灰 + 写「未识别」，停 UnrecognizedFlashMs(250ms) 再收
-                 * （v1.7.17 恢复，本版从 500 收到 250；这一条诊断只管轨迹上屏，
-                 * 所以这里直接 Clear+Hide）。 */
+                /* 收笔：v1.7.122 起未识别是**同帧清空**（上游 A/T.cs:492-496 的
+                 * `A_f3.D()` + :511 的名称归零），不再有"变灰 + 「未识别」"的停留。
+                 * 这一条诊断只管轨迹上屏，所以这里直接 Clear+Hide。 */
                 _overlay.Clear();
                 _overlay.Hide();
                 TestFast();

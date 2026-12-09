@@ -161,10 +161,10 @@ public static partial class SelfTest
         /* 「变灰 + 提示」要真的停留：0 就是同帧硬清（WPF 只提交最终状态），
          * 用户看到的还是"凭空消失"。上限 1 秒，免得一条作废的轨迹赖在屏上。 */
         int linger = GestureService.HoldTimeoutLingerMs;
-        Check("超时提示停留够看清（400~1000ms）", linger is >= 400 and <= 1000, linger + "ms");
-        Check("超时提示比「未识别」停得久（它更罕见，也更需要读懂）",
-            linger > GestureService.UnrecognizedFlashMs,
-            $"{linger}ms vs 未识别 {GestureService.UnrecognizedFlashMs}ms");
+        Check("超时提示停得够久，但不超过 1 秒", linger is >= 400 and <= 1000, linger + "ms");
+        /* v1.7.122：「未识别」改成同帧清空（0），所以这条不再比大小 ——
+         * 只钉住"超时提示必须真的停留"，不然它俩会一起变成"凭空消失"。 */
+        Check("超时提示必须 > 0（0 就是同帧硬清，等于没提示）", linger > 0, linger + "ms");
 
         /* 这条收尾必须存在，而且必须分成「收状态」和「变灰+提示」两步：
          * 只有把 ResetActive 的 hideOverlay 关掉，灰色那一帧才画得出来。 */

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -3709,17 +3709,26 @@ public sealed partial class GestureService : IDisposable
         }
         else
         {
-            /* 未识别：轨迹和「未识别」两个字一起变灰，留一小会儿再消失（v1.7.17 恢复）。
+            /* ★ v1.7.122：未识别也**同帧清空**，屏幕上什么都不留 —— 退回上游。
              *
-             * v1.7.8 曾按 WG2 把这段删干净（A/T.cs:115-119 只把轨迹清空、红点收掉，
-             * 屏幕上什么都不留）。问题是用户**分不清**"没认出来"和"根本没触发" ——
-             * 明明画了一笔，屏幕上一闪就没了，只能猜。所以把 v1.2.4 之前那套
-             * ShowUnrecognized + UnrecognizedHoldMs 捡回来。
+             * 上游在抬起回调里**无条件** `A_f3.D()`（清轨迹）+ `e()`（停名称停留）：
+             *   · `A/T.cs:492-496` —— 抬起事件 `A_f7` 的唯一处理就是这两句；
+             *   · `A/T.cs:509-514` —— 未识别（intent == null）时名称框
+             *     `a(!(intent==null | flag3) ? 1 : 0)` 直接归零，连字都不写；
+             * 也就是说：**认出来**和**没认出来**，抬起那一拍屏幕上都只剩"已执行"的名称框
+             * （未识别时连名称框都没有），轨迹一律不留。
              *
-             * 只对"真的画了一笔"（够 MinMove）提示：单击本来就不该有反馈。 */
+             * 我们此前在这里 `ShowUnrecognized` + `UnrecognizedHoldMs(250)`：
+             * 轨迹变灰 + 「未识别」三个字一起挂 250ms。那是 v1.7.17 按用户要求
+             * 加回来的**项目增量**（v1.7.8 曾照抄上游删干净），代价正是用户这次报的
+             * "松手了线还赖在屏幕上"。250ms 是肉眼明显能看出的一档，和上游的 0 差得出来。
+             *
+             * 「灰色 + 一句话」这套笔**没有删**：按住超时（8 秒）那条还用它
+             * （见 ShowHoldTimeout → ShowGrayFlash），那条属于上游没有的增量功能，
+             * 用户 2026-12-04 明确要求过。 */
+            HideOverlay(UnrecognizedHoldMs);
             if (extent >= opts.MinMove)
             {
-                ShowUnrecognized(px, py);
                 /* 未命中的原因必须写在明处（v1.7.105）：
                  * 原来只有一句「偏差 1.000」，读不出是"形状差 0.06"还是
                  * "折点数差 40 倍根本没比"——这两种的处置完全不同。
@@ -3735,7 +3744,6 @@ public sealed partial class GestureService : IDisposable
                 CoreLog.Info($"手势未命中（偏差 {score:0.000}）{why}");
                 GestureTrace.Write($"未命中明细：偏差={score:0.000} extent={extent:0.0} 点数={points.Count}{why}");
             }
-            else HideOverlay(0);
         }
     }
 
@@ -4816,23 +4824,6 @@ public sealed partial class GestureService : IDisposable
         => Math.Max(1200, opts.LabelLingerMs);
 
     /// <summary>
-    /// 没有匹配到任何手势时的反馈：轨迹和「未识别」两个字一起变灰，留一小会儿再消失。
-    ///
-    /// **v1.7.17 恢复**（提交 <c>9be3dbb</c>；旧注释写成 v1.7.12，已订正）。
-    /// v1.7.8 为了"完全照抄 WG2"把这段删了（WG2 的收尾只有两句：
-    /// 轨迹清空、红点收掉，什么都不留）。删掉之后用户看到的是"画完凭空消失"，
-    /// 根本分不清是"没认出来"还是"根本没触发" —— 用户明确要求加回来。
-    ///
-    /// 代码是从 v1.2.4 之前的实现里捡回来的（`git show 04b6470^`）：
-    /// `ShowUnrecognized` + `UnrecognizedHoldMs` 这一对，连注释里的教训一起。
-    /// </summary>
-    private void ShowUnrecognized(double px, double py)
-    {
-        ShowGrayFlash(Loc.T("未识别"), px, py, UnrecognizedHoldMs(Settings().GestureOptions));
-        CoreLog.Info("手势未识别：已提示（轨迹变灰 + 「未识别」）");
-    }
-
-    /// <summary>
     /// 按住超时（停手满 8 秒）：轨迹变灰 + 写一句「手势超时」，停
     /// <see cref="HoldTimeoutLingerMs"/> 之后再收。
     ///
@@ -4840,8 +4831,11 @@ public sealed partial class GestureService : IDisposable
     /// 只有当持续时间达到 8 秒后，才应提示超时并将轨迹变灰，随后再消失」。
     /// 以前 8 秒到点走的是裸 `ResetActive()` → `HideOverlay(0)`：轨迹**同一帧**消失，
     /// 屏幕上既没有"超时"两个字，也没有变灰那一帧 —— 用户只看到线自己没了。
-    /// 现在照「未识别」那条路的做法：先换灰色（<see cref="MarkUnrecognized"/> 那支笔），
-    /// 再写文字，最后按排期收（灰色这一帧必须真的合成出去，否则等于没变）。
+    /// 现在先换灰色（<see cref="MarkUnrecognized"/> 那支笔），再写文字，最后按排期收
+    /// （灰色这一帧必须真的合成出去，否则等于没变）。
+    ///
+    /// ⚠ 这是本项目**独有的增量**（上游没有超时提示），所以它不受
+    /// v1.7.122 那次「未识别同帧清空」的影响 —— 别顺手一起改成 0。
     /// </summary>
     private void ShowHoldTimeout(double px, double py)
     {
@@ -4850,8 +4844,8 @@ public sealed partial class GestureService : IDisposable
     }
 
     /// <summary>
-    /// 「变灰 + 一句话」然后延迟收起 —— 「未识别」和「按住超时」共用这一段
-    /// （两者的区别只有文案与停留时长）。
+    /// 「变灰 + 一句话」然后延迟收起 —— 现在**只有「按住超时」走这条**
+    /// （v1.7.122 起「未识别」改成同帧清空，不再经过这里）。
     ///
     /// ⚠ <paramref name="holdMs"/> 必须 &gt; 0：`HideOverlay(0)` 是**同帧**硬清，
     /// 灰色与文字都来不及合成（WPF 只会提交最终状态），用户看到的还是"凭空消失"。
@@ -4897,43 +4891,34 @@ public sealed partial class GestureService : IDisposable
     }
 
     /// <summary>
-    /// 「未识别」在屏幕上停留多久。
+    /// 「未识别」在屏幕上停留多久：**0**（v1.7.122 起）。
+    ///
+    /// 上游抬起回调里只做两句（<c>A/T.cs:492-496</c>）：`A_f3.D()` 清轨迹 + `e()` 停名称停留；
+    /// 未识别（intent == null）时名称框 `a(0)`（<c>:511</c>）**连字都不写**。
+    /// 所以上游是"松手即空屏"，没有任何停留 —— 这里也跟着是 0。
     ///
     /// 历史（git 实证，行号见 <c>docs/analysis-gesture-2026-12-03.md</c> A.4）：
-    ///   · v1.0.0（<c>8bc9380</c>）= 120ms —— 用户当时要的是"灰色只留一瞬间"，
-    ///     但实际观感是"轨迹闪一下就没了"，看不出发生过什么；
+    ///   · v1.0.0（<c>8bc9380</c>）= 120ms —— 观感是"轨迹闪一下就没了"；
     ///   · v1.2.4（<c>04b6470</c>）= 整段删掉（"完全照抄 WG2"，未命中时屏幕上什么都不留）；
-    ///   · **v1.7.17（<c>9be3dbb</c>）= 500ms** —— 恢复「变灰 + 未识别」。早先注释写的
-    ///     "v1.7.12"，实际落值为 500 的那个提交是 v1.7.17，这里订正。
-    ///   · **本版 = 250ms**：用户反馈"轨迹变灰后停留太久"。
+    ///   · v1.7.17（<c>9be3dbb</c>）= 500ms —— 恢复「变灰 + 未识别」；
+    ///   · v1.7.x 某版 = 250ms —— 用户反馈"变灰后停留太久"；
+    ///   · **v1.7.122 = 0** —— 用户反馈"松手了线还赖着"，要求与上游一致；
+    ///     至此「未识别」不再有任何屏幕停留（同帧清空）。
     ///
-    /// 为什么是 250 而不是更小：
-    ///   · 与「命中后名称消失」的那一档对称（<c>GestureOverlayWindow.FadeOutTiming</c>
-    ///     关掉「执行后淡出」时的 250ms）—— "认出来"和"没认出来"的反馈同一档，
-    ///     用户不会觉得失败提示比成功提示还赖着；
-    ///   · 上游 WGestures 2 对"未命中"是 **0 停留**（<c>A/T.cs:115-130</c>，同帧清空），
-    ///     所以 500 是本项目独有的增量，缩到 250 只是收掉一半增量，不是照抄上游；
-    ///   · 120 试过，"闪一下看不出"（上面 v1.0.0 那条），所以不取更小。
-    ///
-    /// 注意：这条路径**没有淡出动画** —— <see cref="ShowUnrecognized"/> →
-    /// <c>HideOverlay(250)</c> → 到点 <c>Clear()</c> 硬清空。所以"停留久"完全由这个
-    /// 常量决定，调它不需要动动画。
+    /// ⚠ 常量留在这里是**给自检钉的**：谁要是又把停留加回来，`TestGestureLabelLook`
+    /// 旁边那条断言会红。产品上它只该是 0 —— `HideOverlay(0)` 就是同帧硬清。
     /// </summary>
-    internal const int UnrecognizedFlashMs = 250;
-
-    /// <summary>未识别的停留毫秒数（保留 <paramref name="opts"/> 参数是为了不动调用点与自检签名）。</summary>
-    internal static int UnrecognizedHoldMs(GestureOptions opts) => UnrecognizedFlashMs;
+    internal const int UnrecognizedHoldMs = 0;
 
     /// <summary>
     /// 「手势超时」在屏幕上停留多久（v1.7.101）。
     ///
-    /// 为什么不复用 <see cref="UnrecognizedFlashMs"/>（250）：
-    ///   · 「未识别」是**每次画错**都会出现的常态反馈，250ms 够、也不烦人；
+    /// 它**不受** <see cref="UnrecognizedHoldMs"/> = 0 的影响：上游没有"按住超时"这回事，
+    /// 这条提示是本项目独有的增量，用户 2026-12-04 明确要求过。留 600ms 的理由：
     ///   · 「超时」是"按住 8 秒没动"这种罕见状态，用户此刻已经等了 8 秒，
     ///     屏幕上突然变灰又立刻消失只会更困惑 —— 要留够读完三个字的时间；
-    ///   · 600ms 与起始超时红点的 1.5 秒、未识别的 250ms 处在同一量级，
-    ///     不会让一条已经作废的轨迹在屏幕上赖着。
-    /// 自检会钉住「明显长于未识别、但不超过 1 秒」这个区间。
+    ///   · 600ms 与起始超时红点的 1.5 秒处在同一量级，不会让一条作废的轨迹赖在屏幕上。
+    /// 自检会钉住「400~1000ms」这个区间。
     /// </summary>
     internal const int HoldTimeoutLingerMs = 600;
 
