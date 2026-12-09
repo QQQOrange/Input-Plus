@@ -474,6 +474,7 @@ public static partial class SelfTest
         T(nameof(TestStartConstraint), TestStartConstraint);
         T(nameof(TestCornerLeaveAndTap), TestCornerLeaveAndTap);
         T(nameof(TestGestureLabelLook), TestGestureLabelLook);
+        T(nameof(TestGestureCornerBorrow), TestGestureCornerBorrow);
         T(nameof(TestDragTimeout), TestDragTimeout);
         T(nameof(TestWg2Layer), TestWg2Layer);
         T(nameof(TestWg2Plus), TestWg2Plus);

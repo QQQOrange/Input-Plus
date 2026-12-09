@@ -65,6 +65,8 @@ public sealed partial class GestureService : IDisposable
     private DispatcherTimer? _fade;
     /* 名称框显示后 160ms 的"再顶一次"（见 ShowLabel）：复用同一个，别每次 new。 */
     private DispatcherTimer? _raise;
+    /* 「立即执行后轨迹等抬起」的兜底看门狗（v1.7.123，见 ArmTrailWatchdog）。 */
+    private DispatcherTimer? _trailWatch;
 
     /* ── 覆盖层的「这一笔」代号 ───────────────────────────────────
      * 每次起手 +1。上一笔排的延迟收起（停留 / 淡出）回来时号对不上就作废。
@@ -106,6 +108,45 @@ public sealed partial class GestureService : IDisposable
     /// 也不该补发一次点击 —— 用户已经拿到动作了。每次按下清一次。
     /// </summary>
     private bool _cornerFired;
+
+    /* ── 刚离开的角（上游 A/K.cs:178 的 A_f13 = (leaveTime, ec)）───────────────
+     *
+     * 上游在**离开**边/角时把它记下来（`A/K.cs:494`），按下鼠标时再读（`:318`）：
+     * 离这次离开不到 100ms 就直接拿那个角当起点开笔，不看此刻指针在哪。
+     * 没有这一条，用户"从角上滑出去再按回来"就会另起一笔 —— 角落手势不响。
+     *
+     * 掩码与 `Wg2EdgeTrack.Current` 同一套（上1/右2/下4/左8，角 = 两位）。
+     * 0 = 还没离开过任何角。 */
+    private long _cornerLeftAt;
+    private int _cornerLeftMask;
+
+    /// <summary>
+    /// 这一笔的起手边/角（掩码）由「借用刚落脚的角」决定，而不是第一个点的位置。
+    /// 0 = 没有借用，照旧用 <see cref="StartZoneMask"/> 按按下点算。
+    /// </summary>
+    private int _startZoneOverride;
+
+    /* ── 沿边再走一步（上游 A/K.cs:180 的 a_f + B/E.cs:115-134）──────────────
+     *
+     * 上游在**纯边**上每走 20px 就算"一步"：
+     *   · 与上一步相隔 ≤250ms → 还是同一段，只往笔画里补点（`A/K.cs:531`）；
+     *   · 相隔 >250ms 且路径已经不止"一个角步" → 把识别路径**退回只剩那个角**
+     *     （`A/K.cs:521-525` → `A/l.cs:200-218` 先 `a(false)` 清空再加角步）。
+     * 也就是说：贴着边**慢慢蹭**（20px 走超过 250ms）不算画笔画，角落手势仍然挂着。
+     *
+     * `_edgeSlideRef` 是进入这条边时的参考点（`B/E.cs` 的 `A_f3`），
+     * 只存"沿边那一个方向"的坐标：上下边看 x，左右边看 y。 */
+    private double _edgeSlideRef = double.NaN;
+    private long _edgeStepAt;
+
+    /// <summary>「借用刚落脚的角」的有效期（<c>A/K.cs:318</c> 的 100ms，一个字没改）。</summary>
+    internal const int BorrowCornerMs = 100;
+
+    /// <summary>沿边"再走一步"的位移（<c>B/E.cs:116</c> 的 <c>num2 = 20</c>）。</summary>
+    internal const double EdgeStepPx = 20.0;
+
+    /// <summary>两步之间隔多久就不算同一步（<c>A/K.cs:518</c> 的 250ms）。</summary>
+    internal const int EdgeStepWindowMs = 250;
     private GesturePattern.Tracker? _tracker;
     private long _activeSince;
     private long _lastMoveAt;
@@ -168,6 +209,21 @@ public sealed partial class GestureService : IDisposable
      * 否则系统会收到一个"没有按下"的抬起。
      * 0 = 没有待收尾的立即执行；否则是那个鼠标键的 vk。 */
     private int _swallowUpVk;
+
+    /* 「立即执行」之后轨迹要留在屏幕上，等抬起那一拍才清（上游 A/T.cs:492-496）。
+     *
+     * 上游清轨迹的地方**只有一个**：鼠标抬起回调 `A_f7` 里的 `A_f3.D()`。
+     * 识别到意图时（`A/T.cs:497-527`）结算的只有**名称框** —— 它按 100ms/1ms
+     * 那一档淡出，轨迹一动不动，用户按着键就一直看得见那条线。
+     * 我们以前在结算那一拍连轨迹一起清（`keepTrail:false`），用户看到的是
+     * "认出来的瞬间线就没了"，比上游早一整段。
+     *
+     * 1 = 有一笔"立即执行"的轨迹正等抬起；0 = 没有。
+     * 抬起丢了（钩子重装/安全桌面）时的兜底见 <see cref="TrailUntilUpWatchdogMs"/>。 */
+    private int _trailUntilUp;
+
+    /// <summary>「等抬起清轨迹」的兜底时限：抬起丢了也不能让线永远挂在屏幕上。</summary>
+    internal const int TrailUntilUpWatchdogMs = 8000;
 
     /* ── 「跟踪中，这一笔不许自己消失」───────────────────────────────────
      *
@@ -1174,8 +1230,12 @@ public sealed partial class GestureService : IDisposable
          * 否则前台窗口会收到一个没有配对的 MouseUp。 */
         if (!down && !injected && Interlocked.CompareExchange(ref _swallowUpVk, 0, vk) == vk)
         {
-            /* 立即执行那一笔的画面，在命中那一刻就收掉了（v1.7.112 对齐上游）。
-             * 这里只剩两件事：这次抬起必须吞掉（配对上面的按下），以及中键菜单判定。 */
+            /* 立即执行那一笔：名称框在命中那一刻就开始淡出了，**轨迹留到这一拍**
+             * （上游 A/T.cs:492-496 —— 抬起回调唯一的两句就是清轨迹 + 停停留）。
+             * v1.7.123 之前轨迹在命中那一拍就被清掉，用户看到"线比名字先没"。
+             *
+             * 这里还有两件事：这次抬起必须吞掉（配对上面的按下），以及中键菜单判定。 */
+            ClearTrailAtUp("抬起");
 
             /* 中键菜单：路径 A 的收尾（按下被吞、抬起必须配对吞）。
              * 顺手判"用户其实在划还是只点了一下" —— 这里是唯一收得到这次抬起的地方，
@@ -1378,6 +1438,18 @@ public sealed partial class GestureService : IDisposable
             var (px, py) = CursorPos();
             int cornerAt = CornerAt(px, py, opts.CornerSize);
 
+            /* ★ v1.7.123：落下时借用刚落脚的角（上游 `A/K.cs:314-321`）。
+             *
+             * 用户"从角上滑出去 → 松手 → 100ms 内又按回来"时，上游直接拿**刚离开的那个角**
+             * 当起点开笔，不看此刻指针在哪。没有这一条，第二次按下会被当成一笔新笔画，
+             * 那个角落手势就永远不响 —— 而人手的节奏恰恰就是这样（滑出去点一下再回来）。
+             *
+             * ⚠ `cornerAt`（此刻位置）与 `cornerForStart`（借用后）是两个东西：
+             * 下面"这颗键在这个目标上允不允许触发"那道闸仍按**此刻位置**判，
+             * 不能因为借用就把一次普通笔画按下按"角落键"挡掉。 */
+            int borrowedCorner = BorrowCorner(px, py, opts);
+            int cornerForStart = cornerAt != 0 ? cornerAt : borrowedCorner;
+
             /* 「{作用目标} 允许的触发方式」—— 这就是 WGestures 2 目标页那一栏。
              * 某个按键在"当前这个作用目标"上被关掉，就等同于这个键不参与手势：
              * 完全不吞、原样交给系统。判定顺序见 GestureTriggerMap.Allows：
@@ -1411,7 +1483,7 @@ public sealed partial class GestureService : IDisposable
             var candidates = Candidates(settings, vk, app, includeWheel: false)
                 .Where(g => g.Kind == "tap"
                     ? TapCandidate(g, buttonNow, zoneNow, app, opts)
-                    : CanStart(g, opts, cornerAt) || (edgeDoubleTap && g.Kind == "corner"))
+                    : CanStart(g, opts, cornerForStart) || (edgeDoubleTap && g.Kind == "corner"))
                 .ToList();
             if (candidates.Count == 0)
             {
@@ -1501,7 +1573,11 @@ public sealed partial class GestureService : IDisposable
                 _shellOverlayDismissed = false;
                 _shellOverlayAt = 0;
                 _cornerCandidate = CornerCandidate(candidates, px, py, opts.CornerSize)
+                    ?? (borrowedCorner != 0 ? CornerCandidateFor(candidates, borrowedCorner) : null)
                     ?? (edgeDoubleTap ? CornerCandidateFor(candidates, NearestCorner(px, py)) : null);
+                /* 借用来的角还要当**起手约束**用：这一步是上游 `A_f11.A(A_f13.ec, pos)`
+                 * 给路径加的那个角步。不加的话，带起手约束的笔画在借用这一拍会比不起来。 */
+                _startZoneOverride = borrowedCorner != 0 ? Wg2Triggers.MaskOfCorner(borrowedCorner) : 0;
                 /* 新的一笔：上一笔"已按离开角结算"的印记必须清掉，否则按过一次之后
                  * 这个角永久失效（_active 那次已经被结算收掉，抬手路径不会走到 ResetActive）。 */
                 _cornerFired = false;
@@ -2647,6 +2723,23 @@ public sealed partial class GestureService : IDisposable
         int before = _edgeTrack.Current;
         int zone = UpdateEdgeZone(px, py);
 
+        /* ★ v1.7.123：离开一个角时记下"时刻 + 那个角"（上游 `A/K.cs:494` 的
+         * `A_f13 = (leaveTime, ec)`）。下一次按下鼠标时要用它（`:318`，见 BorrowCorner）。
+         *
+         * 位置有两条讲究：
+         *   1. 在 `!allowFire` 之前 —— 滚轮那条路只是"读一下现在在哪"，但它照样会让
+         *      `UpdateEdgeZone` 把状态推过去；放在后面的话，滚一下正好盖住"离开角"那一拍，
+         *      借用就再也记不到（用户表现为"偶尔不借"）。
+         *   2. 在 `TryFireCornerOnLeave` 之前 —— 那条路径会把这一笔结算掉，但
+         *      "从角上滑出去、松手、100ms 内又按回来"是**下一笔**的事，照样要记得。 */
+        if (zone != before
+            && Wg2EdgeTrack.MaskCorner(before) != 0
+            && Wg2EdgeTrack.MaskCorner(zone) != Wg2EdgeTrack.MaskCorner(before))
+        {
+            _cornerLeftAt = Environment.TickCount64;
+            _cornerLeftMask = before;
+        }
+
         if (!allowFire) return zone;
 
         /* 上膛：启动 / 挂起恢复后的第一次采样只记录状态。
@@ -2657,12 +2750,19 @@ public sealed partial class GestureService : IDisposable
             return zone;
         }
 
-        if (zone == before) return zone;                     // 状态没变 → 不重复触发
+        if (zone == before)
+        {
+            /* ★ v1.7.123：状态没变也**可能**要再走一步 —— 在同一条纯边上滑了 20px
+             * 就算一步（上游 `B/E.cs:115-134` 的 `num2 = 20`，回调到 `A/K.cs:514`）。 */
+            TryEdgeSlideStep(px, py, zone);
+            return zone;                                     // 状态没变 → 不重复触发
+        }
 
         /* 状态迁移写一行明文（和"热角触发"同一份轨迹）：这一条是排查
          * "沿边蹭一下连响 / 有时候不触发"的唯一证据 —— 到底哪一次采样
          * 把边角判成了什么，光看触发记录永远推不出来。 */
         GestureTrace.Write($"边角 {before}→{zone} 于 ({px:0},{py:0}) 距离={_edgeTrack.LastDistance:0.0}");
+
 
         /* ★ v1.7.120：离开角落就结算，**不用抬手**（用户第二类差别的后半）。
          * 必须放在 `zone == 0 → return` 之前：离开角时新状态就是 0，
@@ -2809,6 +2909,132 @@ public sealed partial class GestureService : IDisposable
         if (hasSteps) return false;
         /* 离开那一刻离边太远 = 用户是划出去的，那是笔画手势，不能抢。 */
         return lastDistance <= CornerLeaveFirePx;
+    }
+
+    // ───────────────── 沿边再走一步 / 落下时借用角落（v1.7.123） ─────────────────
+
+    /// <summary>
+    /// 「沿边再走一步」：在同一条**纯边**上滑了 20px 就算一步（v1.7.123）。
+    ///
+    /// 上游两段拼起来：
+    ///   · <c>B/E.cs:115-134</c> —— 边角状态**没变**时也判一次：贴着的是一条纯边、
+    ///     且沿边方向的位移超过 <c>num2 = 20</c>，就回调 <c>A_f4(edge, pos)</c>；
+    ///   · <c>A/K.cs:514-537</c> —— 收到回调后看"离上一步多久"：
+    ///     ≤250ms 只是往当前笔画里**补点**（`:531` 的 `A(P_1, P_0, true)`），
+    ///     >250ms 且路径已经不止"一个角步"就把路径**退回只剩那个角**（`:521-525`）。
+    ///
+    /// 落到我们这边的两处差别（都不动屏幕）：
+    ///   1. "补点"我们本来就在做 —— v1.7.118 起**每个点**都喂识别，比上游密，
+    ///      所以 ≤250ms 那支没有额外动作；
+    ///   2. "退回只剩角步"照做：<see cref="ResetStrokeToCornerLocked"/> 把这一笔的
+    ///      识别路径收回到按下点，**绝不清屏幕轨迹**（v1.7.17 的教训：手还按着线没了）。
+    ///
+    /// ⚠ 只在"按着键 + 这一笔起手在角落 + 还没结算"时生效，与上游 `A_f12 == j.A`
+    /// 那道闸一一对应。单笔角落手势在 v1.7.120 里离开角就结算了（`_cornerFired`），
+    /// 走不到这里；真正会用到它的是**多步角落手势**（离开角不结算，见 CornerLeaveVerdict
+    /// 的 `hasSteps`）。
+    /// </summary>
+    private void TryEdgeSlideStep(double px, double py, int zone)
+    {
+        if (!Wg2EdgeTrack.IsEdge(zone))
+        {
+            _edgeSlideRef = double.NaN;      // 不在纯边上：下一次进边重新取参考点
+            return;
+        }
+
+        int edge = Wg2EdgeTrack.MaskEdge(zone);          // 1 上 / 2 右 / 3 下 / 4 左
+        double along = edge is 1 or 3 ? px : py;         // 上下边看 x，左右边看 y
+        if (double.IsNaN(_edgeSlideRef))
+        {
+            _edgeSlideRef = along;                       // 刚进这条边：这是参考点
+            return;
+        }
+
+        if (Math.Abs(along - _edgeSlideRef) < EdgeStepPx) return;   // 不足 20px：不算一步
+        _edgeSlideRef = along;
+
+        long nowMs = Environment.TickCount64;
+        bool tooSlow = EdgeStepSlowVerdict(_edgeStepAt, nowMs);
+        _edgeStepAt = nowMs;
+        if (!tooSlow) return;                            // 250ms 内：同一段，补点那支（我们每点都喂）
+
+        bool armed;
+        lock (_gate) armed = _active && !_cornerFired && _cornerCandidate != null;
+        if (!armed) return;
+
+        if (ResetStrokeToCornerLocked())
+            GestureTrace.Write($"沿边慢蹭：识别路径退回角步（上游 A/K.cs:521-525，于 ({px:0},{py:0})）");
+    }
+
+    /// <summary>
+    /// 这一步是不是"太慢了、不算同一段"（上游 <c>A/K.cs:518</c> 的
+    /// <c>utcNow - a_f &gt; 250ms</c>）。纯函数，自检直接喂时刻。
+    /// </summary>
+    internal static bool EdgeStepSlowVerdict(long lastAt, long nowMs)
+        => lastAt != 0 && nowMs - lastAt > EdgeStepWindowMs;
+
+    /// <summary>
+    /// 把这一笔的**识别路径**退回"只剩那个角步"（上游 `A/l.cs:200-218`：
+    /// `A(RectEdgeCorner, Vec2)` 先 `a(false)` 清空整条路径，再加一个角步）。
+    ///
+    /// ⚠ 只碰识别用的点，**绝不碰屏幕**：轨迹时间线归覆盖层，`Points` 归识别。
+    /// v1.7.17 那次"手还按着线自己没了"就是这两件事被混在一起。
+    /// </summary>
+    /// <returns>真的退回去了才 true（本来就只有按下点 = 没事可做）。</returns>
+    private bool ResetStrokeToCornerLocked()
+    {
+        lock (_gate)
+        {
+            if (!_active || _cornerFired || _cornerCandidate == null) return false;
+            if (_points.Count <= 1 && _stepsDrawn.Count == 0) return false;   // 路径本来就只有角步
+
+            _points.Clear();
+            _points.Add(_start);          // 角步的"位置"就是按下点
+            _segStart = 0;
+            _stepsDrawn.Clear();
+            _tracker = null;              // 形状跟踪器跟着从头来（否则它还接着上一段的拐弯统计）
+            _lastMoveAt = Environment.TickCount64;
+            Interlocked.Increment(ref _previewGen);   // 在路上的预判作废：路径已经不是那一条了
+            _previewTitle = "";
+            _previewCount = 0;
+            _lastPreviewAt = 0;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 按下鼠标那一刻"要不要借用刚离开的角"（上游 <c>A/K.cs:314-321</c>，纯函数）。
+    ///
+    /// 上游只在**这次按下不在角上**时走这条（`if (!A_f12.HasValue)`），且不看距离 ——
+    /// 只看"离开到现在多久"。我们照抄，只多算一步"借来的角编号"。
+    /// </summary>
+    /// <param name="cornerAtPointer">此刻指针在哪个角（0 = 不在角上）。在角上就以它为准。</param>
+    /// <param name="cornerLeftMask">最近一次离开的那个角的掩码（0 = 没离开过）。</param>
+    /// <param name="leftAt">离开那一刻（TickCount64，0 = 没离开过）。</param>
+    /// <param name="nowMs">此刻。</param>
+    internal static int BorrowedCornerVerdict(int cornerAtPointer, int cornerLeftMask, long leftAt, long nowMs)
+    {
+        if (cornerAtPointer != 0) return 0;                 // 指针就在角上：不用借
+        if (cornerLeftMask == 0 || leftAt == 0) return 0;    // 没离开过任何角
+        if (nowMs - leftAt > BorrowCornerMs) return 0;       // 超过 100ms：不借（上游同一个数）
+        return Wg2EdgeTrack.MaskCorner(cornerLeftMask);      // 借它（1~4）
+    }
+
+    /// <summary>
+    /// 「借用刚落脚的角」在按下那一刻求值：返回 1~4 或 0。
+    /// 与 <see cref="BorrowedCornerVerdict"/> 的区别只在于它读字段、拿系统时钟。
+    /// </summary>
+    private int BorrowCorner(double px, double py, GestureOptions opts)
+    {
+        int cornerAt = CornerAt(px, py, opts.CornerSize);
+        int borrowed = BorrowedCornerVerdict(cornerAt, _cornerLeftMask, _cornerLeftAt, Environment.TickCount64);
+        if (borrowed != 0)
+        {
+            CoreLog.Info($"落下借用角落：借角 {borrowed}"
+                         + $"（离开后 {Environment.TickCount64 - _cornerLeftAt}ms，上游 100ms 内）");
+            GestureTrace.Write($"落下借用角落：角 {borrowed} 距离开 {Environment.TickCount64 - _cornerLeftAt}ms");
+        }
+        return borrowed;
     }
 
     /// <summary>
@@ -2962,6 +3188,8 @@ public sealed partial class GestureService : IDisposable
             _tracker = null;
             _cornerCandidate = null;
             _cornerFired = false;
+            _startZoneOverride = 0;
+            _edgeSlideRef = double.NaN;
             _previewTitle = "";
             _previewCount = 0;
             _stepsDrawn.Clear();
@@ -3308,6 +3536,9 @@ public sealed partial class GestureService : IDisposable
 
         var settings = Settings();
         var opts = settings.GestureOptions;
+        /* 起手掩码在**界面线程**上算好再投出去：`_startZoneOverride` 是可变字段，
+         * 后台线程自己读会和"下一笔已经起手"赛跑。 */
+        int startMask = _startZoneOverride != 0 ? _startZoneOverride : StartZoneMask(points);
         System.Threading.ThreadPool.UnsafeQueueUserWorkItem(_ =>
         {
             MouseGesture? preview = null;
@@ -3317,7 +3548,7 @@ public sealed partial class GestureService : IDisposable
             {
                 if (GestureMath.Extent(points) >= opts.MinMove)
                 {
-                    preview = PickStroke(settings, vk, app, points, opts).Hit;
+                    preview = PickStroke(settings, vk, app, points, opts, startMask).Hit;
                     var (ih, isc) = MatchImmediate(settings, vk, app, points, opts);
                     if (ih != null) { immediate = ih; score = isc; }
                 }
@@ -3623,13 +3854,15 @@ public sealed partial class GestureService : IDisposable
 
         MouseGesture? hit = null;
         double score = 1;
+        /* 借用了刚落脚的角时，路径第一步是那个角（上游 A/K.cs:318 的 A_f11.A(ec, pos)）。 */
+        int startMask = _startZoneOverride != 0 ? _startZoneOverride : StartZoneMask(points);
         if (execute)
         {
             if (steps.Count >= 2)
                 (hit, score) = PickSteps(Settings(), vk, app, steps, opts);
 
             if (hit == null && extent >= opts.MinMove)
-                (hit, score) = PickStroke(Settings(), vk, app, points, opts);
+                (hit, score) = PickStroke(Settings(), vk, app, points, opts, startMask);
 
             /* 沿边移动：整条都贴着同一条边 → 那是「贴边手势」。 */
             if (hit == null && extent >= opts.MinMove)
@@ -4947,17 +5180,82 @@ public sealed partial class GestureService : IDisposable
         }
 
         string title = g.Title(ActionCatalogTitle(g));
+        /* ★ v1.7.123：轨迹要留到**抬起**那一拍，只有 immediate（= 还没松手）才留。
+         *
+         * 上游 `A/T.cs:492-496` 是清轨迹的**唯一**地方（抬起回调里的 `A_f3.D()`）；
+         * 识别到意图时（`:497-527`）结算的只有名称框。我们在结算这一拍连轨迹一起清，
+         * 用户看到的就是"认出来的瞬间线先没了"，比上游早一整段。
+         * 松手才执行的（Finish 那条路）本来就在抬起这一拍，照旧同帧清 —— 不欠债。 */
+        bool keepTrail = immediate;
+        if (keepTrail) Volatile.Write(ref _trailUntilUp, 1);
+
         Ui(() =>
         {
             var overlay = EnsureOverlay();
             overlay.ShowPassive();
             overlay.MarkRecognized();
-            /* 手势结束 = 轨迹立刻消失（WG2 A/T.cs:115-119 的 A_f3.D()），
-             * 屏幕上只留名称框按 FadeOutExecuted 淡出。以前这里是 keepTrail:true，
-             * 轨迹陪着名称多挂 130~530ms —— 看起来就是"手势都做完了线还赖着"。 */
-            overlay.ShowLabel(title, px, py, keepTrail: false, executed: true);
+            overlay.ShowLabel(title, px, py, keepTrail: keepTrail, executed: true);
+            /* 轨迹留着时**不能**走 HideOverlayFading：它淡完就 HideWhenBlank，
+             * 而 HideWhenBlank 先 Clear() —— 会把轨迹一起擦掉（正是要修的那个现象）。
+             * 这里只让名称框自己走完淡出（WPF 动画，与定时器无关）。 */
+            if (keepTrail) overlay.FadeOutLabel(immediate);
         });
+
+        if (keepTrail)
+        {
+            ArmTrailWatchdog();
+            return;
+        }
+
         HideOverlayFading(immediate);
+    }
+
+    /// <summary>
+    /// 「立即执行后轨迹等抬起」的兜底看门狗（v1.7.123）。
+    ///
+    /// 正常路径是抬起那一刻自己清（<see cref="ClearTrailAtUp"/>）；这条只管
+    /// **抬起丢了**的情况 —— 钩子被重装、切到安全桌面、回调抢不到状态锁，
+    /// 没有它的话那条线会一直挂在屏幕上，用户只能重启。
+    /// </summary>
+    private void ArmTrailWatchdog()
+    {
+        Ui(() =>
+        {
+            _trailWatch ??= new DispatcherTimer(DispatcherPriority.Background);
+            _trailWatch.Stop();
+            _trailWatch.Interval = TimeSpan.FromMilliseconds(TrailUntilUpWatchdogMs);
+            _trailWatch.Tick -= OnTrailWatchdog;
+            _trailWatch.Tick += OnTrailWatchdog;
+            _trailWatch.Start();
+        });
+    }
+
+    private void OnTrailWatchdog(object? sender, EventArgs e)
+    {
+        _trailWatch?.Stop();
+        if (Volatile.Read(ref _trailUntilUp) == 0) return;
+        CoreLog.Info($"立即执行后 {TrailUntilUpWatchdogMs}ms 没等到抬起：兜底收起轨迹");
+        ClearTrailAtUp("等抬起超时");
+    }
+
+    /// <summary>
+    /// 抬起那一拍清轨迹（上游 <c>A/T.cs:492-496</c>：`A_f3.D()` + `e()`，
+    /// 那句是上游**唯一**清轨迹的地方）。
+    ///
+    /// 名称框如果还在淡出，让它自己走完 —— 上游 `e()` 停的是"停留计时器"，
+    /// 名称框的淡出动画照样跑到头。
+    /// </summary>
+    private void ClearTrailAtUp(string why)
+    {
+        if (Interlocked.Exchange(ref _trailUntilUp, 0) == 0) return;
+        _trailWatch?.Stop();
+        GestureTrace.Write($"抬起清轨迹（{why}）");
+        Ui(() =>
+        {
+            if (IsTracking) return;            // 新手势已经接手这一屏：不许擦
+            _overlay?.ClearTrail();
+            if (_overlay is { IsLabelVisible: false }) _overlay.HideWhenBlank();
+        });
     }
 
     /// <summary>
@@ -4974,6 +5272,10 @@ public sealed partial class GestureService : IDisposable
     private void BeginStrokeVisual()
     {
         Interlocked.Increment(ref _hideEpoch);
+        /* 新手势接手这一屏：上一笔"等抬起清轨迹"的债当场作废 ——
+         * 否则下一次抬起会把**这一笔**刚画出来的线擦掉（v1.7.123）。 */
+        Volatile.Write(ref _trailUntilUp, 0);
+        try { _trailWatch?.Stop(); } catch (Exception ex) { CoreLog.Swallow(ex, "停等抬起看门狗"); }
         /* 新手势接手这一屏：上一笔的"还留着给人看"的排期一律作废，
          * 否则看门狗会拿上一笔的截止时间放行，反而漏收新一笔的残留。 */
         /* 新手势接手这一屏：上一笔还挂在"组合键等待窗"里的普通手势先结算掉 ——

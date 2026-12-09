@@ -706,6 +706,15 @@ public sealed partial class GestureOverlayWindow : Window
     /// <summary>只收起名称框，保留正在画的轨迹（实时预览换名时用）。</summary>
     public void HideLabelOnly() => LabelBox.Visibility = Visibility.Collapsed;
 
+    /// <summary>
+    /// 名称框是不是还看得见（正在淡出也算 —— 那时它的 Opacity 还在 0 以上）。
+    ///
+    /// 抬起收尾要判断"能不能整窗收起"：轨迹已经清了、名称框还在淡出的话，
+    /// 立刻 Hide 会把淡出截断（上游抬起时只清轨迹，名称框照旧淡完）。
+    /// </summary>
+    public bool IsLabelVisible =>
+        LabelBox.Visibility == Visibility.Visible && LabelBox.Opacity > 0.01;
+
     public void Clear()
     {
         LabelBox.BeginAnimation(OpacityProperty, null);
