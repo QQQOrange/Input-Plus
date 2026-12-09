@@ -49,6 +49,34 @@ public static class WGesturesImporter
             }
         }
 
+        /* ★ v1.7.125：特殊目标（桌面 / 任务栏）。
+         *
+         * WG2 的设置根是**四个**集合：General / Groups / Apps / **Specials**
+         * （`A/Q.cs:190-231`，`Specials` 的元素类型是 `a.s`，Level 10000）。
+         * 这里以前只读前两个和 Apps，于是用户在 WG2 里配在桌面、任务栏上的手势
+         * **导进来一条都没有** —— 而 v1.7.124 已经把运行期对齐到认 `special:*`，
+         * 设置页那两栏也早就有（`GestureTarget.DesktopId/TaskbarId`）。
+         * 结果是功能看着做了、实际永远空着：WG2 默认配置里本来就有一个桌面目标
+         * （`docs/wg2-settings-spec.md:79`：`Specials 1 个（Desktop）`）。
+         *
+         * 作用域直接写 `special:*`，与运行期、界面、排序（`ScopeRank=3`）同一套标识。 */
+        if (root.TryGetProperty("Specials", out var specials) && specials.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var special in specials.EnumerateArray())
+            {
+                string? specialId = SpecialTargetId(special);
+                if (specialId == null)
+                {
+                    /* 认不出的特殊目标：**绝不能退回全局导**。
+                     * 那会把「只在桌面上生效」变成「在任何地方都生效」——
+                     * 多了几条到处乱响的手势，比少几条难查得多。整块跳过并计数。 */
+                    skipped += IntentCount(special);
+                    continue;
+                }
+                ReadIntents(special, specialId, fresh, seen, ref skipped);
+            }
+        }
+
         foreach (var g in fresh) settings.Gestures.Add(g);
         return (fresh.Count, skipped);
     }
@@ -72,6 +100,32 @@ public static class WGesturesImporter
             fresh.Add(gesture);
         }
     }
+
+    /// <summary>
+    /// 一个 WG2 特殊目标 → 我们的作用域标识；认不出返回 null。
+    ///
+    /// 序列化类型 id 就是类名（`[SerializationTypeId("WinDesktopTarget", null)]`，
+    /// 见 `YingDev.WGApp/WinDesktopTarget.cs:9` 与 `WinTaskbarTarget.cs:9`；
+    /// WG2 用 Newtonsoft 的 `SerializationTypeIdRegistry` 把它绑成短名，`A/X.cs:199-207`）。
+    /// 这里按**子串**认而不是全等：哪天配置里带上程序集前缀
+    /// （`YingDev.WGApp.WinDesktopTarget, ...`）也不会整层丢光。
+    /// </summary>
+    private static string? SpecialTargetId(JsonElement special)
+    {
+        string type = Str(special, "$type");
+        if (type.Length == 0) return null;
+        if (type.Contains("Desktop", StringComparison.OrdinalIgnoreCase)) return GestureTarget.DesktopId;
+        if (type.Contains("Taskbar", StringComparison.OrdinalIgnoreCase)) return GestureTarget.TaskbarId;
+        return null;
+    }
+
+    /// <summary>一个目标下挂了几条手势 —— 整块跳过时用它把跳过数算准。</summary>
+    private static int IntentCount(JsonElement owner)
+        => owner.ValueKind == JsonValueKind.Object
+           && owner.TryGetProperty("Intents", out var intents)
+           && intents.ValueKind == JsonValueKind.Array
+            ? intents.GetArrayLength()
+            : 0;
 
     /// <summary>一条 WGestures intent → 一条手势；翻译不了返回 null。</summary>
     private static MouseGesture? Parse(JsonElement intent, string appPath)

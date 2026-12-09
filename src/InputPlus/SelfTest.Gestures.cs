@@ -114,7 +114,51 @@ public static partial class SelfTest
               }
             ]
           },
-          "Apps": []
+          "Apps": [],
+          "Specials": [
+            {
+              "$type": "WinDesktopTarget",
+              "Name": "桌面",
+              "Intents": [
+                {
+                  "Name": "桌面最小化",
+                  "Gesture": [
+                    { "$type": "KeyDown", "Key": "MOUSE:1" },
+                    { "$type": "Stroke", "P": [ 400, 400, 600, 400 ] }
+                  ],
+                  "Command": { "$type": "WindowControl", "Command": "WINDOW_CLOSE" }
+                }
+              ]
+            },
+            {
+              "$type": "WinTaskbarTarget",
+              "Name": "任务栏",
+              "Intents": [
+                {
+                  "Name": "任务栏音量",
+                  "Gesture": [
+                    { "$type": "KeyDown", "Key": "MOUSE:1" },
+                    { "$type": "Stroke", "P": [ 500, 900, 500, 700 ] }
+                  ],
+                  "Command": { "$type": "SendKeys", "Keys": "{VOLUME_UP}" }
+                }
+              ]
+            },
+            {
+              "$type": "WinStartMenuTarget",
+              "Name": "开始菜单",
+              "Intents": [
+                {
+                  "Name": "认不出的特殊目标",
+                  "Gesture": [
+                    { "$type": "KeyDown", "Key": "MOUSE:2" },
+                    { "$type": "Stroke", "P": [ 100, 500, 300, 500 ] }
+                  ],
+                  "Command": { "$type": "RunApp", "Path": "notepad.exe", "Cmd": "" }
+                }
+              ]
+            }
+          ]
         }
         """;
 
@@ -132,8 +176,11 @@ public static partial class SelfTest
          * 「静音」（只写了中键、没有位置也没有第二颗键）仍然不导：
          * 那是 Input Plus「单击也触发」那套的分工，导进来只会是一条触发不了的死条目。
          * 「自家脚本」仍然跳过：脚本动作翻译不了。 */
-        CheckEqual("导入三条（笔画/角落/零笔画组合）、跳过两条（纯单击与脚本）",
-            $"{imported}/{skipped}", "3/2");
+        /* ★ v1.7.125：期望从 3/2 变成 **5/3** —— 夹具里多了 Specials 三块：
+         * 桌面、任务栏各一条（都该导进来），外加一块认不出的特殊目标（该整块跳过）。
+         * 这三条一起钉住"特殊目标这一层不能丢、也不能降级成全局"。 */
+        CheckEqual("导入五条（笔画/角落/零笔画组合/桌面/任务栏）、跳过三条（纯单击、脚本、认不出的特殊目标）",
+            $"{imported}/{skipped}", "5/3");
         /* 动作 5.13 起统一走「自定义按键」：参数是 CustomKeySpec 的 JSON，
          * 键序本身放在 Key 里 —— 断言要看 Key，不能再看旧动作 ID 和裸串。 */
         Check("粘贴导入成笔画 + customKey",
@@ -153,6 +200,34 @@ public static partial class SelfTest
         Check("角落 + 侧键导入成 corner（3=左上角，角编号 1）",
             settings.Gestures.Any(g => g.Name == "任务管理器" && g.Kind == "corner" &&
                                        g.Corner == 1 && g.Button == "x2" && g.Action == "runProgram"));
+
+        /* ★ v1.7.125：特殊目标（桌面 / 任务栏）—— WG2 设置根的第 4 个集合。
+         *
+         * 以前只读 General + Apps，`Specials` 整块没人管：用户在 WG2 里配在桌面、
+         * 任务栏上的手势导进来**一条都没有**，而运行期（v1.7.124）和设置页那两栏早就
+         * 认 `special:*` —— 功能看着做了，实际永远空着。 */
+        var impDesktop = settings.Gestures.Find(g => g.Name == "桌面最小化");
+        Check("桌面目标的手势导成 special:desktop，且排在第 3 档（a.s = 10000）",
+            impDesktop is { Kind: "stroke" } && impDesktop.AppPath == GestureTarget.DesktopId
+            && GestureService.ScopeRank(impDesktop) == 3,
+            impDesktop == null ? "缺失" : $"app={impDesktop.AppPath} rank={GestureService.ScopeRank(impDesktop)}");
+
+        var impTaskbar = settings.Gestures.Find(g => g.Name == "任务栏音量");
+        Check("任务栏目标的手势导成 special:taskbar",
+            impTaskbar is { Kind: "stroke" } && impTaskbar.AppPath == GestureTarget.TaskbarId,
+            impTaskbar == null ? "缺失" : $"app={impTaskbar.AppPath}");
+
+        /* 认不出的特殊目标（夹具里那块 WinStartMenuTarget）**不能**降级成全局：
+         * 降级的后果是"只在开始菜单生效"变成"到处都生效"，比丢掉更难查。 */
+        Check("认不出的特殊目标整块跳过，绝不落成全局手势",
+            !settings.Gestures.Any(g => g.Name == "认不出的特殊目标")
+            && !settings.Gestures.Any(g => string.IsNullOrWhiteSpace(g.AppPath) && g.Name.Contains("开始菜单")));
+
+        /* 特殊目标必须和全局**分开**去重：同形笔画在桌面那层和全局是两条手势，
+         * 签名里没有 AppPath 就会被合并掉一条（用户看到的就是"导进来少一条"）。 */
+        Check("同形手势在不同作用域不算重复",
+            GestureIdentity.Signature(new MouseGesture { Kind = "stroke", Button = "right", AppPath = GestureTarget.DesktopId })
+            != GestureIdentity.Signature(new MouseGesture { Kind = "stroke", Button = "right", AppPath = "" }));
 
         var again = WGesturesImporter.ImportFile(path, settings);
         CheckEqual("重复导入不产生重复手势", again.Imported, 0);

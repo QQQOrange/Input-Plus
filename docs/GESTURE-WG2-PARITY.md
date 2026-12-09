@@ -295,3 +295,26 @@ WG2 的手势不全是"形状"。有一族一个点都不画，**按下去就该
 判据用 WG2 自带的默认配置：`Mute`（静音）= `MoveToEdgeCorner(Value:1) + MOUSE:2`，
 而静音在中键上 —— 所以 `MOUSE:2` 是中键，即 Windows 数据编号。
 `SelfTest.Gestures.Leave.cs` 里有一条断言专门钉这个（拿 Mute 当样本）。
+
+## 十三、特殊目标的导入：`Specials` 那一层（v1.7.125）
+
+v1.7.124 把运行期对齐到认 `special:desktop` / `special:taskbar`，导入侧却只读两个集合 ——
+于是这一层在界面上永远空着。补齐的方式与运行期用的是同一套标识，三处对照：
+
+| 环节 | 依据 | 取值 |
+|---|---|---|
+| WG2 设置根 | `A/Q.cs:190-231` 的 `Specials`（元素类型 `a.s`，Level 10000） | `$type` = `WinDesktopTarget` / `WinTaskbarTarget` |
+| 导入后落盘 | `MouseGesture.AppPath` | `special:desktop` / `special:taskbar` |
+| 运行期匹配 | `GestureService.AppMatches`（v1.7.124） | 同上；`ScopeRank` = 3（与 `a.s = 10000` 同档） |
+
+两条**刻意**的选择：
+
+- **按子串认 `$type`**（`Desktop` / `Taskbar`）而不是全等。序列化类型 id 就是类名
+  （`[SerializationTypeId("WinDesktopTarget", null)]`），但 Newtonsoft 的短名绑定随时可能
+  带上程序集前缀；全等写法一旦失配，整层静默消失 —— 这正是 v1.7.124 之前的状态。
+- **认不出的特殊目标整块跳过并计数，绝不退回全局**。退回等于把「只在桌面上生效」
+  放大成「在任何地方都生效」，用户看到的是"莫名其妙到处乱触发"，比少几条难查得多。
+
+仍然**没有**导入的（不在本节范围，留作已知缺口）：`Groups` 那一层（分组级手势，
+Level 100 —— 我们运行期认 `group:*`，导入侧同样只读 `Apps`），以及各目标的
+`Triggers`（「允许的触发方式」三态）。

@@ -194,12 +194,23 @@ public static class GestureIdentity
             CoreLog.Warn($"[手势] 去重：留下的「{kept.Title()}」当前是关闭状态，被删的「{dropped.Title()}」原本是开启的 —— 这一笔现在不会触发");
     }
 
+    /// <summary>
+    /// 作用域说成人话（日志 / 导入报告用）：全局 / 桌面 / 任务栏 / exe 文件名。
+    /// 特殊目标以前会直接印出 `special:desktop`，那是内部标识，不该见人。
+    /// </summary>
+    public static string ScopeText(string? appPath)
+    {
+        string path = (appPath ?? "").Trim();
+        if (path.Length == 0) return "全局";
+        if (path.Equals(GestureTarget.DesktopId, StringComparison.OrdinalIgnoreCase)) return "桌面";
+        if (path.Equals(GestureTarget.TaskbarId, StringComparison.OrdinalIgnoreCase)) return "任务栏";
+        return System.IO.Path.GetFileNameWithoutExtension(path);
+    }
+
     /// <summary>把触发方式说成人话（日志 / 提示用）：<c>[全局] 笔画 right ↓</c>。</summary>
     private static string TriggerText(MouseGesture g)
     {
-        string where = string.IsNullOrWhiteSpace(g.AppPath)
-            ? "全局"
-            : System.IO.Path.GetFileNameWithoutExtension(g.AppPath);
+        string where = ScopeText(g.AppPath);
         string trigger = (g.Kind ?? "stroke").Trim().ToLowerInvariant() switch
         {
             "stroke" => $"笔画 {g.Button}{(string.IsNullOrEmpty(g.Chord) ? "" : "+" + g.Chord)} {g.Pattern}",
@@ -207,6 +218,10 @@ public static class GestureIdentity
             "hotcorner" => $"热角 {g.Corner}",
             "wheel" => $"滚轮 {g.Wheel}",
             "edgewheel" => $"贴边滚轮 {g.Edge}/{g.Wheel}",
+            /* 零笔画触发（v1.7.120 起）：位置约束与第二颗键都可能带，缺一头就少写一头。 */
+            "tap" => $"按键 {g.Button}"
+                     + (string.IsNullOrEmpty(g.Chord) ? "" : "+" + g.Chord)
+                     + (g.Corner != 0 ? $" @角{g.Corner}" : g.Edge != 0 ? $" @边{g.Edge}" : ""),
             _ => g.Kind ?? ""
         };
         return $"[{where}] {trigger}";

@@ -153,7 +153,7 @@ internal static class GestureImport
             sb.AppendLine("== 导入结果 ==");
             foreach (var g in settings.Gestures)
             {
-                string where = string.IsNullOrWhiteSpace(g.AppPath) ? "全局" : Path.GetFileNameWithoutExtension(g.AppPath);
+                string where = GestureIdentity.ScopeText(g.AppPath);
                 string trigger = g.Kind switch
                 {
                     "stroke" => $"笔画 {g.Button}{(string.IsNullOrEmpty(g.Chord) ? "" : "+" + g.Chord)} {g.Pattern}",
@@ -161,6 +161,10 @@ internal static class GestureImport
                     "hotcorner" => $"热角 {g.Corner}",
                     "wheel" => $"滚轮 {g.Wheel}",
                     "edgewheel" => $"贴边滚轮 {g.Edge}/{g.Wheel}",
+                    /* 零笔画触发：位置约束与第二颗键各写各的，别让报告里只剩一个 "tap"。 */
+                    "tap" => $"按键 {g.Button}"
+                             + (string.IsNullOrEmpty(g.Chord) ? "" : "+" + g.Chord)
+                             + (g.Corner != 0 ? $" @角{g.Corner}" : g.Edge != 0 ? $" @边{g.Edge}" : ""),
                     _ => g.Kind
                 };
                 sb.AppendLine($"  {g.Name}　[{where}]　{trigger}　→ {g.Action}");

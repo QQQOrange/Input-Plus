@@ -1,4 +1,43 @@
-﻿## v1.7.124 — 作用域排序对齐 Level、补点补三条判据（第七节清空）
+## v1.7.125 — 导入侧补上特殊目标（桌面 / 任务栏）
+
+v1.7.124 让**运行期**认 `special:desktop` / `special:taskbar`，但**导入侧**没跟上：
+`WGesturesImporter.ReadIntents` 只遍历 `General` 与 `Apps` 两个集合。于是从 WG2 导入的
+桌面/任务栏手势一条都进不来 —— 设置页那两栏永远空的，看着像"这功能没做"。
+WG2 的出厂配置里本来就有一个桌面目标（`docs/wg2-settings-spec.md:79`：`Specials 1 个（Desktop）`）。
+
+### 一、读 WG2 设置根的第 4 个集合
+
+WG2 的根是**四个**集合（`A/Q.cs:190-231`）：`General`(Level 10) / `Groups`(100) /
+`Apps`(1000) / **`Specials`(10000)**。`Specials` 的元素类型是 `a.s`，具体就两个类，
+序列化类型 id 是类名本身（`[SerializationTypeId("WinDesktopTarget", null)]`，
+`YingDev.WGApp/WinDesktopTarget.cs:9` 与 `WinTaskbarTarget.cs:9`）。
+
+- 认桌面/任务栏：按 `$type` 的**子串**认（`Desktop` / `Taskbar`），不写全等 ——
+  配置里哪天带上程序集前缀也不会整层丢光；
+- 作用域直接写 `special:desktop` / `special:taskbar`：与运行期（`AppMatches`）、
+  界面（`ScopeTitle`）、排序（`ScopeRank=3`）用的是**同一个标识**；
+- **认不出的特殊目标整块跳过并计数，绝不退回全局导**。退回的后果是「只在桌面上生效」
+  变成「在任何地方都生效」—— 多了几条到处乱响的手势，比少几条难查得多。
+
+### 二、顺带把报告里的作用域说成人话
+
+`--gesture-import` 的结果清单以前对所有作用域都印 `Path.GetFileNameWithoutExtension`，
+特殊目标会原样印出 `special:desktop` —— 那是内部标识，不该见人。现在统一走
+`GestureIdentity.ScopeText`：全局 / 桌面 / 任务栏 / exe 文件名。同处补上 `tap` 的描述
+（v1.7.120 起的零笔画触发，以前报告里只剩一个 `tap`，看不出是"贴边 + 中键"还是"右键 + 左键"）。
+
+### 三、验证
+
+```
+--only=TestGestures   : 369/0（新增 5 条断言）
+全量 Debug            : 8665/0
+端到端 --gesture-import : 4 条（全局 1 / 桌面 2 / 任务栏 1），报告里逐条标出作用域
+```
+
+新增断言钉的四件事：桌面目标导成 `special:desktop` 且排第 3 档、任务栏目标导成
+`special:taskbar`、认不出的特殊目标不落成全局、同形手势在不同作用域不算重复。
+
+## v1.7.124 — 作用域排序对齐 Level、补点补三条判据（第七节清空）
 
 `docs/GESTURE-WG2-PARITY.md` 第七节最后两条。一条是排序判据，一条是补点参数。
 
