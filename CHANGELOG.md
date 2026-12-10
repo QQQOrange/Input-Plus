@@ -1,3 +1,124 @@
+## v1.7.127 — 无名字的键不再抢已录的组合（`vk0xFC` 真凶），`Describe` 改 pid 指纹消掉两条残留，两处 BOM 补回
+
+这一版收的是 v1.7.126 之后剩下的三笔，全都来自**用户追问"没做的要做"**：
+
+| 线 | 性质 | 一句话 |
+|---|---|---|
+| (A) 无名字的键抢走已录组合 | **产品修补** | Ctrl+Alt+Z 录完，屏幕上变成 `ctrl+alt+vk0xFC`；真凶不是右键，是系统送进来的无名字 vk |
+| (B) `Describe` 拿标题当指纹 | **产品修补** | 两条"已知残留"其实能一次消掉：缓存里只存进程名，而进程名是 pid 的函数 → 改 pid 校验 |
+| (C) 两处 BOM 丢了 | **工程债** | `InputPlus.csproj` 没 BOM（早前脚本写坏）、`install-to-myself.ps1` 因此在本机根本跑不起来 |
+
+**验收线：代码 +4 条断言，一条没删。** 本机全量 `8674` 是**环境数**（外接屏 DDC/CI
+这次可读，亮度通道那 1 条翻了分支），代码面是 `8669 + 4 = 8673` —— 以后全量报数一律写
+"代码 +N"，不用绝对总数当验收线（这条写进了 `DECISIONS.md` D25）。
+
+### 一、(A) `vk0xFC` 是哪来的：先把事实钉住，再改
+
+用户报的形态是「右键事件也不会顶掉组合键 → `ctrl+alt+vk0xFC`」。照字面像是"右键顶掉了组合键"，
+但一查就分岔了：
+
+- `0xFC` 在**全源码 0 处出现**（`*.cs` / `*.rs` / `*.md` 全 grep 过）—— 不是我们造的。
+- 它在本机历史日志里出现过 3 次，全在 `artifacts/qbar-snippet/` 的 `[片段DBG]` 行：
+  `vk=0xFC mods=---- buf=[]`，`fg=notepad.exe` / `msedge.exe`。三次都紧跟在一次
+  「片段展开 + 剪贴板粘贴」之后约 90ms（`control-fixed.txt:52-61`：`19:59:41.145` 粘贴完
+  390 字，`19:59:41.237` 就是那条）。
+- 鼠标键走 `0x01`–`0x06`（`KeyboardHook.TryMouseButton` 只产出这六个，
+  `KeyboardDeviceTracker.ReadMouse` 也只映射到这六个），而录键窗 `HandleKey:517` 早就把它们丢掉了。
+  所以「右键顶掉组合键」那条断言一直是绿的、也是对的 —— **顶掉它的是另一个东西**。
+
+结论：`0xFC` 是系统送进来的**无名字键**（`0xE9`–`0xF5` 属 OEM 自定义区，厂商键 / 输入法 /
+驱动都可能报）。它不是 bug，但**它不该抢走用户刚按的组合**。
+
+### 二、(A) 处置：三条件闸，只在"抢"这件事上关门
+
+`KeyCaptureWindow.HandleKey` 的 `if (down)` 里，取到 `known` 之后、定格之前：
+
+```
+known == null                       无名字（KeyName 白名单没有）
+&& mods != KeyModifiers.None        有修饰键按着
+&& CapturedCombo 非空               已经有定格
+   → 记 [捕获] 日志 + 界面提示 + return true（吞掉，不漏给前台）
+   → CapturedCombo / CapturedMods / ConfirmButton.IsEnabled 一律不动
+```
+
+三条缺一条就走原路，所以：
+
+- **单按未知键照旧定格成 `vk0xXX`** —— 厂商键能绑这个能力没删（`:630-633` 那段解释原文保留）；
+- **不顺手禁用「确定绑定」按钮** —— 那是另一个 bug，只有吞掉和提示两件事。
+
+钉子三条（`SelfTest.Input.cs`，`TestAuditFindings`）：按住修饰键时无名字键不顶掉组合、
+右键之后再收到无名字键仍不动、**松开修饰键后单独按仍能录成 `vk0xFC`**。第三条是**反向钉子**：
+光钉"不许顶掉"很容易被"直接把兜底删了"糊弄成绿，这条钉的是"能力还在"。
+
+**负对照（工程师与 QA 各自独立做了一遍，结果逐字一致）**：把闸改成 `if (false)` →
+`exit=1`、`265 通过 / 2 失败`，失败详情正是
+`期望 ctrl+alt+z，实际 ctrl+alt+vk0xFC` —— 现场复现了用户看到的那一幕。
+第三条在负对照里**仍然 PASS**，证明它与前两条正交。
+
+### 三、(B) `Describe`：标题当指纹换成 pid 校验，两条残留一起消掉
+
+v1.7.126 修的是"句柄被回收后仍答旧类名"，指纹用的是 `(类名, 标题)`。
+当时留下两条"已知残留"：①同 class + 同标题的两个窗口仍可能串味；②标题常变的窗口
+每次 mousedown 多一次 `ProcessNameOf`（要 `OpenProcess`，贵）。
+
+两条其实是同一个毛病：**把不该当钥匙的东西当了钥匙**。缓存里存的唯一东西是"进程名"，
+而进程名是 pid 的函数，所以：
+
+- 指纹改成 `(pid, 类名)`。**pid 相同 + 类名相同 ⇒ 缓存值必然仍对**；pid 不同 ⇒ 必重查，
+  跨进程串味从机制上关门。
+- 类名还要比：同进程内 A 窗口的句柄被同进程 B 窗口复用，pid 相同但类名不同。
+- **标题彻底移出缓存**（`Describe` 里那句 `TitleOf` 删掉），于是标题怎么变都不重查 ——
+  原来每次 mousedown 一次 `OpenProcess`，现在 0 次。
+- 新增 `PidOf(hwnd)`（`GetWindowThreadProcessId`，句柄内查询）与 `ProcessNameOf(uint)`
+  两层拆分：`Describe` 里 pid 已经取过，不查第二遍句柄。
+
+**残余只剩"pid 被复用 + 同进程 + 同 class"**，概率远低于原来的"标题也相同"，代价也只是一次
+`OpenProcess`。注释里写的是"没彻底消除"，不是满话 —— pid 复用是 OS 层的事。
+
+钉子：`窗口描述：只改标题不触发重查进程名（pid 校验取代标题校验）`，判法是**计数式、不依赖计时**：
+改标题 → 查询计数必须一次不涨 → 还原标题 → 仍不涨。负对照：把 `value.Pid == pid` 改成 `true`
+（等于退回只看类名）→ 这条必红。
+
+### 四、(C) 两处 BOM：一件是"下次必然再撞"的坑
+
+- `src/InputPlus/InputPlus.csproj`：早前用脚本改版本号把 UTF-8 BOM 写丢了。补回，其余字节零改动
+  （`tail -c +4 | md5sum` 与 HEAD 逐字节相同）。
+- `tools/install-to-myself.ps1`：中文注释被 PowerShell 5.1 按 ANSI 读成乱码，**整个脚本解析不过**
+  （`ParserError`），上一版是用手工三条命令绕过部署的 —— 绕过去就等于留了个下次必踩的坑。
+  转成 UTF-8 with BOM 后，PowerShell 5.1 才按 UTF-8 读。
+
+这一条的验证方式刻意选了"真跑"而不是"能解析"：`-InstallDir` 指到临时目录真执行，
+它跑到了自己第 44 行并按设计拒绝（`InputPlus 还在跑，没能覆盖…`）——
+**中文输出渲染正常、没一个字乱码**，说明编码、参数绑定、字符串输出整条链路都通了。
+备份/覆盖那两行由本版的真实部署来证（发版第 6 步就是跑这个脚本）。
+
+### 五、验收数据（收口指纹见下，两方各自跑）
+
+```
+代码指纹  AppRules.cs 0307f44b / KeyCaptureWindow 3947baeb / SelfTest.Input bf42730f
+          SelfTest.HoldDrag 36ebf32f / Native.cs c53a06fe / csproj a95e7d8d / ps1 3b6f9f97
+--only=TestHoldDrag      243/0  exit=0  15.1s   （242 + 1 条 pid 钉子）
+--only=TestAuditFindings 267/0  exit=0   4.0s   （264 + 3 条 0xFC 钉子）
+--only=TestGestures      375/0  exit=0   1.0s
+全量                      8674/0 exit=0  77.4s  [FAIL]=0 [SKIP]=0
+断言名去重                249 → 250
+```
+
+- **负对照 ×3**（独立副本）：`EnsureGrabOwned` 恒 `false` → `189 通过 / 1 失败 / 1 跳过`、
+  `exit=1`（证明 v1.7.126 那条"Skip 之后必红"真的会响，不是死代码）；录键闸 `if (false)` →
+  `265/2`；`value.Pid == pid` 改 `true` → pid 钉子必红。三份还原后都回绿（`-t:Rebuild`）。
+- **强恢复在新指纹上重验**（不是拿旧证据）：四行 `[观测]` 成对出现，抢完把前台还给了真实的
+  `Chrome_WidgetWin_1"…Microsoft Edge"`，`243/0`、16.0s；还原源码后复跑 `243/0`、
+  `强恢复` 行 0 命中 —— 干净路径不会误触发。
+
+### 六、已知残留 / 刻意不做
+
+- `pid` 被复用 + 同进程 + 同 class 仍可能串味（代价一次 `OpenProcess`，认这个取舍）。
+- `ProcessNameQueries` 计数器留在产品类里（`internal`，全仓只有自检读、不参与任何判断；
+  改成反射挖缓存只会更脆）。`Interlocked.Increment(ref int)` 理论可回绕 2^31，钉子只比差值，无影响。
+- `tools/install-to-myself.ps1` 没有 `-WhatIf` / 干跑开关 —— 建议以后补
+  `[CmdletBinding(SupportsShouldProcess)]`，本版没动（只批了 BOM）。
+
 ## v1.7.126 — 「按住拖拽」假红的两个真根因（靶窗没人拆 / 句柄复用误判黑名单），导入侧补上分组层
 
 现象（v1.7.118 起陆续记录，与手势改动无关）：`--selftest` 全量偶发红 2 条，
