@@ -480,6 +480,7 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
@@ -498,21 +499,30 @@
                     ToolTip="{x:Static bar:BarStrings.QaImportTip}"
                     Click="OnQaImport" />
 
+            <!-- 网格页（v1.8.12）：与主窗口那个按钮打开同一个窗。
+                 点它会先把这一屏的改动写回活配置（否则管理器的改动会和这里的副本打架）。 -->
+            <Button Grid.Column="2"
+                    Content="{x:Static bar:BarStrings.GridManage}"
+                    Padding="10,4"
+                    Margin="8,0,0,0"
+                    ToolTip="{x:Static bar:BarStrings.GridPagesSubtitle}"
+                    Click="OnManageGridPages" />
+
             <TextBlock x:Name="RecentText"
-                       Grid.Column="2"
+                       Grid.Column="3"
                        VerticalAlignment="Center"
                        Margin="12,0,0,0"
                        FontSize="12"
                        TextWrapping="Wrap"
                        Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
 
-            <Button Grid.Column="3"
+            <Button Grid.Column="4"
                     Content="{x:Static bar:BarStrings.Cancel}"
                     Padding="14,4"
                     Margin="0,0,8,0"
                     IsCancel="True"
                     Click="OnCancel" />
-            <Button Grid.Column="4"
+            <Button Grid.Column="5"
                     Content="{x:Static bar:BarStrings.Save}"
                     Padding="14,4"
                     IsDefault="True"

@@ -619,6 +619,30 @@ public partial class SelectionView : UserControl
         }
     }
 
+    /// <summary>
+    /// 打开「网格页」管理器。
+    ///
+    /// 用**模态**：它改的是结构性配置（页的增删、默认页、按应用绑定），
+    /// 不是"边调边看"的滑块 —— 主窗口那边开着的时候让它也能被操作，
+    /// 只会造出两个界面同时改同一份 GridPages 的竞态。
+    /// 关掉之后 <see cref="Refresh"/> 一次：网格页可能被删空了，
+    /// 而这一页的「按应用绑定」区域显示的信息也会跟着变。
+    /// </summary>
+    private void OnManageGridPages(object sender, RoutedEventArgs e)
+    {
+        if (_host == null) return;
+        try
+        {
+            var win = new InputPlus.UI.Windows.GridPagesWindow(_host) { Owner = Window.GetWindow(this) };
+            win.ShowDialog();
+            Refresh();
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("打开网格页管理器失败", ex);
+        }
+    }
+
     private Brush Res(string key, Color fallback)
     {
         try { if (TryFindResource(key) is Brush b) return b; }

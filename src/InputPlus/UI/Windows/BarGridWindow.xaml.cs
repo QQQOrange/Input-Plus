@@ -40,10 +40,22 @@ public partial class BarGridWindow : Window
     /// <summary>分类下拉的项："全部" + 27 类 + 动作。</summary>
     private readonly List<string> _categories = new();
 
-    public BarGridWindow(AppHost host, string text)
+    /// <summary>
+    /// 当前正在编辑的网格页；<c>null</c> = **没建过页**，退回老行为（勾选 = 在横条里）。
+    ///
+    /// 这里存的是 settings 里那个**实例引用**（不是副本）：网格页开着的时候
+    /// 右键加/移条目要立刻写进配置，和 <see cref="BarSettings.Items"/> 的做法一样。
+    /// </summary>
+    private GridPage? _page;
+
+    /// <summary>构造期间给 <see cref="PageBox"/> 赋初值会触发一次 SelectionChanged，用它挡掉。</summary>
+    private bool _initializingPages;
+
+    public BarGridWindow(AppHost host, string text, BarSettings? displayBar = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _text = text ?? "";
+        _bar = displayBar ?? host.Settings.Bar ?? new BarSettings();
 
         InitializeComponent();
 
@@ -51,6 +63,7 @@ public partial class BarGridWindow : Window
         CloseButton.Content = BarStrings.Close;
         HintText.Text = BarStrings.GridSearchHint;
 
+        InitPages();
         BuildRows();
         BuildCategories();
         ApplyFilter();
@@ -66,15 +79,123 @@ public partial class BarGridWindow : Window
         };
     }
 
-    private BarSettings Bar => _host.Settings.Bar;
+    /// <summary>
+    /// 这份配置从哪来：正常打开 = 活配置；出图取证（<c>--bar-grid-shot</c> +
+    /// <c>INPUTPLUS_GRID_SAMPLE=1</c>）= 一份带样例页的副本。
+    /// 传副本是为了不碰活配置 —— 启动时排的那次防抖落盘会在出图的 Pump 期间 flush。
+    /// </summary>
+    private readonly BarSettings _bar;
+
+    private BarSettings Bar => _bar;
 
     // ── 数据 ──
 
+    /// <summary>
+    /// 初始化页选择器。**没建过页就整块藏起来** —— 老用户不该看到一个
+    /// 只有一个选项、又不知道是干什么的下拉框。
+    ///
+    /// 选哪一页由 <see cref="GridPageResolver.Resolve"/> 决定（按应用绑定 → 默认页），
+    /// 但"为什么选了这一页"要在旁边说清楚：用户切到别的窗口再点 ≡ 时，
+    /// 页变了而没有任何说明的话，看起来就像"我的设置丢了"。
+    /// </summary>
+    private void InitPages()
+    {
+        if (!GridPageResolver.HasPages(Bar))
+        {
+            _page = null;
+            PageBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        string app = BarAppRules.CurrentAppName();
+        _page = GridPageResolver.Resolve(Bar, app);
+
+        GridAppRule? rule = app.Length > 0 && Bar.GridPerApp is { Count: > 0 }
+            ? AppPattern.Choose(Bar.GridPerApp, r => r.App, BarAppRules.NormalizeApp(app))
+            : null;
+
+        var names = new List<string>();
+        foreach (GridPage page in Bar.GridPages)
+        {
+            if (page != null) names.Add(page.Name);
+        }
+
+        _initializingPages = true;
+        try
+        {
+            PageBox.ItemsSource = names;
+            PageBox.SelectedItem = _page?.Name;
+        }
+        finally
+        {
+            _initializingPages = false;
+        }
+
+        PageBar.Visibility = Visibility.Visible;
+
+        bool bound = rule != null && _page != null &&
+                     string.Equals(rule.Page, _page.Name, StringComparison.OrdinalIgnoreCase);
+        PageHint.Text = bound
+            ? string.Format(BarStrings.GridPageBoundFormat, rule!.App)
+            : (string.Equals(_page?.Name, Bar.GridDefault, StringComparison.OrdinalIgnoreCase)
+                ? BarStrings.GridPageIsDefault
+                : "");
+    }
+
+    private void OnPageChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializingPages) return;
+
+        GridPage? page = GridPageResolver.Find(Bar, PageBox.SelectedItem as string);
+        if (page == null) return;
+
+        _page = page;
+        RefreshMembership();
+        ApplyFilter();
+
+        StatusText.Text = string.Format(BarStrings.GridPageSwitchedFormat, page.Name);
+
+        /* 切换页不改配置（只是"我现在看哪一页"），所以**不落盘** —— 落盘会把
+         * "临时看一眼别的页"变成永久的默认页，用户下次开窗就找不回原来那页了。 */
+        PageHint.Text = string.Equals(page.Name, Bar.GridDefault, StringComparison.OrdinalIgnoreCase)
+            ? BarStrings.GridPageIsDefault
+            : "";
+    }
+
+    /// <summary>按当前页刷新每一行的"在不在里面"。</summary>
+    /// <summary>
+    /// 一行字说清"页切换器现在是什么状态"，给 <c>--bar-grid-shot</c> 的日志用。
+    ///
+    /// 为什么要这个：出图只是 PNG，肉眼之外没有证据 —— 而"页条到底显示了没 / 选中的是
+    /// 哪一页 / 为什么是这一页"恰恰是这一版最容易写错的三件事。把它写进日志，
+    /// 复核的人不用看图也知道结构对不对。
+    /// </summary>
+    internal string DescribePages()
+    {
+        if (PageBar.Visibility != Visibility.Visible) return "页条=隐藏（没建过页，沿用横条那份）";
+
+        int count = PageBox.Items.Count;
+        string selected = PageBox.SelectedItem as string ?? "(无)";
+        return "页条=显示 / 共 " + count + " 页 / 选中「" + selected + "」/ 说明「" + (PageHint.Text ?? "") + "」"
+               + " / 窗口里有 " + _rows.Count + " 行";
+    }
+
+    /// <summary>按当前页刷新每一行的"在不在里面"。</summary>
+    private void RefreshMembership()
+    {
+        List<string>? names = _page?.Items ?? Bar.Items;
+        foreach (BarGridRow row in _rows)
+        {
+            row.InBar = names != null && names.Contains(row.Name);
+        }
+    }
+
     private void BuildRows()
     {
+        List<string>? names = _page?.Items ?? Bar.Items;
         foreach (BarEngineItem item in BarCatalog.Everything)
         {
-            _rows.Add(new BarGridRow(item, Bar.Items.Contains(item.Name), HasText, Bar.UnifyIcons));
+            _rows.Add(new BarGridRow(item, names != null && names.Contains(item.Name), HasText, Bar.UnifyIcons));
         }
         StatusText.Text = BarStrings.GridCountPrefix + _rows.Count + BarStrings.GridCountSuffix;
     }
@@ -225,18 +346,23 @@ public partial class BarGridWindow : Window
     {
         try
         {
-            List<string> items = Bar.Items;
+            /* 页模式改的是**这一页**的内容；没建页时还是老行为（改横条那份）。
+             * 两套内容互不影响 —— 用户在「写作」页里加个引擎，横条不该跟着变。 */
+            List<string>? items = _page?.Items ?? Bar.Items;
+            if (items == null) return;
+
+            bool inPage = _page != null;
             if (items.Contains(row.Name))
             {
                 items.Remove(row.Name);
                 row.InBar = false;
-                StatusText.Text = BarStrings.GridRemove + "：" + row.Name;
+                StatusText.Text = (inPage ? BarStrings.GridRemoveFromPage : BarStrings.GridRemove) + "：" + row.Name;
             }
             else
             {
                 items.Add(row.Name);
                 row.InBar = true;
-                StatusText.Text = BarStrings.GridAdd + "：" + row.Name;
+                StatusText.Text = (inPage ? BarStrings.GridAddToPage : BarStrings.GridAdd) + "：" + row.Name;
             }
 
             /* 只落盘、**不 RefreshBar**：RefreshBar 会把横条 Hide 掉，

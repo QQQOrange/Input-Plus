@@ -335,6 +335,98 @@ public static class BarStrings
     /// <summary>已加入横条的条目标记（列表右侧那个小圆点）。</summary>
     public const string GridInBar = "已在横条";
 
+    // ── 网格页：多页（v1.8.12）──
+
+    /// <summary>页选择器左边的标签。</summary>
+    public const string GridPageLabel = "页";
+
+    /// <summary>默认页在列表/下拉里的标记（Quick Achieve 用 ★ 标默认页）。</summary>
+    public const string GridPageDefaultMark = "★";
+
+    /// <summary>没建过页时的说明（此时勾选仍然是"在横条里"）。</summary>
+    public const string GridPageNoneHint = "还没建页：这里勾的是横条那份内容";
+
+    /// <summary>切到某一页之后的提示。<c>{0}</c> 是页名。</summary>
+    public const string GridPageSwitchedFormat = "已切到「{0}」";
+
+    /// <summary>页模式下的右键菜单：加入本页。</summary>
+    public const string GridAddToPage = "加入本页";
+
+    /// <summary>页模式下的右键菜单：移出本页。</summary>
+    public const string GridRemoveFromPage = "移出本页";
+
+    /// <summary>页选择器右边的说明：这一页是<b>按应用绑定</b>选中的。<c>{0}</c> 是进程名。</summary>
+    public const string GridPageBoundFormat = "（按 {0} 绑定）";
+
+    /// <summary>页选择器右边的说明：这一页是默认页。</summary>
+    public const string GridPageIsDefault = "★ 默认页";
+
+    /// <summary>设置页里打开网格页管理器的按钮。</summary>
+    public const string GridManage = "管理网格页…";
+
+    /// <summary>网格页管理器的窗口标题。</summary>
+    public const string GridPagesTitle = "网格页";
+
+    /// <summary>网格页管理器的副标题（说清"这里改的和横条不是同一份"）。</summary>
+    public const string GridPagesSubtitle =
+        "横条与网格页是两套内容：这里改的是网格页（≡ 点开的那一屏），横条那份在「划词搜索」页里改。"
+        + "所有改动立即生效，没有保存按钮。";
+
+    /// <summary>管理器：左侧页列表的小标题。</summary>
+    public const string GridPagesListTitle = "页";
+
+    /// <summary>管理器：页名输入框的占位提示。</summary>
+    public const string GridPagesNameHint = "页名，例如「写作」";
+
+    /// <summary>管理器：新建 / 重命名 / 删除 / 设为默认 四个按钮。</summary>
+    public const string GridPagesAdd = "新建";
+    public const string GridPagesRename = "重命名";
+    public const string GridPagesDelete = "删除";
+    public const string GridPagesSetDefault = "设为默认";
+
+    /// <summary>管理器：当前默认页的说明。<c>{0}</c> 是页名。</summary>
+    public const string GridPagesDefaultFormat = "默认页：{0}";
+
+    /// <summary>管理器：一页都没有时的说明。</summary>
+    public const string GridPagesEmpty = "还没有页。新建一页之后，网格页就会按页显示内容。";
+
+    /// <summary>管理器：页名为空 / 重名 / 找不到页时的提示。</summary>
+    public const string GridPagesNeedName = "先写一个页名";
+    public const string GridPagesNameTaken = "已经有同名的页了";
+    public const string GridPagesNoSelection = "先在左边选一页";
+
+    /// <summary>管理器：新建成功 / 重命名成功 / 删除成功的提示。<c>{0}</c> 是页名。</summary>
+    public const string GridPagesAddedFormat = "已新建「{0}」";
+    public const string GridPagesRenamedFormat = "已改名为「{0}」";
+    public const string GridPagesDeletedFormat = "已删除「{0}」";
+
+    /// <summary>管理器：设为默认的提示。<c>{0}</c> 是页名。</summary>
+    public const string GridPagesDefaultSetFormat = "默认页改成「{0}」";
+
+    /// <summary>管理器：按应用选页的小标题。</summary>
+    public const string GridPagesAppTitle = "按应用选页";
+
+    /// <summary>管理器：按应用选页的说明。</summary>
+    public const string GridPagesAppTip =
+        "填进程名（任务管理器 → 详细信息里的「名称」列，如 chrome.exe），支持 * 通配（*chrome* 能命中 Chrome 的各种进程）。"
+        + "优先级：精确 > 通配；同为通配时模式更长的优先；仍并列时先配的优先。没命中就用默认页。";
+
+    /// <summary>管理器：进程名输入框占位。</summary>
+    public const string GridPagesAppHint = "chrome.exe";
+
+    /// <summary>管理器：按应用绑定的添加 / 更新按钮，以及删除。</summary>
+    public const string GridPagesAppAdd = "添加 / 更新";
+    public const string GridPagesAppDelete = "删除这条";
+
+    /// <summary>管理器：绑定列表为空时的说明。</summary>
+    public const string GridPagesAppEmpty = "还没有绑定：所有应用都用默认页。";
+
+    /// <summary>管理器：绑定写入成功的提示。<c>{0}</c> 应用名、<c>{1}</c> 页名。</summary>
+    public const string GridPagesAppBoundFormat = "{0} → {1}";
+
+    /// <summary>管理器：绑定失败（应用名为空 / 没选页）的提示。</summary>
+    public const string GridPagesAppNeedApp = "先写一个进程名";
+
     // ── 图标编辑器（IconEditorWindow）──
 
     /// <summary>设置页里打开图标编辑器的按钮。</summary>

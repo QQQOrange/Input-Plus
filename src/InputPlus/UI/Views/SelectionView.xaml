@@ -488,6 +488,12 @@
                             <Button Content="{x:Static bar:BarStrings.QaImport}" Padding="10,3" Margin="8,0,0,0"
                                     ToolTip="{x:Static bar:BarStrings.QaImportTip}"
                                     Click="OnQaImport" />
+                            <!-- 网格页（v1.8.12）：管理"有哪些页 / 哪页是默认 / 哪个应用用哪页"。
+                                 内容（每页摆哪些引擎）不在这个窗里改 —— 那是网格页自己右键的事，
+                                 与主窗口这份"横条上的引擎"是两套内容。 -->
+                            <Button Content="{x:Static bar:BarStrings.GridManage}" Padding="10,3" Margin="8,0,0,0"
+                                    ToolTip="{x:Static bar:BarStrings.GridPagesSubtitle}"
+                                    Click="OnManageGridPages" />
                         </StackPanel>
                     </StackPanel>
                 </Border>

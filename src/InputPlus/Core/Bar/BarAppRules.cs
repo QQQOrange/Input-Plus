@@ -27,16 +27,32 @@ internal static class BarAppRules
         if (string.IsNullOrWhiteSpace(raw)) return "";
 
         string s = raw.Trim().Trim('"');
-        try
+
+        /* 通配模式**不能**走"只取文件名"那一步：`*chrome*` 里没有分隔符还好，
+         * 但 `C:\*\far.exe` 这种写法会把前半段整个吃掉，用户看不出为什么匹配不到。
+         * 带 * 的就整串原样保留，只做小写化。 */
+        bool wildcard = s.IndexOf('*') >= 0;
+
+        if (!wildcard)
         {
-            /* 只取文件名：路径分隔符两种都认（用户可能从任务管理器粘过来）。 */
-            int cut = s.LastIndexOfAny(new[] { '\\', '/' });
-            if (cut >= 0 && cut + 1 < s.Length) s = s[(cut + 1)..];
+            try
+            {
+                /* 只取文件名：路径分隔符两种都认（用户可能从任务管理器粘过来）。 */
+                int cut = s.LastIndexOfAny(new[] { '\\', '/' });
+                if (cut >= 0 && cut + 1 < s.Length) s = s[(cut + 1)..];
+            }
+            catch { /* 极端输入（全是分隔符）时保持原样 */ }
         }
-        catch { /* 极端输入（全是分隔符）时保持原样 */ }
 
         if (s.Length == 0) return "";
-        if (!s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) s += ".exe";
+
+        /* 通配模式也补 .exe —— **但只在它没有 * 的时候**：
+         * `*chrome*` 补成 `*chrome*.exe` 就再也匹配不上 `chrome.exe` 了
+         * （* 会先吃掉 `chrome`，剩下的 `.exe` 又要求原串以 `.exe` 结尾，
+         * 而 `chrome.exe` 确实以它结尾……看似能中，但 `*chrome` 这种写法人本意是
+         * "以 chrome 结尾"，补上之后语义就变了）。所以规则很简单：
+         * 带 * 就一点都不动，用户写什么就是什么。 */
+        if (!wildcard && !s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) s += ".exe";
         return s.ToLowerInvariant();
     }
 
@@ -93,15 +109,9 @@ internal static class BarAppRules
         string want = NormalizeApp(app);
         if (want.Length == 0 || rules == null) return null;
 
-        /* 后加的规则优先：用户在设置页"又加了一条同样的应用"时，
-         * 后加的那条是他刚改的，应当生效。 */
-        for (int i = rules.Count - 1; i >= 0; i--)
-        {
-            BarAppRule? rule = rules[i];
-            if (rule == null) continue;
-            if (string.Equals(NormalizeApp(rule.App), want, StringComparison.Ordinal)) return rule;
-        }
-        return null;
+        /* 命中与优先级全交给 AppPattern（精确 > 通配 > 字面更长 > 先配的优先），
+         * 与网格页共用同一套 —— 两边对"哪条规则算命中"的回答必须一致。 */
+        return AppPattern.Choose(rules, rule => NormalizeApp(rule.App), want);
     }
 
     /// <summary>

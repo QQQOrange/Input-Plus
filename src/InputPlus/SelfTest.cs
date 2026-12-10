@@ -534,6 +534,10 @@ public static partial class SelfTest
         T(nameof(TestBarFreshDefaults), TestBarFreshDefaults);
         T(nameof(TestFeatureNotifier), TestFeatureNotifier);
         T(nameof(TestBarIconCrop), TestBarIconCrop);
+
+        /* 网格页（v1.8.12）：通配匹配与"按应用选页"的取值链。 */
+        T(nameof(TestAppPattern), TestAppPattern);
+        T(nameof(TestGridPages), TestGridPages);
         T(nameof(TestBarActionIcons), TestBarActionIcons);
         T(nameof(TestBarIconsPack), TestBarIconsPack);
         T(nameof(TestBarCopyInto), TestBarCopyInto);

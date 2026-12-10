@@ -61,6 +61,119 @@ public static class RenderTools
         }
     }
 
+    /// <summary>
+    /// 「网格页」管理器（<see cref="Windows.GridPagesWindow"/>）单独出一张图。
+    ///
+    /// 与 <see cref="RunBarSettings"/> 同一个理由：它不是主窗口的一页，
+    /// <c>--render</c> 扫不到它。这个窗还多一层风险 —— 它的列表是运行时
+    /// 造 <c>PageRow</c> / 拼字符串填进去的（不是纯 XAML 静态内容），
+    /// 出图能同时验"版式没崩"和"数据真的填进去了"。
+    /// </summary>
+    /// <summary>
+    /// 网格页窗（<see cref="Windows.BarGridWindow"/>）单独出一张图。
+    ///
+    /// 这一屏是 v1.8.12「网格页各自配内容」的**主界面**：顶部多出来的页选择器
+    /// 只在建过页之后出现，而它是不是真的出现、有没有把分类下拉挤歪，
+    /// 只有出图能看见。同样不在 <c>--render</c> 的页面清单里。
+    /// </summary>
+    public static int RunBarGrid(AppHost host, string outPath)
+    {
+        Core.Bar.BarSettings? display = null;
+
+        /* 与 --grid-pages-shot 同一套样例（INPUTPLUS_GRID_SAMPLE=1）：
+         * 用克隆，绝不改活配置 —— 理由见 RunGridPages 的注释。 */
+        if (Environment.GetEnvironmentVariable("INPUTPLUS_GRID_SAMPLE") == "1" && host.Settings.Bar != null)
+        {
+            display = host.Settings.Bar.Clone();
+            display.GridPages = new System.Collections.Generic.List<Core.Bar.GridPage>
+            {
+                new Core.Bar.GridPage { Name = "写作", Items = new System.Collections.Generic.List<string> { "百度", "Google", "必应" } },
+                new Core.Bar.GridPage { Name = "看图", Items = new System.Collections.Generic.List<string> { "识图", "截图" } },
+                new Core.Bar.GridPage { Name = "翻译" },
+            };
+            display.GridDefault = "写作";
+            display.GridPerApp = new System.Collections.Generic.List<Core.Bar.GridAppRule>
+            {
+                new Core.Bar.GridAppRule { App = "*chrome*", Page = "翻译" },
+            };
+        }
+
+        try
+        {
+            var win = new Windows.BarGridWindow(host, "测试用的选中文字", display)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -32000,
+                Top = -32000,
+                ShowInTaskbar = false,
+            };
+            win.Show();
+            Pump(500);
+            Save(win, outPath);
+            CoreLog.Info("bar-grid-shot: 已保存 " + outPath + " / " + win.DescribePages());
+            win.Close();
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("bar-grid-shot 失败", ex);
+            return 2;
+        }
+    }
+
+    public static int RunGridPages(AppHost host, string outPath)
+    {
+        /* 出图时先造一份**样例数据**（INPUTPLUS_GRID_SAMPLE=1 才生效）。
+         * 空状态只能验"窗能开、样式键没写错"，验不到"列表里那行字长什么样" ——
+         * 而这一屏最需要看的恰恰是列表（页名带★、绑定写成 chrome.exe → 写作）。
+         *
+         * ★ 一定要用**克隆**，绝不能改活配置：启动时会排一次防抖落盘
+         *   （SettingsStore.RequestSave，1.5 秒后 flush），而出图这里会 Pump(400)
+         *   再存 PNG，那一下正好足够让待落盘的内容把样例数据一起写进 settings.json。
+         *   第一版就是这么把三页样例写进沙箱的（--settings-dump 里看得见）。
+         */
+        Core.Bar.BarSettings? display = null;
+
+        if (Environment.GetEnvironmentVariable("INPUTPLUS_GRID_SAMPLE") == "1" && host.Settings.Bar != null)
+        {
+            display = host.Settings.Bar.Clone();
+            display.GridPages = new System.Collections.Generic.List<Core.Bar.GridPage>
+            {
+                new Core.Bar.GridPage { Name = "写作", Items = new System.Collections.Generic.List<string> { "百度", "Google", "必应" } },
+                new Core.Bar.GridPage { Name = "看图", Items = new System.Collections.Generic.List<string> { "识图", "截图" } },
+                new Core.Bar.GridPage { Name = "翻译" },
+            };
+            display.GridDefault = "写作";
+            display.GridPerApp = new System.Collections.Generic.List<Core.Bar.GridAppRule>
+            {
+                new Core.Bar.GridAppRule { App = "*chrome*", Page = "翻译" },
+                new Core.Bar.GridAppRule { App = "word.exe", Page = "写作" },
+            };
+        }
+
+        try
+        {
+            var win = new Windows.GridPagesWindow(host, display)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -32000,
+                Top = -32000,
+                ShowInTaskbar = false,
+            };
+            win.Show();
+            Pump(400);
+            Save(win, outPath);
+            CoreLog.Info("grid-pages-shot: 已保存 " + outPath + " / " + win.Describe());
+            win.Close();
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("grid-pages-shot 失败", ex);
+            return 2;
+        }
+    }
+
     public static int Run(AppHost host, string outDir)
     {
         Directory.CreateDirectory(outDir);

@@ -77,6 +77,31 @@ public sealed class BarSettings
     public List<BarAppRule> PerApp { get; set; } = new();
 
     /// <summary>
+    /// **网格页**：每一页自己一份内容（与 <see cref="Items"/> 两套真值，互不影响）。
+    ///
+    /// 空列表 = 没建过页，网格页沿用横条那份内容并沿用"勾选 = 在横条里"的老行为。
+    /// 一旦建了页（哪怕只有一页），网格页改成"勾选 = 在这一页里"，
+    /// 并且顶部多出一个页选择器 —— 老用户不改就完全看不到变化。
+    /// </summary>
+    public List<GridPage> GridPages { get; set; } = new();
+
+    /// <summary>
+    /// 默认页（设置页里标 ★ 的那一页）的**名字**。
+    ///
+    /// 指向不存在的页时由 <see cref="EnsureDefaults"/> 改写成第一页：
+    /// 留着失效名字的后果是"删掉默认页之后整个网格变成空板子"，
+    /// 用户完全无法从界面上看出发生了什么。
+    /// </summary>
+    public string GridDefault { get; set; } = "";
+
+    /// <summary>
+    /// 网格页的按应用绑定：命中哪条规则就用它指的那一页。
+    /// 未命中（或前台名取不到）时用 <see cref="GridDefault"/>。
+    /// 与 <see cref="PerApp"/> 是**两套独立配置**，改一边不影响另一边。
+    /// </summary>
+    public List<GridAppRule> GridPerApp { get; set; } = new();
+
+    /// <summary>
     /// 按住多久不动算"要拖拽"（毫秒）。
     ///
     /// 400 是实测值：短于 250 时正常点击的手指停留就会被判成拖拽
@@ -292,6 +317,69 @@ public sealed class BarSettings
             if (rule.App.Length == 0) PerApp.RemoveAt(i);
         }
 
+        /* ── 网格页 ──
+         *
+         * 三步的顺序不能变：先把页本身洗干净（重名/空名），默认页才有意义，
+         * 按应用绑定最后才能判"指向的页还在不在"。
+         *
+         * 重名页只留**先配的那一页**：页名是按应用绑定和默认页的主键，
+         * 留两个同名页等于让"chrome 用哪一页"这个问题没有唯一答案 ——
+         * 那种情况下用户改什么都像是没生效。
+         */
+        GridPages ??= new List<GridPage>();
+        for (int i = GridPages.Count - 1; i >= 0; i--)
+        {
+            GridPage? page = GridPages[i];
+            if (page == null) { GridPages.RemoveAt(i); continue; }
+
+            page.Name = (page.Name ?? "").Trim();
+            page.Items ??= new List<string>();
+            if (page.Name.Length == 0) { GridPages.RemoveAt(i); continue; }
+
+            bool duplicate = false;
+            for (int j = 0; j < i; j++)
+            {
+                GridPage? earlier = GridPages[j];
+                if (earlier == null) continue;
+                if (string.Equals((earlier.Name ?? "").Trim(), page.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) GridPages.RemoveAt(i);
+        }
+
+        /* 默认页：写着的那页不在了就落到第一页（见 GridDefault 的注释）。
+         * 一页都没有时清空 —— 留着旧名字会让"之后新建一页恰好同名"时莫名其妙当了默认页。 */
+        GridDefault = (GridDefault ?? "").Trim();
+        if (GridPages.Count == 0)
+        {
+            GridDefault = "";
+        }
+        else
+        {
+            GridPage? def = GridPageResolver.Find(this, GridDefault);
+            GridDefault = def?.Name ?? GridPages[0].Name;
+        }
+
+        /* 按应用绑定：App 规整（通配原样保留）、指向不存在的页的规则丢掉。
+         * 丢掉而不是留着：留着的规则永远不会被用上，却会在设置页列出一行
+         * "chrome.exe → 某个已经没有的页"，用户点删除还得先找到它。 */
+        GridPerApp ??= new List<GridAppRule>();
+        for (int i = GridPerApp.Count - 1; i >= 0; i--)
+        {
+            GridAppRule? rule = GridPerApp[i];
+            if (rule == null) { GridPerApp.RemoveAt(i); continue; }
+
+            rule.App = BarAppRules.NormalizeApp(rule.App);
+            rule.Page = (rule.Page ?? "").Trim();
+            if (rule.App.Length == 0 || GridPageResolver.Find(this, rule.Page) == null)
+            {
+                GridPerApp.RemoveAt(i);
+            }
+        }
+
         if (Items.Count == 0)
         {
             /* 3 个动作 + QA 的 7 个引擎 = 10 个（见 BarCatalog.DefaultItems 的注释）。
@@ -390,6 +478,9 @@ public sealed class BarSettings
                 copy.Items ??= new List<string>();
                 copy.Recent ??= new List<string>();
                 copy.PerApp ??= new List<BarAppRule>();
+                copy.GridPages ??= new List<GridPage>();
+                copy.GridPerApp ??= new List<GridAppRule>();
+                copy.GridDefault ??= "";
                 return copy;
             }
         }
@@ -436,6 +527,11 @@ public sealed class BarSettings
              * 还留在活对象上（和三个 List 是同一个坑）。 */
             IconOverrides = new Dictionary<string, string>(System.StringComparer.Ordinal),
             IconInsets = new Dictionary<string, double>(System.StringComparer.Ordinal),
+            /* 网格页也是三条新集合。这条兜底路径**只在 JSON 往返失败时**走，
+             * 漏一个的症状是"点取消之后网格页全没了"——比字段回退严重得多。 */
+            GridPages = new List<GridPage>(),
+            GridPerApp = new List<GridAppRule>(),
+            GridDefault = GridDefault,
         };
         if (IconOverrides != null)
         {
@@ -456,6 +552,20 @@ public sealed class BarSettings
             foreach (BarAppRule rule in PerApp)
             {
                 if (rule != null) manual.PerApp.Add(rule.Clone());
+            }
+        }
+        if (GridPages != null)
+        {
+            foreach (GridPage page in GridPages)
+            {
+                if (page != null) manual.GridPages.Add(page.Clone());
+            }
+        }
+        if (GridPerApp != null)
+        {
+            foreach (GridAppRule rule in GridPerApp)
+            {
+                if (rule != null) manual.GridPerApp.Add(rule.Clone());
             }
         }
         return manual;

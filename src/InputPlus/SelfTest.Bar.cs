@@ -116,6 +116,17 @@ public static partial class SelfTest
             RecentMax = 4,
             Recent = new System.Collections.Generic.List<string> { "Google" },
             ShowTooltip = false,
+            /* 网格页（v1.8.12）：一条页 + 一条绑定。少一项就会在往返里显形。 */
+            GridPages = new System.Collections.Generic.List<GridPage>
+            {
+                new GridPage { Name = "写作", Items = new System.Collections.Generic.List<string> { "百度", "Google" } },
+                new GridPage { Name = "看图" },
+            },
+            GridDefault = "看图",
+            GridPerApp = new System.Collections.Generic.List<GridAppRule>
+            {
+                new GridAppRule { App = "*chrome*", Page = "写作" },
+            },
         };
 
         string json = JsonSerializer.Serialize(original);
@@ -155,6 +166,17 @@ public static partial class SelfTest
         CheckEqual("round-trip NotifyFeature", back.NotifyFeature, original.NotifyFeature);
         CheckEqual("round-trip NotifySeconds", back.NotifySeconds, original.NotifySeconds);
         CheckEqual("round-trip UnifyIcons", back.UnifyIcons, original.UnifyIcons);
+
+        /* 网格页（v1.8.12）。这三项漏进序列化的表现最隐蔽：
+         * 设置页里页还在（内存里的对象），重启之后网格页退回"跟随横条"——
+         * 用户会以为"这个功能本来就没做"。 */
+        CheckEqual("round-trip GridPages 页数", back.GridPages.Count, original.GridPages.Count);
+        CheckEqual("round-trip GridDefault", back.GridDefault, original.GridDefault);
+        CheckEqual("round-trip GridPerApp 条数", back.GridPerApp.Count, original.GridPerApp.Count);
+        CheckEqual("round-trip 第一页的条数", back.GridPages.Count > 0 ? back.GridPages[0].Items.Count : -1,
+            original.GridPages[0].Items.Count);
+        CheckEqual("round-trip 绑定的 App", back.GridPerApp.Count > 0 ? back.GridPerApp[0].App : "",
+            original.GridPerApp[0].App);
     }
 
     /// <summary>
@@ -817,6 +839,186 @@ public static partial class SelfTest
             if (string.Equals(item.Name, BarStrings.GridGlyph, StringComparison.Ordinal)) glyph++;
         }
         CheckEqual("目录里没有任何条目叫 ≡", glyph, 0);
+    }
+
+    // ── 通配匹配（v1.8.12）──
+
+    /// <summary>
+    /// <see cref="AppPattern"/>：精确 / 通配 / 优先级。
+    ///
+    /// 这一段全是**纯函数**，没有窗口也没有配置文件 —— 于是"*chrome* 到底命中什么"、
+    /// "精确和通配谁优先"这类问题可以在这里给出确定答案，而不必去真机上
+    /// 挂一个 Chrome 再点横条。
+    /// </summary>
+    private static void TestAppPattern()
+    {
+        Check("精确命中（大小写不敏感）", AppPattern.Matches("chrome.exe", "Chrome.EXE"));
+        Check("精确不命中别的应用", !AppPattern.Matches("chrome.exe", "chromium.exe"));
+
+        /* 通配：前后都能兜住。这是 Quick Achieve 最常用的一种写法
+         * （Chrome 有 chrome.exe / chrome_proxy.exe / chrome_crashpad_handler.exe）。 */
+        Check("*chrome* 命中 chrome.exe", AppPattern.Matches("*chrome*", "chrome.exe"));
+        Check("*chrome* 命中 chrome_proxy.exe", AppPattern.Matches("*chrome*", "chrome_proxy.exe"));
+        Check("*chrome* 不命中 firefox.exe", !AppPattern.Matches("*chrome*", "firefox.exe"));
+
+        Check("*.exe 命中所有 exe", AppPattern.Matches("*.exe", "word.exe"));
+        Check("单独的 * 命中任意", AppPattern.Matches("*", "whatever.exe"));
+        Check("* 不能漏掉空串以外的要求", !AppPattern.Matches("chrome*", "xchrome.exe"));
+
+        /* 空模式一律不命中：空串当成"匹配所有"会让一条手改坏的空规则劫持全部应用。 */
+        Check("空模式不命中", !AppPattern.Matches("", "chrome.exe") && !AppPattern.Matches(null, "chrome.exe"));
+        Check("空应用名不命中", !AppPattern.Matches("*", ""));
+
+        /* 回溯不能把 * 用成"贪婪到底"：a*b 要能命中 aXbYb（* 吃 X，b 对最后的 b）。 */
+        Check("单个 * 可以吃多段", AppPattern.Matches("a*b", "aXXbYYb"));
+        Check("多个 * 也能回溯", AppPattern.Matches("a*b*c", "a1b2b3c"));
+
+        /* 灾难性回溯的老坑：模式里一串 * 对着长串不命中，双指针实现也必须秒回。
+         * 这里只要求"能返回"，不测时间 —— 真死循环的话这条自检会卡住整个自检。 */
+        Check("一串 * 对着长串不命中", !AppPattern.Matches("a*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+
+        /* 特异度：精确最大；通配按**字面字符数**。 */
+        Check("精确的特异度最大", AppPattern.Specificity("chrome.exe") > AppPattern.Specificity("*chrome*"));
+        Check("*chrome* 比 *ch* 更具体",
+            AppPattern.Specificity("*chrome*") > AppPattern.Specificity("*ch*"));
+
+        /* 优先级：精确 > 通配；同为通配时更长的优先；并列时先配的优先。 */
+        var rules = new System.Collections.Generic.List<BarAppRule>
+        {
+            new BarAppRule { App = "*chrome*", Items = new System.Collections.Generic.List<string> { "通配" } },
+            new BarAppRule { App = "chrome.exe", Items = new System.Collections.Generic.List<string> { "精确" } },
+        };
+        BarAppRule? hit = BarAppRules.Match(rules, "chrome.exe");
+        CheckEqual("精确优先于通配", hit != null && hit.Items.Count > 0 ? hit.Items[0] : "", "精确");
+
+        var wild = new System.Collections.Generic.List<BarAppRule>
+        {
+            new BarAppRule { App = "*ch*", Items = new System.Collections.Generic.List<string> { "短" } },
+            new BarAppRule { App = "*chrome*", Items = new System.Collections.Generic.List<string> { "长" } },
+        };
+        BarAppRule? longHit = BarAppRules.Match(wild, "chrome.exe");
+        CheckEqual("同为通配时更长的优先", longHit != null && longHit.Items.Count > 0 ? longHit.Items[0] : "", "长");
+
+        var tied = new System.Collections.Generic.List<BarAppRule>
+        {
+            new BarAppRule { App = "*chrome*", Items = new System.Collections.Generic.List<string> { "先" } },
+            new BarAppRule { App = "*chrome*", Items = new System.Collections.Generic.List<string> { "后" } },
+        };
+        BarAppRule? tieHit = BarAppRules.Match(tied, "chrome.exe");
+        CheckEqual("并列时先配的优先", tieHit != null && tieHit.Items.Count > 0 ? tieHit.Items[0] : "", "先");
+
+        /* 规整：通配串**不许**被补 .exe / 被截成文件名，否则用户写的模式静默失效。 */
+        CheckEqual("通配串原样保留（不补 .exe）", BarAppRules.NormalizeApp("*chrome*"), "*chrome*");
+        CheckEqual("通配串小写化", BarAppRules.NormalizeApp("*Chrome*"), "*chrome*");
+        CheckEqual("通配串不取文件名", BarAppRules.NormalizeApp(@"C:\*\far.exe"), @"c:\*\far.exe");
+        CheckEqual("普通名字仍补 .exe", BarAppRules.NormalizeApp("Chrome"), "chrome.exe");
+    }
+
+    // ── 网格页（v1.8.12）──
+
+    /// <summary>
+    /// 网格页的取值链与自愈。全是纯逻辑：
+    /// "没有页 / 有页 / 命中绑定 / 绑定指向已删的页 / 页名重名"五种情况
+    /// 都在这里定死，界面那边只负责显示结果。
+    /// </summary>
+    private static void TestGridPages()
+    {
+        /* ① 一页都没有：HasPages=false、Resolve=null。
+         * 这个 null 很关键 —— 网格页靠它决定要不要退回"勾选 = 在横条里"的老行为。 */
+        var empty = new BarSettings();
+        empty.EnsureDefaults();
+        Check("没建页时 HasPages=false", !GridPageResolver.HasPages(empty));
+        Check("没建页时 Resolve 返回 null", GridPageResolver.Resolve(empty, "chrome.exe") == null);
+
+        /* ② 一页：它自己就是默认页（哪怕 GridDefault 还没写）。 */
+        var one = new BarSettings();
+        one.GridPages.Add(new GridPage { Name = "写作" });
+        one.EnsureDefaults();
+        CheckEqual("只有一页时它自动成为默认页", one.GridDefault, "写作");
+        Check("一页时 Resolve 给出它", GridPageResolver.Resolve(one, "chrome.exe")?.Name == "写作");
+
+        /* ③ 指定默认页 + 精确绑定。 */
+        var two = new BarSettings
+        {
+            GridPages = new System.Collections.Generic.List<GridPage>
+            {
+                new GridPage { Name = "写作", Items = new System.Collections.Generic.List<string> { "百度" } },
+                new GridPage { Name = "看图", Items = new System.Collections.Generic.List<string> { "识图" } },
+            },
+            GridDefault = "看图",
+            GridPerApp = new System.Collections.Generic.List<GridAppRule>
+            {
+                new GridAppRule { App = "word.exe", Page = "写作" },
+            },
+        };
+        two.EnsureDefaults();
+        Check("绑定的应用拿到指定页", GridPageResolver.Resolve(two, "word.exe")?.Name == "写作");
+        Check("没绑定的应用拿默认页", GridPageResolver.Resolve(two, "excel.exe")?.Name == "看图");
+        Check("前台名拿不到时也拿默认页", GridPageResolver.Resolve(two, "")?.Name == "看图");
+
+        /* ④ 通配绑定 + 大小写。 */
+        two.GridPerApp.Add(new GridAppRule { App = "*chrome*", Page = "写作" });
+        Check("通配绑定命中 chrome_proxy.exe",
+            GridPageResolver.Resolve(two, "chrome_proxy.exe")?.Name == "写作");
+        Check("绑定比较忽略大小写", GridPageResolver.Resolve(two, "WORD.EXE")?.Name == "写作");
+
+        /* ⑤ 绑定指向不存在的页：落回默认页，不抛也不空。 */
+        two.GridPerApp.Add(new GridAppRule { App = "ghost.exe", Page = "已经被删掉的页" });
+        Check("绑定指向不存在的页时落回默认页",
+            GridPageResolver.Resolve(two, "ghost.exe")?.Name == "看图");
+
+        /* ⑥ EnsureDefaults 的自愈：空名页 / 重名页 / 失效的 GridDefault / 失效的绑定。 */
+        var messy = new BarSettings
+        {
+            GridPages = new System.Collections.Generic.List<GridPage>
+            {
+                new GridPage { Name = "  写作  " },
+                new GridPage { Name = "" },
+                new GridPage { Name = "写作" },
+                new GridPage { Name = null! },
+            },
+            GridDefault = "不存在的页",
+            GridPerApp = new System.Collections.Generic.List<GridAppRule>
+            {
+                new GridAppRule { App = "", Page = "写作" },
+                new GridAppRule { App = "chrome.exe", Page = "不存在的页" },
+                new GridAppRule { App = "word.exe", Page = "写作" },
+            },
+        };
+        messy.EnsureDefaults();
+        CheckEqual("空名与 null 名的页被丢掉（只剩两页：写作 + 重名的那页丢一个）", messy.GridPages.Count, 1);
+        CheckEqual("页名去空白", messy.GridPages.Count > 0 ? messy.GridPages[0].Name : "", "写作");
+        CheckEqual("失效的默认页落到第一页", messy.GridDefault, "写作");
+        CheckEqual("App 为空的绑定被丢掉、指向不存在页的绑定也被丢掉", messy.GridPerApp.Count, 1);
+        CheckEqual("留下来的绑定是 word.exe", messy.GridPerApp.Count > 0 ? messy.GridPerApp[0].App : "", "word.exe");
+
+        /* ⑦ 重名判断：重命名时要把自己排除掉，否则"名字没改就点确定"会被自己挡住。 */
+        Check("重名能被发现", GridPageResolver.NameTaken(two, "写作"));
+        Check("重名判断忽略大小写", GridPageResolver.NameTaken(two, "写作 "));
+        Check("排除自己之后不算重名", !GridPageResolver.NameTaken(two, "写作", "写作"));
+        Check("空名字不算重名", !GridPageResolver.NameTaken(two, ""));
+
+        /* ⑧ 深拷贝：设置页"取消"全靠它，改副本绝不能动到原件。 */
+        BarSettings copy = two.Clone();
+        Check("克隆出的页不是同一批对象",
+            copy.GridPages.Count > 0 && two.GridPages.Count > 0 &&
+            !ReferenceEquals(copy.GridPages[0], two.GridPages[0]));
+        if (copy.GridPages.Count > 0 && copy.GridPages[0].Items != null &&
+            two.GridPages.Count > 0 && two.GridPages[0].Items != null)
+        {
+            copy.GridPages[0].Items.Add("只加在副本里");
+            CheckEqual("改副本的页内容不影响原件", two.GridPages[0].Items.Count, 1);
+        }
+        copy.GridPages.Clear();
+        copy.GridPerApp.Clear();
+        CheckEqual("清空副本的页不影响原件", two.GridPages.Count, 2);
+        CheckEqual("清空副本的绑定不影响原件", two.GridPerApp.Count, 3);
+
+        /* ⑨ 一页都没有时 GridDefault 必须清空：留着旧名字会让"以后新建一页
+         * 恰好同名"时莫名其妙当了默认页。 */
+        var cleared = new BarSettings { GridPages = new System.Collections.Generic.List<GridPage>(), GridDefault = "写作" };
+        cleared.EnsureDefaults();
+        CheckEqual("没有页时默认页名清空", cleared.GridDefault, "");
     }
 }
 

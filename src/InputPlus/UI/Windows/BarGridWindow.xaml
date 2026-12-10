@@ -27,12 +27,37 @@
     <Grid Margin="14">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
+        <!-- 页切换（v1.8.12）：只在建过页之后出现。
+             没建页的用户看到的还是原来那块——不给他们多一个看不懂的下拉框。 -->
+        <StackPanel x:Name="PageBar"
+                    Grid.Row="0"
+                    Orientation="Horizontal"
+                    Margin="0,0,0,8"
+                    Visibility="Collapsed">
+            <TextBlock Text="{x:Static bar:BarStrings.GridPageLabel}"
+                       FontSize="12"
+                       VerticalAlignment="Center"
+                       Margin="0,0,8,0"
+                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+            <ComboBox x:Name="PageBox"
+                      Width="180"
+                      Height="26"
+                      VerticalContentAlignment="Center"
+                      SelectionChanged="OnPageChanged" />
+            <TextBlock x:Name="PageHint"
+                       FontSize="11"
+                       Margin="10,0,0,0"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+        </StackPanel>
+
         <!-- 顶栏：分类 + 搜索 + 二维码 + 关闭 -->
-        <Grid Grid.Row="0" Margin="0,0,0,10">
+        <Grid Grid.Row="1" Margin="0,0,0,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -75,7 +100,7 @@
         </Grid>
 
         <!-- 主体：虚拟化的竖向列表 -->
-        <Border Grid.Row="1"
+        <Border Grid.Row="2"
                 BorderThickness="1"
                 CornerRadius="8"
                 BorderBrush="{DynamicResource Brush.OverlayBorder}"
@@ -128,7 +153,7 @@
         </Border>
 
         <!-- 底部：统计 + 提示 -->
-        <Grid Grid.Row="2" Margin="0,8,0,0">
+        <Grid Grid.Row="3" Margin="0,8,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />

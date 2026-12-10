@@ -391,6 +391,29 @@ public partial class BarSettingsWindow : Window
         }
     }
 
+    /// <summary>
+    /// 打开「网格页」管理器（与主窗口那个按钮同一个窗）。
+    ///
+    /// 这里编辑的是**副本**（<c>_draft</c>），而管理器改的是**活配置** ——
+    /// 两者同时开着会让"取消"变成一次假的回滚（活配置已被管理器改过）。
+    /// 所以先把副本里的改动落回去（等于替用户按了一次保存），再开管理器：
+    /// 用户刚在这页调的东西不会因为点了另一个按钮而消失。
+    /// </summary>
+    private void OnManageGridPages(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (!SaveDraftToLive()) return;
+            var win = new GridPagesWindow(_host) { Owner = this };
+            win.ShowDialog();
+            LoadFromSettings();
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("打开网格页管理器失败", ex);
+        }
+    }
+
     // ── 主动取词 / 图标编辑器 ──
 
     /// <summary>切到「主动取词」时把上一次的通道与耗时刷一遍（用户立刻能看到它试过没有）。</summary>
@@ -451,6 +474,18 @@ public partial class BarSettingsWindow : Window
 
     private void OnSave(object sender, RoutedEventArgs e)
     {
+        if (SaveDraftToLive()) Close();
+    }
+
+    /// <summary>
+    /// 把这一屏（副本 <c>_draft</c>）写回活配置并落盘。
+    ///
+    /// 从 <see cref="OnSave"/> 里抽出来的唯一原因：打开「网格页」管理器之前也得先写一次
+    /// （见 <see cref="OnManageGridPages"/>）。返回 false = 保存失败，调用方不要继续往下走
+    /// （带着"界面上是这样、配置里是那样"的状态去开管理器，改出来的东西会对不上）。
+    /// </summary>
+    private bool SaveDraftToLive()
+    {
         try
         {
             BarSettings bar = Settings;
@@ -495,12 +530,13 @@ public partial class BarSettingsWindow : Window
             SettingsStore.RequestSave(_host.Settings);
             BarCatalog.ClearIconCache();     /* 图标大小变了，缓存里的位图尺寸不对了 */
             _host.RefreshBar();
+            return true;
         }
         catch (Exception ex)
         {
             CoreLog.Error("保存横条设置失败", ex);
+            return false;
         }
-        Close();
     }
 
     private void OnCancel(object sender, RoutedEventArgs e) => Close();

@@ -116,6 +116,27 @@ internal static class QbarSettingsDump
                       + " / 需要文字 " + bar.NeedsText);
         sb.AppendLine("  提示: 右下角「已使用」" + (bar.NotifyFeature ? "开" : "关")
                       + " / 停留 " + bar.NotifySeconds + " 秒");
+
+        /* 网格页（v1.8.12）：页名 + 每页条数 + 默认页 + 绑定条数。
+         * 这几项决定了"点 ≡ 之后看到哪一页"，而页名是主键 ——
+         * 用户报"我在 chrome 里看到的页不对"时，要能一眼核对
+         * "绑定写的是什么、那一页还在不在"。 */
+        if (bar.GridPages == null || bar.GridPages.Count == 0)
+        {
+            sb.AppendLine("  网格页: 没建过（点 ≡ 看到的是横条那份内容）");
+        }
+        else
+        {
+            var pages = new System.Collections.Generic.List<string>();
+            foreach (InputPlus.Core.Bar.GridPage page in bar.GridPages)
+            {
+                if (page == null) continue;
+                pages.Add(page.Name + "(" + (page.Items?.Count ?? 0) + ")");
+            }
+            sb.AppendLine("  网格页 " + pages.Count + " 页: " + string.Join(", ", pages)
+                          + " / 默认 " + (string.IsNullOrEmpty(bar.GridDefault) ? "(空)" : bar.GridDefault)
+                          + " / 按应用 " + (bar.GridPerApp?.Count ?? 0) + " 条");
+        }
         sb.AppendLine("  图标目录: " + InputPlus.Core.Bar.BarCatalog.IconsRoot
                       + "（空=全部退化字母徽标）");
         sb.AppendLine("  引擎目录: " + InputPlus.Core.Bar.BarCatalog.All.Count + " 条 / "

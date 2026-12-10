@@ -1187,6 +1187,32 @@ public partial class App : Application
             return;
         }
 
+        /* --grid-pages-shot "输出.png"：把「网格页」管理器（GridPagesWindow）渲染成 PNG。
+         * 与上一条同一个理由：独立 Window，不在 --render 的页面清单里。 */
+        int gridPagesShotIndex = Array.FindIndex(e.Args,
+            a => a.Equals("--grid-pages-shot", StringComparison.OrdinalIgnoreCase));
+        if (gridPagesShotIndex >= 0)
+        {
+            string shotPath = gridPagesShotIndex + 1 < e.Args.Length
+                ? e.Args[gridPagesShotIndex + 1]
+                : Path.Combine(AppPaths.DataDir, "grid-pages.png");
+            Environment.Exit(RenderTools.RunGridPages(Host, shotPath));
+            return;
+        }
+
+        /* --bar-grid-shot "输出.png"：把网格页窗（BarGridWindow）渲染成 PNG。
+         * 这一屏是"网格页各自配内容"的主界面，页切换器只在建过页之后出现。 */
+        int barGridShotIndex = Array.FindIndex(e.Args,
+            a => a.Equals("--bar-grid-shot", StringComparison.OrdinalIgnoreCase));
+        if (barGridShotIndex >= 0)
+        {
+            string shotPath = barGridShotIndex + 1 < e.Args.Length
+                ? e.Args[barGridShotIndex + 1]
+                : Path.Combine(AppPaths.DataDir, "bar-grid.png");
+            Environment.Exit(RenderTools.RunBarGrid(Host, shotPath));
+            return;
+        }
+
         bool startHidden = e.Args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
         string? page = ParsePageArg(e.Args);
         bool justUpdated = e.Args.Any(a => a.Equals("--updated", StringComparison.OrdinalIgnoreCase));
