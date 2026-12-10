@@ -175,7 +175,12 @@ public static class BarCatalog
         string key = overrideFile != null
             ? "\u0000ovr|" + item.Name + "|" + px
             : item.IconFile.Length == 0
-                ? "\u0000badge|" + item.Initial + "|" + px
+                /* 动作条目（ocr / translate / imgsearch）走几何绘制，键里必须带 kind：
+                 * 用 Initial 当键的话三种 action 各自的首字不同倒也罢了，但万一以后
+                 * 加一个"扫描"（同样是动作、首字不同）就会撞上同一张缓存的旧图。 */
+                ? (IsActionKind(item.Kind)
+                    ? "\u0000kind|" + item.Kind + "|" + px
+                    : "\u0000badge|" + item.Initial + "|" + px)
                 : item.IconFile + "|" + px;
 
         lock (IconCache)
@@ -185,6 +190,7 @@ public static class BarCatalog
 
         BitmapSource? icon = LoadOverride(overrideFile, px)
                             ?? TryLoadFromDisk(item, px)
+                            ?? BuildKindBadge(item.Kind, px)
                             ?? BuildLetterBadge(item.Initial, px);
 
         lock (IconCache)
@@ -447,6 +453,99 @@ public static class BarCatalog
     }
 
     /// <summary>字母徽标：圆角色块 + 首字母。全部图标都缺的时候至少还能点。</summary>
+    /// <summary>
+    /// 三个**动作**（文字识别 / 翻译 / 识图）的图标：几何绘制，不依赖字体或图片文件。
+    ///
+    /// ## 为什么需要它
+    ///
+    /// <see cref="Actions"/> 里那三条是没有 <c>IconFile</c> 的（它们不是 QA 目录里的
+    /// 网页引擎，QA 那边这三格的图标是前端内联画的）。于是
+    /// <see cref="TryLoadFromDisk"/> 第一行就 `IconFile.Length == 0 → null`，
+    /// 一路落到字母徽标 —— 而它们恰好是横条**最左边三个格子**。
+    ///
+    /// 结果就是：横条一弹出来，前三个是「字」「翻」「识」三个灰底方块。
+    /// 用户对这套功能的第一印象全在这三格上，"没做完"的观感主要来自这里。
+    ///
+    /// ## 为什么用画的不去打包图片
+    ///
+    /// 这三个是**程序自己的动作**，不是第三方品牌。给品牌图标打包是必要的
+    /// （399 个，见 <see cref="QaIconsPack"/>）；给自己的三个按钮再塞三张位图，
+    /// 换来的只是"换肤时要重新导出"。几何绘制跟着主题走、任意尺寸都清晰、
+    /// 也不占包体。
+    ///
+    /// 返回 null 表示"不是动作条目"，由调用方继续往字母徽标退 —— 不抛。
+    /// </summary>
+    /// <summary>
+    /// 三个内置动作的 kind（它们没有图标文件，图标由 <see cref="BuildKindBadge"/> 画）。
+    ///
+    /// <c>internal</c> 是给 <c>--bar-demo</c> 用的：那边统计"磁盘解出几个"，
+    /// 而动作条目永远不会从磁盘解出 —— 不分出来就会一直报"3 个字母徽标"，
+    /// 让人以为这三个还在退化成灰方块。
+    /// </summary>
+    internal static bool IsActionKind(string kind)
+        => kind is "ocr" or "translate" or "imgsearch";
+
+    private static BitmapSource? BuildKindBadge(string kind, int px)
+    {
+        if (!IsActionKind(kind)) return null;
+
+        try
+        {
+            var visual = new DrawingVisual();
+            using (DrawingContext dc = visual.RenderOpen())
+            {
+                /* 与字母徽标同一个底：三个动作和"解不出图标的引擎"应该看起来
+                 * 是同一类东西（都是我们的占位），而不是三种风格。 */
+                var fill = new SolidColorBrush(Color.FromRgb(0x4A, 0x50, 0x5C));
+                fill.Freeze();
+                dc.DrawRoundedRectangle(fill, null, new Rect(0, 0, px, px), px / 5.0, px / 5.0);
+
+                var pen = new Pen(Brushes.White, Math.Max(1.0, px / 13.0))
+                {
+                    StartLineCap = PenLineCap.Round,
+                    EndLineCap = PenLineCap.Round,
+                };
+                pen.Freeze();
+
+                double p = px;
+                switch (kind)
+                {
+                    case "ocr":
+                        /* 一个取景框 + 里面两条文字线：扫一块区域、认出几行字。 */
+                        dc.DrawRectangle(null, pen, new Rect(p * 0.20, p * 0.24, p * 0.60, p * 0.52));
+                        dc.DrawLine(pen, new Point(p * 0.30, p * 0.41), new Point(p * 0.70, p * 0.41));
+                        dc.DrawLine(pen, new Point(p * 0.30, p * 0.58), new Point(p * 0.58, p * 0.58));
+                        break;
+
+                    case "translate":
+                        /* 一个大写 A（两条斜边 + 一横）：最不容易被误认的"翻译"符号。 */
+                        dc.DrawLine(pen, new Point(p * 0.24, p * 0.74), new Point(p * 0.46, p * 0.26));
+                        dc.DrawLine(pen, new Point(p * 0.46, p * 0.26), new Point(p * 0.68, p * 0.74));
+                        dc.DrawLine(pen, new Point(p * 0.32, p * 0.58), new Point(p * 0.60, p * 0.58));
+                        break;
+
+                    default:
+                        /* 识图：相框 + 太阳 + 一道山脊，和系统"图片"图标的读法一致。 */
+                        dc.DrawRectangle(null, pen, new Rect(p * 0.20, p * 0.24, p * 0.60, p * 0.52));
+                        dc.DrawEllipse(null, pen, new Point(p * 0.36, p * 0.40), p * 0.07, p * 0.07);
+                        dc.DrawLine(pen, new Point(p * 0.24, p * 0.70), new Point(p * 0.46, p * 0.50));
+                        dc.DrawLine(pen, new Point(p * 0.46, p * 0.50), new Point(p * 0.76, p * 0.70));
+                        break;
+                }
+            }
+
+            var rtb = new RenderTargetBitmap(px, px, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(visual);
+            rtb.Freeze();
+            return rtb;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "画动作图标 " + kind);
+            return null;
+        }
+    }
+
     private static BitmapSource? BuildLetterBadge(string initial, int px)
     {
         try
@@ -497,13 +596,18 @@ public static class BarCatalog
     /// <summary>
     /// QA 图标资源目录。找不到返回空串（全体走字母徽标，**不抛异常**）。
     ///
-    /// 三级兜底，顺序即优先级：
-    ///   ① 环境变量 <c>IP_QA_ASSETS</c>（指向 QA 仓库根、或它的 ui/data、或 icons 本身都认）；
-    ///   ② exe 同目录的 <c>qa-assets/icons</c>（发布时把图标一起拷出去的情形）；
-    ///   ③ 开发机上的 QA 源码仓库路径（**只在开发机上存在**，发布版走到这里必然落空）。
+    /// 按优先级：
+    ///   ① 环境变量 <c>IP_QA_ASSETS</c>（指向 QA 仓库根、或它的 ui/data、或 icons 本身都认）——
+    ///      开发和验收时用，能直接看到"改一张图立刻生效"；
+    ///   ② <c>&lt;数据目录&gt;\qa\assets\icons</c> —— **生产主路径**：程序集里嵌着一份
+    ///      399 张图的 zip（见 <see cref="QaIconsPack"/>），首次需要时解到这里；
+    ///   ③ exe 同目录的 <c>qa-assets/icons</c> —— 有人把图标单独拷过来的情形。
     ///
-    /// 为什么允许写死第 ③ 档：图标只在开发/验收时用得上，让每个开发者都去配环境变量
-    /// 才是真的麻烦；写了一年多都没出问题的前提是"它排在最后、且目录不存在直接跳过"。
+    /// ⚠ v1.8.8 之前这里还有第 ④ 档：写死的 <c>D:\Local AI\git\Quick Achieve 源代码\ui\data\icons</c>。
+    /// 那条路径让**开发机**上的验收一直是绿的（图标能解出 7 个），却让任何其它机器
+    /// 100% 落到字母徽标 —— 而界面上只表现为"变难看了"一点，日志里也只有一行 INFO。
+    /// 开发便利不该以"发布版必然退化"为代价，所以整条删掉，改为 ①②③：
+    /// 想在开发机上用原始图标，设 <c>IP_QA_ASSETS</c> 即可，这条本来就支持。
     /// </summary>
     public static string IconsRoot
     {
@@ -536,9 +640,13 @@ public static class BarCatalog
             candidates.Add(env);
         }
 
-        candidates.Add(Path.Combine(AppContext.BaseDirectory, "qa-assets", "icons"));
+        /* 嵌入包解出来的那一份。EnsureExtracted 幂等：已经解过就是一次
+         * File.ReadAllText 判断，不会每帧都写盘。放在这里而不是只在启动时调用，
+         * 是因为 ----bar-demo / 自检这些入口根本不走 AppHost 的启动序列。 */
+        try { QaIconsPack.EnsureExtracted(); } catch { }
+        candidates.Add(QaIconsPack.TargetDir);
 
-        candidates.Add(@"D:\Local AI\git\Quick Achieve 源代码\ui\data\icons");
+        candidates.Add(Path.Combine(AppContext.BaseDirectory, "qa-assets", "icons"));
 
         foreach (string candidate in candidates)
         {

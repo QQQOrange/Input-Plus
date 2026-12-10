@@ -82,10 +82,14 @@ public partial class SelectionView : UserControl
             ModeHotkey.IsChecked = bar.TriggerMode == "hotkey";
             ModeActive.IsChecked = bar.TriggerMode == "active";
             ShowTooltipBox.IsChecked = bar.ShowTooltip;
+            NeedsTextBox.IsChecked = bar.NeedsText;
 
             IconSizeSlider.Value = Math.Clamp(bar.IconSize, 16, 64);
             AlphaSlider.Value = Math.Clamp(bar.Alpha, 30, 100);
             LongPressSlider.Value = Math.Clamp(bar.LongPressMs, 250, 900);
+            ShowDelaySlider.Value = Math.Clamp(bar.ShowDelayMs, 0, 1500);
+            IdleHideSlider.Value = Math.Clamp(bar.IdleHideSecs, 0, 30);
+            AwayHideSlider.Value = Math.Clamp(bar.AwayHidePx, 0, 1000);
             UpdateSliderTexts();
 
             Engines.SetChecked(bar.Items);
@@ -94,6 +98,7 @@ public partial class SelectionView : UserControl
 
         RefreshRecent();
         RefreshActiveCaptureLast();
+        RefreshStatus();
         BuildPerApp();
     }
 
@@ -125,9 +130,13 @@ public partial class SelectionView : UserControl
              * 这种自相矛盾的组合，然后横条什么都不做、日志里也看不出为什么。 */
             bar.ActiveCapture = ModeActive.IsChecked == true;
             bar.ShowTooltip = ShowTooltipBox.IsChecked == true;
+            bar.NeedsText = NeedsTextBox.IsChecked == true;
             bar.IconSize = (int)Math.Round(IconSizeSlider.Value);
             bar.Alpha = (int)Math.Round(AlphaSlider.Value);
             bar.LongPressMs = (int)Math.Round(LongPressSlider.Value);
+            bar.ShowDelayMs = (int)Math.Round(ShowDelaySlider.Value);
+            bar.IdleHideSecs = (int)Math.Round(IdleHideSlider.Value);
+            bar.AwayHidePx = (int)Math.Round(AwayHideSlider.Value);
             bar.Items = Engines.SelectedNames();
 
             _host.SaveSettings();
@@ -135,6 +144,7 @@ public partial class SelectionView : UserControl
             /* 图标大小变了，缓存里的位图尺寸就不对了；横条本身也要按新参数重画。 */
             BarCatalog.ClearIconCache();
             _host.RefreshBar();
+            RefreshStatus();
         }
         catch (Exception ex)
         {
@@ -151,18 +161,93 @@ public partial class SelectionView : UserControl
         Apply();
     }
 
-    /// <summary>三个滑块共用：先把读数刷出来（拖动时实时反馈），再落盘。</summary>
+    /// <summary>所有滑块共用：先把读数刷出来（拖动时实时反馈），再落盘。</summary>
     private void OnSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         UpdateSliderTexts();
         Apply();
     }
 
+    /// <summary>
+    /// 刷新每个滑块右上角那串读数。
+    ///
+    /// "0" 在三个滑块里含义完全不同（立刻 / 不收起 / 不收起），所以不能统一显示成
+    /// 数字 + 单位 —— 用户看到"0 px"不知道是"贴着才算远"还是"关掉了这条规则"。
+    /// 0 一律配上白话说明。
+    /// </summary>
     private void UpdateSliderTexts()
     {
         if (IconSizeText != null) IconSizeText.Text = (int)Math.Round(IconSizeSlider.Value) + " px";
         if (AlphaText != null) AlphaText.Text = (int)Math.Round(AlphaSlider.Value) + " %";
         if (LongPressText != null) LongPressText.Text = (int)Math.Round(LongPressSlider.Value) + " ms";
+
+        if (ShowDelayText != null)
+        {
+            int ms = (int)Math.Round(ShowDelaySlider.Value);
+            ShowDelayText.Text = ms <= 0 ? "松手就弹（0 毫秒）" : ms + " 毫秒";
+        }
+        if (IdleHideText != null)
+        {
+            int secs = (int)Math.Round(IdleHideSlider.Value);
+            IdleHideText.Text = secs <= 0 ? "不自动收起" : secs + " 秒";
+        }
+        if (AwayHideText != null)
+        {
+            int px = (int)Math.Round(AwayHideSlider.Value);
+            AwayHideText.Text = px <= 0 ? "不按距离收起" : px + " px";
+        }
+    }
+
+    /// <summary>
+    /// 顶部状态条：一句话说清"现在到底会不会弹、按什么规则弹"。
+    ///
+    /// 这一页以前只有右上角一个开关，关着的时候整页和"做完了"长得一模一样 ——
+    /// 而"划词没反应"最常见的原因恰恰就是那个开关（出厂默认关着的那些版本更是如此）。
+    /// 光把开关画出来不够：用户扫一眼页面，需要看到一句结论。
+    /// </summary>
+    private void RefreshStatus()
+    {
+        if (_host == null || StatusText == null || StatusBar == null) return;
+
+        try
+        {
+            BarSettings bar = Bar;
+            int engines = bar.Items.Count;
+
+            if (!bar.Enabled)
+            {
+                StatusText.Text = BarStrings.StatusOff;
+                StatusBar.Background = Res("Brush.WarningSoft", Color.FromRgb(0xFF, 0xF4, 0xE5));
+                return;
+            }
+
+            string how;
+            if (bar.TriggerMode == "active" && bar.ActiveCapture)
+                how = "在任意程序里选中文字、松手就弹";
+            else if (bar.TriggerMode == "active")
+                how = "选了主动取词但没开主动取词通道（按「复制过再点」走）";
+            else if (bar.TriggerMode == "ctrl")
+                how = "按住 Ctrl 点左键才弹（要先复制过文字）";
+            else if (bar.TriggerMode == "hotkey")
+                how = "只认热键 —— v1 还没接热键表，所以鼠标不会弹";
+            else
+                how = "复制过文字后，点左键就弹";
+
+            StatusText.Text = string.Format(BarStrings.StatusOnFormat, how)
+                             + string.Format(BarStrings.StatusEngineFormat, engines);
+
+            /* 两种"开了但不会按预期弹"的组合单独标黄：
+             *   · hotkey     —— 这一档在本版根本没有实现（见 BarExecutor 的注释）；
+             *   · 主动取词但通道没开 —— 与 hotkey 不同，这个是有意的降级。 */
+            bool looksDead = bar.TriggerMode == "hotkey"
+                          || (bar.TriggerMode == "active" && !bar.ActiveCapture);
+            StatusBar.Background = Res(looksDead ? "Brush.WarningSoft" : "Brush.AccentSoft",
+                looksDead ? Color.FromRgb(0xFF, 0xF4, 0xE5) : Color.FromRgb(0xE8, 0xF0, 0xFF));
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "刷新划词状态条");
+        }
     }
 
     // ── 主动取词 ──

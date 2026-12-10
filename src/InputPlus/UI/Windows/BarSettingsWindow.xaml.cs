@@ -75,6 +75,7 @@ public partial class BarSettingsWindow : Window
         ModeHotkey.IsChecked = bar.TriggerMode == "hotkey";
         ModeActive.IsChecked = bar.TriggerMode == "active";
         ShowTooltipCheck.IsChecked = bar.ShowTooltip;
+        NeedsTextCheck.IsChecked = bar.NeedsText;
 
         /* 老配置里可能出现 TriggerMode=active 但 ActiveCapture=false（手改 json，
          * 或早于这个字段的版本）。这里把两者对齐：界面只摆了一个旋钮，
@@ -86,9 +87,15 @@ public partial class BarSettingsWindow : Window
         IconSizeSlider.Value = Math.Clamp(bar.IconSize, 16, 64);
         AlphaSlider.Value = Math.Clamp(bar.Alpha, 30, 100);
         LongPressSlider.Value = Math.Clamp(bar.LongPressMs, 250, 900);
+        ShowDelaySlider.Value = Math.Clamp(bar.ShowDelayMs, 0, 1500);
+        IdleHideSlider.Value = Math.Clamp(bar.IdleHideSecs, 0, 30);
+        AwayHideSlider.Value = Math.Clamp(bar.AwayHidePx, 0, 1000);
         OnIconSizeChanged(null, null);
         OnAlphaChanged(null, null);
         OnLongPressChanged(null, null);
+        OnShowDelayChanged(null, null);
+        OnIdleHideChanged(null, null);
+        OnAwayHideChanged(null, null);
 
         Engines.SetChecked(bar.Items);
 
@@ -262,6 +269,26 @@ public partial class BarSettingsWindow : Window
     private void OnLongPressChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
         => LongPressText.Text = ((int)Math.Round(LongPressSlider.Value)) + " ms";
 
+    /* 收起策略三项的读数。0 的含义三项各不相同，所以不能统一成"数字 + 单位"：
+     * 用户看到 "0 px" 没法判断是"贴着才算远"还是"这条规则关掉了"。 */
+    private void OnShowDelayChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
+    {
+        int ms = (int)Math.Round(ShowDelaySlider.Value);
+        ShowDelayText.Text = ms <= 0 ? "立刻" : ms + " ms";
+    }
+
+    private void OnIdleHideChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
+    {
+        int secs = (int)Math.Round(IdleHideSlider.Value);
+        IdleHideText.Text = secs <= 0 ? "不收" : secs + " 秒";
+    }
+
+    private void OnAwayHideChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
+    {
+        int px = (int)Math.Round(AwayHideSlider.Value);
+        AwayHideText.Text = px <= 0 ? "不收" : px + " px";
+    }
+
     private void OnClearRecent(object sender, RoutedEventArgs e)
     {
         /* 改的是**副本**：取消之后"最近用过"还在（见类注释）。
@@ -367,9 +394,13 @@ public partial class BarSettingsWindow : Window
              * 现在只有一个旋钮，两者的含义永远一致。 */
             bar.ActiveCapture = ModeActive.IsChecked == true;
             bar.ShowTooltip = ShowTooltipCheck.IsChecked == true;
+            bar.NeedsText = NeedsTextCheck.IsChecked == true;
             bar.IconSize = (int)Math.Round(IconSizeSlider.Value);
             bar.Alpha = (int)Math.Round(AlphaSlider.Value);
             bar.LongPressMs = (int)Math.Round(LongPressSlider.Value);
+            bar.ShowDelayMs = (int)Math.Round(ShowDelaySlider.Value);
+            bar.IdleHideSecs = (int)Math.Round(IdleHideSlider.Value);
+            bar.AwayHidePx = (int)Math.Round(AwayHideSlider.Value);
             bar.Items = BuildSelectedNames();
 
             /* 副本 → 活对象。**整体替换引用**而不是逐字段抄：

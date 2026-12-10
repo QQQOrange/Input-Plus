@@ -66,11 +66,19 @@ public static class BarStrings
     /// <summary>"触发方式"小标题。</summary>
     public const string TriggerMode = "触发方式";
 
-    /// <summary>触发方式一：选中文字后左键一点就弹。</summary>
-    public const string ModeSelect = "选中文字后左键一点就弹";
+    /// <summary>
+    /// 触发方式一：先复制过，再点左键就弹。
+    ///
+    /// ⚠ v1.8.8 之前这句写的是"选中文字后左键一点就弹"。那是**假话**：
+    /// 这一档走的是被动通道（<c>SelectionWatcher.LastSelectionWithin</c>），
+    /// 而选区监听只认用户**真的按过一次 Ctrl+C**（Raw Input 旁听），
+    /// 所以"选中 → 松手"什么都不会发生。用户按这句话去用，只会得到
+    /// "这功能根本没做"的结论 —— 文案撒谎的代价全落在功能口碑上。
+    /// </summary>
+    public const string ModeSelect = "复制过文字后，点左键就弹";
 
-    /// <summary>触发方式二：只有按住 Ctrl 才弹。</summary>
-    public const string ModeCtrl = "只有按住 Ctrl 才弹";
+    /// <summary>触发方式二：只有按住 Ctrl 才弹（仍走被动通道，同样要先复制过）。</summary>
+    public const string ModeCtrl = "按住 Ctrl 点左键才弹（也要先复制）";
 
     /// <summary>触发方式三：只认热键（暂未接）。</summary>
     public const string ModeHotkey = "只认热键（暂未接）";
@@ -107,6 +115,57 @@ public static class BarStrings
 
     /// <summary>长按毫秒数的提示。</summary>
     public const string LongPressTip = "按住超过这个时间不动，就可以左右拖动排序（250~900 毫秒）";
+
+    /* ── 收起策略四项（v1.8.8，对齐 Quick Achieve 的同一组设置）──
+     *
+     * 这四项的共同点是"都决定横条**什么时候消失**"，而在此之前这个页面一项都没有：
+     * 横条是写死 3 秒后自己消失的。于是用户对它的全部印象就是"好像闪了一下"。
+     * 文案都按 Quick Achieve 那套写法：先一句人话讲行为，再补括号里的边界值。 */
+
+    /// <summary>出现延迟。</summary>
+    public const string ShowDelay = "出现延迟";
+
+    /// <summary>出现延迟的说明。</summary>
+    public const string ShowDelayTip =
+        "松手后等这么久才弹（0~1500 毫秒）。调大可避免还拖着选区时横条就冒出来挡住鼠标。";
+
+    /// <summary>无操作自动收起。</summary>
+    public const string IdleHide = "无操作自动收起";
+
+    /// <summary>无操作自动收起的说明。</summary>
+    public const string IdleHideTip =
+        "横条弹出后这么久没有任何操作（指针没移上来、没点、没按键）就自己收起。0 = 不收起。";
+
+    /// <summary>鼠标移远就收起。</summary>
+    public const string AwayHide = "鼠标移远就收起";
+
+    /// <summary>鼠标移远就收起的说明。</summary>
+    public const string AwayHideTip =
+        "指针离横条超过这个距离，说明这条你不需要了，随后收起。0 = 不收起。";
+
+    /// <summary>没取到文字就不弹。</summary>
+    public const string NeedsText = "没取到文字就不弹";
+
+    /// <summary>没取到文字就不弹的说明。</summary>
+    public const string NeedsTextTip =
+        "开着：真的选到文字才弹 —— 拖滚动条、拖画布、拖图片都不会冒空条。" +
+        "关掉：拖一下就弹一条空的，适合自绘界面取不到词时仍想点「识图 / 文字识别」。";
+
+    /// <summary>
+    /// 顶部状态条：已启用时的说法（<c>{0}</c> 是触发方式的人话描述）。
+    ///
+    /// 为什么要这一行：这一页以前只有右上角一个开关，关着的时候整页看起来和"做完"了
+    /// 一模一样 —— 没有任何地方告诉你"现在其实什么都不会发生"。用户排查"划词没反应"
+    /// 时最容易漏的就是这个开关。
+    /// </summary>
+    public const string StatusOnFormat = "已启用 · {0}";
+
+    /// <summary>顶部状态条：关闭时的说法。</summary>
+    public const string StatusOff =
+        "已关闭 —— 现在选中文字不会有任何横条弹出。打开右上角的开关即可使用。";
+
+    /// <summary>状态条上"发动机清单有几个"的补充说法（<c>{0}</c> 是引擎数）。</summary>
+    public const string StatusEngineFormat = " · 横条上 {0} 个引擎";
 
     /// <summary>引擎列表的摘要模板占位说明（实际拼接见 <c>BarEnginePicker.RefreshSummary</c>）。</summary>
     public const string SummaryPrefix = "已勾选 ";

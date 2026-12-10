@@ -40,6 +40,16 @@ public sealed class BarService : IDisposable
     /// <summary>最近一次左键抬起的时间戳。40ms 后再比对一次：期间又点了一次就放弃这次。</summary>
     private long _upSeq;
 
+    /// <summary>
+    /// "准备弹出的第几次"。
+    ///
+    /// 只服务于 <see cref="BarSettings.ShowDelayMs"/>：延迟期间用户又选了一段新的，
+    /// 那一次要作废（否则延迟到时弹出的是上一段的文字）。与 <see cref="_upSeq"/>
+    /// 分开计数 —— 那个管"松手那一下还算不算数"，这个管"待显示的那段话还算不算数"，
+    /// 一次松手可能因为延迟而产生两个值，混用同一个序号会互相误杀。
+    /// </summary>
+    private long _showSeq;
+
     private readonly object _gate = new();
     private string _lastText = "";
     private long _lastShowTick = long.MinValue;
@@ -227,15 +237,16 @@ public sealed class BarService : IDisposable
                     string? captured = SelectionCapture.TryCapture();
                     if (Interlocked.Read(ref _upSeq) != seq) return;
 
-                    /* ★ 只在**真的拿到非空文字**时才弹。取不到就什么都不做：
-                     * 关掉主动取词的用户最烦的是"我什么都没选，它闪了一下"。 */
-                    if (captured == null) return;
+                    /* ★ 只取到**非空**文字时才弹（除非用户显式关掉「没取到文字就不弹」）。
+                     * 关掉主动取词的用户最烦的是"我什么都没选，它闪了一下"；
+                     * 而关掉 NeedsText 的人要的正是"这一条能点识图/文字识别"。 */
+                    if (captured == null && bar.NeedsText) return;
 
                     /* 让被动观察者也知道这段文字（右键"最近用过"、二次弹出时
                      * 的 LastSelection 都靠它）。NoteCapture 刻意**不触发**
                      * Captured 事件 —— 触发了就是一次松手弹两条。 */
-                    _selection()?.NoteCapture(captured);
-                    ShowText(captured);
+                    _selection()?.NoteCapture(captured ?? "");
+                    ShowText(captured ?? "");
                     return;
                 }
 
@@ -302,12 +313,19 @@ public sealed class BarService : IDisposable
     {
         SelectionWatcher? watcher = _selection();
         string? text = watcher?.LastSelectionWithin(FreshWindow);
-        if (text == null) return;
-        ShowText(text);
+
+        /* 没取到文字时弹不弹，同样归 <c>NeedsText</c> 管。这条以前是硬编码
+         * `text == null` 就直接 return —— 与主动通道各自写一套判断，
+         * 于是"关掉没取到文字就不弹"只在一条通道上生效，另一条照旧静默不弹。 */
+        bool needsText = true;
+        try { needsText = _settings().Bar.NeedsText; } catch { }
+        if (text == null && needsText) return;
+
+        ShowText(text ?? "");
     }
 
     /// <summary>
-    /// 拿一段文字弹横条（两条通道共用）：裁长度、去重、取锚点。
+    /// 拿一段文字弹横条（两条通道共用）：裁长度、去重、取锚点、按配置延迟。
     ///
     /// 抽出来是因为主动通道与被动通道**必须**用同一套去重与长度裁剪 ——
     /// 两条各写一遍，迟早一条限 2000 字、另一条不限，用户贴一篇长文进搜索框
@@ -316,7 +334,14 @@ public sealed class BarService : IDisposable
     private void ShowText(string text)
     {
         text = text.Trim();
-        if (text.Length == 0) return;
+
+        /* 空文字能不能弹，由 <c>NeedsText</c> 说了算（Quick Achieve 那档"没取到文字
+         * 就不弹"）。关掉它是有实际用途的：自绘界面（游戏、部分 Electron 应用）取不到
+         * 选区，但用户仍想拿这条去点「识图 / 文字识别」—— 那就需要一条空着但能点的横条。
+         * 开着时空条一律不弹：拖滚动条、拖画布、拖图片不该冒出一条什么都没有的浮条。 */
+        bool needsText = true;
+        try { needsText = _settings().Bar.NeedsText; } catch { /* 读不到就按默认（要文字） */ }
+        if (text.Length == 0 && needsText) return;
 
         /* 极长的选区（整篇文章）会让搜索 URL 长到被站点拒绝，
          * 也会让日志/剪贴板不成样子。2000 字符足够覆盖"一段话"的场景。 */
@@ -335,7 +360,32 @@ public sealed class BarService : IDisposable
         {
             pt = new NativeMethods.POINT(0, 0);
         }
-        ShowAt(text, pt);
+
+        /* 出现延迟：松手之后等一会儿再弹。
+         * 存在的理由是"快速拖选时横条挡手"—— 不是弹得慢，是弹得太急。
+         * 延迟期间用户又选了一段新的，这一次就该作废（_showSeq 递增），
+         * 否则屏幕上弹出来的是上一段的文字，而用户已经在看下一段了。 */
+        int delay = 0;
+        try { delay = _settings().Bar.ShowDelayMs; } catch { }
+        delay = Math.Clamp(delay, 0, 1500);
+
+        if (delay <= 0)
+        {
+            ShowAt(text, pt);
+            return;
+        }
+
+        long mySeq = Interlocked.Increment(ref _showSeq);
+        _dispatcher.BeginInvoke(new Action(async () =>
+        {
+            try
+            {
+                await Task.Delay(delay).ConfigureAwait(true);
+                if (Interlocked.Read(ref _showSeq) != mySeq) return;   // 期间又选了一段，这次作废
+                DoShow(text, pt);
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "横条出现延迟"); }
+        }), DispatcherPriority.Normal);
     }
 
     // ── 界面线程 ──

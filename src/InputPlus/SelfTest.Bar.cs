@@ -123,6 +123,134 @@ public static partial class SelfTest
         CheckEqual("round-trip RecentMax", back.RecentMax, original.RecentMax);
         CheckEqual("round-trip Recent 条数", back.Recent.Count, original.Recent.Count);
         CheckEqual("round-trip ShowTooltip", back.ShowTooltip, original.ShowTooltip);
+
+        /* v1.8.8 新增的四项。不走 JSON 往返就永远发现不了"加了字段但没进序列化"，
+         * 而那种失效的表现是"设置页改了、重启就没了"——用户会来回改三遍才报。 */
+        CheckEqual("round-trip NeedsText", back.NeedsText, original.NeedsText);
+        CheckEqual("round-trip ShowDelayMs", back.ShowDelayMs, original.ShowDelayMs);
+        CheckEqual("round-trip IdleHideSecs", back.IdleHideSecs, original.IdleHideSecs);
+        CheckEqual("round-trip AwayHidePx", back.AwayHidePx, original.AwayHidePx);
+    }
+
+    /// <summary>
+    /// 出厂默认值必须"装上就能用"。
+    ///
+    /// 这几条是**产品契约**而不是实现细节：v1.8.7 以及更早的版本默认
+    /// <c>Enabled=false</c> + <c>TriggerMode=select</c>，于是新用户装上之后
+    /// 选一段字、松手、什么都不会发生，而唯一的线索是设置页右上角一个默认关着的
+    /// 开关 —— 用户的结论是"这功能根本没做"。
+    ///
+    /// 这三项还必须是**一致**的：只把 Enabled 改成 true 而 TriggerMode 还是 select，
+    /// 效果等于没改（select 要求用户先自己按一次 Ctrl+C）。
+    /// </summary>
+    private static void TestBarFreshDefaults()
+    {
+        var fresh = new BarSettings();
+        Check("出厂：总开关是开的（否则装上之后什么都不发生）", fresh.Enabled);
+        Check("出厂：触发方式是主动取词（select 要求先复制一次，等于不工作）",
+            fresh.TriggerMode == "active", "实际 " + fresh.TriggerMode);
+        Check("出厂：主动取词通道是开的（与 TriggerMode 必须成对）", fresh.ActiveCapture);
+        Check("出厂：没取到文字就不弹", fresh.NeedsText);
+        Check("出厂：无操作 5 秒收起", fresh.IdleHideSecs == 5, "实际 " + fresh.IdleHideSecs);
+        Check("出厂：鼠标移远 400px 收起", fresh.AwayHidePx == 400, "实际 " + fresh.AwayHidePx);
+        CheckEqual("出厂：出现延迟为 0（松手就弹）", fresh.ShowDelayMs, 0);
+
+        /* 非法值要回落到**同一个**出厂值。以前 EnsureDefaults 回落 "select"，
+         * 而字段默认是 "active" —— 于是"手改 json 写错一个字母"和"从没配过"
+         * 会得到两种不同的行为，而设置页上看起来一模一样。 */
+        var broken = new BarSettings { TriggerMode = "Select " };
+        broken.EnsureDefaults();
+        Check("非法 TriggerMode 回落到出厂值 active", broken.TriggerMode == "active",
+            "实际 " + broken.TriggerMode);
+
+        /* 0 在这三项里是**合法值**（= 关掉这一条规则），不能被 clamp 回默认。 */
+        var zeroed = new BarSettings { IdleHideSecs = 0, AwayHidePx = 0, ShowDelayMs = 0 };
+        zeroed.EnsureDefaults();
+        CheckEqual("0 秒 = 不自动收起（不许被改回 5）", zeroed.IdleHideSecs, 0);
+        CheckEqual("0 px = 不按距离收起（不许被改回 400）", zeroed.AwayHidePx, 0);
+
+        var negative = new BarSettings { IdleHideSecs = -3, AwayHidePx = -1, ShowDelayMs = -50 };
+        negative.EnsureDefaults();
+        CheckEqual("负数按 0 处理（负数意味着不做，不是意味着默认）", negative.IdleHideSecs, 0);
+        CheckEqual("负数按 0 处理（距离）", negative.AwayHidePx, 0);
+        CheckEqual("负数按 0 处理（延迟）", negative.ShowDelayMs, 0);
+    }
+
+    /// <summary>
+    /// 三个动作（文字识别 / 翻译 / 识图）必须有图标。
+    ///
+    /// 它们的 <c>IconFile</c> 是空的（不是 QA 目录里的网页引擎），而它们恰好是横条
+    /// **最左边三格**。以前这里一路落到字母徽标，横条一弹出来前三个是「字」「翻」「识」
+    /// 三个灰方块 —— "没做完"的观感主要来自这三格。
+    /// </summary>
+    private static void TestBarActionIcons()
+    {
+        foreach (string kind in new[] { "ocr", "translate", "imgsearch" })
+        {
+            Check("动作 kind 被识别（" + kind + "）", Core.Bar.BarCatalog.IsActionKind(kind));
+        }
+        Check("普通引擎不会被当成动作", !Core.Bar.BarCatalog.IsActionKind("search"));
+
+        foreach (Core.Bar.BarEngineItem action in Core.Bar.BarCatalog.Actions)
+        {
+            Check("动作「" + action.Name + "」的图标画得出来",
+                Core.Bar.BarCatalog.IconFor(action, 28) != null,
+                "IconFile=\"" + action.IconFile + "\" kind=" + action.Kind);
+            Check("动作「" + action.Name + "」的 IconFile 是空的（所以必须靠绘制）",
+                action.IconFile.Length == 0);
+        }
+    }
+
+    /// <summary>
+    /// 图标包必须真的嵌在程序集里，且解得出足够多的文件。
+    ///
+    /// 这一条守的是一个**只影响发布版**的缺陷：图标以前靠一条写死的开发机路径
+    /// （<c>D:\Local AI\git\Quick Achieve 源代码\ui\data\icons</c>）兜底，开发机上
+    /// 一切正常，任何别的机器上 399 个图标全变字母徽标，而且不报错。
+    ///
+    /// 现在图标以 zip 形式嵌进程序集、首次需要时解到数据目录。这里验三件事：
+    /// 资源在不在、解得出多少、解出来的目录能不能被 IconsRoot 认到。
+    /// </summary>
+    private static void TestBarIconsPack()
+    {
+        var asm = typeof(BarSettings).Assembly;
+        using System.IO.Stream? res = asm.GetManifestResourceStream("InputPlus.Assets.qa-icons.zip");
+        Check("图标包嵌在程序集里（InputPlus.Assets.qa-icons.zip）", res != null);
+        if (res == null) return;
+
+        Check("图标包不是空文件", res.Length > 100_000, "实际 " + res.Length + " 字节");
+
+        Core.Bar.QaIconsPack.ResetForTest();
+        Check("图标包能解到磁盘", Core.Bar.QaIconsPack.EnsureExtracted());
+
+        string dir = Core.Bar.QaIconsPack.TargetDir;
+        int count = 0;
+        try { count = System.IO.Directory.GetFiles(dir).Length; } catch { }
+        /* 399 是当前的实际条目数；这里只要求"足够多"，不锁死具体数字 ——
+         * 以后往包里加图标不该让这条自检红。 */
+        Check("解出的图标数量足够（≥300）", count >= 300, "实际 " + count + " 个 → " + dir);
+
+        /* 关键的一条：IconsRoot 必须**真的指向解出来的目录**。
+         * 只验"文件在磁盘上"是不够的 —— 探测顺序里任何一档排在前面，
+         * 界面上看到的还是另一套（或什么都没有）。 */
+        Core.Bar.BarCatalog.ResetIconsRootProbeForTest();
+        string root = Core.Bar.BarCatalog.IconsRoot;
+        Check("图标目录指向解包处（不是开发机路径）", root == dir,
+            "IconsRoot=\"" + root + "\" 期望=\"" + dir + "\"");
+
+        /* 拿一个真实引擎验端到端：图标文件在、且能解码成位图。 */
+        Core.Bar.BarEngineItem? sample = null;
+        foreach (Core.Bar.BarEngineItem it in Core.Bar.BarCatalog.All)
+        {
+            if (it.IconFile.Length > 0) { sample = it; break; }
+        }
+        Check("目录里有带图标文件的引擎", sample != null);
+        if (sample != null)
+        {
+            Check("真实引擎的图标从磁盘解得出（" + sample.Name + "）",
+                Core.Bar.BarCatalog.TryLoadFromDisk(sample, 28) != null,
+                "iconFile=" + sample.IconFile);
+        }
     }
 
     /// <summary>

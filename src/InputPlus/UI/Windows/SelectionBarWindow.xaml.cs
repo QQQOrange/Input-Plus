@@ -95,8 +95,24 @@ public partial class SelectionBarWindow : Window, IBarSurface
     /// <summary>网格页开着的时候横条不许自动收（见 <see cref="HoldOpen"/>）。</summary>
     private bool _holdOpen;
 
-    /// <summary>自动收起（毫秒）。3 秒是"扫一眼就能决定点不点"的实测上限。</summary>
-    private const int AutoHideMs = 3000;
+    /// <summary>
+    /// "指针离横条多远"的巡检（200ms 一次）。
+    ///
+    /// 为什么不用 <c>MouseLeave</c>：横条是 <c>WS_EX_NOACTIVATE</c> 且
+    /// <c>AllowsTransparency</c>，指针从它边上掠过时 MouseEnter/Leave 会成对猛闪，
+    /// 每闪一次就要么提前收起、要么续命一次，两个方向都会错。而"距离"是个
+    /// 连续量，200ms 采一次既不抖也不需要事件。
+    /// </summary>
+    private readonly DispatcherTimer _awayTimer;
+
+    /// <summary>
+    /// 自动收起计时器的时长来源（秒），0 = 不收起。
+    ///
+    /// ⚠ v1.8.8 之前这里是写死的 <c>AutoHideMs = 3000</c>，而且**只在弹出时启动一次**、
+    /// 途中任何鼠标动作都不会重置 —— 用户把指针移到某个引擎上准备点，3 秒一到条就没了。
+    /// 那是"横条好像闪了一下就消失"的直接原因，和设置里开着还是关着无关。
+    /// </summary>
+    private const int IdleDefaultsSecs = 5;
 
     /// <summary>悬停多久弹小提示。160ms 是"移过去就出来"与"划过不闪"的折中。</summary>
     private const int HoverDelayMs = 160;
@@ -111,8 +127,18 @@ public partial class SelectionBarWindow : Window, IBarSurface
         _hoverTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(HoverDelayMs) };
         _hoverTimer.Tick += (_, _) => { _hoverTimer.Stop(); ShowTip(); };
 
-        _autoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(AutoHideMs) };
-        _autoHideTimer.Tick += (_, _) => { _autoHideTimer.Stop(); HideBar(); };
+        _autoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(IdleDefaultsSecs) };
+        /* Tick 里要再判一次"指针还在不在条上"：计时器起跑之后指针可能刚好移过来了，
+         * 而那一刻没人会替我们 Stop 它（MouseEnter 不可靠，理由见 _awayTimer）。 */
+        _autoHideTimer.Tick += (_, _) =>
+        {
+            _autoHideTimer.Stop();
+            if (IsPointerInside()) { RestartAutoHide(); return; }
+            HideBar();
+        };
+
+        _awayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        _awayTimer.Tick += (_, _) => CheckPointerAway();
 
         /* 磨砂层是"外部画面 → 原生合成 → 贴到本窗口"的一条独立管线，
          * 它不会自己跟着 WPF 重绘，必须按帧推一轮。33ms ≈ 30fps，
@@ -165,7 +191,10 @@ public partial class SelectionBarWindow : Window, IBarSurface
         };
 
         /* 窗口是 NOACTIVATE 的，正常不会走到这里；留着只为兜底（例如它被人为激活）。 */
-        Deactivated += (_, _) => { if (!_holdOpen) _autoHideTimer.Start(); };
+        /* 横条是 WS_EX_NOACTIVATE，正常情况根本不会被 Deactivate；这条留着是为了
+         * 万一被别的程序抢了激活态时"重新起跑收起计时"，而不是无条件启动一个
+         * 固定时长的计时器（那会把用户设的"不自动收起"覆盖掉）。 */
+        Deactivated += (_, _) => RestartAutoHide();
     }
 
     /// <summary>当前承载的条目（自检 / 演示用）。</summary>
@@ -273,6 +302,7 @@ public partial class SelectionBarWindow : Window, IBarSurface
         StartGlass();
         PumpGlass();
         _glassTimer.Start();
+        _awayTimer.Start();
         RestartAutoHide();
     }
 
@@ -283,6 +313,7 @@ public partial class SelectionBarWindow : Window, IBarSurface
         {
             _hoverTimer.Stop();
             _autoHideTimer.Stop();
+            _awayTimer.Stop();
             _glassTimer.Stop();
             _pressTimer.Stop();
             _hintTimer.Stop();
@@ -769,7 +800,64 @@ public partial class SelectionBarWindow : Window, IBarSurface
     private void RestartAutoHide()
     {
         _autoHideTimer.Stop();
-        if (!_holdOpen) _autoHideTimer.Start();
+        if (_holdOpen) return;
+
+        /* 0 是**合法的"别自动收"**，不是"没配置" —— 所以不能写成 `<= 0 ? 默认值 : 原值`。
+         * 用户把滑块拉到 0 是明确表达"我要它一直挂着，我自己点掉"。 */
+        int secs = _settings.IdleHideSecs;
+        if (secs <= 0) return;
+
+        _autoHideTimer.Interval = TimeSpan.FromSeconds(secs);
+        _autoHideTimer.Start();
+    }
+
+    /// <summary>
+    /// 指针此刻是不是"在横条这一带"（含 4px 宽容 + 不依赖 MouseEnter 事件）。
+    ///
+    /// 两重判定：<see cref="UIElement.IsMouseOver"/> 负责"在窗口内"，
+    /// 矩形外扩负责"贴着边缘那一下"（圆角会让最后 1~2px 判到外面）。
+    /// </summary>
+    private bool IsPointerInside()
+    {
+        try
+        {
+            if (IsMouseOver) return true;
+            if (_hwnd == IntPtr.Zero) return false;
+            if (!NativeMethods.GetCursorPos(out NativeMethods.POINT pt)) return false;
+            if (!NativeMethods.GetWindowRect(_hwnd, out NativeMethods.RECT rc)) return false;
+            return pt.X >= rc.Left - 4 && pt.X <= rc.Right + 4
+                && pt.Y >= rc.Top - 4 && pt.Y <= rc.Bottom + 4;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// 指针离横条太远就收起 —— "我不需要这条了"的代理信号。
+    ///
+    /// 阈值来自 <see cref="BarSettings.AwayHidePx"/>，0 = 不启用这一条。
+    /// 只算**到矩形的距离**（不在范围内时取最近边的垂距），不是到中心的距离：
+    /// 横条是长条形，用中心距会让"在条正下方 30px"这种明明很靠近的位置被判成很远。
+    /// </summary>
+    private void CheckPointerAway()
+    {
+        try
+        {
+            if (!IsVisible || _holdOpen || _dragging) return;
+
+            int px = _settings.AwayHidePx;
+            if (px <= 0) return;
+
+            if (IsPointerInside()) return;
+            if (_hwnd == IntPtr.Zero) return;
+            if (!NativeMethods.GetCursorPos(out NativeMethods.POINT pt)) return;
+            if (!NativeMethods.GetWindowRect(_hwnd, out NativeMethods.RECT rc)) return;
+
+            double dx = pt.X < rc.Left ? rc.Left - pt.X : (pt.X > rc.Right ? pt.X - rc.Right : 0);
+            double dy = pt.Y < rc.Top ? rc.Top - pt.Y : (pt.Y > rc.Bottom ? pt.Y - rc.Bottom : 0);
+            double dist = Math.Sqrt(dx * dx + dy * dy);
+            if (dist > px) HideBar();
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "横条指针巡检"); }
     }
 
     // ── 提示条 ──

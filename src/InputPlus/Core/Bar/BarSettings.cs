@@ -15,30 +15,53 @@ namespace InputPlus.Core.Bar;
 /// </summary>
 public sealed class BarSettings
 {
-    /// <summary>总开关。默认**关**：它是会抢占鼠标左键抬起的东西，不该给没要的人开。</summary>
-    public bool Enabled { get; set; } = false;
+    /// <summary>
+    /// 总开关。默认**开**。
+    ///
+    /// ⚠ 这一条在 v1.8.8 之前是 `false`，注释写的理由是"它会抢占鼠标左键抬起，
+    /// 不该给没要的人开"。那个理由站得住，**结论站不住**：
+    /// 整个划词搜索是这一版的主打功能，装上之后用户选一段字、松手、什么都不会发生，
+    /// 而唯一的线索是设置页右上角一个默认关着的小开关 —— 用户不会去那里找，
+    /// 他会直接判断"这功能根本没做"。实测反馈就是这么来的。
+    ///
+    /// 现在的取舍：**默认开**。不想要的人到设置页关一次即可（那是主动动作，
+    /// 关掉之后他的世界一切照旧）；而想要的人第一次松手就能看见横条，
+    /// 不需要先发现那个开关。默认值的方向应该偏"让功能被看见"。
+    /// </summary>
+    public bool Enabled { get; set; } = true;
 
     /// <summary>
     /// 触发方式：
-    ///   · <c>select</c> — 选中文字（复制过）之后，任意左键抬起都可能弹；
+    ///   · <c>select</c> — 选中文字（**先复制过**）之后，任意左键抬起都可能弹；
     ///   · <c>ctrl</c>   — 只有按住 Ctrl 时的左键抬起才弹（误触最少）；
     ///   · <c>active</c> — **主动取词**：松手就由我们模拟一次 Ctrl+C，拿到文字才弹；
     ///   · <c>hotkey</c> — 只认热键，鼠标一律不弹（留给下一包接热键）。
+    ///
+    /// 默认 <c>active</c>。这与 <see cref="ActiveCapture"/> 的默认值是一对，
+    /// 两者必须同时成立才走主动通道（见那边的注释）。选 <c>active</c> 而不是
+    /// <c>select</c> 的唯一理由：**<c>select</c> 需要用户先按一次 Ctrl+C**，
+    /// 而"选中即弹"才是用户对这个功能的心理预期（也是 Quick Achieve 的行为）。
+    /// 默认给 <c>select</c> 等于"装了、开了、还是没反应"。
     /// </summary>
-    public string TriggerMode { get; set; } = "select";
+    public string TriggerMode { get; set; } = "active";
 
     /// <summary>
     /// 允许"主动取词"：松手之后由**我们**发一次合成的 Ctrl+C 把选区拿下来。
     ///
-    /// 默认 <c>false</c>，而且不是保守 —— 打开它意味着**用户在任何一个程序里
-    /// 松开鼠标左键，我们都会往那个程序里塞一次 Ctrl+C**。所以在用户明确
-    /// 从触发方式里选「主动取词」之前，这个开关必须关着。
+    /// 打开它意味着**用户在任何一个程序里松开鼠标左键，我们都会往那个程序里塞一次
+    /// Ctrl+C** —— 这是真实副作用，设置页常显的灰字就是在讲这件事。
+    ///
+    /// ⚠ v1.8.8 之前默认 `false`，理由是"用户明确选「主动取词」之前必须关着"。
+    /// 但设置页的「主动取词」那一档**就是**用户的明确选择，而 <see cref="TriggerMode"/>
+    /// 默认也跟着是 <c>active</c> —— 两个默认值保持一致，才不会出现
+    /// "触发方式写着松手即弹、实际按被动走"这种自相矛盾的出厂状态。
+    /// 不想要副作用的人：把触发方式改成「复制过再点」或直接关掉总开关。
     ///
     /// 生效条件是它**和** <see cref="TriggerMode"/> == <c>active</c> 同时成立；
     /// 两者不一致（老配置、手改 json、只改了一个）时按被动路径走，并记一行日志
     /// 说明为什么没走主动通道 —— 静默降级是最难排查的那种失效。
     /// </summary>
-    public bool ActiveCapture { get; set; } = false;
+    public bool ActiveCapture { get; set; } = true;
 
     /// <summary>
     /// 进横条的引擎名（**按显示名存**，不是索引）。
@@ -86,6 +109,47 @@ public sealed class BarSettings
 
     /// <summary>悬停时弹不弹小提示。</summary>
     public bool ShowTooltip { get; set; } = true;
+
+    /* ── 收起策略（v1.8.8，对齐 Quick Achieve）──
+     *
+     * 此前横条是**固定 3 秒**后自己消失（SelectionBarWindow 里写死的常量），
+     * 不管用户正把鼠标移过去、也不管指针还在不在旁边。那 3 秒对"选完字还在
+     * 想点哪个引擎"来说太短，对"一闪而过没看清"来说又太快 —— 用户对横条的
+     * 全部印象就是"好像闪了一下"，然后判断这功能没做。
+     *
+     * 现在改成 Quick Achieve 那套三条规则，分别由三个字段控制：
+     *   · IdleHideSecs — 这么久**没有任何操作**才收（指针动、点击、按键都会重置）；
+     *   · AwayHidePx   — 指针离横条超过这么远就收（"我不需要这条了"的代理信号）；
+     *   · 悬停期间**永不收起**（不落配置，是设计）。
+     * 两个都填 0 就是不自动收，只能点外面 / Esc / 再选一次新的。 */
+
+    /// <summary>无操作自动收起（秒）。0 = 不收起。默认 5：够看清一排十几个图标再决定。</summary>
+    public int IdleHideSecs { get; set; } = 5;
+
+    /// <summary>
+    /// 鼠标离横条超过这个距离就收起（像素）。0 = 不收起。默认 400。
+    ///
+    /// 为什么是"距离"而不是"离开窗口"：横条本身很小，指针从它边上 20px 掠过
+    /// 就被判成"离开了"会让它频繁闪；而指针移动到半屏之外则明确说明用户放弃了。
+    /// </summary>
+    public int AwayHidePx { get; set; } = 400;
+
+    /// <summary>
+    /// 出现延迟（毫秒）：松手之后等这么久才弹。0 = 立刻。
+    ///
+    /// 为什么需要：快速拖选时第一位是"还在拖就被弹条挡住"，而不是"弹得太慢"。
+    /// 调大到 200~300 能避开大部分拖拽动作的尾巴。
+    /// </summary>
+    public int ShowDelayMs { get; set; } = 0;
+
+    /// <summary>
+    /// 没取到文字就不弹。默认 true。
+    ///
+    /// 关掉的意义（Quick Achieve 也有这一档）：自绘界面（游戏、部分 Electron 应用）
+    /// 取不到选区文字，但用户仍想用它点「识图 / 文字识别」—— 那时候要的是一条
+    /// 空着但能点的横条。开着时拖滚动条、拖画布都不会冒空条。
+    /// </summary>
+    public bool NeedsText { get; set; } = true;
 
     /// <summary>
     /// **图标覆盖表**：引擎名 → 图标**文件名**（不是路径）。
@@ -148,8 +212,16 @@ public sealed class BarSettings
         Alpha = System.Math.Clamp(Alpha <= 0 ? 92 : Alpha, 30, 100);
         RecentMax = System.Math.Clamp(RecentMax <= 0 ? 6 : RecentMax, 1, 20);
         LongPressMs = System.Math.Clamp(LongPressMs <= 0 ? 400 : LongPressMs, 250, 900);
+        /* 收起策略的边界：0 是**合法值**（= 不收起），所以不能走 `<= 0 ? 默认 : 原值`
+         * 那套 —— 那会把用户明确关掉的"不收起"强行改回 5 秒。负数按 0 处理。 */
+        IdleHideSecs = System.Math.Clamp(IdleHideSecs, 0, 60);
+        AwayHidePx = System.Math.Clamp(AwayHidePx, 0, 2000);
+        ShowDelayMs = System.Math.Clamp(ShowDelayMs, 0, 1500);
 
-        if (TriggerMode is not ("select" or "ctrl" or "active" or "hotkey")) TriggerMode = "select";
+        /* 与字段默认值保持一致：手改 json 写成 "Select"/"ACTIVE "/空 等非法值时
+         * 回落到**同一个**出厂值。这里以前回落 "select"，而字段默认已改成 "active"，
+         * 不改的话"清空配置"与"从没配过"会得到两种不同行为。 */
+        if (TriggerMode is not ("select" or "ctrl" or "active" or "hotkey")) TriggerMode = "active";
 
         /* 图标覆盖表：手改 settings.json 能塞进任意字符串，而它最终会被
          * 拼成 `<数据目录>\qa\icons\<文件名>` 去读 —— 键或值里带 `..\` 就是路径穿越。

@@ -28,11 +28,11 @@
          老版本线停在 5.15.x（KeyboardEnhance），所以 1.0 不是"倒退"而是新品牌的第一版；
          设置文件里 Global.LastVersion 记录的旧号回退逻辑仍然按字符串比较，
          不会把 5.15.0 当成"比 1.0 新"。 -->
-    <Version>1.8.7</Version>
-    <FileVersion>1.8.7</FileVersion>
+    <Version>1.8.8</Version>
+    <FileVersion>1.8.8</FileVersion>
     <!-- AssemblyVersion 必须跟 <Version> 一致：UpdateService.CurrentVersion 读的是
          Assembly.GetName().Version（三段式），漏改的话发布包会自己弹一次「发现新版本」。 -->
-    <AssemblyVersion>1.8.7</AssemblyVersion>
+    <AssemblyVersion>1.8.8</AssemblyVersion>
     <!-- 不要把源码 commit 拼进 ProductVersion。
          默认行为会生成 "4.5.0+2c574eb…"，而发布时那个 commit 通常**还没包含**
          本次改动（先构建、后提交），用户看文件属性会以为装的是旧版。
@@ -118,6 +118,14 @@
          777 条 / 27 分类 / toolbar 7 条。转换用 tools/convert-qa-engines.py，别手改。
          同样是 EmbeddedResource + 写死 LogicalName —— 理由与上面那条完全一致。 -->
     <EmbeddedResource Include="Assets\bar-engines.json" LogicalName="InputPlus.Assets.bar-engines.json" />
+    <!-- 划词横条的 399 个引擎图标（v1.8.8）：从 Quick Achieve 的 ui/data/icons 打成一个
+         zip 嵌进来。**必须**嵌进程序集，理由见 BarCatalog.ResolveIconsRoot 的注释 ——
+         此前它靠一条写死的开发机路径（D:\Local AI\git\Quick Achieve 源代码\...）兜底，
+         在发布版上必然落空，表现是"横条上的图标全变成字母徽标"，而且一个字都不报。
+         为什么不是逐个 EmbeddedResource：那 399 个文件名里带中文与全角括号
+         （"126_邮箱（首页）.webp"），生成出来的资源名在运行时按原名取不到。
+         重新生成用 tools/pack-qa-icons.ps1。 -->
+    <EmbeddedResource Include="Assets\qa-icons.zip" LogicalName="InputPlus.Assets.qa-icons.zip" />
     <!-- 界面语言包已经挪到 InputPlus.Localization 工程（Assets\Lang），
          原因见该工程 csproj 顶部：XAML 里的 {loc:T} 一旦引用**本程序集**的类型，
          WPF 就必须先编一个临时程序集再跑第二趟标记编译，那趟临时编译会和正式产物

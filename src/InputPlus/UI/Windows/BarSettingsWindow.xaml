@@ -100,6 +100,16 @@
                       FontSize="12"
                       Margin="0,12,0,0"
                       Foreground="{DynamicResource Brush.OverlayText}" />
+
+            <!-- 与主窗口那一页一致：这一项决定"没选到东西时弹不弹空条"。
+                 两个入口必须都给，否则用户在托盘窗口里找不到它，
+                 会以为只有主窗口能配。 -->
+            <CheckBox x:Name="NeedsTextCheck"
+                      Content="{x:Static bar:BarStrings.NeedsText}"
+                      FontSize="12"
+                      Margin="0,8,0,0"
+                      ToolTip="{x:Static bar:BarStrings.NeedsTextTip}"
+                      Foreground="{DynamicResource Brush.OverlayText}" />
         </StackPanel>
 
         <!-- 外观滑块 + 长按阈值 -->
@@ -110,6 +120,12 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <!-- v1.8.8：收起策略三项。加在**这个内层 Grid**里而不是外层：
+                     外层后面几行的 Grid.Row 索引（3/4/5）一旦平移，整套版式都要跟着改，
+                     而这里只是在同一个 Grid 里多三行，外面一行都不动。 -->
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -171,6 +187,73 @@
                     ValueChanged="OnLongPressChanged" />
             <TextBlock x:Name="LongPressText"
                        Grid.Row="2" Grid.Column="2"
+                       Width="60"
+                       TextAlignment="Right"
+                       Margin="0,8,0,0"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.OverlayText}" />
+
+            <!-- ── 收起策略三项（与主窗口那一页同名同义，别改一边忘一边）── -->
+            <TextBlock Grid.Row="3" Grid.Column="0"
+                       Text="{x:Static bar:BarStrings.ShowDelay}"
+                       VerticalAlignment="Center"
+                       Margin="0,8,10,0"
+                       ToolTip="{x:Static bar:BarStrings.ShowDelayTip}"
+                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+            <Slider x:Name="ShowDelaySlider"
+                    Grid.Row="3" Grid.Column="1"
+                    Minimum="0" Maximum="1500"
+                    TickFrequency="20"
+                    IsSnapToTickEnabled="True"
+                    Margin="0,8,0,0"
+                    VerticalAlignment="Center"
+                    ValueChanged="OnShowDelayChanged" />
+            <TextBlock x:Name="ShowDelayText"
+                       Grid.Row="3" Grid.Column="2"
+                       Width="60"
+                       TextAlignment="Right"
+                       Margin="0,8,0,0"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.OverlayText}" />
+
+            <TextBlock Grid.Row="4" Grid.Column="0"
+                       Text="{x:Static bar:BarStrings.IdleHide}"
+                       VerticalAlignment="Center"
+                       Margin="0,8,10,0"
+                       ToolTip="{x:Static bar:BarStrings.IdleHideTip}"
+                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+            <Slider x:Name="IdleHideSlider"
+                    Grid.Row="4" Grid.Column="1"
+                    Minimum="0" Maximum="30"
+                    TickFrequency="1"
+                    IsSnapToTickEnabled="True"
+                    Margin="0,8,0,0"
+                    VerticalAlignment="Center"
+                    ValueChanged="OnIdleHideChanged" />
+            <TextBlock x:Name="IdleHideText"
+                       Grid.Row="4" Grid.Column="2"
+                       Width="60"
+                       TextAlignment="Right"
+                       Margin="0,8,0,0"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.OverlayText}" />
+
+            <TextBlock Grid.Row="5" Grid.Column="0"
+                       Text="{x:Static bar:BarStrings.AwayHide}"
+                       VerticalAlignment="Center"
+                       Margin="0,8,10,0"
+                       ToolTip="{x:Static bar:BarStrings.AwayHideTip}"
+                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+            <Slider x:Name="AwayHideSlider"
+                    Grid.Row="5" Grid.Column="1"
+                    Minimum="0" Maximum="1000"
+                    TickFrequency="20"
+                    IsSnapToTickEnabled="True"
+                    Margin="0,8,0,0"
+                    VerticalAlignment="Center"
+                    ValueChanged="OnAwayHideChanged" />
+            <TextBlock x:Name="AwayHideText"
+                       Grid.Row="5" Grid.Column="2"
                        Width="60"
                        TextAlignment="Right"
                        Margin="0,8,0,0"

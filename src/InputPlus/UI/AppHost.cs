@@ -820,6 +820,17 @@ public sealed partial class AppHost : IDisposable
              * 反序列化 settings.json 的中途执行，那时用户填的值还没读进来，
              * 反而会把"我填了 90"静默改回 5。 */
             Settings.Qa.EnsureDefaults();
+
+            /* 399 个图标要落盘（程序集里嵌的那份 zip），放到后台线程去解。
+             * 不这么做的话，第一次弹横条时才会现解 —— 那会让"松手到弹出"多出
+             * 一两百毫秒，而这个功能唯一的体验指标就是弹得多快。
+             * EnsureExtracted 幂等且不抛，重复调用（以及找不到资源）都只是返回 false。 */
+            _ = Task.Run(() =>
+            {
+                try { Core.Bar.QaIconsPack.EnsureExtracted(); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "后台解出横条图标"); }
+            });
+
             Bar.Start();
         }
         catch (Exception ex) { CoreLog.Warn("划词横条启动失败：" + ex.Message); }

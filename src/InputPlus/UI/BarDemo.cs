@@ -61,13 +61,17 @@ internal static class BarDemo
              *
              * 这里问的是 TryLoadFromDisk 而不是 IconFor：后者**永远返回非 null**
              * （解不出来就画字母徽标），拿它计数只会得到"全部成功"，等于没测。 */
-            int iconOk = 0, iconBadge = 0;
+            int iconOk = 0, iconBadge = 0, iconDrawn = 0;
             foreach (BarEngineItem it in items)
             {
+                /* 三个动作（文字识别 / 翻译 / 识图）**没有图标文件** ——
+                 * 它们的图标是程序自己画的几何图形（见 BarCatalog.BuildKindBadge）。
+                 * 不分出来就一直报"3 个字母徽标"，看日志的人会以为它们还是灰方块。 */
+                if (BarCatalog.IsActionKind(it.Kind)) { iconDrawn++; continue; }
                 if (BarCatalog.TryLoadFromDisk(it, settings.IconSize) != null) iconOk++;
                 else iconBadge++;
             }
-            CoreLog.Info($"bar-demo: 图标 磁盘解出 {iconOk} 个 / 字母徽标 {iconBadge} 个");
+            CoreLog.Info($"bar-demo: 图标 磁盘解出 {iconOk} 个 / 动作绘制 {iconDrawn} 个 / 字母徽标 {iconBadge} 个");
 
             var win = new SelectionBarWindow();
             win.PickedMany += batch =>

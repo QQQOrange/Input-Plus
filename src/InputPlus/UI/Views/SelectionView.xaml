@@ -8,14 +8,27 @@
     <!--
         划词搜索页 = Quick Achieve 那套「选中文字 → 浮出一排引擎」的全部设置。
 
-        版式与其它页一致：顶部一张卡（标题 + 一句话 + 总开关），左边设置项，
-        右边引擎清单。**没有保存/取消按钮** —— 这一页和「平滑滚动」「按住拖拽」
-        一样是改完立刻生效、立刻落盘；托盘那个独立窗口才保留"编辑副本 + 取消"，
-        因为那是对话框，对话框承诺了取消就得真的能取消。
+        ## 版式（v1.8.8 起参考 Quick Achieve 的 settings.html）
 
-        文案分两处：这一页自己的标题/说明走 {loc:T}（和其它页一致），
-        控件上的措辞走 {x:Static bar:BarStrings.…} —— 那两个宿主（本页 + 托盘窗口）
-        必须用同一句话，否则同一个开关在两处叫两个名字。
+        Quick Achieve 那边是「一张卡一个主题 + 卡里每项一行：左边粗体标题与灰色说明、
+        右边控件」。这一页照着那个**信息层次**改，但**视觉**仍用 Input Plus 的
+        Card / Text.* / Slider / ToggleSwitch —— 两个程序长得不一样是对的，
+        同一个程序里两页长得不一样才是错的。
+
+        每项统一成三段：标题行（左标题 + 右当前值）→ 灰色说明 → 控件。
+        三段都齐的意义是：用户不用把滑块拖一下才知道"0 会怎样"。
+
+        ## 没有保存/取消按钮
+
+        这一页和「平滑滚动」「按住拖拽」一样，改完立刻生效、立刻落盘。
+        托盘那个独立窗口才保留"编辑副本 + 取消"，因为那是对话框，
+        对话框承诺了取消就得真的能取消。
+
+        ## 文案分两处
+
+        本页自己的标题/说明走 {loc:T}（与其它页一致）；控件上的措辞走
+        {x:Static bar:BarStrings.…} —— 那两个宿主（本页 + 托盘窗口）必须用同一句话，
+        否则同一个开关在两处叫两个名字。
     -->
     <Grid Margin="24,4,20,20">
         <Grid.ColumnDefinitions>
@@ -27,44 +40,63 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- 顶部：名字 + 一句话 + 总开关 -->
+        <!-- 顶部：名字 + 一句话 + 总开关 + **当前状态** -->
         <Border Grid.Row="0" Grid.ColumnSpan="2" Style="{StaticResource Card}" Padding="16,13" Margin="0,0,0,14">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" Orientation="Horizontal">
-                    <Border Width="34" Height="36" CornerRadius="{DynamicResource Radius.All}"
-                            Background="{DynamicResource Brush.AccentSoft}">
-                        <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"
-                                   Foreground="{DynamicResource Brush.Accent}" HorizontalAlignment="Center"
-                                   VerticalAlignment="Center" />
-                    </Border>
-                    <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="{loc:T '划词搜索'}" Style="{StaticResource Text.H3}" />
-                        <TextBlock Text="{loc:T '选中文字，屏幕边上浮出一排引擎，点一下就带着那段文字去查、去翻、去打开。'}"
-                                   Style="{StaticResource Text.Tertiary}" Margin="0,3,0,0" TextWrapping="Wrap" />
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal">
+                        <Border Width="34" Height="36" CornerRadius="{DynamicResource Radius.All}"
+                                Background="{DynamicResource Brush.AccentSoft}">
+                            <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"
+                                       Foreground="{DynamicResource Brush.Accent}" HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="{loc:T '划词搜索'}" Style="{StaticResource Text.H3}" />
+                            <TextBlock Text="{loc:T '选中文字，屏幕边上浮出一排引擎，点一下就带着那段文字去查、去翻、去打开。'}"
+                                       Style="{StaticResource Text.Tertiary}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
                     </StackPanel>
-                </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="{x:Static bar:BarStrings.Enable}" Style="{StaticResource Text.Secondary}"
-                               VerticalAlignment="Center" Margin="0,0,8,0" />
-                    <CheckBox x:Name="EnabledBox" Style="{StaticResource ToggleSwitch}"
-                              Click="OnAnyChange"
-                              ToolTip="{loc:T '关掉之后横条不再出现，取词监听也一起停。'}" />
-                </StackPanel>
-            </Grid>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{x:Static bar:BarStrings.Enable}" Style="{StaticResource Text.Secondary}"
+                                   VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <CheckBox x:Name="EnabledBox" Style="{StaticResource ToggleSwitch}"
+                                  Click="OnAnyChange"
+                                  ToolTip="{loc:T '关掉之后横条不再出现，取词监听也一起停。'}" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- 当前状态：一句话说清"现在到底会不会弹"。
+                     这一页以前只有右上角一个开关 —— 关着的时候整页看起来和"做完了"
+                     一模一样，没有任何地方提示"现在什么都不会发生"。 -->
+                <Border x:Name="StatusBar" Margin="0,12,0,0" Padding="10,7"
+                        CornerRadius="{DynamicResource Radius.All}"
+                        Background="{DynamicResource Brush.SurfaceAlt}">
+                    <TextBlock x:Name="StatusText" Style="{StaticResource Text.Secondary}" TextWrapping="Wrap" />
+                </Border>
+            </StackPanel>
         </Border>
 
-        <!-- 左：触发方式 / 外观 / 按应用 -->
+        <!-- 左：触发 / 外观 / 按应用 -->
         <Border Grid.Row="1" Grid.Column="0" Style="{StaticResource Card}" Padding="18,10,18,14" Margin="0,0,14,0">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="0,0,12,0">
 
-                    <TextBlock Text="{x:Static bar:BarStrings.TriggerMode}" Style="{StaticResource Text.Body}"
-                               Margin="0,8,0,6" />
+                    <!-- ══ 触发 ══ -->
+                    <TextBlock Text="{loc:T '触发'}" Style="{StaticResource Text.Body}" Margin="0,6,0,2" />
+
+                    <TextBlock Text="{x:Static bar:BarStrings.TriggerMode}" Style="{StaticResource Text.Secondary}"
+                               Margin="0,6,0,4" />
                     <StackPanel Margin="0,0,0,2">
+                        <RadioButton x:Name="ModeActive" GroupName="TriggerMode"
+                                     Content="{x:Static bar:BarStrings.ModeActive}"
+                                     Margin="0,3,0,3" FontSize="13"
+                                     Foreground="{DynamicResource Brush.TextPrimary}"
+                                     Checked="OnActiveModeChecked" />
                         <RadioButton x:Name="ModeSelect" GroupName="TriggerMode"
                                      Content="{x:Static bar:BarStrings.ModeSelect}"
                                      Margin="0,3,0,3" FontSize="13"
@@ -80,11 +112,6 @@
                                      Margin="0,3,0,3" FontSize="13"
                                      Foreground="{DynamicResource Brush.TextPrimary}"
                                      Checked="OnAnyChange" />
-                        <RadioButton x:Name="ModeActive" GroupName="TriggerMode"
-                                     Content="{x:Static bar:BarStrings.ModeActive}"
-                                     Margin="0,3,0,3" FontSize="13"
-                                     Foreground="{DynamicResource Brush.TextPrimary}"
-                                     Checked="OnActiveModeChecked" />
                     </StackPanel>
 
                     <!-- 那句灰字必须常显（不是只在悬停时）：它讲的是"我们会往你正在用的
@@ -94,11 +121,44 @@
                     <TextBlock x:Name="ActiveCaptureLastText"
                                Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,2,0,0" />
 
+                    <!-- 出现延迟 -->
+                    <TextBlock Text="{x:Static bar:BarStrings.ShowDelay}" Style="{StaticResource Text.Secondary}"
+                               Margin="0,12,0,2"
+                               ToolTip="{x:Static bar:BarStrings.ShowDelayTip}" />
+                    <TextBlock x:Name="ShowDelayText" Style="{StaticResource Text.Tertiary}"
+                               TextWrapping="Wrap" Margin="0,0,0,4" />
+                    <Slider x:Name="ShowDelaySlider" Minimum="0" Maximum="1500" TickFrequency="20"
+                            IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged" />
+
+                    <!-- 无操作自动收起 -->
+                    <TextBlock Text="{x:Static bar:BarStrings.IdleHide}" Style="{StaticResource Text.Secondary}"
+                               Margin="0,12,0,2"
+                               ToolTip="{x:Static bar:BarStrings.IdleHideTip}" />
+                    <TextBlock x:Name="IdleHideText" Style="{StaticResource Text.Tertiary}"
+                               TextWrapping="Wrap" Margin="0,0,0,4" />
+                    <Slider x:Name="IdleHideSlider" Minimum="0" Maximum="30" TickFrequency="1"
+                            IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged" />
+
+                    <!-- 鼠标移远就收起 -->
+                    <TextBlock Text="{x:Static bar:BarStrings.AwayHide}" Style="{StaticResource Text.Secondary}"
+                               Margin="0,12,0,2"
+                               ToolTip="{x:Static bar:BarStrings.AwayHideTip}" />
+                    <TextBlock x:Name="AwayHideText" Style="{StaticResource Text.Tertiary}"
+                               TextWrapping="Wrap" Margin="0,0,0,4" />
+                    <Slider x:Name="AwayHideSlider" Minimum="0" Maximum="1000" TickFrequency="20"
+                            IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged" />
+
+                    <CheckBox x:Name="NeedsTextBox" Content="{x:Static bar:BarStrings.NeedsText}"
+                              FontSize="13" Foreground="{DynamicResource Brush.TextPrimary}"
+                              Margin="0,14,0,0" Click="OnAnyChange"
+                              ToolTip="{x:Static bar:BarStrings.NeedsTextTip}" />
+
                     <CheckBox x:Name="ShowTooltipBox" Content="{x:Static bar:BarStrings.ShowTooltip}"
                               FontSize="13" Foreground="{DynamicResource Brush.TextPrimary}"
-                              Margin="0,10,0,0" Click="OnAnyChange" />
+                              Margin="0,8,0,0" Click="OnAnyChange" />
 
-                    <Border Style="{StaticResource Divider}" Margin="0,12,0,4" />
+                    <!-- ══ 外观 ══ -->
+                    <Border Style="{StaticResource Divider}" Margin="0,14,0,4" />
                     <TextBlock Text="{loc:T '外观'}" Style="{StaticResource Text.Body}" Margin="0,2,0,6" />
 
                     <Grid Margin="0,0,0,6">
@@ -141,6 +201,7 @@
                     <Slider x:Name="LongPressSlider" Minimum="250" Maximum="900" TickFrequency="50"
                             IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged" />
 
+                    <!-- ══ 按应用 ══ -->
                     <Border Style="{StaticResource Divider}" Margin="0,14,0,4" />
 
                     <TextBlock Text="{x:Static bar:BarStrings.PerAppTitle}" Style="{StaticResource Text.Body}"

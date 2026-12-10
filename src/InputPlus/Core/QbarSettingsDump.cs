@@ -79,6 +79,44 @@ internal static class QbarSettingsDump
                       + " / Backend=" + o.Backend
                       + " / FuzzyWhenSparse=" + o.FuzzyWhenSparse + " / PinyinEnabled=" + o.PinyinEnabled);
 
+        /* ── 划词搜索（Bar）──
+         *
+         * 这个分区以前**完全不 dump**，而这个命令恰恰是"某个功能不好使"时第一个被
+         * 拿来跑的东西。于是最可疑的那块配置（横条到底开没开）在诊断结果里是一行空白，
+         * 只能去 `settings.json` 里翻 —— 而那份文件是 CLP2 密文，翻出来也是乱码。
+         * "横条从来不出现"这类问题因此只能靠猜，猜的方向还往往是"功能没实现"。
+         *
+         * 这里把**决定它弹不弹**的四项摊开：总开关、触发方式、主动取词、引擎数。
+         * 少一项就仍然答不上"为什么没反应"：
+         *   · Enabled=false      → 观察回调挂上了也不会取词；
+         *   · TriggerMode=select → 只认**用户自己按过 Ctrl+C** 的文字；
+         *   · TriggerMode=active 但 ActiveCapture=false → 按被动走，等于上一条；
+         *   · Items 为空         → 弹出来也是一条空条。 */
+        InputPlus.Core.Bar.BarSettings bar = s.Bar ?? new InputPlus.Core.Bar.BarSettings();
+        sb.AppendLine();
+        sb.AppendLine("--- 划词搜索 ---");
+        sb.AppendLine("  总开关 Enabled=" + bar.Enabled
+                      + " ← 为 false 时**任何取词都不会发生**（观察回调仍挂着，但进门就返回）");
+        sb.AppendLine("  触发方式 TriggerMode=" + (bar.TriggerMode ?? "(空)")
+                      + " / 主动取词 ActiveCapture=" + bar.ActiveCapture);
+        sb.AppendLine("  生效判定: " + DescribeBarTrigger(bar));
+        sb.AppendLine("  引擎 " + bar.Items.Count + " 个: " + string.Join(", ", bar.Items));
+        sb.AppendLine("  按应用例外 " + bar.PerApp.Count + " 条 / 图标 " + bar.IconSize + "px"
+                      + " / 不透明度 " + bar.Alpha + "% / 长按 " + bar.LongPressMs + "ms");
+        sb.AppendLine("  图标目录: " + InputPlus.Core.Bar.BarCatalog.IconsRoot
+                      + "（空=全部退化字母徽标）");
+        sb.AppendLine("  引擎目录: " + InputPlus.Core.Bar.BarCatalog.All.Count + " 条 / "
+                      + InputPlus.Core.Bar.BarCatalog.Categories.Count + " 分类");
+
+        /* ── 取词能力（QA 内核）──
+         * 横条能弹、但点引擎没反应，和"引擎根本没接上"在界面上长得一样。
+         * ipqa.dll 的状态行是唯一能把这两件事分开的东西。 */
+        sb.AppendLine();
+        sb.AppendLine("--- 取词内核 ---");
+        sb.AppendLine("  ipqa: " + InputPlus.Core.Qa.QaNative.StatusText);
+        sb.AppendLine("  上一次取词通道: " + InputPlus.Core.Text.SelectionCapture.LastChannel
+                      + " / " + InputPlus.Core.Text.SelectionCapture.LastElapsedMs + " ms");
+
         string text = sb.ToString();
         string path = "";
         foreach (string dir in new[] { Path.GetTempPath(), AppPaths.DataDir })
@@ -96,5 +134,31 @@ internal static class QbarSettingsDump
         Console.Out.WriteLine(text);
         if (path.Length > 0) Console.Out.WriteLine("（结果也写到 " + path + "）");
         return 0;
+    }
+
+    /// <summary>
+    /// 一句话说清"按当前这四项，横条究竟会不会弹"。
+    ///
+    /// 为什么不让读的人自己拼：`TriggerMode` 与 `ActiveCapture` 是**与**关系，
+    /// 而两者不一致时程序会静默降级（只打一条 Warn）。把结论直接写出来，
+    /// 才能一眼看出"我明明选了主动取词，为什么它不取"。
+    /// </summary>
+    private static string DescribeBarTrigger(InputPlus.Core.Bar.BarSettings bar)
+    {
+        if (!bar.Enabled) return "不会弹（总开关是关的）";
+
+        string mode = bar.TriggerMode ?? "";
+        if (string.Equals(mode, "active", StringComparison.OrdinalIgnoreCase))
+        {
+            return bar.ActiveCapture
+                ? "松手即弹（主动取词，会在前台程序里发一次 Ctrl+C）"
+                : "退化为被动：只认用户自己复制过的文字（TriggerMode=active 但 ActiveCapture=false）";
+        }
+        if (string.Equals(mode, "ctrl", StringComparison.OrdinalIgnoreCase))
+            return "按住 Ctrl 左键抬起才弹（仍需先复制过文字）";
+        if (string.Equals(mode, "hotkey", StringComparison.OrdinalIgnoreCase))
+            return "只认热键，鼠标一律不弹（v1 尚未接热键表 → 实际不会弹）";
+
+        return "被动：只认用户自己按过 Ctrl+C 的文字，再点左键才弹";
     }
 }
