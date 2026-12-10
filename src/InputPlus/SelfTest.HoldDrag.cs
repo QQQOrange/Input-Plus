@@ -588,6 +588,57 @@ public static partial class SelfTest
                 "改名=" + renamed + " 查询次数 " + queriesWas + " → " + queriesNow
                 + " → " + AppRules.ProcessNameQueries + " 现标题=" + AppRules.TitleOf(hwnd));
 
+            /* ---- 缓存命中判据的四格真值表（纯函数，不依赖屏幕/句柄/进程）----
+             *
+             * 为什么单独钉它：v1.7.127 那条钉子钉的是"改标题不重查"，
+             * 也就是**标题不进指纹**；它钉不到"pid 进指纹"。QA 把 `value.Pid == pid`
+             * 注入成 `&& true`（等价"退回只看类名"）后全绿 —— 那个 bug 能静默复活。
+             * 这四格把判据本身钉死：删 pid 那条第 2 格必红，删类名那条第 3 格必红。 */
+            Check("窗口描述：命中判据 类名同/pid 同 → 必命中",
+                AppRules.CacheHit("STATIC", 100, "STATIC", 100), "应当是 true");
+            Check("窗口描述：命中判据 类名同/pid 不同 → 必不命中（pid 进了指纹）",
+                !AppRules.CacheHit("STATIC", 100, "STATIC", 200), "应当不命中：退回只看类名就会红在这里");
+            Check("窗口描述：命中判据 类名不同/pid 同 → 必不命中（类名仍在比）",
+                !AppRules.CacheHit("STATIC", 100, "EDIT", 100), "应当不命中：同进程内句柄复用靠这一格");
+            Check("窗口描述：命中判据 类名不同/pid 不同 → 必不命中",
+                !AppRules.CacheHit("STATIC", 100, "EDIT", 200), "应当不命中");
+
+            /* ---- 调用点：同一扇**活**窗口上手工塞一条假记录 ----
+             *
+             * 四格真值表钉的是函数本体，钉不到"Describe 有没有走它"。
+             * 这里两条方向相反：①塞了必须**认**（证明缓存真被采用，否则这条组变空断言）；
+             * ②pid 差 1 必须**不认**（证明 pid 在调用点也真参与）。
+             * 盖住的退化：Describe 改回 `Cache.TryGetValue` 无条件命中 → ②红；
+             * Describe 整个不走缓存 → ①红。 */
+            string realClass = AppRules.ClassNameOf(hwnd);
+            uint realPid = AppRules.PidOf(hwnd);
+            const string FakeProc = "fake-proc-for-selftest.exe";
+            AppRules.Describe(hwnd);                                  // 预热，确保后面的写回路径被走过
+            AppRules.SeedCacheForTest(hwnd, FakeProc, realClass, realPid);
+            string seeded = AppRules.Describe(hwnd).Process;           // pid/类名都对 → 必须答假名
+            AppRules.SeedCacheForTest(hwnd, FakeProc, realClass, realPid + 1);
+            string pidOff = AppRules.Describe(hwnd).Process;           // pid 差 1 → 必须重查，不许答假名
+            string recovered = AppRules.Describe(hwnd).Process;        // 上面那次已用现查真值写回缓存
+            Check("窗口描述：缓存记录会被采用（塞假进程名，Describe 必须答它）",
+                string.Equals(seeded, FakeProc, StringComparison.Ordinal),
+                "seeded=" + seeded + " 假名=" + FakeProc);
+            Check("窗口描述：pid 差 1 必重查（Describe 不许认那条假记录）",
+                !string.Equals(pidOff, FakeProc, StringComparison.Ordinal),
+                "pidOff=" + pidOff + " 真pid=" + realPid);
+            Check("窗口描述：pid 失配那次重查把真值写回缓存（假记录不会赖着不走）",
+                string.Equals(recovered, AppRules.ProcessNameOf(hwnd), StringComparison.Ordinal),
+                "recovered=" + recovered + " 现查=" + AppRules.ProcessNameOf(hwnd));
+
+            /* 复位：上面把一条**假记录**塞进了真实缓存（见 SeedCacheForTest），
+             * 正常绿路径下第 7 条那次重查已经用真值写回；但在故障注入下"写回"这一段
+             * 正是被破坏的那一步，假记录会赖在缓存里，让后面每个调 Describe 的用例连带变红。
+             * 这里直接拿现查的真值硬塞回去，把注入的爆炸半径钉在 3 条 / 2 条以内，
+             * 报告里"预期的红"和"外溢的红"才能分得开。
+             * 不用 `recovered`：注入时它自己就是假名，用它复位等于把假名塞回去。
+             * 这条会多一次 OpenProcess（`ProcessNameQueries` +1），不影响任何断言 ——
+             * 它们全在上面，且都在这行之前读计数。 */
+            AppRules.SeedCacheForTest(hwnd, AppRules.ProcessNameOf(hwnd), realClass, realPid);
+
             int fx = start.Left + 200;
             int fy = start.Top + 150;
             AltDragSink.CursorProbeForTest = () => new Native.POINT(fx, fy);

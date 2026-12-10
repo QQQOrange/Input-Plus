@@ -46,6 +46,22 @@ internal static class AppRules
 	private static readonly object Gate = new object();
 
 	/// <summary>
+	/// 只给自检用：往缓存里手工塞一条记录（产品路径永不调用）。
+	///
+	/// 为什么需要它：要验证「pid 不同必重查」必须让同一条缓存记录的 pid 与现查 pid 不等，
+	/// 而唯一的活 hwnd 的 pid 是固定的 —— 只能靠塞。替代方案是自检反射写 <see cref="Cache"/>，
+	/// 但字段一改名整个用例会抛异常（报告变成"没跑完"，比"一条红"更糟），所以开这个口子。
+	/// 口子只此一个，不扩散。
+	/// </summary>
+	internal static void SeedCacheForTest(nint hwnd, string process, string className, uint pid)
+	{
+		lock (Gate)
+		{
+			Cache[hwnd] = (process, className, pid);
+		}
+	}
+
+	/// <summary>
 	/// 进程名查询次数（自检用）。
 	///
 	/// 为什么要有它：`ProcessNameOf` 要 OpenProcess，是这条链上最贵的一步。
@@ -66,8 +82,7 @@ internal static class AppRules
 		lock (Gate)
 		{
 			if (Cache.TryGetValue(hwnd, out var value)
-				&& value.Pid == pid
-				&& string.Equals(value.ClassName, classNameW, StringComparison.Ordinal))
+				&& CacheHit(value.ClassName, value.Pid, classNameW, pid))
 			{
 				return (value.Process, classNameW);
 			}
@@ -82,6 +97,19 @@ internal static class AppRules
 			Cache[hwnd] = (pure, classNameW, pid);
 		}
 		return (pure, classNameW);
+	}
+
+	/// <summary>
+	/// 缓存命中判据（纯函数，自检直接调）。
+	///
+	/// 为什么单独抽出来：这是本类唯一"错了不崩、只悄悄串味"的地方。
+	/// 留在 Describe 里用 && 连写，自检只能靠"造两扇同句柄的窗"去覆盖，
+	/// 而句柄回收不可控（造不稳就是偶发红，比缺口更糟）。
+	/// 抽成纯函数后四个格子可以直接断言，且**删掉 `cachedPid == nowPid` 会当场变红**。
+	/// </summary>
+	internal static bool CacheHit(string cachedClass, uint cachedPid, string nowClass, uint nowPid)
+	{
+		return cachedPid == nowPid && string.Equals(cachedClass, nowClass, StringComparison.Ordinal);
 	}
 
 	/// <summary>窗口所属进程号（句柄内查询；取不到返回 0）。</summary>
