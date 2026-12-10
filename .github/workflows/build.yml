@@ -177,16 +177,60 @@ jobs:
       - name: 运行 --selftest
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $env:INPUTPLUS_DATA = Join-Path $env:RUNNER_TEMP 'ke-data'
           New-Item -ItemType Directory -Path $env:INPUTPLUS_DATA -Force | Out-Null
-          & .\dist\ci\InputPlus.exe --selftest --noelevate
-          $code = $LASTEXITCODE
-          $log = Join-Path $env:INPUTPLUS_DATA 'selftest.log'
-          if (Test-Path $log) {
-            Get-Content $log -Tail 40 | Write-Host
-            Copy-Item $log (Join-Path $env:RUNNER_TEMP 'selftest.log') -Force
+          # 用 Start-Process -Wait -PassThru 而不是 `& exe`：GUI 子系统的进程
+          # 到底有没有被等到，`&` 的行为不值得赌 —— 没等到就读 $LASTEXITCODE，
+          # 读到的是上一条命令的 0，于是"程序还在跑"被记成"自检通过"。
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $p = Start-Process -FilePath '.\dist\ci\InputPlus.exe' `
+                             -ArgumentList '--selftest', '--noelevate' `
+                             -PassThru -Wait -NoNewWindow
+          $sw.Stop()
+          $code = $p.ExitCode
+          Write-Host "自检退出码：$code，耗时 $([int]$sw.Elapsed.TotalSeconds) 秒"
+
+          # ★ 这一步以前是"跑一下，然后 exit $code"：日志找不到也照样绿。
+          #   实测 1.8.4 / 1.8.5 三次运行都没产出 selftest.log，那五六秒里到底跑没跑，
+          #   没人知道 —— 一个不会红的门禁等于没有门禁。所以现在日志是硬要求：
+          #   找不到就红，找到了还要看统计行，统计行里的项数少到不像完整自检也红。
+          $probe = @(Join-Path $env:INPUTPLUS_DATA 'selftest.log')
+          $probe += Get-ChildItem -Path $env:TEMP -Directory -Filter 'InputPlus-selftest-*' -ErrorAction SilentlyContinue |
+                    ForEach-Object { Join-Path $_.FullName 'selftest.log' }
+          $log = $probe | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+
+          if (-not $log) {
+            Write-Host '找不到自检日志。查过这些位置：'
+            $probe | ForEach-Object { Write-Host "  $_" }
+            Get-ChildItem -Path $env:TEMP -Directory -Filter 'InputPlus-selftest-*' -ErrorAction SilentlyContinue |
+              ForEach-Object { Write-Host "  存在的临时目录：$($_.FullName)" }
+            exit 1
           }
-          exit $code
+
+          Write-Host "自检日志：$log（$((Get-Item -LiteralPath $log).Length) 字节）"
+          Get-Content -LiteralPath $log -Tail 20 | Write-Host
+
+          $text = Get-Content -LiteralPath $log -Raw -Encoding utf8
+          $hits = [regex]::Matches($text, '通过 (\d+) 项，失败 (\d+) 项')
+          if ($hits.Count -eq 0) {
+            Write-Host '报告里没有「通过 N 项，失败 M 项」统计行，不能判绿。'
+            exit 1
+          }
+          $last = $hits[$hits.Count - 1]
+          $passed = [int]$last.Groups[1].Value
+          $failed = [int]$last.Groups[2].Value
+          Write-Host "自检统计：通过 $passed 项，失败 $failed 项"
+
+          if ($failed -ne 0) { exit 1 }
+          if ($passed -lt 1000) {
+            Write-Host "只跑了 $passed 项，远少于完整自检的量级（九千多项），多半是没真跑成。"
+            exit 1
+          }
+          if ($code -ne 0) { exit 1 }
+
+          Copy-Item -LiteralPath $log (Join-Path $env:RUNNER_TEMP 'selftest.log') -Force
+          exit 0
 
       - name: 上传自检日志
         if: always()
