@@ -1576,12 +1576,72 @@ public static partial class SelfTest
         Check("滚动：按程序的例外规则也在",
             gdst.ScrollApps.Any(r => (int)(r.StepSize ?? 0) == 55));
 
-        // ---- ⑤ 不勾任何组：文件里不该有配置内容 ----
+        /* ---- ⑤ 划词搜索终于能按项搬 ----
+         * 这一组以前**根本不在分组表里**（AppSettings.Bar 谁都没列），
+         * 后果是横条配置只能跟着"整份备份"走：想把这套调好的引擎清单给另一台机器，
+         * 就得把对方的配置整个覆盖掉。和其它页面（手势/滚动/宏）的待遇不一致，
+         * 而且不一致的地方不报错，只是"导出完了新机器上还是空的"。 */
+        var selGroup = Core.Sync.ExportImport.FindGroup("selection");
+        Check("分组表里有「划词搜索」", selGroup != null);
+        Check("「划词搜索」默认勾选（导配置时不该漏掉它）", selGroup?.DefaultChecked == true);
+        Check("「划词搜索」不是隐私组（里面没有凭据）", selGroup?.Private == false);
+        Check("「划词搜索」组真的指到 AppSettings.Bar",
+            selGroup != null && selGroup.Keys.Contains(nameof(Core.Settings.AppSettings.Bar)));
+
+        /* ---- 分组表 ↔ 落地分支：每个键都得有去处 ----
+         * 这条守的是本次真实踩到的坑：AppSettings.Bar 进了 Groups，
+         * 而 Apply 里当时还是一张老的 switch 白名单 —— 导出文件里有 Bar，
+         * 导进新机器上却什么都没变，不报错、不提示。
+         * 以后任何人加组忘了加落地分支，这里第一条就红。 */
+        var orphan = Core.Sync.ExportImport.Groups
+            .SelectMany(g => g.Keys.Select(k => (Group: g.Id, Key: k)))
+            .Where(x => !Core.Sync.ExportImport.HandlesKey(x.Key))
+            .Select(x => x.Group + "→" + x.Key)
+            .ToList();
+        Check("每个分组键都有落地分支（否则导出成功、导入无效）",
+            orphan.Count == 0, string.Join(",", orphan));
+
+        var selSrc = DefaultSettings.Create();
+        selSrc.Bar.Enabled = true;
+        selSrc.Bar.TriggerMode = "active";
+        selSrc.Bar.ActiveCapture = true;
+        selSrc.Bar.IconSize = 36;
+        selSrc.Bar.Alpha = 78;
+        selSrc.Bar.Items = new List<string> { "百度", "必应" };
+        selSrc.Bar.PerApp.Add(new Core.Bar.BarAppRule
+        { App = "reader.exe", Items = new List<string> { "百度" } });
+
+        var (ts, _) = Core.Sync.ExportImport.Build(selSrc, new[] { "selection" }, includeSecrets: true);
+        Check("划词搜索导出含 Bar", ts.Contains("\"Bar\""), ts.Length.ToString());
+        var selBundle = Core.Sync.ExportImport.Parse(ts);
+        var selDst = DefaultSettings.Create();
+        Core.Sync.ExportImport.Apply(selDst, selBundle.Groups, selBundle.Data);
+        Check("划词搜索：开关导进来了", selDst.Bar.Enabled);
+        CheckEqual("划词搜索：触发方式跟着来", selDst.Bar.TriggerMode, "active");
+        Check("划词搜索：主动取词标记跟着来", selDst.Bar.ActiveCapture);
+        CheckEqual("划词搜索：图标大小跟着来", selDst.Bar.IconSize, 36);
+        CheckEqual("划词搜索：不透明度跟着来", selDst.Bar.Alpha, 78);
+        Check("划词搜索：引擎清单按顺序导进来",
+            string.Join(",", selDst.Bar.Items) == "百度,必应", string.Join(",", selDst.Bar.Items));
+        Check("划词搜索：按应用例外规则也在",
+            selDst.Bar.PerApp.Any(r => r.App.Equals("reader.exe", StringComparison.OrdinalIgnoreCase)),
+            string.Join(",", selDst.Bar.PerApp.Select(r => r.App)));
+
+        /* 反过来：只勾别的组时**不许**把本机的横条配置冲掉 ——
+         * 导入是合并式的，一个不在勾选里的分区分明不该被碰。 */
+        var keepDst = DefaultSettings.Create();
+        keepDst.Bar.IconSize = 28;
+        var (tk, _) = Core.Sync.ExportImport.Build(s, new[] { "keys" }, includeSecrets: true);
+        var keepBundle = Core.Sync.ExportImport.Parse(tk);
+        Core.Sync.ExportImport.Apply(keepDst, keepBundle.Groups, keepBundle.Data);
+        CheckEqual("不勾划词搜索时本机横条配置不被改动", keepDst.Bar.IconSize, 28);
+
+        // ---- ⑥ 不勾任何组：文件里不该有配置内容 ----
         var (t4, count4) = Core.Sync.ExportImport.Build(s, Array.Empty<string>(), includeSecrets: true);
         CheckEqual("空勾选导出的设置项为 0", count4, 0);
         Check("空勾选不含 Triggers", !t4.Contains("\"Triggers\""));
 
-        // ---- ⑥ 别名替换组必须带上 Hotstring 前缀/空格触发展开设置 ----
+        // ---- ⑦ 别名替换组必须带上 Hotstring 前缀/空格触发展开设置 ----
         s.Hotstring.Prefix = ";";
         s.Hotstring.ExpandOnSpace = false;
         var (t5, _) = Core.Sync.ExportImport.Build(s, new[] { "snippets" }, includeSecrets: true);

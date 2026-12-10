@@ -55,7 +55,10 @@ public static class ExportImport
     /// 可导出的组。
     ///
     /// ⚠ 一张表同时服务三处：勾选界面、导出时的键裁剪、导入时的合法性校验。
-    /// **加一组只改这里**，界面和后端自动跟上。
+    /// 加一组要动**两处**：这里 + <see cref="Appliers"/>（导入时怎么落到设置上）。
+    /// 以前这里写的是"只改这里"，这句话是假的 —— 只改这里的后果是
+    /// 文件里有内容、导进另一台机器什么都没变，而且一句错都不报。
+    /// 现在由「每个分组键都有落地分支」这条自测盯着。
     ///
     /// private = true 的组涉及凭据 / 隐私，默认**不勾**，界面上标红。
     /// </summary>
@@ -76,6 +79,14 @@ public static class ExportImport
          * 只能全量覆盖别人的配置，代价太大，于是很多人干脆在新机器上重新画一遍。 */
         new("gestures", "鼠标手势", "全部笔画手势、角落与贴边滚轮手势，以及手势识别参数（起手键、判定阈值、轨迹提示）",
             new[] { nameof(AppSettings.Gestures), nameof(AppSettings.GestureOptions) },
+            Private: false, DefaultChecked: true),
+
+        /* 划词搜索（Quick Achieve 迁过来的横条）此前**不在任何一组里**：
+         * 只有"整份备份"能把它搬到另一台机器，于是调好的一套引擎清单
+         * 想给别人用就只能全量覆盖对方配置 —— 和其它页面的待遇不一致。
+         * 顺序对齐左侧导航（手势 → 划词搜索 → 平滑滚动），两张表不再各排一套。 */
+        new("selection", "划词搜索", "横条开关、触发方式、图标大小与透明度、长按拖拽时长、进横条的引擎清单，以及按应用例外规则",
+            new[] { nameof(AppSettings.Bar) },
             Private: false, DefaultChecked: true),
 
         new("scroll", "平滑滚动", "平滑滚动的速度、动画时长、加速曲线，以及每只程序单独的例外规则",
@@ -407,6 +418,96 @@ public static class ExportImport
     }
 
     /// <summary>
+    /// 键 → 怎么落到本机设置上。
+    ///
+    /// ⚠ 这是**白名单**：分组表里加了组、这里没有对应条目，那个键会被静默跳过 ——
+    /// 导出文件里明明有内容，导进另一台机器什么都没变，而且不报错。
+    /// 这个坑真实发生过（「划词搜索」组就是这样：`AppSettings.Bar` 在
+    /// <see cref="Groups"/> 里加好了，`Apply` 还是老的 switch，于是十项断言全红）。
+    ///
+    /// 所以两者必须成对维护，并且由自测盯着（见 <see cref="HandlesKey"/>）。
+    /// 用字典而不是 switch，就是为了让"有没有落地分支"这件事**可以被查询**。
+    /// </summary>
+    private static readonly Dictionary<string, Action<AppSettings, AppSettings, List<string>, bool>> Appliers
+        = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [nameof(AppSettings.Keys)] = (dst, src, _, _) => dst.Keys = src.Keys,
+
+        /* 只导入触发键/层元数据时，不能把源文件的 Keys 代进本机，
+         * 否则"只换层名"会静默清空或替换本地按键映射。 */
+        [nameof(AppSettings.Layers)] = (dst, src, groups, _) =>
+        {
+            if (groups.Contains("triggers", StringComparer.OrdinalIgnoreCase)
+                && !groups.Contains("keys", StringComparer.OrdinalIgnoreCase))
+            {
+                var localLayers = dst.Layers.ToDictionary(l => l.Id);
+                foreach (var incomingLayer in src.Layers)
+                {
+                    if (localLayers.TryGetValue(incomingLayer.Id, out var local))
+                        incomingLayer.Keys = local.Keys;
+                }
+            }
+            dst.Layers = src.Layers;
+        },
+
+        /* 设备方案跟着「按键映射」走。导到另一台机器时设备可能根本插不上，
+         * 那些方案就静静躺着 —— 等同一只键盘插上自然生效，不用重配。 */
+        [nameof(AppSettings.Profiles)] = (dst, src, _, _) => dst.Profiles = src.Profiles,
+        [nameof(AppSettings.Triggers)] = (dst, src, _, _) => dst.Triggers = src.Triggers,
+
+        /* 1.0：手势与滚动两组。整块替换 —— 这两组的内容是"一套配置"，
+         * 逐条合并反而会留下两套互相排斥的设置（旧阈值 + 新手势）。 */
+        [nameof(AppSettings.Gestures)] = (dst, src, _, _) => dst.Gestures = src.Gestures,
+        [nameof(AppSettings.GestureOptions)] = (dst, src, _, _) => dst.GestureOptions = src.GestureOptions,
+        [nameof(AppSettings.Scroll)] = (dst, src, _, _) => dst.Scroll = src.Scroll,
+        [nameof(AppSettings.ScrollApps)] = (dst, src, _, _) => dst.ScrollApps = src.ScrollApps,
+
+        /* 划词横条：整块换。它的内容同样是"一套配置"——
+         * 引擎清单、按应用例外、长按时长之间存在搭配关系，
+         * 逐字段合并会得到"别人的清单 + 本机的例外规则"这种没人配过的组合。 */
+        [nameof(AppSettings.Bar)] = (dst, src, _, _) => dst.Bar = src.Bar,
+
+        [nameof(AppSettings.Macros)] = (dst, src, _, _) => dst.Macros = src.Macros,
+        [nameof(AppSettings.Search)] = (dst, src, _, _) => dst.Search = src.Search,
+        [nameof(AppSettings.Run)] = (dst, src, _, _) => dst.Run = src.Run,
+        [nameof(AppSettings.Web)] = (dst, src, _, _) => dst.Web = src.Web,
+        [nameof(AppSettings.HotStrings)] = (dst, src, _, _) => dst.HotStrings = src.HotStrings,
+        [nameof(AppSettings.Hotstring)] = (dst, src, _, _) => dst.Hotstring = src.Hotstring,
+        [nameof(AppSettings.Qbar)] = (dst, src, _, _) => dst.Qbar = src.Qbar,
+
+        /* 「外观与行为」这一组承诺的是主题、面板样式、鼠标速度这类设置，
+         * 不是"把整台机器的个性化内容换掉"。
+         *
+         * Global 里同时塞着文本片段、双击动作、按应用叠加层、
+         * 基础改键和 GitHub 令牌 —— 部分导入时整块替换会**静默删掉**
+         * 本机的这些内容（朋友发来一份"外观"配置，导完你的片段和改键全没了）。
+         * 整份备份恢复则相反：那本来就是"覆盖全部"，必须原样带过来。 */
+        [nameof(AppSettings.Global)] = (dst, src, _, fullRestore) =>
+        {
+            var incoming = src.Global;
+            if (!fullRestore)
+            {
+                incoming.Snippets = dst.Global.Snippets;
+                incoming.KeyGestures = dst.Global.KeyGestures;
+                incoming.AppLayers = dst.Global.AppLayers;
+                incoming.BaseRemaps = dst.Global.BaseRemaps;
+                incoming.GitHubToken = dst.Global.GitHubToken;
+            }
+            dst.Global = incoming;
+        },
+
+        [nameof(AppSettings.Sync)] = (dst, src, _, _) => dst.Sync = src.Sync,
+    };
+
+    /// <summary>
+    /// 这个设置项有没有落地分支。
+    ///
+    /// 给自测用：<see cref="Groups"/> 里出现的每一个键都必须在这里有对应项，
+    /// 否则"导出成功、导入无效"这种失效在运行时是看不出来的（只有日志里一行 Warn）。
+    /// </summary>
+    internal static bool HandlesKey(string key) => Appliers.ContainsKey(key);
+
+    /// <summary>
     /// 把导入的数据合并进当前设置。
     ///
     /// ⚠ 必须**按勾选的组裁剪**，不能把整份 data 原样灌进去。
@@ -464,76 +565,15 @@ public static class ExportImport
              * 别的工具生成的）会把本机对应的内容**清空成默认**。 */
             if (!filtered.ContainsKey(key)) continue;
 
-            switch (key)
+            if (!Appliers.TryGetValue(key, out var applier))
             {
-                case nameof(AppSettings.Keys):
-                    settings.Keys = merged.Keys; break;
-                case nameof(AppSettings.Layers):
-                    /* 只导入触发键/层元数据时，不能把源文件的 Keys 代进本机，
-                     * 否则“只换层名”会静默清空或替换本地按键映射。 */
-                    if (groups.Contains("triggers", StringComparer.OrdinalIgnoreCase)
-                        && !groups.Contains("keys", StringComparer.OrdinalIgnoreCase))
-                    {
-                        var localLayers = settings.Layers.ToDictionary(l => l.Id);
-                        foreach (var incomingLayer in merged.Layers)
-                        {
-                            if (localLayers.TryGetValue(incomingLayer.Id, out var local))
-                                incomingLayer.Keys = local.Keys;
-                        }
-                    }
-                    settings.Layers = merged.Layers; break;
-                case nameof(AppSettings.Profiles):
-                    /* 设备方案跟着「按键映射」走。导到另一台机器时设备可能根本插不上，
-                     * 那些方案就静静躺着 —— 等同一只键盘插上自然生效，不用重配。 */
-                    settings.Profiles = merged.Profiles; break;
-                case nameof(AppSettings.Triggers):
-                    settings.Triggers = merged.Triggers; break;
-                /* 1.0：手势与滚动两组。整块替换 —— 这两组的内容是"一套配置"，
-                 * 逐条合并反而会留下两套互相排斥的设置（旧阈值 + 新手势）。 */
-                case nameof(AppSettings.Gestures):
-                    settings.Gestures = merged.Gestures; break;
-                case nameof(AppSettings.GestureOptions):
-                    settings.GestureOptions = merged.GestureOptions; break;
-                case nameof(AppSettings.Scroll):
-                    settings.Scroll = merged.Scroll; break;
-                case nameof(AppSettings.ScrollApps):
-                    settings.ScrollApps = merged.ScrollApps; break;
-                case nameof(AppSettings.Macros):
-                    settings.Macros = merged.Macros; break;
-                case nameof(AppSettings.Search):
-                    settings.Search = merged.Search; break;
-                case nameof(AppSettings.Run):
-                    settings.Run = merged.Run; break;
-                case nameof(AppSettings.Web):
-                    settings.Web = merged.Web; break;
-                case nameof(AppSettings.HotStrings):
-                    settings.HotStrings = merged.HotStrings; break;
-                case nameof(AppSettings.Hotstring):
-                    settings.Hotstring = merged.Hotstring; break;
-                case nameof(AppSettings.Qbar):
-                    settings.Qbar = merged.Qbar; break;
-                case nameof(AppSettings.Global):
-                    /* 「外观与行为」这一组承诺的是主题、面板样式、鼠标速度这类设置，
-                     * 不是"把整台机器的个性化内容换掉"。
-                     *
-                     * Global 里同时塞着文本片段、双击动作、按应用叠加层、
-                     * 基础改键和 GitHub 令牌 —— 部分导入时整块替换会**静默删掉**
-                     * 本机的这些内容（朋友发来一份"外观"配置，导完你的片段和改键全没了）。
-                     * 整份备份恢复则相反：那本来就是"覆盖全部"，必须原样带过来。 */
-                    var incoming = merged.Global;
-                    if (!fullRestore)
-                    {
-                        incoming.Snippets = settings.Global.Snippets;
-                        incoming.KeyGestures = settings.Global.KeyGestures;
-                        incoming.AppLayers = settings.Global.AppLayers;
-                        incoming.BaseRemaps = settings.Global.BaseRemaps;
-                        incoming.GitHubToken = settings.Global.GitHubToken;
-                    }
-                    settings.Global = incoming;
-                    break;
-                case nameof(AppSettings.Sync):
-                    settings.Sync = merged.Sync; break;
+                /* 分组表与 Appliers 对不上：不抛异常（用户的导入不该因为
+                 * 我们少写一行代码而失败），但必须留下证据 ——
+                 * 静默跳过正是"开完发布才发现这组白导了"的来源。 */
+                CoreLog.Warn($"导入：设置项「{key}」没有落地分支（分组表加了组，Appliers 没跟上），本项被跳过");
+                continue;
             }
+            applier(settings, merged, groups, fullRestore);
         }
 
         // 导入的数据可能缺项，归一化一遍保证结构完整。
