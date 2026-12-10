@@ -11,7 +11,7 @@
 >
 > [简体中文](README.md) ｜ **English**
 
-**Version 1.8.5** ｜ **Windows 10 1809+ (build 17763) / Windows 11, x64 only** ｜ **Single file ~22.2 MB (needs the .NET 10 Desktop Runtime; ~5.6 MB of that is the embedded in-process file-index kernel ipidx.dll, ~2.8 MB is the OCR / translation / image-search / QR kernel ipqa.dll)**
+**Version 1.8.6** ｜ **Windows 10 1809+ (build 17763) / Windows 11, x64 only** ｜ **Single file ~22.2 MB (needs the .NET 10 Desktop Runtime; ~5.6 MB of that is the embedded in-process file-index kernel ipidx.dll, ~2.8 MB is the OCR / translation / image-search / QR kernel ipqa.dll)**
 
 > ### ⚠️ You must install the .NET 10 Desktop Runtime first
 >
@@ -49,6 +49,7 @@ Release it and everything is back to normal.
 | Macros | Record keystrokes into editable steps and bind them anywhere; **keys show on screen while recording**; optional fixed delay for even pacing |
 | System | Media keys, volume, brightness, **send a key sequence (e.g. `ctrl+t ctrl+w`)**, calculator / Explorer / Task Manager, lock screen, screenshot |
 | OSD | Volume and brightness bars **pixel-aligned with Windows 11** (see section 11) |
+| Word bar | Select text (or press Ctrl+C yourself) and a row of engines appears next to the cursor; click one to search / translate / open with that text. **777 engines** including OCR, translation and image search; custom icons, drag to reorder, **a different list per app** (v1.8.6, off by default) |
 | Data safety | Local data, backups and exports are **AES-256-GCM encrypted** by default; WebDAV sync; GitHub token travels with encrypted backups |
 | Updates | Built-in updater (GitHub Releases), resumable retries, SHA-256 verification |
 
