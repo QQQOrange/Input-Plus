@@ -142,6 +142,68 @@ public sealed class BarSettings
     /// </summary>
     public int ShowDelayMs { get; set; } = 0;
 
+    /* ── 外观细项（v1.8.8 第二轮，对齐 Quick Achieve「横条外观」那一卡）──
+     *
+     * Quick Achieve 的横条外观有 9 项，这里此前只有 3 项（图标大小 / 不透明度 / 长按）。
+     * 缺的那几项不是"锦上添花"：内边距决定横条是"贴着一层皮"还是"松一口气"，
+     * 悬停前透明度决定它在不看你的时候会不会抢视线 —— 两个都是**一眼能看出差别**的量。
+     *
+     * 默认值一律取"等于旧行为"，除了动画：
+     *   · Padding=6、Corner=10  —— 就是 XAML 里写死的那两个数；
+     *   · DimAlpha=100          —— 100% = 这套淡出行为整个关掉（旧行为）；
+     *   · Position="below"      —— 旧行为是鼠标下方；
+     *   · Animations=true       —— 新增的浮现淡入，宁可给顺滑的那一侧。
+     * 这样升级上来的老用户看到的是同一根横条，不会因为一次更新就"变了个样"。
+     */
+
+    /// <summary>横条内边距（DIP）。0 = 图标贴着底板边。默认 6。</summary>
+    public int Padding { get; set; } = 6;
+
+    /// <summary>
+    /// 圆角（DIP）。默认 10。
+    ///
+    /// ⚠ 以前圆角是**跟着图标大小算**的（<c>max(6, IconSize/3)</c>），
+    /// 用户没法单独调 —— 想调圆角只能连图标一起缩小。现在两者分开：
+    /// 图标管大小、圆角管形状。默认 10 与 28px 图标下算出来的 9.33 差不到 1px，
+    /// 老用户看不出变化。
+    /// </summary>
+    public int Corner { get; set; } = 10;
+
+    /// <summary>
+    /// 悬停前透明度（百分比）。100 = 关掉这套淡出行为（默认）。
+    ///
+    /// 为什么要有它：横条是**抢视线**的东西 —— 它出现在用户正在读的那段文字旁边。
+    /// 一个永远全不透明的条会一直吸走注意力；调到 45% 之后它只在被看的时候才亮起来。
+    /// 这一项和 <see cref="Alpha"/> 是两个量：Alpha 是"底板多浓"，这个是"整条多淡"。
+    /// </summary>
+    public int DimAlpha { get; set; } = 100;
+
+    /// <summary>
+    /// 渐隐延迟（毫秒）：弹出后先保持不透明，过这么久才淡到 <see cref="DimAlpha"/>。
+    /// 0 = 立即淡。默认 1500。
+    ///
+    /// 必须存在：刚弹出来那一下正是用户要看清"有哪些引擎"的时候，
+    /// 立刻淡下去等于在最需要看清的时刻把对比度抽掉。
+    /// </summary>
+    public int DimDelayMs { get; set; } = 1500;
+
+    /// <summary>
+    /// 界面动画：横条浮现时淡入。默认开。
+    ///
+    /// 关掉之后是**瞬间出现**（不是"透明但占着位置"）—— 后者是没实现的半成品外观，
+    /// 用户会以为程序卡了。
+    /// </summary>
+    public bool Animations { get; set; } = true;
+
+    /// <summary>
+    /// 相对鼠标的弹出方向：<c>below</c>（默认，鼠标下方）/ <c>above</c>（鼠标上方）。
+    ///
+    /// 为什么只给这两个：这一版拿不到选区的**矩形**（只有文字，见
+    /// <see cref="AnchorAtMouse"/> 的注释），所以"贴文字上方/下方"无法实现；
+    /// 能承诺的只有"贴着鼠标的上边还是下边"。放不下时两边都会自动翻。
+    /// </summary>
+    public string Position { get; set; } = "below";
+
     /// <summary>
     /// 没取到文字就不弹。默认 true。
     ///
@@ -217,6 +279,17 @@ public sealed class BarSettings
         IdleHideSecs = System.Math.Clamp(IdleHideSecs, 0, 60);
         AwayHidePx = System.Math.Clamp(AwayHidePx, 0, 2000);
         ShowDelayMs = System.Math.Clamp(ShowDelayMs, 0, 1500);
+
+        /* 外观细项。同样是"0 与负数含义不同"的一族：
+         *   · Padding / Corner = 0 是**合法值**（贴边 / 直角），负数才是坏值；
+         *   · DimAlpha = 0 没有意义（横条会彻底看不见），按"关掉淡出"处理；
+         *   · DimDelayMs = 0 是"立刻淡"，也合法。 */
+        Padding = System.Math.Clamp(Padding, 0, 12);
+        Corner = System.Math.Clamp(Corner < 0 ? 10 : Corner, 0, 18);
+        DimAlpha = System.Math.Clamp(DimAlpha <= 0 ? 100 : DimAlpha, 10, 100);
+        DimDelayMs = System.Math.Clamp(DimDelayMs, 0, 5000);
+
+        if (Position is not ("below" or "above")) Position = "below";
 
         /* 与字段默认值保持一致：手改 json 写成 "Select"/"ACTIVE "/空 等非法值时
          * 回落到**同一个**出厂值。这里以前回落 "select"，而字段默认已改成 "active"，
@@ -303,6 +376,14 @@ public sealed class BarSettings
             ShowTooltip = ShowTooltip,
             LongPressMs = LongPressMs,
             ActiveCapture = ActiveCapture,
+            /* v1.8.8 第二轮的外观细项。这条兜底路径**只在 JSON 往返失败时**走，
+             * 漏一个字段的症状是"取消之后这个字段回退了"——极易被当成别的 bug。 */
+            Padding = Padding,
+            Corner = Corner,
+            DimAlpha = DimAlpha,
+            DimDelayMs = DimDelayMs,
+            Animations = Animations,
+            Position = Position,
             /* 字典也必须**深拷**：浅拷会让"取消"之后编辑器里改过的覆盖表
              * 还留在活对象上（和三个 List 是同一个坑）。 */
             IconOverrides = new Dictionary<string, string>(System.StringComparer.Ordinal),

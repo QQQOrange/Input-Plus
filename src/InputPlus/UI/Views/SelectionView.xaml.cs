@@ -1,5 +1,6 @@
-using System;
+﻿using System;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -40,6 +41,12 @@ public partial class SelectionView : UserControl
     {
         InitializeComponent();
 
+        /* 触发方式与弹出方向走 ComboBox（和「按住拖拽」的「左键 / 右键 / 吸附」同一套样式）。
+         * 为什么不是单选按钮组：本程序所有"几个里挑一个"的地方都是 ComboBox，
+         * 单选按钮组只有这一页有；而且四项横排会把右边的引擎清单挤窄。 */
+        FillTriggerMode();
+        FillPosition();
+
         /* 两类事件都由控件抛，页面负责接线：
          *   · IconEditRequested —— 控件不认识 AppHost，开编辑器是页面的事；
          *   · Changed —— 勾/取消勾一个引擎。**必须接**，否则勾完不落盘：
@@ -64,6 +71,50 @@ public partial class SelectionView : UserControl
     /// <summary>活配置（不是副本）。页面上的每一次改动都直接落在这上面。</summary>
     private BarSettings Bar => _host!.Settings.Bar;
 
+    // ── 下拉框 ──
+
+    /// <summary>
+    /// 触发方式四项。
+    ///
+    /// 顺序就是"推荐程度"：主动取词（松手即弹，与 Quick Achieve 同款）排第一，
+    /// 也是出厂值；「只认热键」放最后并写明"暂未接"——按它选完之后横条不会弹，
+    /// 用户必须能在选之前看见这句，而不是选完再猜。
+    /// </summary>
+    private void FillTriggerMode()
+    {
+        ModeBox.Items.Add(Item(BarStrings.ModeActive, "active"));
+        ModeBox.Items.Add(Item(BarStrings.ModeSelect, "select"));
+        ModeBox.Items.Add(Item(BarStrings.ModeCtrl, "ctrl"));
+        ModeBox.Items.Add(Item(BarStrings.ModeHotkey, "hotkey"));
+    }
+
+    /// <summary>弹出方向两项（相对鼠标，见 <see cref="BarSettings.Position"/>）。</summary>
+    private void FillPosition()
+    {
+        PositionBox.Items.Add(Item(BarStrings.PositionBelow, "below"));
+        PositionBox.Items.Add(Item(BarStrings.PositionAbove, "above"));
+    }
+
+    private static ComboBoxItem Item(string text, string tag) => new() { Content = text, Tag = tag };
+
+    /// <summary>按 Tag 选中（找不到就选第一项，界面永远不会空着）。</summary>
+    private static void Select(ComboBox box, string? tag)
+    {
+        foreach (object o in box.Items)
+        {
+            if (o is ComboBoxItem it &&
+                string.Equals(it.Tag as string, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                box.SelectedItem = it;
+                return;
+            }
+        }
+        if (box.Items.Count > 0) box.SelectedIndex = 0;
+    }
+
+    /// <summary>当前选中项的 Tag（"" = 还没填过项）。</summary>
+    private static string TagOf(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+
     public void Refresh()
     {
         if (_host == null) return;
@@ -77,19 +128,22 @@ public partial class SelectionView : UserControl
         try
         {
             EnabledBox.IsChecked = bar.Enabled;
-            ModeSelect.IsChecked = bar.TriggerMode == "select";
-            ModeCtrl.IsChecked = bar.TriggerMode == "ctrl";
-            ModeHotkey.IsChecked = bar.TriggerMode == "hotkey";
-            ModeActive.IsChecked = bar.TriggerMode == "active";
+            Select(ModeBox, bar.TriggerMode);
+            Select(PositionBox, bar.Position);
             ShowTooltipBox.IsChecked = bar.ShowTooltip;
             NeedsTextBox.IsChecked = bar.NeedsText;
+            AnimationsBox.IsChecked = bar.Animations;
 
             IconSizeSlider.Value = Math.Clamp(bar.IconSize, 16, 64);
             AlphaSlider.Value = Math.Clamp(bar.Alpha, 30, 100);
             LongPressSlider.Value = Math.Clamp(bar.LongPressMs, 250, 900);
+            PaddingSlider.Value = Math.Clamp(bar.Padding, 0, 12);
+            CornerSlider.Value = Math.Clamp(bar.Corner, 0, 18);
             ShowDelaySlider.Value = Math.Clamp(bar.ShowDelayMs, 0, 1500);
             IdleHideSlider.Value = Math.Clamp(bar.IdleHideSecs, 0, 30);
             AwayHideSlider.Value = Math.Clamp(bar.AwayHidePx, 0, 1000);
+            DimAlphaSlider.Value = Math.Clamp(bar.DimAlpha, 10, 100);
+            DimDelaySlider.Value = Math.Clamp(bar.DimDelayMs, 0, 5000);
             UpdateSliderTexts();
 
             Engines.SetChecked(bar.Items);
@@ -120,23 +174,26 @@ public partial class SelectionView : UserControl
             BarSettings bar = Bar;
 
             bar.Enabled = EnabledBox.IsChecked == true;
-            bar.TriggerMode = ModeCtrl.IsChecked == true ? "ctrl"
-                            : ModeHotkey.IsChecked == true ? "hotkey"
-                            : ModeActive.IsChecked == true ? "active"
-                            : "select";
+            bar.TriggerMode = TagOf(ModeBox) is { Length: > 0 } mode ? mode : "active";
 
             /* ActiveCapture 跟着触发方式走，**不单独留一个勾选框**：
              * 两个开关分别摆出来，用户能调出"选了主动取词但没开 ActiveCapture"
              * 这种自相矛盾的组合，然后横条什么都不做、日志里也看不出为什么。 */
-            bar.ActiveCapture = ModeActive.IsChecked == true;
+            bar.ActiveCapture = bar.TriggerMode == "active";
+            bar.Position = TagOf(PositionBox) is { Length: > 0 } pos ? pos : "below";
             bar.ShowTooltip = ShowTooltipBox.IsChecked == true;
             bar.NeedsText = NeedsTextBox.IsChecked == true;
+            bar.Animations = AnimationsBox.IsChecked == true;
             bar.IconSize = (int)Math.Round(IconSizeSlider.Value);
             bar.Alpha = (int)Math.Round(AlphaSlider.Value);
             bar.LongPressMs = (int)Math.Round(LongPressSlider.Value);
+            bar.Padding = (int)Math.Round(PaddingSlider.Value);
+            bar.Corner = (int)Math.Round(CornerSlider.Value);
             bar.ShowDelayMs = (int)Math.Round(ShowDelaySlider.Value);
             bar.IdleHideSecs = (int)Math.Round(IdleHideSlider.Value);
             bar.AwayHidePx = (int)Math.Round(AwayHideSlider.Value);
+            bar.DimAlpha = (int)Math.Round(DimAlphaSlider.Value);
+            bar.DimDelayMs = (int)Math.Round(DimDelaySlider.Value);
             bar.Items = Engines.SelectedNames();
 
             _host.SaveSettings();
@@ -181,20 +238,40 @@ public partial class SelectionView : UserControl
         if (AlphaText != null) AlphaText.Text = (int)Math.Round(AlphaSlider.Value) + " %";
         if (LongPressText != null) LongPressText.Text = (int)Math.Round(LongPressSlider.Value) + " ms";
 
+        if (PaddingText != null)
+        {
+            int px = (int)Math.Round(PaddingSlider.Value);
+            PaddingText.Text = px <= 0 ? "贴边" : px + " px";
+        }
+        if (CornerText != null)
+        {
+            int px = (int)Math.Round(CornerSlider.Value);
+            CornerText.Text = px <= 0 ? "直角" : px + " px";
+        }
         if (ShowDelayText != null)
         {
             int ms = (int)Math.Round(ShowDelaySlider.Value);
-            ShowDelayText.Text = ms <= 0 ? "松手就弹（0 毫秒）" : ms + " 毫秒";
+            ShowDelayText.Text = ms <= 0 ? "松手就弹" : ms + " ms";
         }
         if (IdleHideText != null)
         {
             int secs = (int)Math.Round(IdleHideSlider.Value);
-            IdleHideText.Text = secs <= 0 ? "不自动收起" : secs + " 秒";
+            IdleHideText.Text = secs <= 0 ? "不收起" : secs + " 秒";
         }
         if (AwayHideText != null)
         {
             int px = (int)Math.Round(AwayHideSlider.Value);
-            AwayHideText.Text = px <= 0 ? "不按距离收起" : px + " px";
+            AwayHideText.Text = px <= 0 ? "不收起" : px + " px";
+        }
+        if (DimAlphaText != null)
+        {
+            int pct = (int)Math.Round(DimAlphaSlider.Value);
+            DimAlphaText.Text = pct >= 100 ? "不淡出" : pct + " %";
+        }
+        if (DimDelayText != null)
+        {
+            int ms = (int)Math.Round(DimDelaySlider.Value);
+            DimDelayText.Text = ms <= 0 ? "立刻淡" : (ms / 1000.0).ToString("0.0") + " 秒";
         }
     }
 
@@ -207,7 +284,7 @@ public partial class SelectionView : UserControl
     /// </summary>
     private void RefreshStatus()
     {
-        if (_host == null || StatusText == null || StatusBar == null) return;
+        if (_host == null || StatusText == null || StatusDot == null) return;
 
         try
         {
@@ -217,7 +294,7 @@ public partial class SelectionView : UserControl
             if (!bar.Enabled)
             {
                 StatusText.Text = BarStrings.StatusOff;
-                StatusBar.Background = Res("Brush.WarningSoft", Color.FromRgb(0xFF, 0xF4, 0xE5));
+                PaintStatus(warning: true);
                 return;
             }
 
@@ -241,19 +318,39 @@ public partial class SelectionView : UserControl
              *   · 主动取词但通道没开 —— 与 hotkey 不同，这个是有意的降级。 */
             bool looksDead = bar.TriggerMode == "hotkey"
                           || (bar.TriggerMode == "active" && !bar.ActiveCapture);
-            StatusBar.Background = Res(looksDead ? "Brush.WarningSoft" : "Brush.AccentSoft",
-                looksDead ? Color.FromRgb(0xFF, 0xF4, 0xE5) : Color.FromRgb(0xE8, 0xF0, 0xFF));
+            PaintStatus(warning: looksDead);
         }
         catch (Exception ex)
         {
-            CoreLog.Swallow(ex, "刷新划词状态条");
+            CoreLog.Swallow(ex, "刷新划词状态行");
         }
+    }
+
+    /// <summary>
+    /// 状态行的着落点只有两个像素元素：前面那个小圆点和那句话本身。
+    ///
+    /// v1.8.8 第一版是"一块彩色横幅"，但本程序没有横幅这种控件 —— 顶卡里多一块
+    /// 带底色的小方块，整页就跟「平滑滚动」不像同一个程序了。改成"● + 一句话"：
+    /// 该警告的时候圆点和字一起变黄，正常时沿用主题的强调色/次要色。
+    /// </summary>
+    private void PaintStatus(bool warning)
+    {
+        StatusDot.Fill = Res(warning ? "Brush.Warning" : "Brush.Accent",
+            warning ? Color.FromRgb(0xF5, 0xA5, 0x24) : Color.FromRgb(0x4C, 0x8B, 0xF5));
+        StatusText.Foreground = warning
+            ? Res("Brush.Warning", Color.FromRgb(0xF5, 0xA5, 0x24))
+            : Res("Brush.TextSecondary", Color.FromRgb(0x5B, 0x61, 0x6B));
     }
 
     // ── 主动取词 ──
 
-    /// <summary>切到「主动取词」时把上一次的通道与耗时刷一遍（用户立刻能看到它试过没有）。</summary>
-    private void OnActiveModeChecked(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// 触发方式换了：把"上一次主动取词的通道与耗时"刷一遍，再落盘。
+    ///
+    /// 为什么每次切换都刷：用户从「复制过再点」切到「主动取词」之后，
+    /// 最想知道的就是"它到底试过没有、走的是哪条通道" —— 那行灰字是唯一能回答的。
+    /// </summary>
+    private void OnTriggerModeChanged(object sender, SelectionChangedEventArgs e)
     {
         RefreshActiveCaptureLast();
         Apply();
@@ -311,8 +408,9 @@ public partial class SelectionView : UserControl
             PerAppHost.Children.Add(new TextBlock
             {
                 Text = BarStrings.PerAppNone,
-                FontSize = 11,
-                Margin = new Thickness(0, 2, 0, 2),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 4),
                 Foreground = Res("Brush.TextTertiary", Color.FromRgb(0x8A, 0x90, 0x9A)),
             });
             return;
@@ -324,45 +422,53 @@ public partial class SelectionView : UserControl
         }
     }
 
+    /// <summary>
+    /// 一条按应用规则画成一行：左边应用名 + 一行状态，右边"停用 / 用当前勾选覆盖 / 删除"。
+    ///
+    /// 版式照「平滑滚动」「按住拖拽」右栏那两条例外清单：整行底边一条分隔线、
+    /// 名字用 Body、状态用 Tertiary、删除是一个垃圾桶图标（文字按钮会把应用名挤断）。
+    /// v1.8.8 之前这里是五列挤在一起、应用名和"停用"并排写在同一段文字里，
+    /// 长 exe 名一出现就整行错位。
+    /// </summary>
     private UIElement BuildPerAppRow(BarAppRule rule)
     {
-        var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+        var host = new Border
+        {
+            BorderBrush = Res("Brush.Border", Color.FromRgb(0xE2, 0xE4, 0xE8)),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(0, 8, 0, 8),
+        };
+
+        var row = new Grid();
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var name = new TextBlock
+        var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        texts.Children.Add(new TextBlock
         {
-            Text = BarAppRules.DisplayName(rule) + "　" +
-                  (rule.Disabled ? BarStrings.SuppressShort : (rule.Items.Count + " 个条目")),
-            FontSize = 12,
-            VerticalAlignment = VerticalAlignment.Center,
+            Text = BarAppRules.DisplayName(rule),
+            FontSize = 13,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Foreground = Res("Brush.TextPrimary", Colors.Black),
-        };
-        row.Children.Add(Place(name, 0));
-
-        var disabled = new CheckBox
+        });
+        texts.Children.Add(new TextBlock
         {
-            Content = BarStrings.PerAppDisabled,
-            FontSize = 11,
-            IsChecked = rule.Disabled,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 0),
-            Foreground = Res("Brush.TextPrimary", Colors.Black),
-        };
-        disabled.Checked += (_, _) => { rule.Disabled = true; Apply(); };
-        disabled.Unchecked += (_, _) => { rule.Disabled = false; Apply(); };
-        row.Children.Add(Place(disabled, 1));
+            Text = rule.Disabled ? BarStrings.SuppressShort : (rule.Items.Count + " 个条目"),
+            FontSize = 12,
+            Margin = new Thickness(0, 2, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Foreground = Res("Brush.TextTertiary", Color.FromRgb(0x8A, 0x90, 0x9A)),
+        });
+        row.Children.Add(Place(texts, 0));
 
         var useCurrent = new Button
         {
             Content = BarStrings.PerAppUseCurrent,
-            FontSize = 11,
-            Padding = new Thickness(8, 2, 8, 2),
-            Margin = new Thickness(0, 0, 6, 0),
+            Style = (Style?)TryFindResource("Button.Ghost"),
+            Padding = new Thickness(8, 3, 8, 3),
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
         };
         useCurrent.Click += (_, _) =>
         {
@@ -371,14 +477,18 @@ public partial class SelectionView : UserControl
             PerAppStatusText.Text = "已用当前勾选覆盖 " + BarAppRules.DisplayName(rule);
             Apply();
         };
-        row.Children.Add(Place(useCurrent, 2));
+        row.Children.Add(Place(useCurrent, 1));
 
         var remove = new Button
         {
-            Content = BarStrings.PerAppRemove,
-            FontSize = 11,
-            Padding = new Thickness(8, 2, 8, 2),
+            Content = "\uE74D",
+            Style = (Style?)TryFindResource("Button.Icon"),
+            Margin = new Thickness(6, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = Res("Brush.Danger", Color.FromRgb(0xD9, 0x53, 0x4F)),
+            ToolTip = BarStrings.PerAppRemove,
         };
+        remove.SetValue(AutomationProperties.NameProperty, BarStrings.PerAppRemove);
         remove.Click += (_, _) =>
         {
             Bar.PerApp.Remove(rule);
@@ -386,9 +496,10 @@ public partial class SelectionView : UserControl
             PerAppStatusText.Text = "已删除 " + BarAppRules.DisplayName(rule);
             Apply();
         };
-        row.Children.Add(Place(remove, 3));
+        row.Children.Add(Place(remove, 2));
 
-        return row;
+        host.Child = row;
+        return host;
     }
 
     private static UIElement Place(UIElement element, int column)

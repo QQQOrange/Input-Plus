@@ -1,4 +1,4 @@
-namespace InputPlus.Core.Bar;
+﻿namespace InputPlus.Core.Bar;
 
 /// <summary>
 /// 划词横条这一块的**全部中文文案**，一个键一个常量、一句注释。
@@ -151,6 +151,61 @@ public static class BarStrings
         "开着：真的选到文字才弹 —— 拖滚动条、拖画布、拖图片都不会冒空条。" +
         "关掉：拖一下就弹一条空的，适合自绘界面取不到词时仍想点「识图 / 文字识别」。";
 
+    /* ── 外观细项（v1.8.8 第二轮，对齐 Quick Achieve「横条外观」）──
+     *
+     * 这几项的说明都写成"一句人话 + 括号里的边界值"，和上面那四项同一套写法：
+     * Quick Achieve 那边的原文就是这个口气，用户迁移过来时看到的是同一句话。 */
+
+    /// <summary>横条内边距。</summary>
+    public const string Padding = "横条内边距";
+
+    /// <summary>横条内边距的说明。</summary>
+    public const string PaddingTip =
+        "图标离底板边缘留多少（0~12 px）。0 = 图标贴着边，整条更紧凑。";
+
+    /// <summary>圆角。</summary>
+    public const string Corner = "圆角";
+
+    /// <summary>圆角的说明。</summary>
+    public const string CornerTip =
+        "横条底板与图标按钮的圆角（0~18 px）。0 = 直角。以前它跟着图标大小算，现在可以单独调。";
+
+    /// <summary>悬停前透明度。</summary>
+    public const string DimAlpha = "悬停前透明度";
+
+    /// <summary>悬停前透明度的说明。</summary>
+    public const string DimAlphaTip =
+        "鼠标没移上去时的淡度（10~100%）。100% = 关掉这套行为，横条一直保持上面的不透明度。";
+
+    /// <summary>渐隐延迟。</summary>
+    public const string DimDelay = "渐隐延迟";
+
+    /// <summary>渐隐延迟的说明。</summary>
+    public const string DimDelayTip =
+        "横条弹出后先保持不透明，过这么久才渐渐变淡到上面的「悬停前透明度」（0~5000 毫秒）。0 = 立即变淡。";
+
+    /// <summary>界面动画。</summary>
+    public const string Animations = "界面动画";
+
+    /// <summary>界面动画的说明。</summary>
+    public const string AnimationsTip = "关掉之后横条瞬间出现、瞬间收起，不做淡入淡出。";
+
+    /// <summary>弹出方向（相对鼠标）。</summary>
+    public const string Position = "弹出方向";
+
+    /// <summary>弹出方向的说明。</summary>
+    public const string PositionTip =
+        "横条出现在鼠标的下方还是上方。那一边放不下时会自动翻到另一边。";
+
+    /// <summary>弹出方向：鼠标下方（默认）。</summary>
+    public const string PositionBelow = "鼠标下方";
+
+    /// <summary>弹出方向：鼠标上方。</summary>
+    public const string PositionAbove = "鼠标上方";
+
+    /// <summary>托盘设置窗里那一组滑块的小标题（外观 + 收起）。</summary>
+    public const string LooksGroup = "外观 / 收起";
+
     /// <summary>
     /// 顶部状态条：已启用时的说法（<c>{0}</c> 是触发方式的人话描述）。
     ///
@@ -159,7 +214,6 @@ public static class BarStrings
     /// 时最容易漏的就是这个开关。
     /// </summary>
     public const string StatusOnFormat = "已启用 · {0}";
-
     /// <summary>顶部状态条：关闭时的说法。</summary>
     public const string StatusOff =
         "已关闭 —— 现在选中文字不会有任何横条弹出。打开右上角的开关即可使用。";

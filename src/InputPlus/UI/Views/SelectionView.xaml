@@ -1,4 +1,4 @@
-<UserControl x:Class="InputPlus.UI.Views.SelectionView"
+﻿<UserControl x:Class="InputPlus.UI.Views.SelectionView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:loc="clr-namespace:InputPlus.UI.Markup;assembly=InputPlus.Localization"
@@ -8,15 +8,21 @@
     <!--
         划词搜索页 = Quick Achieve 那套「选中文字 → 浮出一排引擎」的全部设置。
 
-        ## 版式（v1.8.8 起参考 Quick Achieve 的 settings.html）
+        ## 结构参考 Quick Achieve，外观必须与 Input Plus 其它页一模一样
 
-        Quick Achieve 那边是「一张卡一个主题 + 卡里每项一行：左边粗体标题与灰色说明、
-        右边控件」。这一页照着那个**信息层次**改，但**视觉**仍用 Input Plus 的
-        Card / Text.* / Slider / ToggleSwitch —— 两个程序长得不一样是对的，
-        同一个程序里两页长得不一样才是错的。
+        v1.8.8 第一版把这一页改成了"标题 → 灰字 → 控件竖着摞"的三段式。那是 Quick Achieve
+        的**信息层次**（一张卡一个主题、每项都带一句人话说明），但它和本程序其它页不一致：
+        「平滑滚动」「按住拖拽」的每一行都是"左标题 + 左灰色说明 + 右控件"，行间一条分隔线。
+        同一个程序里两页长得不一样才是错的，所以这里改回本程序的**行版式**，
+        只保留 Quick Achieve 的**分组结构**：
 
-        每项统一成三段：标题行（左标题 + 右当前值）→ 灰色说明 → 控件。
-        三段都齐的意义是：用户不用把滑块拖一下才知道"0 会怎样"。
+          触发      —— 怎么算"要用横条了"（触发方式 / 弹出方向）
+          外观      —— 图标多大、多浓、多圆、有没有动画
+          收起      —— 什么时候自己消失、消失前会不会先变淡
+          按应用    —— 某几个程序用另一份引擎清单
+
+        分组与小标题抄的是 Quick Achieve 的 settings.html（那边是 触发 / 横条外观 /
+        收起策略三张卡），但卡改成 Input Plus 的 Card、小标题改成这边的小标题样式。
 
         ## 没有保存/取消按钮
 
@@ -33,197 +39,389 @@
     <Grid Margin="24,4,20,20">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="420" />
+            <ColumnDefinition Width="400" />
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- 顶部：名字 + 一句话 + 总开关 + **当前状态** -->
+        <!-- 顶部：名字 + 一句话 + 当前状态 + 总开关。
+             状态行放在标题下面而不是"一块彩色横幅"：本程序没有横幅这种控件，
+             而"现在到底会不会弹"这句话必须一直看得见（关着的时候整页和做完了长得一样）。 -->
         <Border Grid.Row="0" Grid.ColumnSpan="2" Style="{StaticResource Card}" Padding="16,13" Margin="0,0,0,14">
-            <StackPanel>
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Orientation="Horizontal">
-                        <Border Width="34" Height="36" CornerRadius="{DynamicResource Radius.All}"
-                                Background="{DynamicResource Brush.AccentSoft}">
-                            <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"
-                                       Foreground="{DynamicResource Brush.Accent}" HorizontalAlignment="Center"
-                                       VerticalAlignment="Center" />
-                        </Border>
-                        <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                            <TextBlock Text="{loc:T '划词搜索'}" Style="{StaticResource Text.H3}" />
-                            <TextBlock Text="{loc:T '选中文字，屏幕边上浮出一排引擎，点一下就带着那段文字去查、去翻、去打开。'}"
-                                       Style="{StaticResource Text.Tertiary}" Margin="0,3,0,0" TextWrapping="Wrap" />
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Orientation="Horizontal">
+                    <Border Width="34" Height="36" CornerRadius="{DynamicResource Radius.All}"
+                            Background="{DynamicResource Brush.AccentSoft}" VerticalAlignment="Top">
+                        <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"
+                                   Foreground="{DynamicResource Brush.Accent}" HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="{loc:T '划词搜索'}" Style="{StaticResource Text.H3}" />
+                        <TextBlock Text="{loc:T '选中文字，鼠标边上浮出一排引擎，点一下就带着那段文字去查、去翻、去打开。'}"
+                                   Style="{StaticResource Text.Tertiary}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+                            <Ellipse x:Name="StatusDot" Width="7" Height="7" VerticalAlignment="Center"
+                                     Margin="0,0,7,0" Fill="{DynamicResource Brush.Accent}" />
+                            <TextBlock x:Name="StatusText" Style="{StaticResource Text.Secondary}"
+                                       TextWrapping="Wrap" MaxWidth="560" />
                         </StackPanel>
                     </StackPanel>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="{x:Static bar:BarStrings.Enable}" Style="{StaticResource Text.Secondary}"
-                                   VerticalAlignment="Center" Margin="0,0,8,0" />
-                        <CheckBox x:Name="EnabledBox" Style="{StaticResource ToggleSwitch}"
-                                  Click="OnAnyChange"
-                                  ToolTip="{loc:T '关掉之后横条不再出现，取词监听也一起停。'}" />
-                    </StackPanel>
-                </Grid>
-
-                <!-- 当前状态：一句话说清"现在到底会不会弹"。
-                     这一页以前只有右上角一个开关 —— 关着的时候整页看起来和"做完了"
-                     一模一样，没有任何地方提示"现在什么都不会发生"。 -->
-                <Border x:Name="StatusBar" Margin="0,12,0,0" Padding="10,7"
-                        CornerRadius="{DynamicResource Radius.All}"
-                        Background="{DynamicResource Brush.SurfaceAlt}">
-                    <TextBlock x:Name="StatusText" Style="{StaticResource Text.Secondary}" TextWrapping="Wrap" />
-                </Border>
-            </StackPanel>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{x:Static bar:BarStrings.Enable}" Style="{StaticResource Text.Secondary}"
+                               VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <CheckBox x:Name="EnabledBox" Style="{StaticResource ToggleSwitch}"
+                              Click="OnAnyChange"
+                              ToolTip="{loc:T '关掉之后横条不再出现，取词监听也一起停。'}" />
+                </StackPanel>
+            </Grid>
         </Border>
 
-        <!-- 左：触发 / 外观 / 按应用 -->
+        <!-- 左：触发 / 外观 / 收起 / 按应用。版式与「平滑滚动」「按住拖拽」逐像素一致。 -->
         <Border Grid.Row="1" Grid.Column="0" Style="{StaticResource Card}" Padding="18,10,18,14" Margin="0,0,14,0">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="0,0,12,0">
 
                     <!-- ══ 触发 ══ -->
-                    <TextBlock Text="{loc:T '触发'}" Style="{StaticResource Text.Body}" Margin="0,6,0,2" />
+                    <TextBlock Text="{loc:T '触发'}" Style="{StaticResource Text.Secondary}" FontWeight="SemiBold"
+                               Margin="0,6,0,2" />
 
-                    <TextBlock Text="{x:Static bar:BarStrings.TriggerMode}" Style="{StaticResource Text.Secondary}"
-                               Margin="0,6,0,4" />
-                    <StackPanel Margin="0,0,0,2">
-                        <RadioButton x:Name="ModeActive" GroupName="TriggerMode"
-                                     Content="{x:Static bar:BarStrings.ModeActive}"
-                                     Margin="0,3,0,3" FontSize="13"
-                                     Foreground="{DynamicResource Brush.TextPrimary}"
-                                     Checked="OnActiveModeChecked" />
-                        <RadioButton x:Name="ModeSelect" GroupName="TriggerMode"
-                                     Content="{x:Static bar:BarStrings.ModeSelect}"
-                                     Margin="0,3,0,3" FontSize="13"
-                                     Foreground="{DynamicResource Brush.TextPrimary}"
-                                     Checked="OnAnyChange" />
-                        <RadioButton x:Name="ModeCtrl" GroupName="TriggerMode"
-                                     Content="{x:Static bar:BarStrings.ModeCtrl}"
-                                     Margin="0,3,0,3" FontSize="13"
-                                     Foreground="{DynamicResource Brush.TextPrimary}"
-                                     Checked="OnAnyChange" />
-                        <RadioButton x:Name="ModeHotkey" GroupName="TriggerMode"
-                                     Content="{x:Static bar:BarStrings.ModeHotkey}"
-                                     Margin="0,3,0,3" FontSize="13"
-                                     Foreground="{DynamicResource Brush.TextPrimary}"
-                                     Checked="OnAnyChange" />
-                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{x:Static bar:BarStrings.TriggerMode}" Style="{StaticResource Text.Body}" />
+                            <!-- 那两句灰字必须常显（不是只在悬停时）：它讲的是"我们会往你正在用的
+                                 那个软件里塞一次 Ctrl+C"，用户有权利在选中之前就知道。 -->
+                            <TextBlock Text="{x:Static bar:BarStrings.ActiveCaptureHint}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            <TextBlock x:Name="ActiveCaptureLastText" Style="{StaticResource Text.Tertiary}"
+                                       TextWrapping="Wrap" Margin="0,2,0,0" />
+                        </StackPanel>
+                        <ComboBox Grid.Column="1" x:Name="ModeBox" Style="{StaticResource ComboBox.Base}"
+                                  Width="190" VerticalAlignment="Center"
+                                  SelectionChanged="OnTriggerModeChanged" />
+                    </Grid>
 
-                    <!-- 那句灰字必须常显（不是只在悬停时）：它讲的是"我们会往你正在用的
-                         那个软件里塞一次 Ctrl+C"，用户有权利在勾选之前就知道。 -->
-                    <TextBlock Text="{x:Static bar:BarStrings.ActiveCaptureHint}"
-                               Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,4,0,0" />
-                    <TextBlock x:Name="ActiveCaptureLastText"
-                               Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                    <Border Style="{StaticResource Divider}" />
 
-                    <!-- 出现延迟 -->
-                    <TextBlock Text="{x:Static bar:BarStrings.ShowDelay}" Style="{StaticResource Text.Secondary}"
-                               Margin="0,12,0,2"
-                               ToolTip="{x:Static bar:BarStrings.ShowDelayTip}" />
-                    <TextBlock x:Name="ShowDelayText" Style="{StaticResource Text.Tertiary}"
-                               TextWrapping="Wrap" Margin="0,0,0,4" />
-                    <Slider x:Name="ShowDelaySlider" Minimum="0" Maximum="1500" TickFrequency="20"
-                            IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{x:Static bar:BarStrings.Position}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.PositionTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <ComboBox Grid.Column="1" x:Name="PositionBox" Style="{StaticResource ComboBox.Base}"
+                                  Width="190" VerticalAlignment="Center"
+                                  SelectionChanged="OnAnyChange" />
+                    </Grid>
 
-                    <!-- 无操作自动收起 -->
-                    <TextBlock Text="{x:Static bar:BarStrings.IdleHide}" Style="{StaticResource Text.Secondary}"
-                               Margin="0,12,0,2"
-                               ToolTip="{x:Static bar:BarStrings.IdleHideTip}" />
-                    <TextBlock x:Name="IdleHideText" Style="{StaticResource Text.Tertiary}"
-                               TextWrapping="Wrap" Margin="0,0,0,4" />
-                    <Slider x:Name="IdleHideSlider" Minimum="0" Maximum="30" TickFrequency="1"
-                            IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged" />
+                    <Border Style="{StaticResource Divider}" />
 
-                    <!-- 鼠标移远就收起 -->
-                    <TextBlock Text="{x:Static bar:BarStrings.AwayHide}" Style="{StaticResource Text.Secondary}"
-                               Margin="0,12,0,2"
-                               ToolTip="{x:Static bar:BarStrings.AwayHideTip}" />
-                    <TextBlock x:Name="AwayHideText" Style="{StaticResource Text.Tertiary}"
-                               TextWrapping="Wrap" Margin="0,0,0,4" />
-                    <Slider x:Name="AwayHideSlider" Minimum="0" Maximum="1000" TickFrequency="20"
-                            IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged" />
-
-                    <CheckBox x:Name="NeedsTextBox" Content="{x:Static bar:BarStrings.NeedsText}"
-                              FontSize="13" Foreground="{DynamicResource Brush.TextPrimary}"
-                              Margin="0,14,0,0" Click="OnAnyChange"
-                              ToolTip="{x:Static bar:BarStrings.NeedsTextTip}" />
-
-                    <CheckBox x:Name="ShowTooltipBox" Content="{x:Static bar:BarStrings.ShowTooltip}"
-                              FontSize="13" Foreground="{DynamicResource Brush.TextPrimary}"
-                              Margin="0,8,0,0" Click="OnAnyChange" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,0">
+                            <TextBlock Text="{x:Static bar:BarStrings.LongPress}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.LongPressTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Slider x:Name="LongPressSlider" Width="150" Minimum="250" Maximum="900"
+                                    TickFrequency="50" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                    ValueChanged="OnSliderChanged" />
+                            <TextBlock x:Name="LongPressText" Style="{StaticResource Text.Secondary}" Width="58"
+                                       TextAlignment="Right" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
 
                     <!-- ══ 外观 ══ -->
                     <Border Style="{StaticResource Divider}" Margin="0,14,0,4" />
-                    <TextBlock Text="{loc:T '外观'}" Style="{StaticResource Text.Body}" Margin="0,2,0,6" />
+                    <TextBlock Text="{loc:T '外观'}" Style="{StaticResource Text.Secondary}" FontWeight="SemiBold"
+                               Margin="0,2,0,2" />
 
-                    <Grid Margin="0,0,0,6">
+                    <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="{x:Static bar:BarStrings.IconSize}" Style="{StaticResource Text.Secondary}"
-                                   VerticalAlignment="Center" />
-                        <TextBlock x:Name="IconSizeText" Grid.Column="1" MinWidth="46" TextAlignment="Right"
-                                   Style="{StaticResource Text.Tertiary}" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{x:Static bar:BarStrings.IconSize}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{loc:T '横条上每个图标多大。太小点不准，太大一排放不下。'}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Slider x:Name="IconSizeSlider" Width="150" Minimum="16" Maximum="64"
+                                    TickFrequency="4" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                    ValueChanged="OnSliderChanged" />
+                            <TextBlock x:Name="IconSizeText" Style="{StaticResource Text.Secondary}" Width="58"
+                                       TextAlignment="Right" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
                     </Grid>
-                    <Slider x:Name="IconSizeSlider" Minimum="16" Maximum="64" TickFrequency="4"
-                            IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged" />
 
-                    <Grid Margin="0,8,0,6">
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="{x:Static bar:BarStrings.Alpha}" Style="{StaticResource Text.Secondary}"
-                                   VerticalAlignment="Center" />
-                        <TextBlock x:Name="AlphaText" Grid.Column="1" MinWidth="46" TextAlignment="Right"
-                                   Style="{StaticResource Text.Tertiary}" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="0" Margin="0,8,16,0">
+                            <TextBlock Text="{x:Static bar:BarStrings.Alpha}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{loc:T '底板多浓（图标跟着一起淡）。100% = 实色，低一点能看见底下的内容。'}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Slider x:Name="AlphaSlider" Width="150" Minimum="30" Maximum="100"
+                                    TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                    ValueChanged="OnSliderChanged" />
+                            <TextBlock x:Name="AlphaText" Style="{StaticResource Text.Secondary}" Width="58"
+                                       TextAlignment="Right" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
                     </Grid>
-                    <Slider x:Name="AlphaSlider" Minimum="30" Maximum="100" TickFrequency="5"
-                            IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged" />
 
-                    <Grid Margin="0,8,0,6">
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="{x:Static bar:BarStrings.LongPress}" Style="{StaticResource Text.Secondary}"
-                                   VerticalAlignment="Center"
-                                   ToolTip="{x:Static bar:BarStrings.LongPressTip}" />
-                        <TextBlock x:Name="LongPressText" Grid.Column="1" MinWidth="56" TextAlignment="Right"
-                                   Style="{StaticResource Text.Tertiary}" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="0" Margin="0,8,16,0">
+                            <TextBlock Text="{x:Static bar:BarStrings.Padding}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.PaddingTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Slider x:Name="PaddingSlider" Width="150" Minimum="0" Maximum="12"
+                                    TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                    ValueChanged="OnSliderChanged" />
+                            <TextBlock x:Name="PaddingText" Style="{StaticResource Text.Secondary}" Width="58"
+                                       TextAlignment="Right" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
                     </Grid>
-                    <Slider x:Name="LongPressSlider" Minimum="250" Maximum="900" TickFrequency="50"
-                            IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged" />
+
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,0">
+                            <TextBlock Text="{x:Static bar:BarStrings.Corner}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.CornerTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Slider x:Name="CornerSlider" Width="150" Minimum="0" Maximum="18"
+                                    TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                    ValueChanged="OnSliderChanged" />
+                            <TextBlock x:Name="CornerText" Style="{StaticResource Text.Secondary}" Width="58"
+                                       TextAlignment="Right" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{x:Static bar:BarStrings.Animations}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.AnimationsTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" x:Name="AnimationsBox" Style="{StaticResource ToggleSwitch}"
+                                  VerticalAlignment="Center" Click="OnAnyChange" />
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{x:Static bar:BarStrings.ShowTooltip}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{loc:T '鼠标停在某一格上 0.16 秒，浮出它的名字与分类。'}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" x:Name="ShowTooltipBox" Style="{StaticResource ToggleSwitch}"
+                                  VerticalAlignment="Center" Click="OnAnyChange" />
+                    </Grid>
+
+                    <!-- ══ 收起 ══ -->
+                    <Border Style="{StaticResource Divider}" Margin="0,14,0,4" />
+                    <TextBlock Text="{loc:T '收起'}" Style="{StaticResource Text.Secondary}" FontWeight="SemiBold"
+                               Margin="0,2,0,2" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,0">
+                            <TextBlock Text="{x:Static bar:BarStrings.ShowDelay}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.ShowDelayTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Slider x:Name="ShowDelaySlider" Width="150" Minimum="0" Maximum="1500"
+                                    TickFrequency="20" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                    ValueChanged="OnSliderChanged" />
+                            <TextBlock x:Name="ShowDelayText" Style="{StaticResource Text.Secondary}" Width="58"
+                                       TextAlignment="Right" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,0">
+                            <TextBlock Text="{x:Static bar:BarStrings.IdleHide}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.IdleHideTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Slider x:Name="IdleHideSlider" Width="150" Minimum="0" Maximum="30"
+                                    TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                    ValueChanged="OnSliderChanged" />
+                            <TextBlock x:Name="IdleHideText" Style="{StaticResource Text.Secondary}" Width="58"
+                                       TextAlignment="Right" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,0">
+                            <TextBlock Text="{x:Static bar:BarStrings.AwayHide}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.AwayHideTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Slider x:Name="AwayHideSlider" Width="150" Minimum="0" Maximum="1000"
+                                    TickFrequency="20" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                    ValueChanged="OnSliderChanged" />
+                            <TextBlock x:Name="AwayHideText" Style="{StaticResource Text.Secondary}" Width="58"
+                                       TextAlignment="Right" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,0">
+                            <TextBlock Text="{x:Static bar:BarStrings.DimAlpha}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.DimAlphaTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Slider x:Name="DimAlphaSlider" Width="150" Minimum="10" Maximum="100"
+                                    TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                    ValueChanged="OnSliderChanged" />
+                            <TextBlock x:Name="DimAlphaText" Style="{StaticResource Text.Secondary}" Width="58"
+                                       TextAlignment="Right" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,0">
+                            <TextBlock Text="{x:Static bar:BarStrings.DimDelay}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.DimDelayTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Slider x:Name="DimDelaySlider" Width="150" Minimum="0" Maximum="5000"
+                                    TickFrequency="250" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                    ValueChanged="OnSliderChanged" />
+                            <TextBlock x:Name="DimDelayText" Style="{StaticResource Text.Secondary}" Width="58"
+                                       TextAlignment="Right" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{x:Static bar:BarStrings.NeedsText}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.NeedsTextTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" x:Name="NeedsTextBox" Style="{StaticResource ToggleSwitch}"
+                                  VerticalAlignment="Center" Click="OnAnyChange" />
+                    </Grid>
 
                     <!-- ══ 按应用 ══ -->
                     <Border Style="{StaticResource Divider}" Margin="0,14,0,4" />
-
-                    <TextBlock Text="{x:Static bar:BarStrings.PerAppTitle}" Style="{StaticResource Text.Body}"
-                               Margin="0,2,0,4" />
+                    <TextBlock Text="{x:Static bar:BarStrings.PerAppTitle}" Style="{StaticResource Text.Secondary}"
+                               FontWeight="SemiBold" Margin="0,2,0,2" />
                     <TextBlock Text="{x:Static bar:BarStrings.PerAppHint}" Style="{StaticResource Text.Tertiary}"
-                               TextWrapping="Wrap" Margin="0,0,0,8" />
+                               TextWrapping="Wrap" Margin="0,2,0,8" />
                     <StackPanel Orientation="Horizontal">
                         <Button Content="{x:Static bar:BarStrings.PerAppAdd}" Padding="10,3" Click="OnAddPerApp" />
                         <TextBlock x:Name="PerAppStatusText" VerticalAlignment="Center" Margin="10,0,0,0"
                                    Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" />
                     </StackPanel>
-                    <StackPanel x:Name="PerAppHost" Margin="0,8,0,0" />
+                    <StackPanel x:Name="PerAppHost" Margin="0,4,0,4" />
                 </StackPanel>
             </ScrollViewer>
         </Border>
 
-        <!-- 右：引擎清单（宽度给足 —— 引擎名很长，且是 WrapPanel 横着铺） -->
-        <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource Card}" Padding="0">
+        <!-- 右：横条上的引擎（宽度给足 —— 引擎名很长，且是 WrapPanel 横着铺） -->
+        <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource Card}" Padding="18,16">
             <DockPanel>
+                <StackPanel DockPanel.Dock="Top">
+                    <TextBlock Text="{loc:T '横条上的引擎'}" Style="{StaticResource Text.Secondary}"
+                               FontWeight="SemiBold" />
+                    <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,6,0,0"
+                               Text="{loc:T '勾上的按这里的顺序排在横条上。最右那个 ≡ 不在清单里 —— 点它打开全部引擎（网格页）；长按图标可以拖着换顺序。'}" />
+                </StackPanel>
+
                 <!-- 底部：最近用过 + 清空 + 迁移 -->
                 <Border DockPanel.Dock="Bottom" BorderThickness="0,1,0,0"
-                        BorderBrush="{DynamicResource Brush.Border}" Padding="12,10">
+                        BorderBrush="{DynamicResource Brush.Border}" Padding="0,10,0,0">
                     <StackPanel>
                         <TextBlock x:Name="RecentText" Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" />
                         <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
@@ -236,7 +434,7 @@
                     </StackPanel>
                 </Border>
 
-                <controls:BarEnginePicker x:Name="Engines" />
+                <controls:BarEnginePicker x:Name="Engines" Margin="0,10,0,0" />
             </DockPanel>
         </Border>
     </Grid>

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
@@ -46,6 +46,11 @@ public partial class BarSettingsWindow : Window
         _host.Settings.Bar.EnsureDefaults();
         _draft = _host.Settings.Bar.Clone();
 
+        /* 弹出方向只有两项，填在这里而不是 XAML 里写死两个 ComboBoxItem：
+         * 文案要能跟着 BarStrings 走（同一个开关在主窗口和这里必须同名）。 */
+        PositionBox.Items.Add(new ComboBoxItem { Content = BarStrings.PositionBelow, Tag = "below" });
+        PositionBox.Items.Add(new ComboBoxItem { Content = BarStrings.PositionAbove, Tag = "above" });
+
         LoadFromSettings();
 
         /* 780 个 CheckBox 一次建完要几百毫秒。窗口先显示出来，列表放到空闲优先级的
@@ -76,6 +81,18 @@ public partial class BarSettingsWindow : Window
         ModeActive.IsChecked = bar.TriggerMode == "active";
         ShowTooltipCheck.IsChecked = bar.ShowTooltip;
         NeedsTextCheck.IsChecked = bar.NeedsText;
+        AnimationsCheck.IsChecked = bar.Animations;
+
+        foreach (object o in PositionBox.Items)
+        {
+            if (o is ComboBoxItem it &&
+                string.Equals(it.Tag as string, bar.Position, StringComparison.OrdinalIgnoreCase))
+            {
+                PositionBox.SelectedItem = it;
+                break;
+            }
+        }
+        if (PositionBox.SelectedItem == null && PositionBox.Items.Count > 0) PositionBox.SelectedIndex = 0;
 
         /* 老配置里可能出现 TriggerMode=active 但 ActiveCapture=false（手改 json，
          * 或早于这个字段的版本）。这里把两者对齐：界面只摆了一个旋钮，
@@ -87,15 +104,23 @@ public partial class BarSettingsWindow : Window
         IconSizeSlider.Value = Math.Clamp(bar.IconSize, 16, 64);
         AlphaSlider.Value = Math.Clamp(bar.Alpha, 30, 100);
         LongPressSlider.Value = Math.Clamp(bar.LongPressMs, 250, 900);
+        PaddingSlider.Value = Math.Clamp(bar.Padding, 0, 12);
+        CornerSlider.Value = Math.Clamp(bar.Corner, 0, 18);
         ShowDelaySlider.Value = Math.Clamp(bar.ShowDelayMs, 0, 1500);
         IdleHideSlider.Value = Math.Clamp(bar.IdleHideSecs, 0, 30);
         AwayHideSlider.Value = Math.Clamp(bar.AwayHidePx, 0, 1000);
+        DimAlphaSlider.Value = Math.Clamp(bar.DimAlpha, 10, 100);
+        DimDelaySlider.Value = Math.Clamp(bar.DimDelayMs, 0, 5000);
         OnIconSizeChanged(null, null);
         OnAlphaChanged(null, null);
         OnLongPressChanged(null, null);
+        OnPaddingChanged(null, null);
+        OnCornerChanged(null, null);
         OnShowDelayChanged(null, null);
         OnIdleHideChanged(null, null);
         OnAwayHideChanged(null, null);
+        OnDimAlphaChanged(null, null);
+        OnDimDelayChanged(null, null);
 
         Engines.SetChecked(bar.Items);
 
@@ -260,33 +285,71 @@ public partial class BarSettingsWindow : Window
 
     // ── 控件事件 ──
 
+    /* ⚠ 每一个滑块读数都必须**空值安全**。
+     *
+     * XAML 解析时会先给 Slider 设 Minimum/Maximum，而 Value 的默认 0 会被立刻夹进新区间
+     * —— 那一刻 ValueChanged 就触发了，而排在 Slider **后面**的那个读数 TextBlock 还没建出来。
+     * 表现是打开窗口时直接 NullReferenceException（栈顶就在这几个 handler 里），
+     * 用户看到的是"设置窗打不开"，日志里只有一行 NRE。
+     *
+     * 这一条是 v1.8.8 第二轮给这个窗口加出图入口（--bar-settings-shot）时炸出来的：
+     * 在此之前这个窗口只能靠点托盘打开，而"点开就崩"和不崩在代码里长得一模一样。 */
+    private static void SetText(TextBlock? block, string text)
+    {
+        if (block != null) block.Text = text;
+    }
+
     private void OnIconSizeChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
-        => IconSizeText.Text = ((int)Math.Round(IconSizeSlider.Value)) + " px";
+        => SetText(IconSizeText, ((int)Math.Round(IconSizeSlider.Value)) + " px");
 
     private void OnAlphaChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
-        => AlphaText.Text = ((int)Math.Round(AlphaSlider.Value)) + " %";
+        => SetText(AlphaText, ((int)Math.Round(AlphaSlider.Value)) + " %");
 
     private void OnLongPressChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
-        => LongPressText.Text = ((int)Math.Round(LongPressSlider.Value)) + " ms";
+        => SetText(LongPressText, ((int)Math.Round(LongPressSlider.Value)) + " ms");
 
-    /* 收起策略三项的读数。0 的含义三项各不相同，所以不能统一成"数字 + 单位"：
+    /* 收起策略与外观细项的读数。0 的含义各不相同，所以不能统一成"数字 + 单位"：
      * 用户看到 "0 px" 没法判断是"贴着才算远"还是"这条规则关掉了"。 */
     private void OnShowDelayChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
     {
         int ms = (int)Math.Round(ShowDelaySlider.Value);
-        ShowDelayText.Text = ms <= 0 ? "立刻" : ms + " ms";
+        SetText(ShowDelayText, ms <= 0 ? "立刻" : ms + " ms");
     }
 
     private void OnIdleHideChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
     {
         int secs = (int)Math.Round(IdleHideSlider.Value);
-        IdleHideText.Text = secs <= 0 ? "不收" : secs + " 秒";
+        SetText(IdleHideText, secs <= 0 ? "不收" : secs + " 秒");
     }
 
     private void OnAwayHideChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
     {
         int px = (int)Math.Round(AwayHideSlider.Value);
-        AwayHideText.Text = px <= 0 ? "不收" : px + " px";
+        SetText(AwayHideText, px <= 0 ? "不收" : px + " px");
+    }
+
+    private void OnPaddingChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
+    {
+        int px = (int)Math.Round(PaddingSlider.Value);
+        SetText(PaddingText, px <= 0 ? "贴边" : px + " px");
+    }
+
+    private void OnCornerChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
+    {
+        int px = (int)Math.Round(CornerSlider.Value);
+        SetText(CornerText, px <= 0 ? "直角" : px + " px");
+    }
+
+    private void OnDimAlphaChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
+    {
+        int pct = (int)Math.Round(DimAlphaSlider.Value);
+        SetText(DimAlphaText, pct >= 100 ? "不淡出" : pct + " %");
+    }
+
+    private void OnDimDelayChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
+    {
+        int ms = (int)Math.Round(DimDelaySlider.Value);
+        SetText(DimDelayText, ms <= 0 ? "立刻淡" : (ms / 1000.0).ToString("0.0") + " 秒");
     }
 
     private void OnClearRecent(object sender, RoutedEventArgs e)
@@ -395,9 +458,15 @@ public partial class BarSettingsWindow : Window
             bar.ActiveCapture = ModeActive.IsChecked == true;
             bar.ShowTooltip = ShowTooltipCheck.IsChecked == true;
             bar.NeedsText = NeedsTextCheck.IsChecked == true;
+            bar.Animations = AnimationsCheck.IsChecked == true;
+            bar.Position = (PositionBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "below";
             bar.IconSize = (int)Math.Round(IconSizeSlider.Value);
             bar.Alpha = (int)Math.Round(AlphaSlider.Value);
             bar.LongPressMs = (int)Math.Round(LongPressSlider.Value);
+            bar.Padding = (int)Math.Round(PaddingSlider.Value);
+            bar.Corner = (int)Math.Round(CornerSlider.Value);
+            bar.DimAlpha = (int)Math.Round(DimAlphaSlider.Value);
+            bar.DimDelayMs = (int)Math.Round(DimDelaySlider.Value);
             bar.ShowDelayMs = (int)Math.Round(ShowDelaySlider.Value);
             bar.IdleHideSecs = (int)Math.Round(IdleHideSlider.Value);
             bar.AwayHidePx = (int)Math.Round(AwayHideSlider.Value);

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
@@ -69,11 +69,27 @@ public partial class SelectionBarWindow : Window, IBarSurface
     private bool _glassOk;
     private bool _glassWarned;
 
+    /// <summary>上一次下发给磨砂层的着色。渐隐时它要跟着变，但只在真变了才下发 ——
+    /// 每帧都 SetParams 等于每秒 30 次重建合成参数。</summary>
+    private uint _glassTintApplied;
+
     /// <summary>视觉上的一排格子（顺序 == <see cref="_items"/> 的顺序）。</summary>
     private readonly List<BarCell> _cells = new();
 
     /// <summary>一个格子的宽（含左右空隙）。拖拽的位移全按它算。</summary>
     private double _cellW = 38;
+
+    /// <summary>图标格的圆角（底板圆角 − 2）。<see cref="BarSettings.Corner"/> 变了才重算。</summary>
+    private int _gridCorner = 8;
+
+    /// <summary>
+    /// 这次弹出的时刻，用来算「渐隐延迟」。
+    ///
+    /// 为什么不用计时器：延迟到了之后要判"指针还在不在条上"，
+    /// 而那个判定本来就是 200ms 一次的巡检（<see cref="CheckPointerAway"/>）。
+    /// 再挂一个 Delay 计时器只会多一处状态、多一点关不干净的机会。
+    /// </summary>
+    private DateTime _shownAt = DateTime.UtcNow;
 
     /// <summary>按下的那一条（松手时若没进入拖拽，就是它被执行/被 Shift 选中）。</summary>
     private BarEngineItem? _pressItem;
@@ -138,7 +154,9 @@ public partial class SelectionBarWindow : Window, IBarSurface
         };
 
         _awayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-        _awayTimer.Tick += (_, _) => CheckPointerAway();
+        /* 同一个巡检管两件事：渐隐（要不要淡下去）与移远收起。
+         * 两件事的判据都是"指针此刻在不在条上"，分成两个计时器只会让它们不同步。 */
+        _awayTimer.Tick += (_, _) => { UpdateDim(); CheckPointerAway(); };
 
         /* 磨砂层是"外部画面 → 原生合成 → 贴到本窗口"的一条独立管线，
          * 它不会自己跟着 WPF 重绘，必须按帧推一轮。33ms ≈ 30fps，
@@ -304,6 +322,74 @@ public partial class SelectionBarWindow : Window, IBarSurface
         _glassTimer.Start();
         _awayTimer.Start();
         RestartAutoHide();
+
+        /* 浮现：默认淡入 140ms，关掉「界面动画」就是瞬间出现。
+         * ★ 必须把 _shownAt 记在这里而不是构造里：渐隐延迟是从**这一次弹出**算的，
+         *   横条一天弹五十次，构造只发生一次 —— 用构造时刻算，第二次起延迟永远是"已经过了"。 */
+        _shownAt = DateTime.UtcNow;
+        BeginOpacity(1.0, _settings.Animations ? 0.0 : double.NaN);
+    }
+
+    /// <summary>
+    /// 把 <see cref="SelectionBarWindow.Root"/> 的不透明度动到 <paramref name="target"/>。
+    ///
+    /// <paramref name="from"/> 只在需要"从某处起步"时给（浮现淡入），平时传 NaN。
+    /// 动画结束用 <c>HoldEnd</c> 把值钉在目标上 —— 用 <c>Stop</c> 会**弹回原值**，
+    /// 那正好是"淡出之后又忽然全亮"的来源。
+    /// </summary>
+    private void BeginOpacity(double target, double from)
+    {
+        try
+        {
+            Root.BeginAnimation(OpacityProperty, null);
+
+            if (!double.IsNaN(from)) Root.Opacity = from;
+            if (Math.Abs(Root.Opacity - target) < 0.005 && double.IsNaN(from))
+            {
+                Root.Opacity = target;
+                return;
+            }
+
+            double ms = _settings.Animations ? 160 : 0;
+            if (ms <= 0) { Root.Opacity = target; return; }
+
+            var anim = new DoubleAnimation(target, TimeSpan.FromMilliseconds(ms))
+            {
+                FillBehavior = FillBehavior.HoldEnd,
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+            };
+            Root.BeginAnimation(OpacityProperty, anim);
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "横条透明度过渡"); }
+    }
+
+    /// <summary>
+    /// 「悬停前透明度」+「渐隐延迟」的落地。
+    ///
+    /// 三条规则，全部只依赖"鼠标在不在条上"，所以不需要任何额外事件：
+    ///   · 指针在条上 → 永远全不透明（这是"我要点它"的时刻，淡着等于难按）；
+    ///   · 指针不在、且弹出后已过 <see cref="BarSettings.DimDelayMs"/> → 淡到 DimAlpha；
+    ///   · DimAlpha = 100 → 这套行为整个关掉，一个像素都不动。
+    /// 由 200ms 的巡检驱动（和"鼠标移远就收起"同一个计时器，见 CheckPointerAway）。
+    /// </summary>
+    private void UpdateDim()
+    {
+        try
+        {
+            if (!IsVisible) return;
+
+            double target = 1.0;
+            int dim = Math.Clamp(_settings.DimAlpha, 10, 100);
+            if (dim < 100 && !IsPointerInside())
+            {
+                double elapsed = (DateTime.UtcNow - _shownAt).TotalMilliseconds;
+                if (elapsed >= Math.Max(0, _settings.DimDelayMs)) target = dim / 100.0;
+            }
+
+            if (Math.Abs(Root.Opacity - target) < 0.01) return;
+            BeginOpacity(target, double.NaN);
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "横条渐隐"); }
     }
 
     /// <summary>收起（不销毁，下次还能再 Show）。</summary>
@@ -327,6 +413,13 @@ public partial class SelectionBarWindow : Window, IBarSurface
             ApplySelectionVisuals();
 
             if (_glassOk && _glass != IntPtr.Zero) LiquidGlass.SetVisible(_glass, false);
+
+            /* 收起时把透明度归位：下一次弹出要从"全实"起步。
+             * 不复位的话，渐隐过一次的条下次出现时是从 45% 淡上来的（或者干脆不淡），
+             * 而这跟用户设的「渐隐延迟」毫无关系 —— 看着就像延迟失效了。 */
+            Root.BeginAnimation(OpacityProperty, null);
+            Root.Opacity = 1.0;
+
             base.Hide();
         }
         catch (Exception ex)
@@ -377,7 +470,14 @@ public partial class SelectionBarWindow : Window, IBarSurface
         /* 底板给一层很淡的深色：磨砂层能用的时候它只负责"压一下"，
          * 磨砂层不可用的时候它就是唯一的背景。两种情形都不该是纯色块。 */
         Root.Background = new SolidColorBrush(Color.FromArgb(alpha, 0x1E, 0x1F, 0x22));
-        Root.CornerRadius = new CornerRadius(Math.Max(6, _settings.IconSize / 3.0));
+        /* 圆角与内边距都是**用户可调**的（v1.8.8）：以前圆角是 max(6, IconSize/3)、
+         * 内边距写死在 XAML 的 Padding="6" 里，想松一口气只能整体放大图标。
+         * 图标按钮的圆角比底板小 2px —— 同值时贴住底板弧线，看着像整块被削掉一角。 */
+        int corner = Math.Clamp(_settings.Corner, 0, 18);
+        Root.CornerRadius = new CornerRadius(corner);
+        Root.Padding = new Thickness(Math.Clamp(_settings.Padding, 0, 12));
+        _gridCorner = Math.Max(2, corner - 2);
+        GridCell.CornerRadius = new CornerRadius(_gridCorner);
 
         /* ≡ 与分隔线的尺寸跟着图标走：用户把图标拉到 64 时，
          * 一个 28px 的 ≡ 会被挤成一条缝里的符号，看着像坏了。 */
@@ -426,7 +526,9 @@ public partial class SelectionBarWindow : Window, IBarSurface
         {
             Width = size + 10,
             Height = size + 10,
-            CornerRadius = new CornerRadius(8),
+            /* 圆角跟着设置走（见 ApplyLook）：格子比底板小 2px，
+             * 同值时格子的弧会顶出底板轮廓。 */
+            CornerRadius = new CornerRadius(_gridCorner),
             Background = Brushes.Transparent,
             SnapsToDevicePixels = true,
         };
@@ -466,7 +568,7 @@ public partial class SelectionBarWindow : Window, IBarSurface
         var ring = new Border
         {
             BorderThickness = new Thickness(2),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(_gridCorner),
             BorderBrush = AccentBrush(),
             Visibility = Visibility.Collapsed,
             IsHitTestVisible = false,
@@ -988,11 +1090,16 @@ public partial class SelectionBarWindow : Window, IBarSurface
             double w = ActualWidth > 0 ? ActualWidth : Math.Max(80, Width);
             double h = ActualHeight > 0 ? ActualHeight : Math.Max(30, Height);
 
-            /* 锚点下方留一点空隙，别贴住鼠标 —— 贴着的话第一下点击常常落在
+            /* 锚点旁边留一点空隙，别贴住鼠标 —— 贴着的话第一下点击常常落在
              * 光标正下方那一格里（用户本想点别处，结果误触了第一个引擎）。 */
             const double Gap = 14;
+
+            /* 弹出方向（v1.8.8）：默认鼠标下方，用户也可以让它固定在鼠标上方。
+             * 无论选哪一边，**放不下时都会翻到另一边** —— 一个按设置画在屏幕外的
+             * 横条，比"没按设置画"更糟。 */
+            bool wantAbove = string.Equals(_settings.Position, "above", StringComparison.Ordinal);
             double left = ax - w / 2;
-            double top = ay + Gap;
+            double top = wantAbove ? ay - h - Gap : ay + Gap;
 
             double vLeft = SystemParameters.VirtualScreenLeft;
             double vTop = SystemParameters.VirtualScreenTop;
@@ -1003,6 +1110,11 @@ public partial class SelectionBarWindow : Window, IBarSurface
             {
                 // 下方放不下（任务栏/屏幕底）：翻到鼠标上方，再留一点空隙
                 top = ay - h - Gap;
+            }
+            else if (top < vTop + 4)
+            {
+                // 上方放不下（屏幕顶/最大化窗口的标题栏）：翻到鼠标下方
+                top = ay + Gap;
             }
 
             left = Math.Clamp(left, vLeft + 4, Math.Max(vLeft + 4, vRight - w - 4));
@@ -1055,7 +1167,10 @@ public partial class SelectionBarWindow : Window, IBarSurface
             /* AttachQbar 名字里带 qbar，但它只做一件事：记下"这个合成器贴到哪个 HWND"，
              * 对任何分层窗口都通用（见 ipglass 的 attach 实现）。 */
             LiquidGlass.AttachQbar(g, _hwnd);
-            LiquidGlass.SetParams(g, TintArgb(), 0.62f, 0.30f, (float)Math.Max(6, _settings.IconSize / 3.0));
+            /* 第 5 个参数是磨砂层的圆角，必须与底板同一个值 ——
+             * 差一两个像素时玻璃的弧会露出底板直角，看着像一层没对齐的膜。 */
+            LiquidGlass.SetParams(g, TintArgb(), 0.62f, 0.30f, Math.Clamp(_settings.Corner, 0, 18));
+            _glassTintApplied = TintArgb();
             LiquidGlass.SetVisible(g, true);
             _glass = g;
             _glassOk = true;
@@ -1073,6 +1188,12 @@ public partial class SelectionBarWindow : Window, IBarSurface
         /* 0x1E1F22 的深灰，alpha 跟着设置走但压低一档：
          * 磨砂层自己也会暗一点，两层叠起来才不至于发黑。 */
         int a = Math.Clamp((int)(_settings.Alpha * 0.7), 20, 90);
+
+        /* ★ 乘上当前的可见度：磨砂层是**原生合成器贴上去的**，不在这棵 WPF 视觉树里，
+         * 所以 Root.Opacity 对它一点作用都没有。不跟着淡的话「悬停前透明度」调成
+         * 45% 时，图标淡了、底下那块磨砂玻璃仍然实打实 —— 看起来像一层糊在中间的脏膜。 */
+        double vis = Math.Clamp(Root?.Opacity ?? 1.0, 0.10, 1.0);
+        a = Math.Clamp((int)(a * vis), 8, 90);
         return (uint)((a << 24) | 0x1E1F22);
     }
 
@@ -1091,6 +1212,16 @@ public partial class SelectionBarWindow : Window, IBarSurface
             if (w < 1 || h < 1) return;
 
             LiquidGlass.SetRect(_glass, x, y, w, h);
+
+            /* 渐隐/回亮都发生在这条 200ms 巡检里，磨砂层要在下一帧就跟上
+             * （见 TintArgb 里那句"玻璃不吃 WPF 的 Opacity"）。 */
+            uint tint = TintArgb();
+            if (tint != _glassTintApplied)
+            {
+                LiquidGlass.SetParams(_glass, tint, 0.62f, 0.30f, Math.Clamp(_settings.Corner, 0, 18));
+                _glassTintApplied = tint;
+            }
+
             LiquidGlass.SetVisible(_glass, true);
             LiquidGlass.Render(_glass);
         }

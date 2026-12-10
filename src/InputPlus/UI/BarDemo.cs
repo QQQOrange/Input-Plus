@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Windows;
 using System.Windows.Media;
@@ -49,6 +49,9 @@ internal static class BarDemo
                 IconSize = 28,
                 Alpha = 92,
                 ShowTooltip = true,
+                /* 取证要的是**全实的一帧**：淡入动画会把截图拍在 0.4 不透明的那一瞬，
+                 * 于是 PNG 看起来"灰蒙蒙的"，而横条本身没坏。 */
+                Animations = false,
             };
             settings.EnsureDefaults();
 

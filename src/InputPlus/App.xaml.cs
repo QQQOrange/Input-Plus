@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Threading;
 using InputPlus.Core;
 using InputPlus.Core.Localization;
@@ -1168,6 +1168,22 @@ public partial class App : Application
 #else
             Environment.Exit(3);
 #endif
+            return;
+        }
+
+        /* --bar-settings-shot "输出.png"：把托盘「划词横条…」那个独立对话框渲染成 PNG。
+         *
+         * 那个窗口**不在** --render 的页面清单里（它不是主窗口的一页），
+         * 所以它是全项目唯一"改了没人看得见"的地方：XAML 里写错一个样式键，
+         * 只有真去点托盘菜单才会炸。让它也能出图，改版式才有肉眼之外的证据。 */
+        int barSettingsShotIndex = Array.FindIndex(e.Args,
+            a => a.Equals("--bar-settings-shot", StringComparison.OrdinalIgnoreCase));
+        if (barSettingsShotIndex >= 0)
+        {
+            string shotPath = barSettingsShotIndex + 1 < e.Args.Length
+                ? e.Args[barSettingsShotIndex + 1]
+                : Path.Combine(AppPaths.DataDir, "bar-settings.png");
+            Environment.Exit(RenderTools.RunBarSettings(Host, shotPath));
             return;
         }
 

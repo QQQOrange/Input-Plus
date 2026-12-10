@@ -103,6 +103,16 @@ internal static class QbarSettingsDump
         sb.AppendLine("  引擎 " + bar.Items.Count + " 个: " + string.Join(", ", bar.Items));
         sb.AppendLine("  按应用例外 " + bar.PerApp.Count + " 条 / 图标 " + bar.IconSize + "px"
                       + " / 不透明度 " + bar.Alpha + "% / 长按 " + bar.LongPressMs + "ms");
+        /* 外观与收起策略：这几项决定"弹出来长什么样、什么时候消失"，
+         * 而它们是密文 settings.json 读不到的部分 —— 用户报"横条一闪就没"时，
+         * 这里必须能一眼看出 IdleHide / AwayHide 到底是 5 秒还是 0（不收起）。 */
+        sb.AppendLine("  外观: 内边距 " + bar.Padding + "px / 圆角 " + bar.Corner
+                      + "px / 悬停前透明度 " + bar.DimAlpha + "% / 渐隐延迟 " + bar.DimDelayMs
+                      + "ms / 动画 " + (bar.Animations ? "开" : "关")
+                      + " / 位置 " + bar.Position + "（below=鼠标下方）");
+        sb.AppendLine("  收起策略: 出现延迟 " + bar.ShowDelayMs + "ms / 无操作 " + bar.IdleHideSecs
+                      + " 秒（0=不收起） / 移远 " + bar.AwayHidePx + "px（0=不收起）"
+                      + " / 需要文字 " + bar.NeedsText);
         sb.AppendLine("  图标目录: " + InputPlus.Core.Bar.BarCatalog.IconsRoot
                       + "（空=全部退化字母徽标）");
         sb.AppendLine("  引擎目录: " + InputPlus.Core.Bar.BarCatalog.All.Count + " 条 / "

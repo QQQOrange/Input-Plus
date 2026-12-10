@@ -1,12 +1,12 @@
-<Window x:Class="InputPlus.UI.Windows.BarSettingsWindow"
+﻿<Window x:Class="InputPlus.UI.Windows.BarSettingsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:bar="clr-namespace:InputPlus.Core.Bar"
         xmlns:controls="clr-namespace:InputPlus.UI.Controls"
         Title="划词横条"
-        Width="660"
-        Height="780"
-        MinWidth="540"
+        Width="880"
+        Height="800"
+        MinWidth="720"
         MinHeight="560"
         WindowStartupLocation="CenterScreen"
         ShowInTaskbar="False"
@@ -16,9 +16,14 @@
         SnapsToDevicePixels="True">
 
     <!--
-        设置页刻意写成"一个滚动列表 + 几行开关"，不上 MVVM：
-        它要绑的是 780 个复选框和 5 个旋钮，写 ViewModel 的代码量
-        比直接摆控件还多，而且这页以后大概率只加不减（横条的新花样都在别处）。
+        托盘里的「划词横条…」对话框。
+
+        版式与主窗口「划词搜索」页**同一套**：左边一列设置（可滚），右边整列是引擎勾选，
+        底部一排按钮。v1.8.8 第二轮之前这里是"从上到下一条长龙"：
+        总开关 → 触发方式 → 6 个滑块 → 按应用 → 引擎列表 → 底部按钮。
+        加进「内边距 / 圆角 / 悬停前透明度 / 渐隐延迟 / 界面动画 / 弹出方向」之后，
+        那条长龙把引擎列表压到只剩几十像素 —— 用户会以为"引擎列表没了"。
+        改成左右两列之后，设置再多也只是左边多滚一点。
 
         文案一律走 {x:Static bar:BarStrings.…}：横条这块的中文集中在
         Core/Bar/BarStrings.cs 一个文件里（为什么不进 Localization 工程，
@@ -26,9 +31,6 @@
     -->
     <Grid Margin="18,16,18,14">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
@@ -47,270 +49,387 @@
                        Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
         </StackPanel>
 
-        <!-- 总开关 + 触发方式 -->
-        <StackPanel Grid.Row="1" Margin="0,0,0,10">
-            <CheckBox x:Name="EnabledCheck"
-                      Content="{x:Static bar:BarStrings.Enable}"
-                      FontSize="13"
-                      Foreground="{DynamicResource Brush.OverlayText}" />
-
-            <TextBlock Text="{x:Static bar:BarStrings.TriggerMode}"
-                       FontSize="12"
-                       Margin="0,12,0,4"
-                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-            <StackPanel Orientation="Horizontal">
-                <RadioButton x:Name="ModeSelect"
-                             GroupName="BarTrigger"
-                             Content="{x:Static bar:BarStrings.ModeSelect}"
-                             Margin="0,0,18,0"
-                             Foreground="{DynamicResource Brush.OverlayText}" />
-                <RadioButton x:Name="ModeCtrl"
-                             GroupName="BarTrigger"
-                             Content="{x:Static bar:BarStrings.ModeCtrl}"
-                             Margin="0,0,18,0"
-                             Foreground="{DynamicResource Brush.OverlayText}" />
-                <RadioButton x:Name="ModeHotkey"
-                             GroupName="BarTrigger"
-                             Content="{x:Static bar:BarStrings.ModeHotkey}"
-                             Foreground="{DynamicResource Brush.OverlayText}" />
-                <RadioButton x:Name="ModeActive"
-                             GroupName="BarTrigger"
-                             Content="{x:Static bar:BarStrings.ModeActive}"
-                             Margin="18,0,0,0"
-                             Checked="OnActiveModeChecked"
-                             Foreground="{DynamicResource Brush.OverlayText}" />
-            </StackPanel>
-
-            <!-- 主动取词的说明 + 上一次通道/耗时。
-                 那句灰字必须常显（不是只在悬停时），因为它讲的是"我们会往你正在
-                 用的那个软件里塞一次 Ctrl+C" —— 用户有权利在勾选之前就知道。 -->
-            <TextBlock Text="{x:Static bar:BarStrings.ActiveCaptureHint}"
-                       FontSize="11"
-                       Margin="0,6,0,0"
-                       TextWrapping="Wrap"
-                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-            <TextBlock x:Name="ActiveCaptureLastText"
-                       FontSize="11"
-                       Margin="0,2,0,0"
-                       TextWrapping="Wrap"
-                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-
-            <CheckBox x:Name="ShowTooltipCheck"
-                      Content="{x:Static bar:BarStrings.ShowTooltip}"
-                      FontSize="12"
-                      Margin="0,12,0,0"
-                      Foreground="{DynamicResource Brush.OverlayText}" />
-
-            <!-- 与主窗口那一页一致：这一项决定"没选到东西时弹不弹空条"。
-                 两个入口必须都给，否则用户在托盘窗口里找不到它，
-                 会以为只有主窗口能配。 -->
-            <CheckBox x:Name="NeedsTextCheck"
-                      Content="{x:Static bar:BarStrings.NeedsText}"
-                      FontSize="12"
-                      Margin="0,8,0,0"
-                      ToolTip="{x:Static bar:BarStrings.NeedsTextTip}"
-                      Foreground="{DynamicResource Brush.OverlayText}" />
-        </StackPanel>
-
-        <!-- 外观滑块 + 长按阈值 -->
-        <Grid Grid.Row="2" Margin="0,0,0,12">
+        <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="360" />
             </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <!-- v1.8.8：收起策略三项。加在**这个内层 Grid**里而不是外层：
-                     外层后面几行的 Grid.Row 索引（3/4/5）一旦平移，整套版式都要跟着改，
-                     而这里只是在同一个 Grid 里多三行，外面一行都不动。 -->
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
 
-            <TextBlock Grid.Row="0" Grid.Column="0"
-                       Text="{x:Static bar:BarStrings.IconSize}"
-                       VerticalAlignment="Center"
-                       Margin="0,0,10,0"
-                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-            <Slider x:Name="IconSizeSlider"
-                    Grid.Row="0" Grid.Column="1"
-                    Minimum="16" Maximum="64"
-                    TickFrequency="4"
-                    IsSnapToTickEnabled="True"
-                    VerticalAlignment="Center"
-                    ValueChanged="OnIconSizeChanged" />
-            <TextBlock x:Name="IconSizeText"
-                       Grid.Row="0" Grid.Column="2"
-                       Width="42"
-                       TextAlignment="Right"
-                       VerticalAlignment="Center"
-                       Foreground="{DynamicResource Brush.OverlayText}" />
+            <!-- 左：全部设置（可滚） -->
+            <ScrollViewer Grid.Column="0" Margin="0,0,14,0"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="0,0,10,0">
 
-            <TextBlock Grid.Row="1" Grid.Column="0"
-                       Text="{x:Static bar:BarStrings.Alpha}"
-                       VerticalAlignment="Center"
-                       Margin="0,8,10,0"
-                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-            <Slider x:Name="AlphaSlider"
-                    Grid.Row="1" Grid.Column="1"
-                    Minimum="30" Maximum="100"
-                    TickFrequency="5"
-                    IsSnapToTickEnabled="True"
-                    Margin="0,8,0,0"
-                    VerticalAlignment="Center"
-                    ValueChanged="OnAlphaChanged" />
-            <TextBlock x:Name="AlphaText"
-                       Grid.Row="1" Grid.Column="2"
-                       Width="42"
-                       TextAlignment="Right"
-                       Margin="0,8,0,0"
-                       VerticalAlignment="Center"
-                       Foreground="{DynamicResource Brush.OverlayText}" />
+                    <!-- 总开关 -->
+                    <CheckBox x:Name="EnabledCheck"
+                              Content="{x:Static bar:BarStrings.Enable}"
+                              FontSize="13"
+                              Foreground="{DynamicResource Brush.OverlayText}" />
 
-            <TextBlock Grid.Row="2" Grid.Column="0"
-                       Text="{x:Static bar:BarStrings.LongPress}"
-                       VerticalAlignment="Center"
-                       Margin="0,8,10,0"
-                       ToolTip="{x:Static bar:BarStrings.LongPressTip}"
-                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-            <Slider x:Name="LongPressSlider"
-                    Grid.Row="2" Grid.Column="1"
-                    Minimum="250" Maximum="900"
-                    TickFrequency="50"
-                    IsSnapToTickEnabled="True"
-                    Margin="0,8,0,0"
-                    VerticalAlignment="Center"
-                    ValueChanged="OnLongPressChanged" />
-            <TextBlock x:Name="LongPressText"
-                       Grid.Row="2" Grid.Column="2"
-                       Width="60"
-                       TextAlignment="Right"
-                       Margin="0,8,0,0"
-                       VerticalAlignment="Center"
-                       Foreground="{DynamicResource Brush.OverlayText}" />
+                    <!-- 触发方式 -->
+                    <TextBlock Text="{x:Static bar:BarStrings.TriggerMode}"
+                               FontSize="12"
+                               Margin="0,12,0,4"
+                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                    <WrapPanel>
+                        <RadioButton x:Name="ModeActive"
+                                     GroupName="BarTrigger"
+                                     Content="{x:Static bar:BarStrings.ModeActive}"
+                                     Margin="0,0,18,4"
+                                     Checked="OnActiveModeChecked"
+                                     Foreground="{DynamicResource Brush.OverlayText}" />
+                        <RadioButton x:Name="ModeSelect"
+                                     GroupName="BarTrigger"
+                                     Content="{x:Static bar:BarStrings.ModeSelect}"
+                                     Margin="0,0,18,4"
+                                     Foreground="{DynamicResource Brush.OverlayText}" />
+                        <RadioButton x:Name="ModeCtrl"
+                                     GroupName="BarTrigger"
+                                     Content="{x:Static bar:BarStrings.ModeCtrl}"
+                                     Margin="0,0,18,4"
+                                     Foreground="{DynamicResource Brush.OverlayText}" />
+                        <RadioButton x:Name="ModeHotkey"
+                                     GroupName="BarTrigger"
+                                     Content="{x:Static bar:BarStrings.ModeHotkey}"
+                                     Foreground="{DynamicResource Brush.OverlayText}" />
+                    </WrapPanel>
 
-            <!-- ── 收起策略三项（与主窗口那一页同名同义，别改一边忘一边）── -->
-            <TextBlock Grid.Row="3" Grid.Column="0"
-                       Text="{x:Static bar:BarStrings.ShowDelay}"
-                       VerticalAlignment="Center"
-                       Margin="0,8,10,0"
-                       ToolTip="{x:Static bar:BarStrings.ShowDelayTip}"
-                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-            <Slider x:Name="ShowDelaySlider"
-                    Grid.Row="3" Grid.Column="1"
-                    Minimum="0" Maximum="1500"
-                    TickFrequency="20"
-                    IsSnapToTickEnabled="True"
-                    Margin="0,8,0,0"
-                    VerticalAlignment="Center"
-                    ValueChanged="OnShowDelayChanged" />
-            <TextBlock x:Name="ShowDelayText"
-                       Grid.Row="3" Grid.Column="2"
-                       Width="60"
-                       TextAlignment="Right"
-                       Margin="0,8,0,0"
-                       VerticalAlignment="Center"
-                       Foreground="{DynamicResource Brush.OverlayText}" />
+                    <!-- 主动取词的说明 + 上一次通道/耗时。
+                         那句灰字必须常显（不是只在悬停时），因为它讲的是"我们会往你正在
+                         用的那个软件里塞一次 Ctrl+C" —— 用户有权利在勾选之前就知道。 -->
+                    <TextBlock Text="{x:Static bar:BarStrings.ActiveCaptureHint}"
+                               FontSize="11"
+                               Margin="0,6,0,0"
+                               TextWrapping="Wrap"
+                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                    <TextBlock x:Name="ActiveCaptureLastText"
+                               FontSize="11"
+                               Margin="0,2,0,0"
+                               TextWrapping="Wrap"
+                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
 
-            <TextBlock Grid.Row="4" Grid.Column="0"
-                       Text="{x:Static bar:BarStrings.IdleHide}"
-                       VerticalAlignment="Center"
-                       Margin="0,8,10,0"
-                       ToolTip="{x:Static bar:BarStrings.IdleHideTip}"
-                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-            <Slider x:Name="IdleHideSlider"
-                    Grid.Row="4" Grid.Column="1"
-                    Minimum="0" Maximum="30"
-                    TickFrequency="1"
-                    IsSnapToTickEnabled="True"
-                    Margin="0,8,0,0"
-                    VerticalAlignment="Center"
-                    ValueChanged="OnIdleHideChanged" />
-            <TextBlock x:Name="IdleHideText"
-                       Grid.Row="4" Grid.Column="2"
-                       Width="60"
-                       TextAlignment="Right"
-                       Margin="0,8,0,0"
-                       VerticalAlignment="Center"
-                       Foreground="{DynamicResource Brush.OverlayText}" />
+                    <!-- 弹出方向 -->
+                    <TextBlock Text="{x:Static bar:BarStrings.Position}"
+                               FontSize="12"
+                               Margin="0,10,0,4"
+                               ToolTip="{x:Static bar:BarStrings.PositionTip}"
+                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                    <ComboBox x:Name="PositionBox"
+                              Width="200"
+                              HorizontalAlignment="Left"
+                              Style="{StaticResource ComboBox.Base}" />
 
-            <TextBlock Grid.Row="5" Grid.Column="0"
-                       Text="{x:Static bar:BarStrings.AwayHide}"
-                       VerticalAlignment="Center"
-                       Margin="0,8,10,0"
-                       ToolTip="{x:Static bar:BarStrings.AwayHideTip}"
-                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-            <Slider x:Name="AwayHideSlider"
-                    Grid.Row="5" Grid.Column="1"
-                    Minimum="0" Maximum="1000"
-                    TickFrequency="20"
-                    IsSnapToTickEnabled="True"
-                    Margin="0,8,0,0"
-                    VerticalAlignment="Center"
-                    ValueChanged="OnAwayHideChanged" />
-            <TextBlock x:Name="AwayHideText"
-                       Grid.Row="5" Grid.Column="2"
-                       Width="60"
-                       TextAlignment="Right"
-                       Margin="0,8,0,0"
-                       VerticalAlignment="Center"
-                       Foreground="{DynamicResource Brush.OverlayText}" />
+                    <!-- ── 外观滑块 ──
+                         行顺序与主窗口那一页完全一致（图标 → 不透明度 → 内边距 → 圆角 → 长按），
+                         两个入口对着看不会"同一个设置在两处排在不同的位置"。 -->
+                    <TextBlock Text="{x:Static bar:BarStrings.LooksGroup}" FontSize="12" FontWeight="SemiBold" Margin="0,14,0,2"
+                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+
+                    <Grid Margin="0,4,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0"
+                                   Text="{x:Static bar:BarStrings.IconSize}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,10,0"
+                                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                        <Slider x:Name="IconSizeSlider"
+                                Grid.Row="0" Grid.Column="1"
+                                Minimum="16" Maximum="64"
+                                TickFrequency="4"
+                                IsSnapToTickEnabled="True"
+                                VerticalAlignment="Center"
+                                ValueChanged="OnIconSizeChanged" />
+                        <TextBlock x:Name="IconSizeText"
+                                   Grid.Row="0" Grid.Column="2"
+                                   Width="54"
+                                   TextAlignment="Right"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.OverlayText}" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0"
+                                   Text="{x:Static bar:BarStrings.Alpha}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,8,10,0"
+                                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                        <Slider x:Name="AlphaSlider"
+                                Grid.Row="1" Grid.Column="1"
+                                Minimum="30" Maximum="100"
+                                TickFrequency="5"
+                                IsSnapToTickEnabled="True"
+                                Margin="0,8,0,0"
+                                VerticalAlignment="Center"
+                                ValueChanged="OnAlphaChanged" />
+                        <TextBlock x:Name="AlphaText"
+                                   Grid.Row="1" Grid.Column="2"
+                                   Width="54"
+                                   TextAlignment="Right"
+                                   Margin="0,8,0,0"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.OverlayText}" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0"
+                                   Text="{x:Static bar:BarStrings.Padding}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,8,10,0"
+                                   ToolTip="{x:Static bar:BarStrings.PaddingTip}"
+                                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                        <Slider x:Name="PaddingSlider"
+                                Grid.Row="2" Grid.Column="1"
+                                Minimum="0" Maximum="12"
+                                TickFrequency="1"
+                                IsSnapToTickEnabled="True"
+                                Margin="0,8,0,0"
+                                VerticalAlignment="Center"
+                                ValueChanged="OnPaddingChanged" />
+                        <TextBlock x:Name="PaddingText"
+                                   Grid.Row="2" Grid.Column="2"
+                                   Width="54"
+                                   TextAlignment="Right"
+                                   Margin="0,8,0,0"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.OverlayText}" />
+
+                        <TextBlock Grid.Row="3" Grid.Column="0"
+                                   Text="{x:Static bar:BarStrings.Corner}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,8,10,0"
+                                   ToolTip="{x:Static bar:BarStrings.CornerTip}"
+                                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                        <Slider x:Name="CornerSlider"
+                                Grid.Row="3" Grid.Column="1"
+                                Minimum="0" Maximum="18"
+                                TickFrequency="1"
+                                IsSnapToTickEnabled="True"
+                                Margin="0,8,0,0"
+                                VerticalAlignment="Center"
+                                ValueChanged="OnCornerChanged" />
+                        <TextBlock x:Name="CornerText"
+                                   Grid.Row="3" Grid.Column="2"
+                                   Width="54"
+                                   TextAlignment="Right"
+                                   Margin="0,8,0,0"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.OverlayText}" />
+
+                        <TextBlock Grid.Row="4" Grid.Column="0"
+                                   Text="{x:Static bar:BarStrings.LongPress}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,8,10,0"
+                                   ToolTip="{x:Static bar:BarStrings.LongPressTip}"
+                                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                        <Slider x:Name="LongPressSlider"
+                                Grid.Row="4" Grid.Column="1"
+                                Minimum="250" Maximum="900"
+                                TickFrequency="50"
+                                IsSnapToTickEnabled="True"
+                                Margin="0,8,0,0"
+                                VerticalAlignment="Center"
+                                ValueChanged="OnLongPressChanged" />
+                        <TextBlock x:Name="LongPressText"
+                                   Grid.Row="4" Grid.Column="2"
+                                   Width="54"
+                                   TextAlignment="Right"
+                                   Margin="0,8,0,0"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.OverlayText}" />
+
+                        <TextBlock Grid.Row="5" Grid.Column="0"
+                                   Text="{x:Static bar:BarStrings.ShowDelay}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,8,10,0"
+                                   ToolTip="{x:Static bar:BarStrings.ShowDelayTip}"
+                                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                        <Slider x:Name="ShowDelaySlider"
+                                Grid.Row="5" Grid.Column="1"
+                                Minimum="0" Maximum="1500"
+                                TickFrequency="20"
+                                IsSnapToTickEnabled="True"
+                                Margin="0,8,0,0"
+                                VerticalAlignment="Center"
+                                ValueChanged="OnShowDelayChanged" />
+                        <TextBlock x:Name="ShowDelayText"
+                                   Grid.Row="5" Grid.Column="2"
+                                   Width="54"
+                                   TextAlignment="Right"
+                                   Margin="0,8,0,0"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.OverlayText}" />
+
+                        <TextBlock Grid.Row="6" Grid.Column="0"
+                                   Text="{x:Static bar:BarStrings.IdleHide}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,8,10,0"
+                                   ToolTip="{x:Static bar:BarStrings.IdleHideTip}"
+                                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                        <Slider x:Name="IdleHideSlider"
+                                Grid.Row="6" Grid.Column="1"
+                                Minimum="0" Maximum="30"
+                                TickFrequency="1"
+                                IsSnapToTickEnabled="True"
+                                Margin="0,8,0,0"
+                                VerticalAlignment="Center"
+                                ValueChanged="OnIdleHideChanged" />
+                        <TextBlock x:Name="IdleHideText"
+                                   Grid.Row="6" Grid.Column="2"
+                                   Width="54"
+                                   TextAlignment="Right"
+                                   Margin="0,8,0,0"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.OverlayText}" />
+
+                        <TextBlock Grid.Row="7" Grid.Column="0"
+                                   Text="{x:Static bar:BarStrings.AwayHide}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,8,10,0"
+                                   ToolTip="{x:Static bar:BarStrings.AwayHideTip}"
+                                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                        <Slider x:Name="AwayHideSlider"
+                                Grid.Row="7" Grid.Column="1"
+                                Minimum="0" Maximum="1000"
+                                TickFrequency="20"
+                                IsSnapToTickEnabled="True"
+                                Margin="0,8,0,0"
+                                VerticalAlignment="Center"
+                                ValueChanged="OnAwayHideChanged" />
+                        <TextBlock x:Name="AwayHideText"
+                                   Grid.Row="7" Grid.Column="2"
+                                   Width="54"
+                                   TextAlignment="Right"
+                                   Margin="0,8,0,0"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.OverlayText}" />
+
+                        <TextBlock Grid.Row="8" Grid.Column="0"
+                                   Text="{x:Static bar:BarStrings.DimAlpha}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,8,10,0"
+                                   ToolTip="{x:Static bar:BarStrings.DimAlphaTip}"
+                                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                        <Slider x:Name="DimAlphaSlider"
+                                Grid.Row="8" Grid.Column="1"
+                                Minimum="10" Maximum="100"
+                                TickFrequency="5"
+                                IsSnapToTickEnabled="True"
+                                Margin="0,8,0,0"
+                                VerticalAlignment="Center"
+                                ValueChanged="OnDimAlphaChanged" />
+                        <TextBlock x:Name="DimAlphaText"
+                                   Grid.Row="8" Grid.Column="2"
+                                   Width="54"
+                                   TextAlignment="Right"
+                                   Margin="0,8,0,0"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.OverlayText}" />
+
+                        <TextBlock Grid.Row="9" Grid.Column="0"
+                                   Text="{x:Static bar:BarStrings.DimDelay}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,8,10,0"
+                                   ToolTip="{x:Static bar:BarStrings.DimDelayTip}"
+                                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                        <Slider x:Name="DimDelaySlider"
+                                Grid.Row="9" Grid.Column="1"
+                                Minimum="0" Maximum="5000"
+                                TickFrequency="250"
+                                IsSnapToTickEnabled="True"
+                                Margin="0,8,0,0"
+                                VerticalAlignment="Center"
+                                ValueChanged="OnDimDelayChanged" />
+                        <TextBlock x:Name="DimDelayText"
+                                   Grid.Row="9" Grid.Column="2"
+                                   Width="54"
+                                   TextAlignment="Right"
+                                   Margin="0,8,0,0"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.OverlayText}" />
+                    </Grid>
+
+                    <!-- 三个开关：与主窗口那一页同名同义 -->
+                    <CheckBox x:Name="AnimationsCheck"
+                              Content="{x:Static bar:BarStrings.Animations}"
+                              FontSize="12"
+                              Margin="0,12,0,0"
+                              ToolTip="{x:Static bar:BarStrings.AnimationsTip}"
+                              Foreground="{DynamicResource Brush.OverlayText}" />
+
+                    <CheckBox x:Name="ShowTooltipCheck"
+                              Content="{x:Static bar:BarStrings.ShowTooltip}"
+                              FontSize="12"
+                              Margin="0,8,0,0"
+                              Foreground="{DynamicResource Brush.OverlayText}" />
+
+                    <CheckBox x:Name="NeedsTextCheck"
+                              Content="{x:Static bar:BarStrings.NeedsText}"
+                              FontSize="12"
+                              Margin="0,8,0,0"
+                              ToolTip="{x:Static bar:BarStrings.NeedsTextTip}"
+                              Foreground="{DynamicResource Brush.OverlayText}" />
+
+                    <!-- 按应用绑定 -->
+                    <Border BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="10,8"
+                            Margin="0,14,0,10"
+                            BorderBrush="{DynamicResource Brush.OverlayBorder}"
+                            Background="{DynamicResource Brush.OverlayCard}">
+                        <StackPanel>
+                            <TextBlock Text="{x:Static bar:BarStrings.PerAppTitle}"
+                                       FontSize="13"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.OverlayText}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.PerAppHint}"
+                                       FontSize="11"
+                                       Margin="0,4,0,6"
+                                       TextWrapping="Wrap"
+                                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+
+                            <StackPanel Orientation="Horizontal">
+                                <Button Content="{x:Static bar:BarStrings.PerAppAdd}"
+                                        Padding="10,3"
+                                        Click="OnAddPerApp" />
+                                <TextBlock x:Name="PerAppStatusText"
+                                           VerticalAlignment="Center"
+                                           Margin="10,0,0,0"
+                                           FontSize="11"
+                                           TextWrapping="Wrap"
+                                           Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                            </StackPanel>
+
+                            <StackPanel x:Name="PerAppHost" Margin="0,6,0,0" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- 右：引擎勾选列表（和主窗口「划词搜索」页共用同一个控件：见 BarEnginePicker 的类注释） -->
+            <Border Grid.Column="1"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    BorderBrush="{DynamicResource Brush.OverlayBorder}"
+                    Background="{DynamicResource Brush.OverlayCard}">
+                <controls:BarEnginePicker x:Name="Engines" />
+            </Border>
         </Grid>
 
-        <!-- 按应用绑定 -->
-        <Border Grid.Row="3"
-                BorderThickness="1"
-                CornerRadius="8"
-                Padding="10,8"
-                Margin="0,0,0,10"
-                BorderBrush="{DynamicResource Brush.OverlayBorder}"
-                Background="{DynamicResource Brush.OverlayCard}">
-            <StackPanel>
-                <TextBlock Text="{x:Static bar:BarStrings.PerAppTitle}"
-                           FontSize="13"
-                           FontWeight="SemiBold"
-                           Foreground="{DynamicResource Brush.OverlayText}" />
-                <TextBlock Text="{x:Static bar:BarStrings.PerAppHint}"
-                           FontSize="11"
-                           Margin="0,4,0,6"
-                           TextWrapping="Wrap"
-                           Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-
-                <StackPanel Orientation="Horizontal">
-                    <Button Content="{x:Static bar:BarStrings.PerAppAdd}"
-                            Padding="10,3"
-                            Click="OnAddPerApp" />
-                    <TextBlock x:Name="PerAppStatusText"
-                               VerticalAlignment="Center"
-                               Margin="10,0,0,0"
-                               FontSize="11"
-                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-                </StackPanel>
-
-                <ScrollViewer MaxHeight="120"
-                              Margin="0,6,0,0"
-                              VerticalScrollBarVisibility="Auto"
-                              HorizontalScrollBarVisibility="Disabled">
-                    <StackPanel x:Name="PerAppHost" />
-                </ScrollViewer>
-            </StackPanel>
-        </Border>
-
-        <!-- 引擎勾选列表（和主窗口「划词搜索」页共用同一个控件：见 BarEnginePicker 的类注释） -->
-        <Border Grid.Row="4"
-                BorderThickness="1"
-                CornerRadius="8"
-                BorderBrush="{DynamicResource Brush.OverlayBorder}"
-                Background="{DynamicResource Brush.OverlayCard}">
-            <controls:BarEnginePicker x:Name="Engines" />
-        </Border>
-
         <!-- 底部 -->
-        <Grid Grid.Row="5" Margin="0,12,0,0">
+        <Grid Grid.Row="2" Margin="0,12,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
@@ -337,6 +456,7 @@
                        VerticalAlignment="Center"
                        Margin="12,0,0,0"
                        FontSize="12"
+                       TextWrapping="Wrap"
                        Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
 
             <Button Grid.Column="3"

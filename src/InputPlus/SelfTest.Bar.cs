@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Text.Json;
 using InputPlus.Core;
 using InputPlus.Core.Bar;
@@ -104,6 +104,12 @@ public static partial class SelfTest
             IconSize = 34,
             Alpha = 71,
             AnchorAtMouse = true,
+            Padding = 3,
+            Corner = 14,
+            DimAlpha = 55,
+            DimDelayMs = 900,
+            Animations = false,
+            Position = "above",
             RecentMax = 4,
             Recent = new System.Collections.Generic.List<string> { "Google" },
             ShowTooltip = false,
@@ -130,6 +136,16 @@ public static partial class SelfTest
         CheckEqual("round-trip ShowDelayMs", back.ShowDelayMs, original.ShowDelayMs);
         CheckEqual("round-trip IdleHideSecs", back.IdleHideSecs, original.IdleHideSecs);
         CheckEqual("round-trip AwayHidePx", back.AwayHidePx, original.AwayHidePx);
+
+        /* v1.8.8 第二轮的外观细项。这六项里只要有一个没进 settings.json，
+         * 症状就是"设置页拖了滑块、横条不变 / 重启变回原样"，
+         * 而界面上一点报错都没有 —— 只能靠往返比。 */
+        CheckEqual("round-trip Padding", back.Padding, original.Padding);
+        CheckEqual("round-trip Corner", back.Corner, original.Corner);
+        CheckEqual("round-trip DimAlpha", back.DimAlpha, original.DimAlpha);
+        CheckEqual("round-trip DimDelayMs", back.DimDelayMs, original.DimDelayMs);
+        CheckEqual("round-trip Animations", back.Animations, original.Animations);
+        CheckEqual("round-trip Position", back.Position, original.Position);
     }
 
     /// <summary>
@@ -174,6 +190,41 @@ public static partial class SelfTest
         CheckEqual("负数按 0 处理（负数意味着不做，不是意味着默认）", negative.IdleHideSecs, 0);
         CheckEqual("负数按 0 处理（距离）", negative.AwayHidePx, 0);
         CheckEqual("负数按 0 处理（延迟）", negative.ShowDelayMs, 0);
+
+        /* ── 外观细项的出厂值：必须等于**旧行为** ──
+         * 这几项是这一轮新加的，默认值不能顺手照抄 Quick Achieve
+         * （它默认内边距 5 / 圆角 9 / 悬停前 45%）：升级上来的老用户会看到
+         * 一根"忽然变淡、变圆、变瘦"的横条，而设置页上一项都没动过。 */
+        CheckEqual("出厂：内边距 6px（等于原来写死的 6）", fresh.Padding, 6);
+        CheckEqual("出厂：圆角 10px（28px 图标下与旧的 IconSize/3 差不到 1px）", fresh.Corner, 10);
+        CheckEqual("出厂：悬停前透明度 100%（= 关掉淡出，旧行为就是一直不透明）",
+            fresh.DimAlpha, 100);
+        Check("出厂：界面动画是开的", fresh.Animations);
+        Check("出厂：弹在鼠标下方", fresh.Position == "below", "实际 " + fresh.Position);
+
+        /* 0 与 100 在这里同样是**合法值**：0px 内边距 = 贴边、0 圆角 = 直角、
+         * 0 毫秒 = 立刻淡。它们一个都不许被夹成默认值。 */
+        var flat = new BarSettings { Padding = 0, Corner = 0, DimDelayMs = 0, DimAlpha = 100 };
+        flat.EnsureDefaults();
+        CheckEqual("0px 内边距 = 贴边（不许被改回 6）", flat.Padding, 0);
+        CheckEqual("0px 圆角 = 直角（不许被改回 10）", flat.Corner, 0);
+        CheckEqual("0ms 渐隐延迟 = 立刻淡", flat.DimDelayMs, 0);
+
+        var outOfRange = new BarSettings
+        {
+            Padding = 99, Corner = 99, DimAlpha = 5, DimDelayMs = 99999, Position = "left",
+        };
+        outOfRange.EnsureDefaults();
+        CheckEqual("内边距上限夹到 12", outOfRange.Padding, 12);
+        CheckEqual("圆角上限夹到 18", outOfRange.Corner, 18);
+        CheckEqual("悬停前透明度下限 10%", outOfRange.DimAlpha, 10);
+        CheckEqual("渐隐延迟上限夹到 5000ms", outOfRange.DimDelayMs, 5000);
+        Check("非法 Position 回落到 below", outOfRange.Position == "below", "实际 " + outOfRange.Position);
+
+        var zeroDim = new BarSettings { DimAlpha = 0, Corner = -5 };
+        zeroDim.EnsureDefaults();
+        CheckEqual("0% 悬停前透明度没有意义，按 100%（关掉淡出）", zeroDim.DimAlpha, 100);
+        CheckEqual("负圆角按默认 10（不是按 0 —— 0 是用户明确要的直角）", zeroDim.Corner, 10);
     }
 
     /// <summary>

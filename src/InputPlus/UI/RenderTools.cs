@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -27,6 +27,39 @@ public static class RenderTools
         "guide", "keys", "hotstrings", "layers", "gestures", "selection", "scroll", "holddrag", "macros", "qbar",
         "clipboard", "backup", "settings", "test", "help", "about",
     };
+
+    /// <summary>
+    /// 托盘「划词横条…」对话框（<see cref="Windows.BarSettingsWindow"/>）单独出一张图。
+    ///
+    /// 为什么需要：那个窗口不在 <see cref="Pages"/> 里 —— 它不是主窗口的一页，
+    /// 而是托盘菜单打开的独立 Window。于是它成了全项目唯一"改了没人看得见"的地方：
+    /// 只有真去点托盘才会打开，XAML 里写错一个资源键也只有那时才炸。
+    /// 版式一改（v1.8.8 第二轮把它改成左右两列），没有出图手段就只能靠肉眼试。
+    /// </summary>
+    public static int RunBarSettings(AppHost host, string outPath)
+    {
+        try
+        {
+            var win = new Windows.BarSettingsWindow(host)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -32000,
+                Top = -32000,
+                ShowInTaskbar = false,
+            };
+            win.Show();
+            Pump(400);
+            Save(win, outPath);
+            CoreLog.Info("bar-settings-shot: 已保存 " + outPath);
+            win.Close();
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("bar-settings-shot 失败", ex);
+            return 2;
+        }
+    }
 
     public static int Run(AppHost host, string outDir)
     {

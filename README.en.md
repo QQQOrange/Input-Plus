@@ -11,7 +11,7 @@
 >
 > [简体中文](README.md) ｜ **English**
 
-**Version 1.8.8** ｜ **Windows 10 1809+ (build 17763) / Windows 11, x64 only** ｜ **Single file ~22.9 MB (needs the .NET 10 Desktop Runtime; ~5.6 MB of that is the embedded in-process file-index kernel ipidx.dll, ~2.8 MB is the OCR / translation / image-search / QR kernel ipqa.dll, ~0.7 MB is the 399 engine icons for the selection bar)**
+**Version 1.8.9** ｜ **Windows 10 1809+ (build 17763) / Windows 11, x64 only** ｜ **Single file ~22.9 MB (needs the .NET 10 Desktop Runtime; ~5.6 MB of that is the embedded in-process file-index kernel ipidx.dll, ~2.8 MB is the OCR / translation / image-search / QR kernel ipqa.dll, ~0.7 MB is the 399 engine icons for the selection bar)**
 
 > ### ⚠️ You must install the .NET 10 Desktop Runtime first
 >
