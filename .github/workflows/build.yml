@@ -176,17 +176,42 @@ jobs:
 
       - name: 运行 --selftest
         shell: pwsh
+        timeout-minutes: 25
         run: |
           $ErrorActionPreference = 'Stop'
           $env:INPUTPLUS_DATA = Join-Path $env:RUNNER_TEMP 'ke-data'
           New-Item -ItemType Directory -Path $env:INPUTPLUS_DATA -Force | Out-Null
-          # 用 Start-Process -Wait -PassThru 而不是 `& exe`：GUI 子系统的进程
-          # 到底有没有被等到，`&` 的行为不值得赌 —— 没等到就读 $LASTEXITCODE，
-          # 读到的是上一条命令的 0，于是"程序还在跑"被记成"自检通过"。
+          # 用 Start-Process 自己等，而不是 `& exe`：GUI 子系统的进程 `&` 到底等不等
+          # 不值得赌 —— 没等到就读 $LASTEXITCODE，读到的是上一条命令的 0，
+          # 于是"程序还在后台跑"被记成"自检通过"（1.8.4/1.8.5 三次运行都是这样：
+          # 6 秒收尾、日志一个没有、结论绿色）。
+          #
+          # 但**必须带上界**：真等下去，托管 runner 上没有桌面会话，有些用例会
+          # 卡在等消息泵/等真实窗口上不返回。20 分钟没动静就判定挂死，杀掉并判红 ——
+          # "永远不结束"和"永远不红"一样没用。
+          $budget = 12 * 60 * 1000
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
           $p = Start-Process -FilePath '.\dist\ci\InputPlus.exe' `
                              -ArgumentList '--selftest', '--noelevate' `
-                             -PassThru -Wait -NoNewWindow
+                             -PassThru -NoNewWindow
+          if (-not $p.WaitForExit($budget)) {
+            $sw.Stop()
+            Write-Host "自检在 $([int]$sw.Elapsed.TotalMinutes) 分钟内没有结束 → 判定挂死，杀掉。"
+            try { $p.Kill($true) } catch { Write-Host "结束进程失败：$($_.Exception.Message)" }
+            Write-Host '注意：这代表自检里有用例依赖真实桌面会话，托管 runner 上跑不完。'
+            Write-Host '下面把卡住之前的运行日志贴出来，好定位是哪一段：'
+            $dataLogs = Join-Path $env:INPUTPLUS_DATA 'logs'
+            if (Test-Path -LiteralPath $dataLogs) {
+              Get-ChildItem -LiteralPath $dataLogs -Filter '*.log' -ErrorAction SilentlyContinue |
+                ForEach-Object {
+                  Write-Host "--- $($_.Name) ---"
+                  Get-Content -LiteralPath $_.FullName -Tail 60 | Write-Host
+                }
+            } else {
+              Write-Host "  （$dataLogs 不存在）"
+            }
+            exit 1
+          }
           $sw.Stop()
           $code = $p.ExitCode
           Write-Host "自检退出码：$code，耗时 $([int]$sw.Elapsed.TotalSeconds) 秒"
