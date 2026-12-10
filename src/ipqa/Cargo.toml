@@ -53,6 +53,22 @@ image = { version = "0.25", default-features = false, features = [
     "webp",
 ] }
 
+# 二维码**解码**（v1.8.4）。生成那一侧在 C#（QRCoder 的 PngByteQRCode），
+# 但"只生成、不解码"意味着自检从来没有证明过"这张图真的能扫出来" ——
+# 只钉了 PNG 签名、模块数满足 4v+17、1200/1201 边界这些**形状**。
+# 解码放进这里而不是 C#：C# 侧加一个解码库就是一份新依赖 + 新的原生/托管边界，
+# 而这里已经有一个"字节进、结论出"的内核，加一个纯 Rust 的识别器代价最小。
+#
+# `image` 特性是 optional 的：不打开它时 rqrr 只吃 `image::GrayImage` 之类，
+# 打开后才提供 `PreparedImage::prepare_from_greyscale` 之外的便捷入口。
+# ⚠ 特性名是 **`img`**，不是 `image`。`image` 是**依赖名**，`img` 才是特性名
+#   （`[features] default = ["img"]`，`img = ["image"]`）。写 `features = ["image"]`
+#   能编译过 rqrr 本身，但 `impl ImageBuffer for image::ImageBuffer<Luma<u8>,…>` 那段
+#   由 `#[cfg(feature = "img")]` 门控 —— 结果是 `PreparedImage::prepare(luma8)` 找不到
+#   `ImageBuffer` 实现，报"method cannot be called due to unsatisfied trait bounds"。
+#   显式写 `img` 而不是靠默认值，是为了把"我们要的就是这一条"写在纸面上。
+rqrr = { version = "0.11", default-features = false, features = ["img"] }
+
 # 迁移 Quick Achieve 的加密配置要用的两样（与 QA 的 Cargo.toml 完全一致）：
 #   · aes-gcm  —— 配置信封是 AES-256-GCM（认证加密，改一个字节就解不开）；
 #   · argon2   —— 密钥派生用 Argon2id（OWASP 参数 m=19MiB/t=2/p=1）。

@@ -284,8 +284,183 @@ public static partial class SelfTest
         CoreLog.Info($"自检端到端识别：{outcome.EngineName} / {text.Length} 字");
     }
 
-    // ── ⑥ CopyInto 必须带上 Qa ──
+    // ── ⑤.5 二维码：编进去什么、解出来就是什么 ──
 
+    /// <summary>
+    /// 二维码**往返**（v1.8.4）。
+    ///
+    /// ## 为什么非要有这一条
+    ///
+    /// <see cref="TestQaQrCode"/> 只钉**形状**：PNG 签名、模块数满足 `4v+17`、
+    /// 1200 能过 1201 不能过、每模块像素数被夹。这些全是"生成器没崩"的证据，
+    /// **一条都不证明这张图真的能扫出来** —— 而 <see cref="QrCode"/> 的注释自己就写着
+    /// "只生成、不解码"。
+    ///
+    /// 最典型的漏网错误是编码参数退化：`forceUtf8: false` 时 QRCoder 按 ISO-8859-1 编，
+    /// 中文被替换成 `'?'`。那一刻 PNG 完全合法、模块数完全合法、1200/1201 边界照样对，
+    /// **形状断言全绿**，而用户扫出来是一串问号。只有"解回来比对"能抓住它。
+    ///
+    /// ## 三个正例分别钉什么
+    ///
+    ///   · URL（纯 ASCII + 大小写混合）—— 最短路径，验证基本编码；
+    ///   · 中文 —— 钉 `forceUtf8: true`。中文若走 ISO-8859-1 会变成 `?`，
+    ///     全等比对当场红；
+    ///   · 约 600 字的长文本 —— 钉"版本升高之后仍然解得回来"。短文本走的是
+    ///     版本 2~3，长文本会跳到 20 以上，那一段的分块/交织逻辑与短文本不是同一条。
+    ///
+    /// ## 两条反例分别钉什么
+    ///
+    ///   · 一张**画着字、没有码**的图（复用 OCR 那条的自举图）—— 证明"不是二维码时
+    ///     给的是人话，不是崩溃"；
+    ///   · 空数组 / 1×1 PNG —— 证明"输入坏到不能更坏"时也只给 `Ok=false`。
+    ///     这两条都**不抛**：解码在 Rust 侧、套着 `guarded()`，panic 也会变成一句人话。
+    /// </summary>
+    private static void TestQaQrRoundTrip()
+    {
+        if (!QaNative.Available)
+        {
+            Skip("二维码往返", "跳过原因：ipqa.dll 不可用 —— " + QaNative.StatusText);
+            return;
+        }
+
+        /* 一条正例的完整闭环。抽成本地函数是为了让"三个正例走的是**同一条**判据"
+         * 这件事写在代码里 —— 复制三遍的话，将来改判据必然漏掉一条。 */
+        void RoundTrip(string label, string text)
+        {
+            byte[]? png = QrCode.Encode(text, out string encodeError, out int modules);
+            Check($"二维码往返：{label} 生成成功",
+                png != null && png.Length > 0,
+                encodeError.Length > 0 ? encodeError : "生成了空字节");
+            if (png == null || png.Length == 0) return;
+
+            /* 生成这一侧的形状先钉一次：解不出来时能立刻分清是"编码坏了"还是
+             * "解码坏了"。只判 4 字节签名就够 —— 模块数的那些形状断言在
+             * TestQaQrCode 里已经钉过了，这里不重复。 */
+            Check($"二维码往返：{label} 是 PNG（89 50 4E 47）",
+                png.Length > 8 && png[0] == 0x89 && png[1] == 0x50 && png[2] == 0x4E && png[3] == 0x47,
+                "前 4 字节不是 PNG 签名");
+
+            QrDecodeOutcome decoded = QaNative.QrDecode(png);
+            Check($"二维码往返：{label} 解得开", decoded.Ok,
+                decoded.Error.Length > 0 ? decoded.Error : "Ok=false 且没有错误串");
+
+            /* ★ 核心判据：**全等**，不是"包含"、不是"长度差不多"。
+             * 中文变问号、末尾多一个换行、编码被截断，这三种错都只有全等能抓住。 */
+            Check($"二维码往返：{label} 解出来的文字与编进去的完全一致",
+                decoded.Ok && string.Equals(decoded.Text, text, StringComparison.Ordinal),
+                decoded.Ok
+                    ? $"期望 {text.Length} 字 / 实际 {decoded.Text.Length} 字"
+                      + $"（首个不同位置 {FirstDiff(text, decoded.Text)}）"
+                    : decoded.Error);
+
+            Check($"二维码往返：{label} 只数出一个二维码", decoded.Ok && decoded.Count == 1,
+                decoded.Ok ? "count=" + decoded.Count : decoded.Error);
+
+            /* 模块数是给人看的诊断信息，不进判据 —— 但解不开时这一行能省一轮排查。 */
+            if (!decoded.Ok)
+                CoreLog.Warn($"二维码往返失败：{label} / {modules} 模块 / {png.Length} 字节 / {decoded.Error}");
+        }
+
+        RoundTrip("URL", "https://github.com/QQQOrange/Input-Plus");
+        RoundTrip("中文", "中文二维码：识别这段文字");
+
+        /* 约 600 字：拼接生成，别超 1200（超了生成侧会按设计拒绝，那就测不到解码了）。
+         * 刻意做成"少量中文 + 大量 ASCII"：纯 600 汉字是 1800 字节，会把版本推到 40，
+         * 而这一条要验的是"版本升高之后仍然解得回来"，不是"最大容量"——
+         * 最大容量由 TestQaQrCode 的 1200/1201 边界管。 */
+        var longText = new StringBuilder();
+        for (int i = 0; longText.Length < 600; i++)
+        {
+            longText.Append("seg-").Append(i).Append(": 二维码往返 round-trip 校验。");
+        }
+        string longBody = longText.ToString();
+        Check("二维码往返：长文本样本约 600 字且没超上限",
+            longBody.Length >= 600 && longBody.Length <= QrCode.MaxChars, longBody.Length + " 字");
+        RoundTrip("长文本", longBody);
+
+        /* ── 反例 1：一张画着字、**没有码**的图 ──
+         * 直接复用 OCR 那条的自举图（480×140 白底黑字）。
+         * 它是一张完全合法的 PNG，所以走的正是"图能解开但没找到码"那条分支 ——
+         * 现实里用户拖进来一张普通截图走的就是这条，最该保证的是"给人话、不崩"。 */
+        byte[] noQr = RenderSamplePng("测试文字", out string noQrDetail);
+        Check("二维码反例：自举图渲染出来了", noQr.Length > 0, noQrDetail);
+        if (noQr.Length > 0)
+        {
+            QrDecodeOutcome noQrResult = QaNative.QrDecode(noQr);
+            Check("二维码反例：图里没有码时 Ok=false", !noQrResult.Ok,
+                "Ok=" + noQrResult.Ok + " / Text=" + noQrResult.Text.Length + " 字");
+            Check("二维码反例：没有码时给的是人话（错误串非空）",
+                noQrResult.Error.Length > 0, "错误串是空的 —— 用户会看到一条没有任何原因的失败");
+            Check("二维码反例：没有码时 Count 是 0", noQrResult.Count == 0, noQrResult.Count.ToString());
+        }
+
+        /* ── 反例 2：空数组 ──
+         * 这一条走的是 C# 侧的入口闸（"没有图片内容"），**不经过 dll** ——
+         * 但正是"调用方传了个空数组"这种最常见的手滑，必须有确定行为。 */
+        QrDecodeOutcome emptyBytes = QaNative.QrDecode(Array.Empty<byte>());
+        Check("二维码反例：空数组 Ok=false 且不抛", !emptyBytes.Ok && emptyBytes.Error.Length > 0,
+            "Ok=" + emptyBytes.Ok + " / " + emptyBytes.Error);
+
+        /* ── 反例 3：1×1 PNG ──
+         * 合法的 PNG，但小到不可能有定位图案。这一条才真的进到 Rust 侧：
+         * `image` 解得开 → `detect_grids` 返回空 → "图里没有识别到二维码"。
+         * 它钉的是"极小图不许 panic、也不许报成功"。 */
+        byte[] onePixel = RenderSolidPng(1, 1, out string onePixelDetail);
+        Check("二维码反例：1×1 PNG 渲染出来了", onePixel.Length > 0, onePixelDetail);
+        if (onePixel.Length > 0)
+        {
+            QrDecodeOutcome tiny = QaNative.QrDecode(onePixel);
+            Check("二维码反例：1×1 PNG 解不出码且不抛",
+                !tiny.Ok && tiny.Error.Length > 0,
+                "Ok=" + tiny.Ok + " / " + tiny.Error);
+        }
+    }
+
+    /// <summary>两个串第一个不同的下标（全等时返回 -1）。失败 detail 里用它定位差在哪。</summary>
+    private static int FirstDiff(string expected, string actual)
+    {
+        int n = Math.Min(expected.Length, actual.Length);
+        for (int i = 0; i < n; i++)
+        {
+            if (expected[i] != actual[i]) return i;
+        }
+        return expected.Length == actual.Length ? -1 : n;
+    }
+
+    /// <summary>画一张纯白的 <paramref name="width"/>×<paramref name="height"/> PNG。</summary>
+    private static byte[] RenderSolidPng(int width, int height, out string detail)
+    {
+        detail = "";
+        try
+        {
+            var visual = new DrawingVisual();
+            using (DrawingContext dc = visual.RenderOpen())
+            {
+                dc.DrawRectangle(Brushes.White, null, new Rect(0, 0, width, height));
+            }
+
+            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(visual);
+            BitmapFrame frame = BitmapFrame.Create(bitmap);
+            frame.Freeze();
+
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(frame);
+            using var ms = new MemoryStream();
+            encoder.Save(ms);
+            byte[] png = ms.ToArray();
+            detail = $"{width}×{height} / {png.Length} 字节";
+            return png;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "自检渲染纯色 PNG");
+            detail = "渲染失败：" + ex.Message;
+            return Array.Empty<byte>();
+        }
+    }
+
+    // ── ⑥ CopyInto 必须带上 Qa ──
     /// <summary>
     /// 这条是**防回归**：<c>SettingsStore.CopyInto</c> 是逐字段手写复制，
     /// 新加配置分区时最容易漏。漏了的症状是"从备份恢复之后全部 API Key 消失"，

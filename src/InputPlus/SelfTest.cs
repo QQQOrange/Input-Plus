@@ -569,6 +569,9 @@ public static partial class SelfTest
         T(nameof(TestQaBarExecutorDispatch), TestQaBarExecutorDispatch);
         /* v1.8.0：二维码（只生成不解码）与长文分段（"进度"的唯一来源）。 */
         T(nameof(TestQaQrCode), TestQaQrCode);
+        /* v1.8.4：二维码**往返** —— "只生成不解码"的补位。生成侧只钉形状证明不了
+         * "这张图真的能扫出来"（中文被编成 '?' 时形状断言照样全绿）。 */
+        T(nameof(TestQaQrRoundTrip), TestQaQrRoundTrip);
         T(nameof(TestQaTranslateSegments), TestQaTranslateSegments);
 
         Section("Qbar 图标");

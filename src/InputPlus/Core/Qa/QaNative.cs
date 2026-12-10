@@ -11,11 +11,11 @@ namespace InputPlus.Core.Qa;
 /// <summary>
 /// ipqa.dll（Rust cdylib，见 <c>src/ipqa</c>）的 P/Invoke 层 —— **唯一**知道这套 C ABI 形状的地方。
 ///
-/// 覆盖全部 12 个导出：初始化、版本、三张引擎注册表、识别/翻译/识图、
+/// 覆盖全部 14 个导出：初始化、版本、三张引擎注册表、识别/翻译/识图、二维码解码、
 /// Quick Achieve 数据迁移、图片转 PNG、两种释放。分两类包装：
 ///   · <b>字节/路径型</b>（<see cref="DecodeToPng"/>）：出参是 <c>uint8_t**</c> + <c>size_t*</c>；
 ///   · <b>JSON 型</b>（<see cref="Ocr"/> / <see cref="Translate"/> / <see cref="ImgSearch"/> /
-///     <see cref="QaImport"/>）：进出一律是 <c>char*</c> 的 UTF-8 JSON，信封
+///     <see cref="QrDecode"/> / <see cref="QaImport"/>）：进出一律是 <c>char*</c> 的 UTF-8 JSON，信封
 ///     <c>{"ok":true,"data":…}</c> / <c>{"ok":false,"error":"人话"}</c>。
 ///
 /// ⚠ 三个执行函数（Ocr / Translate / ImgSearch）**全部同步阻塞**
@@ -583,6 +583,46 @@ internal static class QaNative
     }
 
     /// <summary>
+    /// 解码一张图里的二维码。**不联网、不阻塞**（纯 CPU，一张 264×264 的码是微秒级），
+    /// 所以和 <see cref="Ocr"/> / <see cref="Translate"/> / <see cref="ImgSearch"/>
+    /// 那三个"必须 Task.Run"的不是一类，可以直接在自检里同步调。
+    ///
+    /// 返回值里的 <see cref="QrDecodeOutcome.Text"/> 与 <see cref="QrCode.Encode"/>
+    /// 编进去的内容**逐字相同** —— 这正是这条链路存在的意义：
+    /// 只钉 PNG 形状证明不了"这张图真的能扫出来"。
+    /// </summary>
+    internal static QrDecodeOutcome QrDecode(byte[] png)
+    {
+        try
+        {
+            /* 注意这里**不要求** EnsureInit()：解码不用数据目录、不用凭据、
+             * 不碰网络。要求初始化等于"少调一次 init 就解不出码"，
+             * 而自检里那几条反例（空数组 / 1×1 PNG）本来就不该依赖初始化状态。 */
+            if (!Available) return QrDecodeOutcome.Fail("ipqa 内核不可用：" + StatusText);
+            if (png == null || png.Length == 0) return QrDecodeOutcome.Fail("没有图片内容");
+
+            /* 复用识图那条的写法：GCHandle 钉住 + 零拷贝传指针。
+             * `ipqa_qr_decode` 没有请求 JSON，所以传空串、让 lambda 把 reqPtr 丢掉 ——
+             * 这样不必为"少一个参数"再写一个 helper，形状与其它三条保持一致。 */
+            string raw = InvokeWithPinnedBytes(png, "", (ptr, len, _) => ipqa_qr_decode(ptr, len));
+            QaReply reply = QaReply.Parse(raw);
+            if (!reply.Ok) return QrDecodeOutcome.Fail(reply.Error);
+
+            return new QrDecodeOutcome
+            {
+                Ok = true,
+                Text = reply.GetString("text"),
+                Count = reply.GetInt("count"),
+            };
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "ipqa 二维码解码");
+            return QrDecodeOutcome.Fail("二维码解码时出错：" + ex.Message);
+        }
+    }
+
+    /// <summary>
     /// 读 Quick Achieve 的数据目录并把配置解成明文。**只读**，不写任何文件。
     ///
     /// <paramref name="qaDataDir"/> 是**源**目录（<c>%APPDATA%\QuickAchieve</c>），
@@ -765,6 +805,14 @@ internal static class QaNative
     /// <summary>Rust：<c>char* ipqa_imgsearch(const uint8_t* png, size_t len, const char* req_json)</c>。</summary>
     [DllImport(Dll, EntryPoint = "ipqa_imgsearch", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr ipqa_imgsearch(IntPtr png, nuint len, IntPtr reqJson);
+
+    /// <summary>
+    /// Rust：<c>char* ipqa_qr_decode(const uint8_t* png, size_t len)</c>。
+    /// 返回 <c>{"ok":true,"data":{"text":"…","count":N}}</c>。**没有请求 JSON** ——
+    /// 解码不需要任何参数（不像识别/翻译要挑引擎），所以签名比上面三条少一个指针。
+    /// </summary>
+    [DllImport(Dll, EntryPoint = "ipqa_qr_decode", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr ipqa_qr_decode(IntPtr png, nuint len);
 
     /// <summary>Rust：<c>char* ipqa_qa_import(const char* qa_data_dir_utf8)</c>。只读 + 解密。</summary>
     [DllImport(Dll, EntryPoint = "ipqa_qa_import", CallingConvention = CallingConvention.Cdecl)]

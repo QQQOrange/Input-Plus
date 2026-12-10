@@ -260,6 +260,22 @@ internal readonly struct QaReply
             : "";
     }
 
+    /// <summary>
+    /// 从 data 对象里取一个整数字段（不存在/类型不对 → 0）。
+    ///
+    /// 为什么不直接 <c>GetProperty(...).GetInt32()</c>：那两个都会抛
+    /// （`KeyNotFoundException` / `InvalidOperationException`），而这里的所有调用点
+    /// 都是"dll 少给了一个字段"这种**版本不匹配**场景 —— 那种场景应当降级成 0 让人看见
+    /// （"count 是 0" 一眼就知道不对），而不是让整条链路抛到界面上。
+    /// 用 `TryGetInt32` 而不是 `TryGetProperty` + `GetInt32`：前者对
+    /// `1.0` / `"1"` 这类"看着像数字但不是 int"的值直接给 false，不会静默截断。
+    /// </summary>
+    internal int GetInt(string name)
+    {
+        if (!DataIsObject) return 0;
+        return Data.TryGetProperty(name, out JsonElement el) && el.TryGetInt32(out int value) ? value : 0;
+    }
+
     private static string Shorten(string raw)
         => raw.Length <= 200 ? raw : raw[..200] + "…";
 }
@@ -311,6 +327,37 @@ public sealed class ImgOutcome
     public string File { get; init; } = "";
 
     public static ImgOutcome Fail(string error) => new() { Ok = false, Error = error };
+}
+
+/// <summary>
+/// 一次二维码**解码**的结果（<c>ipqa_qr_decode</c>，v1.8.4）。
+///
+/// 为什么需要它：<see cref="QrCode"/> 那边只生成不解码，于是自检只能钉 PNG 的形状
+/// （签名、模块数 4v+17、1200/1201 边界）—— 那些都是"生成器没崩"的证据，
+/// **一条都不证明这张图真的能扫出来**。最典型的漏网错误是编码参数退化成
+/// ISO-8859-1：中文被换成 <c>?</c>，PNG 完全合法、模块数完全合法，扫出来却是问号。
+/// 有了这条，判据变成"编进去什么、解出来就是什么"。
+/// </summary>
+public sealed class QrDecodeOutcome
+{
+    public bool Ok { get; init; }
+
+    /// <summary>失败时的人话（Rust 侧直接给中文，界面原样显示、不加前缀）。</summary>
+    public string Error { get; init; } = "";
+
+    /// <summary>
+    /// 解出来的文字（成功时）。与 <see cref="QrCode.Encode"/> 编进去的**逐字相同** ——
+    /// 包括尾部换行：实测 rqrr 不补换行，所以 Rust 侧也没做 trim（剪了就是篡改用户内容）。
+    /// </summary>
+    public string Text { get; init; } = "";
+
+    /// <summary>
+    /// **真正解出来**的二维码个数（不是候选框数量 —— 误检的候选框会被丢掉）。
+    /// 一张图里并排放两个码时是 2，<see cref="Text"/> 给的是第一个。
+    /// </summary>
+    public int Count { get; init; }
+
+    public static QrDecodeOutcome Fail(string error) => new() { Ok = false, Error = error };
 }
 
 /// <summary>

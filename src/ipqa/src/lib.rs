@@ -32,6 +32,8 @@
 //!   ├─ ipqa_ocr(png, len, json)          → {"ok":true,"data":{"text":"…","engine":"…"}}
 //!   ├─ ipqa_translate(text, json)        → {"ok":true,"data":{"text":"…"}}
 //!   ├─ ipqa_imgsearch(png, len, json)    → {"ok":true,"data":{"url":"https://…"}}
+//!   ├─ ipqa_qr_decode(png, len)          → {"ok":true,"data":{"text":"…","count":1}}
+//!   │                                     只解码、不联网；"只生成不解码"那条链路的补位
 //!   ├─ ipqa_qa_import(qa_dir)            → {"ok":true,"data":{"config":{…},…}}
 //!   │                                     只读 + 解密 Quick Achieve 的老数据，见下
 //!   ├─ ipqa_image_png(path, &ptr, &len)  → 0 / 负错误码；图片文件解码成 PNG 字节
@@ -59,6 +61,9 @@ pub mod matting;
 pub mod net;
 pub mod ocr;
 pub mod ocr_engines;
+// 二维码解码（v1.8.4）。生成在 C# 侧（QRCoder），这里只负责"把图里的码读出来" ——
+// 自检要一条"编进去什么、解出来就是什么"的闭环，光钉 PNG 形状证明不了能扫。
+pub mod qr;
 pub mod trans;
 pub mod trans_engines;
 pub mod trans_vendor;
@@ -943,6 +948,36 @@ pub extern "C" fn ipqa_imgsearch(png: *const u8, len: usize, req_json: *const c_
         let req: ImgReq = parse_json_or_default(&raw)?;
         let bytes = unsafe { read_bytes(png, len) };
         imgsearch_impl(bytes, &req)
+    })
+}
+
+/// 解码一张图里的二维码。
+///
+/// `png` / `len`：PNG 字节（也认 JPEG / WebP，但契约是 PNG —— 调用方给的是
+/// `QrCode.Encode` 刚吐出来的那串字节）。
+///
+/// 返回 `{"ok":true,"data":{"text":"…","count":1}}`：
+///   · `text` —— **第一个**解出来的内容，与编进去的逐字相同（不 trim，见 `qr::decode`）；
+///   · `count` —— 真正解出来的二维码个数（不是候选框数量）。
+///
+/// 图里没有码 / 码解不开 → `{"ok":false,"error":"图里没有识别到二维码"}`；
+/// 图本身解不开 → `{"ok":false,"error":"图片解不开：…"}`。
+///
+/// 这条**不联网、不阻塞**（纯 CPU，一张 264×264 的码是微秒级），
+/// 所以和那三个"同步阻塞"的执行函数不是一类。
+///
+/// # Safety
+///
+/// `png` 指向至少 `len` 字节的可读内存。
+#[no_mangle]
+pub extern "C" fn ipqa_qr_decode(png: *const u8, len: usize) -> *mut c_char {
+    guarded(|| {
+        let bytes = unsafe { read_bytes(png, len) };
+        let (text, count) = qr::decode(bytes)?;
+        /* 与 `ocr_impl` / `imgsearch_impl` 一样用 `json!` 拼 data。
+         * `serde_json::Value` 的 Map 是 BTreeMap，键会按字母排（`count` 在 `text` 前）——
+         * JSON 对象本来就无序，C# 侧按名字取，所以不必像 `guarded` 那样手拼前缀。 */
+        Ok(json!({ "text": text, "count": count }))
     })
 }
 
