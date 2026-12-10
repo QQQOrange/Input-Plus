@@ -25,4 +25,17 @@ public interface IQaActionHost
 
     /// <summary>翻译：拿这段文字 → <c>ipqa_translate</c> → 翻译窗。<b>需要文字</b>，空文字不启动。</summary>
     bool RunTranslate(string text);
+
+    /// <summary>
+    /// 右下角那条「已使用：功能 · 软件」提示。横条在三个动作**真的启动之后**调一次。
+    ///
+    /// 为什么放在这个接口上而不是让 <see cref="Bar.BarExecutor"/> 自己弹：
+    /// 这条提示要去读配置（开关 / 时长）、要去查去重表、还要知道前台进程名，
+    /// 三件事都在 <c>Core</c> 之外或需要宿主。接口这边已经有现成的
+    /// <c>AppHost</c> 可拿，加一个方法比再引一套静态单例干净。
+    ///
+    /// 传的是**功能名**（引擎名，例如「文字识别」），不是拼好的整句 ——
+    /// 拼句与去重放在 <see cref="Bar.FeatureNotifier"/> 里，那里能被自检直接验。
+    /// </summary>
+    void NotifyFeature(string feature);
 }

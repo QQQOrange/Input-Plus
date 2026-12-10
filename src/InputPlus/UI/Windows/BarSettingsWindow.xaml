@@ -382,6 +382,46 @@
                               ToolTip="{x:Static bar:BarStrings.NeedsTextTip}"
                               Foreground="{DynamicResource Brush.OverlayText}" />
 
+                    <!-- 提示（v1.9.0）：与主窗口那一页同名同义。
+                         这一窗是个紧凑表单，没有主窗口那种"每行带说明"的余量，
+                         所以说明文字走 ToolTip —— 但**控件本身必须都在**，
+                         否则用户在托盘里找不到"右下角提示"会以为它不存在。 -->
+                    <TextBlock Text="{x:Static bar:BarStrings.NotifyGroup}"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Margin="0,14,0,0"
+                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+
+                    <CheckBox x:Name="NotifyFeatureCheck"
+                              Content="{x:Static bar:BarStrings.NotifyFeature}"
+                              FontSize="12"
+                              Margin="0,6,0,0"
+                              ToolTip="{x:Static bar:BarStrings.NotifyFeatureTip}"
+                              Foreground="{DynamicResource Brush.OverlayText}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <TextBlock Text="{x:Static bar:BarStrings.NotifySeconds}"
+                                   Width="96"
+                                   FontSize="12"
+                                   VerticalAlignment="Center"
+                                   ToolTip="{x:Static bar:BarStrings.NotifySecondsTip}"
+                                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                        <Slider x:Name="NotifySecondsSlider"
+                                Width="150"
+                                Minimum="1" Maximum="15"
+                                TickFrequency="1"
+                                IsSnapToTickEnabled="True"
+                                VerticalAlignment="Center"
+                                ValueChanged="OnNotifySecondsChanged" />
+                        <TextBlock x:Name="NotifySecondsText"
+                                   Width="54"
+                                   TextAlignment="Right"
+                                   Margin="8,0,0,0"
+                                   FontSize="12"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.OverlayText}" />
+                    </StackPanel>
+
                     <!-- 按应用绑定 -->
                     <Border BorderThickness="1"
                             CornerRadius="8"

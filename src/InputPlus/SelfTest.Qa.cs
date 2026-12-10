@@ -781,6 +781,18 @@ public static partial class SelfTest
             Check("imgsearch 空文字 → true", BarExecutor.Execute(imgsearch, ""));
             CheckEqual("imgsearch 调到了宿主", fake.ImgCalls, 1);
 
+            /* 成功启动后必须报一次「已使用：某功能」——传的是**功能名**，
+             * 不是拼好的整句（拼句归 FeatureNotifier，那里单独验）。
+             * 这条如果丢了，症状就是"点了识别，右下角什么都不出现"，
+             * 而动作本身是成功的，用户会以为点空了。 */
+            CheckEqual("imgsearch 成功后报了一次「已使用」", fake.NotifyCalls, 1);
+            CheckEqual("报的功能名就是引擎名", fake.LastFeature, imgsearch.Name);
+
+            /* 失败时**不许**报「已使用」：把"没做成"包装成"做成了"比不提示更糟。 */
+            fake.Reset();
+            Check("translate 空文字 → false", !BarExecutor.Execute(translate, ""));
+            CheckEqual("失败时不报「已使用」", fake.NotifyCalls, 0);
+
             /* 宿主没装时必须是 false + 一行日志，而不是抛异常。 */
             BarExecutor.Host = null;
             Check("没有宿主时 ocr 返回 false 而不是抛", !BarExecutor.Execute(ocr, ""));
@@ -809,14 +821,18 @@ public static partial class SelfTest
         internal int OcrCalls;
         internal int ImgCalls;
         internal int TranslateCalls;
+        internal int NotifyCalls;
         internal string LastText = "";
+        internal string LastFeature = "";
 
         internal void Reset()
         {
             OcrCalls = 0;
             ImgCalls = 0;
             TranslateCalls = 0;
+            NotifyCalls = 0;
             LastText = "";
+            LastFeature = "";
         }
 
         public bool RunOcr() { OcrCalls++; return true; }
@@ -824,6 +840,8 @@ public static partial class SelfTest
         public bool RunImgSearch() { ImgCalls++; return true; }
 
         public bool RunTranslate(string text) { TranslateCalls++; LastText = text ?? ""; return true; }
+
+        public void NotifyFeature(string feature) { NotifyCalls++; LastFeature = feature ?? ""; }
     }
 
     // ── 自举一张写着字的小图（⑤ 的输入） ──

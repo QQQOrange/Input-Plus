@@ -37,6 +37,12 @@ public partial class ToastWindow : Window
     /// <summary>当前这条是不是「动作反馈」（字号小一号、停留更短）。</summary>
     private bool _isFeedback;
 
+    /// <summary>
+    /// 当前这条要停多久（毫秒）；0 = 按 <see cref="_isFeedback"/> 取默认值。
+    /// 由 <see cref="Show(string,string,int)"/> 的调用方指定（横条的「已使用」提示用它）。
+    /// </summary>
+    private int _holdMs;
+
     public ToastWindow()
     {
         InitializeComponent();
@@ -61,19 +67,30 @@ public partial class ToastWindow : Window
 
     public static void Show(string message) => Show(message, "info");
 
-    public static void Show(string message, string kind)
+    public static void Show(string message, string kind) => Show(message, kind, 0);
+
+    /// <summary>
+    /// 显示一条提示，并指定它停多久。
+    ///
+    /// <paramref name="seconds"/> &lt;= 0 时退回默认时长（反馈类 900ms、普通 1800ms）——
+    /// **不要**把 0 当成"立刻消失"：那会让调用方把"没设"和"设成 0"混为一谈。
+    /// 只有横条的「已使用：某功能」这一条会真的传秒数（来自配置里的「提示显示时长」）。
+    /// </summary>
+    public static void Show(string message, string kind, int seconds)
     {
         if (string.IsNullOrWhiteSpace(message)) return;
         if (Application.Current?.Dispatcher is not { } dispatcher) return;
 
+        int holdMs = seconds > 0 ? Math.Clamp(seconds, 1, 15) * 1000 : 0;
+
         // 统一调度到界面线程：调用方可能来自钩子线程或动作线程
         if (dispatcher.CheckAccess())
         {
-            ShowCore(message, kind);
+            ShowCore(message, kind, holdMs);
             return;
         }
 
-        if (!Slot.Post(message, kind)) return;   // 已经排了一个，它会取走最新值
+        if (!Slot.Post(message, kind, holdMs)) return;   // 已经排了一个，它会取走最新值
 
         /* Send 是最高优先级：不排在渲染/布局任务后面。
          * 连按时这一条会插到队首，把上一条还没显示的消息顶掉。 */
@@ -83,17 +100,18 @@ public partial class ToastWindow : Window
     /// <summary>界面线程上取走槽里最新的消息并显示。</summary>
     private static void Flush()
     {
-        if (Slot.Take() is { } it) ShowCore(it.Text, it.Kind);
+        if (Slot.Take() is { } it) ShowCore(it.Text, it.Kind, it.HoldMs);
     }
 
-    private static void ShowCore(string message, string kind)
+    private static void ShowCore(string message, string kind, int holdMs = 0)
     {
         var dispatcher = Application.Current?.Dispatcher;
         if (dispatcher == null) return;
-        if (!dispatcher.CheckAccess()) { Show(message, kind); return; }
+        if (!dispatcher.CheckAccess()) { Show(message, kind, holdMs / 1000); return; }
 
         var w = _instance ??= new ToastWindow();
         Apply(w, message, kind);
+        w._holdMs = holdMs;
 
         bool wasVisible = w.IsVisible;
         if (!wasVisible) w.Show();
@@ -196,8 +214,9 @@ public partial class ToastWindow : Window
 
     private void StartHoldTimer()
     {
-        // 反馈类提示停留短一些，普通提示长一些（别再靠内边距猜，见 _isFeedback）
-        int holdMs = _isFeedback ? 900 : 1800;
+        /* 反馈类提示停留短一些，普通提示长一些（别再靠内边距猜，见 _isFeedback）。
+         * 调用方明确指定了时长（横条的「已使用」提示）时以它为准。 */
+        int holdMs = _holdMs > 0 ? _holdMs : (_isFeedback ? 900 : 1800);
 
         /* 复用一个计时器。
          *

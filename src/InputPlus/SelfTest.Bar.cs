@@ -110,6 +110,8 @@ public static partial class SelfTest
             DimDelayMs = 900,
             Animations = false,
             Position = "above",
+            NotifyFeature = false,
+            NotifySeconds = 7,
             RecentMax = 4,
             Recent = new System.Collections.Generic.List<string> { "Google" },
             ShowTooltip = false,
@@ -146,6 +148,11 @@ public static partial class SelfTest
         CheckEqual("round-trip DimDelayMs", back.DimDelayMs, original.DimDelayMs);
         CheckEqual("round-trip Animations", back.Animations, original.Animations);
         CheckEqual("round-trip Position", back.Position, original.Position);
+
+        /* v1.9.0 的「已使用」提示两项。同样靠往返比：
+         * 漏进序列化的表现是"关了提示，下次启动又开始弹"。 */
+        CheckEqual("round-trip NotifyFeature", back.NotifyFeature, original.NotifyFeature);
+        CheckEqual("round-trip NotifySeconds", back.NotifySeconds, original.NotifySeconds);
     }
 
     /// <summary>
@@ -225,6 +232,77 @@ public static partial class SelfTest
         zeroDim.EnsureDefaults();
         CheckEqual("0% 悬停前透明度没有意义，按 100%（关掉淡出）", zeroDim.DimAlpha, 100);
         CheckEqual("负圆角按默认 10（不是按 0 —— 0 是用户明确要的直角）", zeroDim.Corner, 10);
+
+        /* ── 「已使用」提示（v1.9.0） ──
+         * 出厂与 Quick Achieve 一致：开、3 秒。0 秒在这里**不是**合法值 ——
+         * "停留 0 秒的提示"等于不提示，想关掉有开关，所以 0 与负数都按 3 秒。 */
+        Check("出厂：右下角「已使用」提示是开的", fresh.NotifyFeature);
+        CheckEqual("出厂：提示停留 3 秒", fresh.NotifySeconds, 3);
+
+        var badNotify = new BarSettings { NotifySeconds = 0 };
+        badNotify.EnsureDefaults();
+        CheckEqual("0 秒按出厂 3 秒（不是合法的\"立刻消失\"）", badNotify.NotifySeconds, 3);
+
+        var negativeNotify = new BarSettings { NotifySeconds = -4 };
+        negativeNotify.EnsureDefaults();
+        CheckEqual("负数秒按出厂 3 秒", negativeNotify.NotifySeconds, 3);
+
+        var longNotify = new BarSettings { NotifySeconds = 99 };
+        longNotify.EnsureDefaults();
+        CheckEqual("超过 15 秒夹到 15（再长会盖住右下角托盘图标）", longNotify.NotifySeconds, 15);
+
+        var shortNotify = new BarSettings { NotifySeconds = 1 };
+        shortNotify.EnsureDefaults();
+        CheckEqual("1 秒是合法值，不许被抬回 3", shortNotify.NotifySeconds, 1);
+    }
+
+    /// <summary>
+    /// 「已使用：功能 · 软件」的去重与拼句。
+    ///
+    /// 这两条规则**都只能在这里验**：真机上要复现"同一功能 60 秒内只弹一次"，
+    /// 得真的点两次识别再掐表；而拼句错了（比如拿不到进程名时拼出"· 未知应用"）
+    /// 只有在那台"进程不让查"的机器上才看得见。所以时间由参数传进来，不读时钟。
+    /// </summary>
+    private static void TestFeatureNotifier()
+    {
+        FeatureNotifier.ResetForTest();
+
+        var t0 = new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc);
+
+        Check("第一次必然要弹", FeatureNotifier.ShouldShow("文字识别", t0));
+        Check("同一功能 1 秒后不再弹", !FeatureNotifier.ShouldShow("文字识别", t0.AddSeconds(1)));
+        Check("同一功能 59 秒后仍不弹", !FeatureNotifier.ShouldShow("文字识别", t0.AddSeconds(59)));
+        Check("同一功能 60 秒后重新弹", FeatureNotifier.ShouldShow("文字识别", t0.AddSeconds(60)));
+
+        /* 不同功能各算各的：识别完马上翻译，两条都该看得见 ——
+         * 若共用一张"上次提示时刻"，用户会以为翻译那一下没生效。 */
+        Check("另一个功能不受影响（各算各的）",
+            FeatureNotifier.ShouldShow("翻译", t0.AddSeconds(61)));
+        Check("刚弹过的翻译立刻再点就不弹了",
+            !FeatureNotifier.ShouldShow("翻译", t0.AddSeconds(62)));
+
+        /* 时钟被改回去时**不弹**：另一条路（弹）会让时间回拨变成一连串提示。 */
+        Check("时钟回拨时不弹（宁可少一条，也不要刷屏）",
+            !FeatureNotifier.ShouldShow("文字识别", t0.AddSeconds(-30)));
+
+        Check("空功能名不弹", !FeatureNotifier.ShouldShow("", t0));
+        Check("全空白功能名不弹", !FeatureNotifier.ShouldShow("   ", t0));
+
+        /* 拼句：有进程名时"功能 · 软件"，没有时只省掉后半段 ——
+         * 不写"未知应用"，那看起来像出了故障。 */
+        CheckEqual("拼句（有进程名）", FeatureNotifier.Compose("文字识别", "chrome.exe"),
+            "已使用：文字识别 · chrome.exe");
+        CheckEqual("拼句（进程名取不到）", FeatureNotifier.Compose("识图", ""), "已使用：识图");
+        CheckEqual("拼句（进程名是空白）", FeatureNotifier.Compose("识图", "  "), "已使用：识图");
+        CheckEqual("拼句（功能名前后有空格）", FeatureNotifier.Compose("  翻译 ", "code.exe"),
+            "已使用：翻译 · code.exe");
+        CheckEqual("拼句（没有功能名 → 空串，调用方据此不显示）",
+            FeatureNotifier.Compose("", "code.exe"), "");
+
+        FeatureNotifier.ResetForTest();
+        Check("清空之后同一功能又能弹（自检互不干扰）",
+            FeatureNotifier.ShouldShow("文字识别", t0));
+        FeatureNotifier.ResetForTest();
     }
 
     /// <summary>

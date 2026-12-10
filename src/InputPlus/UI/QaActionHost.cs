@@ -233,6 +233,29 @@ internal sealed class QaActionHost : IQaActionHost
         }
     }
 
+    /// <summary>
+    /// 右下角「已使用：功能 · 软件」提示。
+    ///
+    /// 三层判断，缺一层都会出问题：
+    ///   1. 开关（<see cref="BarSettings.NotifyFeature"/>）—— 用户明确关掉就不许弹；
+    ///   2. 去重（<see cref="FeatureNotifier.ShouldShow"/>）—— 同一功能 60 秒内只一次，
+    ///      不同功能各算各的（识别完再翻译，两条都该看得见）；
+    ///   3. 全局提示总开关（<c>Global.ShowToast</c>，在 <c>AppHost</c> 里）——
+    ///      "我一条提示都不想看"应该连这条也管住。
+    ///
+    /// 前台进程名拿不到时只省掉后半段（见 <see cref="FeatureNotifier.Compose"/>）。
+    /// </summary>
+    public void NotifyFeature(string feature)
+    {
+        BarSettings bar = _host.Settings.Bar;
+        if (!bar.NotifyFeature) return;
+        if (!FeatureNotifier.ShouldShow(feature, DateTime.UtcNow)) return;
+
+        _host.NotifyFeatureUsed(
+            FeatureNotifier.Compose(feature, BarAppRules.CurrentAppName()),
+            Math.Clamp(bar.NotifySeconds, 1, 15));
+    }
+
     /// <summary>在注册表里找一个引擎（大小写不敏感）。找不到返回 null（不是错误）。</summary>
     private static QaEngineInfo? FindEngine(List<QaEngineInfo> registry, string id)
     {

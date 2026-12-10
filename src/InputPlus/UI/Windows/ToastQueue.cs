@@ -15,7 +15,10 @@ namespace InputPlus.UI.Windows;
 public sealed class ToastQueue
 {
     private readonly object _gate = new();
-    private (string Text, string Kind)? _slot;
+    /* HoldMs = 0 表示"用窗口自己的默认时长"（反馈类 900ms / 普通 1800ms）。
+     * 单独带一个字段是因为「提示显示时长」这项设置只作用于"已使用：某功能"那一条，
+     * 不能把复制成功的提示也拉长到 15 秒 —— 那会让用户以为提示条卡住了。 */
+    private (string Text, string Kind, int HoldMs)? _slot;
     private bool _scheduled;
 
     /// <summary>
@@ -23,11 +26,15 @@ public sealed class ToastQueue
     /// 返回 true 表示调用方需要安排一次刷新；返回 false 表示已经安排过了，
     /// 那次刷新会顺手取走这条，不用再排。
     /// </summary>
-    public bool Post(string text, string kind)
+    public bool Post(string text, string kind) => Post(text, kind, 0);
+
+    /// <inheritdoc cref="Post(string,string)"/>
+    /// <param name="holdMs">停留毫秒数；0 = 用窗口默认值。</param>
+    public bool Post(string text, string kind, int holdMs)
     {
         lock (_gate)
         {
-            _slot = (text, kind);
+            _slot = (text, kind, holdMs);
             if (_scheduled) return false;
             _scheduled = true;
             return true;
@@ -35,7 +42,7 @@ public sealed class ToastQueue
     }
 
     /// <summary>取走当前最新的一条；槽里是空的就返回 null。</summary>
-    public (string Text, string Kind)? Take()
+    public (string Text, string Kind, int HoldMs)? Take()
     {
         lock (_gate)
         {

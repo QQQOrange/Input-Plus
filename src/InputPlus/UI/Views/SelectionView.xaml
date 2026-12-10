@@ -393,6 +393,46 @@
                                   VerticalAlignment="Center" Click="OnAnyChange" />
                     </Grid>
 
+                    <!-- ══ 提示 ══ -->
+                    <Border Style="{StaticResource Divider}" Margin="0,14,0,4" />
+                    <TextBlock Text="{x:Static bar:BarStrings.NotifyGroup}" Style="{StaticResource Text.Secondary}"
+                               FontWeight="SemiBold" Margin="0,2,0,2" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{x:Static bar:BarStrings.NotifyFeature}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.NotifyFeatureTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" x:Name="NotifyFeatureBox" Style="{StaticResource ToggleSwitch}"
+                                  VerticalAlignment="Center" Click="OnAnyChange" />
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{x:Static bar:BarStrings.NotifySeconds}" Style="{StaticResource Text.Body}" />
+                            <TextBlock x:Name="NotifySecondsTipText" Text="{x:Static bar:BarStrings.NotifySecondsTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Slider x:Name="NotifySecondsSlider" Width="150" Minimum="1" Maximum="15"
+                                    TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                    ValueChanged="OnSliderChanged" />
+                            <TextBlock x:Name="NotifySecondsText" Style="{StaticResource Text.Secondary}" Width="58"
+                                       TextAlignment="Right" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
                     <!-- ══ 按应用 ══ -->
                     <Border Style="{StaticResource Divider}" Margin="0,14,0,4" />
                     <TextBlock Text="{x:Static bar:BarStrings.PerAppTitle}" Style="{StaticResource Text.Secondary}"

@@ -381,4 +381,28 @@ public static class BarStrings
     /// <summary>还没有自定义图标时，「恢复默认」按钮的提示。</summary>
     public const string IconNoOverride = "这个引擎现在就是默认图标";
 
+    /* ── 「提示」分组（v1.9.0，对齐 Quick Achieve 的 s-notifyFeature / s-notifySeconds）──
+     *
+     * 写法照这个文件的老规矩：**先一句人话，再括号里的边界值**。
+     * 这两条尤其要说清"什么时候**不**弹" —— 用户最想知道的是"会不会被烦到"。
+     */
+
+    /// <summary>分组小标题。</summary>
+    public const string NotifyGroup = "提示";
+
+    /// <summary>「右下角提示当前功能」开关标签。</summary>
+    public const string NotifyFeature = "右下角提示当前功能";
+
+    /// <summary>开关说明。</summary>
+    public const string NotifyFeatureTip =
+        "只在你真的用了一项功能（文字识别 / 翻译 / 识图）时，在右下角写一句「已使用：功能 · 软件」。"
+        + "弹横条、开网格页不提示；同一功能 60 秒内只提示一次，不同功能各算各的。";
+
+    /// <summary>「提示显示时长」滑块标签。</summary>
+    public const string NotifySeconds = "提示显示时长";
+
+    /// <summary>时长说明（会拼上当前白话读数）。</summary>
+    public const string NotifySecondsTip =
+        "上面那条提示停留多久才自己消失（1~15 秒）。只影响这一条，不影响其它提示。";
+
 }

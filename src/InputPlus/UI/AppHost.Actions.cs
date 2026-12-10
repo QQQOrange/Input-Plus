@@ -167,6 +167,27 @@ public sealed partial class AppHost
     public void EnableKeyTrace() => Engine.EnableKeyTrace();
 
     /// <summary>
+    /// 横条的「已使用：功能 · 软件」提示。<b>单独一个出口</b>，不走 <see cref="Notify"/>：
+    ///
+    ///   · 不走 <c>Loc.T</c> —— 句子里的功能名是引擎名（「文字识别」），
+    ///     过一遍查表只会把中文拼串拆散，翻译概率极低且没必要；
+    ///   · 时长由调用方给（「提示显示时长」只作用于这一条），
+    ///     而不是所有提示条共用的 1.8 秒。
+    ///
+    /// 仍然尊重全局「显示提示」开关：用户说"一条提示都不要"时，这条也不例外。
+    /// </summary>
+    public void NotifyFeatureUsed(string message, int seconds)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        if (!Settings.Global.ShowToast)
+        {
+            CoreLog.Info("[提示] 全局提示已关闭，本次「已使用」提示省略：" + message);
+            return;
+        }
+        ToastWindow.Show(message, "info", seconds);
+    }
+
+    /// <summary>
     /// 弹一条 Toast 提示。
     ///
     /// 这里是**显示出口**，翻译放在这一层：全仓几十处调用点

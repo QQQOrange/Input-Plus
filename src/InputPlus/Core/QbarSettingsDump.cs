@@ -113,6 +113,8 @@ internal static class QbarSettingsDump
         sb.AppendLine("  收起策略: 出现延迟 " + bar.ShowDelayMs + "ms / 无操作 " + bar.IdleHideSecs
                       + " 秒（0=不收起） / 移远 " + bar.AwayHidePx + "px（0=不收起）"
                       + " / 需要文字 " + bar.NeedsText);
+        sb.AppendLine("  提示: 右下角「已使用」" + (bar.NotifyFeature ? "开" : "关")
+                      + " / 停留 " + bar.NotifySeconds + " 秒");
         sb.AppendLine("  图标目录: " + InputPlus.Core.Bar.BarCatalog.IconsRoot
                       + "（空=全部退化字母徽标）");
         sb.AppendLine("  引擎目录: " + InputPlus.Core.Bar.BarCatalog.All.Count + " 条 / "

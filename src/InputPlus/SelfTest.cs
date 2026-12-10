@@ -532,6 +532,7 @@ public static partial class SelfTest
         T(nameof(TestBarUrlEscaping), TestBarUrlEscaping);
         T(nameof(TestBarSettingsRoundTrip), TestBarSettingsRoundTrip);
         T(nameof(TestBarFreshDefaults), TestBarFreshDefaults);
+        T(nameof(TestFeatureNotifier), TestFeatureNotifier);
         T(nameof(TestBarActionIcons), TestBarActionIcons);
         T(nameof(TestBarIconsPack), TestBarIconsPack);
         T(nameof(TestBarCopyInto), TestBarCopyInto);

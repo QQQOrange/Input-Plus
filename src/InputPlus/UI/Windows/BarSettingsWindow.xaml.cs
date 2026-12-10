@@ -82,6 +82,7 @@ public partial class BarSettingsWindow : Window
         ShowTooltipCheck.IsChecked = bar.ShowTooltip;
         NeedsTextCheck.IsChecked = bar.NeedsText;
         AnimationsCheck.IsChecked = bar.Animations;
+        NotifyFeatureCheck.IsChecked = bar.NotifyFeature;
 
         foreach (object o in PositionBox.Items)
         {
@@ -111,6 +112,7 @@ public partial class BarSettingsWindow : Window
         AwayHideSlider.Value = Math.Clamp(bar.AwayHidePx, 0, 1000);
         DimAlphaSlider.Value = Math.Clamp(bar.DimAlpha, 10, 100);
         DimDelaySlider.Value = Math.Clamp(bar.DimDelayMs, 0, 5000);
+        NotifySecondsSlider.Value = Math.Clamp(bar.NotifySeconds, 1, 15);
         OnIconSizeChanged(null, null);
         OnAlphaChanged(null, null);
         OnLongPressChanged(null, null);
@@ -121,6 +123,7 @@ public partial class BarSettingsWindow : Window
         OnAwayHideChanged(null, null);
         OnDimAlphaChanged(null, null);
         OnDimDelayChanged(null, null);
+        OnNotifySecondsChanged(null, null);
 
         Engines.SetChecked(bar.Items);
 
@@ -352,6 +355,12 @@ public partial class BarSettingsWindow : Window
         SetText(DimDelayText, ms <= 0 ? "立刻淡" : (ms / 1000.0).ToString("0.0") + " 秒");
     }
 
+    /// <summary>提示显示时长的读数。空值安全，理由见 <see cref="SetText"/>。</summary>
+    private void OnNotifySecondsChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
+    {
+        SetText(NotifySecondsText, (int)Math.Round(NotifySecondsSlider.Value) + " 秒");
+    }
+
     private void OnClearRecent(object sender, RoutedEventArgs e)
     {
         /* 改的是**副本**：取消之后"最近用过"还在（见类注释）。
@@ -459,6 +468,8 @@ public partial class BarSettingsWindow : Window
             bar.ShowTooltip = ShowTooltipCheck.IsChecked == true;
             bar.NeedsText = NeedsTextCheck.IsChecked == true;
             bar.Animations = AnimationsCheck.IsChecked == true;
+            bar.NotifyFeature = NotifyFeatureCheck.IsChecked == true;
+            bar.NotifySeconds = (int)Math.Round(NotifySecondsSlider.Value);
             bar.Position = (PositionBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "below";
             bar.IconSize = (int)Math.Round(IconSizeSlider.Value);
             bar.Alpha = (int)Math.Round(AlphaSlider.Value);

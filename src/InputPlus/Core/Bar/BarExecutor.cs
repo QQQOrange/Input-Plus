@@ -128,20 +128,49 @@ internal static class BarExecutor
                 CoreLog.Info($"横条：{item.Name} 需要一段文字，但这段选区是空的，跳过");
                 return false;
             }
-            return host.RunTranslate(text!);
+            if (!host.RunTranslate(text!)) return false;
+            NoteFeatureUsed(host, item);
+            return true;
         }
 
         if (item.IsOcr)
         {
             /* 文字在这里**无用**：OCR 的输入是图片，而"把选中的文字再识别一遍"没有意义。
              * 所以哪怕 text 有内容也照样弹截图框 —— 这跟 search 的处理正好相反。 */
-            return host.RunOcr();
+            if (!host.RunOcr()) return false;
+            NoteFeatureUsed(host, item);
+            return true;
         }
 
-        if (item.IsImgSearch) return host.RunImgSearch();
+        if (item.IsImgSearch)
+        {
+            if (!host.RunImgSearch()) return false;
+            NoteFeatureUsed(host, item);
+            return true;
+        }
 
         CoreLog.Warn($"横条：{item.Name} 的 kind=\"{item.Kind}\" 不认识，跳过");
         return false;
+    }
+
+    /// <summary>
+    /// 「已使用：功能 · 软件」提示。**只在动作真的启动之后**调用 ——
+    /// 失败时（内核不可用、用户取消了框选）不该跳一条"已使用"出来，
+    /// 那会把"没做成"包装成"做成了"。
+    ///
+    /// 这里包一层 try：提示本身失败（去重表、取前台进程名）绝不能把
+    /// "动作已经启动"这件事变成一次异常向上冒泡。
+    /// </summary>
+    private static void NoteFeatureUsed(IQaActionHost host, BarEngineItem item)
+    {
+        try
+        {
+            host.NotifyFeature(item.Name);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "提示已使用功能");
+        }
     }
 
     /// <summary>

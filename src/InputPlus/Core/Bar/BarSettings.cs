@@ -204,6 +204,29 @@ public sealed class BarSettings
     /// </summary>
     public string Position { get; set; } = "below";
 
+    /* ── 右下角「已使用：功能 · 软件」提示（v1.9.0，对齐 Quick Achieve 的
+     *    s-notifyFeature / s-notifySeconds）──
+     *
+     * 为什么需要它：横条上的三个动作（识别 / 翻译 / 识图）**都是异步的**，
+     * 点下去之后要么弹一个框选，要么弹一个结果窗 —— 但用户点的时候眼睛还在那段文字上，
+     * 经常没注意到右下角已经开了一个窗。Quick Achieve 用一条"已使用：文字识别 · chrome"
+     * 解决的就是这个"点了到底有没有反应"。这里照搬它，出厂也照搬它（QA 出厂是 true）。
+     *
+     * 为什么不提示"弹横条 / 开网格页"：那两件事本身就有视觉反馈（条子出来了），
+     * 再提示一次等于把每次划词都变成一次打扰。QA 在 v2.6.8 也做了同样的收窄。
+     */
+
+    /// <summary>右下角提示当前用了哪项功能。默认开（与 Quick Achieve 出厂一致）。</summary>
+    public bool NotifyFeature { get; set; } = true;
+
+    /// <summary>
+    /// 提示停留秒数。1~15，默认 3。
+    ///
+    /// 为什么与普通提示条（1.8 秒）分开：这一条常常要在"框选截图"期间一直看得见 ——
+    /// 3 秒是"够读完但不碍事"的折中。用户嫌烦就调小或直接关掉上面那个开关。
+    /// </summary>
+    public int NotifySeconds { get; set; } = 3;
+
     /// <summary>
     /// 没取到文字就不弹。默认 true。
     ///
@@ -291,6 +314,11 @@ public sealed class BarSettings
 
         if (Position is not ("below" or "above")) Position = "below";
 
+        /* 提示时长：1~15 秒。0 与前一条不同 —— "停留 0 秒"的提示等于不提示，
+         * 那不是用户想要的（想关掉有 NotifyFeature 这个开关），所以 <= 0 按出厂 3 秒。
+         * 上界 15 与 Quick Achieve 的滑块一致：再长就会盖住右下角的托盘图标。 */
+        NotifySeconds = System.Math.Clamp(NotifySeconds <= 0 ? 3 : NotifySeconds, 1, 15);
+
         /* 与字段默认值保持一致：手改 json 写成 "Select"/"ACTIVE "/空 等非法值时
          * 回落到**同一个**出厂值。这里以前回落 "select"，而字段默认已改成 "active"，
          * 不改的话"清空配置"与"从没配过"会得到两种不同行为。 */
@@ -376,6 +404,16 @@ public sealed class BarSettings
             ShowTooltip = ShowTooltip,
             LongPressMs = LongPressMs,
             ActiveCapture = ActiveCapture,
+            /* 收起策略的四项。**此前漏了**——这条兜底路径只在 JSON 往返失败时才走，
+             * 所以"点取消之后无操作收起回到 5 秒、没取到文字又变成不许空条"这个症状
+             * 从来没被人报过（它需要一个反常的配置才会触发）。补上，
+             * 并且以后加字段照这个位置加，别再靠"想起来"。 */
+            IdleHideSecs = IdleHideSecs,
+            AwayHidePx = AwayHidePx,
+            ShowDelayMs = ShowDelayMs,
+            NeedsText = NeedsText,
+            NotifyFeature = NotifyFeature,
+            NotifySeconds = NotifySeconds,
             /* v1.8.8 第二轮的外观细项。这条兜底路径**只在 JSON 往返失败时**走，
              * 漏一个字段的症状是"取消之后这个字段回退了"——极易被当成别的 bug。 */
             Padding = Padding,

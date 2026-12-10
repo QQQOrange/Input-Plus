@@ -133,6 +133,7 @@ public partial class SelectionView : UserControl
             ShowTooltipBox.IsChecked = bar.ShowTooltip;
             NeedsTextBox.IsChecked = bar.NeedsText;
             AnimationsBox.IsChecked = bar.Animations;
+            NotifyFeatureBox.IsChecked = bar.NotifyFeature;
 
             IconSizeSlider.Value = Math.Clamp(bar.IconSize, 16, 64);
             AlphaSlider.Value = Math.Clamp(bar.Alpha, 30, 100);
@@ -144,6 +145,7 @@ public partial class SelectionView : UserControl
             AwayHideSlider.Value = Math.Clamp(bar.AwayHidePx, 0, 1000);
             DimAlphaSlider.Value = Math.Clamp(bar.DimAlpha, 10, 100);
             DimDelaySlider.Value = Math.Clamp(bar.DimDelayMs, 0, 5000);
+            NotifySecondsSlider.Value = Math.Clamp(bar.NotifySeconds, 1, 15);
             UpdateSliderTexts();
 
             Engines.SetChecked(bar.Items);
@@ -184,6 +186,8 @@ public partial class SelectionView : UserControl
             bar.ShowTooltip = ShowTooltipBox.IsChecked == true;
             bar.NeedsText = NeedsTextBox.IsChecked == true;
             bar.Animations = AnimationsBox.IsChecked == true;
+            bar.NotifyFeature = NotifyFeatureBox.IsChecked == true;
+            bar.NotifySeconds = (int)Math.Round(NotifySecondsSlider.Value);
             bar.IconSize = (int)Math.Round(IconSizeSlider.Value);
             bar.Alpha = (int)Math.Round(AlphaSlider.Value);
             bar.LongPressMs = (int)Math.Round(LongPressSlider.Value);
@@ -272,6 +276,18 @@ public partial class SelectionView : UserControl
         {
             int ms = (int)Math.Round(DimDelaySlider.Value);
             DimDelayText.Text = ms <= 0 ? "立刻淡" : (ms / 1000.0).ToString("0.0") + " 秒";
+        }
+        if (NotifySecondsText != null)
+        {
+            int secs = (int)Math.Round(NotifySecondsSlider.Value);
+            NotifySecondsText.Text = secs + " 秒";
+        }
+
+        /* 开关关着时把时长滑块一起变灰：留着能拖的滑块，用户会以为"拖了就会有提示"
+         * ——而实际行为是那条提示根本不弹。禁用态本身就是一句说明。 */
+        if (NotifySecondsSlider != null && NotifyFeatureBox != null)
+        {
+            NotifySecondsSlider.IsEnabled = NotifyFeatureBox.IsChecked == true;
         }
     }
 
