@@ -523,7 +523,26 @@ public static partial class SelfTest
             QbarIndex.Upsert(new[] { dupPath, dupPath, dupPath });
             long docsAfterDup = QbarIndex.DocCount;
             Check("索引：同一批重复路径只留一条", docsAfterDup == docsBeforeDup + 1,
-                docsBeforeDup + " → " + docsAfterDup + "（同一路径写了 3 次）");
+                docsBeforeDup + " → " + docsAfterDup + "（同一路径写了 3 次 · 问题 " + QbarIndex.Problem + "）");
+
+            /* 缓存计数不许和**真 searcher** 脱节。
+             *
+             * 这条钉的是 2026-12-10 查清的那个成因：commit 失败后走"关掉重开 → 重放这一批"
+             * 救回来的路径，以前只 `return true`，不刷 `_docs`、也不清 `_problem`。
+             * 于是上面那条断言会拿到 `19 → 19`（少 1），而数据其实**已经写进去了** ——
+             * 错的是这个缓存计数。历史账上它被记成"真盘竞态"，实际是产品少了一次记账。
+             *
+             * 为什么判据用 `==` 而不是 `>=`：自检进程里 `ShouldCommit` 恒真（每次写都提交），
+             * 所以"写完立刻"这两个数必须**逐字相等**。一旦不等，说明有一批提交没有被承认，
+             * 那就是上面那个 bug 复发。`>=` 会让它永远绿。
+             *
+             * 为什么拿 `TantivyApi.Stats()` 当基准：它读的是 `reader.searcher()`，
+             * 每次从最新一次提交的 meta 重新取，是权威值；`QbarIndex.DocCount` 只是它的缓存。 */
+            IndexStats afterDupStats = TantivyApi.Stats();
+            Check("索引：写完立刻，缓存计数与真 searcher 一致",
+                afterDupStats.Ok && QbarIndex.DocCount == afterDupStats.Docs && QbarIndex.Problem.Length == 0,
+                "DocCount " + QbarIndex.DocCount + " / searcher " + afterDupStats.Docs
+                + " / 问题 " + (QbarIndex.Problem.Length == 0 ? "（无）" : QbarIndex.Problem));
             IndexSearchResult dupOnce = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
                 Spec(new List<string> { "dup" })), 20);
             int dupHits = dupOnce.Hits.Count(h => string.Equals(h.Path, dupPath, StringComparison.OrdinalIgnoreCase));

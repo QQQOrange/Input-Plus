@@ -1469,11 +1469,43 @@ internal static class QbarIndex
             Interlocked.Add(ref _pendingSinceCommit, pending);
             return false;
         }
+        OnCommitSucceeded();
+        return true;
+    }
+
+    /// <summary>
+    /// 一次提交**真的成功了**之后的全部记账。<b>两条成功路径必须都走这里。</b>
+    ///
+    /// 为什么抽成一个方法：提交有两条成功路径 —— <see cref="CommitLocked"/> 里一次就成，
+    /// 以及 <see cref="ApplyAndCommitLocked"/> 里"失败 → 关掉重开 → 重放这一批"救回来的那次。
+    /// 后者以前只 `return true`，**四项记账一项都没做**，于是：
+    ///
+    ///   · `_docs` 停在提交前的值 —— `DocCount` 少报这一批。自检里表现为
+    ///     「同一批重复路径只留一条」拿到 `19 → 19`（期望 +1）、「并发写入后条目数正确」
+    ///     拿到 `20 → 220`（期望 +400，两批各写 200 条，其中一批是重放救回来的）。
+    ///     注意数据**是写进去了**（`UpsertForTest` 返回 200/200），错的只是这个缓存计数；
+    ///   · `_problem` 停在"提交索引失败：…" —— 一个已经自愈的错误被永久当成"索引有问题"。
+    ///     `RebuildStillRunning` 的 `if (Problem.Length > 0) return false;` 于是把
+    ///     「请求刚发出时算还在跑」这两条断言也一起打红，看起来像另一个"时序抖动"，
+    ///     其实是同一个成因。
+    ///
+    /// 这三条（两个计数断言 + 两条宽限断言）在历史账上被当成三个互不相干的"真盘竞态"，
+    /// 根因只有这一个：**恢复路径没有对外承认自己成功了**。抽成方法是为了让以后
+    /// 再新增成功路径时没有"忘了抄哪几行"的余地。
+    ///
+    /// 调用方必须已经持有 <see cref="WriteGate"/>（<see cref="RefreshCounters"/> 会读
+    /// 原生统计，而 Close/Open 也在同一把锁里）。
+    /// </summary>
+    private static void OnCommitSucceeded()
+    {
         _problem = "";
         Interlocked.Exchange(ref _builtAtTicks, DateTime.Now.Ticks);
         SinceCommit.Restart();
+        /* commit: true = 只刷计数，不动 `_ready`。
+         * 统计必须在这里刷：`TantivyApi.Stats()` 读的是 `reader.searcher()`，
+         * 它每次都从最新一次提交的 meta 重新取，所以拿到的就是**真实** searcher 计数，
+         * 不是提交前那份快照。 */
         RefreshCounters(commit: true);
-        return true;
     }
 
     /// <summary>
@@ -1745,9 +1777,20 @@ internal static class QbarIndex
             if (TantivyApi.OpenEx(dir) != 0) continue;
             if (stale.Count > 0) TantivyApi.DeletePaths(stale);
             if (docs.Count > 0 && AddBatch(docs, jsonLegacy) < 0) continue;
-            if (TantivyApi.Commit())
+            var replayWatch = Stopwatch.StartNew();
+            bool replayed = TantivyApi.Commit();
+            replayWatch.Stop();
+            /* 耗时口径与 CommitLocked 保持一致：`--index-status` 的"最近一次 commit"
+             * 不该因为这一批是救回来的就漏报，建索引期间的分段耗时也一样。 */
+            Volatile.Write(ref _lastCommitMs, (int)replayWatch.ElapsedMilliseconds);
+            if (Volatile.Read(ref _building) == 1) AddMs(ref _flushMs, replayWatch.ElapsedMilliseconds);
+            if (replayed)
             {
                 Interlocked.Exchange(ref _pendingSinceCommit, 0);
+                /* ★ 必须走同一套记账：这一批**真的提交上去了**，`_docs` 与 `_problem`
+                 * 都要跟着变。以前这里直接 `return true`，调用方以为一切正常，
+                 * 而 `DocCount` 还停在提交前、`Problem` 还挂着那条已经自愈的失败。 */
+                OnCommitSucceeded();
                 return true;
             }
             TantivyApi.Close();
