@@ -199,6 +199,14 @@ public static class BarStrings
     /// <summary>界面动画的说明。</summary>
     public const string AnimationsTip = "关掉之后横条瞬间出现、瞬间收起，不做淡入淡出。";
 
+    /// <summary>浮层阴影。</summary>
+    public const string Shadow = "浮层阴影";
+
+    /// <summary>浮层阴影的说明。</summary>
+    public const string ShadowTip =
+        "给横条、面板、右键菜单加一层柔和投影，让浮层更立体；关闭则完全无影。"
+        + "打开后横条投影的强度仍由外观页的「投影」滑杆决定。";
+
     /// <summary>弹出方向（相对鼠标）。</summary>
     public const string Position = "弹出方向";
 

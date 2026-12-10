@@ -376,6 +376,15 @@
                               ToolTip="{x:Static bar:BarStrings.AnimationsTip}"
                               Foreground="{DynamicResource Brush.OverlayText}" />
 
+                    <!-- 浮层阴影（v1.8.14）：与主窗口那一行同名同义。
+                         说明走 ToolTip —— 这一页是紧凑表单，两行长说明会把表单撑散。 -->
+                    <CheckBox x:Name="ShadowCheck"
+                              Content="{x:Static bar:BarStrings.Shadow}"
+                              FontSize="12"
+                              Margin="0,8,0,0"
+                              ToolTip="{x:Static bar:BarStrings.ShadowTip}"
+                              Foreground="{DynamicResource Brush.OverlayText}" />
+
                     <CheckBox x:Name="ShowTooltipCheck"
                               Content="{x:Static bar:BarStrings.ShowTooltip}"
                               FontSize="12"

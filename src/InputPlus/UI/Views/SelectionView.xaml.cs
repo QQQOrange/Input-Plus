@@ -134,6 +134,7 @@ public partial class SelectionView : UserControl
             NeedsTextBox.IsChecked = bar.NeedsText;
             RegionAdjustBox.IsChecked = bar.RegionAdjust;
             AnimationsBox.IsChecked = bar.Animations;
+            ShadowBox.IsChecked = bar.Shadow;
             NotifyFeatureBox.IsChecked = bar.NotifyFeature;
             UnifyIconsBox.IsChecked = bar.UnifyIcons;
 
@@ -189,6 +190,7 @@ public partial class SelectionView : UserControl
             bar.NeedsText = NeedsTextBox.IsChecked == true;
             bar.RegionAdjust = RegionAdjustBox.IsChecked == true;
             bar.Animations = AnimationsBox.IsChecked == true;
+            bar.Shadow = ShadowBox.IsChecked == true;
             bar.NotifyFeature = NotifyFeatureBox.IsChecked == true;
             bar.UnifyIcons = UnifyIconsBox.IsChecked == true;
             bar.NotifySeconds = (int)Math.Round(NotifySecondsSlider.Value);

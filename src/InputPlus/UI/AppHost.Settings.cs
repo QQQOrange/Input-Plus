@@ -45,6 +45,12 @@ public sealed partial class AppHost
 
     public void SaveSettings()
     {
+        /* 浮层阴影是**唯一一种"改完立刻要看见"的投影设置**：用户点一下开关，
+         * 下一次弹右键菜单就该有/没影子。放在这里 (= 两个设置入口共用的漏斗)
+         * 而不是各窗口自己去通知：以后再加一个设置入口不用记得调它。
+         * 幂等、只改 3 个 double，比一次设置通知还便宜。 */
+        OverlayShadow.Apply(Settings.Bar.Shadow);
+
         /* 防抖 400ms：参数框是逐字符触发，以前每敲一个字就序列化 + 加密 + 三次磁盘操作。
          * 现在界面线程只记一笔，真正落盘由后台写线程在静默后完成。 */
         SettingsStore.RequestSave(Settings);

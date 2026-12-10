@@ -221,6 +221,21 @@ public sealed class BarSettings
     public bool Animations { get; set; } = true;
 
     /// <summary>
+    /// 浮层阴影：给横条、面板、右键菜单加一层柔和投影，让浮层更立体；关闭则完全无影。
+    /// **默认 false**（Quick Achieve 出厂也是 false）。
+    ///
+    /// 它是一颗**总开关**，不是强度：玻璃面真正的强度仍由外观页那根「投影」滑杆管
+    /// （<c>QbarSettings.LiquidShadow</c>）。两者分工和「界面动画」一样 ——
+    /// 开关回答"要不要有"，滑杆回答"有多重"。
+    ///
+    /// 为什么值得单独一颗开关：投影是**唯一一种会漏到面板外的像素**。关掉之后
+    /// 浮层的边界就是硬边，用户能明确说"我不要那圈灰"。反过来，出厂给的
+    /// <c>LiquidShadow = 8</c> 换算成着色器强度只有 0.048，肉眼几乎看不到 ——
+    /// 所以"默认关"不会让任何人觉得今天的样子变了。
+    /// </summary>
+    public bool Shadow { get; set; } = false;
+
+    /// <summary>
     /// 相对鼠标的弹出方向：<c>below</c>（默认，鼠标下方）/ <c>above</c>（鼠标上方）。
     ///
     /// 为什么只给这两个：这一版拿不到选区的**矩形**（只有文字，见
@@ -538,6 +553,7 @@ public sealed class BarSettings
             DimAlpha = DimAlpha,
             DimDelayMs = DimDelayMs,
             Animations = Animations,
+            Shadow = Shadow,
             Position = Position,
             /* 字典也必须**深拷**：浅拷会让"取消"之后编辑器里改过的覆盖表
              * 还留在活对象上（和三个 List 是同一个坑）。 */

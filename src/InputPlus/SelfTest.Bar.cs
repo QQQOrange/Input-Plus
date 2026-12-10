@@ -120,6 +120,8 @@ public static partial class SelfTest
              * "没进序列化"和"就是默认值"两种情形在断言上长得一模一样 ——
              * 往返比必须让这个值偏离默认，才验得出它真的走了一趟 JSON。 */
             RegionAdjust = true,
+            /* v1.8.14：浮层阴影出厂是 false，这里故意设 true（理由同上一条）。 */
+            Shadow = true,
             /* 网格页（v1.8.12）：一条页 + 一条绑定。少一项就会在往返里显形。 */
             GridPages = new System.Collections.Generic.List<GridPage>
             {
@@ -164,6 +166,7 @@ public static partial class SelfTest
         CheckEqual("round-trip DimAlpha", back.DimAlpha, original.DimAlpha);
         CheckEqual("round-trip DimDelayMs", back.DimDelayMs, original.DimDelayMs);
         CheckEqual("round-trip Animations", back.Animations, original.Animations);
+        CheckEqual("round-trip Shadow", back.Shadow, original.Shadow);
         CheckEqual("round-trip Position", back.Position, original.Position);
 
         /* v1.9.0 的「已使用」提示两项。同样靠往返比：
@@ -239,6 +242,10 @@ public static partial class SelfTest
         CheckEqual("出厂：悬停前透明度 100%（= 关掉淡出，旧行为就是一直不透明）",
             fresh.DimAlpha, 100);
         Check("出厂：界面动画是开的", fresh.Animations);
+        /* 浮层阴影出厂关（与 Quick Achieve 的 s-shadow 一致）。
+         * 这一条同时是"默认值别被人顺手改成 true"的守门：投影是唯一会画到
+         * 面板外的像素，默认给影等于替用户选了"浮起来"这个风格。 */
+        Check("出厂：浮层阴影是关的（和 Quick Achieve 一致）", !fresh.Shadow);
         Check("出厂：弹在鼠标下方", fresh.Position == "below", "实际 " + fresh.Position);
 
         /* 0 与 100 在这里同样是**合法值**：0px 内边距 = 贴边、0 圆角 = 直角、

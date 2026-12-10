@@ -279,6 +279,22 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{x:Static bar:BarStrings.Shadow}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.ShadowTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" x:Name="ShadowBox" Style="{StaticResource ToggleSwitch}"
+                                  VerticalAlignment="Center" Click="OnAnyChange" />
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
                             <TextBlock Text="{x:Static bar:BarStrings.ShowTooltip}" Style="{StaticResource Text.Body}" />
                             <TextBlock Text="{loc:T '鼠标停在某一格上 0.16 秒，浮出它的名字与分类。'}"
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />

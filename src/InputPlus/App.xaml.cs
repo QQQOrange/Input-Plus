@@ -1030,6 +1030,13 @@ public partial class App : Application
          * 它按当时的字体做一次测量，晚一步就会先按微软雅黑画出来。 */
         FontManager.Apply(settings.Global.UiFont, settings.Global.UiFontMono);
 
+        /* 浮层阴影：右键菜单卡 / 文件对话框横条 / 搜索面板的投影是**纯 WPF 的
+         * DropShadowEffect**，不属于玻璃材质那一套，所以要在界面起来之前就先按
+         * 设置把实例调好 —— 晚一步的话第一次弹菜单会先带着出厂投影闪一下。
+         * 玻璃面（横条/面板/网格页）不在这里：它跟着材质参数走，
+         * 由 QbarWindow.RequestGlassParams 每次唤起时算（见 LiquidRuntime.ShadowStrength）。 */
+        OverlayShadow.Apply(settings.Bar.Shadow);
+
         /* 界面语言：**必须在这里**（主题之后、密码门之前）——
          * 密码窗、主窗口、托盘菜单都要用当前语言，晚一步就会先闪一下中文。
          * 之后用户在设置里切换时走 Loc.Apply，不需要重启。
@@ -1224,6 +1231,20 @@ public partial class App : Application
                 ? e.Args[regionAdjustShotIndex + 1]
                 : Path.Combine(AppPaths.DataDir, "region-adjust.png");
             Environment.Exit(RenderTools.RunRegionAdjust(shotPath));
+            return;
+        }
+
+        /* --overlay-shadow-shot "输出目录"：把「浮层阴影」开 / 关各出一张卡片图。
+         * 这颗开关改的是一共享 Effect 实例的两个数，肉眼判不出"真关了"还是"关得不够"；
+         * 出图之后可以数像素（卡片外那圈 alpha 关时必须是 0）。 */
+        int shadowShotIndex = Array.FindIndex(e.Args,
+            a => a.Equals("--overlay-shadow-shot", StringComparison.OrdinalIgnoreCase));
+        if (shadowShotIndex >= 0)
+        {
+            string shotDir = shadowShotIndex + 1 < e.Args.Length
+                ? e.Args[shadowShotIndex + 1]
+                : Path.Combine(AppPaths.DataDir, "overlay-shadow");
+            Environment.Exit(RenderTools.RunOverlayShadow(shotDir));
             return;
         }
 

@@ -83,6 +83,7 @@ public partial class BarSettingsWindow : Window
         NeedsTextCheck.IsChecked = bar.NeedsText;
         RegionAdjustCheck.IsChecked = bar.RegionAdjust;
         AnimationsCheck.IsChecked = bar.Animations;
+        ShadowCheck.IsChecked = bar.Shadow;
         NotifyFeatureCheck.IsChecked = bar.NotifyFeature;
         UnifyIconsCheck.IsChecked = bar.UnifyIcons;
 
@@ -506,6 +507,7 @@ public partial class BarSettingsWindow : Window
             bar.NeedsText = NeedsTextCheck.IsChecked == true;
             bar.RegionAdjust = RegionAdjustCheck.IsChecked == true;
             bar.Animations = AnimationsCheck.IsChecked == true;
+            bar.Shadow = ShadowCheck.IsChecked == true;
             bar.NotifyFeature = NotifyFeatureCheck.IsChecked == true;
             bar.UnifyIcons = UnifyIconsCheck.IsChecked == true;
             bar.NotifySeconds = (int)Math.Round(NotifySecondsSlider.Value);

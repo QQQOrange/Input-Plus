@@ -89,4 +89,17 @@ internal static class LiquidRuntime
     public static int ChromaPercent => PercentOf(Chroma, ChromaMax);      // 94
     public static int RimPercent => PercentOf(Rim, 1.2);                  // 40
     public static int ShadowPercent => PercentOf(Shadow, 0.6);            // 8
+
+    /// <summary>
+    /// 「浮层阴影」开关 × 「投影」滑杆 → 着色器真正吃的 <c>shadow_strength</c>。
+    ///
+    /// 为什么是二元组而不是只读滑杆：投影和别的光学量不一样 —— 它是**唯一一种
+    /// 会画到面板外面去的像素**。用户说"我不要那圈灰"时必须能一次清零，
+    /// 而不是让他先把滑杆拖到 0、下次换档位又被预设改回来（预设里 Shadow 恒为 8）。
+    ///
+    /// 抽成纯函数是为了能离线自检：`(false, 100) → 0`、`(true, 100) → 0.6`。
+    /// 直接在窗口里 `? :` 一句就没人能测它了。
+    /// </summary>
+    public static float ShadowStrength(bool enabled, int percent)
+        => enabled ? (float)FromPercent(percent, 0.6) : 0f;
 }

@@ -115,6 +115,11 @@ internal static class QbarSettingsDump
                       + " 秒（0=不收起） / 移远 " + bar.AwayHidePx + "px（0=不收起）"
                       + " / 需要文字 " + bar.NeedsText);
         sb.AppendLine("  框选: 可调整 " + (bar.RegionAdjust ? "开（松手停下，可换用途）" : "关（松手立刻执行）"));
+        /* 浮层阴影：关闭时"横条投影强度"这一项恒为 0 —— 两个数放一行，
+         * 免得用户以为「投影」滑杆坏了（滑杆值照样存着，只是被总开关压住）。 */
+        sb.AppendLine("  浮层阴影: " + (bar.Shadow
+                          ? "开（横条按「投影」滑杆 " + s.Qbar.LiquidShadow + "%，纯 WPF 浮层有影）"
+                          : "关（横条与右键菜单/搜索面板全无影，「投影」滑杆不生效）"));
         sb.AppendLine("  提示: 右下角「已使用」" + (bar.NotifyFeature ? "开" : "关")
                       + " / 停留 " + bar.NotifySeconds + " 秒");
 

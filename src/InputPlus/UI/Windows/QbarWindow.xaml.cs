@@ -2563,8 +2563,12 @@ public partial class QbarWindow : Window, IComponentConnector
 			AdaptTh = 0.60f,
 			AdaptW = 0.30f,
 
-			/* 投影：玻璃窗口四周各留了 64px 边距专门画它。 */
-			ShadowStrength = (float)Core.Glass.LiquidRuntime.FromPercent(q.LiquidShadow, 0.6),
+			/* 投影：玻璃窗口四周各留了 64px 边距专门画它。
+			 * 强度 = 「浮层阴影」总开关 × 「投影」滑杆（见 LiquidRuntime.ShadowStrength）。
+			 * 关掉开关时窗口那块 64px 边距**照样留着**：边距是原生层按 SHADOW_PAD
+			 * 硬留的（ipglass lib.rs:43），改它会连带改窗口尺寸、鼠标命中与贴边定位，
+			 * 而透明像素本来就不产生任何可见像素 —— 不值得为省 64px 去动几何。 */
+			ShadowStrength = Core.Glass.LiquidRuntime.ShadowStrength(_host.Settings.Bar.Shadow, q.LiquidShadow),
 			ShadowRadius = (float)preset.ShadowRadius,
 			ShadowOffsetY = (float)preset.ShadowOffsetY,
 

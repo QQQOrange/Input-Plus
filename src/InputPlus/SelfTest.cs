@@ -541,6 +541,9 @@ public static partial class SelfTest
 
         /* 框选的可调整阶段（v1.8.13）：纯几何那层（拖角/平移/吸附/命中）。 */
         T(nameof(TestRegionGeometry), TestRegionGeometry);
+
+        /* 浮层阴影（v1.8.14）：玻璃投影的开关换算 + 三张纯 WPF 浮层的启停与还原。 */
+        T(nameof(TestOverlayShadow), TestOverlayShadow);
         T(nameof(TestBarActionIcons), TestBarActionIcons);
         T(nameof(TestBarIconsPack), TestBarIconsPack);
         T(nameof(TestBarCopyInto), TestBarCopyInto);

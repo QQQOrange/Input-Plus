@@ -182,8 +182,116 @@ public static class RenderTools
     /// 高亮那颗是不是双击会执行的那个"三项全靠肉眼试。
     /// 这里给一张假底图 + 一个演示选区，把它摆成调整态再存 PNG。
     /// </summary>
-    public static int RunRegionAdjust(string outPath)
+    /// <summary>
+    /// `--overlay-shadow-shot &lt;目录&gt;`：把「浮层阴影」开 / 关各出一张图。
+    ///
+    /// 为什么要专门一条出图：这颗开关改的是**一共享 Effect 实例的两个数**
+    /// （<see cref="OverlayShadow.Apply"/>），肉眼没法确认"真的关了"还是"关得不够"。
+    /// 出图之后可以数像素：卡片矩形之外那一圈，开的时候 alpha 必须大于 0，
+    /// 关的时候必须**全部**为 0 —— 这正是"完全无影"的定义。
+    ///
+    /// 为什么卡片要留 40 DIP 空白：RenderTargetBitmap 只画根元素矩形以内的东西，
+    /// 投影会溢出卡片边界。不留白的话影子会被位图边缘切掉，出图看起来反而像"有一圈黑边"。
+    /// 同理不能直接拍真的 <c>SearchPaletteWindow</c>：它根元素就是卡片本身，影子必然被裁。
+    ///
+    /// 卡片用的就是右键菜单那一份 <see cref="OverlayShadow.MenuCard"/>（同实例、同参数），
+    /// 所以这张图验的是真开关，不是另画一个"像影子"的东西。
+    /// </summary>
+    public static int RunOverlayShadow(string outDir)
     {
+        try
+        {
+            Directory.CreateDirectory(outDir);
+
+            /* 强制浅色主题：黑影压在深色卡片（深色主题 Brush.Surface 亮度只有 30）
+             * 上几乎看不出差别，数出来的像素差只有个位数 —— 那样出图证明不了什么。
+             * 浅底才是投影该被检验的场合（Quick Achieve 的 .qs-shadow 也是浅底 8%/18%，
+             * 深底 32%/42% 两套）。只改这一轮进程里的主题，不写盘。 */
+            try { Theme.ThemeManager.Apply(Theme.ThemeManager.Mode.Light); }
+            catch (Exception ex) { CoreLog.Warn("overlay-shadow-shot：切浅色失败：" + ex.Message); }
+
+            bool before = OverlayShadow.Enabled;
+            var shots = new (bool On, string File)[]
+            {
+                (true, "overlay-shadow-on.png"),
+                (false, "overlay-shadow-off.png"),
+            };
+
+            foreach ((bool on, string file) in shots)
+            {
+                OverlayShadow.Apply(on);
+                Window win = BuildShadowDemo();
+                win.Show();
+                Pump(260);
+                Save(win, Path.Combine(outDir, file));
+                win.Close();
+                CoreLog.Info("overlay-shadow-shot: " + file + " / 阴影 " + (on ? "开" : "关")
+                             + " / " + OverlayShadow.Describe());
+            }
+
+            OverlayShadow.Apply(before);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("overlay-shadow-shot 失败", ex);
+            return 2;
+        }
+    }
+
+    /// <summary>
+    /// 出图用的卡片：底色 / 描边 / 圆角都取界面资源，外面留 40 DIP 给投影。
+    /// 不用真的菜单窗口是因为它需要会话与键鼠闸门（见 GestureMenuWindow 的注释）。
+    /// </summary>
+    private static Window BuildShadowDemo()
+    {
+        const double pad = 40;
+        var card = new System.Windows.Controls.Border
+        {
+            Width = 260,
+            Height = 120,
+            CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1),
+            Background = (Brush)Application.Current.Resources["Brush.Surface"],
+            BorderBrush = (Brush)Application.Current.Resources["Brush.Border"],
+            Effect = OverlayShadow.Source.MenuCard,
+            Child = new System.Windows.Controls.TextBlock
+            {
+                Text = "浮层阴影",
+                FontSize = 15,
+                Margin = new Thickness(16, 14, 16, 0),
+                Foreground = (Brush)Application.Current.Resources["Brush.TextPrimary"],
+            },
+        };
+
+        var root = new System.Windows.Controls.Grid
+        {
+            /* 透明根 + 居中卡片：位图里卡片之外全是 alpha=0，
+             * 数"卡片矩形外的非零 alpha"就是数影子。 */
+            Background = System.Windows.Media.Brushes.Transparent,
+            Margin = new Thickness(pad),
+            Children = { card },
+        };
+        card.HorizontalAlignment = HorizontalAlignment.Center;
+        card.VerticalAlignment = VerticalAlignment.Center;
+
+        var win = new Window
+        {
+            Title = "overlay-shadow",
+            WindowStyle = WindowStyle.None,
+            AllowsTransparency = true,
+            Background = System.Windows.Media.Brushes.Transparent,
+            ShowInTaskbar = false,
+            SizeToContent = SizeToContent.WidthAndHeight,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -32000,
+            Top = -32000,
+            Content = root,
+        };
+        return win;
+    }
+
+    public static int RunRegionAdjust(string outPath)    {
         try
         {
             var win = RegionCaptureWindow.CreateForShot();
