@@ -36,18 +36,6 @@ public partial class BarSettingsWindow : Window
     /// <summary>本次编辑的副本。点保存才写回 <see cref="AppHost.Settings"/>。</summary>
     private readonly BarSettings _draft;
 
-    /// <summary>当前勾选的引擎名。用集合而不是遍历 780 个 CheckBox 判断 —— 后者在保存时要扫两遍。</summary>
-    private readonly HashSet<string> _checked = new(StringComparer.Ordinal);
-
-    /// <summary>建列表是一次性开销（780 行）。只建一次，之后再开窗复用结果。</summary>
-    private bool _listBuilt;
-
-    /// <summary>
-    /// 用户最近勾/取消勾的那个引擎。图标编辑器默认打开它 ——
-    /// 780 个复选框里找一个引擎很费劲，而用户刚点过的那一格就是他正在看的那个。
-    /// </summary>
-    private string _lastTouchedEngine = "";
-
     public BarSettingsWindow(AppHost host)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
@@ -62,9 +50,13 @@ public partial class BarSettingsWindow : Window
 
         /* 780 个 CheckBox 一次建完要几百毫秒。窗口先显示出来，列表放到空闲优先级的
          * 那一轮再建 —— 用户看到的是"窗口立刻出现、列表旋即填满"，
-         * 而不是"点了菜单，一秒后才蹦出一个窗口"。 */
+         * 而不是"点了菜单，一秒后才蹦出一个窗口"。
+         *
+         * 列表本身由 <see cref="BarEnginePicker"/> 负责：主窗口的「划词搜索」页
+         * 用的是同一个控件，两边不可能再出现"一边有动作、一边没有"的漏项。 */
+        Engines.IconEditRequested += OnEditIcons;
         Dispatcher.BeginInvoke(
-            new Action(BuildEngineList),
+            new Action(Engines.EnsureBuilt),
             DispatcherPriority.Background);
     }
 
@@ -98,8 +90,7 @@ public partial class BarSettingsWindow : Window
         OnAlphaChanged(null, null);
         OnLongPressChanged(null, null);
 
-        _checked.Clear();
-        foreach (string name in bar.Items) _checked.Add(name);
+        Engines.SetChecked(bar.Items);
 
         RecentText.Text = BarStrings.RecentPrefix +
             (bar.Recent.Count == 0 ? BarStrings.RecentNone : string.Join(" / ", bar.Recent));
@@ -110,92 +101,10 @@ public partial class BarSettingsWindow : Window
 
     // ── 引擎列表 ──
 
-    private void BuildEngineList()
-    {
-        if (_listBuilt) return;
-        _listBuilt = true;
+    /// <summary>要保存的引擎清单（目录顺序，见 <see cref="BarEnginePicker.SelectedNames"/>）。</summary>
+    private List<string> BuildSelectedNames() => Engines.SelectedNames();
 
-        try
-        {
-            EngineHost.Children.Clear();
-
-            /* ★ 先摆三个"动作"（文字识别 / 翻译 / 识图），再摆 27 类 777 条引擎。
-             *
-             * 动作**不在** <c>BarCatalog.All</c> 里（那是脚本转出来的 777 条数据，
-             * 塞人工条目进去会让"数据到底转对没转对"再也测不出来），
-             * 但用户在设置页必须能勾到它们 —— 所以这里遍历的是
-             * <see cref="BarCatalog.Everything"/> 的同一条信息源：Actions + All。
-             *
-             * 如果只遍历 Categories，那三个动作在界面上根本不存在，
-             * 用户把横条清光再全选一遍，动作就永久消失了（而它们正是最好用的三条）。 */
-            AddGroup(BarStrings.ActionsGroup + "（" + BarCatalog.Actions.Count + "）", BarCatalog.Actions);
-
-            foreach (BarCategory cat in BarCatalog.Categories)
-            {
-                if (cat.Items.Count == 0) continue;
-                AddGroup(cat.Title + "（" + cat.Items.Count + "）", cat.Items);
-            }
-
-            UpdateSummary();
-        }
-        catch (Exception ex)
-        {
-            CoreLog.Error("构建横条设置页的引擎列表失败", ex);
-        }
-    }
-
-    /// <summary>一个分类标题 + 它的勾选框（WrapPanel 横着铺，扫一眼就能找到）。</summary>
-    private void AddGroup(string title, IReadOnlyList<BarEngineItem> items)
-    {
-        EngineHost.Children.Add(new TextBlock
-        {
-            Text = title,
-            FontSize = 12,
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(6, 10, 6, 4),
-            Foreground = ResBrush("Brush.OverlayTextTertiary", Color.FromRgb(0x8A, 0x90, 0x9A)),
-        });
-
-        var wrap = new WrapPanel { Margin = new Thickness(6, 0, 6, 4) };
-        foreach (BarEngineItem item in items) wrap.Children.Add(BuildEngineCheck(item));
-        EngineHost.Children.Add(wrap);
-    }
-
-    private CheckBox BuildEngineCheck(BarEngineItem item)
-    {
-        var box = new CheckBox
-        {
-            Content = item.Name,
-            FontSize = 12,
-            Margin = new Thickness(0, 2, 14, 2),
-            Tag = item.Name,
-            IsChecked = _checked.Contains(item.Name),
-            Foreground = ResBrush("Brush.OverlayText", Colors.White),
-            VerticalContentAlignment = VerticalAlignment.Center,
-        };
-
-        /* hotkey 类 v1 点了没反应（没有快捷键登记表）。灰掉而不是藏起来 ——
-         * 用户从 QA 迁过来的习惯里那 26 条是存在的，藏掉只会让人以为丢数据。 */
-        if (item.IsHotkey)
-        {
-            box.IsEnabled = false;
-            box.ToolTip = BarStrings.HotkeyDisabled;
-        }
-
-        box.Checked += (_, _) => { _lastTouchedEngine = item.Name; _checked.Add(item.Name); UpdateSummary(); };
-        box.Unchecked += (_, _) => { _lastTouchedEngine = item.Name; _checked.Remove(item.Name); UpdateSummary(); };
-        return box;
-    }
-
-    private void UpdateSummary()
-    {
-        /* 分母用 Everything（3 动作 + 777 引擎）。用 All.Count 的话，勾满全选时
-         * 界面会显示 "已勾选 780 / 777"，一眼就知道分母错了。 */
-        EngineSummaryText.Text =
-            BarStrings.SummaryPrefix + _checked.Count + " / " + BarCatalog.Everything.Count + " 个（其中前 " +
-            BarCatalog.Actions.Count + " 个是动作）";
-    }
-
+    /// <summary>取主题画刷；取不到就退回一个硬编码色（窗口可能在资源字典还没装上时构造）。</summary>
     private Brush ResBrush(string key, Color fallback)
     {
         try { if (TryFindResource(key) is Brush b) return b; }
@@ -203,24 +112,6 @@ public partial class BarSettingsWindow : Window
         var solid = new SolidColorBrush(fallback);
         solid.Freeze();
         return solid;
-    }
-
-    /// <summary>
-    /// 按勾选状态算出新的 <see cref="BarSettings.Items"/>。
-    ///
-    /// 顺序按**目录顺序**（HashSet 无序，所以用 <see cref="BarCatalog.Everything"/> 筛一遍）：
-    /// 用户看到的那一排就是存下去的那一排，不会出现"设完重开顺序变了"。
-    /// ★ 必须遍历 Everything 而不是 All：三个动作不在 All 里，只走 All 的话
-    /// **每次保存都会静默丢掉它们**。
-    /// </summary>
-    private List<string> BuildSelectedNames()
-    {
-        var items = new List<string>();
-        foreach (BarEngineItem item in BarCatalog.Everything)
-        {
-            if (_checked.Contains(item.Name)) items.Add(item.Name);
-        }
-        return items;
     }
 
     // ── 按应用绑定 ──
@@ -371,45 +262,6 @@ public partial class BarSettingsWindow : Window
     private void OnLongPressChanged(object? sender, RoutedPropertyChangedEventArgs<double>? e)
         => LongPressText.Text = ((int)Math.Round(LongPressSlider.Value)) + " ms";
 
-    private void OnSelectAll(object sender, RoutedEventArgs e)
-    {
-        foreach (UIElement child in EngineHost.Children)
-        {
-            SelectIn(child, true);
-        }
-        UpdateSummary();
-    }
-
-    private void OnSelectNone(object sender, RoutedEventArgs e)
-    {
-        foreach (UIElement child in EngineHost.Children)
-        {
-            SelectIn(child, false);
-        }
-        UpdateSummary();
-    }
-
-    /// <summary>
-    /// 递归把一类容器里的 CheckBox 全勾/全不勾（分类是"标题 + WrapPanel"两层）。
-    ///
-    /// <c>when box.IsEnabled</c> 这个条件不能省：灰掉的那些是 hotkey 类引擎（v1 没有
-    /// 快捷键登记表，点了不执行）。程序化改 <c>IsChecked</c> 照样会触发 Checked 事件，
-    /// 所以"全选"会把它们一并塞进 <c>_checked</c> → 落盘进 Items → 横条上多出 26 个
-    /// 点了毫无反应的图标。用户点"全选"是最顺手的动作，这个坑必踩。
-    /// </summary>
-    private static void SelectIn(UIElement element, bool on)
-    {
-        switch (element)
-        {
-            case CheckBox box when box.IsEnabled:
-                box.IsChecked = on;
-                break;
-            case Panel panel:
-                foreach (UIElement child in panel.Children) SelectIn(child, on);
-                break;
-        }
-    }
-
     private void OnClearRecent(object sender, RoutedEventArgs e)
     {
         /* 改的是**副本**：取消之后"最近用过"还在（见类注释）。
@@ -474,12 +326,12 @@ public partial class BarSettingsWindow : Window
     /// 用**非模态**：用户可能想一边调一边看横条变化（保存那一刻就生效），
     /// 模态窗会把横条挡在后面，那正是他要看的东西。
     /// </summary>
-    private void OnEditIcons(object sender, RoutedEventArgs e)
+    private void OnEditIcons()
     {
         try
         {
             /* 传当前选中的那个引擎（在勾选列表里点过的话就是它），否则交给编辑器自己选第一个。 */
-            var win = new IconEditorWindow(_host, _draft, _lastTouchedEngine) { Owner = this };
+            var win = new IconEditorWindow(_host, _draft, Engines.LastTouched) { Owner = this };
             win.Closed += (_, _) =>
             {
                 /* 编辑器会把当前图标装进预览，也可能改了覆盖表 —— 回来之后

@@ -872,6 +872,9 @@ public static partial class SelfTest
         Section("托盘");
         T(nameof(TestTrayDoubleClick), TestTrayDoubleClick);
 
+        Section("划词搜索页");
+        T(nameof(TestSelectionPageBuilds), TestSelectionPageBuilds);
+
         T(nameof(TestToastCoalescing), TestToastCoalescing);
         T(nameof(TestDirectSearchCoversAllEngines), TestDirectSearchCoversAllEngines);
         T(nameof(TestCopyChordEndToEnd), TestCopyChordEndToEnd);

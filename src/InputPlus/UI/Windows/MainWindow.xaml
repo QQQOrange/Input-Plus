@@ -77,30 +77,12 @@
                                        Style="{StaticResource Text.Body}" />
                         </StackPanel>
                     </ListBoxItem>
-                    <ListBoxItem Tag="hotstrings">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="&#xE8D2;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                       FontSize="15" VerticalAlignment="Center"
-                                       Foreground="{DynamicResource Brush.TextSecondary}" />
-                            <TextBlock Text="{loc:T '别名替换'}" Margin="11,0,0,0" VerticalAlignment="Center"
-                                       Style="{StaticResource Text.Body}" />
-                        </StackPanel>
-                    </ListBoxItem>
                     <ListBoxItem Tag="qbar">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE773;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                        FontSize="15" VerticalAlignment="Center"
                                        Foreground="{DynamicResource Brush.TextSecondary}" />
                             <TextBlock Text="{loc:T 'Qbar 面板'}" Margin="11,0,0,0" VerticalAlignment="Center"
-                                       Style="{StaticResource Text.Body}" />
-                        </StackPanel>
-                    </ListBoxItem>
-                    <ListBoxItem Tag="clipboard">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="&#xE77F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                       FontSize="15" VerticalAlignment="Center"
-                                       Foreground="{DynamicResource Brush.TextSecondary}" />
-                            <TextBlock Text="{loc:T '剪贴板'}" Margin="11,0,0,0" VerticalAlignment="Center"
                                        Style="{StaticResource Text.Body}" />
                         </StackPanel>
                     </ListBoxItem>
@@ -131,6 +113,15 @@
                                        Style="{StaticResource Text.Body}" />
                         </StackPanel>
                     </ListBoxItem>
+                    <ListBoxItem Tag="selection">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                       FontSize="15" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Brush.TextSecondary}" />
+                            <TextBlock Text="{loc:T '划词搜索'}" Margin="11,0,0,0" VerticalAlignment="Center"
+                                       Style="{StaticResource Text.Body}" />
+                        </StackPanel>
+                    </ListBoxItem>
                     <ListBoxItem Tag="scroll">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE74C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
@@ -146,6 +137,24 @@
                                        FontSize="15" VerticalAlignment="Center"
                                        Foreground="{DynamicResource Brush.TextSecondary}" />
                             <TextBlock Text="{loc:T '按住拖拽'}" Margin="11,0,0,0" VerticalAlignment="Center"
+                                       Style="{StaticResource Text.Body}" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem Tag="clipboard">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE77F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                       FontSize="15" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Brush.TextSecondary}" />
+                            <TextBlock Text="{loc:T '剪贴板'}" Margin="11,0,0,0" VerticalAlignment="Center"
+                                       Style="{StaticResource Text.Body}" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem Tag="hotstrings">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE8D2;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                       FontSize="15" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Brush.TextSecondary}" />
+                            <TextBlock Text="{loc:T '别名替换'}" Margin="11,0,0,0" VerticalAlignment="Center"
                                        Style="{StaticResource Text.Body}" />
                         </StackPanel>
                     </ListBoxItem>

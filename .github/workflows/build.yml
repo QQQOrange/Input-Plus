@@ -247,7 +247,16 @@ jobs:
           $failed = [int]$last.Groups[2].Value
           Write-Host "自检统计：通过 $passed 项，失败 $failed 项"
 
-          if ($failed -ne 0) { exit 1 }
+          if ($failed -ne 0) {
+            Write-Host ''
+            Write-Host '==== 失败项 ===='
+            Select-String -LiteralPath $log -Pattern '\[FAIL\]|\[FATAL\]' -Encoding utf8 |
+              Select-Object -First 40 |
+              ForEach-Object { Write-Host $_.Line }
+            Write-Host '（完整报告见下面的工件）'
+            Copy-Item -LiteralPath $log (Join-Path $env:RUNNER_TEMP 'selftest.log') -Force
+            exit 1
+          }
           if ($passed -lt 1000) {
             Write-Host "只跑了 $passed 项，远少于完整自检的量级（九千多项），多半是没真跑成。"
             exit 1

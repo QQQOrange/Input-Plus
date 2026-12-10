@@ -108,7 +108,7 @@ public static class BarStrings
     /// <summary>长按毫秒数的提示。</summary>
     public const string LongPressTip = "按住超过这个时间不动，就可以左右拖动排序（250~900 毫秒）";
 
-    /// <summary>引擎列表的摘要模板占位说明（实际拼接见 <c>BarSettingsWindow.UpdateSummary</c>）。</summary>
+    /// <summary>引擎列表的摘要模板占位说明（实际拼接见 <c>BarEnginePicker.RefreshSummary</c>）。</summary>
     public const string SummaryPrefix = "已勾选 ";
 
     /// <summary>"全选"按钮。</summary>

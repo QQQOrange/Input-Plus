@@ -1224,8 +1224,25 @@ public static partial class SelfTest
             string.Join(",", order));
         Check("导航顺序表第一项是「快速上手」", order[0] == "guide", order[0]);
         Check("导航顺序表最后一项是「关于」", order[^1] == "about", order[^1]);
-        Check("导航顺序表是 15 项（与侧栏一致）", order.Length == 15,
+        Check("导航顺序表是 16 项（与侧栏一致）", order.Length == 16,
             $"{order.Length} 项");
+
+        /* 2026-12-10 用户指定的三条位置。以前这里只查"有没有"，不查"在哪"，
+         * 于是"把一个页挪到别处"这种改动只能靠肉眼看 XAML —— 而这正是
+         * v4.5.10 出事的地方（索引与侧栏错位，点「宏」高亮到别的项）。
+         * 现在把要求写进断言：位置错了直接红，不靠记性。 */
+        int iGest = Array.IndexOf(order, "gestures");
+        int iSel = Array.IndexOf(order, "selection");
+        int iScroll = Array.IndexOf(order, "scroll");
+        int iHold = Array.IndexOf(order, "holddrag");
+        int iClip = Array.IndexOf(order, "clipboard");
+        int iHot = Array.IndexOf(order, "hotstrings");
+        int iBackup = Array.IndexOf(order, "backup");
+
+        Check("「划词搜索」在「鼠标手势」下面", iSel == iGest + 1, $"{iGest} → {iSel}");
+        Check("「划词搜索」在「平滑滚动」上面", iSel == iScroll - 1, $"{iSel} → {iScroll}");
+        Check("「剪贴板」紧跟在「按住拖拽」下面", iClip == iHold + 1, $"{iHold} → {iClip}");
+        Check("「别名替换」紧贴在「同步与备份」上面", iHot == iBackup - 1, $"{iHot} → {iBackup}");
 
         /* 托盘提示必须写明能双击 —— 托盘图标本身没有任何可见提示，
          * 不写出来用户根本不知道有这个操作。
@@ -1256,6 +1273,105 @@ public static partial class SelfTest
         layer1.Keys.Clear();
         tip = UI.TrayIcon.StartupTip(s);
         Check("一条绑定都没有时给通用提示", tip.Contains("层内绑定"), tip);
+    }
+
+    /// <summary>
+    /// 「划词搜索」页能建出来，且引擎清单和目录**一条不差**。
+    ///
+    /// 这条守的是两个容易复发的问题：
+    ///   ① XAML 里写了别的控件才有的样式（<c>Text.Body</c> 是 TextBlock 的样式，
+    ///      套到 RadioButton 上不会编译报错，但要等到窗口真打开才炸）——
+    ///      所以这里真构造一次视图，让解析期错误在自检里爆掉；
+    ///   ② 3 个「动作」不在 <c>BarCatalog.All</c> 里。谁把清单改成只遍历 All，
+    ///      界面上不会少一行红字，只是那三个动作永久消失 —— 而它们恰恰最常用。
+    /// </summary>
+    private static void TestSelectionPageBuilds()
+    {
+        const string Title = "划词搜索页能建出来（XAML 与样式都对得上）";
+        try
+        {
+            var view = new UI.Views.SelectionView();
+
+            Check(Title, true);
+            Check("页面里有引擎勾选控件",
+                view.FindName("Engines") is UI.Controls.BarEnginePicker,
+                view.FindName("Engines")?.GetType().Name ?? "null");
+            Check("页面里有总开关",
+                view.FindName("EnabledBox") is System.Windows.Controls.CheckBox,
+                view.FindName("EnabledBox")?.GetType().Name ?? "null");
+
+            var picker = view.FindName("Engines") as UI.Controls.BarEnginePicker;
+            if (picker == null) return;
+            picker.EnsureBuilt();
+
+            int total = CountCheckBoxes(picker, out int disabled);
+            Check("勾选框条数与目录一致", total == Core.Bar.BarCatalog.Everything.Count,
+                $"界面 {total} 条 / 目录 {Core.Bar.BarCatalog.Everything.Count} 条");
+
+            int hotkeys = Core.Bar.BarCatalog.Everything.Count(i => i.IsHotkey);
+            Check("灰掉的（hotkey 类）条数与目录一致", disabled == hotkeys,
+                $"灰掉 {disabled} 条 / 目录里 {hotkeys} 条");
+
+            /* 全选：灰掉的那些**不能**被选中（否则落盘后横条上多出点不动的图标）。 */
+            picker.SetAll(true);
+
+            /* 期望值按**名字去重**算：目录里有 9 行是同名同 URL 的重复（知乎在三个分类
+             * 各一条…），勾选状态按名字记，所以那几行永远同进同出，
+             * 分子分母都得按唯一名字算。 */
+            var expected = Core.Bar.BarCatalog.Everything
+                .Where(i => !i.IsHotkey)
+                .Select(i => i.Name)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            Check("全选之后勾选数 = 去重后的可选条目数",
+                picker.SelectedCount == expected.Count,
+                $"{picker.SelectedCount} 条 / 期望 {expected.Count} 条");
+
+            /* 顺序：存下去的顺序必须是目录顺序，不然用户设完重开顺序会变。 */
+            var names = picker.SelectedNames();
+            Check("勾选清单按目录顺序排列（且与去重后的目录逐条相等）",
+                names.SequenceEqual(expected),
+                string.Join(",", names.Take(5)) + "…");
+
+            Check("清单里没有同名重复（否则横条会画出好几个一样的图标）",
+                names.Count == names.Distinct(StringComparer.Ordinal).Count(),
+                $"{names.Count} 条 / 去重 {names.Distinct().Count()} 条");
+
+            Check("动作也在清单里（不在 All 里，最容易被漏掉）",
+                names.Take(Core.Bar.BarCatalog.Actions.Count)
+                     .SequenceEqual(Core.Bar.BarCatalog.Actions.Select(a => a.Name)),
+                string.Join(",", names.Take(Core.Bar.BarCatalog.Actions.Count)));
+
+            picker.SetAll(false);
+            Check("全不选之后一条都不剩", picker.SelectedCount == 0, picker.SelectedCount + " 条");
+        }
+        catch (Exception ex)
+        {
+            Check(Title, false, ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    /// <summary>数一个视图里的勾选框（引擎清单是"标题 + WrapPanel"两层）。</summary>
+    private static int CountCheckBoxes(System.Windows.DependencyObject root, out int disabled)
+    {
+        int count = 0, off = 0;
+        Walk(root);
+        disabled = off;
+        return count;
+
+        void Walk(System.Windows.DependencyObject node)
+        {
+            foreach (object child in System.Windows.LogicalTreeHelper.GetChildren(node))
+            {
+                if (child is System.Windows.Controls.CheckBox box)
+                {
+                    count++;
+                    if (!box.IsEnabled) off++;
+                }
+                if (child is System.Windows.DependencyObject dep) Walk(dep);
+            }
+        }
     }
 
     private static void TestKeyboardLayoutGeometry()    {
