@@ -400,9 +400,16 @@ public static class BarStrings
 
     /// <summary>「提示显示时长」滑块标签。</summary>
     public const string NotifySeconds = "提示显示时长";
-
     /// <summary>时长说明（会拼上当前白话读数）。</summary>
     public const string NotifySecondsTip =
         "上面那条提示停留多久才自己消失（1~15 秒）。只影响这一条，不影响其它提示。";
+
+    /// <summary>「统一图标大小」开关标签（对齐 Quick Achieve 的 s-unifyIcons）。</summary>
+    public const string UnifyIcons = "统一图标大小";
+
+    /// <summary>开关说明。</summary>
+    public const string UnifyIconsTip =
+        "按图标**看得见的那块**统一大小：有些图四周留着一圈透明边，不裁的话它在横条上会显得比别人小。"
+        + "关掉就按原图等比缩放，留白多的一排看过去会高高低低。";
 
 }

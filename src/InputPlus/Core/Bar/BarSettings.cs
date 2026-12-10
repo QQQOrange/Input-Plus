@@ -220,6 +220,15 @@ public sealed class BarSettings
     public bool NotifyFeature { get; set; } = true;
 
     /// <summary>
+    /// **统一图标大小**：按图标看得见的那块统一，而不是按整张画布。默认开。
+    ///
+    /// 为什么需要：399 个图标画布一样大，但主体占比各不相同（见
+    /// <see cref="BarIcons.ContentCropped"/>）。关掉就按原图等比缩放，
+    /// 留白多的那些会显得偏小 —— Quick Achieve 把这一档留给用户，这里照做。
+    /// </summary>
+    public bool UnifyIcons { get; set; } = true;
+
+    /// <summary>
     /// 提示停留秒数。1~15，默认 3。
     ///
     /// 为什么与普通提示条（1.8 秒）分开：这一条常常要在"框选截图"期间一直看得见 ——
@@ -414,6 +423,7 @@ public sealed class BarSettings
             NeedsText = NeedsText,
             NotifyFeature = NotifyFeature,
             NotifySeconds = NotifySeconds,
+            UnifyIcons = UnifyIcons,
             /* v1.8.8 第二轮的外观细项。这条兜底路径**只在 JSON 往返失败时**走，
              * 漏一个字段的症状是"取消之后这个字段回退了"——极易被当成别的 bug。 */
             Padding = Padding,

@@ -134,6 +134,7 @@ public partial class SelectionView : UserControl
             NeedsTextBox.IsChecked = bar.NeedsText;
             AnimationsBox.IsChecked = bar.Animations;
             NotifyFeatureBox.IsChecked = bar.NotifyFeature;
+            UnifyIconsBox.IsChecked = bar.UnifyIcons;
 
             IconSizeSlider.Value = Math.Clamp(bar.IconSize, 16, 64);
             AlphaSlider.Value = Math.Clamp(bar.Alpha, 30, 100);
@@ -187,6 +188,7 @@ public partial class SelectionView : UserControl
             bar.NeedsText = NeedsTextBox.IsChecked == true;
             bar.Animations = AnimationsBox.IsChecked == true;
             bar.NotifyFeature = NotifyFeatureBox.IsChecked == true;
+            bar.UnifyIcons = UnifyIconsBox.IsChecked == true;
             bar.NotifySeconds = (int)Math.Round(NotifySecondsSlider.Value);
             bar.IconSize = (int)Math.Round(IconSizeSlider.Value);
             bar.Alpha = (int)Math.Round(AlphaSlider.Value);
@@ -215,6 +217,13 @@ public partial class SelectionView : UserControl
 
     /// <summary>引擎勾选变了。控件已经把状态记进自己的集合，这里只管落盘。</summary>
     private void OnEnginesChanged() => Apply();
+
+    /// <summary>
+    /// 「统一图标大小」变了。走 <see cref="Apply"/> 就够：它每次都
+    /// <c>ClearIconCache()</c> + <c>RefreshBar()</c>，而"裁不裁"是渲染时按这个开关决定的，
+    /// 不需要额外失效什么。
+    /// </summary>
+    private void OnUnifyIconsChanged(object sender, RoutedEventArgs e) => Apply();
 
     private void OnAnyChange(object sender, RoutedEventArgs e)
     {

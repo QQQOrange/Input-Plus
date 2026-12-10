@@ -541,6 +541,11 @@ public partial class SelectionBarWindow : Window, IBarSurface
         BitmapSource? icon = BarCatalog.IconFor(item, size);
         if (icon != null)
         {
+            /* 统一图标大小：裁掉透明边，让"看得见的那块"一样大。
+             * 见 BarIcons.ContentCropped 的注释 —— 399 个图标画布一样大但主体占比不同，
+             * 不裁的话一排图标会高高低低。 */
+            if (_settings.UnifyIcons) icon = BarIcons.ContentCropped(icon);
+
             /* 内缩走 BarCatalog.InsetFor：用户可以在图标编辑器里单独调某一格的
              * 内缩（存 settings.json），数据文件里的 Inset 只是默认值。 */
             double inset = BarCatalog.InsetFor(item);

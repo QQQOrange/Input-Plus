@@ -83,6 +83,7 @@ public partial class BarSettingsWindow : Window
         NeedsTextCheck.IsChecked = bar.NeedsText;
         AnimationsCheck.IsChecked = bar.Animations;
         NotifyFeatureCheck.IsChecked = bar.NotifyFeature;
+        UnifyIconsCheck.IsChecked = bar.UnifyIcons;
 
         foreach (object o in PositionBox.Items)
         {
@@ -469,6 +470,7 @@ public partial class BarSettingsWindow : Window
             bar.NeedsText = NeedsTextCheck.IsChecked == true;
             bar.Animations = AnimationsCheck.IsChecked == true;
             bar.NotifyFeature = NotifyFeatureCheck.IsChecked == true;
+            bar.UnifyIcons = UnifyIconsCheck.IsChecked == true;
             bar.NotifySeconds = (int)Math.Round(NotifySecondsSlider.Value);
             bar.Position = (PositionBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "below";
             bar.IconSize = (int)Math.Round(IconSizeSlider.Value);

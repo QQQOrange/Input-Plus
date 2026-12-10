@@ -155,6 +155,24 @@
                     <TextBlock Text="{loc:T '外观'}" Style="{StaticResource Text.Secondary}" FontWeight="SemiBold"
                                Margin="0,2,0,2" />
 
+                    <!-- 统一图标大小（v1.8.11）：排在「图标大小」之前，
+                         顺序与 Quick Achieve 一致 —— 先决定"按什么算大小"，再调"多大"。 -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{x:Static bar:BarStrings.UnifyIcons}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.UnifyIconsTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" x:Name="UnifyIconsBox" Style="{StaticResource ToggleSwitch}"
+                                  VerticalAlignment="Center" Click="OnUnifyIconsChanged" />
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" />
+
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />

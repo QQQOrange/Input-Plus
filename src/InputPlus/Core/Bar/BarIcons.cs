@@ -28,6 +28,105 @@ namespace InputPlus.Core.Bar;
 /// </summary>
 public static class BarIcons
 {
+    /// <summary>
+    /// **统一图标大小**：把图标裁到"看得见的那块"（可见内容的包围盒）。
+    ///
+    /// 为什么需要：这 399 个图标是从 Quick Achieve 搬来的 PNG，画布一样大（256×256），
+    /// 但**主体在画布里占的比例各不相同** —— 有的顶满整块，有的四周留一圈透明。
+    /// 横条按"整张图"等比缩放，于是留白多的那些看起来明显偏小，
+    /// 一排图标高高低低，像没对齐。
+    ///
+    /// 做法：扫一遍 alpha，求出不透明像素的包围盒，裁掉外面的透明边。
+    /// 裁完再交给 <c>Stretch="Uniform"</c> 等比铺满格子 —— 于是所有图标**看得见的部分**
+    /// 一样大，而透明边不再占尺寸。
+    ///
+    /// 不放大、不拉伸、不改颜色：裁的是空边，画面本身一个像素都没动。
+    /// 内容本来就顶满（宽高都 ≥92%）时直接返回原图，省一次位图分配。
+    ///
+    /// 缓存按**源位图实例**记（图标缓存本身就是按 引擎+尺寸 存的）：
+    /// <see cref="BarCatalog.ClearIconCache"/> 会把这张表一起清掉，否则换图标之后
+    /// 旧裁剪结果会一直挂着。
+    /// </summary>
+    internal static BitmapSource? ContentCropped(BitmapSource? src)
+    {
+        if (src == null) return null;
+
+        lock (CropCache)
+        {
+            if (CropCache.TryGetValue(src, out BitmapSource? hit)) return hit;
+        }
+
+        BitmapSource cropped = CropToContent(src);
+
+        lock (CropCache) CropCache[src] = cropped;
+        return cropped;
+    }
+
+    /// <summary>清空裁剪缓存（跟着图标缓存一起清）。</summary>
+    internal static void ClearCropCache()
+    {
+        lock (CropCache) CropCache.Clear();
+    }
+
+    private static readonly System.Collections.Generic.Dictionary<BitmapSource, BitmapSource> CropCache = new();
+
+    /// <summary>低于这个 alpha 视为"透明边"。24/255 ≈ 9%，压掉抗锯齿造成的 1px 毛边。</summary>
+    private const int AlphaFloor = 24;
+
+    private static BitmapSource CropToContent(BitmapSource src)
+    {
+        try
+        {
+            int w = src.PixelWidth;
+            int h = src.PixelHeight;
+            if (w < 8 || h < 8) return src;      // 小到没有裁的意义
+
+            /* 统一成 Pbgra32 再扫：索引色 / Bgr32（无 alpha）也能读，
+             * 后者的 alpha 恒为 255，包围盒自然是整张图 → 走"顶满"分支返回原图。 */
+            BitmapSource bmp = src.Format == System.Windows.Media.PixelFormats.Pbgra32
+                               || src.Format == System.Windows.Media.PixelFormats.Bgra32
+                ? src
+                : new FormatConvertedBitmap(src, System.Windows.Media.PixelFormats.Pbgra32, null, 0);
+
+            int stride = w * 4;
+            var pixels = new byte[stride * h];
+            bmp.CopyPixels(pixels, stride, 0);
+
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            for (int y = 0; y < h; y++)
+            {
+                int row = y * stride;
+                for (int x = 0; x < w; x++)
+                {
+                    if (pixels[row + x * 4 + 3] < AlphaFloor) continue;
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+
+            if (maxX < minX || maxY < minY) return src;   // 整张全透明：没得裁
+
+            int cw = maxX - minX + 1;
+            int ch = maxY - minY + 1;
+
+            /* 宽高都顶满 → 裁了也是同一张图（还多一次位图分配）。 */
+            if (cw >= w * 0.92 && ch >= h * 0.92) return src;
+
+            var rect = new System.Windows.Int32Rect(minX, minY, cw, ch);
+            var result = new CroppedBitmap(bmp, rect);
+            result.Freeze();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            /* 裁失败不该让图标消失 —— 原样返回，最坏就是"这一格偏小"。 */
+            CoreLog.Swallow(ex, "按可见内容裁剪图标");
+            return src;
+        }
+    }
+
     /// <summary>自定义图标文件名的前缀。一眼能和 Quick Achieve 迁过来的图标区分开。</summary>
     public const string SavePrefix = "custom_";
 

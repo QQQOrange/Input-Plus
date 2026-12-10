@@ -209,6 +209,9 @@ public static class BarCatalog
     public static void ClearIconCache()
     {
         lock (IconCache) IconCache.Clear();
+        /* 裁剪缓存按源位图实例记，图标缓存清了之后那些源位图再也不会被用到 ——
+         * 不清的话这张表会一直握着已经淘汰的位图（换一次图标漏一批）。 */
+        BarIcons.ClearCropCache();
     }
 
     // ── 图标覆盖表（用户自己换过的图标） ──

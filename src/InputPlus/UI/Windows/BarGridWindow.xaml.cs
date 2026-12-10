@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Windows;
@@ -74,7 +74,7 @@ public partial class BarGridWindow : Window
     {
         foreach (BarEngineItem item in BarCatalog.Everything)
         {
-            _rows.Add(new BarGridRow(item, Bar.Items.Contains(item.Name), HasText));
+            _rows.Add(new BarGridRow(item, Bar.Items.Contains(item.Name), HasText, Bar.UnifyIcons));
         }
         StatusText.Text = BarStrings.GridCountPrefix + _rows.Count + BarStrings.GridCountSuffix;
     }
@@ -280,12 +280,16 @@ public partial class BarGridWindow : Window
         private bool _inBar;
         private bool _runnable = true;
 
-        internal BarGridRow(BarEngineItem item, bool inBar, bool hasText)
+        internal BarGridRow(BarEngineItem item, bool inBar, bool hasText, bool unify)
         {
             _item = item;
             _inBar = inBar;
+            Unify = unify;
             RefreshRunnable(hasText);
         }
+
+        /// <summary>「统一图标大小」的取值（窗口打开那一刻的快照，见 <see cref="LoadIcon"/>）。</summary>
+        internal bool Unify { get; }
 
         internal BarEngineItem Item => _item;
 
@@ -303,7 +307,17 @@ public partial class BarGridWindow : Window
         }
 
         /// <summary>40px 图标（第一次被真正显示时才解码）。</summary>
-        public BitmapSource? Icon => _icon ??= BarCatalog.IconFor(_item, 40);
+        public BitmapSource? Icon => _icon ??= LoadIcon();
+
+        /// <summary>
+        /// 网格页也要跟着「统一图标大小」走：同一份图标在横条上裁了透明边、
+        /// 在网格页不裁，两个地方会差得很明显（网格页格子更大，更显小）。
+        /// </summary>
+        private BitmapSource? LoadIcon()
+        {
+            BitmapSource? icon = BarCatalog.IconFor(_item, 40);
+            return Unify ? BarIcons.ContentCropped(icon) : icon;
+        }
 
         /// <summary>在不在横条里。改它会联动右侧那个小圆点。</summary>
         public bool InBar

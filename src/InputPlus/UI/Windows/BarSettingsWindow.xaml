@@ -362,6 +362,13 @@
                     </Grid>
 
                     <!-- 三个开关：与主窗口那一页同名同义 -->
+                    <CheckBox x:Name="UnifyIconsCheck"
+                              Content="{x:Static bar:BarStrings.UnifyIcons}"
+                              FontSize="12"
+                              Margin="0,12,0,0"
+                              ToolTip="{x:Static bar:BarStrings.UnifyIconsTip}"
+                              Foreground="{DynamicResource Brush.OverlayText}" />
+
                     <CheckBox x:Name="AnimationsCheck"
                               Content="{x:Static bar:BarStrings.Animations}"
                               FontSize="12"

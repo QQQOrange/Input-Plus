@@ -112,6 +112,7 @@ public static partial class SelfTest
             Position = "above",
             NotifyFeature = false,
             NotifySeconds = 7,
+            UnifyIcons = false,
             RecentMax = 4,
             Recent = new System.Collections.Generic.List<string> { "Google" },
             ShowTooltip = false,
@@ -153,6 +154,7 @@ public static partial class SelfTest
          * 漏进序列化的表现是"关了提示，下次启动又开始弹"。 */
         CheckEqual("round-trip NotifyFeature", back.NotifyFeature, original.NotifyFeature);
         CheckEqual("round-trip NotifySeconds", back.NotifySeconds, original.NotifySeconds);
+        CheckEqual("round-trip UnifyIcons", back.UnifyIcons, original.UnifyIcons);
     }
 
     /// <summary>
@@ -237,6 +239,9 @@ public static partial class SelfTest
          * 出厂与 Quick Achieve 一致：开、3 秒。0 秒在这里**不是**合法值 ——
          * "停留 0 秒的提示"等于不提示，想关掉有开关，所以 0 与负数都按 3 秒。 */
         Check("出厂：右下角「已使用」提示是开的", fresh.NotifyFeature);
+        /* 统一图标大小出厂开：399 个图标画布一样大但主体占比不同，
+         * 不裁的话一排看过去高高低低（Quick Achieve 出厂也是开的）。 */
+        Check("出厂：统一图标大小是开的", fresh.UnifyIcons);
         CheckEqual("出厂：提示停留 3 秒", fresh.NotifySeconds, 3);
 
         var badNotify = new BarSettings { NotifySeconds = 0 };
@@ -254,6 +259,75 @@ public static partial class SelfTest
         var shortNotify = new BarSettings { NotifySeconds = 1 };
         shortNotify.EnsureDefaults();
         CheckEqual("1 秒是合法值，不许被抬回 3", shortNotify.NotifySeconds, 1);
+    }
+
+    /// <summary>
+    /// 「统一图标大小」：裁的必须是**透明边**，画面本身一个像素都不许动。
+    ///
+    /// 这条只能用合成位图验：真实图标长什么样取决于那 399 个 PNG，
+    /// 而这条规则的本质是"包围盒算得对" —— 造一张已知留白的图，答案就是确定的。
+    ///
+    /// 三个分支都要走到：
+    ///   · 中间一块不透明、四周透明 → 裁成那块；
+    ///   · 整张不透明 → **原样返回**（裁了也是同一张图，白花一次内存）；
+    ///   · 整张全透明 → 原样返回（否则裁出 0×0，图标直接消失）。
+    /// </summary>
+    private static void TestBarIconCrop()
+    {
+        BarIcons.ClearCropCache();
+
+        /* ① 64×64 画布，中心 24×24 不透明 → 裁完应当正好 24×24。 */
+        var padded = MakeIcon(64, 64, 20, 20, 24, 24);
+        var cropped = BarIcons.ContentCropped(padded);
+        Check("留白图标被裁过（不再等于原图）", !ReferenceEquals(cropped, padded));
+        CheckEqual("裁出来的宽 = 可见内容宽", cropped?.PixelWidth ?? -1, 24);
+        CheckEqual("裁出来的高 = 可见内容高", cropped?.PixelHeight ?? -1, 24);
+
+        /* ② 顶满的图标不许被动。 */
+        var full = MakeIcon(64, 64, 0, 0, 64, 64);
+        Check("顶满的图标原样返回（省一次位图分配）",
+            ReferenceEquals(BarIcons.ContentCropped(full), full));
+
+        /* ③ 全透明：裁出 0×0 会让图标整个消失，所以必须原样返回。 */
+        var blank = MakeIcon(64, 64, 0, 0, 0, 0);
+        Check("全透明图标原样返回（否则图标会整块消失）",
+            ReferenceEquals(BarIcons.ContentCropped(blank), blank));
+
+        Check("null 进 null 出（调用方不必先判空）", BarIcons.ContentCropped(null) == null);
+
+        /* ④ 缓存：同一个源位图第二次问必须拿到**同一个实例**，
+         * 否则每次重排都要重新扫一遍 alpha（399 个图标 × 65k 像素）。 */
+        var again = BarIcons.ContentCropped(padded);
+        Check("同一源位图命中缓存", ReferenceEquals(again, cropped));
+
+        BarIcons.ClearCropCache();
+    }
+
+    /// <summary>造一张 Pbgra32 位图：在 (x,y) 处画一块 w×h 的不透明白色，其余全透明。</summary>
+    private static System.Windows.Media.Imaging.BitmapSource MakeIcon(
+        int canvasW, int canvasH, int x, int y, int w, int h)
+    {
+        var bmp = new System.Windows.Media.Imaging.WriteableBitmap(
+            canvasW, canvasH, 96, 96, System.Windows.Media.PixelFormats.Pbgra32, null);
+
+        var pixels = new byte[canvasW * canvasH * 4];
+        for (int yy = 0; yy < canvasH; yy++)
+        {
+            for (int xx = 0; xx < canvasW; xx++)
+            {
+                bool inside = xx >= x && xx < x + w && yy >= y && yy < y + h;
+                int i = (yy * canvasW + xx) * 4;
+                pixels[i + 0] = 0xFF;                     // B
+                pixels[i + 1] = 0xFF;                     // G
+                pixels[i + 2] = 0xFF;                     // R
+                pixels[i + 3] = inside ? (byte)0xFF : (byte)0x00;
+            }
+        }
+
+        bmp.WritePixels(new System.Windows.Int32Rect(0, 0, canvasW, canvasH),
+            pixels, canvasW * 4, 0);
+        bmp.Freeze();
+        return bmp;
     }
 
     /// <summary>

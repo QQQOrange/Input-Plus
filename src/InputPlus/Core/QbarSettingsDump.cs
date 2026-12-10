@@ -109,7 +109,8 @@ internal static class QbarSettingsDump
         sb.AppendLine("  外观: 内边距 " + bar.Padding + "px / 圆角 " + bar.Corner
                       + "px / 悬停前透明度 " + bar.DimAlpha + "% / 渐隐延迟 " + bar.DimDelayMs
                       + "ms / 动画 " + (bar.Animations ? "开" : "关")
-                      + " / 位置 " + bar.Position + "（below=鼠标下方）");
+                      + " / 位置 " + bar.Position + "（below=鼠标下方）"
+                      + " / 统一图标 " + (bar.UnifyIcons ? "开" : "关"));
         sb.AppendLine("  收起策略: 出现延迟 " + bar.ShowDelayMs + "ms / 无操作 " + bar.IdleHideSecs
                       + " 秒（0=不收起） / 移远 " + bar.AwayHidePx + "px（0=不收起）"
                       + " / 需要文字 " + bar.NeedsText);
