@@ -1,4 +1,129 @@
-﻿## v1.8.14 — 浮层阴影：最后一档，一颗开关管"浮层有没有影子"
+﻿## v1.8.15 — 横条真的会弹了：一条陈旧配置、一次退出卡死，加上把结构对齐 Quick Achieve
+
+这一版只干用户点名的四件事，没有第四件半：
+
+> 「现在右键功能失效，同时滑词搜索功能并没有生效，而且滑词搜索的整体 ui 和这个软件的 ui
+> 也并不适配，而且滑词搜索的各种结构也存在着极大的差异。」
+> 「横条根本就没出现。」
+
+四句话里其实藏着两个 bug 和两个设计差距。两个 bug 都不是"这段代码写错了"，
+而是"这段代码从来没被走到过"。
+
+### 一、"划词不生效"——不是没实现，是配置自相矛盾，横条永远等不到条件
+
+先把最容易误判的一点钉死：**触发链是通的**。`KeyboardHook.MouseSeen` 会在左键抬起
+（且非注入）时通知 `BarService.OnMouseSeen`，后者按 `TriggerMode` + `ActiveCapture`
+两个条件决定是主动发 Ctrl+C（`TryCapture`）还是轮询剪贴板（`TryShowFromSelection`）。
+一条路都没断。
+
+真正的原因在配置里。用 `--settings-dump` 读出用户机器上的实际值：
+
+```
+Bar.TriggerMode   = select
+Bar.ActiveCapture = false
+```
+
+而 `select` 的语义是「**你自己先按过一次 Ctrl+C**，再点左键才弹」。也就是说
+`select` + 主动取词关着 = 只有用户手动复制过才弹 —— 这正是"选了字、松手、什么都没有"。
+再对一下 Quick Achieve 的源码：`ui/settings.js:3393` 里 `s-barTriggerMode` 的白名单
+是 `normalize_bar_trigger_mode`，**只有 `always` / `ctrl` 两档，根本没有 `select`**；
+`QaImport` 也不搬触发模式。所以这是一个纯粹由旧版本出厂值带进来的孤儿档位。
+
+为什么升级了也修不好？因为**字段默认值只在"从来没配过"时生效**。`settings.json` 一旦存在，
+新版本的默认值不会回写。v1.8.7 及更早出厂是 `Enabled=false` + `TriggerMode=select` +
+`ActiveCapture=false`，于是老用户升级后是"装了、开了、还是没反应"。
+
+修法是一把一次性迁移，边界刻意收得很窄 —— 只动"`select` **且** 主动取词关着"这一种
+自相矛盾的组合，改成 `active` + `ActiveCapture=true`（与 QA 的 `always` 等价）。
+用户自己选的语义不动。
+
+标记没有用 `AppSettings.CurrentSchemaVersion`。那个字段是"旧 exe 能否安全回写"的开关，
+抬它会让回滚版本时整份配置变只读 —— 拿它做浮层默认值迁移是滥用。改用 `BarSettings`
+自己的 `TriggerModeMigrated`，`Clone()` 里一并带上。
+
+### 二、"右键功能失效"——退出时卡在索引写入闸门，被看门狗强杀，留下崩溃恢复态
+
+日志（加密，时间线可读）里的现场：22:31:34 用户退出，8.5 秒后被看门狗强杀；此前
+22:16:43 已有一次 `commit 失败：PermissionDenied`。`QbarIndex.Stop()` 里对 `WriteGate`
+是**无界** `lock`，worker 卡在 commit 上就永远等不到；`CrashGuard` 的干净标记因此没写，
+下次启动走崩溃恢复 —— 用户看到的就是"托盘有残影、点什么都没反应"。
+
+改成限时抢锁，拿不到就放弃关闭索引、交给进程退出回收：
+
+```csharp
+const int CloseGateMs = 1500;
+if (Monitor.TryEnter(WriteGate, CloseGateMs))
+{
+    try { TantivyApi.Close(); }
+    finally { Monitor.Exit(WriteGate); }
+}
+else
+{
+    CoreLog.Warn("[退出] 索引写入闸门 " + CloseGateMs
+                 + "ms 内没等到（worker 可能卡在 commit）—— 放弃关闭索引，交给进程退出回收");
+}
+```
+
+关索引是"体面退出"的优化项，不是正确性前置条件；为它赌上整个退出流程才是真错。
+
+### 三、"UI 不适配"——浮层底板按主窗口主题走，不再是一块自说自话的深色
+
+`ThemeManager` 之前没有对外暴露明暗，浮层只能猜。新增 `IsDark`，在 `Apply` 里
+`dark = mode == Dark || (mode == System && IsDarkSystem)` 之后**立刻**赋值 —— 早于
+`app == null` 的提前 return，因为明暗判断与资源字典是否已就绪无关。
+
+`SelectionBarWindow.ApplyLook()` 改为：底板浅色 `#FFFFFF` / 深色 `#1C1F27`，描边取
+`Brush.OverlayBorder`，`TintArgb()` 的玻璃染色基色跟着 `IsDark` 走 `#FFFFFF` / `#1E1F22`。
+
+像素验证（`--bar-shot` + 量化）：浅色底 `(254,254,254,235)`、深色底 `(28,31,39,235)`；
+右端 ≡ 字形浅色 `#161A23`、深色 `#F2F5FA` —— 与资源字典一致。中途一度以为"两套主题
+出图文字色恒为 `#4A505C`"是字典没换，加诊断后发现 `OverlayText=#FFF2F5FA` 是正确的，
+`#4A505C` 是字形抗锯齿与分隔线的混色。**结论是误判，主题切换本身一直正常。**
+
+### 四、"结构差异极大"——四处照 QA 的几何与节奏改，外加一条真的能拖的分隔线
+
+1. **同心圆角**。QA `ui/bar.css:586-620` 的规则是 `--qs-bar-r = --qs-icon-r + --qs-bar-pad`
+   （外框圆角 = 图标圆角 + 内边距），Input-Plus 原先方向相反（外框 10、格子 8，外框比
+   格子还方）。改成 `Root.CornerRadius = corner + pad`，格子用 `corner`。
+2. **`gap: 3px`**。QA 的 `.bar` 是 `gap:3px`、`padding: pad / pad+2`、`border: none`。
+   这里把 3px 折进 `_cellW`（而不是加 `Margin`），否则拖动步长会和实际格子宽度脱钩。
+3. **入场动画 `qs-bar-in`**。`translateY(4px) scale(.97)` → `0/1`，180ms
+   `cubic-bezier(.22,1,.36,1)`。WPF 侧用 `TransformGroup(ScaleTransform + TranslateTransform)`
+   + `RenderTransformOrigin="0.5,0.5"`；`FillBehavior.HoldEnd` 的末值会让属性只读，所以
+   每次先 `BeginAnimation(..., null)` 再手动写起点。
+4. **悬停上浮**。QA 的 `.ico:hover` 是 `translateY(-1px)` + 底色 + 描边，`.13s`。
+   新增 `BarCell.Lift` 与 `SetLift()` —— **刻意不复用 `BarCell.Move`**：拖动步进和悬停
+   上浮挂在同一个属性上，只要有一处漏停就会变成"拖完序之后有个图标永远偏着一格"。
+
+**分隔线 `|` 是列表成员，不是装饰。** QA 的 `QS_SEP = '|'`（`ui/shared.js:13`）与
+`@ocr`/`@qr`/`@fav` 等按钮同级，可拖、可移出、可换位置。所以这里也建了真格子：
+`BarCatalog.SeparatorName`、`IsSeparator()`、`BuildSeparatorCell()`（7px 格 + 1px 居中
+竖线，高 `max(10, size*0.64)`），`HandleClick` 与 `BarExecutor.Execute` 都拦一道。
+
+它带来一个必须一起改的东西：**格子不再等宽**。原 `BarDrag.TargetIndex(x, _cellW, count)`
+假设等宽，插进 7px 之后落点会整体偏移。改成记槽位表（`_slotLeft` / `_slotWidth`）+
+"最近格子中心"：`SlotAt(x)` 线性扫，`SlotLeft(slot)` 越界夹两端。
+
+还有个隐蔽的坑：设置页保存时是按 `Engines.SelectedNames()` 重建 `bar.Items` 的，
+分隔线不在引擎列表里 —— 一保存就被抹掉。因此加 `MergeKeepingSeparators(selected, before)`，
+两个保存点（`SelectionView` 与 `BarSettingsWindow.BuildSelectedNames`）都走它，
+用户的布局才不会被"改个别的设置"顺手清掉。
+
+### 五、自检
+
+新增 `TestBarSeparator()`（15 条断言：哨兵名、`Kind=sep`、`IconFor` 返回 null、
+执行器拒绝、拖动槽位含不等宽、`MergeKeepingSeparators` 的保住/去重/保序/不塞给
+不含分隔线的旧配置）与 `TestBarTriggerModeMigration()`（6 组：`select+off` 升级、
+`select+on` 不动、`always`/`ctrl` 不动、幂等、`Clone` 带标记）。
+
+全量 **9359 项通过 / 0 失败**（上一版 9339，净增 20 条）；`--only=Bar` 51 个用例方法、
+1079 项、0 失败。
+
+> **升级提示：这两件事都要重启一次才生效。** 划词那条是启动时的一次性配置迁移
+> （`TriggerModeMigrated` 之后不再重复执行）；右键那条是上次退出留下的崩溃恢复态，
+> 重启才会写出干净标记。
+
+## v1.8.14 — 浮层阴影：最后一档，一颗开关管"浮层有没有影子"
 
 Quick Achieve 的 `settings.html` 里最后没搬过来的一档就是 `s-shadow`（出厂 `false`）。
 它和 v1.8.13 的 `s-regionAdjust` 是同一批"用户一按就能看出变化"的设置项。

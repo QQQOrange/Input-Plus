@@ -532,6 +532,10 @@ public static partial class SelfTest
         T(nameof(TestBarUrlEscaping), TestBarUrlEscaping);
         T(nameof(TestBarSettingsRoundTrip), TestBarSettingsRoundTrip);
         T(nameof(TestBarFreshDefaults), TestBarFreshDefaults);
+        /* 老配置的「select + 主动取词关着」升级（v1.8.15）：这是"划词没生效"的现场根因。 */
+        T(nameof(TestBarTriggerModeMigration), TestBarTriggerModeMigration);
+        /* 用户自定义分隔线（v1.8.15）：认得出来、不执行、保存不丢。 */
+        T(nameof(TestBarSeparator), TestBarSeparator);
         T(nameof(TestFeatureNotifier), TestFeatureNotifier);
         T(nameof(TestBarIconCrop), TestBarIconCrop);
 

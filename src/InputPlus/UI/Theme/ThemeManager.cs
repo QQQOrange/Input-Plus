@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using InputPlus.Core;
 using Microsoft.Win32;
 
@@ -10,6 +10,16 @@ public static class ThemeManager
     public enum Mode { Light, Dark, System }
 
     public static Mode Current { get; private set; } = Mode.Light;
+
+    /// <summary>
+    /// 当前生效的是不是深色主题。
+    ///
+    /// 为什么要有它：浮层（划词横条、各种自绘提示）里有一批颜色**不在资源字典里**
+    /// —— 它们是算出来的（底色 alpha 叠加、玻璃染色的基色）。那些地方以前各自
+    /// 判断一遍或者干脆写死深色，结果就是"浅色主题下横条是一块黑板"。
+    /// 统一从这里取，只留一个真源。
+    /// </summary>
+    public static bool IsDark { get; private set; }
 
     /// <summary>
     /// 监听系统主题变化的计时器。
@@ -39,6 +49,9 @@ public static class ThemeManager
     {
         Current = mode;
         bool dark = mode == Mode.Dark || (mode == Mode.System && IsDarkSystem);
+        /* 先落这个再往下走：后面 app 为空时会提前 return，
+         * 而"明暗"这件事与资源字典加载成功与否无关。 */
+        IsDark = dark;
         _lastSystemDark = IsDarkSystem;
         var uri = new Uri(dark ? "Theme/Theme.Dark.xaml" : "Theme/Theme.Light.xaml", UriKind.Relative);
         var dict = new ResourceDictionary { Source = uri };

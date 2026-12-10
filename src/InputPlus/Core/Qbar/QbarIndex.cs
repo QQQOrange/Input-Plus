@@ -726,7 +726,32 @@ internal static class QbarIndex
                 Volatile.Write(ref _starting, 0);
             }
             QbarIndexWatcher.StopAll();
-            lock (WriteGate) { TantivyApi.Close(); }
+
+            /* ★ 关索引**不能无限等这把锁**（v1.8.15）。
+             *
+             * 现场：2026-12-10 22:31:34 用户退出，日志停在「按键抬起已补发」，
+             * 8.5 秒后被看门狗强杀 —— 卡的就是这一行。当时索引正处在一轮坏掉的写入里
+             * （22:16:43 有 `commit 失败：PermissionDenied 拒绝访问`），worker 攥着
+             * WriteGate 不放，退出线程于是永远等下去。
+             *
+             * 后果比"慢"严重得多：强杀意味着 CrashGuard 的干净退出标记没写，
+             * 下一次启动按"上次没有正常退出"处理，走崩溃恢复 + 重建索引。
+             * 用户看到的是"点了退出之后软件像还在，实际上什么都没了"——
+             * 然后右键、划词一律没反应（因为进程真的没了，托盘图标也可能是残影）。
+             *
+             * 所以：抢不到就放弃。进程马上要退，句柄由系统回收，
+             * 少一次 Close 的代价远小于"卡死被强杀"。 */
+            const int CloseGateMs = 1500;
+            if (System.Threading.Monitor.TryEnter(WriteGate, CloseGateMs))
+            {
+                try { TantivyApi.Close(); }
+                finally { System.Threading.Monitor.Exit(WriteGate); }
+            }
+            else
+            {
+                CoreLog.Warn("[退出] 索引写入闸门 " + CloseGateMs
+                             + "ms 内没等到（worker 可能卡在 commit）—— 放弃关闭索引，交给进程退出回收");
+            }
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "停止文件索引"); }
     }

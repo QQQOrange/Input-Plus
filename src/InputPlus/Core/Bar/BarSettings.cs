@@ -64,6 +64,26 @@ public sealed class BarSettings
     public bool ActiveCapture { get; set; } = true;
 
     /// <summary>
+    /// 已经做过「老配置 select → active」的一次性升级（v1.8.15）。
+    ///
+    /// 为什么需要这个标记：v1.8.7 以及更早的出厂值是
+    /// <c>Enabled=false</c> + <c>TriggerMode=select</c> + <c>ActiveCapture=false</c>，
+    /// 而**已经存在的 settings.json 不会被新版本的默认值改写**。
+    /// 老用户升级上来，配置里躺的还是那个组合，实际含义是
+    /// 「先自己按一次 Ctrl+C，再点左键才弹」—— 用户不会这么用，
+    /// 他的结论只能是"这功能根本没做"，而设置页上看起来一切正常。
+    ///
+    /// 不用全局 <see cref="AppSettings.SchemaVersion"/> 的原因：那个数字是
+    /// "旧 exe 能不能安全回写"的开关，为了一个浮层默认值把它抬上去，
+    /// 会让用户回滚版本时整份配置变成只读，代价远大于收益。
+    ///
+    /// 迁移只覆盖 **select 且故意关掉主动取词** 这一对：
+    /// select 压根不看 <see cref="ActiveCapture"/>，关着它没有任何作用，
+    /// 只可能是历史遗留。用户明确选了 select 又**打开**主动取词的一律不动。
+    /// </summary>
+    public bool TriggerModeMigrated { get; set; } = false;
+
+    /// <summary>
     /// 进横条的引擎名（**按显示名存**，不是索引）。
     /// 默认空 —— 真正填默认值的是 <see cref="EnsureDefaults"/>，
     /// 因为字段初始化器里不能去读 <see cref="BarCatalog"/>（可能还没加载、也可能加载失败）。
@@ -534,6 +554,7 @@ public sealed class BarSettings
             ShowTooltip = ShowTooltip,
             LongPressMs = LongPressMs,
             ActiveCapture = ActiveCapture,
+            TriggerModeMigrated = TriggerModeMigrated,
             /* 收起策略的四项。**此前漏了**——这条兜底路径只在 JSON 往返失败时才走，
              * 所以"点取消之后无操作收起回到 5 秒、没取到文字又变成不许空条"这个症状
              * 从来没被人报过（它需要一个反常的配置才会触发）。补上，

@@ -128,10 +128,84 @@ public static class BarCatalog
     /// <summary>加载失败的原因（空 = 正常）。自检与日志用。</summary>
     public static string LoadError { get { Load(); return _loadError; } }
 
+    /// <summary>
+    /// 横条列表里的「分隔线」哨兵。
+    ///
+    /// 值与 Quick Achieve 完全一致（QA 的 <c>window.QS_SEP = '|'</c>）：
+    /// 用户从 QA 迁过来的 <c>bar_list</c> 里如果有分隔线，原样搬过来就能直接认出来，
+    /// 不需要在迁移脚本里做一次替换。
+    ///
+    /// 分隔线是**列表成员**（可拖、可移出、可删），不是"两根固定按钮之间那个装饰"——
+    /// 这是 QA 的结构，也是用户能自己把 10 个引擎分组的唯一办法。
+    /// </summary>
+    public const string SeparatorName = "|";
+
+    /// <summary>分隔线条目本身。单例：它没有任何按实例变化的状态。</summary>
+    private static readonly BarEngineItem _separator = new()
+    {
+        Name = SeparatorName,
+        Kind = "sep",
+        Category = "布局",
+    };
+
+    /// <summary>取那个分隔线条目（给设置页的"添加到横条"用）。</summary>
+    public static BarEngineItem Separator => _separator;
+
+    /// <summary>这一条是不是分隔线。</summary>
+    public static bool IsSeparator(BarEngineItem? item)
+        => item != null && string.Equals(item.Kind, "sep", StringComparison.Ordinal);
+
+    /// <summary>这个名字是不是分隔线哨兵。</summary>
+    public static bool IsSeparatorName(string? name)
+        => string.Equals(name, SeparatorName, StringComparison.Ordinal);
+
+    /// <summary>
+    /// 把"设置页勾选出来的结果"与"原来那份列表"合并，**保住分隔线及其相对位置**。
+    ///
+    /// 为什么必须有这一步：设置页保存走的是
+    /// <c>SelectedNames()</c> —— 它遍历 <see cref="Everything"/>（动作 + 777 条引擎）
+    /// 按勾选筛。分隔线**不在那份目录里**（它不是引擎，也不该出现在"全部引擎"列表里），
+    /// 所以用户辛苦摆好的分组线，只要动一下任意一项设置就会被静默丢掉。
+    /// 这个 bug 的特征是"我摆的分隔线过一会儿自己没了"，而日志里一个字都没有。
+    ///
+    /// 定位规则：按**原来列表里它前面已出现在新结果中的条目数**插入。
+    /// 于是"用户取消了某一项勾选"不会让分隔线漂到别的位置 ——
+    /// 它仍然紧跟在原来那个邻居后面。
+    /// </summary>
+    public static List<string> MergeKeepingSeparators(
+        IReadOnlyList<string>? selected, IReadOnlyList<string>? before)
+    {
+        var result = new List<string>(selected ?? Array.Empty<string>());
+        if (before == null || before.Count == 0 || result.Count == 0) return result;
+
+        var keep = new HashSet<string>(result, StringComparer.Ordinal);
+        var counted = new HashSet<string>(StringComparer.Ordinal);
+        int placed = 0;
+
+        foreach (string name in before)
+        {
+            if (IsSeparatorName(name))
+            {
+                result.Insert(Math.Min(placed, result.Count), SeparatorName);
+                continue;
+            }
+            /* 只统计**真的进了新结果**的条目，且同名只算一次
+             * （目录里有 9 行是重名重复，去重之后 result 里只有一条）。 */
+            if (keep.Contains(name) && counted.Add(name)) placed++;
+        }
+
+        return result;
+    }
+
     /// <summary>按名字取条目。找不到返回 null（**不要**抛：设置文件里可能留着已被删掉的引擎名）。</summary>
     public static BarEngineItem? Find(string? name)
     {
         if (string.IsNullOrEmpty(name)) return null;
+
+        /* 分隔线排在最前：它的名字是单个 `|`，不可能与任何引擎重名，
+         * 但它**必须在 Load() 之前**返回 —— 引擎表加载失败（资源缺失）时，
+         * 用户已经摆好的分组线不该跟着一起消失。 */
+        if (string.Equals(name, SeparatorName, StringComparison.Ordinal)) return _separator;
 
         /* 先查三个动作：它们的名字是写死的，**不依赖内嵌资源加载成功** ——
          * 就算 777 条那个 JSON 坏了（或者发布时漏了资源），
@@ -165,6 +239,11 @@ public static class BarCatalog
     public static BitmapSource? IconFor(BarEngineItem item, int size)
     {
         if (item == null) return null;
+        /* 分隔线没有图标：它画出来是一根线，由窗口自己画（见 SelectionBarWindow）。
+         * 这里返回 null 而不是"画个空白"，是为了让窗口那条
+         * `icon != null` 的分支走 else —— 那个 else 会给字母徽标，
+         * 而分隔线的 Initial 是空串，画出来是一个看不见但占位的方块。 */
+        if (IsSeparator(item)) return null;
         int px = Math.Clamp(size, 12, 96);
 
         /* 覆盖表（用户自己换过的图标）排在最前，且**参与缓存键** ——

@@ -204,7 +204,11 @@ public partial class SelectionView : UserControl
             bar.AwayHidePx = (int)Math.Round(AwayHideSlider.Value);
             bar.DimAlpha = (int)Math.Round(DimAlphaSlider.Value);
             bar.DimDelayMs = (int)Math.Round(DimDelaySlider.Value);
-            bar.Items = Engines.SelectedNames();
+            /* 合并而不是覆盖：分隔线（`|`）不在引擎目录里，
+             * 单靠 SelectedNames() 重建会让用户摆好的分组线在每次改设置时消失。
+             * 见 BarCatalog.MergeKeepingSeparators 的注释。 */
+            bar.Items = Core.Bar.BarCatalog.MergeKeepingSeparators(
+                Engines.SelectedNames(), bar.Items);
 
             _host.SaveSettings();
 

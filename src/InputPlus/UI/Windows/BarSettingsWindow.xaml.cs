@@ -140,7 +140,15 @@ public partial class BarSettingsWindow : Window
     // ── 引擎列表 ──
 
     /// <summary>要保存的引擎清单（目录顺序，见 <see cref="BarEnginePicker.SelectedNames"/>）。</summary>
-    private List<string> BuildSelectedNames() => Engines.SelectedNames();
+    /// <summary>
+    /// 按勾选算出条目清单；给了 <paramref name="before"/> 时**保住分隔线**。
+    ///
+    /// 必须传原来的那份：分隔线（<c>|</c>）不是引擎，不在
+    /// <c>Engines.SelectedNames()</c> 遍历的目录里 —— 不合并的话，
+    /// 用户摆好的分组线会在"改一次透明度"之后整体消失。
+    /// </summary>
+    private List<string> BuildSelectedNames(IReadOnlyList<string>? before = null)
+        => Core.Bar.BarCatalog.MergeKeepingSeparators(Engines.SelectedNames(), before);
 
     /// <summary>取主题画刷；取不到就退回一个硬编码色（窗口可能在资源字典还没装上时构造）。</summary>
     private Brush ResBrush(string key, Color fallback)
@@ -224,7 +232,7 @@ public partial class BarSettingsWindow : Window
         };
         useCurrent.Click += (_, _) =>
         {
-            rule.Items = BuildSelectedNames();
+            rule.Items = BuildSelectedNames(rule.Items);
             RebuildPerApp();
             PerAppStatusText.Text = "已用当前勾选覆盖 " + BarAppRules.DisplayName(rule);
         };
@@ -522,7 +530,7 @@ public partial class BarSettingsWindow : Window
             bar.ShowDelayMs = (int)Math.Round(ShowDelaySlider.Value);
             bar.IdleHideSecs = (int)Math.Round(IdleHideSlider.Value);
             bar.AwayHidePx = (int)Math.Round(AwayHideSlider.Value);
-            bar.Items = BuildSelectedNames();
+            bar.Items = BuildSelectedNames(bar.Items);
 
             /* 副本 → 活对象。**整体替换引用**而不是逐字段抄：
              * 逐字段抄就要维护一份"哪些字段要抄"的清单，下次加字段时漏一个

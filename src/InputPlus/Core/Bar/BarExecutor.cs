@@ -61,6 +61,13 @@ internal static class BarExecutor
     {
         if (item == null) return false;
 
+        /* 分隔线不是可执行条目：它只是横条里的一个分组标记。
+         * 窗口那边已经不给它挂点击（见 HandleClick），这里再拦一道 ——
+         * "沿用了列表成员"的那些路径（批量执行、拖拽松手的兜底）都可能把它带进来，
+         * 拦在入口比让下面走到"这不是可执行条目"的兜底分支更准确：
+         * 后者会记一条 warn，而用户什么都没做错。 */
+        if (BarCatalog.IsSeparator(item)) return false;
+
         try
         {
             if (item.IsAction) return ExecuteAction(item, text);

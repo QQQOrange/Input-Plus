@@ -28,10 +28,26 @@
     -->
     <Grid>
         <Border x:Name="Root"
-                CornerRadius="10"
-                BorderThickness="1"
-                Padding="6"
-                BorderBrush="{DynamicResource Brush.OverlayBorder}">
+                CornerRadius="16"
+                BorderThickness="0"
+                Padding="7,5,7,5"
+                BorderBrush="{DynamicResource Brush.OverlayBorder}"
+                RenderTransformOrigin="0.5,0.5">
+            <!--
+                入场变换：位移 + 缩放（见代码里的 BeginEnter）。
+                放在 Root 而不是 Window 上 —— 窗口本身要贴着鼠标定位，
+                动它的 Left/Top 会跟"重新定位"打架。
+
+                顺序是「先缩放再位移」：TransformGroup 从左到右套在外层，
+                缩放以中心为原点（RenderTransformOrigin 0.5,0.5），
+                和 Quick Achieve 的 translateY(4px) scale(.97) 同一个观感。
+            -->
+            <Border.RenderTransform>
+                <TransformGroup>
+                    <ScaleTransform x:Name="RootScale" ScaleX="1" ScaleY="1" />
+                    <TranslateTransform x:Name="RootSlide" Y="0" />
+                </TransformGroup>
+            </Border.RenderTransform>
             <StackPanel Orientation="Horizontal">
                 <StackPanel x:Name="ItemsHost" Orientation="Horizontal" />
 

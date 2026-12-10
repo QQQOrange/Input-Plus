@@ -42,6 +42,29 @@ internal static class BarDemo
     {
         try
         {
+            /* 出图要能挑主题：横条有一批颜色是**算出来的**（底板明暗、玻璃染色），
+             * 不在资源字典里，所以"浅色下能不能读"必须单独拍一张才看得出来。
+             * 口径与 --render 一致：INPUTPLUS_RENDER_THEME=light|dark|system，
+             * 只改这一轮进程，不写盘。 */
+            string? theme = Environment.GetEnvironmentVariable("INPUTPLUS_RENDER_THEME");
+            if (!string.IsNullOrWhiteSpace(theme))
+            {
+                Theme.ThemeManager.Apply(Theme.ThemeManager.Parse(theme!));
+                /* 出图要能自证"主题真的切换了"：底板色是 C# 算的（看 IsDark），
+                 * 文字色走资源字典 —— 两者不同步时，图会"底板变黑、字还是黑"，
+                 * 肉眼看像配色难看，其实是字典没换。这一行把两者都摊出来。 */
+                var probe = Application.Current?.TryFindResource("Brush.OverlayText") as SolidColorBrush;
+                Console.Out.WriteLine(
+                    "bar-shot 主题=" + theme
+                    + " IsDark=" + Theme.ThemeManager.IsDark
+                    + " OverlayText=" + (probe?.Color.ToString() ?? "(字典里没有)")
+                    + " App=" + (Application.Current == null ? "null" : "有"));
+            }
+        }
+        catch (Exception ex) { CoreLog.Warn("bar-demo：切换主题失败：" + ex.Message); }
+
+        try
+        {
             var settings = new BarSettings
             {
                 Enabled = true,
@@ -54,6 +77,15 @@ internal static class BarDemo
                 Animations = false,
             };
             settings.EnsureDefaults();
+
+            /* 出图用：INPUTPLUS_BAR_DEMO_SEP=1 时在中间插一根用户分隔线。
+             * 分隔线只在用户自己摆过之后才存在，默认列表里没有 ——
+             * 没有这个开关就永远拍不到"分组线长什么样"。 */
+            if (Environment.GetEnvironmentVariable("INPUTPLUS_BAR_DEMO_SEP") == "1"
+                && settings.Items.Count > 4)
+            {
+                settings.Items.Insert(4, BarCatalog.SeparatorName);
+            }
 
             var items = BarCatalog.Resolve(settings.Items);
             CoreLog.Info($"bar-demo: 目录 {BarCatalog.All.Count} 条 / 分类 {BarCatalog.Categories.Count} / " +

@@ -79,6 +79,21 @@ public partial class SelectionBarWindow : Window, IBarSurface
     /// <summary>一个格子的宽（含左右空隙）。拖拽的位移全按它算。</summary>
     private double _cellW = 38;
 
+    /// <summary>
+    /// 每一格的左边缘相对 <c>ItemsHost</c> 的偏移，以及它自己的宽度。
+    ///
+    /// 为什么不能再用 <c>i * _cellW</c>：v1.8.15 起列表里可以有**分隔线**
+    /// （Quick Achieve 的 <c>|</c>），它只占 7px 而不是一整格。
+    /// 一旦格子不等宽，"第几格"和"第几个像素"就不再是同一个乘以常数的关系 ——
+    /// 拖动落点、让位补间、边缘高亮三处都要按这两张表算，否则
+    /// 用户把分隔线拖过之后，松手会落到隔壁那一格。
+    /// </summary>
+    private readonly List<double> _slotLeft = new();
+    private readonly List<double> _slotWidth = new();
+
+    /// <summary>分隔线占的宽度（1px 线 + 两侧各 3px 呼吸位）。</summary>
+    private const double SepWidth = 7;
+
     /// <summary>图标格的圆角（底板圆角 − 2）。<see cref="BarSettings.Corner"/> 变了才重算。</summary>
     private int _gridCorner = 8;
 
@@ -328,6 +343,9 @@ public partial class SelectionBarWindow : Window, IBarSurface
          *   横条一天弹五十次，构造只发生一次 —— 用构造时刻算，第二次起延迟永远是"已经过了"。 */
         _shownAt = DateTime.UtcNow;
         BeginOpacity(1.0, _settings.Animations ? 0.0 : double.NaN);
+        /* 与淡入同时跑：往上浮 4px + 涨 3%（Quick Achieve 的 qs-bar-in）。
+         * 两个动画作用在不同属性上（Opacity / RenderTransform），互不覆盖。 */
+        BeginEnter();
     }
 
     /// <summary>
@@ -361,6 +379,54 @@ public partial class SelectionBarWindow : Window, IBarSurface
             Root.BeginAnimation(OpacityProperty, anim);
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "横条透明度过渡"); }
+    }
+
+    /// <summary>
+    /// 入场：从 <c>translateY(4) scale(.97)</c> 收到 <c>0 / 1</c>，180ms。
+    ///
+    /// Quick Achieve 的 <c>qs-bar-in</c> 就是这一条。以前这里只有一层淡入
+    /// （<see cref="BeginOpacity"/>），横条是"原地变亮"；QA 是"往上浮 4px 的同时涨 3%"，
+    /// 观感差别很大 —— 后者像是在鼠标边上"长出来"，前者像一块牌子被点亮。
+    ///
+    /// 位移**不用**改窗口的 Top：窗口每次弹出都要重新定位（<see cref="PlaceWindow"/>），
+    /// 两者打架会互相覆盖。所以走 RenderTransform，只影响绘制、不参与布局，
+    /// 也不会把"点外收起"（读窗口矩形）算歪。
+    ///
+    /// 结束用 <c>HoldEnd</c> + 手动写回 <c>1</c>：动画停在 FillBehavior 上时
+    /// 属性值是只读的，下次 <c>BeginAnimation(..., null)</c> 会弹回原位 ——
+    /// 真正兜底的是"每次都从 1 重新开始"，见下面那两行。
+    /// </summary>
+    private void BeginEnter()
+    {
+        try
+        {
+            RootScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            RootScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            RootSlide.BeginAnimation(TranslateTransform.YProperty, null);
+
+            if (!_settings.Animations)
+            {
+                RootScale.ScaleX = RootScale.ScaleY = 1;
+                RootSlide.Y = 0;
+                return;
+            }
+
+            /* 起点必须在动画**之前**写死：窗口隐藏期间 WPF 不会跑动画，
+             * 上次 HoldEnd 留下的末值（1 / 0）会让这一次"从头也不动"。 */
+            RootScale.ScaleX = RootScale.ScaleY = 0.97;
+            RootSlide.Y = 4;
+
+            var ms = TimeSpan.FromMilliseconds(180);
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+
+            RootScale.BeginAnimation(ScaleTransform.ScaleXProperty,
+                new DoubleAnimation(1, ms) { EasingFunction = ease, FillBehavior = FillBehavior.HoldEnd });
+            RootScale.BeginAnimation(ScaleTransform.ScaleYProperty,
+                new DoubleAnimation(1, ms) { EasingFunction = ease, FillBehavior = FillBehavior.HoldEnd });
+            RootSlide.BeginAnimation(TranslateTransform.YProperty,
+                new DoubleAnimation(0, ms) { EasingFunction = ease, FillBehavior = FillBehavior.HoldEnd });
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "横条入场动画"); }
     }
 
     /// <summary>
@@ -467,40 +533,78 @@ public partial class SelectionBarWindow : Window, IBarSurface
     {
         int alphaPercent = Math.Clamp(_settings.Alpha, 30, 100);
         byte alpha = (byte)Math.Round(alphaPercent / 100.0 * 255);
-        /* 底板给一层很淡的深色：磨砂层能用的时候它只负责"压一下"，
-         * 磨砂层不可用的时候它就是唯一的背景。两种情形都不该是纯色块。 */
-        Root.Background = new SolidColorBrush(Color.FromArgb(alpha, 0x1E, 0x1F, 0x22));
-        /* 圆角与内边距都是**用户可调**的（v1.8.8）：以前圆角是 max(6, IconSize/3)、
-         * 内边距写死在 XAML 的 Padding="6" 里，想松一口气只能整体放大图标。
-         * 图标按钮的圆角比底板小 2px —— 同值时贴住底板弧线，看着像整块被削掉一角。 */
+        /* 底板：**跟主题走**。
+         *
+         * 这里以前写死 `#1E1F22`（近黑），而格子里文字用的是 `Brush.OverlayText`
+         * —— 浅色主题下那是 `#161A23`，于是"近黑的字压近黑的底"，
+         * 划词横条在浅色主题下等于一块看不见内容的黑板。
+         * 这不是配色偏好问题，是"弹出来了但读不出是什么"的可用性缺陷。
+         *
+         * 现在和 Qbar 同一个口径：深色主题近黑、浅色主题近白，
+         * 具体不透明度仍由用户那根「不透明度」滑块决定。 */
+        bool dark = Theme.ThemeManager.IsDark;
+        Color baseFill = dark ? Color.FromRgb(0x1C, 0x1F, 0x27) : Color.FromRgb(0xFF, 0xFF, 0xFF);
+        Root.Background = new SolidColorBrush(Color.FromArgb(alpha, baseFill.R, baseFill.G, baseFill.B));
+        /* 描边同理：浅色主题下原来那条 `#33FFFFFF` 白描边根本看不见。 */
+        Root.BorderBrush = ResBrush("Brush.OverlayBorder", Color.FromArgb(0x1F, 0, 0, 0));
+        /* 圆角与内边距都是**用户可调**的（v1.8.8）。
+         *
+         * v1.8.15 起改成 **Quick Achieve 的同心圆角几何**：
+         *   横条外框圆角 = 图标圆角 + 内边距
+         * 推导见 QA 的 bar.css：设内边距 p、外框圆角 R，则格子圆角 r = R - p，
+         * 反过来"外框 = 格子 + 内边距"才是同心的。以前这里是
+         * `Root.CornerRadius = corner` 配 `格子 = corner - 2` —— 方向正好相反：
+         * 内边距 6px 时外框 10、格子 8，两条弧差 2px，看着是"各转各的"。
+         * 现在内边距 6px → 外框 16、格子 10，弧线平行。
+         *
+         * 内边距上还有一个 QA 的细节：横向比纵向多 2px（`pad / pad+2`）。
+         * 横条两端没有图标，多留一点呼吸位；上下则由图标高度顶住。
+         * 单个 CornerRadius 只能给一个值，所以取纵向那个算同心（QA 也是这么做的）。 */
         int corner = Math.Clamp(_settings.Corner, 0, 18);
-        Root.CornerRadius = new CornerRadius(corner);
-        Root.Padding = new Thickness(Math.Clamp(_settings.Padding, 0, 12));
-        _gridCorner = Math.Max(2, corner - 2);
+        int pad = Math.Clamp(_settings.Padding, 0, 12);
+        Root.CornerRadius = new CornerRadius(corner + pad);
+        Root.Padding = new Thickness(pad + 2, pad, pad + 2, pad);
+        _gridCorner = corner;
         GridCell.CornerRadius = new CornerRadius(_gridCorner);
 
         /* ≡ 与分隔线的尺寸跟着图标走：用户把图标拉到 64 时，
          * 一个 28px 的 ≡ 会被挤成一条缝里的符号，看着像坏了。 */
         int size = Math.Clamp(_settings.IconSize, 16, 64);
-        _cellW = size + 10;
+        /* 格子宽 = 图标 + 间隙（QA 的 `gap: 3px`）。
+         * ★ 这里**不能**另加 margin 去做间距：`_cellW` 同时是拖动排序的步长
+         *   （见下面 OnDragMove 里的 BarDrag.TargetIndex(local.X, _cellW, ...)），
+         *   格子一旦带外边距，命中的槽位就会往右偏一格。把间隙折进格子宽度，
+         *   "格子连续无缝"这个前提就还成立，几何算法一行都不用改。 */
+        _cellW = size + 3;
         GridCell.Width = _cellW;
         GridCell.Height = _cellW;
         GridGlyphText.FontSize = Math.Max(12, size * 0.62);
         GridSep.Height = size;
+        /* 分隔线两侧的呼吸位也跟着收：QA 那根 `.sep` 是靠父级 gap 撑开的，
+         * 这里没有 gap，只能自己给 margin。 */
+        GridSep.Margin = new Thickness(Math.Max(2, size / 8), 2, Math.Max(2, size / 8), 2);
     }
 
     private void RebuildItems()
     {
         ItemsHost.Children.Clear();
         _cells.Clear();
+        _slotLeft.Clear();
+        _slotWidth.Clear();
 
         int size = Math.Clamp(_settings.IconSize, 16, 64);
 
+        /* 每加一格就记下它的左边缘与宽度：拖动落点、让位补间都按这两张表算
+         * （列表里可能有 7px 的分隔线，格宽不再统一）。 */
+        double cursor = 0;
         foreach (BarEngineItem item in _items)
         {
             BarCell cell = BuildEngineCell(item, size);
             _cells.Add(cell);
             ItemsHost.Children.Add(cell.Cell);
+            _slotLeft.Add(cursor);
+            _slotWidth.Add(cell.Cell.Width);
+            cursor += cell.Cell.Width;
         }
 
         if (_items.Count == 0)
@@ -522,12 +626,20 @@ public partial class SelectionBarWindow : Window, IBarSurface
     /// Button 带着一整套默认模板（边框、焦点虚线框、按下的位移动画），全部要覆盖掉。</summary>
     private BarCell BuildEngineCell(BarEngineItem item, int size)
     {
+        /* 分隔线走另一条路：它不是"图标 + 悬停底色 + 选中环"，只是一根竖线。
+         * 但**仍然是一个格子** —— 能长按拖动、能被拖出去，和引擎格子同一套交互，
+         * 这正是 Quick Achieve 的结构（QA 的 `.sep` 也是 `.engines` 的成员）。 */
+        if (BarCatalog.IsSeparator(item)) return BuildSeparatorCell(item, size);
+
         var cell = new Border
         {
-            Width = size + 10,
-            Height = size + 10,
-            /* 圆角跟着设置走（见 ApplyLook）：格子比底板小 2px，
-             * 同值时格子的弧会顶出底板轮廓。 */
+            /* 宽高都用 `_cellW`（= 图标 + 3px 间隙，见 ApplyLook）。
+             * 以前这里写 size+10，与 ApplyLook 的 _cellW 是两个各自维护的数字 ——
+             * 改一处漏一处的直接后果是"拖动排序时命中槽位偏一格"。 */
+            Width = _cellW,
+            Height = _cellW,
+            /* 圆角 = 用户滑块值本身（`Corner` 现在指**图标圆角**）。
+             * 横条外框是 `Corner + Padding`，两者同心 —— 见 ApplyLook 里的推导。 */
             CornerRadius = new CornerRadius(_gridCorner),
             Background = Brushes.Transparent,
             SnapsToDevicePixels = true,
@@ -537,6 +649,10 @@ public partial class SelectionBarWindow : Window, IBarSurface
          * 放进一个 Grid 里，Grid 的尺寸由外面的 Border 固定住，
          * 所以"选中"前后图标位置一个像素都不动（验收里就有一条"描边没把排版顶歪"）。 */
         var stack = new Grid();
+        /* 悬停上浮用这一层（见 BarCell.Lift 的注释）。放在 stack 上而不是 cell 上：
+         * cell 的 RenderTransform 已经被拖动排序占着。 */
+        var lift = new TranslateTransform();
+        stack.RenderTransform = lift;
 
         BitmapSource? icon = BarCatalog.IconFor(item, size);
         if (icon != null)
@@ -608,6 +724,7 @@ public partial class SelectionBarWindow : Window, IBarSurface
             Ring = ring,
             Dot = dot,
             Move = move,
+            Lift = lift,
         };
 
         cell.MouseEnter += (_, _) =>
@@ -615,6 +732,7 @@ public partial class SelectionBarWindow : Window, IBarSurface
             if (_dragging) return;
             _hoverItem = item;
             cell.Background = ResBrush("Brush.OverlayRowHover", Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF));
+            SetLift(visuals, -1.0);
             if (_settings.ShowTooltip) _hoverTimer.Start();
         };
         cell.MouseLeave += (_, _) =>
@@ -622,12 +740,95 @@ public partial class SelectionBarWindow : Window, IBarSurface
             if (_dragging) return;
             _hoverTimer.Stop();
             cell.Background = Brushes.Transparent;
+            SetLift(visuals, 0.0);
             if (ReferenceEquals(_hoverItem, item))
             {
                 _hoverItem = null;
                 TipPopup.IsOpen = false;
             }
         };
+        cell.MouseLeftButtonDown += (_, e) => BeginPress(visuals, e);
+
+        return visuals;
+    }
+
+    /// <summary>
+    /// 把某一格的内容层抬到 <paramref name="y"/>（悬停 -1、离开 0）。
+    ///
+    /// 开「界面动画」时走 130ms 缓出，与 Quick Achieve 的
+    /// <c>transition: transform .13s</c> 同一个节奏；关掉就瞬间到位。
+    /// </summary>
+    private void SetLift(BarCell cell, double y)
+    {
+        try
+        {
+            cell.Lift.BeginAnimation(TranslateTransform.YProperty, null);
+            if (!_settings.Animations)
+            {
+                cell.Lift.Y = y;
+                return;
+            }
+
+            cell.Lift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(
+                y, TimeSpan.FromMilliseconds(130))
+            {
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.HoldEnd,
+            });
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "横条悬停上浮"); }
+    }
+
+    /// <summary>
+    /// 一个分隔线格子：7px 宽，里面一根居中的竖线（Quick Achieve 的
+    /// <c>.sep { width:1px; height:18px; margin:0 2px }</c>）。
+    ///
+    /// 高度按 <c>iconSize * 0.64</c> 走，28px 图标下正好 18px —— 与 QA 同一个数，
+    /// 也是"线比图标矮一截"的观感来源：等高会显得那根线是另一根图标。
+    ///
+    /// 它**没有**悬停底色和选中环：线本身太窄，套一圈底色像是一块污点。
+    /// QA 也没有（`.sep` 不参与 `.ico:hover`）。
+    /// Ring / Dot 仍然给两个 Collapsed 的空对象 —— <see cref="ApplySelectionVisuals"/>
+    /// 会无条件写它们的 Visibility，返回 null 会在那里炸掉。
+    /// </summary>
+    private BarCell BuildSeparatorCell(BarEngineItem item, int size)
+    {
+        var line = new Border
+        {
+            Width = 1,
+            Height = Math.Max(10, size * 0.64),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = ResBrush("Brush.OverlayBorder", Color.FromArgb(0x33, 0, 0, 0)),
+            IsHitTestVisible = false,
+            SnapsToDevicePixels = true,
+        };
+
+        var cell = new Border
+        {
+            Width = SepWidth,
+            Height = _cellW,
+            Background = Brushes.Transparent,
+            SnapsToDevicePixels = true,
+        };
+        cell.Child = line;
+
+        var move = new TranslateTransform();
+        cell.RenderTransform = move;
+
+        var visuals = new BarCell
+        {
+            Item = item,
+            Cell = cell,
+            /* 环与点都不会显示（见上面的说明），但不能是 null。 */
+            Ring = new Border { Visibility = Visibility.Collapsed, IsHitTestVisible = false },
+            Dot = new Ellipse { Visibility = Visibility.Collapsed, IsHitTestVisible = false },
+            Move = move,
+            Lift = new TranslateTransform(),
+        };
+
+        /* 只挂按下（长按 → 拖动排序），不挂悬停/点击：
+         * 它不需要提示条，也不需要"点一下执行"。 */
         cell.MouseLeftButtonDown += (_, e) => BeginPress(visuals, e);
 
         return visuals;
@@ -641,6 +842,18 @@ public partial class SelectionBarWindow : Window, IBarSurface
         internal Border Ring = null!;
         internal Ellipse Dot = null!;
         internal TranslateTransform Move = null!;
+
+        /// <summary>
+        /// 悬停时把图标整体抬起 1px 的变换（Quick Achieve 的 <c>.ico:hover</c>
+        /// 就是 <c>translateY(-1px)</c>）。
+        ///
+        /// 为什么单独一层、不复用 <see cref="Move"/>：那一个是**拖动排序**的步进量，
+        /// 拖动过程中每帧都在被 <c>UpdateDragVisuals</c> 写；悬停和拖动虽然互斥，
+        /// 但两条动画挂在同一个属性上，一旦有一个漏停就会互相覆盖，
+        /// 表现是"拖完序之后有个图标永远偏着一格"。
+        /// 挂在格子的**内容层**（stack）上，两者互不相干。
+        /// </summary>
+        internal TranslateTransform Lift = null!;
     }
 
     // ── 按下 / 长按 / 拖动 / 松手 ──
@@ -700,7 +913,7 @@ public partial class SelectionBarWindow : Window, IBarSurface
         }
 
         Point local = e.GetPosition(ItemsHost);
-        int slot = BarDrag.TargetIndex(local.X, _cellW, _cells.Count);
+        int slot = SlotAt(local.X);
         if (slot != _dragSlot)
         {
             _dragSlot = slot;
@@ -744,7 +957,11 @@ public partial class SelectionBarWindow : Window, IBarSurface
         {
             BarCell cell = _cells[i];
             int slot = SlotOf(i);
-            double target = (slot - i) * _cellW;
+            /* 位移按**实际槽位左边缘**算，不再是 `(slot - i) * _cellW`：
+             * 列表里可能有分隔线（7px）这种窄格，格宽不再统一，
+             * 乘以常数会让被拖的格子落到"少几个像素"的位置上，
+             * 松手后的顺序和眼睛看到的对不上。 */
+            double target = SlotLeft(slot) - SlotLeft(i);
 
             if (cell.Move.X.Equals(target)) continue;
 
@@ -760,9 +977,60 @@ public partial class SelectionBarWindow : Window, IBarSurface
         }
     }
 
-    /// <summary>视觉第 <paramref name="visualIndex"/> 格现在应该落在第几格（考虑让位）。</summary>
-    private int SlotOf(int visualIndex)
+    /// <summary>
+    /// 第 <paramref name="slot"/> 格的左边缘（越界时夹到两端）。
+    ///
+    /// 拖动补间只用它做减法：<c>SlotLeft(slot) - SlotLeft(i)</c> 就是第 i 格
+    /// 应该被平移多少。等宽时它等价于 <c>(slot - i) * _cellW</c>，
+    /// 一旦列表里有分隔线（7px）就必须按真实偏移算。
+    /// </summary>
+    private double SlotLeft(int slot)
     {
+        if (_slotLeft.Count == 0) return 0;
+        if (slot <= 0) return _slotLeft[0];
+        if (slot >= _slotLeft.Count) return BarTotalWidth();
+        return _slotLeft[slot];
+    }
+
+    /// <summary>整排格子的总宽（= 最后一格的右边缘）。</summary>
+    private double BarTotalWidth()
+    {
+        if (_slotLeft.Count == 0) return 0;
+        int last = _slotLeft.Count - 1;
+        return _slotLeft[last] + _slotWidth[last];
+    }
+
+    /// <summary>
+    /// 鼠标 X（相对 <c>ItemsHost</c>）应该落到第几格 —— 取**最近格子中心**。
+    ///
+    /// 这是 <see cref="BarDrag.TargetIndex"/> 的"不等宽"版本：那个函数按
+    /// <c>x / cellWidth</c> 取整，前提是所有格子同宽。分隔线只有 7px，
+    /// 用除法算出来的槽位会整体右偏，用户拖过第一根线之后就开始落错位置。
+    /// 阈值仍然是"走过两个格子的正中间才换位"（最近中心），手感与之前一致。
+    /// 格子数量很少（横条最多摆十几个），线性扫一遍的开销可以忽略。
+    /// </summary>
+    private int SlotAt(double x)
+    {
+        int n = _slotLeft.Count;
+        if (n <= 1) return 0;
+
+        int best = 0;
+        double bestDist = double.MaxValue;
+        for (int i = 0; i < n; i++)
+        {
+            double center = _slotLeft[i] + _slotWidth[i] / 2;
+            double d = Math.Abs(x - center);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>视觉第 <paramref name="visualIndex"/> 格现在应该落在第几格（考虑让位）。</summary>
+    private int SlotOf(int visualIndex)    {
         if (!_dragging) return visualIndex;
         if (visualIndex == _pressIndex) return _dragSlot;
 
@@ -860,6 +1128,12 @@ public partial class SelectionBarWindow : Window, IBarSurface
     {
         try
         {
+            /* 分隔线不是可执行条目：点它什么都不该发生（它只负责分组）。
+             * 必须在这里拦住，而不是等 BarExecutor 那层 —— 否则按 Shift 点一下
+             * 就会把它算进"本轮并行"里，然后执行时多出一次失败调用。
+             * 拖动排序不走这里（那条路是 CommitDrag），所以拖动不受影响。 */
+            if (BarCatalog.IsSeparator(item)) return;
+
             if (ShiftDown())
             {
                 if (!_selection.Toggle(item.Name))
@@ -1190,8 +1464,13 @@ public partial class SelectionBarWindow : Window, IBarSurface
     /// <summary>磨砂层的着色。用 0xAARRGGBB —— 与底板同一个色相，但更淡。</summary>
     private uint TintArgb()
     {
-        /* 0x1E1F22 的深灰，alpha 跟着设置走但压低一档：
-         * 磨砂层自己也会暗一点，两层叠起来才不至于发黑。 */
+        /* 玻璃染色：基色跟主题走，alpha 跟着设置走但压低一档
+         * （磨砂层自己也会暗一点，两层叠起来才不至于发黑）。
+         *
+         * 浅色主题必须用**白雾**：以前不管主题都是 0x1E1F22 深灰，
+         * 叠在白色底板上就是一层灰膜，字看着发脏。Qbar 那边早就这么分了
+         * （见 ResolveGlassLook 的浅色/深色两支），这里是补上同一件事。 */
+        uint baseRgb = Theme.ThemeManager.IsDark ? 0x1E1F22u : 0xFFFFFFu;
         int a = Math.Clamp((int)(_settings.Alpha * 0.7), 20, 90);
 
         /* ★ 乘上当前的可见度：磨砂层是**原生合成器贴上去的**，不在这棵 WPF 视觉树里，
@@ -1199,7 +1478,7 @@ public partial class SelectionBarWindow : Window, IBarSurface
          * 45% 时，图标淡了、底下那块磨砂玻璃仍然实打实 —— 看起来像一层糊在中间的脏膜。 */
         double vis = Math.Clamp(Root?.Opacity ?? 1.0, 0.10, 1.0);
         a = Math.Clamp((int)(a * vis), 8, 90);
-        return (uint)((a << 24) | 0x1E1F22);
+        return (uint)((a << 24) | baseRgb);
     }
 
     private void PumpGlass()

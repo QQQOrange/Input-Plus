@@ -188,6 +188,119 @@ public static partial class SelfTest
     }
 
     /// <summary>
+    /// v1.8.15：横条里的**用户自定义分隔线**（Quick Achieve 的 <c>|</c>）。
+    ///
+    /// 这一组钉的是三件最容易"做了但没用"的事：
+    ///   ① 哨兵能被认出来（否则横条上根本不画）；
+    ///   ② 它**不是可执行条目**（点它不该去开网页，也不该进 Shift 批量）；
+    ///   ③ 保存时不丢（设置页是按引擎目录重建列表的，分隔线不在那份目录里）。
+    /// 第 ③ 条是最隐蔽的：功能全对，但用户改一次透明度，分组线就消失了。
+    /// </summary>
+    private static void TestBarSeparator()
+    {
+        /* ① 认得出来 */
+        BarEngineItem? sep = BarCatalog.Find("|");
+        Check("分隔线：按 `|` 能查到", sep != null);
+        Check("分隔线：kind 是 sep", sep != null && sep.Kind == "sep",
+            "实际 " + (sep?.Kind ?? "(null)"));
+        Check("分隔线：IsSeparator 认它", BarCatalog.IsSeparator(sep));
+        Check("分隔线：IsSeparatorName 认它", BarCatalog.IsSeparatorName("|"));
+        Check("分隔线：普通引擎名不算分隔线", !BarCatalog.IsSeparatorName("百度"));
+        Check("分隔线：null 不算分隔线", !BarCatalog.IsSeparatorName(null));
+
+        /* ② 不画图标（画了就会顶掉窗口自己画的那根线） */
+        Check("分隔线：没有图标", BarCatalog.IconFor(sep!, 28) == null);
+
+        /* ③ Resolve 按顺序保留，且不吞掉邻居 */
+        List<BarEngineItem> resolved = BarCatalog.Resolve(new[] { "文字识别", "|", "翻译" });
+        CheckEqual("分隔线：Resolve 三项都在", resolved.Count, 3);
+        Check("分隔线：Resolve 中间那项是分隔线",
+            resolved.Count == 3 && BarCatalog.IsSeparator(resolved[1]));
+        Check("分隔线：Resolve 之后邻居没乱",
+            resolved.Count == 3 && resolved[0].Name == "文字识别" && resolved[2].Name == "翻译");
+
+        /* ④ 不可执行：点了不该打开任何东西。
+         * 传真文字进去，确保"被当搜索类执行"那条路也走不通。 */
+        Check("分隔线：执行它一定返回 false", !BarExecutor.Execute(sep!, "测试文字"));
+
+        /* ⑤ 保存时保住位置 —— 设置页只勾了引擎，分隔线要从旧列表搬回来。 */
+        var before = new List<string> { "A", "B", "|", "C", "D" };
+        List<string> merged = BarCatalog.MergeKeepingSeparators(new[] { "A", "B", "C", "D" }, before);
+        CheckEqual("分隔线：全选时位置不变", string.Join(",", merged), "A,B,|,C,D");
+
+        /* 用户取消勾选 A：分隔线仍应紧跟在 B 后面（它原本的邻居），
+         * 而不是因为"少了一个"就漂到最前面 —— 这是按"已落位条目数"定位的意义。 */
+        merged = BarCatalog.MergeKeepingSeparators(new[] { "B", "C", "D" }, before);
+        CheckEqual("分隔线：取消前一项勾选后仍跟着原邻居", string.Join(",", merged), "B,|,C,D");
+
+        /* 首位的分隔线（用户就想让横条以一个分组起点开头） */
+        merged = BarCatalog.MergeKeepingSeparators(new[] { "A", "B" }, new List<string> { "|", "A", "B" });
+        CheckEqual("分隔线：在首位时也保住", string.Join(",", merged), "|,A,B");
+
+        /* 没有旧列表（第一次保存）→ 原样返回，不许凭空塞一根线进去 */
+        merged = BarCatalog.MergeKeepingSeparators(new[] { "A", "B" }, null);
+        CheckEqual("分隔线：没有旧列表时不无中生有", string.Join(",", merged), "A,B");
+    }
+
+    /// <summary>
+    /// v1.8.15：老配置「select + 主动取词关着」的一次性升级。
+    ///
+    /// 这不是"某个开关坏了"，而是**升级路径上的一个空洞**：出厂值改成了 active，
+    /// 可已经存在的 settings.json 不会跟着改。用户升级完看到的仍是
+    /// "先按 Ctrl+C 再点左键"，而设置页上一切正常 —— 于是他的结论是
+    /// "划词搜索根本没生效"（现场取证撞到的正是这一例）。
+    ///
+    /// 这几条钉的是**边界**，不是"能不能改"：迁移只许动那对自相矛盾的组合，
+    /// 用户真实的 select 选择一个字都不许碰。
+    /// </summary>
+    private static void TestBarTriggerModeMigration()
+    {
+        /* ① 现场那一例：select + 主动取词关着 + 从没迁移过 → 变成「松手即弹」。 */
+        var legacy = new AppSettings
+        {
+            Bar = new BarSettings { TriggerMode = "select", ActiveCapture = false },
+        };
+        SettingsStore.MigrateBarTriggerModeForTest(legacy);
+        CheckEqual("老配置 select → 升级为 active", legacy.Bar.TriggerMode, "active");
+        Check("老配置没开主动取词的 → 升级后打开", legacy.Bar.ActiveCapture);
+        Check("迁移后打上标记（只做一次）", legacy.Bar.TriggerModeMigrated);
+
+        /* ② 幂等：已经迁过的配置再跑一遍不许改动任何东西。
+         * 用户迁移完又主动改回 select 时，靠的就是这个标记 —— 否则每次启动都改回 active。 */
+        var again = new AppSettings
+        {
+            Bar = new BarSettings { TriggerMode = "select", ActiveCapture = false, TriggerModeMigrated = true },
+        };
+        SettingsStore.MigrateBarTriggerModeForTest(again);
+        CheckEqual("已迁移过的配置：用户手改回 select 要保留", again.Bar.TriggerMode, "select");
+        Check("已迁移过的配置：主动取词开关保持关着", !again.Bar.ActiveCapture);
+
+        /* ③ 用户明确选了 select **并且**自己打开了主动取词 → 尊重，不动触发方式。
+         * 这一对在语义上不矛盾（他可能只是想留着主动取词给别的入口用）。 */
+        var chosen = new AppSettings
+        {
+            Bar = new BarSettings { TriggerMode = "select", ActiveCapture = true },
+        };
+        SettingsStore.MigrateBarTriggerModeForTest(chosen);
+        CheckEqual("用户开着主动取词时选了 select：不覆盖", chosen.Bar.TriggerMode, "select");
+
+        /* ④ 其它三种模式一个都不碰（ctrl / hotkey / active 都是有效选择）。 */
+        foreach (string mode in new[] { "active", "ctrl", "hotkey" })
+        {
+            var keep = new AppSettings { Bar = new BarSettings { TriggerMode = mode, ActiveCapture = false } };
+            SettingsStore.MigrateBarTriggerModeForTest(keep);
+            CheckEqual("模式 " + mode + " 不被迁移改动", keep.Bar.TriggerMode, mode);
+            Check("模式 " + mode + " 的主动取词开关不被迁移改动", !keep.Bar.ActiveCapture);
+        }
+
+        /* ⑤ 出厂：标记是 false，第一次启动才会真的检查一遍。 */
+        Check("出厂：迁移标记是关的", !new BarSettings().TriggerModeMigrated);
+        /* ⑥ 拷贝要带上标记 —— 漏了它，设置页「取消」之后下次启动会重新迁一遍。 */
+        var src = new BarSettings { TriggerMode = "select", ActiveCapture = false, TriggerModeMigrated = true };
+        Check("Clone 带上了迁移标记", src.Clone().TriggerModeMigrated);
+    }
+
+    /// <summary>
     /// 出厂默认值必须"装上就能用"。
     ///
     /// 这几条是**产品契约**而不是实现细节：v1.8.7 以及更早的版本默认

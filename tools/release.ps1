@@ -202,7 +202,10 @@ foreach ($shape in $allShapes) {
 
 # ---- 哈希清单：每行 "哈希 文件名"，Windows 的 certutil 与大多校验工具都认 ----
 $sumsPath = Join-Path $outDir 'SHA256SUMS.txt'
-$sumLines = $manifestShapes | Sort-Object asset | ForEach-Object { '{0}  {1}' -f $_.sha256, $_.asset }
+# 必须外套 @()：构建全失败时 $manifestShapes 是空数组，管道输出会变成 $null，
+# 而 WriteAllLines 的 contents 不接受 null —— 那会把"发布失败（退出码 1）"这个真正的
+# 原因盖成一句 ArgumentNullException，排查时完全指错方向（v1.8.15 就踩过）。
+$sumLines = @($manifestShapes | Sort-Object asset | ForEach-Object { '{0}  {1}' -f $_.sha256, $_.asset })
 [System.IO.File]::WriteAllLines($sumsPath, $sumLines, (New-Object System.Text.UTF8Encoding($false)))
 
 # ---- manifest.json：CI / 上传脚本据此核对，不用再数文件 ----

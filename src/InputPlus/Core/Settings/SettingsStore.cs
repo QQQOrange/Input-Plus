@@ -307,7 +307,7 @@ public static class SettingsStore
 
                 Normalize(s);
                 bool migrated = MigrateBuiltinEngines(s) | MigrateBuiltinWebAndRun(s)
-                                | MigrateSendKeysToCustomKey(s);
+                                | MigrateSendKeysToCustomKey(s) | MigrateBarTriggerMode(s);
 
                 /* 这份配置来自**更新的版本**：本程序不认识的字段在反序列化时已经丢了，
                  * 再自动 Save 一次就等于把新版配置整份降级覆盖（换回新版本也读不回来）。
@@ -825,6 +825,7 @@ public static class SettingsStore
             MigrateBuiltinEngines(candidate);
             MigrateBuiltinWebAndRun(candidate);
             MigrateSendKeysToCustomKey(candidate);
+            MigrateBarTriggerMode(candidate);
             settings = candidate;
             return true;
         }
@@ -1023,6 +1024,48 @@ public static class SettingsStore
 
     /// <summary>供自检调用的迁移入口（与启动时走同一条逻辑）。</summary>
     internal static bool MigrateBuiltinWebAndRunForTest(AppSettings s) => MigrateBuiltinWebAndRun(s);
+
+    /// <summary>供自检调用的迁移入口（与启动时走同一条逻辑）。</summary>
+    internal static bool MigrateBarTriggerModeForTest(AppSettings s) => MigrateBarTriggerMode(s);
+
+    /// <summary>
+    /// v1.8.15：把「select + 主动取词关着」这个自相矛盾的老配置升成「选中松手即弹」。
+    ///
+    /// 现场：用户报"划词搜索根本没生效 / 横条根本不出现"，而
+    /// <c>--settings-dump</c> 读出来的是 <c>TriggerMode=select</c> + <c>ActiveCapture=False</c>。
+    /// 那个组合的实际含义是"先自己按一次 Ctrl+C，再点左键才弹"——
+    /// 用户选了段文字直接松手，什么都不会发生，而且设置页上看起来是对的。
+    ///
+    /// 来源是 v1.8.7 及更早的出厂值（<c>Enabled=false</c> + <c>select</c>）：
+    /// 后来的版本把默认值改成了 <c>active</c>，但**已存在的 settings.json 不会被改写**。
+    /// 这跟 <see cref="BarSettings"/> 里那句"默认给 select 等于装了、开了、还是没反应"
+    /// 说的是同一件事，只是它发生在"升级"而不是"新装"上。
+    ///
+    /// 边界（刻意收得很窄）：
+    ///   · 只在 <see cref="BarSettings.TriggerModeMigrated"/> 还是 false 时做一次；
+    ///   · 只动 <c>select</c> **且** <c>ActiveCapture == false</c> 的那一对 ——
+    ///     select 压根不看主动取词开关，关着它没有任何作用，只可能是历史遗留；
+    ///   · 用户明确选了 select 又**打开**主动取词的，一律不动（那是真实选择）。
+    /// </summary>
+    private static bool MigrateBarTriggerMode(AppSettings s)
+    {
+        Core.Bar.BarSettings bar = s.Bar;
+        if (bar == null) return false;
+        if (bar.TriggerModeMigrated) return false;
+
+        bar.TriggerModeMigrated = true;
+
+        if (!string.Equals(bar.TriggerMode ?? "", "select", StringComparison.OrdinalIgnoreCase))
+            return true;                        /* 只打了标记，也要落盘（免得下次再判） */
+
+        if (bar.ActiveCapture) return true;     /* 用户自己打开了主动取词：尊重 */
+
+        bar.TriggerMode = "active";
+        bar.ActiveCapture = true;
+        CoreLog.Info("划词横条：老配置是「复制过再点左键」且没开主动取词（等于永远不会弹），"
+                     + "已升级为「选中松手即弹」，与 Quick Achieve 一致");
+        return true;
+    }
 
     /// <summary>
     /// 把新增的内置搜索引擎补进用户已有设置。
