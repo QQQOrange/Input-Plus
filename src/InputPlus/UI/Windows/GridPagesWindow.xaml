@@ -37,11 +37,11 @@
 
         <StackPanel Grid.Row="0" Margin="0,0,0,12">
             <TextBlock Text="{x:Static bar:BarStrings.GridPagesTitle}"
-                       FontSize="18"
+                       FontSize="{DynamicResource Size.PageTitle}"
                        FontWeight="SemiBold"
                        Foreground="{DynamicResource Brush.TextPrimary}" />
             <TextBlock Text="{x:Static bar:BarStrings.GridPagesSubtitle}"
-                       FontSize="12"
+                       FontSize="{DynamicResource Size.BodySmall}"
                        Margin="0,4,0,0"
                        TextWrapping="Wrap"
                        Foreground="{DynamicResource Brush.TextSecondary}" />
@@ -111,7 +111,7 @@
                         </Grid>
 
                         <TextBlock x:Name="PageMessage"
-                                   FontSize="12"
+                                   FontSize="{DynamicResource Size.BodySmall}"
                                    Margin="0,8,0,0"
                                    TextWrapping="Wrap"
                                    Foreground="{DynamicResource Brush.TextTertiary}" />
@@ -150,7 +150,7 @@
                                        Text="{x:Static bar:BarStrings.GridPageLabel}"
                                        VerticalAlignment="Center"
                                        Margin="10,0,8,0"
-                                       FontSize="12"
+                                       FontSize="{DynamicResource Size.BodySmall}"
                                        Foreground="{DynamicResource Brush.TextSecondary}" />
 
                             <ComboBox x:Name="BindPageBox"
@@ -186,7 +186,7 @@
                         </ListBox>
 
                         <TextBlock x:Name="RuleMessage"
-                                   FontSize="12"
+                                   FontSize="{DynamicResource Size.BodySmall}"
                                    Margin="0,8,0,0"
                                    TextWrapping="Wrap"
                                    Foreground="{DynamicResource Brush.TextTertiary}" />

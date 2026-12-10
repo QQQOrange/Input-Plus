@@ -72,12 +72,25 @@ public static class RenderTools
     /// <summary>
     /// 网格页窗（<see cref="Windows.BarGridWindow"/>）单独出一张图。
     ///
-    /// 这一屏是 v1.8.12「网格页各自配内容」的**主界面**：顶部多出来的页选择器
-    /// 只在建过页之后出现，而它是不是真的出现、有没有把分类下拉挤歪，
-    /// 只有出图能看见。同样不在 <c>--render</c> 的页面清单里。
+    /// 这一屏是 v1.8.16「更多引擎」面板的主界面：无边框圆角、四行结构（头 32 / 筛 24 /
+    /// 身 400 / 尾 22）、一屏四列的引擎格子。它不在 <c>--render</c> 的页面清单里，
+    /// 而且它的内容全是运行时造出来的数据 —— 出图是唯一能一次看全"结构对不对、
+    /// 格子排了几列、三种角标有没有都出现"的手段。
+    ///
+    /// <c>INPUTPLUS_PANEL_TAB=grid|pages</c> 指定出图页签：
+    /// 「我的页」只在 <c>GridPages</c> 非空时存在，所以两份配置各拍一张才验得到页签条。
     /// </summary>
     public static int RunBarGrid(AppHost host, string outPath)
     {
+        /* 深浅色两张图必须是**同一个窗口在同一种结构下的两种配色**，所以主题也在这里切
+         * （与 `--render` 同一个环境变量，口径一致）。只改这一轮进程里的主题，不写盘。 */
+        try
+        {
+            string? theme = Environment.GetEnvironmentVariable("INPUTPLUS_RENDER_THEME");
+            if (!string.IsNullOrWhiteSpace(theme)) Theme.ThemeManager.Apply(Theme.ThemeManager.Parse(theme!));
+        }
+        catch (Exception ex) { CoreLog.Warn("bar-grid-shot：切换主题失败：" + ex.Message); }
+
         Core.Bar.BarSettings? display = null;
 
         /* 与 --grid-pages-shot 同一套样例（INPUTPLUS_GRID_SAMPLE=1）：
@@ -110,7 +123,7 @@ public static class RenderTools
             win.Show();
             Pump(500);
             Save(win, outPath);
-            CoreLog.Info("bar-grid-shot: 已保存 " + outPath + " / " + win.DescribePages());
+            CoreLog.Info("bar-grid-shot: 已保存 " + outPath + " / " + win.DescribePanel());
             win.Close();
             return 0;
         }

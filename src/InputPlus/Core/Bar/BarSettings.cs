@@ -264,6 +264,31 @@ public sealed class BarSettings
     /// </summary>
     public string Position { get; set; } = "below";
 
+    /* ── 「更多引擎」面板的尺寸记忆（v1.8.16，PRD P1-1）──
+     *
+     * ⚠ 这一对字段用的是 **0 = 没设过**，而不是"出厂 560×532"。
+     *
+     * 理由是本项目一个已知坑：`settings.json` 一旦已经存在，**新加的字段不会
+     * 被回写默认值**（JSON 里没有这个键，反序列化出来就是字段初始化器的值）。
+     * 如果这里写成 `= 560`，老用户第一次因为别的原因触发保存，文件里就会突然
+     * 冒出 `"panelWidth": 560` —— 看起来无害，但它把"我从没拖过面板"这件事
+     * 永久固化了，将来我们改默认宽度也带不动这批用户。
+     *
+     * 所以：默认 0 = "没设过"，读取侧 `w <= 0 ? BarTokens.Panel.DefaultWidth : w`
+     * 现算默认值；<see cref="EnsureDefaults"/> **只在非 0 时**夹取，绝不把默认值写回去。
+     */
+
+    /// <summary>
+    /// 面板宽（DIP）。0 = 没设过 → 用 <see cref="BarTokens.Panel.DefaultWidth"/>。
+    /// **不写回默认值**（见上面那段注释）。
+    /// </summary>
+    public int PanelWidth { get; set; } = 0;
+
+    /// <summary>
+    /// 面板高（DIP）。0 = 没设过 → 用 <see cref="BarTokens.Panel.DefaultHeight"/>。
+    /// </summary>
+    public int PanelHeight { get; set; } = 0;
+
     /* ── 右下角「已使用：功能 · 软件」提示（v1.9.0，对齐 Quick Achieve 的
      *    s-notifyFeature / s-notifySeconds）──
      *
@@ -461,6 +486,13 @@ public sealed class BarSettings
 
         if (Position is not ("below" or "above")) Position = "below";
 
+        /* 面板尺寸记忆（v1.8.16）。**只夹非 0** —— 0 是"没设过"这个语义本身，
+         * 把它夹成 560 就等于替用户做了决定，而且会写进他的配置文件。
+         * 上界 4000 是"两块 4K 屏拼起来也到不了"的防御值：手改 json 塞个
+         * int.MaxValue 进来会让窗口创建时抛"尺寸超出范围"。 */
+        if (PanelWidth != 0) PanelWidth = System.Math.Clamp(PanelWidth, (int)BarTokens.Panel.MinWidth, 4000);
+        if (PanelHeight != 0) PanelHeight = System.Math.Clamp(PanelHeight, (int)BarTokens.Panel.MinHeight, 4000);
+
         /* 提示时长：1~15 秒。0 与前一条不同 —— "停留 0 秒"的提示等于不提示，
          * 那不是用户想要的（想关掉有 NotifyFeature 这个开关），所以 <= 0 按出厂 3 秒。
          * 上界 15 与 Quick Achieve 的滑块一致：再长就会盖住右下角的托盘图标。 */
@@ -576,6 +608,10 @@ public sealed class BarSettings
             Animations = Animations,
             Shadow = Shadow,
             Position = Position,
+            /* v1.8.16 面板尺寸记忆。这条兜底路径只在 JSON 往返失败时走 ——
+             * 漏一行的症状是"拖过面板大小、点一次取消，尺寸回退了"。 */
+            PanelWidth = PanelWidth,
+            PanelHeight = PanelHeight,
             /* 字典也必须**深拷**：浅拷会让"取消"之后编辑器里改过的覆盖表
              * 还留在活对象上（和三个 List 是同一个坑）。 */
             IconOverrides = new Dictionary<string, string>(System.StringComparer.Ordinal),

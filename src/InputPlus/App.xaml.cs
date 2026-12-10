@@ -1220,6 +1220,26 @@ public partial class App : Application
             return;
         }
 
+        /* --panel-bench [次数]：「更多引擎」面板的性能基准（v1.8.16 / PRD P0-8）。
+         *
+         * 四条验收线（首屏 ≤200ms / 换类 ≤100ms / 每字符 ≤60ms / 内存 ≤30MB）
+         * 如果没有一条可复现的命令，它们就只是一次性的人工印象，下个版本悄悄退回去
+         * 没人知道。次数默认 12（p95 需要足够样本；少于 10 时会被抬到 10）。 */
+        int panelBenchIndex = Array.FindIndex(e.Args,
+            a => a.Equals("--panel-bench", StringComparison.OrdinalIgnoreCase));
+        if (panelBenchIndex >= 0)
+        {
+            int benchRounds = 12;
+            if (panelBenchIndex + 1 < e.Args.Length)
+            {
+                /* 次数解析失败就用默认值，不报错退出 —— 这个开关的用途是"看到数字"，
+                 * 手滑多打一个字符不该让人拿不到数字。 */
+                if (int.TryParse(e.Args[panelBenchIndex + 1], out int parsed) && parsed > 0) benchRounds = parsed;
+            }
+            Environment.Exit(UI.BarPanelBench.Run(Host, benchRounds));
+            return;
+        }
+
         /* --region-adjust-shot "输出.png"：把框选窗的「可调整」阶段渲染成 PNG。
          * 那一屏只有真去框一次才看得见，验收机器上截屏又被安全策略挡掉，
          * 不给出图开关就只能靠肉眼试（手柄位置、动作条会不会压住选区）。 */

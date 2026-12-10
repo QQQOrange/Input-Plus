@@ -28,7 +28,7 @@
     -->
     <Grid>
         <Border x:Name="Root"
-                CornerRadius="16"
+                CornerRadius="{DynamicResource Radius.BarFrame}"
                 BorderThickness="0"
                 Padding="7,5,7,5"
                 BorderBrush="{DynamicResource Brush.OverlayBorder}"
@@ -67,7 +67,7 @@
                     悬停提示走自己的 Popup（见 TipPopup），不用系统 ToolTip。
                 -->
                 <Border x:Name="GridCell"
-                        CornerRadius="8"
+                        CornerRadius="{DynamicResource Radius.Cell}"
                         Background="Transparent"
                         Cursor="Hand">
                     <TextBlock x:Name="GridGlyphText"
@@ -91,14 +91,14 @@
                Placement="Bottom"
                PlacementTarget="{Binding ElementName=Root}"
                PopupAnimation="None">
-            <Border CornerRadius="6"
+            <Border CornerRadius="{DynamicResource Radius.PopupTip}"
                     Padding="8,4"
                     Margin="0,4,0,0"
                     Background="{DynamicResource Brush.OverlayCard}"
                     BorderBrush="{DynamicResource Brush.OverlayBorder}"
                     BorderThickness="1">
                 <TextBlock x:Name="TipText"
-                           FontSize="12"
+                           FontSize="{DynamicResource Size.BodySmall}"
                            Foreground="{DynamicResource Brush.OverlayText}" />
             </Border>
         </Popup>
@@ -114,7 +114,7 @@
                Placement="Bottom"
                PlacementTarget="{Binding ElementName=Root}"
                PopupAnimation="None">
-            <Border CornerRadius="8"
+            <Border CornerRadius="{DynamicResource Radius.Cell}"
                     Padding="4"
                     Margin="0,4,0,0"
                     Background="{DynamicResource Brush.OverlayCard}"

@@ -123,8 +123,15 @@ public partial class SelectionBarWindow : Window, IBarSurface
     /// <summary>Shift 选中集合（收起时清空）。</summary>
     private readonly BarSelection _selection = new();
 
-    /// <summary>网格页开着的时候横条不许自动收（见 <see cref="HoldOpen"/>）。</summary>
-    private bool _holdOpen;
+    /// <summary>
+    /// 网格页/面板开着的时候横条不许自动收（见 <see cref="HoldOpen"/>）。
+    ///
+    /// v1.8.16 起是**计数式**的：持有者有两个（面板窗口自己、以及
+    /// <c>AppHost.Windows.ShowBarGrid</c> 的异常兜底），而释放只有窗口 <c>Closed</c> 一处。
+    /// 用 <c>bool</c> 的话"多 acquire 一次"看不出来 —— 一旦将来有人多 acquire 一次
+    /// 又漏掉一次 release，横条就会永远不收起，而现场没有任何异常可看。
+    /// </summary>
+    private readonly BarHoldCounter _hold = new();
 
     /// <summary>
     /// "指针离横条多远"的巡检（200ms 一次）。
@@ -444,6 +451,10 @@ public partial class SelectionBarWindow : Window, IBarSurface
         {
             if (!IsVisible) return;
 
+            /* 面板/网格页开着时不渐隐：那一刻指针在面板上，不在横条上，200ms 巡检
+             * 会把横条按 DimAlpha 淡下去 —— 用户会以为"点开面板把横条点没了"。 */
+            if (_hold.IsHeld) return;
+
             double target = 1.0;
             int dim = Math.Clamp(_settings.DimAlpha, 10, 100);
             if (dim < 100 && !IsPointerInside())
@@ -522,8 +533,12 @@ public partial class SelectionBarWindow : Window, IBarSurface
     /// </summary>
     public void HoldOpen(bool hold)
     {
-        _holdOpen = hold;
-        if (hold) _autoHideTimer.Stop();
+        if (hold) _hold.Acquire();
+        else _hold.Release();
+
+        /* 计时器只认"现在还 held 吗"，不认"这一次是 acquire 还是 release" ——
+         * 两个持有者各来一次时，第一次 release 之后条还不能自己收回去。 */
+        if (_hold.IsHeld) _autoHideTimer.Stop();
         else RestartAutoHide();
     }
 
@@ -1181,7 +1196,7 @@ public partial class SelectionBarWindow : Window, IBarSurface
     private void RestartAutoHide()
     {
         _autoHideTimer.Stop();
-        if (_holdOpen) return;
+        if (_hold.IsHeld) return;
 
         /* 0 是**合法的"别自动收"**，不是"没配置" —— 所以不能写成 `<= 0 ? 默认值 : 原值`。
          * 用户把滑块拉到 0 是明确表达"我要它一直挂着，我自己点掉"。 */
@@ -1223,7 +1238,7 @@ public partial class SelectionBarWindow : Window, IBarSurface
     {
         try
         {
-            if (!IsVisible || _holdOpen || _dragging) return;
+            if (!IsVisible || _hold.IsHeld || _dragging) return;
 
             int px = _settings.AwayHidePx;
             if (px <= 0) return;
@@ -1282,13 +1297,12 @@ public partial class SelectionBarWindow : Window, IBarSurface
     private void ShowRecent()
     {
         RecentHost.Children.Clear();
-        var items = new List<BarEngineItem>();
-        foreach (string name in _settings.Recent)
-        {
-            var found = BarCatalog.Find(name);
-            if (found != null) items.Add(found);
-            if (items.Count >= Math.Clamp(_settings.RecentMax, 1, 20)) break;
-        }
+
+        /* 与面板「最近使用」栏**共用同一段投影**（`BarRecent.For`）：跳过分隔线、
+         * 跳过已删引擎名、截到 RecentMax。两处各写一遍的话，下次改一处就分叉，
+         * 而分叉的表象是"面板里第一个是百度，右键里第一个是 Google" —— 用户
+         * 看不出谁错了，只知道这东西不可信（PRD P0-4 的"同一份数据"）。 */
+        var items = BarRecent.For(_settings);
 
         if (items.Count == 0)
         {

@@ -2,172 +2,425 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:bar="clr-namespace:InputPlus.Core.Bar"
-        Title="{x:Static bar:BarStrings.GridTitle}"
-        Width="760"
-        Height="560"
-        MinWidth="520"
-        MinHeight="380"
-        WindowStartupLocation="CenterScreen"
+        xmlns:controls="clr-namespace:InputPlus.UI.Controls"
+        xmlns:local="clr-namespace:InputPlus.UI.Windows"
+        Title="{x:Static bar:BarStrings.PanelTabAll}"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        SizeToContent="Manual"
         ShowInTaskbar="False"
-        Background="{DynamicResource Brush.Background}"
         FontFamily="{DynamicResource Font.Ui}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True">
-
     <!--
-        网格页的定位：**普通激活窗口**（可以选中文字、可以滚轮、可以被 Alt+Tab 找到），
-        和横条正好相反 —— 横条是 NOACTIVATE 的浮条，这里是一个用户要待一会儿的窗口。
+        「更多引擎」面板（v1.8.16，按 Quick Achieve 的方式重做）。
 
-        为什么最后用的是「竖向 ListBox」而不是真正的网格：
-        777 条一次性建视觉对象会卡 300ms 以上（用户看到的是"点了 ≡ 卡一下"）。
-        虚拟化只有 VirtualizingStackPanel 是真货，WrapPanel 不虚拟化；
-        为了网格自己手写一个 VirtualizingPanel 的代价，远大于"多滚两下鼠标"。
-        40px 图标 + 名字，一屏 10 条，找东西靠搜索框比靠眼睛快。
+        结构只有四行，和 QA 一样：
+
+          Head   32  搜索框 / 页签 / 二维码 / 关闭
+          Filter 24  四颗大类胶囊（全部 / 网页 / 软件 / 快捷键）
+          Body   *   虚拟化的"行块"列表（一行 ≤4 颗格子）/ 「我的页」竖列表 / 空态
+          Foot   22  统计 + 操作提示
+
+        ## 三条必须守住的几何约束
+
+        ① **窗口本体不带任何 transform**。`PanelRoot` 上的圆角就是唯一圆角来源；
+           入场位移挂在 Head / Body / Foot 三段**各自的** TranslateTransform 上。
+           QA 的教训：本体带 transform 时量 `getBoundingClientRect` 会量到中间态被裁边，
+           我们这边对应的症状是"窗口第一帧比内容小一圈"。
+
+        ② `AllowsTransparency="True"` + `Background="Transparent"`，与横条同一套。
+           关掉它窗口矩形就是方的，12 圆角外会露出底色（Win10 没有 DWM 圆角兜底）。
+
+        ③ `SizeToContent="Manual"`，尺寸来自令牌 + <see cref="BarSettings.PanelWidth"/> 记忆值。
+           不量内容 —— 量内容就又会踩 ① 那个坑。
+
+        本文件在 tools/check-bar-tokens.ps1 的「整文件」档里：
+        `FontSize="数字"` / `#RRGGBB` / `CornerRadius="数字"` 必须为 0。
     -->
-    <Grid Margin="14">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
+    <Window.Resources>
+        <!-- 页签段与大类胶囊共用的一套"小胶囊按钮"：
+             只有底色/描边/字色三样会变，选中与悬停都靠 external 设置 + 模板触发器。 -->
+        <Style x:Key="Panel.ChipButton" TargetType="Button">
+            <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />
+            <Setter Property="FontSize" Value="{DynamicResource Size.Caption}" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.OverlayTextSecondary}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <!-- 不进 Tab 序：面板的键盘主线是搜索框，多十几个 Tab 停靠点只会碍事。 -->
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{DynamicResource Radius.Pill}"
+                                Padding="{TemplateBinding Padding}"
+                                SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background"
+                                        Value="{DynamicResource Brush.OverlayRowHover}" />
+                            </Trigger>
+                            <!-- 按下：四块表面共用同一个 Brush.OverlayRowActive（P1-3）。 -->
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background"
+                                        Value="{DynamicResource Brush.OverlayRowActive}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-        <!-- 页切换（v1.8.12）：只在建过页之后出现。
-             没建页的用户看到的还是原来那块——不给他们多一个看不懂的下拉框。 -->
-        <StackPanel x:Name="PageBar"
-                    Grid.Row="0"
-                    Orientation="Horizontal"
-                    Margin="0,0,0,8"
-                    Visibility="Collapsed">
-            <TextBlock Text="{x:Static bar:BarStrings.GridPageLabel}"
-                       FontSize="12"
-                       VerticalAlignment="Center"
-                       Margin="0,0,8,0"
-                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-            <ComboBox x:Name="PageBox"
-                      Width="180"
-                      Height="26"
-                      VerticalContentAlignment="Center"
-                      SelectionChanged="OnPageChanged" />
-            <TextBlock x:Name="PageHint"
-                       FontSize="11"
-                       Margin="10,0,0,0"
-                       VerticalAlignment="Center"
-                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-        </StackPanel>
+        <Style x:Key="Panel.TabButton" TargetType="Button" BasedOn="{StaticResource Panel.ChipButton}">
+            <Setter Property="Height" Value="26" />
+        </Style>
 
-        <!-- 顶栏：分类 + 搜索 + 二维码 + 关闭 -->
-        <Grid Grid.Row="1" Margin="0,0,0,10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
+        <Style x:Key="Panel.PillButton" TargetType="Button" BasedOn="{StaticResource Panel.ChipButton}">
+            <Setter Property="Height" Value="{DynamicResource Bar.Pill.Height}" />
+        </Style>
 
-            <ComboBox x:Name="CategoryBox"
-                      Grid.Column="0"
-                      Width="170"
-                      Height="28"
-                      VerticalContentAlignment="Center"
-                      SelectionChanged="OnCategoryChanged" />
+        <!-- 列表容器：只要"能滚 + 能点"，不要选中高亮、不要边框。
+             默认 ListBoxItem 会画系统蓝选中块，而这里每一行是一排格子 ——
+             一进去就有一行蓝底，用户会以为那排格子被选中了。 -->
+        <Style x:Key="Panel.BlockItem" TargetType="ListBoxItem">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <ContentPresenter />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-            <TextBox x:Name="SearchBox"
-                     Grid.Column="1"
-                     Height="28"
-                     Margin="10,0,10,0"
-                     Padding="6,4"
-                     VerticalContentAlignment="Center"
-                     TextChanged="OnSearchChanged" />
+        <!-- 分组标题（分类名 / 「动作」）。无字距：WPF TextBlock 没有 letter-spacing，
+             11px 下 0.06em 只有 0.66px，强行做要拆字符排版，成本远大于收益。 -->
+        <DataTemplate DataType="{x:Type local:PanelTitleBlock}">
+            <TextBlock Text="{Binding Text}"
+                       FontSize="{DynamicResource Size.Caption}"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource Brush.OverlayTextTertiary}"
+                       Margin="9,2,6,4" />
+        </DataTemplate>
 
-            <!-- 二维码（v1.8.0）：对"当前这段文字"做二次处理，不是第 4 个动作格。
-                 来源优先取进来时带的选中文字，没有选中时退到搜索框里的字（见 OnQr）。 -->
-            <Button x:Name="QrButton"
-                    Grid.Column="2"
-                    Width="70"
-                    Height="28"
-                    Margin="0,0,10,0"
-                    Content="二维码"
-                    IsEnabled="False"
-                    ToolTip="把当前文字生成二维码（没有选中文字时用搜索框里的字）"
-                    Click="OnQr" />
+        <!-- 一行格子。列数由列宽算出来（PanelChunker.ColumnsFor），
+             绑在 ColumnCount 上 —— 窗口被拖宽之后这一行会自动变 5 列。
 
-            <Button Grid.Column="3"
-                    x:Name="CloseButton"
-                    Width="70"
-                    Height="28"
-                    Click="OnClose" />
-        </Grid>
+             为什么不是 ItemsControl + UniformGrid（v1.8.16 第三轮改的）：
+             那样每换一次筛选，12 个容器里的 48 颗 BarCellTile 都要重新构造
+             （每颗 ≈1.3ms，实测占"敲第一个字符"的 70ms/88ms）。
+             格子与筛选结果无关，就该复用 —— CellRowHost 自带进程级格子池，
+             稳态下新建 0 颗，只换 Cell 属性。行高也改由令牌固定
+             （BarTokens.Row.Height），不必量内容。 -->
+        <DataTemplate DataType="{x:Type local:PanelRowBlock}">
+            <controls:CellRowHost Cells="{Binding Cells}" Columns="{Binding ColumnCount}" />
+        </DataTemplate>
 
-        <!-- 主体：虚拟化的竖向列表 -->
-        <Border Grid.Row="2"
-                BorderThickness="1"
-                CornerRadius="8"
-                BorderBrush="{DynamicResource Brush.OverlayBorder}"
-                Background="{DynamicResource Brush.OverlayCard}">
-            <ListBox x:Name="ItemList"
-                     BorderThickness="0"
-                     Background="Transparent"
-                     HorizontalContentAlignment="Stretch"
-                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                     VirtualizingStackPanel.IsVirtualizing="True"
-                     VirtualizingStackPanel.VirtualizationMode="Recycling"
-                     ScrollViewer.CanContentScroll="True"
-                     MouseRightButtonDown="OnRowRightClick"
-                     MouseDoubleClick="OnRowDoubleClick">
-                <ListBox.ItemTemplate>
-                    <DataTemplate>
-                        <Grid Margin="2,1" Opacity="{Binding RowOpacity}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
+        <!-- 0 命中占位（P0-3：不是空白板子）。 -->
+        <DataTemplate DataType="{x:Type local:PanelEmptyBlock}">
+            <StackPanel Margin="0,40,0,0" HorizontalAlignment="Center">
+                <TextBlock Text="{Binding Title}"
+                           FontSize="{DynamicResource Size.BodySmall}"
+                           Foreground="{DynamicResource Brush.OverlayTextSecondary}"
+                           HorizontalAlignment="Center" />
+                <TextBlock Text="{Binding Hint}"
+                           FontSize="{DynamicResource Size.Caption}"
+                           Foreground="{DynamicResource Brush.OverlayTextTertiary}"
+                           Margin="0,6,0,0"
+                           HorizontalAlignment="Center" />
+            </StackPanel>
+        </DataTemplate>
+    </Window.Resources>
 
-                            <Image Grid.Column="0"
-                                   Source="{Binding Icon}"
-                                   Width="40"
-                                   Height="40"
-                                   Stretch="Uniform" />
+    <!-- 唯一圆角来源，也是唯一的底色来源。Padding 12 见 BarTokens.Panel.Padding。 -->
+    <Border x:Name="PanelRoot"
+            Background="{DynamicResource Brush.OverlayCard}"
+            BorderBrush="{DynamicResource Brush.OverlayBorder}"
+            BorderThickness="1"
+            CornerRadius="{DynamicResource Radius.Panel}"
+            Padding="12">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
 
-                            <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding Name}"
-                                           FontSize="13"
-                                           Foreground="{DynamicResource Brush.OverlayText}" />
-                                <TextBlock Text="{Binding Subtitle}"
-                                           FontSize="11"
-                                           Margin="0,2,0,0"
+            <!-- ================= [0] 头部 32 =================
+                 三段共用的入场位移各挂各的，本体不带 transform。 -->
+            <Grid x:Name="Head"
+                  Grid.Row="0"
+                  Height="{DynamicResource Bar.Cell.Height}"
+                  Margin="0,0,0,10">
+                <Grid.RenderTransform>
+                    <TranslateTransform x:Name="HeadSlide" />
+                </Grid.RenderTransform>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <Grid Grid.Column="0">
+                    <TextBox x:Name="SearchBox"
+                             Style="{StaticResource TextBox.Base}"
+                             MinWidth="140"
+                             Height="{DynamicResource Bar.Cell.Height}"
+                             Padding="12,0"
+                             TextChanged="OnSearchChanged"
+                             GotKeyboardFocus="OnSearchGotFocus"
+                             LostKeyboardFocus="OnSearchLostFocus" />
+                    <!-- 占位提示：TextBox 自己没有 Placeholder，用一块不接鼠标的
+                         TextBlock 盖在上面，文案变空时露出来。 -->
+                    <TextBlock x:Name="SearchPlaceholder"
+                               Text="{x:Static bar:BarStrings.GridSearchHint}"
+                               IsHitTestVisible="False"
+                               Margin="13,0,0,0"
+                               VerticalAlignment="Center"
+                               FontSize="{DynamicResource Size.Caption}"
+                               Foreground="{DynamicResource Brush.OverlayTextTertiary}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+
+                <!-- 页签：只在建过网格页时出现（GridPages 为空 → 老用户看到的还是原来那一屏）。 -->
+                <Border x:Name="TabStrip"
+                        Grid.Column="1"
+                        Margin="8,0,0,0"
+                        Height="26"
+                        VerticalAlignment="Center"
+                        Visibility="Collapsed"
+                        Background="{DynamicResource Brush.OverlayRowHover}"
+                        CornerRadius="{DynamicResource Radius.Pill}"
+                        Padding="2">
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="TabAllButton"
+                                Style="{StaticResource Panel.TabButton}"
+                                Content="{x:Static bar:BarStrings.PanelTabAll}"
+                                Click="OnTabAllClick" />
+                        <Button x:Name="TabPagesButton"
+                                Style="{StaticResource Panel.TabButton}"
+                                Content="{x:Static bar:BarStrings.PanelTabPages}"
+                                Click="OnTabPagesClick" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 二维码：保留既有功能（对"当前这段文字"做二次处理），不是第 5 个动作格。 -->
+                <Button x:Name="QrButton"
+                        Grid.Column="2"
+                        Width="28"
+                        Height="28"
+                        Margin="4,0,0,0"
+                        Style="{StaticResource Button.Icon}"
+                        Content="&#xE8B0;"
+                        IsEnabled="False"
+                        Click="OnQr" />
+
+                <Button x:Name="CloseButton"
+                        Grid.Column="3"
+                        Width="28"
+                        Height="28"
+                        Margin="2,0,0,0"
+                        Style="{StaticResource Button.Icon}"
+                        Content="&#xE711;"
+                        Click="OnClose" />
+            </Grid>
+
+            <!-- ================= [1] 筛子行 24 ================= -->
+            <Grid x:Name="FilterRow"
+                  Grid.Row="1"
+                  Height="{DynamicResource Bar.Pill.Height}"
+                  Margin="0,0,0,10">
+                <!-- 四颗大类胶囊在代码里建（BuildPills）：它们的选中态要能被一个
+                     状态变量统一驱动，写在 XAML 里会变成四段重复的触发器。 -->
+                <ItemsControl x:Name="PillHost" VerticalAlignment="Center">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+
+                <!-- 「我的页」那一套页选择器，位置与语义都沿用 v1.8.12：
+                     没建过页就整块藏起来。 -->
+                <StackPanel x:Name="PageBar"
+                            Orientation="Horizontal"
+                            Visibility="Collapsed"
+                            VerticalAlignment="Center">
+                    <TextBlock Text="{x:Static bar:BarStrings.GridPageLabel}"
+                               FontSize="{DynamicResource Size.Caption}"
+                               VerticalAlignment="Center"
+                               Margin="0,0,8,0"
+                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                    <ComboBox x:Name="PageBox"
+                              Width="180"
+                              Height="{DynamicResource Bar.Pill.Height}"
+                              Style="{StaticResource ComboBox.Base}"
+                              VerticalContentAlignment="Center"
+                              SelectionChanged="OnPageChanged" />
+                    <TextBlock x:Name="PageHint"
+                               FontSize="{DynamicResource Size.Caption}"
+                               Margin="10,0,0,0"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                </StackPanel>
+            </Grid>
+
+            <!-- ================= [2] 身体 ================= -->
+            <Grid x:Name="Body"
+                  Grid.Row="2"
+                  MinHeight="{x:Static bar:BarTokens+Panel.BodyMinHeight}"
+                  ClipToBounds="True">
+                <Grid.RenderTransform>
+                    <TranslateTransform x:Name="BodySlide" />
+                </Grid.RenderTransform>
+
+                <!-- 全部引擎：一行 N 颗格子当成一个 item，交给 WPF 唯一的真虚拟化
+                     VirtualizingStackPanel。视觉对象上限 = 可见行 + 缓存行 + 标题，
+                     与总行数（195）无关 —— 780 条不卡的全部原因在这里。 -->
+                <ListBox x:Name="BlockList"
+                         Background="Transparent"
+                         BorderThickness="0"
+                         Padding="0"
+                         HorizontalContentAlignment="Stretch"
+                         ItemContainerStyle="{StaticResource Panel.BlockItem}"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
+                         VirtualizingPanel.ScrollUnit="Pixel"
+                         VirtualizingPanel.CacheLength="2,2"
+                         VirtualizingPanel.CacheLengthUnit="Item"
+                         ScrollViewer.CanContentScroll="True"
+                         PreviewMouseLeftButtonUp="OnBlockLeftUp"
+                         PreviewMouseRightButtonDown="OnBlockRightDown" />
+
+                <!-- 我的页：v1.8.12 那一套竖列表原样搬过来（视觉跟着令牌走）。
+                     单击执行（v1.8.16 的行为变化，见 CHANGELOG）。 -->
+                <ListBox x:Name="ItemList"
+                         Background="Transparent"
+                         BorderThickness="0"
+                         Padding="0"
+                         Visibility="Collapsed"
+                         HorizontalContentAlignment="Stretch"
+                         ItemContainerStyle="{StaticResource Panel.BlockItem}"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
+                         ScrollViewer.CanContentScroll="True"
+                         PreviewMouseLeftButtonUp="OnRowLeftUp"
+                         PreviewMouseRightButtonDown="OnRowRightClick">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Grid Margin="2,1" Opacity="{Binding RowOpacity}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <Image Grid.Column="0"
+                                       Source="{Binding Icon}"
+                                       Width="{DynamicResource Bar.Cell.Height}"
+                                       Height="{DynamicResource Bar.Cell.Height}"
+                                       Stretch="Uniform" />
+
+                                <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Name}"
+                                               FontSize="{DynamicResource Size.BodySmall}"
+                                               Foreground="{DynamicResource Brush.OverlayText}"
+                                               TextTrimming="CharacterEllipsis"
+                                               TextWrapping="NoWrap" />
+                                    <TextBlock Text="{Binding Subtitle}"
+                                               FontSize="{DynamicResource Size.Caption}"
+                                               Margin="0,2,0,0"
+                                               Foreground="{DynamicResource Brush.OverlayTextSecondary}"
+                                               TextTrimming="CharacterEllipsis"
+                                               TextWrapping="NoWrap" />
+                                </StackPanel>
+
+                                <TextBlock Grid.Column="2"
+                                           Text="{Binding InBarMark}"
+                                           FontSize="{DynamicResource Size.Caption}"
+                                           VerticalAlignment="Center"
+                                           Margin="8,0,4,0"
                                            Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-                            </StackPanel>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Grid>
 
-                            <TextBlock Grid.Column="2"
-                                       Text="{Binding InBarMark}"
-                                       FontSize="11"
-                                       VerticalAlignment="Center"
-                                       Margin="8,0,4,0"
-                                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-                        </Grid>
-                    </DataTemplate>
-                </ListBox.ItemTemplate>
-            </ListBox>
-        </Border>
+            <!-- ================= [3] 底栏 22 ================= -->
+            <Grid x:Name="Foot"
+                  Grid.Row="3"
+                  Margin="0,9,0,0"
+                  Height="{x:Static bar:BarTokens+Panel.FootHeight}">
+                <Grid.RenderTransform>
+                    <TranslateTransform x:Name="FootSlide" />
+                </Grid.RenderTransform>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="StatusText"
+                           Grid.Column="0"
+                           FontSize="{DynamicResource Size.Caption}"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                <TextBlock x:Name="HintText"
+                           Grid.Column="1"
+                           FontSize="{DynamicResource Size.Caption}"
+                           VerticalAlignment="Center"
+                           Margin="8,0,0,0"
+                           Foreground="{DynamicResource Brush.OverlayTextTertiary}" />
+            </Grid>
 
-        <!-- 底部：统计 + 提示 -->
-        <Grid Grid.Row="3" Margin="0,8,0,0">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <TextBlock x:Name="StatusText"
-                       Grid.Column="0"
-                       FontSize="12"
-                       VerticalAlignment="Center"
-                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
-            <TextBlock Grid.Column="1"
-                       x:Name="HintText"
-                       FontSize="11"
-                       VerticalAlignment="Center"
-                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+            <!-- 自绘右下角抓手（12×12）。系统 resize 边框 + 透明窗口会抖，
+                 自己改 Width/Height 两个属性最稳，也正好是尺寸记忆要存的那两个数。 -->
+            <Border x:Name="ResizeGrip"
+                    Grid.RowSpan="4"
+                    Width="12"
+                    Height="12"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom"
+                    Background="Transparent"
+                    Cursor="SizeNWSE"
+                    PreviewMouseLeftButtonDown="OnGripDown"
+                    PreviewMouseMove="OnGripMove"
+                    PreviewMouseLeftButtonUp="OnGripUp">
+                <Path Data="M 4,12 L 12,4 M 8,12 L 12,8"
+                      Stroke="{DynamicResource Brush.OverlayTextTertiary}"
+                      StrokeThickness="1"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round" />
+            </Border>
         </Grid>
-    </Grid>
+    </Border>
 </Window>

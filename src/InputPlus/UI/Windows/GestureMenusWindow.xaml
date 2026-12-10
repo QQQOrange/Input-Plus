@@ -81,7 +81,7 @@
                                                    Foreground="{DynamicResource Brush.TextPrimary}"
                                                    TextTrimming="CharacterEllipsis" />
                                         <TextBlock Text="{Binding Sub}" Style="{StaticResource Text.Tertiary}"
-                                                   FontSize="11.5" Margin="0,2,0,0"
+                                                   FontSize="{DynamicResource Size.RowSub}" Margin="0,2,0,0"
                                                    TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                 </DataTemplate>
@@ -150,7 +150,7 @@
                                                    Foreground="{DynamicResource Brush.TextPrimary}"
                                                    TextTrimming="CharacterEllipsis" />
                                         <TextBlock Text="{Binding Sub}" Style="{StaticResource Text.Tertiary}"
-                                                   FontSize="11.5" Margin="0,2,0,0"
+                                                   FontSize="{DynamicResource Size.RowSub}" Margin="0,2,0,0"
                                                    TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                 </DataTemplate>
@@ -189,8 +189,8 @@
 
                             <TextBlock Text="{loc:T '图标字形（可空）'}" Style="{StaticResource Text.Tertiary}"
                                        Margin="0,12,0,0" />
-                            <TextBox x:Name="GlyphBox" Style="{StaticResource TextBox.Base}" MinHeight="34"
-                                     Margin="0,4,0,0" FontFamily="Segoe MDL2 Assets" FontSize="15"
+                                <TextBox x:Name="GlyphBox" Style="{StaticResource TextBox.Base}" MinHeight="34"
+                                         Margin="0,4,0,0" FontFamily="Segoe MDL2 Assets" FontSize="{DynamicResource Size.GlyphInput}"
                                      TextChanged="OnGlyphChanged" />
                             <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap"
                                        Margin="0,2,0,0"

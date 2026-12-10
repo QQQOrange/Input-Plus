@@ -27,7 +27,15 @@
                         Padding="16,6" Margin="8,0,0,0" Click="OnRestoreClick" />
             </StackPanel>
 
-            <Border DockPanel.Dock="Bottom" Background="{DynamicResource Brush.SurfaceSoft}"
+            <!-- 这一块**故意没有 Background**（v1.8.16 第三轮撤回）。
+                 v1.8.16 第二轮为了消掉一个悬空键（Brush.SurfaceSoft 从来没定义过），
+                 把它换成了 Brush.SurfaceAlt —— 那是**看得见的外观变化**：
+                 这块提示条从"透明"变成 #F5F8FC（浅）/#20252F（深），
+                 而这个窗不在本轮"四块表面"（横条 / 面板 / 网格页 / 右键菜单）里。
+                 现在改成"引用都去掉"：既不悬空、也不改外观，两头都满足。
+                 遗留（交回团队决定）：这个提示条**本来就没底色**，是不是缺陷另开一轮，
+                 要加底色也请给它一个语义对的令牌，而不是顺手借 SurfaceAlt。 -->
+            <Border DockPanel.Dock="Bottom"
                     CornerRadius="{DynamicResource Radius.All}" Padding="10,8" Margin="0,12,0,0">
                 <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap"
                            Text="{loc:T '只补「当前配置里没有的」：同触发词的现有版本不会被覆盖。恢复后照常保存到配置里。'}" />

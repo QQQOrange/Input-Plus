@@ -1,0 +1,139 @@
+<UserControl x:Class="InputPlus.UI.Controls.BarCellTile"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Name="Root"
+             Height="{DynamicResource Bar.Cell.Height}"
+             FontFamily="{DynamicResource Font.Ui}"
+             Focusable="False"
+             UseLayoutRounding="True"
+             SnapsToDevicePixels="True">
+    <!--
+        「更多引擎」面板里的一颗格子：图标 + 名字 + 右上角角标（P0-1 / P0-5）。
+
+        三条硬约束写在这里，改之前先看完：
+
+        ① 图标是**两段式**的。`Cell.Icon` 为 null 时画字母徽标（一个灰底方块 + 首字），
+           图标经 BarIconPump 解好之后 `HasIcon` 变 true，徽标收起、Image 顶上。
+           "先出格子、后出图"是首屏 ≤200ms 的全部秘密（见 BarTokens.Pump）。
+
+        ② 角标 **IsHitTestVisible="False"**。点角标必须等于点格子（P0-5 的硬要求），
+           顺带解决"角标盖住名字右端导致那一小块点不动"的问题。
+
+        ③ 悬停 / 按下**只换底色、不位移**。横条那 −1px 上浮是小尺寸专用的手感，
+           这里一屏四十多颗，任何位移都会在滚动时晃眼。底色全走令牌：
+           悬停 Brush.OverlayRowHover、按下 Brush.OverlayRowActive（浅深各一份）。
+
+        所有尺寸/字号/圆角都是 {DynamicResource} —— 这个文件在
+        tools/check-bar-tokens.ps1 的「整文件」档里，裸数字会被判红。
+    -->
+    <Grid x:Name="Shell">
+        <!-- 可点区域。Padding 左 6 / 右 8 与 BarTokens.Cell.PadLeft/PadRight 同值。 -->
+        <Border x:Name="Hit"
+                Background="Transparent"
+                CornerRadius="{DynamicResource Radius.Cell}"
+                Padding="6,0,8,0"
+                PreviewMouseLeftButtonDown="OnPressDown"
+                MouseLeftButtonUp="OnPressUp"
+                MouseLeave="OnPressCancel">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 图标容器 20×20：Image 与字母徽标叠在同一格里，谁可见由 HasIcon 决定。 -->
+                <Grid Grid.Column="0"
+                      Width="{DynamicResource Bar.Cell.Icon}"
+                      Height="{DynamicResource Bar.Cell.Icon}"
+                      VerticalAlignment="Center">
+                    <Image Source="{Binding Cell.Icon, ElementName=Root}"
+                           Stretch="Uniform"
+                           RenderOptions.BitmapScalingMode="HighQuality" />
+
+                    <Border x:Name="LetterBadge"
+                            Background="{DynamicResource Brush.OverlayTextTertiary}"
+                            CornerRadius="{DynamicResource Radius.Cell}">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Visibility" Value="Visible" />
+                                <Style.Triggers>
+                                    <!-- 图标到位就收起徽标（不删元素：虚拟化会回收复用，
+                                         删了下次还要重建，反而更慢）。 -->
+                                    <DataTrigger Binding="{Binding Cell.HasIcon, ElementName=Root}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <TextBlock Text="{Binding Cell.Initial, ElementName=Root}"
+                                   FontSize="{DynamicResource Size.Caption}"
+                                   Foreground="{DynamicResource Brush.OverlayCard}"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                </Grid>
+
+                <!-- 名字：单行 + 省略号。面板是"扫视"用的，换行会让每行高矮不一。 -->
+                <TextBlock Grid.Column="1"
+                           Margin="8,0,0,0"
+                           Text="{Binding Cell.Name, ElementName=Root}"
+                           FontSize="{DynamicResource Size.BodySmall}"
+                           Foreground="{DynamicResource Brush.OverlayText}"
+                           TextWrapping="NoWrap"
+                           TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center"
+                           Opacity="{Binding Cell.Opacity, ElementName=Root}" />
+
+                <!-- 「已在横条」的小圆点。和名字同一档字号，靠右。 -->
+                <TextBlock Grid.Column="2"
+                           Margin="4,0,0,0"
+                           Text="{Binding Cell.InBarMark, ElementName=Root}"
+                           FontSize="{DynamicResource Size.Caption}"
+                           Foreground="{DynamicResource Brush.OverlayTextSecondary}"
+                           VerticalAlignment="Center" />
+            </Grid>
+        </Border>
+
+        <!-- 角标：Top 2 / Right 3（BarTokens.Badge），高 15，MinWidth 也取 15
+             （一个字也要撑成方块 —— 三个角标大小一样才不显得参差）。 -->
+        <Border x:Name="Badge"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Top"
+                Margin="{DynamicResource Bar.Badge.Margin}"
+                Height="{DynamicResource Bar.Badge.Height}"
+                MinWidth="{DynamicResource Bar.Badge.Height}"
+                CornerRadius="{DynamicResource Radius.Cell}"
+                IsHitTestVisible="False">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <!-- 默认：中性（「搜」）。另外两种由 DataTrigger 换成绿 / 琥珀。
+                         颜色全部走 DynamicResource —— 面板开着时切主题，角标必须跟着变
+                         （P1-6：深色切换免重开）。
+                         DataTrigger 的 Value 用的是 ASCII 的 kind（"search"/"open"/"hotkey"），
+                         不是中文角标字 —— 中文在 XAML 里当条件会变成第二处真值。 -->
+                    <Setter Property="Background" Value="{DynamicResource Brush.KindSearchBg}" />
+                    <Setter Property="Visibility" Value="Visible" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Cell.BadgeKind, ElementName=Root}" Value="">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding Cell.BadgeKind, ElementName=Root}" Value="open">
+                            <Setter Property="Background" Value="{DynamicResource Brush.KindOpenBg}" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding Cell.BadgeKind, ElementName=Root}" Value="hotkey">
+                            <Setter Property="Background" Value="{DynamicResource Brush.KindHotkeyBg}" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <TextBlock x:Name="BadgeText"
+                       Text="{Binding Cell.Badge, ElementName=Root}"
+                       FontSize="{DynamicResource Size.Caption}"
+                       Foreground="{DynamicResource Brush.KindSearchFg}"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center"
+                       Margin="{DynamicResource Bar.Badge.TextMargin}" />
+        </Border>
+    </Grid>
+</UserControl>

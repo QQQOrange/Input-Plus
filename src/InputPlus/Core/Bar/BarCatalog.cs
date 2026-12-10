@@ -233,6 +233,65 @@ public static class BarCatalog
     }
 
     /// <summary>
+    /// 缓存键。<see cref="IconFor"/> 与 <see cref="TryGetCachedIcon"/> **必须**共用它 ——
+    /// 键的构造规则一旦分叉，"有没有缓存"这个问题就永远答错，
+    /// 表现是面板里的图标一遍遍重新解码（首屏变慢但功能正常，最难被发现的那种退化）。
+    /// </summary>
+    private static string CacheKeyFor(BarEngineItem item, int px, string? overrideFile)
+    {
+        /* JSON 里某个字段写成 null 时反序列化会把属性设成 null（字段初始化器的 "" 不生效），
+         * 而面板建源那一刻就会对 780 条逐个问"缓存里有吗" —— 一条 null 就会把整屏打掉
+         * （现场是 NullReferenceException，栈顶在 item.IconFile.Length）。这里统一洗成空串，
+         * 与"没有图标文件"的语义一致。 */
+        string iconFile = item.IconFile ?? "";
+        string name = item.Name ?? "";
+
+        return overrideFile != null
+            ? "\u0000ovr|" + name + "|" + px
+            : iconFile.Length == 0
+                /* 动作条目（ocr / translate / imgsearch）走几何绘制，键里必须带 kind：
+                 * 用 Initial 当键的话三种 action 各自的首字不同倒也罢了，但万一以后
+                 * 加一个"扫描"（同样是动作、首字不同）就会撞上同一张缓存的旧图。 */
+                ? (IsActionKind(item.Kind)
+                    ? "\u0000kind|" + (item.Kind ?? "") + "|" + px
+                    : "\u0000badge|" + item.Initial + "|" + px)
+                : iconFile + "|" + px;
+    }
+
+    /// <summary>
+    /// **只看缓存**：这个引擎在这个尺寸下已经有解好的图了吗。
+    ///
+    /// 为什么需要它：面板的图标泵要判断"这一颗还要不要排队"。直接调
+    /// <see cref="IconFor"/> 做不到这件事 —— 它在未命中时会**当场解码**，
+    /// 而"排队"的全部意义正是"别当场解码"。
+    ///
+    /// 只读、不写缓存、不读盘、不抛（覆盖表读失败时按"没有覆盖"算，
+    /// 与 <see cref="IconFor"/> 的降级路径一致 —— 那次查询只是少命中一次缓存，
+    /// 不影响任何渲染结果）。
+    /// </summary>
+    internal static bool TryGetCachedIcon(BarEngineItem? item, int size, out BitmapSource? icon)
+    {
+        icon = null;
+        if (item == null) return false;
+        if (IsSeparator(item)) return false;
+
+        int px = Math.Clamp(size, 12, 96);
+        string key = CacheKeyFor(item, px, OverrideFor(item.Name));
+
+        lock (IconCache)
+        {
+            /* 值可能是 null（那次解码彻底失败、连字母徽标都画不出来）。
+             * 这种情况下返回 true —— "已经试过了"，不该再排一次队。 */
+            if (IconCache.TryGetValue(key, out BitmapSource? cached))
+            {
+                icon = cached;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
     /// 取一个引擎的图标。<paramref name="size"/> 是边长（设备无关像素）。
     /// 永远不抛：哪一步都失败时返回字母徽标；连徽标都画不出来才返回 null。
     /// </summary>
@@ -250,17 +309,7 @@ public static class BarCatalog
          * 换了图标文件之后必须能从键上区分开，否则 ForgetIcon 只能清整表。
          * 键里用引擎名（而不是文件名）：文件名会随每次保存变化，名字不会。 */
         string? overrideFile = OverrideFor(item.Name);
-
-        string key = overrideFile != null
-            ? "\u0000ovr|" + item.Name + "|" + px
-            : item.IconFile.Length == 0
-                /* 动作条目（ocr / translate / imgsearch）走几何绘制，键里必须带 kind：
-                 * 用 Initial 当键的话三种 action 各自的首字不同倒也罢了，但万一以后
-                 * 加一个"扫描"（同样是动作、首字不同）就会撞上同一张缓存的旧图。 */
-                ? (IsActionKind(item.Kind)
-                    ? "\u0000kind|" + item.Kind + "|" + px
-                    : "\u0000badge|" + item.Initial + "|" + px)
-                : item.IconFile + "|" + px;
+        string key = CacheKeyFor(item, px, overrideFile);
 
         lock (IconCache)
         {

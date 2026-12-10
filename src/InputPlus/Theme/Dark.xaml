@@ -108,6 +108,18 @@
     <SolidColorBrush x:Key="Brush.OverlayScrim" Color="#33000000" />
     <SolidColorBrush x:Key="Brush.OverlayShadow" Color="#1A000000" />
 
+    <!-- ===== 按下态 + 三种 kind 角标（v1.8.16，四块表面共用）=====
+         与 Light.xaml 同名同义、值不同：浅色下用"加深的黑"，深色下用"提亮的白"。
+         角标前景在深色下必须提亮（#0E8A6D 压在 #F21C1F27 上几乎看不见），
+         但**色相不变** —— 用户在两套主题下认的是"绿色=打开、琥珀=快捷键"。 -->
+    <SolidColorBrush x:Key="Brush.OverlayRowActive" Color="#33FFFFFF" />
+    <SolidColorBrush x:Key="Brush.KindSearchFg" Color="#9FB4D8" />
+    <SolidColorBrush x:Key="Brush.KindSearchBg" Color="#22FFFFFF" />
+    <SolidColorBrush x:Key="Brush.KindOpenFg" Color="#3ECFA5" />
+    <SolidColorBrush x:Key="Brush.KindOpenBg" Color="#293ECFA5" />
+    <SolidColorBrush x:Key="Brush.KindHotkeyFg" Color="#FBBF24" />
+    <SolidColorBrush x:Key="Brush.KindHotkeyBg" Color="#2EFBBF24" />
+
     <!-- 语义色的"柔和底 + 描边"：用于提示条、危险操作区。
          以前这些值直接写死在 BackupView 里（#22E5484D / #221D9E75 …），
          文字色也是硬编码的浅色红绿 —— 深色主题下那几块几乎看不清。 -->

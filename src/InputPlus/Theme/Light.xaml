@@ -98,6 +98,20 @@
     <SolidColorBrush x:Key="Brush.OverlayScrim" Color="#22000000" />
     <SolidColorBrush x:Key="Brush.OverlayShadow" Color="#26000000" />
 
+    <!-- ===== 按下态 + 三种 kind 角标（v1.8.16，四块表面共用）=====
+         「按下」比「悬停」再深一档：悬停是 #0F000000，按下取 #1A000000。
+         角标三种色必须**互不相同**（P0-5 的可机械验证口径）：
+           搜 = 中性灰蓝（不抢图标）、开 = 绿、键 = 琥珀。
+         「开 / 键」的取值直接沿用 Quick Achieve —— 那是已经调过对比度的一对，
+         重调一次只会更差。深色主题见 Dark.xaml 的同名键。 -->
+    <SolidColorBrush x:Key="Brush.OverlayRowActive" Color="#1A000000" />
+    <SolidColorBrush x:Key="Brush.KindSearchFg" Color="#5A6478" />
+    <SolidColorBrush x:Key="Brush.KindSearchBg" Color="#17000000" />
+    <SolidColorBrush x:Key="Brush.KindOpenFg" Color="#0E8A6D" />
+    <SolidColorBrush x:Key="Brush.KindOpenBg" Color="#260E8A6D" />
+    <SolidColorBrush x:Key="Brush.KindHotkeyFg" Color="#B45309" />
+    <SolidColorBrush x:Key="Brush.KindHotkeyBg" Color="#29D97706" />
+
     <!-- 语义色的"柔和底 + 描边"，见 Dark.xaml 同名说明。 -->
     <SolidColorBrush x:Key="Brush.DangerSoft" Color="#14E5484D" />
     <SolidColorBrush x:Key="Brush.DangerBorder" Color="#44E5484D" />

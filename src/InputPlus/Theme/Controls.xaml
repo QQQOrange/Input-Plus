@@ -54,6 +54,69 @@
          6 在 24–28 高的行上仍是"方形 + 圆角"，也和 Chip 的观感一致。 -->
     <CornerRadius x:Key="Radius.Row">6</CornerRadius>
 
+    <!-- ============ 浮层表面令牌（v1.8.16）============
+         四块表面（横条 / 更多引擎面板 / 网格页 / 右键菜单与悬停提示）共用。
+         **与主题无关的东西只放这里** —— 尺寸、字号、圆角不随明暗变化，
+         放进 Light.xaml / Dark.xaml 会被复制两份，迟早分叉。
+         C# 侧的键名常量见 Core/Bar/BarTokens.cs 的 Keys，两处必须逐字一致。 -->
+
+    <!-- 面板外框圆角（= 现有 Radius.All，但语义独立：将来要单给面板调一档时，
+         改这一行不会把全站卡片一起改掉）。 -->
+    <CornerRadius x:Key="Radius.Panel">12</CornerRadius>
+    <!-- 格子 / 控件圆角（= 现有 Radius.Qbar，同上）。8 在 32 高的格子上是
+         "方形 + 圆角"；给 16 会变成两端半圆的胶囊。 -->
+    <CornerRadius x:Key="Radius.Cell">8</CornerRadius>
+
+    <!-- 角标、分类标题、底栏、胶囊都用 11：比正文小一档，只当标签用。 -->
+    <sys:Double x:Key="Size.Caption">11</sys:Double>
+    <!-- 格子名字 12：单行省略时这个字号还能读出 4~5 个汉字。 -->
+    <sys:Double x:Key="Size.BodySmall">12</sys:Double>
+
+    <!-- 间距三档。全站只用这三档，别再冒出 5 / 6 / 7 / 9 这种一次性数字。 -->
+    <sys:Double x:Key="Space.1">4</sys:Double>
+    <sys:Double x:Key="Space.2">8</sys:Double>
+    <sys:Double x:Key="Space.3">12</sys:Double>
+
+    <!-- 面板里的格子 / 胶囊 / 角标几何。C# 侧同值见 BarTokens.Cell / Badge，
+         改一处必须改两处（列数算法读的是 C# 那一份，XAML 只管画）。 -->
+    <sys:Double x:Key="Bar.Cell.Height">32</sys:Double>
+    <sys:Double x:Key="Bar.Cell.Icon">20</sys:Double>
+    <sys:Double x:Key="Bar.Cell.MinWidth">120</sys:Double>
+    <sys:Double x:Key="Bar.Pill.Height">24</sys:Double>
+    <sys:Double x:Key="Bar.Badge.Height">15</sys:Double>
+
+    <!-- 角标的两处内边距。Margin 不能写成 `BarTokens.Badge.Top/Right` 那种算式
+         （WPF 没有 Thickness 的算术），所以做成两个 Thickness 资源；
+         C# 侧同值见 BarTokens.Badge.Top = 2 / Right = 3，改一处必须改两处。 -->
+    <Thickness x:Key="Bar.Badge.Margin">0,2,3,0</Thickness>
+    <Thickness x:Key="Bar.Badge.TextMargin">3,0</Thickness>
+
+    <!-- ============ 存量表面（v1.8.16 第二轮）============
+         横条 / 网格页 / 手势菜单 / 手势菜单管理这四个窗里的字号与圆角，
+         原本都是散在 XAML 里的字面值。收敛时**值一个都没动** —— 换的只是引用方式，
+         不是外观（验收方式是"横条改前改后出图 sha256 完全一致"）。
+
+         命名按用途、不按数值，但这一块是"搬迁"不是新设计，别指望它成体系：
+         真要体系化得等这几个窗整体改版，那时整块删掉重来。 -->
+    <!-- 横条外框圆角。**设计期占位**：运行时由 SelectionBarWindow.ApplyLook()
+         按"设置里的 Corner + Padding"重算（默认 10 + 6 = 16），XAML 这一行只是
+         设计器里看得见。别在别处引用它当"横条真实圆角"。 -->
+    <CornerRadius x:Key="Radius.BarFrame">16</CornerRadius>
+    <!-- 横条悬停小提示的气泡（比卡片小一号） -->
+    <CornerRadius x:Key="Radius.PopupTip">6</CornerRadius>
+    <!-- 手势菜单里那条 4px 细滚动条的拇指：半径 = (宽 4 − 左右各 0.5) / 2 = 1.5。
+         **不要**换成 ScrollBar.ThumbRadius(2.5) —— 那是全局 7px 滚动条的；半径超过
+         宽度的一半，WPF 会把它压成椭圆弧，拇指看着是尖的。 -->
+    <CornerRadius x:Key="Radius.ScrollThumbTiny">1.5</CornerRadius>
+
+    <sys:Double x:Key="Size.PageTitle">18</sys:Double>
+    <sys:Double x:Key="Size.MenuGlyph">14</sys:Double>
+    <sys:Double x:Key="Size.MenuGlyphSmall">9</sys:Double>
+    <sys:Double x:Key="Size.GlyphInput">15</sys:Double>
+    <!-- 列表行的第二行小字：比 Size.Caption(11) 大半档、比 Size.BodySmall(12) 小半档。
+         视觉上是"紧跟在半粗标题下面的一句注解"，所以不复用那两档。 -->
+    <sys:Double x:Key="Size.RowSub">11.5</sys:Double>
+
     <!-- ============ 文本 ============ -->
     <Style x:Key="Text.Body" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{DynamicResource Font.Ui}" />

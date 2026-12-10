@@ -444,6 +444,66 @@ public static class BarStrings
     /// <summary>管理器：绑定失败（应用名为空 / 没选页）的提示。</summary>
     public const string GridPagesAppNeedApp = "先写一个进程名";
 
+    // ── 「更多引擎」面板（v1.8.16，Quick Achieve 式图标平铺）──
+
+    /* 这一组是面板重做之后**新增的全部可见文案**。写法照本文件的老规矩：
+     * 一个键一句注释，XAML 与 C# 都只引用键、不写字面量
+     * （裸中文一旦散进 XAML，将来接 Loc.T 就得满仓库找）。 */
+
+    /// <summary>页签一：全部引擎（默认页签，当用户没建过网格页时也用它）。</summary>
+    public const string PanelTabAll = "全部引擎";
+
+    /// <summary>页签二：我的页（= 老网格页那一屏，只在 <c>GridPages</c> 非空时出现）。</summary>
+    public const string PanelTabPages = "我的页";
+
+    /// <summary>格子右上角角标：拿选中文字去搜（<c>kind=search</c>）。</summary>
+    public const string BadgeSearch = "搜";
+
+    /// <summary>格子右上角角标：直接打开网址（<c>kind=open</c>）。</summary>
+    public const string BadgeOpen = "开";
+
+    /// <summary>格子右上角角标：快捷键动作（<c>kind=hotkey</c>）。</summary>
+    public const string BadgeHotkey = "键";
+
+    /// <summary>大类胶囊：网页（23 分类 / 683 条）。</summary>
+    public const string GroupWeb = "网页";
+
+    /// <summary>大类胶囊：软件（3 分类 / 68 条）。</summary>
+    public const string GroupApp = "软件";
+
+    /// <summary>大类胶囊：快捷键（1 分类 / 26 条）。</summary>
+    public const string GroupHotkey = "快捷键";
+
+    /// <summary>大类胶囊：全部（默认选中）。</summary>
+    public const string GroupAll = "全部";
+
+    /// <summary>
+    /// 分组标题：动作。
+    ///
+    /// 它**不是第 5 颗胶囊**（P0-2 的验收句写死"胶囊共 4 颗"），
+    /// 而是「全部」视图里一个独立的分组标题。与设置页那个
+    /// <see cref="ActionsGroup"/> 同值 —— 直接指过去，避免同一个词有两个真值。
+    /// </summary>
+    public const string GroupAction = ActionsGroup;
+
+    /// <summary>「最近使用」那一栏的标题（带时钟标识、独立胶囊底）。</summary>
+    public const string RecentTitle = "最近使用";
+
+    /// <summary>搜到 0 条时居中那块占位的正文。<c>{0}</c> 是用户敲的词。</summary>
+    public const string PanelEmptyFormat = "没找到「{0}」";
+
+    /// <summary>0 命中占位下面那行小字（告诉他下一步能做什么，而不是一块空白板）。</summary>
+    public const string PanelEmptyHint = "换个词，或点「全部」看全部引擎";
+
+    /// <summary>底栏左侧的统计。<c>{0}</c> 是当前可见条数。</summary>
+    public const string PanelTotalFormat = "共 {0} 个引擎";
+
+    /// <summary>
+    /// 底栏右侧的操作提示（P2-2 的内容，但文案必须先落在这里 ——
+    /// XAML 里不许出现裸中文）。用一个 · 分隔两个动作。
+    /// </summary>
+    public const string PanelFootHint = "Esc 关闭 · 右键加入横条";
+
     // ── 图标编辑器（IconEditorWindow）──
 
     /// <summary>设置页里打开图标编辑器的按钮。</summary>

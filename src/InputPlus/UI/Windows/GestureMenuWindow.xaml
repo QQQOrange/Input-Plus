@@ -74,11 +74,11 @@
                            HorizontalAlignment="Center" VerticalAlignment="Center"
                            Visibility="{Binding IconVisibility}" />
                     <TextBlock Text="{Binding Glyph}"
-                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"
+                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="{DynamicResource Size.MenuGlyph}"
                                Foreground="{DynamicResource Brush.TextSecondary}"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Visibility="{Binding GlyphVisibility}" />
-                    <TextBlock Text="{Binding Index}" FontSize="11"
+                    <TextBlock Text="{Binding Index}" FontSize="{DynamicResource Size.Caption}"
                                Foreground="{DynamicResource Brush.TextTertiary}"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Visibility="{Binding IndexVisibility}" />
@@ -103,7 +103,7 @@
                      Tag="expand" 让上层能一眼认出"这一下点的是箭头，不是行"。 -->
                 <Button x:Name="ExpandButton" Grid.Column="2" Tag="expand"
                         Style="{StaticResource Button.Icon}"
-                        Width="16" Height="16" Padding="0" FontSize="9"
+                        Width="16" Height="16" Padding="0" FontSize="{DynamicResource Size.MenuGlyphSmall}"
                         FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                         Content="&#xE76C;"
                         Focusable="False"
@@ -135,11 +135,11 @@
                            HorizontalAlignment="Center" VerticalAlignment="Center"
                            Visibility="{Binding IconVisibility}" />
                     <TextBlock Text="{Binding Glyph}"
-                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"
+                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="{DynamicResource Size.MenuGlyph}"
                                Foreground="{DynamicResource Brush.TextSecondary}"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Visibility="{Binding GlyphVisibility}" />
-                    <TextBlock Text="{Binding Index}" FontSize="11"
+                    <TextBlock Text="{Binding Index}" FontSize="{DynamicResource Size.Caption}"
                                Foreground="{DynamicResource Brush.TextTertiary}"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Visibility="{Binding IndexVisibility}" />
@@ -149,7 +149,7 @@
 
                 <Button Grid.Column="2" Tag="expand"
                         Style="{StaticResource Button.Icon}"
-                        Width="16" Height="16" Padding="0" FontSize="9"
+                        Width="16" Height="16" Padding="0" FontSize="{DynamicResource Size.MenuGlyphSmall}"
                         FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                         Content="&#xE76C;"
                         Focusable="False"
@@ -277,7 +277,7 @@
                                                      两端收成拉长的椭圆弧，看着是尖的（见 Controls.xaml
                                                      里 ScrollBar.ThumbRadius 的注释）。宽度按原样不动。 -->
                                                 <Border Background="{DynamicResource Brush.BorderStrong}"
-                                                        CornerRadius="1.5" Margin="0.5" />
+                                                        CornerRadius="{DynamicResource Radius.ScrollThumbTiny}" Margin="0.5" />
                                             </ControlTemplate>
                                         </Thumb.Template>
                                     </Thumb>
@@ -351,7 +351,7 @@
                              按 24 会把菜单头顶撑出一条比行还高的空白带（见 HeaderRow 的注释）。 -->
                         <Button x:Name="FavoriteButton" Grid.Column="1"
                                 Style="{StaticResource Button.Icon}"
-                                Width="18" Height="18" FontSize="12" Padding="0"
+                                Width="18" Height="18" FontSize="{DynamicResource Size.BodySmall}" Padding="0"
                                 Content="&#xE734;"
                                 ToolTip="{loc:T '收藏当前位置到 Qbar'}"
                                 Visibility="Collapsed"

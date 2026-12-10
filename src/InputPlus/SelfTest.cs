@@ -562,6 +562,28 @@ public static partial class SelfTest
         T(nameof(TestBarClone), TestBarClone);
         T(nameof(TestBarGridCell), TestBarGridCell);
 
+        /* 「更多引擎」面板（v1.8.16）：27 分类 → 四大类映射、搜索覆盖 780 条、
+         * 最近使用的唯一投影、计数式抑制位、列数算式与切行守恒。
+         * 方法名都带 BarPanel/BarHold，`--selftest --only=BarPanel` 只跑这一组。 */
+        Section("更多引擎面板");
+        T(nameof(TestBarPanelGroupMap), TestBarPanelGroupMap);
+        T(nameof(TestBarPanelSearchCoversAll), TestBarPanelSearchCoversAll);
+        T(nameof(TestBarPanelRecentShared), TestBarPanelRecentShared);
+        T(nameof(TestBarHoldCounter), TestBarHoldCounter);
+        T(nameof(TestBarPanelChunker), TestBarPanelChunker);
+
+        /* v1.8.16 第二轮补的三个零覆盖 / 静默退化点（QA 复查指出）：
+         *   · 尺寸记忆三条语义（默认 0 / 只夹非 0 / Clone 带上）；
+         *   · 角标三色映射（此前是靠反射读字符串，改名会静默退成"搜"色）；
+         *   · 资源键穷举（此前有一条 Brush.SurfaceSoft 的死键没有任何断言能挡）。 */
+        T(nameof(TestBarPanelSizeMemory), TestBarPanelSizeMemory);
+        T(nameof(TestBarPanelCellKind), TestBarPanelCellKind);
+        T(nameof(TestBarPanelResourceKeys), TestBarPanelResourceKeys);
+
+        /* v1.8.16 第三轮：行高契约（CellRowHost 靠它"不量内容也知道这行多高"，
+         * 虚拟化因此不必实例化行内容就能算偏移）。 */
+        T(nameof(TestBarPanelRowHeight), TestBarPanelRowHeight);
+
         /* 主动取词 + 图标编辑器 + 本地抠图（第四段）。
          * **不真发按键、不真投窗口消息、不碰系统剪贴板** —— 三条缝见 SelfTest.BarIcons.cs。 */
         T(nameof(TestSelectionCaptureChord), TestSelectionCaptureChord);

@@ -147,6 +147,45 @@ public sealed class BarService : IDisposable
         catch (Exception ex) { CoreLog.Swallow(ex, "横条保持显示"); }
     }
 
+    /// <summary>
+    /// 横条窗口的 HWND（0 = 还没建出来）。
+    ///
+    /// 给"更多引擎"面板定位用（<see cref="TryGetSurfaceRect"/>）：面板要贴在横条下方、
+    /// 下方放不下就翻到上方，而"横条在屏幕上的哪一块"只有它自己的句柄答得出来。
+    /// </summary>
+    internal IntPtr SurfaceHandle
+    {
+        get
+        {
+            try { return _surface?.Handle ?? IntPtr.Zero; }
+            catch (Exception ex) { CoreLog.Swallow(ex, "读横条句柄"); return IntPtr.Zero; }
+        }
+    }
+
+    /// <summary>
+    /// 横条当前的**屏幕物理像素**矩形。取不到返回 false（不抛）。
+    ///
+    /// 面板定位与翻转（PRD P1-2）全靠它。为什么不用 <c>_windowHwnd</c>：
+    /// 那是"点外面收起"用的缓存值，只在弹条时更新；这里要的是**此刻**的矩形
+    /// —— 用户可能刚把横条拖过位置（长按拖拽只改排序，但多屏切换后 DPI 会变）。
+    /// </summary>
+    internal bool TryGetSurfaceRect(out NativeMethods.RECT rect)
+    {
+        rect = default;
+        try
+        {
+            IntPtr hwnd = SurfaceHandle;
+            if (hwnd == IntPtr.Zero) hwnd = _windowHwnd;
+            if (hwnd == IntPtr.Zero) return false;
+            return NativeMethods.GetWindowRect(hwnd, out rect);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "取横条矩形");
+            return false;
+        }
+    }
+
     /// <summary>当前是否启用（读配置，不缓存 —— 设置页改完要立刻生效）。</summary>
     public bool Enabled
     {
@@ -505,31 +544,39 @@ public sealed class BarService : IDisposable
     }
 
     /// <summary>
-    /// 用户点了 <c>≡</c>：开网格页，并让横条**保持显示**（它是网格页的"来处"）。
+    /// 用户点了 <c>≡</c>：叫宿主开「更多引擎」面板。
     ///
-    /// 三件事的顺序不能反：
-    ///   ① 先 <see cref="IBarSurface.HoldOpen"/> —— 否则 3 秒自动收起会在网格页刚打开时把横条抽走；
-    ///   ② 再叫宿主开窗（宿主负责把新窗口的 HWND 交回 <see cref="SetExtraWindow"/>）；
-    ///   ③ 打开失败就恢复自动收起，别让横条永久钉在屏幕上。
+    /// ⚠ v1.8.16 起这里**不再 acquire/release 抑制位**（<see cref="IBarSurface.HoldOpen"/>）。
+    ///
+    /// 为什么改了：抑制位从 bool 换成了 <see cref="BarHoldCounter"/>（计数），
+    /// 而持有者原本就有两个 —— 这里一次、<see cref="BarGridWindow"/> 自己的 ctor 一次
+    /// —— 但释放只有窗口 <c>Closed</c> 一次。bool 下多 acquire 一次看不出来，
+    /// 计数下就变成"永久漏 1"：横条再也收不回去。
+    /// 于是 acquire/release 收敛到**窗口实例那一对**（ctor acquire、Closed release，
+    /// 另有一个一次性守卫防 Show() 抛异常）。安全性依据：
+    /// <c>OnGridRequested → _openGrid → new BarGridWindow(...)</c> 是**同一个
+    /// dispatcher 帧内的同步调用链**，<c>_autoHideTimer</c> 不可能在中间 tick。
+    ///
+    /// <see cref="AppHost.Windows.ShowBarGrid"/> 的 catch 里那句 <c>HoldBarOpen(false)</c>
+    /// 保留（防 Show() 抛异常时漏释放）；<see cref="BarHoldCounter"/> 的下限是 0，
+    /// 多余的那一次 release 无害。
     /// </summary>
     private void OnGridRequested()
     {
         try
         {
-            _surface?.HoldOpen(true);
             Action<BarService>? open = _openGrid;
             if (open == null)
             {
-                CoreLog.Warn("横条：点了「≡」，但当前没有界面宿主（自检/演示模式），不打开网格页");
-                _surface?.HoldOpen(false);
+                /* 没有界面宿主（自检 / 演示模式）：什么都没 acquire，于是也不需要释放。 */
+                CoreLog.Warn("横条：点了「≡」，但当前没有界面宿主（自检/演示模式），不打开面板");
                 return;
             }
             open(this);
         }
         catch (Exception ex)
         {
-            CoreLog.Error("打开横条网格页失败", ex);
-            try { _surface?.HoldOpen(false); } catch { /* 已经收不回来的情况不再处理 */ }
+            CoreLog.Error("打开横条面板失败", ex);
         }
     }
 
@@ -551,7 +598,6 @@ public sealed class BarService : IDisposable
                 /* 窗口那边已经拦过一次（选中第 9 个时就不让选了），这里是第二道闸：
                  * 配置里被外面改过的选中集合、以后加的程序化调用都可能绕过界面。 */
                 CoreLog.Warn("横条：一次要执行 " + result.Attempted + " 个，超过上限，整批拒绝");
-                _surface?.HoldOpen(false);
                 return;
             }
 
@@ -580,8 +626,13 @@ public sealed class BarService : IDisposable
         }
         finally
         {
-            /* 无论成败都收起：用户已经点过了，一条挡在那里的浮条只会让人再点一次。 */
-            try { _surface?.HoldOpen(false); } catch { /* 收起路径上不再关心 */ }
+            /* 无论成败都收起：用户已经点过了，一条挡在那里的浮条只会让人再点一次。
+             *
+             * **不要**在这里补一句 `_surface.HoldOpen(false)`（v1.8.16 第二轮删掉的）：
+             * 抑制位现在是计数式的（BarHoldCounter），"更多引擎"面板开着的时候自己
+             * acquire 了一份。横条这边多 release 一次会把计数拽到 0，面板被误关 ——
+             * 而释放自己那份是 acquire 方（BarGridWindow）的责任，不是这里。
+             * 收起横条本身走 DoHide()，跟抑制位的持有者无关。 */
             DoHide();
         }
     }
