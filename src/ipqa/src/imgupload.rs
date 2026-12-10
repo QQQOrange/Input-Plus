@@ -57,8 +57,10 @@ pub fn search(
                      * 一行日志必须留：这一退让"到底传上去了没有"完全看不见，
                      * 用户报"识图不准"时唯一的线索就是它。 */
                     crate::win::log(&format!(
-                        "img: {} 上传失败（{msg}），退回打开页面 {}",
-                        e.id, e.page
+                        "img: {} 上传失败（{}），退回打开页面 {}",
+                        e.id,
+                        crate::net::redact(&msg),
+                        e.page
                     ));
                     Ok(e.page.to_string())
                 }
@@ -191,7 +193,9 @@ fn img_upload(e: &Engine, jpeg: &[u8]) -> Result<String, String> {
         .map_err(|err| match err {
             ureq::Error::Status(code, _) => format!("对方返回 {code}"),
             ureq::Error::Transport(t) => {
-                let m = t.to_string();
+                // ⚠ 这条会进结果页的失败提示，也会进 ipqa.log；Transport 的 Display
+                // 带完整 URL（部分识图接口把 key 放 query），必须先打码再拼。
+                let m = crate::net::redact(&t.to_string());
                 if m.contains("timed out") {
                     "网络超时".to_string()
                 } else {

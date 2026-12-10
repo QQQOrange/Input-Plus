@@ -1,3 +1,47 @@
+## v1.8.1 — 修 1.8.0 的两个发版级缺陷：云端引擎在发布的包里全死、失败提示会打出 API 密钥
+
+1.8.0 只有本地引擎（windows / wechat）是能用的，**所有需要联网的引擎**——识别、翻译、识图——
+   在发出去的包里全部当场失败。这一版修掉它，顺带修掉"失败提示里带着用户真实密钥"。
+
+### 一、所有云端引擎在 1.8.0 里完全不可用（本地引擎不受影响）
+
+- 症状：任何云端识别 / 翻译 / 识图都回
+  `连不上：https://…: Unknown Scheme: cannot make HTTPS request because no TLS backend is configured`。
+  本地引擎一律正常，所以 1.8.0 自测与交付是过的 —— 它们根本不发网络请求。
+- **为什么会这样**：`src/ipqa/Cargo.toml` 给 ureq 开的是 `native-tls`，但 ureq 2.12.1 只让
+  **`tls`（rustls）** 这个特性去填 `default_tls_config()` —— 也就是 `ureq::get` /
+  `ureq::post` / `AgentBuilder` 这些快捷调用真正用的那个后端。`native-tls` 只注册一个
+  可选的 `ntls` 模块，上游注释原话就是 "it is never picked up as a default"。于是
+  `default_tls_config()` 落到 `#[cfg(not(feature = "tls"))]` 那个分支：一个
+  **NoTlsConfig**，任何 https 请求都直接报 Unknown Scheme。编译能过、测试能过、
+  本地引擎能过 —— 只有真发请求的那一刻才会炸。
+- **怎么修的**：把 Quick Achieve 里那份 vendor 过的 ureq（`src/ipqa/vendor/ureq`，
+  「`native-tls` 即默认后端」的补丁）整份搬进来，并在 `Cargo.toml` 加
+  `[patch.crates-io] ureq = { path = "vendor/ureq" }`。生效点只有一处，`ureq::get` /
+  `post` / `AgentBuilder` 全覆盖，不会再出现"某一家悄悄不通"。
+  Windows 上 native-tls 走 schannel，不引入 rustls，`ipqa.dll` 只大了约 56 KB
+  （2.42 → 2.47 MB）。
+- 自证：用 P/Invoke 探针按真实 key 打百度云，`[baidu] {"ok":true,…,"text":"迁移验证：识别这段文字"}`。
+
+### 二、云端失败时的错误提示会把用户的 API 密钥原样打出来
+
+- 症状：上面那条错误里带着 `…&client_id=<API Key>&client_secret=<Secret Key>`，
+  它会显示在结果窗的失败提示里，也会写进 `ipqa.log`。用户截个图发群里就等于把密钥发出去了。
+- **为什么会这样**：`ureq::Error::Transport` 的 `Display` 里嵌着**完整 URL（含 query）**，
+  而错的那几处是 `format!("连不上：{t}")` / `format!("连不上{vendor}（{t}）…")` ——
+  直接把 URL 原样拼进了人话里。百度取 token 那条 URL 的 query 里正好就是 AK/SK。
+- **怎么修的**：`net.rs` 新增 `pub fn redact(&str) -> String`，只打码**值**、保留参数名与
+  主机名/路径（排查要靠 `https://aip.baidubce.com/oauth/2.0/token` 判断是哪个接口没通）；
+  覆盖 `client_id` / `client_secret` / `access_token` / `refresh_token` / `key` /
+  `api_key` / `apikey` / `secret` / `secret_key` / `token` / `appid` / `app_id` /
+  `api-key` / `authorization`（大小写不敏感），再兜一层 `Bearer <token>` → `Bearer ***`。
+  **没有敏感参数的 URL 一个字节都不动**（防止过度打码把排查信息也打掉，单元测试钉住了这条）。
+  所有拼错误串的地方统一走它（含 `ocr::explain` 这一条公共路径），写日志的地方同样打
+  （`ipqa.log` 里的 `img:` / `ocr:` 行也会带 URL），最后在 `guarded()` —— 所有错误串
+  出给 C# 的唯一闸口 —— 再兜一遍。C# 侧检查过，没有把 key 拼进异常消息或日志的地方。
+- 单元测试：`net::tests::redact_*` 6 条（百度那条真实事故串、多参数、大小写、Bearer、
+  反过度打码、空串/半截输入不 panic）。
+
 ## v1.8.0 — 划词横条 + Quick Achieve 内核合并：选中文字就能调 777 个引擎
 
 这一版把 Quick Achieve 那套「选中文字 → 浮出一排引擎图标」搬进本程序，并把它的

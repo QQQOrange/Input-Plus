@@ -311,10 +311,13 @@ fn imgsearch_impl(bytes: &[u8], req: &ImgReq) -> Result<Value, String> {
             data.insert("file".to_string(), Value::String(shown));
         }
     }
+    /* 日志里的这个 URL 可能是**结果页**（带 `?url=…` 之类），也可能带着某家
+     * 上传接口的 query 参数 —— 先打码再截断。**顺序不能反**：先截断会把
+     * 一个密钥切成半截，半截照样是泄漏。 */
     win::log(&format!(
         "img: {} → {}",
         e.id,
-        url.chars().take(180).collect::<String>()
+        net::redact(&url).chars().take(180).collect::<String>()
     ));
     Ok(Value::Object(data))
 }
@@ -751,9 +754,16 @@ where
     let outcome = catch_unwind(AssertUnwindSafe(f));
     let text = match outcome {
         Ok(Ok(data)) => format!("{{\"ok\":true,\"data\":{data}}}"),
-        Ok(Err(msg)) => format!("{{\"ok\":false,\"error\":{}}}", Value::String(msg)),
+        /* ⚠ 这是**所有**错误串出到 C# 的唯一闸口，所以在这里兜最后一道打码。
+         * 各引擎的实现已经各自打过一遍（`ocr::explain` / `net::redact`），
+         * 但漏改一处就是密钥泄漏 —— 用户的截图会直接发到群里。
+         * 打码是幂等的：已经成 `***` 的值再打一次还是 `***`，没有副作用。 */
+        Ok(Err(msg)) => format!(
+            "{{\"ok\":false,\"error\":{}}}",
+            Value::String(net::redact(&msg))
+        ),
         Err(p) => {
-            let msg = format!("内部错误: {}", panic_text(p.as_ref()));
+            let msg = net::redact(&format!("内部错误: {}", panic_text(p.as_ref())));
             // panic 必须留痕：宿主那边只会看到一句"内部错误"，没有日志就只能靠猜。
             win::log_sync(&format!("panic: {msg}"));
             format!("{{\"ok\":false,\"error\":{}}}", Value::String(msg))

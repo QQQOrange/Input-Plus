@@ -17,6 +17,24 @@ serde_json = "1"
 
 # 与 Quick Achieve 保持同一套：native-tls(Windows 上走 schannel)，省掉整棵 rustls。
 # gzip / charset 是各家接口都需要的（百度、必应系的 JSON 都带 Content-Encoding: gzip）。
+#
+# ⚠ **只写 `native-tls` 是不够的，必须配合文件末尾的 `[patch.crates-io]`。**
+#   ureq 2.12.1 的 `src/lib.rs` 里，`default_tls_config()`（也就是 `ureq::get` /
+#   `ureq::post` / `ureq::agent()` 这些快捷调用真正用的那个）只被 **`tls`（rustls）**
+#   特性填充：
+#
+#       #[cfg(feature = "tls")]        pub(crate) fn default_tls_config() { rtls::... }
+#       #[cfg(not(feature = "tls"))]   pub(crate) fn default_tls_config() { /* NoTlsConfig */ }
+#
+#   而 `native-tls` 只注册一个 `ntls` 模块，**从不**参与 default_tls_config ——
+#   上游的注释原话是 "it is never picked up as a default (and never used by
+#   `ureq::get` etc)"。于是只开 `native-tls` 时，任何 https 请求都会当场返回
+#   "Unknown Scheme: cannot make HTTPS request because no TLS backend is configured"。
+#
+#   1.8.0 就是这样发出去的：本地引擎（windows / wechat）压根不发网络请求，所以看着
+#   一切正常；云端引擎（百度 / 腾讯 / OCR.space / 九家 OpenAI 兼容 / 三家翻译）
+#   全军覆没。Quick Achieve 线上没这个问题，因为它 vendor 了一份 ureq 并把
+#   native-tls 补成默认后端 —— 见下面 `[patch.crates-io]`。
 ureq = { version = "2", default-features = false, features = [
     "native-tls",
     "gzip",
@@ -100,3 +118,21 @@ codegen-units = 1
 strip = "symbols"
 # 不写 panic = "abort"：panic 穿过 FFI 边界会带崩 WPF 进程。
 # 每个导出函数体都 catch_unwind，默认 unwind 才是这里要的行为。
+
+# 本地 vendor 的 ureq：让 native-tls(schannel) 成为默认后端，省掉整棵 rustls。
+#
+# 补丁本体在 `vendor/ureq/`（**源码补丁，必须跟着仓库走**，不是构建产物），
+# 与 Quick Achieve 仓库里的那一份逐字节相同。它只改了 `src/lib.rs` 里
+# `#[cfg(not(feature = "tls"))]` 那个 `default_tls_config()`：在开了 `native-tls`
+# 时直接返回 `ntls::default_tls_config()`，而不是返回"https 一律报错"的
+# NoTlsConfig。上游其余代码一行未动。
+#
+# 为什么不改成"在 40 多处调用点上逐个 `.tls_connector(...)`"：
+#   · 那样每个 AgentBuilder 都得手写 native_tls::TlsConnector，改错一处就是
+#     "某一家引擎悄悄不通"，而这正是 1.8.0 的翻车方式；
+#   · 走 patch 只有一处生效点，`ureq::get` / `ureq::post` / `AgentBuilder` 全覆盖。
+#
+# ⚠ 升级 ureq 大版本时要重新 vendor（patch 里的 path 依赖必须是**同一版本**，
+#   否则 cargo 会报 "patch for `ureq` ... did not resolve to any crate"）。
+[patch.crates-io]
+ureq = { path = "vendor/ureq" }

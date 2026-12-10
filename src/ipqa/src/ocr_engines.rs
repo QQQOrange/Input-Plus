@@ -639,7 +639,13 @@ fn post_json(
                 //   把它丢掉，用户就只能对着「HTTP 403（Forbidden）」干瞪眼 ——
                 //   而"密钥无效"和"余额不足"是两件完全不同的事。
                 let body = r.into_string().unwrap_or_default();
-                format!("{url} 返回 HTTP {code}：{}", vendor_msg(&body))
+                // ⚠ 这条错误串里带着**完整 URL**：有的引擎把 key / access_token
+                // 放在 query 上，直接拼出去就是密钥泄漏（见 net::redact）。
+                format!(
+                    "{} 返回 HTTP {code}：{}",
+                    crate::net::redact(url),
+                    vendor_msg(&body)
+                )
             }
             other => crate::ocr::explain(&other),
         }
@@ -696,7 +702,12 @@ fn post_form(
             return Err(match last {
                 Some(ureq::Error::Status(code, r)) => {
                     let body = r.into_string().unwrap_or_default();
-                    format!("{url} 返回 HTTP {code}：{}", vendor_msg(&body))
+                    // 同 post_json：错误串里带完整 URL，先打码（见 net::redact）。
+                    format!(
+                        "{} 返回 HTTP {code}：{}",
+                        crate::net::redact(url),
+                        vendor_msg(&body)
+                    )
                 }
                 Some(other) => crate::ocr::explain(&other),
                 None => "请求没发出去".to_string(),
@@ -1313,7 +1324,13 @@ pub fn list_models(base: &str, key: &str, timeout_secs: u64) -> Result<Vec<(Stri
         .map_err(|e| match e {
             ureq::Error::Status(code, r) => {
                 let body = r.into_string().unwrap_or_default();
-                format!("{url} 返回 HTTP {code}：{}", vendor_msg(&body))
+                // ⚠ 这条错误串里带着**完整 URL**：有的引擎把 key / access_token
+                // 放在 query 上，直接拼出去就是密钥泄漏（见 net::redact）。
+                format!(
+                    "{} 返回 HTTP {code}：{}",
+                    crate::net::redact(&url),
+                    vendor_msg(&body)
+                )
             }
             other => crate::ocr::explain(&other),
         })?;

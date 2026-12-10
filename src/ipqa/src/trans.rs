@@ -201,7 +201,13 @@ fn http_error(e: ureq::Error, vendor: &str) -> String {
             }
         }
         ureq::Error::Transport(t) => {
-            format!("连不上{vendor}（{t}）—— 检查网络或接口地址")
+            // ⚠ Transport 的 Display 里带完整 URL（含 query）—— 有的厂商把 key 放
+            // query（`?api_key=…`）。不打码就等于把用户密钥打进结果窗与日志，
+            // 详见 net::redact。
+            format!(
+                "连不上{vendor}（{}）—— 检查网络或接口地址",
+                crate::net::redact(&t.to_string())
+            )
         }
     }
 }

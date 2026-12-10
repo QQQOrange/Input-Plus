@@ -381,7 +381,12 @@ pub fn list_models(base: &str, key: &str, timeout_secs: u64) -> Result<Vec<(Stri
         .map_err(|e| match e {
             ureq::Error::Status(code, r) => {
                 let body = r.into_string().unwrap_or_default();
-                format!("{url} 返回 HTTP {code}：{}", vendor_msg(&body))
+                // 错误串带完整 URL，先打码 —— 有网关把 key 放在 query 上（见 net::redact）。
+                format!(
+                    "{} 返回 HTTP {code}：{}",
+                    crate::net::redact(&url),
+                    vendor_msg(&body)
+                )
             }
             other => crate::ocr::explain(&other),
         })?;

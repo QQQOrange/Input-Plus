@@ -125,13 +125,18 @@ pub(crate) fn agent(timeout_secs: u64) -> ureq::Agent {
 ///
 /// 只管连不上这类；对方回了个 4xx/5xx 的情况走 `body_error`，
 /// 因为那时错误详情在响应体里，只看状态行会丢掉关键信息。
+///
+/// ⚠ `ureq::Error::Transport` 的 `Display` 里**嵌着完整 URL（含 query）** ——
+/// 百度取 token 那条 URL 带着 `client_id` / `client_secret`。1.8.0 直接
+/// `format!("连不上：{t}")`，于是用户的密钥被原样显示在结果窗、写进 ipqa.log。
+/// 现在一律过 [`crate::net::redact`]：主机名与路径留着排查，凭据值变 `***`。
 pub(crate) fn explain(e: &ureq::Error) -> String {
     match e {
         ureq::Error::Status(code, resp) => {
             let text: String = resp.status_text().chars().take(80).collect();
             format!("HTTP {code} —— {text}")
         }
-        ureq::Error::Transport(t) => format!("连不上：{t}"),
+        ureq::Error::Transport(t) => crate::net::redact(&format!("连不上：{t}")),
     }
 }
 
@@ -405,7 +410,10 @@ pub fn probe_latency(
     let r = call_endpoint(endpoint, &token, &body, timeout_secs);
     let ocr_ms = t1.elapsed().as_millis();
     if let Err((_, msg)) = r {
-        crate::win::log(&format!("ocr: 探针的识别请求没成功（不影响正式识别）：{msg}"));
+        crate::win::log(&format!(
+            "ocr: 探针的识别请求没成功（不影响正式识别）：{}",
+            crate::net::redact(&msg)
+        ));
         return Ok(Probe { token_ms, ocr_ms: None });
     }
     Ok(Probe { token_ms, ocr_ms: Some(ocr_ms) })
@@ -834,7 +842,12 @@ pub fn recognize_with(
         }
         Err((code, msg)) => {
             let code_s = code.map(|c| c.to_string()).unwrap_or_else(|| "-".into());
-            crate::win::log(&format!("ocr: {name} 失败 error_code={} {}", code_s, msg));
+            // 日志同样要打码：引擎错误串里可能带着含 key 的 URL（见 net::redact）。
+            crate::win::log(&format!(
+                "ocr: {name} 失败 error_code={} {}",
+                code_s,
+                crate::net::redact(&msg)
+            ));
             // 失败就原样报：不降级、不换端点（#134）。诊断信息由设置页的诊断面板
             // 展示，用户想换标准版自己去换。
             Err(msg)
