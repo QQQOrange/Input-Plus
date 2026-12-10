@@ -28,11 +28,11 @@
          老版本线停在 5.15.x（KeyboardEnhance），所以 1.0 不是"倒退"而是新品牌的第一版；
          设置文件里 Global.LastVersion 记录的旧号回退逻辑仍然按字符串比较，
          不会把 5.15.0 当成"比 1.0 新"。 -->
-    <Version>1.8.1</Version>
-    <FileVersion>1.8.1</FileVersion>
+    <Version>1.8.4</Version>
+    <FileVersion>1.8.4</FileVersion>
     <!-- AssemblyVersion 必须跟 <Version> 一致：UpdateService.CurrentVersion 读的是
          Assembly.GetName().Version（三段式），漏改的话发布包会自己弹一次「发现新版本」。 -->
-    <AssemblyVersion>1.8.1</AssemblyVersion>
+    <AssemblyVersion>1.8.4</AssemblyVersion>
     <!-- 不要把源码 commit 拼进 ProductVersion。
          默认行为会生成 "4.5.0+2c574eb…"，而发布时那个 commit 通常**还没包含**
          本次改动（先构建、后提交），用户看文件属性会以为装的是旧版。
@@ -140,11 +140,14 @@
          为什么不做成硬性依赖：钩子这条路必须能退，退不了就是"整个键盘用不了"。 -->
     <Content Include="$(MSBuildThisFileDirectory)..\iphook\target\release\iphook.dll" Link="iphook.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)..\iphook\target\release\iphook.dll')" />
 
-    <!-- OCR / 翻译 / 识图内核（src/ipqa，v1.8）。**可选依赖**：文件不存在不报错，
+    <!-- OCR / 翻译 / 识图内核（src/ipqa，v1.8）。**Debug 下可选**：文件不存在不报错，
          只是横条图标退化成字母徽标（webp 解不了），日志里会写一行"找不到 ipqa.dll"。
-         为什么不和 ipidx 一样在 Release 下硬拦：这个 dll 只服务横条的图标与
-         后续的 OCR 窗口，缺了它主体功能一个都不少 —— 硬拦只会让"只想改一行界面"
-         的人被迫先装 Rust 工具链。 -->
+         **Release 下从 v1.8.4 起硬拦**（见下面的 EnsureIpQaNative）——
+         v1.8.0 的教训：.github/workflows/release.yml 只编了 ipidx / ipglass / iphook
+         三个 crate，没编 ipqa，于是打出来的单文件里根本没有这个 dll，16 家云端识别、
+         11 家翻译、10 家识图全部静默失效；而自检里 EnsureInit() 失败走的是 **SKIP**
+         而不是 FAIL，全量自检照样一片绿 —— 发出去才知道坏。硬拦 + CI 补编这一步，
+         就是让"包里没有内核"在校验期就红，而不是在用户机器上静默。 -->
     <Content Include="$(MSBuildThisFileDirectory)..\ipqa\target\release\ipqa.dll" Link="ipqa.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)..\ipqa\target\release\ipqa.dll')" />
   </ItemGroup>
 
@@ -209,6 +212,16 @@
   <Target Name="EnsureIpHookNative" BeforeTargets="Build" Condition="!Exists('$(MSBuildThisFileDirectory)..\iphook\target\release\iphook.dll')">
     <Message Importance="high" Text="缺少 iphook.dll：先在 src\iphook 下跑 cargo build --release（见 BUILD.md）。" />
     <Error Condition="'$(Configuration)' == 'Release'" Text="Release 构建需要 iphook.dll（原生键盘钩子）。请在 src\iphook 下执行 cargo build --release。" />
+  </Target>
+
+  <!-- OCR / 翻译 / 识图内核（src/ipqa）。v1.8.4 起 Release 下硬拦。
+       为什么必须拦：`.github/workflows/release.yml` 早期只编 ipidx / ipglass / iphook，
+       漏了 ipqa，于是 tag 出来的单文件里**没有**这个 dll —— 16 家云端识别、11 家翻译、
+       10 家识图全部静默失效，而自检里 `EnsureInit()` 失败走的是 SKIP 而非 FAIL，
+       全量自检照样一片绿。这类缺口只有"构建期就红"才拦得住。 -->
+  <Target Name="EnsureIpQaNative" BeforeTargets="Build" Condition="!Exists('$(MSBuildThisFileDirectory)..\ipqa\target\release\ipqa.dll')">
+    <Message Importance="high" Text="缺少 ipqa.dll：先在 src\ipqa 下跑 cargo build --release（见 BUILD.md）。" />
+    <Error Condition="'$(Configuration)' == 'Release'" Text="Release 构建需要 ipqa.dll（OCR / 翻译 / 识图内核）。请在 src\ipqa 下执行 cargo build --release。" />
   </Target>
 
   <!-- 内存：让 GC 更积极地归还内存（v1.7.78）。

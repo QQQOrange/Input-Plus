@@ -46,6 +46,10 @@ jobs:
         run: cargo build --release
         working-directory: src/iphook
 
+      - name: 编 OCR / 翻译 / 识图内核（ipqa.dll）
+        run: cargo build --release
+        working-directory: src/ipqa
+
       - name: 读取版本号（必须与标签一致）
         id: ver
         shell: pwsh

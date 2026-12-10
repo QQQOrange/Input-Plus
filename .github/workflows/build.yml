@@ -109,9 +109,17 @@ jobs:
         run: cargo build --release
         working-directory: src/iphook
 
+      - name: 编 OCR / 翻译 / 识图内核（ipqa.dll）
+        run: cargo build --release
+        working-directory: src/ipqa
+
       - name: 原生层自测
         run: cargo test
         working-directory: src/ipidx
+
+      - name: 原生 OCR / 翻译 / 识图内核自测
+        run: cargo test --release
+        working-directory: src/ipqa
 
       - name: 还原
         run: dotnet restore src/InputPlus/InputPlus.csproj
@@ -153,6 +161,10 @@ jobs:
       - name: 编原生键盘钩子（iphook.dll）
         run: cargo build --release
         working-directory: src/iphook
+
+      - name: 编 OCR / 翻译 / 识图内核（ipqa.dll）
+        run: cargo build --release
+        working-directory: src/ipqa
 
       - name: 发布单文件（win11-x64）
         run: >

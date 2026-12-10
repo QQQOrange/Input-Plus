@@ -231,6 +231,15 @@ public static partial class SelfTest
             QaNative.TidyOcrText("中 文 ok 英 文") == "中文 ok 英文", QaNative.TidyOcrText("中 文 ok 英 文"));
         Check("清字距：换行不被吃掉",
             QaNative.TidyOcrText("测 试\r\n文 字") == "测试\r\n文字", QaNative.TidyOcrText("测 试\r\n文 字"));
+
+        /* 全角标点两侧的空格也要收 —— 这条不是凭空构造的，是**实测抓到的**：
+         * windows 引擎认「迁移验证：识别这段文字」回来的是
+         * 「迁 移 验 证 ： 识 别 这 段 文 字」，冒号（U+FF1A）落在 IsCjk 的
+         * FF00-FFEF 区间里，所以它两侧那两个空格必须一起消失。
+         * 不钉这条的话，将来谁把 IsCjk 里全角那一段删掉，现有 5 条断言一条都不会红。 */
+        Check("清字距：全角标点两侧的空格也去掉",
+            QaNative.TidyOcrText("迁 移 验 证 ： 识 别 这 段 文 字") == "迁移验证：识别这段文字",
+            QaNative.TidyOcrText("迁 移 验 证 ： 识 别 这 段 文 字"));
         Check("清字距：null / 空串不崩",
             QaNative.TidyOcrText(null).Length == 0 && QaNative.TidyOcrText("").Length == 0);
 
