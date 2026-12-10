@@ -156,6 +156,22 @@ public sealed class KeyboardHook : IDisposable
     public event Func<int, bool, bool, bool>? MouseButtonEvent;
 
     /// <summary>
+    /// 鼠标按键的**纯观察**回调：(vk, down, injected)。与 <see cref="KeySeen"/> 对称。
+    ///
+    /// 为什么必须另开一个，而不是让新功能直接订阅 <see cref="MouseButtonEvent"/>：
+    /// 那一个的**返回值就是"吞不吞"**，而多播委托调用后只取**最后一个**订阅者的返回值 ——
+    /// 谁后订阅、谁就决定了引擎的判定结果。划词横条要的是"左键抬起"这个事实，
+    /// 它对吞键一点意见都没有；让它去订阅那个 Func，就会在用户给鼠标左键
+    /// 绑过动作时把 `true` 覆盖成 `false`（绑定静默失效），反过来引擎后订阅
+    /// 又会把横条自己的返回值当判定。这类 bug 只在"恰好绑过鼠标键"的用户
+    /// 机器上出现，我们自己的机器上永远是绿的。
+    ///
+    /// 约定同 <see cref="KeySeen"/>：无返回值、不许抛、回调在**钩子线程**上，
+    /// 必须极快（只允许记时间戳 / 入队，一律不许同步做 I/O 或等锁）。
+    /// </summary>
+    public Action<int, bool, bool>? MouseSeen;
+
+    /// <summary>
     /// 手势的**前置**鼠标按键回调：(vk, down, injected) → 是否吞掉。
     ///
     /// 必须先于 <see cref="MouseButtonEvent"/> 触发：用户把侧键配成手势起点时，
@@ -1277,9 +1293,22 @@ public sealed class KeyboardHook : IDisposable
                     if (GestureWheelEvent is { } gestureWheel
                         && gestureWheel(delta > 0 ? 1 : -1, injected, true))
                         return new IntPtr(1);
-                    if (ScrollWheelEvent is { } scrollWheel
-                        && scrollWheel(delta, injected, true))
-                        return new IntPtr(1);
+                    /* 改键 / 层绑定 / 替换层先拿一次机会，然后才轮到平滑滚动。
+                     *
+                     * 顺序不能反（2026-12-10 BUG-1）：这两块以前是"先平滑、再改键"，
+                     * 于是只要横向平滑开着（`ScrollOptions.Horizontal` 默认开），
+                     * 用户配的"滚轮左拨 → 音量减"永远拿不到这一格 —— 平滑先 return 了，
+                     * 而且没有任何一行日志能看出来。
+                     *
+                     * 为什么不加一道"告诉平滑滚动别吞"的判断：横向滚轮的改键 / 层绑定 /
+                     * 替换层 / 宏录制全在 MouseButtonEvent 后面那条链上（OnKeyEvent），
+                     * 它能处理的情形（基础层、Alt 子层、替换层）严格多于任何一条
+                     * "这条轴有没有被绑定占着"的判据 —— 那种判据只能看见 caps_lalt 层。
+                     * 让改键先跑：未命中时它返回 false，这一格照旧落到平滑滚动。
+                     *
+                     * 纵向不需要同样的对调：纵向没有"滚轮作为改键源键"这条路径，
+                     * 它的显式配置只有触发键绑定，由 SmoothScrollService 的
+                     * WheelBindingHeld 在吞之前问一句（见 HasWheelBinding 的说明）。 */
                     int wheelVk = delta > 0 ? VK.WheelRight : VK.WheelLeft;
                     if (MouseButtonEvent is { } wheelHandler)
                     {
@@ -1287,6 +1316,9 @@ public sealed class KeyboardHook : IDisposable
                         wheelHandler(wheelVk, false, injected);
                         if (swallowed) return new IntPtr(1);
                     }
+                    if (ScrollWheelEvent is { } scrollWheel
+                        && scrollWheel(delta, injected, true))
+                        return new IntPtr(1);
                 }
             }
             else if (TryMouseButton(msg, lParam, out int vk, out bool down, out var data))
@@ -1301,6 +1333,14 @@ public sealed class KeyboardHook : IDisposable
                     if (Modules.HoldDrag.HookProbe.Enabled)
                         Modules.HoldDrag.HookProbe.W("HOST-MS 被手势吞掉 vk=" + vk + " down=" + down + " injected=" + injected);
                     return new IntPtr(1);
+                }
+
+                /* 纯观察先发：任何人（划词横条、诊断）都能看到这颗键，且**改不动**判定。
+                 * 放在手势/改键之前 —— 观察的语义就是"原始事件必须被看到"。 */
+                if (MouseSeen is { } mouseSeen)
+                {
+                    try { mouseSeen(vk, down, injected); }
+                    catch (Exception ex) { CoreLog.Swallow(ex, "鼠标观察回调"); }
                 }
 
                 /* Qbar 的"点面板外面就收起"只关心按下，且**只认真人操作** ——
@@ -1330,6 +1370,35 @@ public sealed class KeyboardHook : IDisposable
             CoreLog.Error("鼠标钩子回调异常", ex);
         }
         return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+    }
+
+    /// <summary>
+    /// 自检缝隙：把一条**水平滚轮**消息喂进真正的 <see cref="MouseCallbackCore"/>。
+    ///
+    /// 自检装不了全局钩子，但 2026-12-10 的 BUG-1 要证明的正是"回调里改键排在平滑
+    /// 之前"—— 这条次序只存在于 <c>WM_MOUSEHWHEEL</c> 分支里，绕开回调另写一份
+    /// 次序等于什么都没证明（改错顺序照样绿）。这里只伪造 MSLLHOOKSTRUCT
+    /// （delta 放进 mouseData 高 16 位、不带注入标记），其余走线上同一条代码。
+    ///
+    /// 返回 1 = 被吞；0 = 放行（与真实回调的返回值约定一致）。
+    /// </summary>
+    internal IntPtr SimulateHorizontalWheelForTest(int delta)
+    {
+        var data = new MSLLHOOKSTRUCT
+        {
+            mouseData = (uint)((delta & 0xFFFF) << 16),
+            dwExtraInfo = IntPtr.Zero,   // 无标记 = 用户真滚，不是自己注入的回声
+        };
+        IntPtr buf = Marshal.AllocHGlobal(Marshal.SizeOf<MSLLHOOKSTRUCT>());
+        try
+        {
+            Marshal.StructureToPtr(data, buf, false);
+            return MouseCallbackCore(0, (IntPtr)WM_MOUSEHWHEEL, buf);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
     }
 
     /// <summary>

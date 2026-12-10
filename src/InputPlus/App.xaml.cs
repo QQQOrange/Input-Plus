@@ -193,6 +193,29 @@ public partial class App : Application
             return;
         }
 
+        /* 诊断：`--region-shot [x y w h] <输出.png>` —— 不弹窗，抓一块屏幕写 PNG。
+         *
+         * 为什么需要它：系统级截屏在无人值守环境里会被安全策略挡掉，
+         * 而"截屏 → 裁剪 → PNG 编码 → 喂给 OCR"这条链路的 DPI 换算最容易错
+         * （错的症状是 150% 缩放的屏上裁出来的框偏一半）。这里让它能自证。 */
+        if (Core.CliFlags.Has(e.Args, "--region-shot"))
+        {
+            Environment.Exit(UI.RegionShotCli.Run(e.Args));
+            return;
+        }
+
+        /* 诊断：`--icon-matte <输入.png> <输出.png>` —— 不弹窗，跑一遍本地抠图（去背景）
+         * 并报出尺寸、四角 alpha、中心 alpha。
+         *
+         * 为什么需要它：抠图链路是 C# → P/Invoke → Rust 求解 → PNG 回来 → WPF 解码，
+         * 任何一段断掉在界面上都长得一样（点了按钮没反应），而验收机上跑不了 GUI。
+         * 这条命令让"像素真的变了、方向也对"变成可读的数字。 */
+        if (Core.CliFlags.Has(e.Args, "--icon-matte"))
+        {
+            Environment.Exit(UI.IconMatteCli.Run(e.Args));
+            return;
+        }
+
         /* `--help`：打印用法后退出。
          *
          * 放在单实例与启动密码之前 —— 那两道门都可能让"看帮助"这件事被拦住
@@ -632,6 +655,41 @@ public partial class App : Application
         }
 #endif
 
+        /* --bar-demo "测试文字"：把划词横条真的弹到屏幕中央，停 3 秒后退出。
+         *
+         * 为什么在这里 return 而不是 Environment.Exit：要等 3 秒才能退出，
+         * 而 OnStartup 里不能 sleep（会把首帧拖住）。return 之后 WPF 的消息循环
+         * 照常跑，计时器到点自己 Environment.Exit。
+         * 也因此**不能**继续往下走：下面就是建 AppHost、装托盘、起钩子那一整套，
+         * 那些在本模式下全是噪音（尤其托盘图标，用户会以为程序没退干净）。 */
+        int barDemoIndex = Array.FindIndex(e.Args,
+            a => a.Equals("--bar-demo", StringComparison.OrdinalIgnoreCase));
+        if (barDemoIndex >= 0)
+        {
+            string demoText = barDemoIndex + 1 < e.Args.Length ? e.Args[barDemoIndex + 1] : "测试文字";
+            CoreLog.Info("bar-demo: 文字长度 " + demoText.Length);
+            UI.BarDemo.Run(demoText);
+            return;
+        }
+
+        /* --bar-shot "输出.png" "测试文字"：弹出横条后把窗口**自己的视觉树**渲染成 PNG 再退出。
+         *
+         * 为什么不满足于 --bar-demo：日志只能证明"宽高非零"，证明不了图标有没有解出来、
+         * 排版有没有崩。截图是唯一能一眼看出来的证据，而系统截屏要靠另一个进程（还要裁），
+         * 于是干脆让程序自己渲染一张。 */
+        int barShotIndex = Array.FindIndex(e.Args,
+            a => a.Equals("--bar-shot", StringComparison.OrdinalIgnoreCase));
+        if (barShotIndex >= 0)
+        {
+            string shotPath = barShotIndex + 1 < e.Args.Length
+                ? e.Args[barShotIndex + 1]
+                : Path.Combine(AppPaths.DataDir, "bar-shot.png");
+            string shotText = barShotIndex + 2 < e.Args.Length ? e.Args[barShotIndex + 2] : "测试文字";
+            CoreLog.Info($"bar-shot: 输出 {shotPath} / 文字长度 {shotText.Length}");
+            UI.BarDemo.Run(shotText, shotPath);
+            return;
+        }
+
         /* 诊断：打开一个文件夹并报告它有没有到前台。
          *
          * 用法：InputPlus.exe --reveal "D:\某个文件夹"
@@ -902,6 +960,19 @@ public partial class App : Application
          * 用户选择不解锁时 SettingsStore 进入只读保护，
          * 不会用空白配置覆盖掉那份还等着解锁的数据。 */
         EnsureVaultUnlocked();
+
+        /* `--qa-import [--apply]`：命令行版 Quick Achieve 迁移。
+         *
+         * ★ 位置很关键：必须在 <see cref="EnsureVaultUnlocked"/> **之后**。
+         * 带 <c>--apply</c> 时它要写 settings.json，而加密状态下没解锁就写不进去
+         * （SettingsStore 进只读保护）—— 迁移会"看起来成功、实际一个字都没落盘"。
+         * 也只在这里（而不是 OnStartup 更前面）：它要读用户配置来判断
+         * "本机已经配过哪几家"，那和真机上点按钮走的是同一份判据。 */
+        if (Core.CliFlags.Has(e.Args, "--qa-import"))
+        {
+            Environment.Exit(Core.Qa.QaImportCli.Run(e.Args));
+            return;
+        }
 
         bool relaunched = false;
         try

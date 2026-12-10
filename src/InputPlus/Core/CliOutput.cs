@@ -55,6 +55,16 @@ internal static class CliOutput
         }
         catch { /* 没有控制台是常态 */ }
 
+        /* 有没有人替用户把文字**接住**了：控制台（cmd / PowerShell 里直接跑）
+         * 或者管道（bash 的 $(...)、`| tee`、CI 采集）。这两种情况下弹窗纯粹是
+         * 帮倒忙 —— 它是**模态**的，会一直卡在那里等一次点击，于是脚本永远拿不到
+         * 退出码。实测踩到过：`--qa-import` 在管道里跑，报告早就写完了，进程却
+         * 挂在消息框上，只能用 taskkill 收尸（退出码 1，看着像命令失败）。
+         *
+         * 所以真正的判据不是"能不能打印"，而是"用户还会不会需要一眼看见它"：
+         * 双击 exe 时没有控制台也没有管道 —— 那才是必须弹窗的那一种。 */
+        bool delivered = hasConsole || StdOutIsPipedOrFile();
+
         // ② 一定落盘，方便用户把文件发出来
         string path = ReportPath(fileName);
         try
@@ -65,19 +75,45 @@ internal static class CliOutput
         }
         catch { /* 写不了就只弹窗 */ }
 
-        // ③ 弹窗：双击运行 / PowerShell 不等 GUI 时，这是唯一能看见的出口
-        try
+        // ③ 弹窗：只在"文字没到任何人手里"时（双击运行就这么一种）
+        if (!delivered)
         {
-            string body = text;
-            try { if (File.Exists(path)) body += Environment.NewLine + "报告已保存：" + path; } catch { }
-            System.Windows.MessageBox.Show(body, title,
-                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+            try
+            {
+                string body = text;
+                try { if (File.Exists(path)) body += Environment.NewLine + "报告已保存：" + path; } catch { }
+                System.Windows.MessageBox.Show(body, title,
+                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+            }
+            catch { /* 无界面环境（如服务）时忽略 */ }
         }
-        catch { /* 无界面环境（如服务）时忽略 */ }
 
         if (hasConsole)
         {
             try { FreeConsole(); } catch { }
         }
+    }
+
+    /// <summary>
+    /// 标准输出是不是被管道或文件接走了（<c>$(...)</c>、<c>| tee</c>、CI 采集）。
+    ///
+    /// 为什么不用 <c>Console.IsOutputRedirected</c>：本程序是 WinExe，没有控制台时
+    /// 标准句柄是**空句柄**，而 <c>Console</c> 那一串属性在空句柄上的行为并不稳定
+    /// （.NET 的实现细节，不是契约）。这里直接问内核要句柄类型，双击启动的场景
+    /// 拿到的是 0（无效句柄）→ 返回 false → 照常弹窗，pd 行为与以前一致。
+    /// </summary>
+    private static bool StdOutIsPipedOrFile()
+    {
+        try
+        {
+            IntPtr handle = GetStdHandle(StdOutputHandle);
+            if (handle == IntPtr.Zero || handle == new IntPtr(-1)) return false;
+
+            /* FILE_TYPE_DISK = 1（重定向到文件）、FILE_TYPE_PIPE = 3（管道）。
+             * FILE_TYPE_CHAR = 2 是控制台本身 —— 那种情况 AttachConsole 已经处理了。 */
+            uint type = GetFileType(handle);
+            return type == 1 || type == 3;
+        }
+        catch { return false; }
     }
 }

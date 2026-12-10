@@ -37,20 +37,6 @@ internal sealed class GestureTrail
     private readonly List<Point> _points = new(256);
 
     /// <summary>
-    /// **画**用的点列（采样距离 1px，照 WG2 的 <c>PathView.Add</c>）：
-    /// 识别用 <see cref="_points"/>（20px，和 <c>A/U.cs</c> 一致），画面用这一串。
-    ///
-    /// 为什么分开：WG2 新版的轨迹视图（<c>YingDev.WGApp.Views/PathView.xaml.cs</c>）
-    /// 里 <c>Add</c> 的门槛是 <c>DistanceSquared &lt; 1</c> —— 也就是几乎每个鼠标事件都收，
-    /// 于是几百个点的折线看着就是光滑的圆。旧的 GDI+ 版（<c>A/U.cs</c>）是 20px + 一轮 Chaikin，
-    /// 那套在 20px 间距下画大圆能看出棱。我们原来只抄了旧的。
-    /// </summary>
-    private readonly List<Point> _draw = new(2048);
-
-    /// <summary>画用点列的最小距离（WG2 PathView 的 1px）。</summary>
-    internal const double DrawMinDistance = 1;
-
-    /// <summary>
     /// 「笔尖」：鼠标最后一次移动的位置（不进采样表）。
     ///
     /// 采样点之间隔 20px，线头就停在最后一个采样点上 —— 手感上"线跟不上手"。
@@ -68,28 +54,11 @@ internal sealed class GestureTrail
     internal void Clear()
     {
         _points.Clear();
-        _draw.Clear();
         _tail = null;
     }
 
     /// <summary>把线头挪到光标处（不满足 20px 采样距离时也画得出来）。</summary>
-    internal void Tail(double x, double y)
-    {
-        _tail = new Point(x, y);
-        AppendDraw(x, y);
-    }
-
-    /// <summary>往"画用"点列里追加（1px 门槛，和 WG2 PathView 一致）。</summary>
-    private void AppendDraw(double x, double y)
-    {
-        if (_draw.Count > 0)
-        {
-            Point last = _draw[^1];
-            double dx = x - last.X, dy = y - last.Y;
-            if (dx * dx + dy * dy < DrawMinDistance * DrawMinDistance) return;
-        }
-        if (_draw.Count < 4096) _draw.Add(new Point(x, y));
-    }
+    internal void Tail(double x, double y) => _tail = new Point(x, y);
 
     /// <summary>
     /// 收一个点。离上一个点不到 <see cref="MinDistance"/> 就丢弃并返回 false
@@ -105,7 +74,6 @@ internal sealed class GestureTrail
             if (dx * dx + dy * dy < MinDistance * MinDistance) return false;
         }
         _points.Add(new Point(x, y));
-        AppendDraw(x, y);
         _tail = null;
         return true;
     }
@@ -119,21 +87,27 @@ internal sealed class GestureTrail
     }
 
     /// <summary>
-    /// 交给画笔之前的点列。
+    /// 交给画笔之前的点列 —— **画面口径完全照抄 <c>A/U.cs</c>**。
     ///
-    /// 先把"笔尖"接在采样点后面（这样线头始终跟着光标，不会卡在 20px 一格上），
-    /// 再按 <paramref name="smooth"/> 决定要不要切角 —— 它就是
-    /// 「手势外观 → 笔画平滑」那个开关：
-    ///   开：≤128 点的笔画做两轮 Chaikin（拐角变圆弧，看得出变化）；
-    ///   关：原样画采样点，锯齿保持原样。
-    /// 识别用的点列一直是未平滑的原始采样点，开关不影响认手势。
+    /// 上游画出来的那条线是这么来的（<c>U.cs</c>）：
+    /// <c>A_f2</c>（20px 采样点）→ <c>F()</c> 里 <c>g.A(A_f2, 0.5, 1)</c> 一轮 Chaikin
+    /// → 逐点 <c>AddLine</c> 串成 <c>A_f5</c> → <c>DrawPath</c> 三次。
+    /// 所以画面来源就是**那串 20px 的点**，不是别的点列。
+    ///
+    /// 这里曾经画的是另一串 1px 门槛的密点（照新版 <c>PathView.Add</c>），
+    /// 结果是手抖被原样画进去：手工复算 500px 弧线 + ±1.5px 抖动，
+    /// 上边缘方向翻转率 6.1%，上游同款输入只有 0.6% —— 差一个数量级。
+    /// 而且密点下点数恒大于 128，<c>F()</c> 那个门槛把 Chaikin 整条跳过了，
+    /// 等于既没滤波也没切角。密点那条路已删除：<c>PathView</c> 只管设置页预览，
+    /// 真正的手势轨迹走 <c>U.cs</c>。
+    ///
+    /// 「笔尖」是我们自己加的一段（上游没有，线头最多落后 20px）：
+    /// 接在末尾只影响最后一段，上面 20px 点的平滑结果不受它影响。
     /// </summary>
     internal List<Point> Build()
     {
-        /* 画的是"密点"那一串（WG2 PathView 的做法：1px 门槛、几乎每个鼠标事件都收）。
-         * 20px 的采样点只留给识别用 —— 两套各干各的活，这也是 WG2 的结构。 */
-        var points = new List<Point>(_draw.Count + 2);
-        points.AddRange(_draw);
+        var points = new List<Point>(_points.Count + 2);
+        points.AddRange(_points);
         if (_tail is Point tail)
         {
             if (points.Count == 0)
@@ -150,8 +124,9 @@ internal sealed class GestureTrail
             }
         }
         if (points.Count == 0) return points;
-        /* 照抄 WG2 的 <c>U.cs</c>：超过 128 点就不再切角。
-         * 密点本来就够圆，再切一轮既慢又没收益。 */
+        /* A/U.cs 的 F()：count <= 128 才切角，超过原样画。
+         * 20px 采样下 128 点 = 2560px 弧长，正常手势根本到不了，
+         * 所以这个门槛在上游等于"总是切一轮"。 */
         if (points.Count > SmoothPointLimit) return points;
         return Chaikin(points, 1);
     }

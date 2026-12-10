@@ -1,0 +1,148 @@
+<Window x:Class="InputPlus.UI.Windows.BarGridWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:bar="clr-namespace:InputPlus.Core.Bar"
+        Title="{x:Static bar:BarStrings.GridTitle}"
+        Width="760"
+        Height="560"
+        MinWidth="520"
+        MinHeight="380"
+        WindowStartupLocation="CenterScreen"
+        ShowInTaskbar="False"
+        Background="{DynamicResource Brush.Background}"
+        FontFamily="{DynamicResource Font.Ui}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+
+    <!--
+        网格页的定位：**普通激活窗口**（可以选中文字、可以滚轮、可以被 Alt+Tab 找到），
+        和横条正好相反 —— 横条是 NOACTIVATE 的浮条，这里是一个用户要待一会儿的窗口。
+
+        为什么最后用的是「竖向 ListBox」而不是真正的网格：
+        777 条一次性建视觉对象会卡 300ms 以上（用户看到的是"点了 ≡ 卡一下"）。
+        虚拟化只有 VirtualizingStackPanel 是真货，WrapPanel 不虚拟化；
+        为了网格自己手写一个 VirtualizingPanel 的代价，远大于"多滚两下鼠标"。
+        40px 图标 + 名字，一屏 10 条，找东西靠搜索框比靠眼睛快。
+    -->
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- 顶栏：分类 + 搜索 + 二维码 + 关闭 -->
+        <Grid Grid.Row="0" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <ComboBox x:Name="CategoryBox"
+                      Grid.Column="0"
+                      Width="170"
+                      Height="28"
+                      VerticalContentAlignment="Center"
+                      SelectionChanged="OnCategoryChanged" />
+
+            <TextBox x:Name="SearchBox"
+                     Grid.Column="1"
+                     Height="28"
+                     Margin="10,0,10,0"
+                     Padding="6,4"
+                     VerticalContentAlignment="Center"
+                     TextChanged="OnSearchChanged" />
+
+            <!-- 二维码（v1.8.0）：对"当前这段文字"做二次处理，不是第 4 个动作格。
+                 来源优先取进来时带的选中文字，没有选中时退到搜索框里的字（见 OnQr）。 -->
+            <Button x:Name="QrButton"
+                    Grid.Column="2"
+                    Width="70"
+                    Height="28"
+                    Margin="0,0,10,0"
+                    Content="二维码"
+                    IsEnabled="False"
+                    ToolTip="把当前文字生成二维码（没有选中文字时用搜索框里的字）"
+                    Click="OnQr" />
+
+            <Button Grid.Column="3"
+                    x:Name="CloseButton"
+                    Width="70"
+                    Height="28"
+                    Click="OnClose" />
+        </Grid>
+
+        <!-- 主体：虚拟化的竖向列表 -->
+        <Border Grid.Row="1"
+                BorderThickness="1"
+                CornerRadius="8"
+                BorderBrush="{DynamicResource Brush.OverlayBorder}"
+                Background="{DynamicResource Brush.OverlayCard}">
+            <ListBox x:Name="ItemList"
+                     BorderThickness="0"
+                     Background="Transparent"
+                     HorizontalContentAlignment="Stretch"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     VirtualizingStackPanel.IsVirtualizing="True"
+                     VirtualizingStackPanel.VirtualizationMode="Recycling"
+                     ScrollViewer.CanContentScroll="True"
+                     MouseRightButtonDown="OnRowRightClick"
+                     MouseDoubleClick="OnRowDoubleClick">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Margin="2,1" Opacity="{Binding RowOpacity}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <Image Grid.Column="0"
+                                   Source="{Binding Icon}"
+                                   Width="40"
+                                   Height="40"
+                                   Stretch="Uniform" />
+
+                            <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Name}"
+                                           FontSize="13"
+                                           Foreground="{DynamicResource Brush.OverlayText}" />
+                                <TextBlock Text="{Binding Subtitle}"
+                                           FontSize="11"
+                                           Margin="0,2,0,0"
+                                           Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                            </StackPanel>
+
+                            <TextBlock Grid.Column="2"
+                                       Text="{Binding InBarMark}"
+                                       FontSize="11"
+                                       VerticalAlignment="Center"
+                                       Margin="8,0,4,0"
+                                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                        </Grid>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Border>
+
+        <!-- 底部：统计 + 提示 -->
+        <Grid Grid.Row="2" Margin="0,8,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="StatusText"
+                       Grid.Column="0"
+                       FontSize="12"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+            <TextBlock Grid.Column="1"
+                       x:Name="HintText"
+                       FontSize="11"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+        </Grid>
+    </Grid>
+</Window>

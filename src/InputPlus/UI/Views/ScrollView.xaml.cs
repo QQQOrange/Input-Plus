@@ -301,7 +301,18 @@ public partial class ScrollView : UserControl
             return;
         }
 
-        string line = Loc.F("已接管 {0} 次滚轮，注入 {1} 像素。", _host.Scroll.SmoothCount, _host.Scroll.SentPixels);
+        /* ★ 2026-12-10（BUG-8）：把"事件真的进来了几次"与"接管了几次"**并置**。
+         *
+         * 以前只有一个数（接管次数），于是"钩子假活（事件根本没进来）"和
+         * "事件进来了但全被闸拦住"在界面上长得一模一样 —— 都是"已接管 0 次"，
+         * 用户报"一格都没平滑"时无从下手。N==0 → 钩子假活；N>0 且 M==0 → 闸/规则；
+         * M>0 → 正常。
+         *
+         * 数来自 `Scroll.WheelEventsSeen`（服务自己数的，换钩子/置空不归零），
+         * **不是** `hook.WheelEventCount` —— 详见 SmoothScrollService 里的字段说明。
+         * 读一个 long 与读 `Installed` 同价，刷新沿用本页已有的 1Hz 定时器，不新增任何唤醒。 */
+        string line = Loc.F("滚轮事件 {0} 次 / 已接管 {1} 次，注入 {2} 像素。",
+            _host.Scroll.WheelEventsSeen, _host.Scroll.SmoothCount, _host.Scroll.SentPixels);
         if (_host.Scroll.InjectionFailures > 0)
             line += Loc.F(" 有 {0} 次注入被系统拦截（前台程序权限更高）。", _host.Scroll.InjectionFailures);
         StatusText.Text = line;

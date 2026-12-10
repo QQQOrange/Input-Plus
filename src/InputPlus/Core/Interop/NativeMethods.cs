@@ -1029,6 +1029,17 @@ public static class NativeMethods
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern uint GetFileType(IntPtr handle);
 
+    /// <summary>
+    /// 取标准句柄。本程序是 WinExe，<c>Console.Out</c> 在"没有控制台"时不可靠，
+    /// 判断"输出到底有没有人接走"只能直接问内核（见 <c>Core/CliOutput.cs</c>）。
+    /// <c>nStdHandle</c>：-11 = 标准输出，-12 = 标准错误。
+    /// </summary>
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr GetStdHandle(int nStdHandle);
+
+    /// <summary>标准句柄编号：stdout（<see cref="GetStdHandle"/> 的参数）。</summary>
+    public const int StdOutputHandle = -11;
+
     /// <summary>查询 <c>C:</c> 这类设备名对应的 NT 路径（<c>\Device\HarddiskVolume3</c>）。</summary>
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     public static extern int QueryDosDevice(string deviceName, StringBuilder targetPath, int maxLength);

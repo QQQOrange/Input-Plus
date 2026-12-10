@@ -337,9 +337,69 @@ public sealed partial class AppHost
         _math.Activate();
     }
 
-    /// <summary>Lua 脚本管理（v1.5.0）：写脚本、试跑、看输出。</summary>
-    public void ShowLuaScripts()
+    /// <summary>划词横条设置页（托盘「划词横条…」）。关掉就清引用，下次重建。</summary>
+    public void ShowBarSettings()
     {
+        try
+        {
+            var win = new BarSettingsWindow(this);
+            win.Closed += (_, _) => RefreshBar();
+            /* 不用 Owner：横条设置是"另一个入口点"而不是主窗口的子对话框，
+             * 挂上 Owner 会让它跟着主窗口最小化一起消失。 */
+            win.Show();
+            win.Activate();
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("打开划词横条设置失败", ex);
+            Notify(Loc.T("划词横条设置打不开，详情见日志"));
+        }
+    }
+
+    /// <summary>
+    /// 横条右端 <c>≡</c> 打开的网格页。
+    ///
+    /// 三件事缺一不可（顺序也不能反）：
+    ///   ① <c>Show()</c> 之后 HWND 才存在 —— <c>WindowInteropHelper.Handle</c> 在 Show 之前是 0；
+    ///   ② 把句柄交给 <see cref="Core.Bar.BarService.SetExtraWindow"/>，否则点网格页会被
+    ///      "点横条外面就收起"这条规则当场收掉横条；
+    ///   ③ 关窗由网格页自己清白名单并放开自动收起（见 <c>BarGridWindow</c> 的 Closed）。
+    /// </summary>
+    internal void ShowBarGrid(Core.Bar.BarService service)
+    {
+        try
+        {
+            var win = new Windows.BarGridWindow(this, service.CurrentText);
+            win.Show();
+            win.Activate();
+            service.SetExtraWindow(new System.Windows.Interop.WindowInteropHelper(win).Handle);
+            CoreLog.Info("横条网格页已打开");
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("打开横条网格页失败", ex);
+            service.HoldBarOpen(false);
+            Notify(Loc.T("全部引擎打不开，详情见日志"));
+        }
+    }
+
+    /// <summary>
+    /// 设置改完之后让横条立刻反映出来：关掉就在隐藏；开着但正在显示的话，
+    /// 图标尺寸/透明度已经变了，继续显示旧的只会让用户以为没保存。
+    /// </summary>
+    public void RefreshBar()
+    {
+        try
+        {
+            Bar?.Hide();
+            Core.Bar.BarCatalog.ClearIconCache();
+            Settings.Bar.EnsureDefaults();
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "刷新划词横条"); }
+    }
+
+    /// <summary>Lua 脚本管理（v1.5.0）：写脚本、试跑、看输出。</summary>
+    public void ShowLuaScripts()    {
         if (_luaScripts == null)
         {
             _luaScripts = new LuaScriptsWindow(this);

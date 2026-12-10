@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
+using InputPlus.Core;
 using InputPlus.Core.Input;
 using InputPlus.Core.Scroll;
 using InputPlus.Core.Settings;
@@ -391,6 +392,92 @@ public static partial class SelfTest
             using (var bound = new SmoothScrollService(() => onSettings) { WheelBindingHeld = _ => true })
             {
                 Check("滚轮入口：触发键绑定占用时放行", !bound.OnWheel(120, false, false));
+
+                /* 横向不该被"纵向绑定占着"误伤（2026-12-10 BUG-1）：
+                 * WheelBindingHeld 的判据只认 caps_lalt_wheelUp/Down，拿横向 delta
+                 * 去查会串到纵向绑定上 —— 用户按住触发键横向拨一格，就被当成
+                 * "绑定占着"放行，横向平滑单方向失灵。
+                 *
+                 * 断言的是**那个闸的计数没动**，不是返回值：返回值还会被静默期、
+                 * 注入熔断、回声冷却三道无关的闸影响，那三道一旦为真，这条用例
+                 * 就会以"和本次改动无关"的原因变红 —— 那是假的失败。
+                 * 桩恒 true 时纵向会进闸（上一行），横向必须不进。 */
+                long rejectedBefore = bound.RejectedBinding;
+                bound.OnWheel(120, false, true);
+                Check("滚轮入口：纵向绑定占着时横向不进绑定闸", bound.RejectedBinding == rejectedBefore);
+            }
+
+            /* ---- BUG-1 三条用例（team-lead 硬门槛）--------------------------------
+             *
+             * 自检全绿本身证明不了这个 BUG 修没修：横向路径以前**一个用例都没有**，
+             * 而且 SelfTest.Scroll.cs 里那条回声用例是恒真的。下面三条各自盯一件事。 */
+
+            /* ① 次序：横向事件进来时，改键必须先拿到、平滑后拿到。
+             *
+             * 喂的是**真的** MouseCallbackCore（SimulateHorizontalWheelForTest），
+             * 不是照着分支另写一份次序 —— 另写一份的话，把钩子里的顺序改回去照样绿。
+             * 两个计数器记调用次序：只断言返回值分不出先后（谁先谁后都是"吞"）。 */
+            using (var orderHook = new KeyboardHook())
+            {
+                int order = 0, buttonOrder = 0, scrollOrder = 0;
+                orderHook.MouseButtonEvent += (_, _, _) =>
+                {
+                    if (buttonOrder == 0) buttonOrder = ++order;
+                    return false;      // 不吞：两段都要跑到，才看得出先后
+                };
+                orderHook.ScrollWheelEvent = (_, _, _) =>
+                {
+                    if (scrollOrder == 0) scrollOrder = ++order;
+                    return false;
+                };
+                orderHook.SimulateHorizontalWheelForTest(120);
+                Check("滚轮次序：横向事件先过改键、后到平滑",
+                    buttonOrder > 0 && scrollOrder > 0 && buttonOrder < scrollOrder,
+                    $"改键次序={buttonOrder} 平滑次序={scrollOrder}");
+            }
+
+            /* 被改键吞掉的那一格：平滑一次都不该被叫到（scrollOrder 必须仍是 0）。
+             * 这条比上一条更硬 —— 顺序改回去时，上一条会红，这一条会红得更早。 */
+            using (var takeHook = new KeyboardHook())
+            {
+                int order = 0, scrollOrder = 0;
+                takeHook.MouseButtonEvent += (_, _, _) => { order++; return true; };
+                takeHook.ScrollWheelEvent = (_, _, _) => { scrollOrder = ++order; return false; };
+                takeHook.SimulateHorizontalWheelForTest(-120);
+                Check("滚轮次序：改键吞掉那一格时平滑一次都不该收到", scrollOrder == 0,
+                    $"平滑次序={scrollOrder}");
+            }
+
+            /* ② 两轴不串：**按住触发键**、只绑纵向 caps_lalt_wheelUp 时，
+             *    横向 OnWheel 必须仍然接管（返回 true）。
+             *
+             * "按着触发键"是必要前提：HasWheelBinding 开头就有 `!_triggerHeld` 早退，
+             * 不按触发键时这条判据恒 false，用例会变成永远绿的空断言。
+             * 这里用真引擎走完"CapsLock 进层 + 按住左 Alt"两步，而不是桩一个恒 true ——
+             * 桩只能证明"横向没查这个委托"，证明不了"真引擎在这个状态下会答 true"。 */
+            var axisSettings = DefaultSettings.Create();
+            axisSettings.Scroll = new ScrollOptions { Enabled = true, AnimationTime = 60 };
+            axisSettings.Keys.Add(new KeyBinding { Combo = "caps_lalt_wheelUp", Action = "volumeUp" });
+            using (var axisEngine = new HotkeyEngine(new ActionQueue("SelfTest.WheelAxis"),
+                       () => axisSettings, (_, _) => true) { EnterLayerImmediatelyForTest = true })
+            {
+                axisEngine.SimulateKey(0x14, true);      // CapsLock 按下 → 进层
+                axisEngine.SimulateKey(0xA4, true);      // 按住左 Alt
+                Check("滚轮两轴：按住触发键时纵向确实被判为绑定占用", axisEngine.HasWheelBinding(1));
+
+                using var axisScroll = new SmoothScrollService(() => axisSettings)
+                {
+                    WheelBindingHeld = direction => axisEngine.HasWheelBinding(direction),
+                };
+                Check("滚轮两轴：纵向绑定占着时横向仍然接管", axisScroll.OnWheel(120, false, true));
+                Check("滚轮两轴：同一状态下纵向被放行", !axisScroll.OnWheel(120, false, false));
+            }
+
+            /* ③ 回归：什么滚轮键都没绑时，横向照旧接管。
+             *    和 ② 合起来才说明白那行 `!horizontal` 是"跳过判据"，不是"永远放行"。 */
+            using (var plain = new SmoothScrollService(() => onSettings) { WheelBindingHeld = _ => false })
+            {
+                Check("滚轮回归：什么都没绑时横向仍然接管", plain.OnWheel(120, false, true));
             }
         }
         finally

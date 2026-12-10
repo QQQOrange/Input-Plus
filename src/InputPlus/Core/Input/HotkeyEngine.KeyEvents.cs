@@ -325,6 +325,21 @@ public sealed partial class HotkeyEngine
             return false;
         }
 
+        /* ---- 0.15 恢复：总闸曾被撤下，现在两个条件都不成立了 → 重推开回来 ----
+         *
+         * ★ 2026-12-10（N2/F5）。熔断那条有事件通知（`InputSender.InjectionRecovered`
+         * → `OnInjectionRecovered`）；而 `SwallowUnavailable` 是**宿主直接写字段**的
+         * （`HookHost.cs` 的 `SWALLOW 1` / AppHost 的恢复点），没有通知可订阅 ——
+         * 这就是为什么这里还有一道"按键时自查"。两条路都收敛到同一件事：
+         * **重推整张表**（而不是把旧表原地打开，那份表可能还带着已经作废的层内绑定）。
+         *
+         * 平时只多一次 volatile 读（第一个条件为假立刻走开），不分配、不加锁。 */
+        if (Volatile.Read(ref _swallowSuppressed) != 0 && !SwallowUnavailable && !InputSender.InjectionBlocked)
+        {
+            Interlocked.Exchange(ref _swallowSuppressed, 0);
+            ScheduleSwallowTablePush();
+        }
+
         /* ---- 0.2 钩子吞不住键：完全不介入 ----
          *
          * 这是"Tab 一直往后跳 + 松开后层卡住"的兜底：
@@ -335,6 +350,11 @@ public sealed partial class HotkeyEngine
         {
             if (_triggerHeld || _layerActive) ResetTriggerState("钩子不可用");
             DisarmSnippetSpace("钩子已经吞不住键");
+            /* ★ 2026-12-10（N2/F5）：C# 这一侧放行了，可原生那张静态表还在吞 ——
+             * 不放总闸就等于"键被吞、动作又发不出去"。宿主发 `SWALLOW 0`
+             * 或钩子装不上时都走这条路（`SwallowUnavailable` 目前只由宿主命令置位，
+             * 属兼容死路径，但死路径上的"键盘失灵"照样是失灵）。 */
+            SuppressNativeSwallow("钩子已经吞不住键");
             return false;
         }
 
@@ -359,6 +379,14 @@ public sealed partial class HotkeyEngine
             /* ★ 熔断期间**绝不能**继续预装吞空格：那时候补发不出去（SendInput 被丢），
              * "不命中就补一颗"这条安全底线失效 —— armed 一旦留下就是真·空格失灵。 */
             DisarmSnippetSpace("注入熔断（补发不出去）");
+            /* ★ 2026-12-10（N2/F5）：**原生表也要撤**。
+             *
+             * 这一段注释一直写着"不接管，把原键还给前台"，可那只是 C# 的放行；
+             * 原生模式下真正吞键的是预下发的静态表，而它没人撤。
+             * 后果：熔断这 15s~300s 里触发键被原生吞掉、层内动作又发不出去 ——
+             * 每按一次触发键都是白按，用户只看到"Caps 按了没反应"。
+             * 现在撤掉总闸（fail-open），熔断解除时由 OnInjectionRecovered 重推回来。 */
+            SuppressNativeSwallow("注入熔断");
             return false;
         }
 

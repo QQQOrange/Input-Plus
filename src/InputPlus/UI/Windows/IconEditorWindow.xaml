@@ -1,0 +1,217 @@
+<Window x:Class="InputPlus.UI.Windows.IconEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:bar="clr-namespace:InputPlus.Core.Bar"
+        Title="{x:Static bar:BarStrings.IconEditorTitle}"
+        Width="620"
+        Height="430"
+        MinWidth="520"
+        MinHeight="380"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        AllowDrop="True"
+        Drop="OnFileDrop"
+        DragOver="OnDragOver"
+        Background="{DynamicResource Brush.Background}"
+        FontFamily="{DynamicResource Font.Ui}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+
+    <!--
+        图标编辑器。定位：**普通激活窗口**，从设置页打开，Owner = 设置页。
+
+        为什么单独开一个窗口而不是塞进设置页：
+        它要做四件事（选图 / 预览两个尺寸 / 拖两个滑块 / 抠图），塞进设置页那张
+        已经五行三列的 Grid 里，会把"改横条外观"和"改某一个引擎的图标"两件事混成
+        一屏，而后者是低频操作。
+
+        预览为什么必须同时给 128 和 40 两个尺寸：
+        128 是"我选的这张图对不对"，40 是"它在横条里长什么样"——
+        一张 512×512 的大图上好看的细节，缩到 40px 会糊成一团色块，
+        只看大图的人永远发现不了。
+    -->
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- 顶栏：选哪个引擎 -->
+        <Grid Grid.Row="0" Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0"
+                       Text="{x:Static bar:BarStrings.IconEditorTitle}"
+                       VerticalAlignment="Center"
+                       Margin="0,0,10,0"
+                       FontSize="13"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource Brush.OverlayText}" />
+            <ComboBox x:Name="EngineBox"
+                      Grid.Column="1"
+                      Height="28"
+                      VerticalContentAlignment="Center"
+                      SelectionChanged="OnEngineChanged" />
+        </Grid>
+
+        <TextBlock Grid.Row="1"
+                   Text="{x:Static bar:BarStrings.IconEditorHint}"
+                   FontSize="11"
+                   Margin="0,0,0,10"
+                   TextWrapping="Wrap"
+                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+
+        <!-- 主体：左预览 / 右操作 -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Margin="0,0,14,0">
+                <!-- 预览底用深灰：抠过背景的图在这里一眼能看出"透明"，
+                     用白底的话白背景的图标看起来"没被抠"（其实是抠了看不出）。 -->
+                <Border Width="150"
+                        Height="150"
+                        CornerRadius="8"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource Brush.OverlayBorder}"
+                        Background="#FF2A2E34">
+                    <Image x:Name="PreviewLarge"
+                           Width="128"
+                           Height="128"
+                           Stretch="Uniform"
+                           RenderOptions.BitmapScalingMode="HighQuality" />
+                </Border>
+
+                <Border Width="60"
+                        Height="60"
+                        Margin="0,10,0,0"
+                        CornerRadius="8"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource Brush.OverlayBorder}"
+                        Background="#FF2A2E34">
+                    <Image x:Name="PreviewSmall"
+                           Width="40"
+                           Height="40"
+                           Stretch="Uniform"
+                           RenderOptions.BitmapScalingMode="HighQuality" />
+                </Border>
+
+                <TextBlock x:Name="SourceText"
+                           Margin="0,8,0,0"
+                           Width="150"
+                           FontSize="11"
+                           TextWrapping="Wrap"
+                           Text="{x:Static bar:BarStrings.IconNoFile}"
+                           Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="1">
+                <StackPanel Orientation="Horizontal">
+                    <Button x:Name="BrowseButton"
+                            Content="{x:Static bar:BarStrings.IconBrowse}"
+                            Padding="12,4"
+                            Click="OnBrowse" />
+                    <Button x:Name="MatteButton"
+                            Content="{x:Static bar:BarStrings.IconMatte}"
+                            Padding="12,4"
+                            Margin="8,0,0,0"
+                            ToolTip="{x:Static bar:BarStrings.IconMatte}"
+                            Click="OnMatte" />
+                </StackPanel>
+
+                <Grid Margin="0,14,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0" Grid.Column="0"
+                               Text="{x:Static bar:BarStrings.IconInset}"
+                               VerticalAlignment="Center"
+                               Margin="0,0,10,0"
+                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                    <Slider x:Name="InsetSlider"
+                            Grid.Row="0" Grid.Column="1"
+                            Minimum="60" Maximum="100"
+                            TickFrequency="5"
+                            IsSnapToTickEnabled="True"
+                            VerticalAlignment="Center"
+                            ValueChanged="OnInsetChanged" />
+                    <TextBlock x:Name="InsetText"
+                               Grid.Row="0" Grid.Column="2"
+                               Width="46"
+                               TextAlignment="Right"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource Brush.OverlayText}" />
+
+                    <TextBlock Grid.Row="1" Grid.Column="0"
+                               Text="{x:Static bar:BarStrings.IconRadius}"
+                               VerticalAlignment="Center"
+                               Margin="0,8,10,0"
+                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                    <Slider x:Name="RadiusSlider"
+                            Grid.Row="1" Grid.Column="1"
+                            Minimum="0" Maximum="50"
+                            TickFrequency="5"
+                            IsSnapToTickEnabled="True"
+                            Margin="0,8,0,0"
+                            VerticalAlignment="Center"
+                            ValueChanged="OnRadiusChanged" />
+                    <TextBlock x:Name="RadiusText"
+                               Grid.Row="1" Grid.Column="2"
+                               Width="46"
+                               TextAlignment="Right"
+                               Margin="0,8,0,0"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource Brush.OverlayText}" />
+                </Grid>
+
+                <TextBlock x:Name="StatusText"
+                           Margin="0,14,0,0"
+                           FontSize="11"
+                           TextWrapping="Wrap"
+                           Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+            </StackPanel>
+        </Grid>
+
+        <!-- 底部 -->
+        <Grid Grid.Row="3" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <Button Grid.Column="0"
+                    Content="{x:Static bar:BarStrings.IconReset}"
+                    Padding="10,4"
+                    Click="OnReset" />
+
+            <Button Grid.Column="2"
+                    Content="{x:Static bar:BarStrings.Close}"
+                    Padding="14,4"
+                    Margin="0,0,8,0"
+                    IsCancel="True"
+                    Click="OnClose" />
+
+            <Button Grid.Column="3"
+                    x:Name="SaveButton"
+                    Content="{x:Static bar:BarStrings.Save}"
+                    Padding="14,4"
+                    IsDefault="True"
+                    Click="OnSave" />
+        </Grid>
+    </Grid>
+</Window>

@@ -31,7 +31,8 @@ public static class CliFlags
         "--shell-probe", "--dialogprobe", "--filedialog-e2e", "--dialog-search", "--suggestions-probe", "--scroll-probe",
         "--foreground-file", "--reveal-file", "--office-recent",
         "--gesture-overlay-diag", "--capture-test", "--menu-diag","--menu-live-test",
-        "--glass-diag",
+        "--glass-diag", "--bar-demo", "--bar-shot",
+        "--region-shot", "--qa-import", "--icon-matte",
     };
 
     /// <summary>
@@ -91,6 +92,11 @@ public static class CliFlags
         "  --qbar-bench                    跑 20 条基准查询，输出耗时/命中/旧入口比对（写 %TEMP%\\clp-qbar-bench.txt）\n" +
         "  --settings-dump                 只读打印当前读到的设置：过滤器/命令/规则/加密与解锁状态（写 %TEMP%\\clp-settings-dump.txt）\n" +
         "  --glass-diag                    「液态磨砂」体检：ipglass.dll 能否加载/出图、换参数画面变不变（写 %TEMP%\\clp-glass-diag.txt）\n" +
+        "  --bar-demo \"文字\"               把划词横条弹到屏幕中央停 3 秒后退出（证明它真画出来了，写数据目录 logs\\app.log）\n" +
+        "  --bar-shot \"输出.png\" \"文字\"    同上，但先把横条自己的视觉树渲染成 PNG 再退出（看图标与排版对不对）\n" +
+        "  --region-shot [x y w h] \"输出.png\"  不弹窗，抓主屏一块写进 PNG（默认左上 400×200），并报尺寸与像素抽样\n" +
+        "  --qa-import [--apply]           预览从 %APPDATA%\\QuickAchieve 能迁过来的凭据/图标/微信 OCR；加 --apply 才真的写\n" +
+        "  --icon-matte <入.png> <出.png>   跑一遍本地抠图（去背景，纯算法不联网），报尺寸/四角 alpha/中心 alpha\n" +
         "  --qbar-command \"ol hello\"        只解析命令（关键字/路径/占位符展开），不执行（写 %TEMP%\\clp-qbar-command.txt）\n" +        "  --index-status                  文件索引体检：条数/体积/构建进度/最近提交/watcher/查询 p50-p95（写 %TEMP%\\clp-index-status.txt）\n" +
         "  --content-status                正文索引体检：开关/条数/体积/进度/失败数/索引层状态（写 %TEMP%\\clp-content-status.txt）\n" +
         "  --content-build [--rebuild]     同步建一次正文索引（--rebuild 丢弃现有索引），跑完打印耗时与条数\n" +

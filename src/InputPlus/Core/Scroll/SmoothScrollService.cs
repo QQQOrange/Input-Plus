@@ -107,6 +107,27 @@ public sealed class SmoothScrollService : IDisposable
     /// <summary>因为"注不进去"而放行的格数（见 OnWheel 里 InjectionBlocked 那一段）。</summary>
     private long _rejectedBlocked;
 
+    /// <summary>
+    /// 滚轮事件**真的送达本服务**的次数（BUG-8，2026-12-10）。
+    ///
+    /// 为什么要自己数，而不是读 <c>KeyboardHook.WheelEventCount</c>：
+    /// <see cref="Attach"/> 会换掉 `_hook`，<see cref="Dispose"/> 会把它置空 ——
+    /// 钩子实例的计数跟着归零，于是每次 `RetryScrollAttach` 补订阅之后
+    /// "N == 0" 都会在头一秒假报"事件根本没进来"。
+    /// 这份计数活在**服务自己**身上，天生免疫换钩子/置空；
+    /// 而且它衡量的正是"事件到底有没有送到处理逻辑"，比钩子的计数更接近真相。
+    ///
+    /// 有了它，"一格都没平滑"才第一次能分三种：
+    ///   · N == 0      → 钩子假活（SetWindowsHookEx 成功、回调不触发：EDR / 输入过滤驱动）；
+    ///   · N > 0, M == 0 → 事件进来了但全被闸拦住（规则 / 程序例外 / 触摸板闸配置问题）；
+    ///   · M > 0       → 正常。
+    /// 以前后两种在设置页上都显示成"已接管 0 次"。
+    /// </summary>
+    private long _eventsSeen;
+
+    /// <summary>滚轮事件送达本服务的累计次数（设置页状态行 / 诊断用）。</summary>
+    public long WheelEventsSeen => Interlocked.Read(ref _eventsSeen);
+
     /// <summary>注入被挡而放行的次数。它一涨就说明"滚了不动"不是设置问题，是注入被拦了。</summary>
     public long RejectedBlocked => Interlocked.Read(ref _rejectedBlocked);
 
@@ -189,6 +210,12 @@ public sealed class SmoothScrollService : IDisposable
     /// 问一句"这个方向的滚轮是不是被用户的触发键绑定占着"。
     /// 命中就不平滑 —— 否则注入事件带着标记回来，绑定再也收不到真滚轮，
     /// 表现是"开了平滑滚动之后 Caps+Alt+滚轮 失灵"。
+    ///
+    /// **只在纵向问。** 横向滚轮的显式配置走另一条链（改键 / 层绑定 / 替换层，
+    /// 经 `MouseButtonEvent` → `OnKeyEvent`），由钩子里"改键先让位、未命中才平滑"
+    /// 解决（`KeyboardHook.cs` 的 `WM_MOUSEHWHEEL` 分支）。这里对横向再问一次是错的：
+    /// 判据只认 `caps_lalt_wheelUp/Down`，拿横向 delta 去查会命中**纵向**绑定，
+    /// 于是用户按住触发键横向拨一格就被当成"绑定占着"放行，横向平滑单方向失灵。
     /// </summary>
     public Func<int, bool>? WheelBindingHeld { get; set; }
 
@@ -268,6 +295,12 @@ public sealed class SmoothScrollService : IDisposable
             return false;
         }
 
+        /* ★ 2026-12-10（BUG-8）：**第一句**就计数 —— 连"自己注入的"与 delta==0
+         * 也算。它要回答的是"事件到底有没有进来"，不是"进来之后有没有被处理"。
+         * 一次原子自增，与下面 _smoothCount 同价；不拼串、不写盘、不碰 _hook 字段
+         * （换钩子会归零的是钩子的计数，不是这一份）。 */
+        Interlocked.Increment(ref _eventsSeen);
+
         if (injected) { Interlocked.Increment(ref _rejectedInjected); return Pass("自己注入的，放行"); }
         if (delta == 0) return false;
 
@@ -308,7 +341,15 @@ public sealed class SmoothScrollService : IDisposable
             return Pass("上一格没回响");
         }
 
-        if (WheelBindingHeld is { } bound && bound(delta > 0 ? 1 : -1))
+        /* 横向不过这道判断（2026-12-10 BUG-1）：判据只认 `caps_lalt_wheelUp/Down`
+         * （见 HasWheelBinding），拿横向 delta 去查必然串到纵向绑定上 —— 用户按住
+         * 触发键横向拨一格，就被当成"绑定占着"放行，横向平滑单方向失灵。
+         * 横向的显式配置（改键 / 层 / 替换层）已在钩子里先让位，不需要这里再问。
+         *
+         * **这一行的成立前提**：`KeyboardHook` 的 `WM_MOUSEHWHEEL` 分支已把改键排在
+         * 平滑之前。若哪天顺序被改回去，横向就成了"既不查绑定表、也不被改键接管"，
+         * 比加这一行之前更糟 —— 动那两块的顺序时，必须同时回来看这一行。 */
+        if (!horizontal && WheelBindingHeld is { } bound && bound(delta > 0 ? 1 : -1))
         {
             Interlocked.Increment(ref _rejectedBinding);
             return Pass("触发键绑定占着");
@@ -869,7 +910,17 @@ public sealed class SmoothScrollService : IDisposable
         lock (SendGate)
         {
             if (SendForTest is { } spy) { spy(delta, horizontal); return; }
-            if (!InputSender.WheelDelta(delta, horizontal))
+            /* ★ 2026-12-10（BUG-2）：`countFailure: false` —— 滚轮的失败**不记全局熔断**。
+             *
+             * 以前这里走 `SendCount` 的默认路径，`SendInput` 返 0 就 `Block()`，
+             * 档位 15s→30s→…→300s。而平滑滚动每 6~16ms 注一次，是熔断最高频的触发器：
+             * 在管理员窗口上滚两格，手势和改键就一起静默停表 —— 它们俩的开关都还写着"已开启"。
+             * 滚轮注不进去的原因（前台提权 / UIPI / 不在输入桌面）与"手势补发不可用"
+             * 不是同一件事，没有理由让它去替手势判死刑。
+             *
+             * 该留的痕迹一条不少：`LastInjectError` 照旧写、`ReportInjectFailure` 照旧写日志、
+             * 返回值照旧是 false，所以下面那条 `_passNotches` 冷却照旧生效。 */
+            if (!InputSender.WheelDelta(delta, horizontal, countFailure: false))
             {
                 /* SendInput 失败最常见的原因是前台窗口权限更高（UIPI）。
                  * 只记第一次：否则每个动画帧都会刷一行，日志会炸。 */

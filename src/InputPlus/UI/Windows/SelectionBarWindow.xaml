@@ -1,0 +1,111 @@
+<Window x:Class="InputPlus.UI.Windows.SelectionBarWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="InputPlus 划词横条"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        ResizeMode="NoResize"
+        Topmost="True"
+        SizeToContent="WidthAndHeight"
+        Focusable="False"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        FontFamily="{DynamicResource Font.Ui}">
+
+    <!--
+        窗口本体只有一块圆角底板 + 一行图标。
+        为什么不写成用户控件再塞进一个 Window：横条要能被**反复 **Show/Hide**，
+        而 Qbar 那边已经踩过"窗口 Close 过就再也 Show 不了"的坑（见 AppHost.ShowQbar）。
+        窗口自己持有全部状态、只 Hide 不 Close，是最不容易出这一类的写法。
+
+        v1.8 起右端多了一个固定格（≡）：它**不在** BarSettings.Items 里，
+        所以既勾不到也拖不走，但视觉上确实占一格（见 BarLayout.CellCount）。
+        所以这里排布是「引擎格们 + 1px 分隔线 + ≡」，三样都在同一个水平 StackPanel 里
+        —— 分隔线跟着图标高度一起变，尺寸全在代码里按 IconSize 算。
+    -->
+    <Grid>
+        <Border x:Name="Root"
+                CornerRadius="10"
+                BorderThickness="1"
+                Padding="6"
+                BorderBrush="{DynamicResource Brush.OverlayBorder}">
+            <StackPanel Orientation="Horizontal">
+                <StackPanel x:Name="ItemsHost" Orientation="Horizontal" />
+
+                <!--
+                    1px 分隔线：把"引擎"和"更多"在视觉上分开。
+                    宽度写死 1，高度在代码里按图标尺寸给（见 ApplyLook）。
+                -->
+                <Border x:Name="GridSep"
+                        Width="1"
+                        Margin="4,2,4,2"
+                        Background="{DynamicResource Brush.OverlayBorder}" />
+
+                <!--
+                    ≡ 固定钉在最右：点了打开网格页（全部 777 条 + 3 个动作）。
+                    刻意不用 Button：Button 自带一整套模板（边框、焦点虚线框、按下位移动画），
+                    全部要覆盖掉；而且横条是 NOACTIVATE 窗口，Button 的焦点态永远用不上。
+                    悬停提示走自己的 Popup（见 TipPopup），不用系统 ToolTip。
+                -->
+                <Border x:Name="GridCell"
+                        CornerRadius="8"
+                        Background="Transparent"
+                        Cursor="Hand">
+                    <TextBlock x:Name="GridGlyphText"
+                               Text="≡"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource Brush.OverlayText}" />
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <!--
+            悬停小提示。**不用系统 ToolTip**：它有一秒的初始延迟和一个系统级动画，
+            而横条是"扫一眼点一下就完事"的东西 —— 160ms 自绘才跟得上手。
+            IsHitTestVisible=False：提示不能挡住鼠标，否则移上去就开始闪烁。
+        -->
+        <Popup x:Name="TipPopup"
+               AllowsTransparency="True"
+               StaysOpen="True"
+               IsHitTestVisible="False"
+               Placement="Bottom"
+               PlacementTarget="{Binding ElementName=Root}"
+               PopupAnimation="None">
+            <Border CornerRadius="6"
+                    Padding="8,4"
+                    Margin="0,4,0,0"
+                    Background="{DynamicResource Brush.OverlayCard}"
+                    BorderBrush="{DynamicResource Brush.OverlayBorder}"
+                    BorderThickness="1">
+                <TextBlock x:Name="TipText"
+                           FontSize="12"
+                           Foreground="{DynamicResource Brush.OverlayText}" />
+            </Border>
+        </Popup>
+
+        <!--
+            右键"最近用过"。同样是自己画的 Popup 而不是 ContextMenu：
+            ContextMenu 一旦弹出就会要焦点，而横条是 WS_EX_NOACTIVATE 的窗口，
+            两者抢焦点会让横条先失活再收起（用户点右键，条直接没了）。
+        -->
+        <Popup x:Name="RecentPopup"
+               AllowsTransparency="True"
+               StaysOpen="False"
+               Placement="Bottom"
+               PlacementTarget="{Binding ElementName=Root}"
+               PopupAnimation="None">
+            <Border CornerRadius="8"
+                    Padding="4"
+                    Margin="0,4,0,0"
+                    Background="{DynamicResource Brush.OverlayCard}"
+                    BorderBrush="{DynamicResource Brush.OverlayBorder}"
+                    BorderThickness="1">
+                <StackPanel x:Name="RecentHost" Orientation="Vertical" />
+            </Border>
+        </Popup>
+    </Grid>
+</Window>

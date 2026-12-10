@@ -1,0 +1,28 @@
+namespace InputPlus.Core.Qa;
+
+/// <summary>
+/// 三个"要在界面上弹出点什么"的动作（识别 / 翻译 / 识图）由这一层出面。
+///
+/// 为什么是接口而不是直接调窗口：<see cref="Bar.BarExecutor"/> 住在 <c>Core</c> 里，
+/// 而 <c>Core</c> 不引用 WPF 窗口类型是项目一直在守的一条线（同一个理由让
+/// 横条走了 <c>IBarSurface</c>）。实现方在 <c>UI/QaActionHost.cs</c>，
+/// 由 <c>AppHost</c> 在启动时注入一次。
+///
+/// 有了它，自检可以塞一个假实现进来，从而在**不弹任何窗口**的前提下验证
+/// "横条点 OCR / 识图 / 翻译时确实分派对了"（见 <c>SelfTest.Qa</c> 最后一条）。
+/// </summary>
+public interface IQaActionHost
+{
+    /// <summary>
+    /// 识别：弹框选截图 → <c>ipqa_ocr</c> → 结果窗。
+    /// **不需要文字**（文字已经在剪贴板里了，"识别选中的文字"没有意义）。
+    /// 返回 true 表示"动作启动了"（不是"识别成功了"——识别是异步的）。
+    /// </summary>
+    bool RunOcr();
+
+    /// <summary>识图：弹框选截图 → <c>ipqa_imgsearch</c> → 默认浏览器打开结果地址。不需要文字。</summary>
+    bool RunImgSearch();
+
+    /// <summary>翻译：拿这段文字 → <c>ipqa_translate</c> → 翻译窗。<b>需要文字</b>，空文字不启动。</summary>
+    bool RunTranslate(string text);
+}

@@ -1862,6 +1862,13 @@ public sealed partial class GestureService : IDisposable
              * 它的抬起也必须吞掉，否则系统会收到一个没有按下的 MouseUp。 */
             _swallowUpVk = primaryVk;
         }
+        /* ★ F5（2026-12-10）：组合手势已经结算，8ms 采样定时器必须停掉。
+         * 以前这里只把 `_active` 置假，`_poll` 还在以 125Hz 空转
+         * （进来就 `if (!_active) return;`），一直到下一次手势 `Finish` 才停 ——
+         * 一次 300ms 的组合手势换来一段不确定时长的空转 UI 定时器。
+         * 写法与 `TryFireCornerOnLeave`（离开角结算）、`Finish`、`ApplyImmediate` 一致，
+         * 都在**锁外**停，避免和钩子线程抢 `_gate`。 */
+        _poll?.Stop();
         var (cx, cy) = CursorPos();
         Execute(hit, cx, cy);
         SettleOverlay(hit, cx, cy);
@@ -2938,6 +2945,11 @@ public sealed partial class GestureService : IDisposable
         {
             /* 复核：判决与落地之间状态可能被抬起 / 超时抢先改掉 —— 与 ApplyImmediate 同一套写法。 */
             if (!_active || _cornerFired || _cornerCandidate == null) return false;
+            /* 判决用的是上面那次快照，落地用的是这次读到的对象 —— 两次读之间候选人
+             * 可能已经被换成**另一个非空**对象（上一笔结算 → 这一笔又在这个角上按下），
+             * 那样就会执行旧快照那条手势。这里重新取一次，让"执行的那条"和
+             * "刚通过复核的那条"是同一个。 */
+            armed = _cornerCandidate;
             _cornerFired = true;
             _cornerCandidate = null;
             _active = false;
@@ -3426,7 +3438,9 @@ public sealed partial class GestureService : IDisposable
         int startGate = Settings().GestureOptions.EffectiveMinMove;
         int dragTimeout = Settings().GestureOptions.StartDragTimeoutMs;
         int timeoutMs = Math.Clamp(Settings().GestureOptions.StartTimeoutMs, 100, 3000);
+        bool showPath = Settings().GestureOptions.ShowPath;
         List<GestureMath.Pt>? snapshot = null;
+        GestureMath.Pt[]? drainedView = null;
         double extent = 0;
         int replayNowVk = 0;   // 判拖拽要**当场**补发的键（v1.7.117，出锁后再发）
         lock (_gate)
@@ -3442,6 +3456,22 @@ public sealed partial class GestureService : IDisposable
             int drained = DrainMoveSamples(_points, ref _last);
             add = drained > 0;
             if (add) _lastMoveAt = now;
+
+            /* ★ F2（2026-12-10）：这一拍 drain 进来的点也要喂给覆盖层。
+             *
+             * 以前只喂了下面那个"此刻的位置"（`_overlay.AddPoint(px, py)`），
+             * 于是**识别用**的轨迹是完整的（钩子环里的每个点都并进来了），
+             * **画出来**的却是一拍一个点 —— 快画一条 500px 的弧，屏幕上只剩
+             * 二十几个点连成的折线，用户会怀疑自己画歪了（WG2 是每个移动事件都喂）。
+             *
+             * 取一份副本（而不是记住下标出去再读）：`ResetActive` 可能在钩子线程上
+             * 把 `_points` 清掉，出锁后按下标读就有越界窗口。弧长量级很小，
+             * 且只在**有新手势点**的那一拍才分配。 */
+            if (add && showPath && drained > 0)
+            {
+                drainedView = new GestureMath.Pt[drained];
+                _points.CopyTo(_points.Count - drained, drainedView, 0, drained);
+            }
 
             extent = GestureMath.Extent(_points);
             double dx = px - _last.X, dy = py - _last.Y;
@@ -3582,8 +3612,18 @@ public sealed partial class GestureService : IDisposable
             _overlay?.ShowPassive();
         }
 
-        if (Settings().GestureOptions.ShowPath)
+        if (showPath)
+        {
+            /* ★ F2（2026-12-10）：先把这一拍 drain 出来的点**逐个**喂进去（见上面那段），
+             * 再补"此刻的位置"。这样"画出来的"和"识别的"是同一条轨迹 ——
+             * 以前只喂一个点，快画时屏幕上的形状比识别用的稀得多。
+             * 几何规模不会放大：`GestureTrail` 的画用点列自带 1px 门槛（WG2 同款）。 */
+            if (drainedView is { Length: > 0 })
+            {
+                foreach (var p in drainedView) _overlay?.AddPoint(p.X, p.Y);
+            }
             _overlay?.AddPoint(px, py);
+        }
 
         /* G1（2026-12-03）：预判（"现在最像哪条" + "够不够立即执行"）搬到后台线程。
          * 见 QueuePreview —— 这里只投递，不在界面线程上跑 DP。
@@ -4061,7 +4101,9 @@ public sealed partial class GestureService : IDisposable
                 {
                     var bucket = Candidates(Settings(), vk, app, includeWheel: false, _specialDesktop, _specialTaskbar)
                         .Where(g => g.Kind == "stroke").ToList();
-                    why = "；" + GestureEngine.Explain(bucket, points, opts);
+                    /* ★ F3：把这一笔的起手边角一起传进去 —— 否则带起手约束的候选
+                     * 永远被判"两步对不上"，日志里看不出它们到底差多少。 */
+                    why = "；" + GestureEngine.Explain(bucket, points, opts, GestureEngine.ZoneOfMask(startMask));
                 }
                 catch (Exception ex) { CoreLog.Swallow(ex, "手势未命中说明"); }
                 CoreLog.Info($"手势未命中（偏差 {score:0.000}）{why}");

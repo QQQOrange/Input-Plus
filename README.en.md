@@ -11,11 +11,11 @@
 >
 > [简体中文](README.md) ｜ **English**
 
-**Version v5.4.1** ｜ **Windows 10 1809+ / Windows 11 (x64 / x86) · Windows 7 SP1 (x64 / x86)** ｜ **Single file: ~2.9 MB on Win10+ (needs the .NET 10 Desktop Runtime) / ~140 MB Win7 / ~130 MB 32-bit (runtime bundled)**
+**Version 1.7.130** ｜ **Windows 10 1809+ (build 17763) / Windows 11, x64 only** ｜ **Single file ~18.7 MB (needs the .NET 10 Desktop Runtime; ~5.6 MB of that is the embedded in-process file-index kernel ipidx.dll)**
 
 > ### ⚠️ You must install the .NET 10 Desktop Runtime first
 >
-> The app does **not** bundle the runtime (that is why it is only 2.9 MB). Without it,
+> The app does **not** bundle the runtime (that is why the package is only 18.7 MB). Without it,
 > double-clicking does **nothing at all** — no error, no window. Install it first:
 >
 > **Download**: <https://dotnet.microsoft.com/download/dotnet/10.0>
@@ -74,14 +74,7 @@ file in any folder:
 | --- | --- | --- |
 | Windows 11 / Windows 10 1809+, **64-bit** (most PCs) | `InputPlus.exe` | Requires the .NET 10 Desktop Runtime |
 
-> GitHub rewrites non-alphanumeric characters in asset filenames to dots, hence the
-> The release ships one asset, `InputPlus.exe` (Windows 10 1809+ / Windows 11, x64).
-
-> **About the Windows 7 build**: .NET 10 does not support Windows 7 (minimum is Win10 1809),
-> so the Win7 build targets **.NET 7** (the last release supporting Win7 SP1) with the runtime
-> bundled — about 140 MB (x64) / 130 MB (x86), but it just runs. Windows must be **SP1**.
-> Win11-only visuals degrade gracefully: square window corners (no Mica/rounded corners),
-> system-DPI scaling, brightness still works over WMI.
+> GitHub rewrites non-alphanumeric characters in asset filenames to dots. The release ships one asset, `InputPlus.exe` (Windows 10 1809+ / Windows 11, x64).
 
 The app creates two folders next to itself on first run:
 
@@ -93,8 +86,8 @@ InputPlus Back\     local backups
 
 Copy the whole folder and you have moved the app and all of its data.
 
-> **Why only 2.9 MB**: the UI framework and .NET runtime come from the system. You pay with a
-> one-time runtime install; you get a tiny binary and fast updates.
+> **Why only 18.7 MB**: the UI framework and .NET runtime come from the system. You pay with a
+> one-time runtime install; you get a small binary and fast updates.
 
 ### 2.3 Run it
 
@@ -680,9 +673,7 @@ dist\InputPlus.exe --render docs\screenshots
 | `--svg2png` | Dump built-in SVG icons as PNG |
 | `--help` | Print this table (writes `usage.txt` in the data folder) |
 
-The project targets a single framework, `net10.0-windows` (no platform version: that would drag in the 25.7 MB WinRT projection assembly). The minimum OS is checked at runtime instead: `App.EnsureSupportedOs()` (Windows 10 1809 / build 17763).
-locks C# 11, uses System.Management 8.0.0 and `app-win7.manifest`. A few .NET 8+ conveniences
-are written in a form both targets compile, so behaviour never diverges.
+The project targets a single framework, `net10.0-windows` (no platform version: that would drag in the 25.7 MB WinRT projection assembly). The minimum OS is checked at runtime instead: `App.EnsureSupportedOs()` (Windows 10 1809 / build 17763). There is no Windows 7 and no 32-bit build.
 
 ```
 src/InputPlus/
@@ -726,7 +717,7 @@ Design notes:
 | First paint | ~0.6 s |
 | Idle CPU | 0 % |
 | Tray footprint | ~60 MB private |
-| Executable | 2.9 MB (single file, framework-dependent) |
+| Executable | 18.7 MB (single file, framework-dependent) |
 | Self-test | ~3958 checks, all passing |
 
 The hot path is micro-optimised because the hook has a hard 300 ms budget: trigger matching

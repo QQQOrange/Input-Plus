@@ -609,9 +609,23 @@ public static class GestureEngine
     /// 用户报"画出来没对上"时，靠这一行就能直接分开两类原因。
     ///
     /// 代价：只在未命中那一笔上多跑一遍候选（命中路径完全不经过它）。
+    ///
+    /// ★ F3（2026-12-10）：手绘路径只构造**一次**（以前在 foreach 里，每条候选都要
+    /// 重跑一遍 Decimate + Dejitter + RDP + 归一化），并支持**两步**模板 ——
+    /// 带起手约束的手势（角落/贴边）第一步是 <see cref="WgCornerStep"/>，
+    /// 以前这里一律拿单步笔画去比，于是它们在日志里永远显示
+    /// "没有一条可比：…… 模板不是单笔"，而排查正是靠这一行。
+    /// 路径仍然与 <see cref="Match"/> 一致（`plain` / `started` 两条），**只影响措辞**，
+    /// 不参与任何命中判定。
     /// </summary>
+    /// <param name="startZone">
+    /// 这一笔的起手边/角，与 <see cref="Match"/> 同一个入参（调用方用
+    /// <see cref="ZoneOfMask"/> 从起手掩码解出来）。默认 <see cref="WgCorner.None"/> =
+    /// 不在任何边角上起手 —— 那时带约束的手势一步都对不上，说明会明说这一点。
+    /// </param>
     public static string Explain(
-        IReadOnlyList<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> points, GestureOptions opts)
+        IReadOnlyList<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> points, GestureOptions opts,
+        WgCorner startZone = WgCorner.None)
     {
         if (bucket == null || bucket.Count == 0) return "没有候选手势";
         double threshold = ThresholdOf(opts, false);
@@ -621,32 +635,43 @@ public static class GestureEngine
         string nearestReject = "";
         int comparable = 0;
 
+        /* 两条"用户画的路径"，与 Match 逐字一致的构造方式（见那里的注释）。
+         * 循环外只做一次：这条路径在未命中时才走，但以前是 N 倍预处理。 */
+        var plain = DrawnPath(points);
+        var started = startZone == WgCorner.None ? null : DrawnWithStart(startZone, points);
+
         foreach (var g in bucket)
         {
             if (g == null || g.IsWildcard) continue;
             var tpl = EntryFor(g)?.Built;
-            var drawn = DrawnStroke(points);
             if (tpl == null)
             {
                 if (nearest == null) nearestReject = "模板为空（这条手势没有可比形状）";
                 nearest ??= g;
                 continue;
             }
+
+            /* 每条候选按自己的约束挑对应的那条：两步模板只能跟两步路径比，
+             * 步数不等就是 +∞（引擎没有"部分匹配"）。 */
+            var drawn = g.HasStartConstraint ? started : plain;
             if (drawn == null)
             {
-                nearestReject = "手绘折点不足 2 个（画得太短）";
+                nearestReject = g.HasStartConstraint
+                    ? (startZone == WgCorner.None
+                        ? "这一笔不是从边角起手，而这条手势要求从边角起手"
+                        : "手绘折点不足 2 个（画得太短）")
+                    : "手绘折点不足 2 个（画得太短）";
                 nearest ??= g;
                 continue;
             }
 
-            var stroke = (tpl.Steps.Count > 0 && tpl.Steps[0] is WgStrokeStep s) ? s.Stroke : null;
-            string why = stroke == null ? "模板不是单笔" : stroke.RejectReason(drawn);
-            double d = stroke == null ? double.PositiveInfinity : stroke.DistanceTo(drawn);
+            double d = tpl.DistanceTo(drawn);
             if (double.IsNaN(d) || double.IsPositiveInfinity(d))
             {
                 if (nearest == null || nearestDistance == double.MaxValue)
                 {
                     nearest = g;
+                    string why = RejectWhy(tpl, drawn);
                     nearestReject = why.Length > 0 ? why : "距离为无穷";
                 }
                 continue;
@@ -670,6 +695,33 @@ public static class GestureEngine
         if (score >= 1)
             return $"最接近的是 {nearest.Title("")}，距离 {nearestDistance:0.000}（阈值 {threshold:0.000}，超了 {nearestDistance - threshold:0.000}）";
         return $"最接近的是 {nearest.Title("")}，距离 {nearestDistance:0.000}（被歧义判掉）";
+    }
+
+    /// <summary>
+    /// "这两个路径为什么不可比" —— 只给日志用（<see cref="Explain"/> 内部）。
+    ///
+    /// 单笔对单笔时逐字复用 <see cref="WgStrokeStep.RejectReason"/>：日志里的措辞
+    /// 与改造前保持一致，用户拿旧日志对照时不会多出一种说法。新增的只有
+    /// "步数不等"与"起手边角不一致"两类（两步模板以前根本比不到这一步）。
+    /// </summary>
+    private static string RejectWhy(WgPath tpl, WgPath drawn)
+    {
+        if (tpl.Steps.Count != drawn.Steps.Count)
+            return $"步数不等（模板 {tpl.Steps.Count} 步，手绘 {drawn.Steps.Count} 步）";
+
+        for (int i = 0; i < tpl.Steps.Count; i++)
+        {
+            if (tpl.Steps[i] is WgStrokeStep a && drawn.Steps[i] is WgStrokeStep b)
+            {
+                string why = a.Stroke.RejectReason(b.Stroke);
+                if (why.Length > 0) return why;
+                continue;   // 这一对笔画本身可比：不可比只可能出在别的步上
+            }
+            /* 非笔画步（角落/边步骤）：距离只有 0 与 +∞ 两种，+∞ 就是"起手的位置不对"。 */
+            if (double.IsPositiveInfinity(tpl.Steps[i].DistanceTo(drawn.Steps[i])))
+                return $"起手的边角不一致（第 {i + 1} 步对不上）";
+        }
+        return "";
     }
 
 }

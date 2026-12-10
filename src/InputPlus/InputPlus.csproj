@@ -28,11 +28,11 @@
          老版本线停在 5.15.x（KeyboardEnhance），所以 1.0 不是"倒退"而是新品牌的第一版；
          设置文件里 Global.LastVersion 记录的旧号回退逻辑仍然按字符串比较，
          不会把 5.15.0 当成"比 1.0 新"。 -->
-    <Version>1.7.128</Version>
-    <FileVersion>1.7.128</FileVersion>
+    <Version>1.8.0</Version>
+    <FileVersion>1.8.0</FileVersion>
     <!-- AssemblyVersion 必须跟 <Version> 一致：UpdateService.CurrentVersion 读的是
          Assembly.GetName().Version（三段式），漏改的话发布包会自己弹一次「发现新版本」。 -->
-    <AssemblyVersion>1.7.128</AssemblyVersion>
+    <AssemblyVersion>1.8.0</AssemblyVersion>
     <!-- 不要把源码 commit 拼进 ProductVersion。
          默认行为会生成 "4.5.0+2c574eb…"，而发布时那个 commit 通常**还没包含**
          本次改动（先构建、后提交），用户看文件属性会以为装的是旧版。
@@ -114,6 +114,10 @@
          文件，只有嵌进程序集才读得到。LogicalName 写死，避免 RID 构建时
          清单名变成 命名空间.目录.文件 之外的样子。 -->
     <EmbeddedResource Include="Assets\gestures-builtin.json" LogicalName="InputPlus.Assets.gestures-builtin.json" />
+    <!-- 划词横条的引擎目录（v1.8）：从 Quick Achieve 的 ui/data/engines.json 转出来，
+         777 条 / 27 分类 / toolbar 7 条。转换用 tools/convert-qa-engines.py，别手改。
+         同样是 EmbeddedResource + 写死 LogicalName —— 理由与上面那条完全一致。 -->
+    <EmbeddedResource Include="Assets\bar-engines.json" LogicalName="InputPlus.Assets.bar-engines.json" />
     <!-- 界面语言包已经挪到 InputPlus.Localization 工程（Assets\Lang），
          原因见该工程 csproj 顶部：XAML 里的 {loc:T} 一旦引用**本程序集**的类型，
          WPF 就必须先编一个临时程序集再跑第二趟标记编译，那趟临时编译会和正式产物
@@ -135,6 +139,13 @@
          运行时 NativeHook.TryStart() 返回 false，自动沿用 C# 那套钩子。
          为什么不做成硬性依赖：钩子这条路必须能退，退不了就是"整个键盘用不了"。 -->
     <Content Include="$(MSBuildThisFileDirectory)..\iphook\target\release\iphook.dll" Link="iphook.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)..\iphook\target\release\iphook.dll')" />
+
+    <!-- OCR / 翻译 / 识图内核（src/ipqa，v1.8）。**可选依赖**：文件不存在不报错，
+         只是横条图标退化成字母徽标（webp 解不了），日志里会写一行"找不到 ipqa.dll"。
+         为什么不和 ipidx 一样在 Release 下硬拦：这个 dll 只服务横条的图标与
+         后续的 OCR 窗口，缺了它主体功能一个都不少 —— 硬拦只会让"只想改一行界面"
+         的人被迫先装 Rust 工具链。 -->
+    <Content Include="$(MSBuildThisFileDirectory)..\ipqa\target\release\ipqa.dll" Link="ipqa.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)..\ipqa\target\release\ipqa.dll')" />
   </ItemGroup>
 
   <ItemGroup>
@@ -154,6 +165,12 @@
          为什么不用 Windows 自带的 IFilter：它要么没装（PDF/Office 都可能是空的），
          要么装在装了 Office/WPS 的机器上才有 —— 不能把功能押在用户的软件清单上。 -->
     <PackageReference Include="PdfPig" Version="0.1.16" />
+    <!-- 二维码生成（v1.8.0）。只用基础包，**不装 QRCoder-ImageSharp**：
+         基础包的 PngByteQRCode 直接吐 PNG 字节，不拖 System.Drawing（也就不会和
+         WPF 的 BitmapSource 抢 GDI+ 句柄），PublishSingleFile 下只多一个 40 KB 的托管 dll。
+         为什么不用自绘矩阵：QR 的掩码/纠错/版本选择是一整套算法，自己写等于重造一个
+         会错的轮子；这个包的输出是标准 PNG，扫不出来时排查方向只有"内容/纠错级别"两项。 -->
+    <PackageReference Include="QRCoder" Version="1.9.0" />
   </ItemGroup>
 
   <!-- P1-5：精简发布形态。这两个文件只服务于自检与离屏渲染两个入口，

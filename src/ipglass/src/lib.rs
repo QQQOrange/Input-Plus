@@ -1214,8 +1214,18 @@ impl Glass {
             if self.last_blit.len() == self.blit.len() && self.last_blit == self.blit {
                 return true;
             }
-            self.last_blit.clear();
-            self.last_blit.extend_from_slice(&self.blit);
+            /* G3（2026-12-10）：比较在这里，"记住已贴"必须等到呈现成功之后。
+             *
+             * 以前这一句就是 `last_blit = blit`，而 `ensure_layered` /
+             * `UpdateLayeredWindow` 都排在它后面。只要 ULW 失败一次（驱动重置、
+             * 锁屏后 DWM 拒绝、显存不足），`present` 返回 false，但 `last_blit`
+             * 已经被写成"这一帧贴过了"；下一拍合成结果逐字节相同 → 上面那句
+             * 直接 `return true`，宿主据此把 `_glassFailures` 清零
+             * （`QbarWindow.xaml.cs:2363-2365`），而窗口实际是
+             * "有 `WS_EX_LAYERED` 但没有有效表面"（DWM 会画成品红/空），
+             * 要等画面内容真的变化才可能自愈。
+             * 现在改成：失败分支一律 `last_blit.clear()`，只有 ULW 返回成功
+             * 之后才把本帧记成"已贴"。（代价最多是多调一次 ULW。） */
 
             /* ★★ 这里是"透明度调不动"的根因所在，2026-11-30 修。
              *
@@ -1229,6 +1239,7 @@ impl Glass {
              * per-pixel alpha 的呈现路径（要求窗口带 WS_EX_LAYERED、像素预乘）。
              * 圆角之外 alpha=0 → 桌面直接透出来，这才是"玻璃"。 */
             if !self.ensure_layered() {
+                self.last_blit.clear();
                 return false;
             }
             /* DIB 是 **bottom-up**（biHeight 为正），所以这里要逐行倒着写。
@@ -1241,6 +1252,7 @@ impl Glass {
             let dst = self.layered.bits as *mut u8;
             if dst.is_null() {
                 self.note("分层缓冲为空");
+                self.last_blit.clear();
                 return false;
             }
             for y in 0..h {
@@ -1255,7 +1267,10 @@ impl Glass {
             let _ = GdiFlush();
             let src_dc = match self.layered.dc {
                 Some(d) => d,
-                None => return false,
+                None => {
+                    self.last_blit.clear();
+                    return false;
+                }
             };
             let pt_dst = POINT { x: self.x - SHADOW_PAD, y: self.y - SHADOW_PAD };
             let size = SIZE { cx: self.w as i32, cy: self.h as i32 };
@@ -1269,6 +1284,7 @@ impl Glass {
             let screen = GetDC(None);
             if screen.is_invalid() {
                 self.note("GetDC(screen) 失败");
+                self.last_blit.clear();
                 return false;
             }
             let lay = UpdateLayeredWindow(
@@ -1287,16 +1303,25 @@ impl Glass {
                 /* 把错误码留下来：ULW 失败时窗口是"有 WS_EX_LAYERED 但没有有效表面"，
                  * DWM 会把它显示成一片品红 —— 极易被误判成"着色器算错了"。 */
                 self.note(&format!("UpdateLayeredWindow failed: 0x{:08X}", e.code().0 as u32));
+                self.last_blit.clear();
                 return false;
             }
+            /* G3：到这里才承认"这一帧贴出去了"。放在 ULW 成功之后，
+             * 上一拍的失败就不会被当成"已贴"而让下一拍直接 return true。 */
+            self.last_blit.clear();
+            self.last_blit.extend_from_slice(&self.blit);
         }
         true
     }
 
     /// 保证分层窗口的 GDI 面尺寸正确（尺寸变了才重建）。
     ///
-    /// DIB 用 **top-down**（biHeight 为负）：D3D 回读的行序本来就是从上往下，
-    /// 用 bottom-up 会让画面整体上下颠倒（这个坑在 StretchDIBits 那版已经踩过一次）。
+    /// DIB 用 **bottom-up**（`biHeight` 取正，见下面 `CreateDIBSection` 处），
+    /// 所以 `present` 往里写像素时要**逐行倒着写**（最后一行写进第 0 行）。
+    /// 为什么不用 top-down（负 `biHeight`，"D3D 回读什么行序就写什么行序"看着更省事）：
+    /// `UpdateLayeredWindow` 在部分 Windows 版本 / 驱动组合下对 top-down DIB 的处理是错的；
+    /// 实测 DIB 里明明是浅灰蓝，屏幕上却是一整片品红（DWM 表示"没有有效表面"的经典颜色）。
+    /// bottom-up 才是 MSDN 示例的写法，踩坑少。**改这段前先读 `present` 里的那段实测记录。**
     fn ensure_layered(&mut self) -> bool {
         if self.layered.dc.is_some() && self.layered.w == self.w && self.layered.h == self.h {
             return true;
@@ -1631,6 +1656,16 @@ fn ipglass_set_visible_impl(g: *mut Glass, visible: i32) {
                 /* 先不 Show：等 render() 把第一帧贴上去再显示，
                  * 免得"窗口已弹出、画面还没画"的那几十毫秒露馅。 */
                 gl.pending_show = true;
+                /* G2（2026-12-10）：必须复位静止计数器。
+                 *
+                 * 收起时上面清了 dupl/have_frame/last_blit，下一拍是完整的
+                 * "抓帧 → 合成 → 贴图"；但如果 idle_ticks 停在 ≥8 的旧值，
+                 * `probe = idle < 8 || idle % 8 == 0` 就会先空转最多 7 拍
+                 * （30fps → 平均多等 116ms、最多 231ms）才发起第一次
+                 * AcquireNextFrame。这段等待正好压进 `OnGlassFirstFrame` 的
+                 * 60ms 阈值，于是 v1.7.97 修掉的"先透出空白底板、随后玻璃才盖上来"
+                 * 会从另一条路径复现。 */
+                gl.idle_ticks = 0;
             } else {
                 gl.pending_show = false;
                 /* 收起时把桌面复制会话**放掉**，别一直攥着。

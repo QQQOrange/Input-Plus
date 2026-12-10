@@ -1795,6 +1795,23 @@ public sealed class AppSettings
     /// <summary>文件对话框搜索栏的开关与外观。</summary>
     public FileDialogBarOptions FileDialogBar { get; set; } = new();
 
+    /// <summary>
+    /// 划词横条的开关与外观（v1.8）。
+    ///
+    /// ⚠ 这个属性一定要同步加进 <c>SettingsStore.CopyInto</c> —— 那里是逐字段手写复制，
+    /// 漏一行就是"从备份恢复之后横条配置静默丢失"（用户只会觉得"我明明设过"）。
+    /// </summary>
+    public Bar.BarSettings Bar { get; set; } = new();
+
+    /// <summary>
+    /// OCR / 翻译 / 识图的引擎选择与凭据（v1.9）。
+    ///
+    /// ⚠ 同样必须同步加进 <c>SettingsStore.CopyInto</c>。这一块比横条更要紧：
+    /// 漏一行不只是"配置回到默认"，而是**用户的全部 API Key 从备份恢复后消失**，
+    /// 而界面上它们只会显示成"未配置"——用户会去重新申请一遍。
+    /// </summary>
+    public Qa.QaSettings Qa { get; set; } = new();
+
     /// <summary>启动器空态"搜索前建议"的开关、来源与黑名单。</summary>
     public SuggestionsOptions Suggestions { get; set; } = new();
 

@@ -705,6 +705,10 @@ public sealed partial class HotkeyEngine : IDisposable
         /* 附加菜单这类弹出物要独占键鼠时会开/关闸门：层要暂停，
          * 原生吞键表也得按新状态重推（见 PopupInputGate 的注释）。 */
         PopupInputGate.Changed += OnPopupGateChanged;
+        /* 注入熔断解除时要把原生吞键总闸开回来（见 OnInjectionRecovered 的说明）。
+         * 静态事件必须成对退订 —— 自检会造很多短命引擎，不退订就会攒下一串
+         * 死引擎，每次解除熔断都白跑一遍（Dispose 里已经照着 PopupInputGate 的样子写了）。 */
+        InputSender.InjectionRecovered += OnInjectionRecovered;
     }
 
     /// <summary>弹出物（附加菜单）开关了键鼠独占：层内绑定要从原生吞键表里摘掉/放回去。</summary>

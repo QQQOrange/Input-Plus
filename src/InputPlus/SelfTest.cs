@@ -525,6 +525,52 @@ public static partial class SelfTest
         T(nameof(TestSearchEngines), TestSearchEngines);
         T(nameof(TestEngineMigration), TestEngineMigration);
 
+        /* 划词横条（v1.8）。用例方法名都带 Bar，方便 `--selftest --only=Bar`。 */
+        Section("划词横条");
+        T(nameof(TestBarCatalog), TestBarCatalog);
+        T(nameof(TestBarSearchUrls), TestBarSearchUrls);
+        T(nameof(TestBarUrlEscaping), TestBarUrlEscaping);
+        T(nameof(TestBarSettingsRoundTrip), TestBarSettingsRoundTrip);
+        T(nameof(TestBarCopyInto), TestBarCopyInto);
+        T(nameof(TestBarExecutorGuard), TestBarExecutorGuard);
+
+        /* 交互四件（第三段）：长按拖拽 / 按应用 / Shift 多选 / 网格页格子。
+         * 全部离线可证，不建窗口、不开浏览器、不读写真实配置。 */
+        T(nameof(TestBarLongPress), TestBarLongPress);
+        T(nameof(TestBarPerApp), TestBarPerApp);
+        T(nameof(TestBarMultiSelect), TestBarMultiSelect);
+        T(nameof(TestBarReorder), TestBarReorder);
+        T(nameof(TestBarClone), TestBarClone);
+        T(nameof(TestBarGridCell), TestBarGridCell);
+
+        /* 主动取词 + 图标编辑器 + 本地抠图（第四段）。
+         * **不真发按键、不真投窗口消息、不碰系统剪贴板** —— 三条缝见 SelfTest.BarIcons.cs。 */
+        T(nameof(TestSelectionCaptureChord), TestSelectionCaptureChord);
+        T(nameof(TestSelectionCaptureFail), TestSelectionCaptureFail);
+        T(nameof(TestSelectionCaptureNoOriginal), TestSelectionCaptureNoOriginal);
+        T(nameof(TestSelectionWatcherSuppressed), TestSelectionWatcherSuppressed);
+        T(nameof(TestBarIconSanitize), TestBarIconSanitize);
+        T(nameof(TestBarIconOverrides), TestBarIconOverrides);
+        T(nameof(TestQaMatte), TestQaMatte);
+
+        /* OCR / 翻译 / 识图 + Quick Achieve 迁移（第二批）。
+         * 方法名都带 Qa，于是 `--selftest --only=Qa` 只跑这一组。
+         * **不联网、不要真 Key** —— 唯一"真跑"的一条是本地 windows 引擎识别
+         * 本进程自己画的图。 */
+        Section("OCR / 翻译 / 识图");
+        T(nameof(TestQaEnvelope), TestQaEnvelope);
+        T(nameof(TestQaRequestJson), TestQaRequestJson);
+        T(nameof(TestQaEngineRegistries), TestQaEngineRegistries);
+        T(nameof(TestQaMissingKeyMessage), TestQaMissingKeyMessage);
+        T(nameof(TestQaOcrEndToEnd), TestQaOcrEndToEnd);
+        T(nameof(TestQaCopyInto), TestQaCopyInto);
+        T(nameof(TestQaImport), TestQaImport);
+        T(nameof(TestQaBarActions), TestQaBarActions);
+        T(nameof(TestQaBarExecutorDispatch), TestQaBarExecutorDispatch);
+        /* v1.8.0：二维码（只生成不解码）与长文分段（"进度"的唯一来源）。 */
+        T(nameof(TestQaQrCode), TestQaQrCode);
+        T(nameof(TestQaTranslateSegments), TestQaTranslateSegments);
+
         Section("Qbar 图标");
         T(nameof(TestLegacyIconPathRevival), TestLegacyIconPathRevival);
         T(nameof(TestSearchSiteDedupe), TestSearchSiteDedupe);

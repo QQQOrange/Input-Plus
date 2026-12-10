@@ -10,11 +10,11 @@
 >
 > **简体中文** ｜ [English](README.en.md)
 
-**版本 1.5.8.2** ｜ **Windows 10 1809+（build 17763）/ Windows 11，x64** ｜ **单文件约 12.7 MB（依赖 .NET 10 桌面运行时；其中 5.4 MB 是进程内文件索引内核 ipidx.dll）**
+**版本 1.7.130** ｜ **Windows 10 1809+（build 17763）/ Windows 11，x64** ｜ **单文件约 18.7 MB（依赖 .NET 10 桌面运行时；其中约 5.6 MB 是内嵌的进程内文件索引内核 ipidx.dll）**
 
 > ### ⚠️ 运行前必须先装 .NET 10 桌面运行时
 >
-> 本程序**不自带运行时**（所以只有 2.9 MB）。没有它双击**不会有任何反应**，
+> 本程序**不自带运行时**（所以包体只有 18.7 MB；自带运行时会大好几倍）。没有它双击**不会有任何反应**，
 > 也不会报错 —— 请先装好再启动：
 >
 > **下载地址**：<https://dotnet.microsoft.com/download/dotnet/10.0>
@@ -90,8 +90,8 @@ InputPlus Back\     本地备份
 
 拷走整个文件夹就带走了软件和全部数据。
 
-> **为什么只有 2.9 MB**：界面框架和 .NET 运行时都由系统里那份提供。
-> 代价是你得先装它；好处是程序本体极小、每次更新下载也快。
+> **为什么只有 18.7 MB**：界面框架和 .NET 运行时都由系统里那份提供。
+> 代价是你得先装它；好处是程序本体小、每次更新下载也快。
 
 ### 3. 运行
 
@@ -1219,12 +1219,8 @@ dist\InputPlus.exe --render docs\screenshots
 | `--svg2png` | 把内置 SVG 渲染结果另存为 PNG（图标资源回归用） |
 | `--help` | 打印上面这张表（WinExe 没有自己的控制台，会先 AttachConsole，并把用法写进数据目录 `usage.txt`） |
 
-> csproj 只留一个目标框架 `<TargetFramework>net10.0-windows</TargetFramework>`（不带平台版本，省掉 25.7 MB 的 WinRT 投影；最低系统版本由 `App.EnsureSupportedOs()` 在运行期检查）；
-> 两条线共用同一份源码：net7 线的 LangVersion 锁 C# 11、换 System.Management 8.0.0、
-> 用 `app-win7.manifest`（补 Win7 supportedOS GUID、去掉 PerMonitorV2）。
-> 少数 .NET 8+ 的便利 API（`JsonNode.DeepClone`、`AesGcm(byte[],int)`、
-> `OpenFolderDialog`）已统一改成两条线都能编译的等价写法，行为不走条件编译、
-> 永远一致。
+> csproj 只留一个目标框架 `<TargetFramework>net10.0-windows</TargetFramework>`（不带平台版本，省掉 25.7 MB 的 WinRT 投影；最低系统版本由 `App.EnsureSupportedOs()` 在运行期检查）。
+> 只有这一条线：没有 Windows 7 版，也没有 32 位版。
 
 ```powershell
 # 自检（4429 项左右，随系统环境浮动，覆盖按键模型、表达式、Qbar、标签、迁移、钩子、组合键状态机、横条比例穷举、界面多语言、片段匹配、浮层定位、关闭行为）
@@ -1278,7 +1274,7 @@ src/InputPlus/
 | 首屏时间 | 约 0.6 s |
 | 空闲 CPU | 0 % |
 | 托盘常驻内存 | 私有约 60 MB |
-| 可执行文件 | 2.9 MB（单文件、框架依赖） |
+| 可执行文件 | 18.7 MB（单文件、框架依赖，含内嵌 ipidx.dll 约 5.6 MB） |
 | 自检 | 4429 项全部通过（条数随系统环境浮动） |
 
 ### 钩子热路径的优化

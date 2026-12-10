@@ -85,6 +85,14 @@ public static class SettingsStore
 
         target.Global = copy.Global;
         target.Qbar = copy.Qbar;
+        /* 划词横条：漏了这一行，"从备份恢复"之后横条会回到默认（关 + 默认 7 个引擎），
+         * 而用户手里那份明明配过 —— 这类"恢复之后某些设置静默丢了"的 bug
+         * 从日志里完全看不出来，只能在 CopyInto 这里逐字段盯。 */
+        target.Bar = copy.Bar;
+        /* OCR / 翻译 / 识图的凭据。漏了这一行，"从备份恢复"之后用户的全部 API Key
+         * 会静默消失（界面显示"未配置"），而日志里一个字都没有 ——
+         * 比横条那条更严重，因为重新申请 Key 是用户真金白银的时间成本。 */
+        target.Qa = copy.Qa;
         target.Sync = copy.Sync;
         target.Security = copy.Security;
         target.Keys = copy.Keys;

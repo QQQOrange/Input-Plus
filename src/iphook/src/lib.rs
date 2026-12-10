@@ -591,6 +591,7 @@ fn normalize_numpad(vk: u32, sc: u32, extended: bool) -> u32 {
         0x48 => 0x68, // Numpad8
         0x49 => 0x69, // Numpad9
         0x4B => 0x64, // Numpad4
+        0x4C => 0x65, // Numpad5 / Clear —— NumLock 关着时这一颗报 VK_CLEAR(0x0C)
         0x4D => 0x66, // Numpad6
         0x4F => 0x61, // Numpad1
         0x50 => 0x62, // Numpad2
@@ -685,7 +686,15 @@ unsafe extern "system" fn ll_keyboard(code: i32, wparam: WPARAM, lparam: LPARAM)
         }
     }
 
-    if t0 != 0 && !swallow {
+    if t0 != 0 {
+        /* F3（2026-12-10）：**不要**再把被吞的事件排除在统计之外。
+         *
+         * 以前是 `t0 != 0 && !swallow`，而被吞分支恰恰是最重的那条路：
+         * `disguise_win_combo`（回调内 SendInput）、`mark_swallowed_down`、
+         * `push_event` 全在里面。于是 `--hooktest` 打出来的"最长回调 0.x µs"
+         * 只代表放行事件，`KeyboardHook.cs:1096-1102` 那句"原生模式下必须报
+         * 原生层的数字"因此会给出过于乐观的假绿。
+         * 只影响统计口径，不改变任何吞键/放行行为。 */
         let dt = now_ns().saturating_sub(t0);
         if dt > MAX_CB_NS.load(Ordering::Relaxed) {
             MAX_CB_NS.store(dt, Ordering::Relaxed);
@@ -1181,9 +1190,18 @@ pub extern "C" fn iphook_set_release_after_ms(ms: u32) {
     RELEASE_AFTER_NS.store(u64::from(ms).saturating_mul(1_000_000), Ordering::Relaxed);
 }
 
-/// 立刻补发一次抬起（诊断 / 收尾用）。返回释放了几个。
+/// 立刻补发一次抬起（诊断 / 收尾用）。返回释放了几个修饰键。
+///
+/// F1（2026-12-10，BUG-06）：顺手把"按下被吞"的账（`SWALLOWED_DOWN`）也清掉。
+/// 会话切换 / 解锁时，钩子缺席的那段时间里可能有键一直按着，它那一颗抬起已经丢了；
+/// 账留着就会在**下一次**同键抬起时被误吞（前台以为键还按着）。
+/// 这与 `install_hook` 里重装时清账是同一个取舍：最坏漏一颗"没有按下的抬起"，
+/// 比卡住键盘好得多。早退语义保持不变 —— 没有修饰键按下就返回 0，但账已经清了。
 #[no_mangle]
 pub extern "C" fn iphook_release_mods_now() -> u32 {
+    for w in SWALLOWED_DOWN.iter() {
+        w.store(0, Ordering::Relaxed);
+    }
     let mods = PHYS_MODS.load(Ordering::Relaxed);
     if mods == 0 {
         return 0;
@@ -1223,6 +1241,9 @@ mod tests {
         // 小键盘 8（上箭头）与真的上箭头只差扩展位
         assert_eq!(normalize_numpad(0x26, 0x48, false), 0x68);
         assert_eq!(normalize_numpad(0x26, 0x48, true), 0x26);
+        // 小键盘 5：NumLock 关着时报 VK_CLEAR(0x0C)，归一成 Numpad5
+        assert_eq!(normalize_numpad(0x0C, 0x4C, false), 0x65);
+        assert_eq!(normalize_numpad(0x0C, 0x4C, true), 0x0C);
         // 主键盘数字不能被牵连
         assert_eq!(normalize_numpad(0x31, 0x02, false), 0x31);
         // NumLock 开着时系统本来就报小键盘码，归一后不变

@@ -25,6 +25,7 @@ public sealed class TrayIcon : IDisposable
     private readonly ToolStripMenuItem _holdDragItem;
     private readonly ToolStripMenuItem _openItem;
     private readonly ToolStripMenuItem _qbarItem;
+    private readonly ToolStripMenuItem _barItem;
     private readonly ToolStripMenuItem _mathItem;
     private readonly ToolStripMenuItem _aliasesItem;
     private readonly ToolStripMenuItem _helpItem;
@@ -71,6 +72,9 @@ public sealed class TrayIcon : IDisposable
          * 双击和菜单现在指向同一个常量，不会各改各的。 */
         _openItem = new ToolStripMenuItem("", null, (_, _) => host.ShowMainWindow(DoubleClickPage));
         _qbarItem = new ToolStripMenuItem("", null, (_, _) => host.ShowQbar());
+        /* 划词横条：这一版是"用户最想要的那块"，必须在托盘一级菜单上 ——
+         * 藏到设置页里，用户会以为没做。 */
+        _barItem = new ToolStripMenuItem("", null, (_, _) => host.ShowBarSettings());
         _mathItem = new ToolStripMenuItem("", null, (_, _) => host.ShowMathBoard());
         _aliasesItem = new ToolStripMenuItem("", null, (_, _) => host.ShowMainWindow("hotstrings"));
         _helpItem = new ToolStripMenuItem("", null, (_, _) => host.ShowMainWindow("help"));
@@ -95,6 +99,7 @@ public sealed class TrayIcon : IDisposable
             new ToolStripSeparator(),
             _openItem,
             _qbarItem,
+            _barItem,
             _mathItem,
             _aliasesItem,
             _helpItem,
@@ -167,6 +172,7 @@ public sealed class TrayIcon : IDisposable
         string qKey = Loc.T("Q");
         _openItem.Text = Loc.T("打开设置…");
         _qbarItem.Text = Loc.F("打开 Qbar  (Caps+{0})", qKey);
+        _barItem.Text = Loc.T("划词横条…");
         _mathItem.Text = Loc.T("计算器  (Caps+F2)");
         _aliasesItem.Text = Loc.T("别名替换");
         _helpItem.Text = Loc.T("使用帮助");

@@ -1,0 +1,404 @@
+using System;
+using System.IO;
+using System.Windows.Media.Imaging;
+
+namespace InputPlus.Core.Bar;
+
+/// <summary>
+/// 自定义图标（图标编辑器的落盘侧）：文件名消毒、把任意图片写成 PNG、
+/// 维护 <see cref="BarSettings.IconOverrides"/>、恢复默认。
+///
+/// ## 为什么文件名必须消毒
+///
+/// 覆盖表的值最终会被拼成 <c>&lt;数据目录&gt;\qa\icons\&lt;文件名&gt;</c> 去读，
+/// 而**引擎名和文件名都是用户可控字符串**（引擎名来自 settings.json，
+/// 文件名来自"浏览"选的那个文件）。把 <c>..\..\Windows\System32\x.png</c>
+/// 拼进去就是一条路径穿越 —— 读还好，写就是任意位置覆盖。
+///
+/// 所以这里把"能进路径的东西"压成一条**只含安全字符、必定以 .png 结尾、
+/// 非空**的文件名，并且调用方（<see cref="SaveIcon"/> /
+/// <see cref="BarSettings.EnsureDefaults"/>）都只接受这个函数的输出。
+///
+/// ## 为什么保存时统一转成 PNG
+///
+/// 编辑器吃 png / jpg / webp / svg 四种输入，但覆盖表只指向 `.png`：
+/// 解码路径只有一条（<see cref="BarCatalog.LoadImageFile"/>），出错面最小。
+/// 转码本身**复用**既有的两条路（<c>SvgRenderer</c> / <c>QaNative.DecodeToPng</c>），
+/// 不复制第二份 —— 那两条路上各有踩过的坑（WPF 不认 webp、svg 的尺寸换算）。
+/// </summary>
+public static class BarIcons
+{
+    /// <summary>自定义图标文件名的前缀。一眼能和 Quick Achieve 迁过来的图标区分开。</summary>
+    public const string SavePrefix = "custom_";
+
+    /// <summary>消毒之后什么都没剩下时用的名字（不含扩展名）。</summary>
+    public const string FallbackStem = "custom";
+
+    /// <summary>文件名主干最长多少字符。留足余量给路径，避免撞 MAX_PATH(260)。</summary>
+    private const int MaxStemLength = 48;
+
+    /// <summary>
+    /// 内缩的下限。0.6 是"图标还能看清是什么"的临界值 —— 再小就等于把一个
+    /// 28px 的图标画成 17px，一行七个的时候根本认不出来是哪个引擎。
+    /// </summary>
+    public const double MinInset = 0.6;
+
+    /// <summary>路径里绝对不允许出现的字符（Windows 的非法字符集 + 两个分隔符）。</summary>
+    private static readonly char[] BadChars = { '\\', '/', ':', '*', '?', '"', '<', '>', '|' };
+
+    /// <summary>
+    /// Windows 的**设备名**：即使带扩展名也不能当文件名用（`CON.png` 一样打不开）。
+    /// 名单是 MSDN 那份的完整版。
+    /// </summary>
+    private static readonly string[] ReservedNames =
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    /// <summary>自定义图标目录（与 Quick Achieve 迁过来的图标同一个目录）。</summary>
+    public static string IconsDir => DirOverrideForTest ?? Path.Combine(AppPaths.DataDir, "qa", "icons");
+
+    /// <summary>自检用：把图标目录指到临时目录（否则用例会往用户真实数据目录里写 png）。</summary>
+    internal static string? DirOverrideForTest { get; set; }
+
+    /// <summary>
+    /// 把任意字符串压成一个**安全的文件名主干**（不含扩展名、不含分隔符、非空）。
+    ///
+    /// 规则（顺序有讲究）：
+    ///   ① 空 → 回退 <see cref="FallbackStem"/>；
+    ///   ② 有路径分隔符时**只取最后一段**（`a/b` → `b`，`..\..\evil` → `evil`）——
+    ///      取最后一段而不是整串拒绝，是因为用户从"浏览"里选文件时，
+    ///      编辑器本来就会传文件名进来，多一道宽容没有坏处；
+    ///   ③ 逐字符去掉非法字符与控制字符；
+    ///   ④ 去掉所有 `..`（这是路径穿越真正靠的那件东西）；
+    ///   ⑤ 去掉首尾的空白与点（`...` / ` .png ` 这类都会让 Windows 生成怪名字）；
+    ///   ⑥ 命中设备名 → 回退 <see cref="FallbackStem"/>；
+    ///   ⑦ 仍然为空 → 回退；最后截断到 <see cref="MaxStemLength"/>。
+    /// </summary>
+    public static string SanitizeStem(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return FallbackStem;
+
+        string text = raw.Trim();
+
+        // ② 只保留最后一段（两个分隔符都认：用户可能从别的程序里复制了正斜杠路径）
+        int cut = text.LastIndexOfAny(new[] { '\\', '/' });
+        if (cut >= 0 && cut + 1 < text.Length) text = text[(cut + 1)..];
+
+        // ③ 非法字符与控制字符
+        var sb = new System.Text.StringBuilder(text.Length);
+        foreach (char c in text)
+        {
+            if (char.IsControl(c)) continue;
+            if (Array.IndexOf(BadChars, c) >= 0) continue;
+            sb.Append(c);
+        }
+        text = sb.ToString();
+
+        // ④ 去掉 `..`（替换成空：`a..b` → `ab`，而不是把整串拒绝）
+        text = text.Replace("..", "", StringComparison.Ordinal);
+
+        // ⑤ 首尾空白与点
+        text = text.Trim().Trim('.');
+
+        // 去掉扩展名（保存时统一成 .png；不先去掉会得到 `a.png.png`）
+        try
+        {
+            string nameOnly = Path.GetFileNameWithoutExtension(text);
+            if (nameOnly.Length > 0) text = nameOnly;
+        }
+        catch (ArgumentException)
+        {
+            /* 到这一步理论上不会有非法字符了；万一有，用当前文本继续 */
+        }
+
+        // ⑥ 设备名（大小写不敏感，且**带扩展名也算**）
+        foreach (string reserved in ReservedNames)
+        {
+            if (string.Equals(text, reserved, StringComparison.OrdinalIgnoreCase))
+            {
+                text = FallbackStem;
+                break;
+            }
+        }
+
+        // ⑦ 空 / 超长
+        if (text.Length == 0) text = FallbackStem;
+        if (text.Length > MaxStemLength) text = text[..MaxStemLength];
+        return text;
+    }
+
+    /// <summary>安全文件名：主干 + <c>.png</c>。**覆盖表里存的就是它**。</summary>
+    public static string SanitizeFileName(string? raw) => SanitizeStem(raw) + ".png";
+
+    /// <summary>
+    /// 某个引擎自定义图标该落到的文件名（保存时用）。
+    ///
+    /// 用**引擎名**消毒后加前缀：两个引擎名消毒后撞成同一个文件时，
+    /// 后保存的那个会覆盖前一个 —— 这是已知且可接受的（它们本来就是同一个图标位）。
+    /// </summary>
+    public static string SaveFileName(string? engineName) => SavePrefix + SanitizeStem(engineName) + ".png";
+
+    /// <summary>某个引擎自定义图标的完整路径（不保证文件存在）。</summary>
+    public static string SavePath(string? engineName)
+    {
+        try { return Path.Combine(IconsDir, SaveFileName(engineName)); }
+        catch (ArgumentException) { return ""; }
+    }
+
+    /// <summary>
+    /// 把任意图片（png / jpg / webp / svg）转成 PNG 落盘，并写进覆盖表。
+    ///
+    /// 返回 true 表示成功；失败时 <paramref name="error"/> 是给人看的一句话
+    /// （"这个文件解不开""写文件失败"），由界面直接显示 —— 图标编辑器的失败
+    /// 必须是**用户能读懂**的，不能只在日志里留一行。
+    /// </summary>
+    public static bool SaveIcon(BarSettings bar, string? engineName, string? sourcePath, out string error)
+    {
+        error = "";
+        if (bar == null) { error = "没有配置对象"; return false; }
+
+        string name = (engineName ?? "").Trim();
+        if (name.Length == 0) { error = "没有指定引擎"; return false; }
+        if (string.IsNullOrWhiteSpace(sourcePath)) { error = "没有选择图片文件"; return false; }
+
+        try
+        {
+            /* 解码复用同一条路（svg / webp / png 三档，见 BarCatalog.LoadImageFile）：
+             * 这里**不自己判断后缀** —— "这个后缀到底是不是真图片"只有真的解一次才知道。 */
+            BitmapSource? image = BarCatalog.LoadImageFile(sourcePath!, 256);
+            if (image == null) { error = "这张图解不开（支持 png / jpg / webp / svg）"; return false; }
+            return SaveIcon(bar, name, image, out error);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("[图标编辑器] 保存图标失败：" + ex.Message);
+            error = "写文件失败：" + ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 同一件事的**内存版**：图片已经在手上（编辑器里可能刚抠过背景、刚圆过角，
+    /// 它没有一个"源文件路径"可传）。
+    ///
+    /// <para>
+    /// 为什么不让调用方先存成临时 PNG 再走上面那条路：那会多出一个临时文件的生命周期
+    /// （谁删、什么时候删、杀进程后谁清），而这条链上唯一的落盘点是最终图标文件。
+    /// </para>
+    /// </summary>
+    public static bool SaveIcon(BarSettings bar, string? engineName, BitmapSource? image, out string error)
+    {
+        error = "";
+        if (bar == null) { error = "没有配置对象"; return false; }
+
+        string name = (engineName ?? "").Trim();
+        if (name.Length == 0) { error = "没有指定引擎"; return false; }
+        if (image == null) { error = "还没有选图"; return false; }
+
+        try
+        {
+            Directory.CreateDirectory(IconsDir);
+            string target = SavePath(name);
+            if (target.Length == 0) { error = "图标目录不可用"; return false; }
+
+            /* 先写 .tmp 再 Move：直接写到目标文件上，横条那边此刻正好在解码
+             * 就会读到半张图（PNG 解码器报错、或者画出一个只有上半截的图标）。 */
+            string tmp = target + ".tmp";
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(image));
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                encoder.Save(fs);
+            }
+            File.Move(tmp, target, overwrite: true);
+
+            bar.IconOverrides ??= new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal);
+            bar.IconOverrides[name] = SaveFileName(name);
+
+            /* ★ 保存之后必须让横条**重新取图标**：缓存里那一项还是旧图，
+             * 不清的话用户看到的是"点了保存没反应"（这是这条功能唯一的
+             * "看起来没生效"的坑）。 */
+            BarCatalog.ForgetIcon(name);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("[图标编辑器] 保存图标失败：" + ex.Message);
+            error = "写文件失败：" + ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 把一张内存里的图编码成 PNG 字节（编辑器里"抠图"这一步要的是字节，
+    /// 因为 <c>ipqa_matte</c> 的入参就是 PNG 字节）。
+    ///
+    /// 返回 null 表示编码失败（图太大 / 像素格式怪），调用方当"没拿到"处理即可。
+    /// </summary>
+    public static byte[]? EncodePng(BitmapSource? image)
+    {
+        if (image == null) return null;
+        try
+        {
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(image));
+            using var ms = new MemoryStream();
+            encoder.Save(ms);
+            byte[] bytes = ms.ToArray();
+            return bytes.Length == 0 ? null : bytes;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("[图标编辑器] 编码 PNG 失败：" + ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 把图的四角磨圆（<paramref name="percent"/> 0~50，50 = 正圆）。
+    ///
+    /// <para>
+    /// 用 <see cref="System.Windows.Media.DrawingVisual"/> + 圆角矩形裁剪再
+    /// <c>RenderTargetBitmap</c> 渲染一次，而不是自己逐像素算 alpha：
+    /// 后者要处理 Pbgra32 / Bgra32 / Indexed 若干种像素格式，还要给整个程序集开
+    /// <c>AllowUnsafeBlocks</c>。渲染一次是几十微秒的事，而且抗锯齿还更好看。
+    /// </para>
+    ///
+    /// <para>
+    /// <b>必须在有 Dispatcher 的线程上调用</b>（界面线程）。<c>RenderTargetBitmap</c>
+    /// 依赖渲染管线，自检的纯逻辑用例里不要碰它。
+    /// </para>
+    ///
+    /// <para>
+    /// 背景是**空的**（不是白色）：<c>RenderTargetBitmap</c> 初始全透明，裁剪之外的部分
+    /// 保持 alpha=0，所以圆角是真的透明，不是画了四个白角。
+    /// </para>
+    /// </summary>
+    public static BitmapSource? RoundCorners(BitmapSource? image, double percent)
+    {
+        if (image == null) return null;
+        double pct = Math.Clamp(percent, 0, 50);
+        if (pct <= 0.01) return image;
+
+        try
+        {
+            int w = image.PixelWidth;
+            int h = image.PixelHeight;
+            if (w <= 0 || h <= 0) return image;
+
+            /* 半径按**短边**算：50% 时正好是半个短边 = 胶囊/正圆。
+             * 按长边算的话，细长图标在 50% 时会被切掉两头。 */
+            double radius = Math.Min(w, h) * (pct / 100.0);
+
+            var visual = new System.Windows.Media.DrawingVisual();
+            using (System.Windows.Media.DrawingContext dc = visual.RenderOpen())
+            {
+                var clip = new System.Windows.Media.RectangleGeometry(
+                    new System.Windows.Rect(0, 0, w, h), radius, radius);
+                dc.PushClip(clip);
+                dc.DrawImage(image, new System.Windows.Rect(0, 0, w, h));
+                dc.Pop();
+            }
+
+            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(
+                w, h, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+            rtb.Render(visual);
+            rtb.Freeze();
+            return rtb;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("[图标编辑器] 圆角处理失败，用原图：" + ex.Message);
+            return image;
+        }
+    }
+
+    /// <summary>
+    /// 引擎数据自带的默认内缩（QA 原字段，有些图标自带宽白边）。
+    ///
+    /// 0 或 ≥1 一律当"不缩"：数据文件里出现过 0（脚本没填）和 1.0（明确不缩）两种，
+    /// 直接把 0 当真实比例会画出"看不见的图标"。
+    ///
+    /// <b>只有这一处定义</b>：<see cref="BarCatalog.InsetFor"/>、<see cref="InsetOf"/>、
+    /// <see cref="SetInset"/> 全走它 —— 三处各写一遍的话，"0 算不算不缩"迟早有一处改漏，
+    /// 表现是"某个引擎的图标在设置页和横条上不一样大"。
+    /// </summary>
+    public static double DefaultInsetOf(BarEngineItem? item)
+        => item != null && item.Inset > 0 && item.Inset < 1 ? item.Inset : 1.0;
+
+    /// <summary>某个引擎当前的图标内缩比例（覆盖表里有就用它，否则用引擎数据自带的）。</summary>
+    public static double InsetOf(BarSettings? bar, BarEngineItem? item)
+    {
+        double fallback = DefaultInsetOf(item);
+        if (item == null) return fallback;
+
+        System.Collections.Generic.IReadOnlyDictionary<string, double>? map = bar?.IconInsets;
+        if (map == null) return fallback;
+        return map.TryGetValue(item.Name, out double value) && value > 0
+            ? Math.Clamp(value, MinInset, 1.0)
+            : fallback;
+    }
+
+    /// <summary>
+    /// 写一条内缩比例。**与默认值相同就删键** —— 否则用户拖一下又拖回来，
+    /// settings.json 里会永久多一条"和原值一样"的记录，以后想判断"这个引擎被改过吗"就没法判。
+    /// </summary>
+    public static void SetInset(BarSettings? bar, string? engineName, double value)
+    {
+        string name = (engineName ?? "").Trim();
+        if (bar == null || name.Length == 0) return;
+
+        bar.IconInsets ??= new System.Collections.Generic.Dictionary<string, double>(StringComparer.Ordinal);
+        double fallback = DefaultInsetOf(BarCatalog.Find(name));
+        double clamped = Math.Clamp(value, MinInset, 1.0);
+
+        if (Math.Abs(clamped - fallback) < 0.001) bar.IconInsets.Remove(name);
+        else bar.IconInsets[name] = clamped;
+    }
+
+    /// <summary>
+    /// 恢复默认图标：从覆盖表删键 + 删文件。
+    ///
+    /// **删文件失败也删键** —— 否则用户看到的是"点了恢复默认，图标还是那个自定义的"，
+    /// 而原因（文件被占用）只在日志里，谁也想不到。文件留着最多占几十 KB。
+    /// </summary>
+    public static bool RemoveOverride(BarSettings bar, string? engineName)
+    {
+        string name = (engineName ?? "").Trim();
+        if (bar == null || name.Length == 0) return false;
+
+        bool changed = false;
+        try
+        {
+            if (bar.IconOverrides != null && bar.IconOverrides.Remove(name)) changed = true;
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "恢复默认图标：删覆盖项"); }
+
+        try
+        {
+            string path = SavePath(name);
+            if (path.Length > 0 && File.Exists(path)) File.Delete(path);
+        }
+        catch (Exception ex) { CoreLog.Warn("[图标编辑器] 删除自定义图标失败（键已删）：" + ex.Message); }
+
+        BarCatalog.ForgetIcon(name);
+        return changed;
+    }
+
+    /// <summary>某个引擎是否已经有自定义图标（覆盖表里有它，且文件真的在）。</summary>
+    public static bool HasOverride(BarSettings? bar, string? engineName)
+    {
+        string name = (engineName ?? "").Trim();
+        if (bar?.IconOverrides == null || name.Length == 0) return false;
+        if (!bar.IconOverrides.TryGetValue(name, out string? file) || string.IsNullOrWhiteSpace(file)) return false;
+        try
+        {
+            string path = Path.Combine(IconsDir, SanitizeFileName(file));
+            return File.Exists(path);
+        }
+        catch (ArgumentException) { return false; }
+    }
+}

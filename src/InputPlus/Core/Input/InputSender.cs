@@ -243,6 +243,20 @@ public static class InputSender
     internal static void MarkInjectionBlocked(string reason) => Block(reason);
 
     /// <summary>
+    /// 熔断**真的解除了**（从"在熔断中"变成"不在熔断中"）时触发一次。
+    ///
+    /// ★ 2026-12-10（N2）：键盘在原生模式下靠一张预下发的静态吞键表吞键，
+    /// 熔断期间 C# 这边是放行的，但表还在，于是触发键被吞、动作又发不出去 ——
+    /// 每次按都是白按。所以进熔断时要把原生总闸撤掉（<c>HotkeyEngine</c> 的
+    /// InjectionBlocked 分支），而"开回来"必须有人通知：C# 的放行判断是拉模型
+    /// （每次按键自己查），原生表却是推模型，没人通知就一直撤着。
+    ///
+    /// 只在"确实解除"那一刻触发（<see cref="ClearInjectionBlocked"/> 里那个
+    /// 早退分支之后），不是每次补发成功都触发 —— 后者一秒内能有几十次。
+    /// </summary>
+    internal static event Action? InjectionRecovered;
+
+    /// <summary>
     /// 补发**真的**回到了钩子：立刻解除熔断并把档位清零（v1.5.1 / v1.7.103）。
     ///
     /// 这是自愈的那一半：开机时的瞬时故障只该让手势停十几秒；
@@ -263,6 +277,13 @@ public static class InputSender
         Interlocked.Exchange(ref _blockStrikes, 0);
         if (Interlocked.Exchange(ref _blockedUntilMs, 0) == 0) return;
         CoreLog.Info("[注入] 补发已恢复到钩子，解除熔断（" + reason + "）");
+
+        /* 通知订阅方把原生吞键总闸开回来（见 InjectionRecovered 的说明）。
+         * 订阅方的处理只排一次异步推表，不在调用线程上遍历绑定。
+         * 异常吞掉：这里是"注入已经恢复了"的好消息，不该因为某个订阅方出错
+         * 把往上爬的调用栈（手势补发自检）打断。 */
+        try { InjectionRecovered?.Invoke(); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "通知注入熔断已解除"); }
     }
 
     /// <summary>自检专用：把熔断窗"人为到点"（模拟自然到期 —— 档位保留，这正是老缺陷的现场）。</summary>
@@ -316,8 +337,18 @@ public static class InputSender
     /// 「没发出去，但原因是静默期」仍然按成功返回。
     /// 需要"真的落地了几条"的调用方必须走 <see cref="SendCount"/> / <see cref="TapAll"/>。
     /// </summary>
-    private static bool Send(params INPUT[] inputs)
-        => SendCount(inputs) == inputs.Length || (SendingMuted && inputs.Length > 0);
+    private static bool Send(params INPUT[] inputs) => Send(countFailure: true, inputs);
+
+    /// <summary>
+    /// 与上面那条同路径，但可以指定"失败要不要记进熔断"（见 <see cref="SendCount"/>）。
+    ///
+    /// 只有**平滑滚动**用 <c>countFailure: false</c>：它每 6~16ms 注入一次，
+    /// 是熔断档位的高频触发器；而它失败的原因（前台窗口权限更高 / UIPI）
+    /// 和"手势补发不可用"不是同一件事，不该让滚轮把整进程的熔断拉满。
+    /// 手势侧与改键侧的调用点仍然走上面那条（= <c>countFailure: true</c>），判据一字不变。
+    /// </summary>
+    private static bool Send(bool countFailure, params INPUT[] inputs)
+        => SendCount(inputs, countFailure) == inputs.Length || (SendingMuted && inputs.Length > 0);
 
     /// <summary>
     /// 与 <see cref="Send"/> 走**完全同一条路径**，只是带回"真的插进输入队列的事件条数"。
@@ -337,9 +368,26 @@ public static class InputSender
     ///     那条补救永远不触发，触发词永久残留在屏幕上。
     /// 静默期是活的（<c>AppHost.cs</c> 启动后 2 秒），不是自检专用。
     /// </summary>
-    private static int SendCount(INPUT[] inputs)
+    /// <param name="countFailure">
+    /// 一条都没插进队列（<c>sent == 0</c>）时要不要记进熔断档位。
+    ///
+    /// ★ 2026-12-10：**平滑滚动传 false**。它每 6~16ms 注入一次，是熔断最常见的高频触发器；
+    /// 它失败的原因（前台是提权窗口 / UIPI 拒绝 / 不在输入桌面）与"手势补发不可用"
+    /// 不是同一件事 —— 滚过一个管理员窗口就让手势和改键一起停 15 秒起，
+    /// 而界面上两边的开关都还显示"已开启"，这是跨功能的静默失效。
+    ///
+    /// 关掉的只是**记账**：<see cref="LastInjectError"/> 照旧写、<see cref="ReportInjectFailure"/>
+    /// 照旧留日志、返回值照旧是"没落地"，调用方（<c>SmoothScrollService.Send</c>）
+    /// 仍然会把 <c>_passNotches</c> 设成冷却格数。默认 <c>true</c> 保证
+    /// 手势 / 改键 / 宏这些调用点的判据逐字节不变。
+    /// </param>
+    private static int SendCount(INPUT[] inputs, bool countFailure = true)
     {
         if (BeforeSendForTest is { } probe) probe();
+        /* 自检用：拿到**这一批真正的 INPUT 结构**（含 dwExtraInfo）。
+         * 只判断"发了几次"证明不了"带没带注入标记"，而注入标记正是
+         * 自己的钩子区分"我发的键"和"用户按的键"的唯一依据。 */
+        if (BeforeSendBatchForTest is { } batch) batch(inputs);
 
         if (inputs.Length == 0) return 0;
 
@@ -378,8 +426,12 @@ public static class InputSender
             /* SendInput 一个都没发出去 = 这个进程根本注不了入（受限环境 / 安全软件 / 会话隔离）。
              * 这个事实必须让手势那边知道：它还依赖"吞掉点击再补发"来保住原生右键菜单，
              * 而补发一旦发不出去，吞掉就等于把用户的点击吃掉了。
-             * 标记之后 OnButton 会整下都不接管（fail-open），宁可少一个手势，也不能让键失效。 */
-            if (sent == 0)
+             * 标记之后 OnButton 会整下都不接管（fail-open），宁可少一个手势，也不能让键失效。
+             *
+             * ★ 2026-12-10：只有 <paramref name="countFailure"/> 为真才记档 ——
+             * 平滑滚动走的是 false（原因见该方法参数的说明）：它是一次高频注入，
+             * 而它的失败原因不构成"手势补发不可用"的证据。错误码、日志、返回值全照旧。 */
+            if (sent == 0 && countFailure)
             {
                 Block($"SendInput 发不出去（错误 {LastInjectError}）");
             }
@@ -623,6 +675,18 @@ public static class InputSender
     /// 这个时序，才能验证"记账早于发送"（见鼠标改键的串键回归）。
     /// </summary>
     internal static Action? BeforeSendForTest { get; set; }
+
+    /// <summary>
+    /// 自检用：拿到**即将发出去的那一批 INPUT 结构**（只读，别改）。
+    ///
+    /// 为什么需要它（第四段）：主动取词要证明"我们注入的 Ctrl+C 带着
+    /// <see cref="InjectionTag"/> 标记"。数"发了几次"证明不了这一点，
+    /// 而 <c>dwExtraInfo</c> 是钩子侧区分"我发的键 / 用户按的键"的唯一依据 ——
+    /// 这个标记一旦丢了，我们自己的 Ctrl+C 会被自己的被动取词当成用户复制，
+    /// 横条就会闪两下（正是 <see cref="Core.Text.SelectionCapture.Suppressed"/> 要拦的事）。
+    /// </summary>
+    internal static Action<INPUT[]>? BeforeSendBatchForTest { get; set; }
+
 
     /* ---- 修饰键账本 ----
      *
@@ -1238,6 +1302,56 @@ public static class InputSender
     }
 
     /// <summary>
+    /// 发一次 <paramref name="modifier"/>+<paramref name="key"/>（主动取词专用），
+    /// 返回"四条是不是**都**落地了"。
+    ///
+    /// # 与 <see cref="CopyChord"/> 的两处不同，都是被同一个场景逼出来的
+    ///
+    /// 一、**走 <see cref="Send"/> 而不是直接 <c>SendInput</c>**。
+    ///     <see cref="CopyChord"/> 是"用户自己按了 Ctrl+C，我们顺手补一下"，
+    ///     发不出去也就那样；而主动取词是**我们主动去按**：拿不到就该退到
+    ///     WM_COPY，而设置页还要显示"上一次走的哪条通道"。所以失败必须能被
+    ///     看见 —— <see cref="Send"/> 那条路带 UIPI 检测、熔断记账和
+    ///     <see cref="LastInjectError"/>。
+    ///
+    /// 二、**四条分开发**（不是一次 SendInput 塞四条）。塞在一起时部分程序的
+    ///     按键队列会漏掉后半截 —— Ctrl 按下去了、C 没到，现象是"什么都没复制到"。
+    ///     这一条与 <see cref="CopyChord"/> 的注释是同一个现场结论。
+    ///
+    /// 修饰键一律在 <c>finally</c> 里抬起：漏掉那一下，用户会觉得"程序像是一直按着 Ctrl"。
+    /// </summary>
+    internal static bool SendChord(int modifier, int key)
+    {
+        if (modifier == 0 || key == 0) return false;
+
+        bool all = true;
+
+        /* 每条之间隔 8ms：与 CopyChord 同值。太短时目标程序可能把"down/up"
+         * 合并成一次 tap 甚至整条丢掉；太长则整次取词多花几十毫秒（用户感觉得到）。 */
+        bool One(int vk, bool up)
+        {
+            bool ok = Send(KeyInput(vk, up));
+            if (ChordGapMs > 0) Thread.Sleep(ChordGapMs);
+            return ok;
+        }
+
+        all &= One(modifier, up: false);
+        try
+        {
+            all &= One(key, up: false);
+            all &= One(key, up: true);
+        }
+        finally
+        {
+            all &= One(modifier, up: true);
+        }
+        return all;
+    }
+
+    /// <summary><see cref="SendChord"/> 里相邻两条之间的间隔（毫秒）。自检可改小。</summary>
+    internal static int ChordGapMs { get; set; } = 8;
+
+    /// <summary>
     /// 发一个**带扫描码**的组合键：修饰键依次按下 → 主键按下/抬起 → 修饰键逆序抬起。
     /// 没有任何修饰键时就是一个普通按键（同样带扫描码）。
     ///
@@ -1683,7 +1797,17 @@ public static class InputSender
     /// Chromium 系与 UWP 的 ScrollViewer 都按比例累加，所以 37、-12 这种小 delta
     /// 也能滚出平滑的一段。老式窗口会把它按格取整，这类程序里平滑会退化成整格。
     /// </summary>
-    public static bool WheelDelta(int delta, bool horizontal = false)
+    /// <param name="countFailure">
+    /// 失败时要不要计入全局注入熔断。**平滑滚动一律传 <c>false</c>**（默认 `true`）。
+    ///
+    /// ★ 2026-12-10：滚轮是整机最高频的注入源（每 6~16ms 一次），
+    /// 而 `SendCount` 的返 0 是**无条件**记熔断档位的（15s→30s→…→300s）。
+    /// 于是"在管理员窗口上滚几格"就能把全进程的熔断拉满，
+    /// 手势与改键跟着静默停表 —— 两边开关都还显示"已开启"。
+    /// 注不进去仍然是"这一格别吞"，只是不再拿它当"这台机器注不了入"的证据。
+    /// 失败信息（<see cref="LastInjectError"/>）与限频日志照旧留痕。
+    /// </param>
+    public static bool WheelDelta(int delta, bool horizontal = false, bool countFailure = true)
     {
         if (delta == 0) return true;
         var input = new INPUT
@@ -1699,7 +1823,7 @@ public static class InputSender
                 },
             },
         };
-        return Send(input);
+        return Send(countFailure, input);
     }
 
     public static void Click(bool right = false)

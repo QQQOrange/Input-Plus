@@ -1717,9 +1717,9 @@ public static partial class SelfTest
         CheckEqual("笔尖接在采样点后面", withTail.Count, 2);
         CheckEqual("笔尖坐标就是光标坐标", $"{(int)withTail[^1].X},{(int)withTail[^1].Y}", "0,12");
         live.Add(0, 20);
-        /* 画用点列是 1px 门槛（WG2 PathView 的口径），所以这三个点都会进画面，
-         * 再经 ≤128 点的一轮切角 → 5 个点。 */
-        CheckEqual("收下新采样点后笔尖清掉、不重复画", live.Build().Count, 6);
+        /* 画面来源是 20px 采样点（A/U.cs 的口径），两个点凑不成拐角，
+         * Chaikin 要求 ≥3 点才动手 → 原样 2 个点。 */
+        CheckEqual("收下新采样点后笔尖清掉、不重复画", live.Build().Count, 2);
         CheckEqual("末尾就是新采样点", $"{(int)live.Build()[^1].X},{(int)live.Build()[^1].Y}", "0,20");
         live.Add(20, 20);
         /* 照抄 WG2：≤128 点恒定切角，没有开关。这一笔只有 3 个点，切完会变多。 */
@@ -1731,6 +1731,17 @@ public static partial class SelfTest
         trail.Clear();
         for (int i = 0; i < 130; i++) trail.Add(i * 30, (i % 2) * 30);
         CheckEqual("超过 128 点原样输出，不做切角", trail.Build().Count, trail.Count);
+
+        /* 锯齿回归（2026-12-10 现场）：
+         * 每 1px 一个鼠标事件、上下抖 ±1.5px，这就是真实手抖。
+         * 老实现把这串密点全画进画面（500 点、上边缘方向翻转率 6.1%）；
+         * 现在画面只吃 20px 采样点，点数必然是"一轮 Chaikin 后的 2n"。
+         * 一旦有人把密点再塞回 Build()，这条会立刻从 2n 变成几百。 */
+        trail.Clear();
+        for (int i = 0; i < 500; i++) trail.Add(i, i % 2 == 0 ? 1.5 : -1.5);
+        Check("手抖不会进画面：点数只跟 20px 采样点走",
+            trail.Build().Count == trail.Count * 2,
+            $"{trail.Count} 采样点 → {trail.Build().Count} 画面点");
 
         try { File.Delete(path); } catch { }
     }

@@ -1333,6 +1333,13 @@ public sealed partial class HotkeyEngine
     /// 平滑滚动在吞滚轮之前必须问一句：一旦它把真滚轮吞掉，注入回来的事件带着
     /// 注入标记，<see cref="OnWheel"/> 再也收不到 —— 用户会觉得"Caps+Alt+滚轮
     /// 在开了平滑滚动之后就失灵了"。判断条件与 <see cref="OnWheel"/> 一字不差。
+    ///
+    /// **当前只在纵向被调用。** 横向的显式配置走的是另一条链（`WheelLeft/WheelRight`
+    /// 是可绑定鼠标键，见 `KeysView.Mouse.cs` 的 MouseKeyList，经 `MouseButtonEvent`
+    /// → `OnKeyEvent` → 改键 / 层绑定 / 替换层）；钩子里"改键先让位、未命中才平滑"，
+    /// 所以平滑不需要在横向再问一次（见 KeyboardHook 的 `WM_MOUSEHWHEEL` 分支）。
+    /// 但要注意：本方法开头有 `if (!_triggerHeld …) return false`，只看得到触发键层、
+    /// 看不到基础层 —— 若将来要在触发键层之外也拦横向，这条判据得先扩，不能直接复用。
     /// </summary>
     public bool HasWheelBinding(int direction)
     {
@@ -1377,6 +1384,10 @@ public sealed partial class HotkeyEngine
         /* 静态闸门的事件必须退订：自检会造很多短命引擎，
          * 不退订就会攒下一串死引擎，每次开关菜单都白跑一遍。 */
         try { PopupInputGate.Changed -= OnPopupGateChanged; } catch { }
+
+        /* 同一个道理：注入熔断解除的通知是静态事件，挂着死引擎就会在
+         * 每次恢复时白排一次推表（还会读到已经 Dispose 的 _hook）。 */
+        try { InputSender.InjectionRecovered -= OnInjectionRecovered; } catch { }
 
         if (_holdTimer != null)
         {

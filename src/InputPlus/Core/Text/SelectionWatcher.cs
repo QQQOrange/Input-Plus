@@ -93,6 +93,15 @@ public sealed class SelectionWatcher : IDisposable
     /// <summary>捕获到新选区时触发。参数是选中的文字。</summary>
     public event Action<string>? Captured;
 
+    /// <summary>
+    /// 自检用：代替 <c>GetAsyncKeyState(VK_CONTROL)</c> 判"Ctrl 是否按着"。
+    ///
+    /// 自检里不可能真的按住 Ctrl（那会污染用户当前的输入），所以没有这条缝，
+    /// "被抑制时不触发 / 没被抑制时触发"就无法在无人值守环境里验。
+    /// 传 null 时走真实键盘状态。
+    /// </summary>
+    internal static Func<bool>? ControlDownForTest { get; set; }
+
     /// <summary>最近一次捕获的文字。</summary>
     public string? LastSelection { get; private set; }
 
@@ -164,11 +173,19 @@ public sealed class SelectionWatcher : IDisposable
     public void NotifyKey(int vk, bool down)
     {
         if (!_running || !down) return;
+
+        /* 主动取词正在跑（<see cref="SelectionCapture.TryCapture"/>）：那条通道自己会
+         * 发一次 Ctrl+C，而我们发的键同样会进到这条观察通道里。
+         * 不拦的话，一次松手会**捕获两次**、横条闪两下（第二次还是我们模拟的那次）。
+         * 抑制标志由 SelectionCapture 全程持有，退出时 in finally 清掉。 */
+        if (SelectionCapture.Suppressed) return;
+
         if (vk != VK_C && vk != VK_INSERT) return;
 
         try
         {
-            bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+            bool ctrlDown = ControlDownForTest?.Invoke()
+                            ?? (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
             if (!ctrlDown) return;
 
             uint before = ClipboardAccess.SequenceNumber();
@@ -249,6 +266,21 @@ public sealed class SelectionWatcher : IDisposable
         {
             CoreLog.Warn("[选区监听] 读取剪贴板失败：" + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// 把**别处取到的**一段文字记成"最新选区"（主动取词用）。
+    ///
+    /// 为什么不在这里触发 <see cref="Captured"/>：主动取词那一路是**自己**要弹条的
+    /// （调用方拿到返回值就直接用了），再触发一次事件等于同一次取词弹两次。
+    /// 但 <see cref="LastSelection"/> 必须更新 —— 收藏、搜索、替换选区这些下游功能
+    /// 读的都是它，两条通道各留一份"最近的选区"，用户就会看到两个功能指向不同的文字。
+    /// </summary>
+    internal void NoteCapture(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        LastSelection = text;
+        LastSelectionAt = DateTime.UtcNow;
     }
 
     /// <summary>

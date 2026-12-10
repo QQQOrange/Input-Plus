@@ -104,6 +104,56 @@ public sealed partial class HotkeyEngine
     private int _swallowPushBusy;
 
     /// <summary>
+    /// 原生吞键**总闸**是否已经被我们撤下（1 = 撤了）。
+    ///
+    /// ★ 2026-12-10（N2 / F5）：熔断期间 C# 侧放行，但原生表照旧吞键 ——
+    /// `NativeHook.SetSwallowEnabled` 此前全仓**没有一个调用点**。
+    /// 这里记"是不是我撤的"只做两件事：① 只在第一次撤的时候留一行日志；
+    /// ② 恢复时决定要不要重推（见 <see cref="OnInjectionRecovered"/>）。
+    ///
+    /// 为什么用 `Interlocked.Exchange(ref …, 1) == 0` 而不是 `volatile bool` 读再写：
+    /// 熔断判定在钩子回调里，而按键是逐颗来的，用一次原子交换就能保证"只撤一次、只记一行"。
+    /// </summary>
+    private int _swallowSuppressed;
+
+    /// <summary>
+    /// 撤下原生吞键总闸（熔断 / 钩子吞不住键时）。
+    ///
+    /// 只关总闸、不动掩码：`NativeHook.SetSwallowEnabled` 是一次原子写，
+    /// 可以在钩子回调里直接调（不能在那儿遍历绑定重算全表）。
+    /// </summary>
+    private void SuppressNativeSwallow(string reason)
+    {
+        if (!_hook.NativeMode) return;
+        if (Interlocked.Exchange(ref _swallowSuppressed, 1) == 1) return;
+
+        NativeHook.SetSwallowEnabled(false);
+        CoreLog.Info($"[原生钩子] 撤下吞键总闸（{reason}）—— 期间按键退回前台，不会再被吞却发不出动作");
+    }
+
+    /// <summary>
+    /// 注入熔断解除了：把总闸开回来。
+    ///
+    /// 订阅 <see cref="InputSender.InjectionRecovered"/>（只在**确实从熔断中恢复**时触发一次，
+    /// 不是每次补发成功都触发）。恢复必须走"重推整张表"而不是"再打开总闸"：
+    /// 熔断期间层早就被 `ResetTriggerState` 清掉了，此刻的表应该按"不在层里"重算，
+    /// 直接把旧表打开等于把残留的层内绑定又吞回去 —— 那正是 2026-12-02 那次
+    /// "点外面菜单不关、全程键鼠失灵"的翻版。
+    /// </summary>
+    private void OnInjectionRecovered()
+    {
+        if (!_hook.NativeMode) return;
+        if (Interlocked.Exchange(ref _swallowSuppressed, 0) == 0) return;
+
+        /* 排一次异步推表：表按**当前**状态重算，并且因为此刻不熔断了，
+         * `PushSwallowTableToNative` 会以 `enable: true` 落地。
+         * 若此刻恰好有一次推表在飞（`_swallowPushBusy == 1`），它同样会
+         * 读到"不熔断"并打开总闸 —— 两条路都通向"开"，不会卡在关。 */
+        ScheduleSwallowTablePush();
+        CoreLog.Info("[原生钩子] 注入熔断已解除：重推吞键表、开回总闸");
+    }
+
+    /// <summary>
     /// 排一次"重推吞键表"。**必须异步** —— 调用点有的在钩子回调路径上
     /// （`_layerActive` 的 setter 就可能由 `KeyEvents` 触发），在那里遍历几十条绑定
     /// 会把回调拖长，正是这套原生钩子要躲开的东西。
@@ -168,6 +218,13 @@ public sealed partial class HotkeyEngine
             int? vk = KeyName.VkOf(name);
             if (vk is not (> 0 and <= 255)) return;
             masks[vk.Value] = masks.TryGetValue(vk.Value, out int old) ? (old | mask) : mask;
+        }
+
+        /* 直接收 vk 的入口（改键源键已经是 int 了，不必绕一圈名字解析）。 */
+        void AddVk(int vk, int mask)
+        {
+            if (vk is < 1 or > 255) return;
+            masks[vk] = masks.TryGetValue(vk, out int old) ? (old | mask) : mask;
         }
 
         // 1) 触发键本身一定要吞（而且不看修饰键）：否则 CapsLock 会真切大小写、Tab 会真跳焦点
@@ -236,6 +293,66 @@ public sealed partial class HotkeyEngine
                     }
                 }
             }
+
+            /* ★ 2026-12-10（N1 / F4）：层内"C# 侧会吞、旧表里却没有"的那几族键。
+             *
+             * 原生模式下 `KeyEvent` 的返回值被**丢弃**（KeyboardHook 的原生泵只认
+             * 预下发的静态表），所以这张表漏一个键，那个键就漏给前台。而下面四族
+             * 全部只在 C# 侧判定（见 Bindings.cs 的 1004-1064 / 1135-1155）：
+             *   · Esc `0x1B`        —— 层里按 Esc = 退出层，吞掉，不让前台也收到 Esc；
+             *   · 修饰键族 0xA0~0xA5 / 0x5B / 0x5C —— 层内修饰键一律吞
+             *                          （不吞就会拉起系统 Alt / Win 菜单）；
+             *   · 基础改键的**源键**  —— 按 Caps→Esc 的 Caps，源键不能落给前台
+             *                          （否则会同时发出 Caps 与 Esc）；
+             *   · 替换层（原键替换 / 热字串）的源键 —— "这个键现在就是这个功能"。
+             *
+             * 旧表只有 触发键 ∪ 层内绑定 ∪ 子层键 ∪ 预装空格，于是默认配置（原生优先）
+             * 下"层接管整个键盘"这条语义根本没落地：层里按未绑定的字母会落屏、
+             * Esc 既退层又触发前台 Esc。自检看不到这个缺口 —— 它测的是被丢弃的那个返回值。
+             *
+             * ⚠ 只加这份**显式清单**，**不做** "层激活时 0~255 全填 0xFFFF" 的 blanket：
+             * 撤表走 `_queue` 异步（见 ScheduleSwallowTablePush），而那条队列会被同步动作
+             * （附加菜单、宏播放）堵住 —— 退层之后表还在原生层的那段时间里，
+             * 全填 = 整台机器的键盘失灵。这份清单最坏只是"某个键多吞一会儿"，
+             * 那本来也就不该有别的用途。
+             */
+            AddVk(0x1B, 0xFFFF);                                      // Esc
+            AddVk(0xA0, 0xFFFF); AddVk(0xA1, 0xFFFF);                  // LShift / RShift
+            AddVk(0xA2, 0xFFFF); AddVk(0xA3, 0xFFFF);                  // LCtrl / RCtrl
+            AddVk(0xA4, 0xFFFF); AddVk(0xA5, 0xFFFF);                  // LAlt / RAlt
+            AddVk(0x5B, 0xFFFF); AddVk(0x5C, 0xFFFF);                  // LWin / RWin
+
+            /* 改键源键：表是"源 vk → 目标 vk"，这里只要源。
+             * `DeviceScopedKeys` 也要收 —— 设备专属规则（"键盘 A 上的 Caps→Esc"）
+             * 的源键不在 `All` 里，漏掉的话那只键盘上进层按 Caps 照样漏给前台。
+             *
+             * 包一层 try：这三段是"补漏"，任何一段抛异常都不该让整张表推不下去 ——
+             * 推不下去比漏一颗键严重得多（触发键都不吞了）。 */
+            try
+            {
+                var remapTable = EnsureRemapTable(s);
+                foreach (int vk in remapTable.All.Keys) AddVk(vk, 0xFFFF);
+                foreach (int vk in remapTable.DeviceScopedKeys) AddVk(vk, 0xFFFF);
+
+                /* 替换层的源键：combo 形如 `caps_space` / `caps_ctrl_k`，取最后一段键名。
+                 * 只收确实绑了动作的（`IsBound`）—— 空绑定在 C# 那边是"放行"，
+                 * 收进来会变成层内那颗键死活不响应，与"没配过"的观感不符。
+                 * 列表可能是 null（老配置里整段不存在，见 Replacement.cs 的 `?.Count`）。 */
+                if (s.Replacements is { } global)
+                    foreach (var b in global) AddReplacementSource(b);
+                if (s.Profiles is { } profiles)
+                    foreach (var profile in profiles)
+                        if (profile?.Replacements is { } own)
+                            foreach (var b in own) AddReplacementSource(b);
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "吞键表：并入改键/替换层源键"); }
+
+            void AddReplacementSource(KeyBinding? binding)
+            {
+                string combo = binding?.Combo ?? "";
+                if (combo.Length == 0 || binding is not { IsBound: true }) return;
+                if (KeyName.ParseCombo(combo) is { Key.Length: > 0 } parsed) Add(parsed.Key, 0xFFFF);
+            }
         }
 
         /* ★ 2026-12-03（v2）：把"预装吞空格"并进表。
@@ -253,7 +370,18 @@ public sealed partial class HotkeyEngine
          * 漏了这一步就会把 armed 的那一位冲掉 —— 表现是"有时候展开后多一个空格"。 */
         MergeSwallowExtra(masks, Volatile.Read(ref _swallowExtraVk));
 
-        NativeHook.PushSwallowTable(masks, enable: true);
+        /* ★ 2026-12-10（N2 / F5）：**表内容照旧全推，总闸按"能不能吞"决定。**
+         *
+         * 以前这里恒 `enable: true`，于是注入熔断期间（15s 起、封顶 300s）
+         * 原生层照旧吞掉触发键，而 C# 那一侧已经放行 —— 动作发不出去，
+         * 每按一次触发键都是白按。现在熔断 / 钩子吞不住键时把总闸关掉，
+         * 按键退回前台（fail-open，与 C# 的判据一致）。
+         *
+         * 掩码仍然逐位对齐地推下去（`PushSwallowTable` 的循环不看 enable）：
+         * 这样"恢复"只需要把总闸打开，不必重新算一遍表，
+         * 也不会出现"表是旧的、闸是开的"这种错位。 */
+        bool swallowSuppressed = InputSender.InjectionBlocked || SwallowUnavailable;
+        NativeHook.PushSwallowTable(masks, enable: !swallowSuppressed);
 
         /* 明文留痕：排查"触发键没被吞"时，要同时看到**名字**和**解析结果** ——
          * 只有 vk 列表的话，分不清"配置里没有这个名字"和"名字解析不出来"。

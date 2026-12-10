@@ -1930,7 +1930,12 @@ public static class RenderTools
 
         /* 先横后竖的一段折角：直线段看有没有抖，拐角看 Chaikin 切角，
          * 收笔看圆头。点距 20px 正好是 GestureTrail.MinDistance，
-         * 即"能被收下"的临界值（小于 20 会被过滤掉）。 */
+         * 即"能被收下"的临界值（小于 20 会被过滤掉）。
+         *
+         * 注意：这是**合成点**，每点正好 20px —— 这一轮修复之前那条"把 1px 密点
+         * 画进画面"的老实现，在这里跟正常实现逐点重合，出图完全看不出区别。
+         * 锯齿只在真机的事件流里出现（每 1px 一个事件、带手抖）。
+         * 所以别用这两张图判断锯齿有没有修好，看自检里那条点数断言。 */
         double ox = SystemParameters.VirtualScreenLeft + 90;
         double oy = SystemParameters.VirtualScreenTop + 120;
         var stroke = new List<(double X, double Y)>();

@@ -1,0 +1,108 @@
+<Window x:Class="InputPlus.UI.Windows.OcrResultWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="文字识别"
+        Width="720"
+        Height="560"
+        MinWidth="460"
+        MinHeight="320"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource Brush.Background}"
+        FontFamily="{DynamicResource Font.Ui}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+
+    <!--
+        识别结果窗。窗口**要激活**（默认 ShowActivated）—— 与横条正好相反：
+        用户是主动进来的，进来就要能 Ctrl+A / Ctrl+C 拿走文字。
+    -->
+    <Grid Margin="16,14,16,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- 顶部一行：引擎显示名 + 字数 + 用时。
+             用时是 C# 侧 Stopwatch 量的 —— Rust 只把耗时写进它自己的日志，
+             没有放进返回值，别去解析日志（那是两套时间基准，对不上）。 -->
+        <TextBlock x:Name="EngineSummaryText"
+                   Grid.Row="0"
+                   FontSize="12"
+                   Margin="2,0,2,8"
+                   Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+
+        <!-- 多引擎状态条：每个引擎一格，状态 排队 / 识别中 / 完成·1.2s / 失败。
+             OcrPeers 为空时整条隐藏（单引擎时它就是噪音）。 -->
+        <Border x:Name="PeerBar"
+                Grid.Row="1"
+                Visibility="Collapsed"
+                Margin="0,0,0,8"
+                Padding="8,6"
+                CornerRadius="6"
+                Background="{DynamicResource Brush.OverlayCard}"
+                BorderThickness="1"
+                BorderBrush="{DynamicResource Brush.OverlayBorder}">
+            <StackPanel x:Name="PeerHost" Orientation="Horizontal" />
+        </Border>
+
+        <!-- 可编辑：用户经常要改掉一个错字再复制 -->
+        <TextBox x:Name="OcrText"
+                 Grid.Row="2"
+                 AcceptsReturn="True"
+                 TextWrapping="Wrap"
+                 VerticalScrollBarVisibility="Auto"
+                 HorizontalScrollBarVisibility="Disabled"
+                 FontSize="14"
+                 Padding="10,8"
+                 Background="{DynamicResource Brush.OverlayCard}"
+                 Foreground="{DynamicResource Brush.OverlayText}"
+                 BorderThickness="1"
+                 BorderBrush="{DynamicResource Brush.OverlayBorder}" />
+
+        <Grid Grid.Row="3" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <ComboBox x:Name="EngineCombo"
+                      Grid.Column="0"
+                      Width="180"
+                      VerticalAlignment="Center" />
+
+            <!-- 二维码（v1.8.0）：识别结果常常就是一串要递给别人的字（链接、单号、
+                 地址），以前用户得先复制、再找工具生成，现在一步。 -->
+            <Button Grid.Column="2"
+                    Content="二维码"
+                    Padding="12,4"
+                    Margin="0,0,8,0"
+                    ToolTip="把识别结果生成二维码"
+                    Click="OnQr" />
+
+            <Button Grid.Column="3"
+                    Content="重新识别"
+                    Padding="12,4"
+                    Margin="0,0,8,0"
+                    Click="OnRerun" />
+
+            <Button x:Name="CopyButton"
+                    Grid.Column="4"
+                    Content="复制（Ctrl+Enter）"
+                    Padding="12,4"
+                    Margin="0,0,8,0"
+                    Click="OnCopy" />
+
+            <Button Grid.Column="5"
+                    Content="关闭（Esc）"
+                    Padding="12,4"
+                    IsCancel="True"
+                    Click="OnCloseClick" />
+        </Grid>
+    </Grid>
+</Window>

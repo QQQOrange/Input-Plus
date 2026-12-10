@@ -1,0 +1,102 @@
+[package]
+name = "ipqa"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+description = "InputPlus 的 OCR / 翻译 / 识图内核（搬自 Quick Achieve），以 cdylib 形式供 InputPlus.exe P/Invoke"
+license = "MIT"
+publish = false
+
+[lib]
+name = "ipqa"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# 与 Quick Achieve 保持同一套：native-tls(Windows 上走 schannel)，省掉整棵 rustls。
+# gzip / charset 是各家接口都需要的（百度、必应系的 JSON 都带 Content-Encoding: gzip）。
+ureq = { version = "2", default-features = false, features = [
+    "native-tls",
+    "gzip",
+    "charset",
+    "json",
+] }
+
+# OCR 上传前的压缩 / 本地识别的解码 / webp 图标转 PNG 都靠它。
+# ⚠ 只开 png/jpeg/webp：InputPlus 送进来的是 PNG 截图，要转的是 .webp 图标
+# （Quick Achieve 的图标集里 220 个是 webp）。**bmp/gif/ico 故意不开** ——
+# 真需要时在这里加回来即可（代价只有几十 KB），但 `ipqa_image_png` 会明确
+# 返回"解码失败"而不是静默出错。
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "webp",
+] }
+
+# 迁移 Quick Achieve 的加密配置要用的两样（与 QA 的 Cargo.toml 完全一致）：
+#   · aes-gcm  —— 配置信封是 AES-256-GCM（认证加密，改一个字节就解不开）；
+#   · argon2   —— 密钥派生用 Argon2id（OWASP 参数 m=19MiB/t=2/p=1）。
+# `alloc` 是 no_std 侧的分配器门控；`password-hash` 给 hash_password_into。
+aes-gcm = { version = "0.10", default-features = false, features = [
+    "aes",
+    "alloc",
+    "rand_core",
+] }
+argon2 = { version = "0.5", default-features = false, features = [
+    "alloc",
+    "password-hash",
+] }
+
+# ocr_engines 里 AWS / 腾讯云的签名要用 HMAC-SHA256；trans_vendor 的百度翻译要 MD5。
+sha2 = "0.10"
+hmac = "0.12"
+md5 = "0.8"
+# 有道翻译的 salt（`rand::random::<u64>()`）。版本跟 QA 一致 ——
+# 0.9 起 `random()` 的行为变了（走 thread rng 的新入口），签名串的取值分布不受影响，
+# 但没必要在这个 crate 里单独踩一次升级。
+rand = "0.8"
+
+# 微信 OCR 的 mmmojo_64.dll 是运行时按路径 load 的，不是链接期依赖。
+libloading = "0.8"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    # 日志时间戳（GetLocalTime）
+    "Win32_System_SystemInformation",
+    # 本地 OCR 的 COM 公寓：RoInitialize / RoInitType
+    "Win32_System_WinRT",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    # ⚠ 微信 OCR 的 `mmmojo_64.dll` 加载前要过一遍 Authenticode 验签
+    # （见 `wechat_ocr.rs` 的 `verify_signed`）。`WinVerifyTrust` / `WINTRUST_DATA`
+    # 住在 `Win32::Security::WinTrust` 模块里，而那个模块由**单独的** feature 门控
+    # （`Win32_Security_Cryptography` 只管 `WINTRUST_DATA` 这个结构体本身）——
+    # 不加这一条编译不过。
+    "Win32_Security_WinTrust",
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Ocr",
+    "Globalization",
+    "Graphics_Imaging",
+    "Security_Cryptography",
+    "Storage_Streams",
+]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# 剥掉符号表：这个 dll 会以单文件形式随 InputPlus.exe 发出去，
+# 带符号的 Windows cdylib 里有一大截是链接器符号 / DWARF，运行时完全用不到。
+# 导出符号（ipqa_*）保留，P/Invoke 不受影响；代价是 Rust 侧 panic 的栈回溯只有地址。
+strip = "symbols"
+# 不写 panic = "abort"：panic 穿过 FFI 边界会带崩 WPF 进程。
+# 每个导出函数体都 catch_unwind，默认 unwind 才是这里要的行为。

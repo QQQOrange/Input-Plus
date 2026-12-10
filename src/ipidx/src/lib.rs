@@ -1038,11 +1038,12 @@ pub unsafe extern "C" fn ipidx_open(dir_ptr: *const u8, dir_len: usize) -> i32 {
             set_last_error(format!("注册分词器失败：{e}"));
             return -5;
         }
-        /* 2 个写入线程 / 每线程 64 MB；**合并线程不动，走上游默认 4**。
+        /* 2 个写入线程 / 每线程 32 MB；合并线程 **4 → 2**（builder 处有单独说明）。
          *
-         * 为什么只收 worker 数：`writer_with_num_threads(4, 256MB)` 会把 worker 定成 4、
-         * 每线程 64 MB，而 `num_merge_threads` 保持默认 4 —— 4 + 4 = 8 条线程抢核
-         * （实测建索引峰值 201%）。把 worker 收到 2，总量就降到 2 + 4 = 6。
+         * 历史：`writer_with_num_threads(4, 256MB)` 会把 worker 定成 4、每线程 64 MB，
+         * 而 `num_merge_threads` 保持默认 4 —— 4 + 4 = 8 条线程抢核
+         * （实测建索引峰值 201%）。先把 worker 收到 2（2 + 4 = 6），
+         * 之后又把合并线程收到 2 —— 现在是 2 + 2 = 4 条。
          *
          * **不要跟着把 num_merge_threads 也调成 1**（2026-11-25 试过，当天回退）：
          * 合并是"读完 N 个段、写出 1 个新段、删掉 N 个"，输入是积压的段数。
@@ -1752,7 +1753,11 @@ where
             facets.push(FacetOut { label, count });
         }
     }
-    if spec.freshday >= 0 {
+    /* `fresh` 桶同样受 `spec.facets` 约束：直方图收集器就是这么加的
+     * （见上面 `histogram` 的构造）。以前这里只判 `freshday >= 0`，
+     * 于是 facets 关掉（`INPUTPLUS_QBAR_NOFACETS=1` 的 A/B 测）时
+     * UI 会多拿到一条计数恒为 0 的 `fresh` 桶。 */
+    if spec.facets && spec.freshday >= 0 {
         facets.push(FacetOut { label: "fresh".to_string(), count: fresh_count });
     }
     Ok((ranked.into_iter().map(|(_, a)| a).collect(), facets))
@@ -2255,9 +2260,10 @@ pub unsafe extern "C" fn ipidx_content_open(dir_ptr: *const u8, dir_len: usize) 
             set_last_error(format!("注册路径分词器失败：{e}"));
             return -5;
         }
-        /* 正文索引：2 worker / 每线程 64 MB / 1 merge —— 与文件名索引同一套参数，
-         * 理由见 `ipidx_open` 里那段注释。正文段的合并比文件名索引更贵，
-         * 所以合并线程只能是 1：多一条就从 UI 和设备钩子那里抢走一个核。 */
+        /* 正文索引：2 worker / 每线程 32 MB / 1 merge —— 参数与文件名索引大体相同，
+         * 只有合并线程更保守（那边是 2）。理由见 `ipidx_open` 里那段注释。
+         * 正文段的合并比文件名索引更贵，所以合并线程只能是 1：
+         * 多一条就从 UI 和设备钩子那里抢走一个核。 */
         let body_options = IndexWriterOptions::builder()
             .num_worker_threads(2)
             /* 注释原本写着"1 merge"，代码却一直是上游默认的 4 —— 这次把两边对齐。
@@ -2518,8 +2524,11 @@ fn content_build_query(spec: &ContentSpec, f: &ContentFields) -> Box<dyn Query> 
 
     if spec.minday >= 0 || spec.maxday >= 0 {
         let lo = if spec.minday < 0 { 0 } else { spec.minday };
-        /* 上限取 60000：UNKNOWN_DAY=65535 比任何真实日期都大，
-         * 这样"不知道修改时间"的文档不会因为 date: 过滤被无辜剔掉。 */
+        /* 上限取 60000：UNKNOWN_DAY=65535 **大于** 60000，所以"不知道修改时间"的文档
+         * **会**被 `date:` 过滤剔除 —— 与名字索引一致（那边上限取 `UNKNOWN_DAY - 1`，
+         * 同样把哨兵排除在外），也与 C# 侧的复核口径一致。
+         * （2026-12-10 更正：旧注释写的是"不会被无辜剔掉"，与代码相反；
+         * 真要让未知日期进结果，得名字索引 / 正文索引 / C# 三处一起改，不建议。） */
         let hi = if spec.maxday < 0 { 60000 } else { spec.maxday };
         must.push((Occur::Must, Box::new(FastRange::i64_range(f.mtime, lo, hi))));
     }

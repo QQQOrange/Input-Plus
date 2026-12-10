@@ -34,10 +34,11 @@
 
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
-      <!-- Windows 10 / 11 -->
+      <!-- Windows 10 / 11 —— 最低 Win10 1809（build 17763）。
+           8.1 那条 2026-12-10 删掉：本程序依赖 .NET 10 桌面运行时（最低就是
+           Win10 1809），且只发 win-x64 包 —— Win8.1 上根本跑不起来，
+           声明"支持"只会误导。 -->
       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
-      <!-- Windows 8.1 -->
-      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}" />
     </application>
   </compatibility>
 

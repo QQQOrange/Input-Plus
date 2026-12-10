@@ -705,6 +705,24 @@ public partial class QbarWindow : Window, IComponentConnector
 	/// </summary>
 	private volatile bool _glassFirstFrame;
 
+	/// <summary>
+	/// 玻璃**整层永久不可用**（G1，2026-12-10）：`ipglass.dll` 缺失、原生层创建失败、
+	/// 或者抓屏连续失败被 <see cref="StopGlass"/> 撤掉。
+	///
+	/// 为什么要单独一位：<see cref="ApplyPanelTint"/> 在 `_glassFirstFrame == false` 时用的是
+	/// <see cref="PendingGlassTint"/>（alpha 0x38 = 22%）。那本来是给"首帧前的那几十毫秒"
+	/// 顶住用的，前提是**首帧一定会来**。玻璃根本不会出图时，这层 22% 染色就永远留着、
+	/// 而且背后没有模糊 —— 纯白背景下白字对比度约 1.2:1，用户看到的是"面板坏了"，
+	/// 而不是"玻璃降级了"（锁屏 / 远程桌面回来最典型）。
+	///
+	/// 所以这一位置真时 <see cref="ApplyPanelTint"/> 走**非液态**分支 —— 和用户主动关掉
+	/// 液态磨砂时同一套画法（底板浓度够、文字可读）。思路与
+	/// <c>Core/Glass/ThinAcrylic.MaterialBrush</c> 的兜底一致：系统给不了模糊，
+	/// 那就给一块能读的底板，而不是一层近乎透明的染色。
+	/// 玻璃真的出图（见 GlassLoop 的首帧判定）时复位为假。
+	/// </summary>
+	private volatile bool _glassPermanent;
+
 	/// <summary>这一次显示里 <see cref="EnsureGlass"/> 被调用的时刻（TickCount64），只用来量首帧延迟。</summary>
 	private long _glassShownAt;
 
@@ -1976,7 +1994,15 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private void ApplyPanelTint()
 	{
-		if (LiquidMaterial)
+		/* ★ G1（2026-12-10）：玻璃**用不了**的时候不能还走液态分支。
+		 *
+		 * 下面那条分支的第一段是 PendingGlassTint（alpha 0x38 = 22%），它的前提是
+		 * "首帧几十毫秒后就来，把这个色换掉"。而缺少 ipglass.dll / 原生层创建失败 /
+		 * 连续 30 帧抓不到桌面（StopGlass）这三种情况下首帧**永远不来**，
+		 * 面板就永久停在"22% 染色 + 背后没有模糊"，纯白背景下白字约 1.2:1。
+		 * 这时改走**非液态**那一套（和用户主动关掉液态磨砂时逐字相同的画法），
+		 * 观感是"液态磨砂没生效"，不是"一块半透明幽灵"。 */
+		if (LiquidMaterial && !_glassPermanent)
 		{
 			/* 液态磨砂：底色交给下面那层原生玻璃，WPF 只画字和边框。
 			 *
@@ -2011,7 +2037,11 @@ public partial class QbarWindow : Window, IComponentConnector
 
 		/* 浓度 / 模糊都是**固定值**（QbarOptions.Fixed*）。
 		 * 界面上的两个滑杆 2026-11-30 删掉了：真机上怎么拖都看不出区别
-		 * （观感由系统亚克力那层决定，而它在 Win11 26H1 上退化成了实心浅色）。 */
+		 * （观感由系统亚克力那层决定，而它在 Win11 26H1 上退化成了实心浅色）。
+		 *
+		 * ★ G1：液态磨砂整层不可用时也走这里（上面的条件），所以这条分支的 alpha
+		 * 必须**恒 ≠ 0** —— 分层窗口的命中测试按像素 alpha 走（见上面那段注释）；
+		 * 下面两档最低也有 0.15（≈38/255），不会出现"面板拖不动"。 */
 		bool flag = InputPlus.Core.Settings.QbarOptions.FixedBlurStrength > 0;
 		double num = Math.Clamp(InputPlus.Core.Settings.QbarOptions.FixedPanelOpacity,
 			InputPlus.Core.Settings.QbarOptions.MinPanelOpacity, 1.0);
@@ -2180,6 +2210,10 @@ public partial class QbarWindow : Window, IComponentConnector
 		if (!Core.Glass.LiquidGlass.Available)
 		{
 			CoreLog.Warn("液态磨砂：找不到 ipglass.dll，本次按默认材质显示");
+			/* ★ G1：上面那次 ApplyPanelTint 是按"首帧马上就到"铺的 22% 染色。
+			 * 这里既然确定玻璃这次永远不来，就把底板重铺成非液态那一套。 */
+			_glassPermanent = true;
+			ApplyPanelTint();
 			return;
 		}
 
@@ -2187,6 +2221,9 @@ public partial class QbarWindow : Window, IComponentConnector
 		if (g == IntPtr.Zero)
 		{
 			CoreLog.Warn("液态磨砂：原生层创建失败：" + Core.Glass.LiquidGlass.LastError(IntPtr.Zero));
+			/* ★ G1：同上 —— 这次显示不会有玻璃，底板按非液态铺。 */
+			_glassPermanent = true;
+			ApplyPanelTint();
 			return;
 		}
 		/* 首次创建仍要拿一次锁：挂接 / 设参数 / 首次显示必须和渲染线程串行，
@@ -2372,6 +2409,10 @@ public partial class QbarWindow : Window, IComponentConnector
 					 * 底板会一直顶着一层染色 —— 正好是"没有玻璃时别留一个透明的洞"。 */
 					if (!_glassFirstFrame && _glassWarmFrames == 0 && _glassVisibleNow)
 					{
+						/* ★ G1：玻璃真的出图了 → 撤掉"永久降级"这一位。
+						 * 它可能还是上一轮 StopGlass 留下的（这次显示重新建了层且成功了），
+						 * 不复位的话非液态底板会一直压着玻璃。 */
+						_glassPermanent = false;
 						_glassFirstFrame = true;
 						try { Dispatcher.BeginInvoke(new Action(OnGlassFirstFrame)); } catch { }
 					}
@@ -2662,7 +2703,13 @@ public partial class QbarWindow : Window, IComponentConnector
 		 * 不顶的话面板就是"1/255 的命中色 + 没有玻璃" = 一个全透明的洞
 		 * （锁屏 / 远程桌面 / 驱动重置让抓屏连续失败 30 帧就会走到这里）。
 		 * 本方法有两条调用路径：界面线程（OnClosed / 换主题）和渲染线程自己
-		 * （连续失败 30 帧），所以用 BeginInvoke 统一投到界面线程再改 WPF 对象。 */
+		 * （连续失败 30 帧），所以用 BeginInvoke 统一投到界面线程再改 WPF 对象。
+		 *
+		 * ★ G1（2026-12-10）：这里还要把 `_glassPermanent` 置真 —— 下面那次
+		 * ApplyPanelTint 会据此走**非液态**分支。以前它走的是液态分支的
+		 * "首帧顶住色"（0x38 = 22%），而这一轮根本不会再有首帧，
+		 * 于是锁屏回来看到的是"半透明幽灵 + 没有模糊"，而不是"默认材质"。 */
+		_glassPermanent = true;
 		_glassFirstFrame = false;
 		try { Dispatcher.BeginInvoke(new Action(ApplyPanelTint)); }
 		catch (Exception ex) { CoreLog.Swallow(ex, "玻璃撤掉后重铺底板"); }

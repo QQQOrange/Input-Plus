@@ -1,0 +1,271 @@
+namespace InputPlus.Core.Bar;
+
+/// <summary>
+/// 划词横条这一块的**全部中文文案**，一个键一个常量、一句注释。
+///
+/// ## 为什么集中在一个文件，而不是往 <c>src/InputPlus.Localization/Assets/Lang/en-US.json</c> 里加
+///
+/// 先看事实：那个文件当前工作区里带着 v1.7.130 那批的改动（`git diff` 只有两行 ——
+/// 删掉 `"已接管 {0} 次滚轮，注入 {1} 像素。"`、加进 `"滚轮事件 {0} 次 / 已接管 {1} 次，注入 {2} 像素。"`），
+/// 全部是**滚轮/平滑滚动**的键，与横条一个字都不重叠。所以严格说"没撞"。
+///
+/// 但结论仍然是**不动那个工程**，三条理由：
+///   ① 那两行改动是别人手上未提交的活，同一个文件里再塞 30 个横条键，
+///      切分提交时会把两批活拧在同一块 diff 里（这个仓库正在做文件级切分，已经踩过一次）；
+///   ② 项目一直有一条明规矩：横条这一版不许动 <c>InputPlus.Localization</c>
+///      （见 <c>BarSettingsWindow</c> 原来的类注释）；
+///   ③ 本版横条的中文本来就是硬写在 XAML 里的，只挑一半搬进 en-US.json，
+///      结果是"有的字走 Loc、有的字不走"—— 比全都不走更难排查。
+///
+/// 于是统一收在这里，运行时仍然经 <see cref="Loc.T"/> 过一道（<c>Loc.T</c> 查不到就原样返回），
+/// 将来真要本地化时，把本文件的常量接进 <c>Loc.T</c> 的字典即可，**只改这一个文件**。
+/// 自检里有一条断言"横条窗口里不出现裸露的中文文案"靠的就是这个约定。
+/// </summary>
+public static class BarStrings
+{
+    // ── 横条窗口（SelectionBarWindow）──
+
+    /// <summary>一条引擎都没有时摆在横条里的那句话。</summary>
+    public const string Empty = "横条里一个引擎都没有（去设置里勾几个）";
+
+    /// <summary>右键"最近用过"里一条都没有时的提示。</summary>
+    public const string NoRecent = "还没有用过的引擎";
+
+    /// <summary>右端那个固定格的字符。</summary>
+    public const string GridGlyph = "≡";
+
+    /// <summary><c>≡</c> 的悬停提示。</summary>
+    public const string GridTip = "打开全部引擎（网格页）";
+
+    /// <summary>选中上限到了/整批被拒时，横条上面那一行提示。</summary>
+    public const string TooMany = "一次最多 8 个";
+
+    /// <summary>长按进入拖拽后提示"松手即生效"。</summary>
+    public const string DropHint = "松手放下 · Esc 取消";
+
+    /// <summary>Shift 多选时的提示（告诉用户"再点一次执行它们"）。</summary>
+    public const string MultiHint = "再点一下执行选中的这些";
+
+    /// <summary>按应用停用时（理论上不弹，这条只用于日志与调试提示）。</summary>
+    public const string SuppressedByApp = "这个应用里已停用横条";
+
+    // ── 设置页（BarSettingsWindow）──
+
+    /// <summary>窗口标题（也用在托盘菜单）。</summary>
+    public const string SettingsTitle = "划词横条";
+
+    /// <summary>标题下面那段说明。</summary>
+    public const string SettingsSubtitle =
+        "选中文字（或复制一段）之后，在鼠标旁边弹出一排引擎，点一下就搜。\n" +
+        "默认不主动注入 Ctrl+C —— 用的是你自己按下 Ctrl+C 时捕获的那段文字；" +
+        "想「松手就弹」请把触发方式改成主动取词。";
+
+    /// <summary>总开关。</summary>
+    public const string Enable = "启用划词横条";
+
+    /// <summary>"触发方式"小标题。</summary>
+    public const string TriggerMode = "触发方式";
+
+    /// <summary>触发方式一：选中文字后左键一点就弹。</summary>
+    public const string ModeSelect = "选中文字后左键一点就弹";
+
+    /// <summary>触发方式二：只有按住 Ctrl 才弹。</summary>
+    public const string ModeCtrl = "只有按住 Ctrl 才弹";
+
+    /// <summary>触发方式三：只认热键（暂未接）。</summary>
+    public const string ModeHotkey = "只认热键（暂未接）";
+
+    /// <summary>触发方式四：主动取词（松手就由我们模拟一次 Ctrl+C）。</summary>
+    public const string ModeActive = "主动取词（松手即弹）";
+
+    /// <summary>
+    /// 主动取词下面的那句灰字。
+    ///
+    /// 必须说清"我们会往你正在用的软件里塞一次 Ctrl+C" —— 这是唯一一条会**反向写入**
+    /// 用户其它程序的选项，一句话不讲明白，用户会在密码框、代码编辑器里撞见它。
+    /// </summary>
+    public const string ActiveCaptureHint =
+        "会在你选中文字并松手后自动复制一次，快捷键类软件里可能被感知。";
+
+    /// <summary>上一次主动取词走的哪条通道 + 花多久。<c>{0}</c> 通道，<c>{1}</c> 毫秒。</summary>
+    public const string ActiveCaptureLastFormat = "上次：{0} / {1} 毫秒";
+
+    /// <summary>还没试过一次主动取词时显示的占位。</summary>
+    public const string ActiveCaptureNoLast = "上次：还没试过";
+
+    /// <summary>悬停提示开关。</summary>
+    public const string ShowTooltip = "悬停显示引擎名";
+
+    /// <summary>"图标大小"标签。</summary>
+    public const string IconSize = "图标大小";
+
+    /// <summary>"不透明度"标签。</summary>
+    public const string Alpha = "不透明度";
+
+    /// <summary>"长按拖拽"标签。</summary>
+    public const string LongPress = "长按多久算拖拽";
+
+    /// <summary>长按毫秒数的提示。</summary>
+    public const string LongPressTip = "按住超过这个时间不动，就可以左右拖动排序（250~900 毫秒）";
+
+    /// <summary>引擎列表的摘要模板占位说明（实际拼接见 <c>BarSettingsWindow.UpdateSummary</c>）。</summary>
+    public const string SummaryPrefix = "已勾选 ";
+
+    /// <summary>"全选"按钮。</summary>
+    public const string SelectAll = "全选";
+
+    /// <summary>"全不选"按钮。</summary>
+    public const string SelectNone = "全不选";
+
+    /// <summary>动作分组的标题前缀。</summary>
+    public const string ActionsGroup = "动作";
+
+    /// <summary>hotkey 类引擎的灰化说明。</summary>
+    public const string HotkeyDisabled = "v1 还没有快捷键登记表，这一条点了不会执行";
+
+    /// <summary>"清空最近用过"按钮。</summary>
+    public const string ClearRecent = "清空「最近用过」";
+
+    /// <summary>"最近用过"行的前缀。</summary>
+    public const string RecentPrefix = "最近用过：";
+
+    /// <summary>"最近用过"为空时括号里的字。</summary>
+    public const string RecentNone = "（无）";
+
+    /// <summary>Quick Achieve 迁移按钮。</summary>
+    public const string QaImport = "从 Quick Achieve 迁移…";
+
+    /// <summary>Quick Achieve 迁移按钮的提示。</summary>
+    public const string QaImportTip =
+        "把 Quick Achieve 里的识别/翻译凭据、你换过的图标、微信 OCR 组件搬过来（先预览再执行）";
+
+    /// <summary>"取消"。</summary>
+    public const string Cancel = "取消";
+
+    /// <summary>"保存"。</summary>
+    public const string Save = "保存";
+
+    // ── 按应用绑定（设置页里的那一组）──
+
+    /// <summary>分组标题。</summary>
+    public const string PerAppTitle = "按应用";
+
+    /// <summary>分组说明。</summary>
+    public const string PerAppHint =
+        "某个程序在前台时，横条只摆它那一份列表；勾了「停用」就干脆不弹。用 exe 名认，跟安装路径无关。";
+
+    /// <summary>"添加当前前台应用"按钮。</summary>
+    public const string PerAppAdd = "添加当前前台应用";
+
+    /// <summary>拿不到前台应用时的提示。</summary>
+    public const string PerAppNoForeground = "取不到当前前台程序（可能是全屏游戏或受保护的窗口）";
+
+    /// <summary>该应用已经在列表里时的提示。</summary>
+    public const string PerAppExists = "这个程序已经在列表里了";
+
+    /// <summary>规则行里"停用"复选框的文字。</summary>
+    public const string PerAppDisabled = "停用";
+
+    /// <summary>规则行右侧的简短状态（停用时不显示条数，显示这三个字）。</summary>
+    public const string SuppressShort = "停用中";
+
+    /// <summary>规则行里"删除"按钮的文字。</summary>
+    public const string PerAppRemove = "删除";
+
+    /// <summary>规则行里"用当前勾选覆盖"按钮的文字。</summary>
+    public const string PerAppUseCurrent = "用上面的勾选覆盖";
+
+    /// <summary>还没有任何按应用规则时列表里的那句话。</summary>
+    public const string PerAppNone = "还没有规则 —— 所有程序都用上面那份列表。";
+
+    // ── 网格页（BarGridWindow）──
+
+    /// <summary>网格页标题。</summary>
+    public const string GridTitle = "全部引擎";
+
+    /// <summary>网格页右下角"关闭"按钮。</summary>
+    public const string Close = "关闭";
+
+    /// <summary>分类下拉里的"全部"。</summary>
+    public const string GridAllCategories = "全部";
+
+    /// <summary>搜索框的占位提示。</summary>
+    public const string GridSearchHint = "搜名字或别名…";
+
+    /// <summary>网格页底部统计文字的前缀。</summary>
+    public const string GridCountPrefix = "共 ";
+
+    /// <summary>网格页底部统计文字的后缀。</summary>
+    public const string GridCountSuffix = " 条";
+
+    /// <summary>搜索生效时追加的说明。<c>{0}</c> 是用户敲的词。</summary>
+    public const string GridFilteredFormat = "（按「{0}」筛）";
+
+    /// <summary>双击执行成功。</summary>
+    public const string GridRanPrefix = "已执行：";
+
+    /// <summary>双击执行失败。<c>{0}</c> 是引擎名。</summary>
+    public const string GridRunFailedFormat = "执行失败：{0}（详情见日志）";
+
+    /// <summary>右键改横条条目失败（写配置抛异常）。</summary>
+    public const string GridCannotChange = "改不了（详情见日志）";
+
+    /// <summary>右键菜单：加入横条。</summary>
+    public const string GridAdd = "加入横条";
+
+    /// <summary>右键菜单：移出横条。</summary>
+    public const string GridRemove = "移出横条";
+
+    /// <summary>双击执行但这条是搜索类、当前又没有文字时的提示。</summary>
+    public const string GridNeedText = "这条要用选中文字，现在没有文字";
+
+    /// <summary>已加入横条的条目标记（列表右侧那个小圆点）。</summary>
+    public const string GridInBar = "已在横条";
+
+    // ── 图标编辑器（IconEditorWindow）──
+
+    /// <summary>设置页里打开图标编辑器的按钮。</summary>
+    public const string IconEdit = "自定义图标…";
+
+    /// <summary>图标编辑器窗口标题。</summary>
+    public const string IconEditorTitle = "自定义图标";
+
+    /// <summary>编辑器上方那句说明（能吃哪些格式、拖进来就行）。</summary>
+    public const string IconEditorHint =
+        "把图片拖进来，或点「浏览」选一个。支持 png / jpg / webp / svg —— 保存时统一转成 PNG。";
+
+    /// <summary>「浏览」按钮。</summary>
+    public const string IconBrowse = "浏览…";
+
+    /// <summary>还没选图时的占位提示。</summary>
+    public const string IconNoFile = "还没有选图";
+
+    /// <summary>「去掉背景」按钮。</summary>
+    public const string IconMatte = "去掉背景";
+
+    /// <summary>「内缩」滑块标签（图标在格子里占多大）。</summary>
+    public const string IconInset = "内缩";
+
+    /// <summary>「圆角」滑块标签。</summary>
+    public const string IconRadius = "圆角";
+
+    /// <summary>「恢复默认图标」按钮。</summary>
+    public const string IconReset = "恢复默认图标";
+
+    /// <summary>已保存成功的提示。</summary>
+    public const string IconSaved = "已保存，横条图标已更新";
+
+    /// <summary>保存失败时的前缀（后面接具体原因）。</summary>
+    public const string IconSaveFailed = "保存失败：";
+
+    /// <summary>抠图后内核说"没有可信背景"时的提示（不是失败）。</summary>
+    public const string IconMatteNoBackground =
+        "这张图看不出背景（主体顶满四边，或整张一个色），没有改动。换一张主体和背景分得开的图试试。";
+
+    /// <summary>内核不可用（缺 ipqa.dll）时的提示。</summary>
+    public const string IconMatteUnavailable = "抠图内核不可用（缺 ipqa.dll），只能手动处理";
+
+    /// <summary>还没有自定义图标时，「恢复默认」按钮的提示。</summary>
+    public const string IconNoOverride = "这个引擎现在就是默认图标";
+
+}

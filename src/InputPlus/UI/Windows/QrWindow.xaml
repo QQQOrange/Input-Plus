@@ -1,0 +1,123 @@
+<Window x:Class="InputPlus.UI.Windows.QrWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="二维码"
+        Width="700"
+        Height="500"
+        MinWidth="560"
+        MinHeight="380"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource Brush.Background}"
+        FontFamily="{DynamicResource Font.Ui}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+
+    <!--
+        二维码窗：左边图、右边原文。**窗口要激活** —— 用户进来就要能 Ctrl+C 拿原文、
+        也要能点「保存 PNG」，和横条那种 NOACTIVATE 浮条正好相反。
+
+        预览用的是 PngByteQRCode 的原始像素，`NearestNeighbor` 缩放：
+        默认的 Fant 缩放会把黑白模块的边界插成灰，屏幕上看着挺"柔和"，
+        但一旦用户截图去扫就扫不出来 —— 二维码的模块边界必须是硬边。
+    -->
+    <Grid Margin="16,14,16,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 预览：深色底 + 白边留一点呼吸，避免浅色主题下二维码和白底糊在一起 -->
+            <Border Grid.Column="0"
+                    Width="340"
+                    Padding="10"
+                    CornerRadius="8"
+                    Background="{DynamicResource Brush.OverlayCard}"
+                    BorderThickness="1"
+                    BorderBrush="{DynamicResource Brush.OverlayBorder}">
+                <Image x:Name="Preview"
+                       Stretch="Uniform"
+                       StretchDirection="DownOnly"
+                       RenderOptions.BitmapScalingMode="NearestNeighbor"
+                       SnapsToDevicePixels="True" />
+            </Border>
+
+            <Grid Grid.Column="1" Margin="14,0,0,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- 元信息：字数 / 模块数。模块数决定"码有多密"，用户扫不出来时
+                     第一个要看的就是它（模块数太大 + 屏幕太小 = 扫不出来）。 -->
+                <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="2,0,2,8">
+                    <TextBlock x:Name="CharCountText"
+                               FontSize="12"
+                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                    <TextBlock Text=" · "
+                               FontSize="12"
+                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                    <TextBlock x:Name="ModuleText"
+                               FontSize="12"
+                               Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                </StackPanel>
+
+                <!-- 原文：只读。改内容请回原窗口改 —— 这里能编辑的话，
+                     "二维码对应的是哪段文字"就说不清了。 -->
+                <TextBox x:Name="SourceText"
+                         Grid.Row="1"
+                         IsReadOnly="True"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto"
+                         HorizontalScrollBarVisibility="Disabled"
+                         FontSize="13"
+                         Padding="10,8"
+                         Background="{DynamicResource Brush.OverlayCard}"
+                         Foreground="{DynamicResource Brush.OverlayTextSecondary}"
+                         BorderThickness="1"
+                         BorderBrush="{DynamicResource Brush.OverlayBorder}" />
+
+                <TextBlock x:Name="StatusText"
+                           Grid.Row="2"
+                           Margin="2,8,2,0"
+                           FontSize="12"
+                           TextWrapping="Wrap"
+                           Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+            </Grid>
+        </Grid>
+
+        <Grid Grid.Row="1" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <Button x:Name="CopyImageButton"
+                    Grid.Column="1"
+                    Content="复制图片"
+                    Padding="12,4"
+                    Margin="0,0,8,0"
+                    Click="OnCopyImage" />
+            <Button x:Name="SaveButton"
+                    Grid.Column="2"
+                    Content="保存 PNG"
+                    Padding="12,4"
+                    Margin="0,0,8,0"
+                    Click="OnSave" />
+            <Button Grid.Column="3"
+                    Content="关闭（Esc）"
+                    Padding="12,4"
+                    IsCancel="True"
+                    Click="OnCloseClick" />
+        </Grid>
+    </Grid>
+</Window>

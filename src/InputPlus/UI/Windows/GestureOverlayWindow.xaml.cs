@@ -69,10 +69,21 @@ public sealed partial class GestureOverlayWindow : Window
      * 这一位只对每一笔的第一次 AddPoint 生效。 */
     private bool _firstPaintPending;
 
-    /// <summary>重绘最小间隔（<c>B/X.cs:119</c>：距上次画满 16ms 才重来一次）。</summary>
-    /* 重绘节流原来是 16ms。WG2 的轨迹是「每个点都重建几何」（A/U.cs 的 A(int) 里直接调 F()），
-     * 没有节流；这里照抄 —— 换来的是线头永远贴着手，不会出现「一段一段跳」。 */
-    private const int PaintIntervalMs = 0;
+    /// <summary>重绘最小间隔。<b>8 = 采样拍间隔，不是 16</b>（见下面那段）。</summary>
+    /* 历史：原来是 16ms（<c>B/X.cs:119</c>）。2026-12-02 改成 0 —— 照抄 WG2 的
+     * 「每个点都重建几何」（<c>A/U.cs</c> 的 A(int) 里直接调 F()），换来的是
+     * 线头永远贴着手、不出现「一段一段跳」。
+     *
+     * ★ 2026-12-10（F2）：改回 8，而不是 0，也不是 16。
+     * 原因变了：`GestureService` 现在把一拍（8ms）drain 出来的点**逐个**喂进来
+     * （见那里的 `drainedView` 注释），所以每一个采样拍会连着来 2~15 个 `AddPoint`。
+     * 若还是 0，就是每个点整条重建一次 StreamGeometry ×3 支笔（4K、长笔时最明显）。
+     *
+     * 8 = 采样拍间隔：同一拍进来的点只让**这一拍的第一下**真正重建，
+     * 画面仍是「每拍一帧」（125fps 上限，肉眼与 0 无差别），线头照样贴手。
+     * 改回 0 会让多点喂入时每点重建几何；改成 16 则会让"每拍一帧"退化成
+     * 30ms 一帧的「一段一段跳」—— 那是 2026-12-02 有意改掉的东西。 */
+    private const int PaintIntervalMs = 8;
 
     /* ── 「空一帧再藏」─────────────────────────────────────────────
      *
@@ -417,7 +428,7 @@ public sealed partial class GestureOverlayWindow : Window
 
     /// <summary>
     /// 收一个轨迹点（物理像素）。顺序照 <c>A/U.cs</c> + <c>B/X.cs:112-119</c>：
-    /// 先按 20px 最小距离进模型（不够近就丢掉），再按 16ms 节流重绘。
+    /// 先按 20px 最小距离进模型（不够近就丢掉），再按 <see cref="PaintIntervalMs"/> 节流重绘。
     /// 8ms 轮询下每个点都重建几何会把 UI 线程喂满，节流后画面看不出差别。
     /// </summary>
     public void AddPoint(double px, double py)

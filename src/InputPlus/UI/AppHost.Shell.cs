@@ -98,6 +98,11 @@ public sealed partial class AppHost
         try { Sync?.DisposeClient(); } catch { }
         if (_disposed) return;
         _disposed = true;
+
+        /* 动作宿主先摘掉：它持有 this，而退出之后横条如果还活着（理论上不会）
+         * 就不该再弹窗口。置空是幂等的，也不需要和谁同步。 */
+        try { Core.Bar.BarExecutor.Host = null; } catch { }
+
         _watchdog.Dispose();
         _clipboard.Dispose();
         try { Scroll.Dispose(); } catch { }

@@ -115,5 +115,9 @@ ip-selftest-trace/
 *_wpftmp.csproj
 # 2026-12-02：新的原生 crate 与发布产物、临时备份
 src/iphook/target/
+# OCR / 翻译 / 识图 / 抠图内核（src/ipqa，v1.8.0）。同样是 cargo 产物不进仓库：
+# 漏了这一条时 `git add -A` 会把 target/.rustc_info.json 与 CACHEDIR.TAG 一起收进来
+# （target/release 被上面的 [Rr]elease/ 挡住了，只有 target 根下这几个漏网）。
+src/ipqa/target/
 dist-native/
 *.bak-*

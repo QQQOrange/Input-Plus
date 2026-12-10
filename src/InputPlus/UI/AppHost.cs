@@ -45,6 +45,15 @@ public sealed partial class AppHost : IDisposable
     /// <summary>文件对话框浮层：任意程序弹出"打开/保存"对话框时贴在下沿的搜索栏。</summary>
     public Core.FileDialog.FileDialogBarService FileDialogBar { get; }
 
+    /// <summary>
+    /// 划词横条：选中文字后弹一排引擎，点一下就拿着那段文字去搜/打开。
+    ///
+    /// 它只订阅引擎钩子上的**纯观察**事件（<c>MouseSeen</c> / <c>KeySeen</c> /
+    /// <c>MouseDownEvent</c>），绝不自己装 <c>SetWindowsHookEx</c>，也不碰
+    /// <c>SetMouseHookWanted</c> —— 那是单个布尔，按住拖拽会把它抢走。
+    /// </summary>
+    public Core.Bar.BarService Bar { get; }
+
     /// <summary>搜索前建议：Qbar 空态的那一组"最近文件/文件夹/应用"。</summary>
     public Core.Suggestions.SuggestionsService? Suggestions { get; }
 
@@ -158,6 +167,30 @@ public sealed partial class AppHost : IDisposable
         Engine = new HotkeyEngine(_queue, () => Settings, InvokeAction);
         // 让引擎知道宏播放器：播放中按 Esc 需要能取消
         Engine.MacroPlayer = Context.MacroPlayer;
+
+        /* 划词横条：只在这里**构造**，观察回调等 Start() 里选区监听就绪之后再挂
+         * （它的取词通道就是 <see cref="Context.SelectionWatcher"/>，早挂也拿不到东西）。
+         *
+         * 为什么把"造窗口"做成工厂而不是现在就 new：横条是个隐藏窗口，
+         * 没被打开过就不该占一份 HWND；用户一辈子不开这个功能时，
+         * 这里连一个窗口都不该存在。 */
+        Bar = new Core.Bar.BarService(
+            () => Settings,
+            () => Context.SelectionWatcher,
+            () => SettingsStore.RequestSave(Settings),
+            _dispatcher,
+            Engine.Hook,
+            () => new InputPlus.UI.Windows.SelectionBarWindow(),
+            /* ≡ 打开网格页：Core 层不引用窗口类型，所以开窗这件事由宿主接。
+             * 传的是服务本身 —— 网格页要从它那儿取"当前那段文字"、
+             * 又要把自己的 HWND 交回去（否则点网格页会被当成"点横条外面"）。 */
+            ShowBarGrid);
+
+        /* 图标来源接到**活配置**上（读的是 Settings.Bar，不是某一时刻的快照）：
+         * 图标编辑器保存之后不需要重新接线，横条下一次取图标就能看到新值。
+         * 内缩同理 —— 拖完滑块立刻生效，用户不用重启。 */
+        Core.Bar.BarCatalog.SetIconOverrideSource(() => Settings.Bar.IconOverrides);
+        Core.Bar.BarCatalog.SetIconInsetSource(() => Settings.Bar.IconInsets);
 
         /* 手势挂在引擎自己的钩子上：订阅是幂等的，钩子还没安装也没关系，
          * 安装之后事件自然就来了。 */
@@ -770,6 +803,37 @@ public sealed partial class AppHost : IDisposable
             if (Environment.GetEnvironmentVariable("CLP_NO_SELECTION") != "1") _selectionWatcher.Start();
         }
         catch (Exception ex) { CoreLog.Warn("选区监听启动失败：" + ex.Message); }
+
+        /* 划词横条：观察回调现在才挂 —— 它取词靠的就是刚配好线的选区通道。
+         *
+         * EnsureDefaults 放在这里而不是 BarSettings 的字段初始化器里：
+         * 默认那 7 个引擎名来自内嵌的 bar-engines.json，只有 BarCatalog 加载完
+         * 才存在；写在初始化器里会在构造配置对象的瞬间去读文件系统，
+         * 而那时很可能是在反序列化 settings.json 的中间（还会污染"空配置"的语义）。 */
+        try
+        {
+            Settings.Bar.EnsureDefaults();
+            /* OCR / 翻译 / 识图的配置默认值也要在这里补一次。
+             *
+             * 同 Bar 的理由：默认值里那几个引擎 id 与注册表有关（windows / microsoft / google），
+             * 而 5~60 秒的超时是靠 EnsureDefaults 夹的 —— 写在字段初始化器里会在
+             * 反序列化 settings.json 的中途执行，那时用户填的值还没读进来，
+             * 反而会把"我填了 90"静默改回 5。 */
+            Settings.Qa.EnsureDefaults();
+            Bar.Start();
+        }
+        catch (Exception ex) { CoreLog.Warn("划词横条启动失败：" + ex.Message); }
+
+        /* 三个"动作类"引擎（识别 / 翻译 / 识图）的界面宿主。
+         *
+         * 注入点必须在 Bar.Start() **之后也不行** —— 实际上只要在用户点得动横条之前
+         * 装上就行，而 Bar.Start() 之后到首帧之间隔着整个启动流程，够用。
+         * 放在这里是因为它紧挨着横条那段，读代码时"横条 → 动作宿主"是一条线。
+         *
+         * 不装的话 BarExecutor 会返回 false + 一行日志（"需要界面宿主但没有"）——
+         * 那是自检模式下的正常状态（自检塞的是假实现）。 */
+        try { Core.Bar.BarExecutor.Host = new QaActionHost(this); }
+        catch (Exception ex) { CoreLog.Warn("动作宿主装配失败：" + ex.Message); }
 
         ApplyStartupSetting();
 
