@@ -224,9 +224,19 @@ public static partial class SelfTest
         var surface = Core.Windows.OsdBandSurface.TryCreate(
             NativeMethods.ZBID_ABOVE_SHELL, out string createError);
 
-        Check("能以 band 16 创建横条宿主", surface != null, createError);
-        if (surface != null)
+        if (surface == null)
         {
+            /* 这个用例的类注释早就写着"**本机允许才通过，不允许就是回退，不算失败但要报出来**"，
+             * 但从前代码里是无条件的 Check(surface != null) —— 与注释相反。
+             * 于是托管 runner（Server 2022，CreateWindowInBand 返回 Win32 错误 5）上恒红，
+             * 一红就把下面四条（宿主 Qt 位、band 值、重贴次数…）连带拖红。
+             * 按注释办：允许不了的机器记 SKIP（报告里留痕），能进的机器照旧全套断言。 */
+            Skip("能以 band 16 创建横条宿主",
+                "本机不允许进 band 16，已按设计回退 —— " + createError);
+        }
+        else
+        {
+            Check("能以 band 16 创建横条宿主", true, createError);
             CheckEqual("宿主实际落在 band 16", surface.BandForTest, 16u);
 
             // 点击穿透 + 不抢焦点 + 不进 Alt+Tab：缺一个就会影响用户正在做的事
@@ -256,9 +266,20 @@ public static partial class SelfTest
 
         // 实际横条用的就是这条路
         var osd = UI.Windows.OsdWindow.CreateDetached();
-        Check("横条默认走高带路径（不是回退到 WPF 窗口）",
-            osd.UsesBandSurfaceForTest, "回退到了 WPF 窗口，开始菜单会盖住它");
-        CheckEqual("横条宿主的 band", osd.BandForTest, 16u);
+        if (surface == null)
+        {
+            /* 回退不是"什么都不用验"：必须确认它**没有冒充**进了高带
+             * （band 偷偷写着 16 却还在 band 0，是最难查的那种"看着对了"）。 */
+            Check("回退路径：没进高带时老实标成普通窗口",
+                !osd.UsesBandSurfaceForTest && osd.BandForTest == 0u,
+                $"useBand={osd.UsesBandSurfaceForTest} band={osd.BandForTest}");
+        }
+        else
+        {
+            Check("横条默认走高带路径（不是回退到 WPF 窗口）",
+                osd.UsesBandSurfaceForTest, "回退到了 WPF 窗口，开始菜单会盖住它");
+            CheckEqual("横条宿主的 band", osd.BandForTest, 16u);
+        }
 
         /* 渲染：200% 下卡片是 216×71 DIP → 432×142 像素；
          * 四角必须透明（圆角+阴影留白），中心必须不透明（卡片）。
@@ -573,9 +594,21 @@ public static partial class SelfTest
             Check("补间最终停在 100%", reachedEnd, $"p={osd.IconProgressForTest:F3}");
             Check("补间中放射线边变长边旋转（角度始终 = 360°×进度）", angleTracks,
                 $"p={osd.IconProgressForTest:F3} angle={osd.SunSpinAngleForTest:F2}");
-            Check("band 路径每帧都重贴了位图（不是只贴一次）",
-                osd.IconRepaintsForTest - repaintsBefore >= 3,
-                $"重贴 {osd.IconRepaintsForTest - repaintsBefore} 次");
+            /* "每帧都重贴"数的是 band 路径的 UpdateLayeredWindow 次数。
+             * 本机进不了 band 16 时横条走 WPF 回退路径，这个计数器**一次都不会动**（恒 0），
+             * 数它等于拿一把没插电的尺子量东西 —— 记 SKIP，别记成回归。
+             * （回退路径本身在上面已经验过：没有冒充高带。） */
+            if (osd.UsesBandSurfaceForTest)
+            {
+                Check("band 路径每帧都重贴了位图（不是只贴一次）",
+                    osd.IconRepaintsForTest - repaintsBefore >= 3,
+                    $"重贴 {osd.IconRepaintsForTest - repaintsBefore} 次");
+            }
+            else
+            {
+                Skip("band 路径每帧都重贴了位图",
+                    "本机不允许 band 16，横条走 WPF 回退路径，band 重贴计数恒 0");
+            }
 
             // 反向：往回降同样要有过渡
             osd.ShowForTest(10);

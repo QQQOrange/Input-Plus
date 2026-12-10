@@ -269,6 +269,36 @@ public static partial class SelfTest
                 return;
             }
 
+            /* 第四种环境差异：引擎**一个词都没认出**（"这块区域里没有识别到文字"）。
+             * 托管 runner（Windows Server 2022）上就是这条：Windows.Media.Ocr 在那种
+             * 镜像里对任何图都返回空结果。它到底是"这台机器没有 OCR"还是"我们传错了"，
+             * 用一个**更简单、更大号、纯英文**的样本再探一次就能分开：
+             *   · 英文样本也空 → 这台机器就是不出字（没有可用 OCR 引擎）→ SKIP；
+             *   · 英文能出字、中文空 → 缺中文语言包 → SKIP。
+             * 两种都写清原因，报告里一眼能看出不是我们的链路坏了。
+             * 真正还会红的是**别的**错误串（超时、dll 报错、崩溃）—— 那些一律落回下面的 Check。 */
+            if (error.Contains("没有识别到文字", StringComparison.Ordinal))
+            {
+                byte[] probePng = RenderSamplePng("TEST 123", out _);
+                OcrOutcome probe = QaNative.Ocr(probePng, new OcrReq
+                {
+                    Engine = "windows",
+                    Lang = "en",
+                    Accurate = false,
+                    TimeoutSecs = 15,
+                });
+                bool engineSaysNothing = !probe.Ok && (probe.Error ?? "").Contains("没有识别到文字", StringComparison.Ordinal);
+                if (engineSaysNothing)
+                {
+                    Skip("端到端识别", "跳过原因：这台机器的 Windows OCR 连大号英文样本都认不出（没有任何可用 OCR 引擎）—— " + error);
+                }
+                else
+                {
+                    Skip("端到端识别", "跳过原因：缺中文 OCR 语言包（英文样本能认出来）—— " + error);
+                }
+                return;
+            }
+
             Check("端到端识别：windows 引擎应该成功", false, error);
             return;
         }

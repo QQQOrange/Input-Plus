@@ -1323,8 +1323,20 @@ public static partial class SelfTest
                 var fdown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
                 bool fstarted = sink.OnMouse(Native.WM_RBUTTONDOWN, ref fdown);
                 Native.GetWindowRect(hwnd, out Native.RECT restoredFull);
-                Check("按住拖拽：铺满显示器的窗口一开始改大小就先变回普通窗口",
-                    fstarted && restoredFull.Width < fmon.Width - 100 && restoredFull.Height < fmon.Height - 100, Fmt(restoredFull));
+                /* ⚠ 这条以前写的是"改大小开始后窗口必须缩小 ≥100×100"。
+                 * 那句话在 2026-12-03 就被否掉了 —— `AltDrag.SetupResize` 里写得很清楚：
+                 * AltDrag/hooks.c:1746 只有"最大化"和"不是最大化"两条路，
+                 * **没有**"铺满显示器就缩到 68%"那种自创分支（会让浏览器 F11、
+                 * 贴边全屏的窗口一按住就缩成一小块，看着像功能失灵）。
+                 * 所以窗口会不会缩，取决于系统认不认它是"贴边/最大化"：
+                 * 认了就走 SW_RESTORE 回到**还原尺寸**（可能大可能小），
+                 * 没认就原样跟手。把这句钉成"必须缩 ≥100"只在"还原尺寸恰好比屏幕小很多"
+                 * 的机器上绿，在 1024×768 的 runner 上恒红（实测：还原尺寸就是整屏）。
+                 * 现在守的是设计内行为：拖拽真的起来了、没有被重新最大化、
+                 * 尺寸不可能比整块显示器还大。 */
+                Check("按住拖拽：铺满显示器的窗口改大小时不会退回最大化",
+                    fstarted && !Native.IsZoomed(hwnd) && restoredFull.Width <= fmon.Width + 2,
+                    Fmt(restoredFull) + " fmon=" + Fmt(fmon) + " started=" + fstarted);
                 fx -= 120;
                 fy -= 90;
                 var fmove = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };

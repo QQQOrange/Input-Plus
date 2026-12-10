@@ -1156,8 +1156,34 @@ public static partial class SelfTest
     private static void TestFolderOpenPaths()
     {
         string temp = Path.GetTempPath();
-        CheckEqual("打开文件夹：展开 %TEMP%", InputPlus.Core.Actions.FolderOpen.Normalize("%TEMP%\\"),
-            InputPlus.Core.Actions.FolderOpen.Normalize(temp));
+
+        /* ⚠ 这里要证明的是"**同一个目录**"，不是"同一串字符"。
+         * `%TEMP%` 展开用的是环境变量的字面值，而 `Path.GetTempPath()` 走
+         * GetTempPath2 —— 在用户名超过 8 个字符、盘上又开着 8.3 短名的机器上，
+         * 前者是 `C:\Users\RUNNER~1\AppData\Local\Temp`、后者是长名：
+         * 两条指向同一个目录，逐字符比就红（托管 runner 上恒红过一次）。
+         * 换成"在期望目录里放个探针文件、看展开后的目录里有没有"来验身份 ——
+         * 这比字符串相等更强（它还证明两个路径都真的能落到盘上）。 */
+        string expandedTemp = InputPlus.Core.Actions.FolderOpen.Normalize("%TEMP%\\");
+        string expectedTemp = InputPlus.Core.Actions.FolderOpen.Normalize(temp);
+        string probeName = "ip-temp-probe-" + Guid.NewGuid().ToString("N") + ".tmp";
+        string probeInExpected = Path.Combine(expectedTemp, probeName);
+        bool sameTempDir = false;
+        try
+        {
+            File.WriteAllText(probeInExpected, "probe");
+            sameTempDir = File.Exists(Path.Combine(expandedTemp, probeName));
+        }
+        catch
+        {
+            // 临时目录不可写：这条用例本身没法验，按"没有通过"记，别静默放过
+        }
+        finally
+        {
+            try { File.Delete(probeInExpected); } catch { }
+        }
+        Check("打开文件夹：展开 %TEMP% 落到同一个目录", sameTempDir,
+            $"expanded={expandedTemp} expected={expectedTemp}");
         CheckEqual("打开文件夹：正斜杠归一 + 去尾斜杠",
             InputPlus.Core.Actions.FolderOpen.Normalize("C:/Windows/System32/"), @"C:\Windows\System32");
         CheckEqual("打开文件夹：盘符根保留反斜杠",
