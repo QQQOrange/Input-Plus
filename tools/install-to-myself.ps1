@@ -1,4 +1,4 @@
-# 把刚发布的 dist\InputPlus.exe 装到 D:\software\myself（用户自己的安装位）。
+﻿# 把刚发布的 dist\InputPlus.exe 装到 D:\software\myself（用户自己的安装位）。
 #
 # 为什么需要它而不是直接 Copy-Item：
 #   · 装的时候 InputPlus **必须已经退出**（进程占着 exe，覆盖会失败）；
