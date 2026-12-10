@@ -566,6 +566,28 @@ public static partial class SelfTest
                 string.Equals(AppRules.Describe(hwnd).ClassName, AppRules.ClassNameOf(hwnd), StringComparison.Ordinal),
                 "Describe=" + AppRules.Describe(hwnd).ClassName + " 现查=" + AppRules.ClassNameOf(hwnd));
 
+            /* ---- pid 校验取代标题校验（v1.7.126 收尾）----
+             *
+             * 缓存里唯一存的东西是"进程名"，而**进程名是 pid 的函数** —— 所以 pid + 类名就够当指纹，
+             * 标题完全不必参与。换成 pid 之后同时消掉两条已知残留：
+             *   ① 同 class + 同标题（尤其空标题）的窗口串味 → 现在 pid 不同必重查；
+             *   ② 标题常变的窗口（浏览器）每次换标题都让指纹失配、每次 mousedown 多一次
+             *      `ProcessNameOf`（要 OpenProcess，贵）→ 现在标题怎么变都不重查。
+             * 这条钉子钉住"②真的消掉了"：改标题之后查询次数不许涨。
+             * （"①消掉了"没有可观测形态，只能靠 Describe 的判据本身：pid 不同必不命中。） */
+            AppRules.Describe(hwnd);                       // 预热：让缓存里先有这一条
+            string titleWas = AppRules.TitleOf(hwnd);
+            int queriesWas = AppRules.ProcessNameQueries;
+            bool renamed = Native.SetWindowTextW(hwnd, titleWas + "-标题改一下");
+            AppRules.Describe(hwnd);                       // 标题变了，类名/pid 没变
+            int queriesNow = AppRules.ProcessNameQueries;
+            Native.SetWindowTextW(hwnd, titleWas);         // 还原，别影响后面的用例
+            AppRules.Describe(hwnd);
+            Check("窗口描述：只改标题不触发重查进程名（pid 校验取代标题校验）",
+                renamed && queriesNow == queriesWas && AppRules.ProcessNameQueries == queriesNow,
+                "改名=" + renamed + " 查询次数 " + queriesWas + " → " + queriesNow
+                + " → " + AppRules.ProcessNameQueries + " 现标题=" + AppRules.TitleOf(hwnd));
+
             int fx = start.Left + 200;
             int fy = start.Top + 150;
             AltDragSink.CursorProbeForTest = () => new Native.POINT(fx, fy);

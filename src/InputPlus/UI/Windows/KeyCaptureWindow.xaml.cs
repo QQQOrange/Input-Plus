@@ -632,8 +632,34 @@ public partial class KeyCaptureWindow : Window
              * 以前用户按下去只看到"暂时不能绑定"，等于功能缺失；
              * 而 KeyName.VkOf 早就支持这个格式（宏录制一直在用）。 */
             string? known = KeyName.NameOf(vk);
-            string name = known ?? KeyName.GeneratedName(vk);
             var mods = ReadModifiers();
+
+            /* 有修饰键按着时，**没有名字的键**是噪音，不许顶掉刚录好的组合。
+             *
+             * 现场（2026-12-09 的用户日志）：录完 `ctrl+alt+z` 之后 ~90ms，
+             * 系统自己送进来一个 `vk=0xFC`。0xE9–0xF5 属 OEM 自定义区，
+             * 厂商键 / 输入法 / 驱动都可能报；全源码里没有 0xFC，不是我们造的。
+             * 它没有名字，走下面 `GeneratedName` 那条路就会把刚录的组合顶成
+             * `ctrl+alt+vk0xFC` —— 用户看到的现象是"我刚录好的组合自己变了"。
+             *
+             * 判据三样同时成立才判噪音：**无名字** + **有修饰键按住** + **已有定格**。
+             * 注意别把功能删掉：**单按未知键（没按修饰键）照旧定格外 vk0xXX**，
+             * 那是厂商键的合法能力（见上面那段注释），下面那条路原样保留。 */
+            if (known == null && mods != KeyModifiers.None && !string.IsNullOrEmpty(CapturedCombo))
+            {
+                CoreLog.Info($"[捕获] 忽略无名字的键 vk=0x{vk:X2}（有修饰键按住，不覆盖已录组合 {CapturedCombo}）");
+                Dispatcher.BeginInvoke(() =>
+                {
+                    /* 只提示，不动 CapturedCombo / CapturedMods / ConfirmButton.IsEnabled ——
+                     * 顶掉组合是这次要修的 bug，"顺手把按钮也禁用"是另一个 bug。 */
+                    DetailText.Text = Loc.F(
+                        "收到一个没名字的键（VK 0x{0:X2}），没有顶掉你刚录的组合；要绑它请松开所有修饰键单独按一次", vk);
+                });
+                // 吞掉：不漏给前台，否则前台应用会收到一个它也不认识的键。
+                return true;
+            }
+
+            string name = known ?? KeyName.GeneratedName(vk);
             string combo = BuildCombo(mods, name);
 
             Dispatcher.BeginInvoke(() =>

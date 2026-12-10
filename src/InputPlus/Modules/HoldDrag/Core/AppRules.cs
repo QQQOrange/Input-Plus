@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace InputPlus.Modules.HoldDrag;
 
@@ -15,24 +16,43 @@ namespace InputPlus.Modules.HoldDrag;
 internal static class AppRules
 {
 	/// <summary>
-	/// Describe 的缓存：**句柄 → (进程名, 类名, 标题)**。
+	/// Describe 的缓存：**句柄 → (进程名, 类名, 进程号)**。
 	///
-	/// 为什么标题和类名也要一起存（v1.7.126 的根因之一）：Windows 会**回收窗口句柄**。
-	/// 原版这里只按 hwnd 缓存 (进程名, 类名)，于是同一数值的句柄换了主人之后，
+	/// 为什么不能只按 hwnd 缓存进程名（v1.7.126 的根因之一）：Windows 会**回收窗口句柄**。
+	/// 早先这里按 hwnd 缓存 (进程名, 类名)，于是同一数值的句柄换了主人之后，
 	/// 查到的还是上一个窗口的值 —— 自检里就撞出过这一幕：
 	/// 先前的 `#32770` 对话框销毁，句柄被新造的自检靶窗（`STATIC`）复用，
 	/// `Describe` 仍答 "#32770"，出厂黑名单里那条 `|#32770`（左边为空 = 任何进程）
 	/// 当场命中 —— 报告上写成「抓点明明归我们，却是黑名单拒绝」。
 	/// 真实用户那边的形态是「这扇窗明明该能拖，却怎么都拖不动」，一直到缓存攒满 256 条自己好。
 	///
-	/// 现在拿"类名 + 标题"当指纹：两者都是**便宜**的句柄内查询（GetClassNameW /
-	/// GetWindowTextW 都不跨进程发消息），指纹不一致就重查一次进程名（那一步要 OpenProcess，贵）。
-	/// 也就是说：贵的那半仍然缓存，但**不会再有跨句柄的旧值**。
+	/// 中间试过拿"类名 + 标题"当指纹，能用但留了两条尾巴：
+	/// ①同 class + 同标题的两个窗口仍可能串味（尤其空标题的窗口）；
+	/// ②标题常变的窗口（浏览器）每次换标题都让指纹失配，每次 mousedown 多一次
+	///   `ProcessNameOf`（要 OpenProcess，贵）。
+	///
+	/// 现在换成 **pid + 类名**，两条尾巴一起消失，理由是可证明的：
+	/// 缓存里存的唯一东西就是"进程名"，而**进程名是 pid 的函数**。
+	///   · pid 相同 + 类名相同 ⇒ 缓存值必然仍然对（进程名没变）；
+	///   · pid 不同 ⇒ 必重查 —— 跨进程的串味从机制上消失（句柄被复用几乎必然换进程）。
+	/// 残余只剩"pid 被复用 + 同进程同 class"，比原来的"标题也相同"低得多，
+	/// 且真命中时代价也只是一次 OpenProcess。
+	/// 标题不再参与指纹 → 标题怎么变都不触发重查（原来每次一次，现在 0 次）。
+	/// 类名仍在比：同进程里 A 窗口的句柄被 B 窗口复用，pid 相同但类名不同。
 	/// </summary>
-	private static readonly Dictionary<nint, (string Process, string ClassName, string Title)> Cache =
-		new Dictionary<nint, (string, string, string)>();
+	private static readonly Dictionary<nint, (string Process, string ClassName, uint Pid)> Cache =
+		new Dictionary<nint, (string, string, uint)>();
 
 	private static readonly object Gate = new object();
+
+	/// <summary>
+	/// 进程名查询次数（自检用）。
+	///
+	/// 为什么要有它：`ProcessNameOf` 要 OpenProcess，是这条链上最贵的一步。
+	/// "只改标题不重查"这件事没有别的可观测形态 —— 只能数次数。
+	/// 计数器不参与产品判断，只给自检读。
+	/// </summary>
+	internal static int ProcessNameQueries;
 
 	internal static (string Process, string ClassName) Describe(nint hwnd)
 	{
@@ -41,26 +61,41 @@ internal static class AppRules
 			return (string.Empty, string.Empty);
 		}
 		string classNameW = ClassNameOf(hwnd);
-		string title = TitleOf(hwnd);
+		// 句柄内查询，不跨进程、不发消息 —— 便宜的那一半。
+		uint pid = PidOf(hwnd);
 		lock (Gate)
 		{
 			if (Cache.TryGetValue(hwnd, out var value)
-				&& string.Equals(value.ClassName, classNameW, StringComparison.Ordinal)
-				&& string.Equals(value.Title, title, StringComparison.Ordinal))
+				&& value.Pid == pid
+				&& string.Equals(value.ClassName, classNameW, StringComparison.Ordinal))
 			{
 				return (value.Process, classNameW);
 			}
 		}
-		string pure = ProcessNameOf(hwnd);
+		string pure = ProcessNameOf(pid);
 		lock (Gate)
 		{
 			if (Cache.Count > 256)
 			{
 				Cache.Clear();
 			}
-			Cache[hwnd] = (pure, classNameW, title);
+			Cache[hwnd] = (pure, classNameW, pid);
 		}
 		return (pure, classNameW);
+	}
+
+	/// <summary>窗口所属进程号（句柄内查询；取不到返回 0）。</summary>
+	internal static uint PidOf(nint hwnd)
+	{
+		try
+		{
+			Native.GetWindowThreadProcessId(hwnd, out uint pid);
+			return pid;
+		}
+		catch (Exception)
+		{
+			return 0u;
+		}
 	}
 
 	internal static string ClassNameOf(nint hwnd)
@@ -76,10 +111,15 @@ internal static class AppRules
 	/// <summary>进程映像名，带 .exe（原版 ini 里就是这么写的，例如 "chrome.exe"）。</summary>
 	internal static string ProcessNameOf(nint hwnd)
 	{
+		return ProcessNameOf(PidOf(hwnd));
+	}
+
+	/// <summary>同上，但 pid 已知时不要再查一遍句柄 —— Describe 刚刚取过。</summary>
+	private static string ProcessNameOf(uint pid)
+	{
+		Interlocked.Increment(ref ProcessNameQueries);
 		try
 		{
-			uint pid;
-			Native.GetWindowThreadProcessId(hwnd, out pid);
 			if (pid == 0u)
 			{
 				return string.Empty;

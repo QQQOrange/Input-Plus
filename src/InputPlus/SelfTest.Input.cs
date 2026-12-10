@@ -2570,6 +2570,32 @@ public static partial class SelfTest
                 DoEvents(30);
                 CheckEqual("右键事件也不会顶掉组合键", cap.CapturedCombo, "ctrl+alt+z");
 
+                /* ---- 系统送进来的"没有名字的键"也不能顶掉刚录的组合 ----
+                 *
+                 * 用户日志里出现过三次 `vk=0xFC`：都紧跟在一次"片段展开 + 粘贴"之后约 90ms。
+                 * 0xE9–0xF5 是 OEM 自定义区，厂商键 / 输入法 / 驱动都可能报，全源码里没有这个值。
+                 * 它不在键名白名单里，过去走 `vk0xXX` 兜底把刚录的 `ctrl+alt+z` 顶成
+                 * `ctrl+alt+vk0xFC` —— 用户看到的就是"录好的组合自己变了"。
+                 * 断言①②钉"有修饰键时不许抢"，断言③钉"能力没被删掉"。 */
+                Core.Input.KeyCaptureSink.Push(0xFC, true);   // 冒出来的无名字键
+                DoEvents(30);
+                CheckEqual("按住修饰键时无名字的键不会顶掉组合键（VK 0xFC）", cap.CapturedCombo, "ctrl+alt+z");
+
+                // 顺序也钉一下：右键之后紧跟着再来一个 0xFC，两者都不许改动已定格的值。
+                Core.Input.KeyCaptureSink.Push(0x02, true);
+                DoEvents(30);
+                Core.Input.KeyCaptureSink.Push(0xFC, true);
+                DoEvents(30);
+                CheckEqual("右键之后再收到无名字的键，组合键仍然不动", cap.CapturedCombo, "ctrl+alt+z");
+
+                // 松开所有修饰键之后单独按它 —— 必须还能录成 vk0xFC，否则等于把厂商键能力删了。
+                Core.Input.KeyCaptureSink.Push(0xA2, false);  // 松开 Ctrl
+                Core.Input.KeyCaptureSink.Push(0xA4, false);  // 松开 Alt
+                DoEvents(30);
+                Core.Input.KeyCaptureSink.Push(0xFC, true);
+                DoEvents(30);
+                CheckEqual("松开修饰键后单独按无名字的键仍能录成 vk0xFC", cap.CapturedCombo, "vk0xFC");
+
                 var firstBtn = row?.Children.OfType<System.Windows.Controls.Button>().FirstOrDefault();
                 Check("鼠标键按钮排里有按钮", firstBtn != null);
                 if (firstBtn != null)

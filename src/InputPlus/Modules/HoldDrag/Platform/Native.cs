@@ -847,6 +847,10 @@ internal static class Native
 	[DllImport("user32.dll", SetLastError = true)]
 	internal static extern bool PostMessageW(nint hWnd, int Msg, nint wParam, nint lParam);
 
+	/// <summary>改窗口标题（自检用：证明"标题变了也不会让 Describe 重查进程名"）。</summary>
+	[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+	internal static extern bool SetWindowTextW(nint hWnd, string lpString);
+
 	[DllImport("user32.dll", SetLastError = true)]
 	internal static extern uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);
 
