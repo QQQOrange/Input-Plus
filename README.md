@@ -10,7 +10,7 @@
 >
 > **简体中文** ｜ [English](README.en.md)
 
-**版本 1.8.4** ｜ **Windows 10 1809+（build 17763）/ Windows 11，x64** ｜ **单文件约 21.8 MB（依赖 .NET 10 桌面运行时；其中约 5.6 MB 是内嵌的进程内文件索引内核 ipidx.dll，约 2.4 MB 是 OCR / 翻译 / 识图内核 ipqa.dll）**
+**版本 1.8.5** ｜ **Windows 10 1809+（build 17763）/ Windows 11，x64** ｜ **单文件约 22.2 MB（依赖 .NET 10 桌面运行时；其中约 5.6 MB 是内嵌的进程内文件索引内核 ipidx.dll，约 2.8 MB 是 OCR / 翻译 / 识图 / 二维码内核 ipqa.dll）**
 
 > ### ⚠️ 运行前必须先装 .NET 10 桌面运行时
 >
