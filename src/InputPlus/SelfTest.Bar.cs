@@ -116,6 +116,10 @@ public static partial class SelfTest
             RecentMax = 4,
             Recent = new System.Collections.Generic.List<string> { "Google" },
             ShowTooltip = false,
+            /* v1.8.13：**故意设成 true**（出厂是 false）。设成 false 的话，
+             * "没进序列化"和"就是默认值"两种情形在断言上长得一模一样 ——
+             * 往返比必须让这个值偏离默认，才验得出它真的走了一趟 JSON。 */
+            RegionAdjust = true,
             /* 网格页（v1.8.12）：一条页 + 一条绑定。少一项就会在往返里显形。 */
             GridPages = new System.Collections.Generic.List<GridPage>
             {
@@ -147,6 +151,7 @@ public static partial class SelfTest
         /* v1.8.8 新增的四项。不走 JSON 往返就永远发现不了"加了字段但没进序列化"，
          * 而那种失效的表现是"设置页改了、重启就没了"——用户会来回改三遍才报。 */
         CheckEqual("round-trip NeedsText", back.NeedsText, original.NeedsText);
+        CheckEqual("round-trip RegionAdjust", back.RegionAdjust, original.RegionAdjust);
         CheckEqual("round-trip ShowDelayMs", back.ShowDelayMs, original.ShowDelayMs);
         CheckEqual("round-trip IdleHideSecs", back.IdleHideSecs, original.IdleHideSecs);
         CheckEqual("round-trip AwayHidePx", back.AwayHidePx, original.AwayHidePx);
@@ -198,6 +203,9 @@ public static partial class SelfTest
             fresh.TriggerMode == "active", "实际 " + fresh.TriggerMode);
         Check("出厂：主动取词通道是开的（与 TriggerMode 必须成对）", fresh.ActiveCapture);
         Check("出厂：没取到文字就不弹", fresh.NeedsText);
+        /* v1.8.13：出厂**不开**「框选后可调整」—— Quick Achieve v2.23.3 特意从开改成关，
+         * 用户原话是"点文本识别就只要文本识别"。这条钉住出厂值，免得哪天手一抖又改回开。 */
+        Check("出厂：框选后不停下来（松手就执行）", !fresh.RegionAdjust);
         Check("出厂：无操作 5 秒收起", fresh.IdleHideSecs == 5, "实际 " + fresh.IdleHideSecs);
         Check("出厂：鼠标移远 400px 收起", fresh.AwayHidePx == 400, "实际 " + fresh.AwayHidePx);
         CheckEqual("出厂：出现延迟为 0（松手就弹）", fresh.ShowDelayMs, 0);

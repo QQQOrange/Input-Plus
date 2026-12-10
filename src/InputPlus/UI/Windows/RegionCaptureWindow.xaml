@@ -14,6 +14,56 @@
         Cursor="Cross">
 
     <!--
+        动作条按钮：两套样式（普通 / 高亮），代码只切 Style 不重建按钮。
+        刻意不用 WPF 默认按钮外观 —— 默认模板在 hover 时会翻成系统灰，
+        在这块"半透明黑压着桌面"的浮层上会格外扎眼。
+    -->
+    <Window.Resources>
+        <Style x:Key="RegionActionButton" TargetType="Button">
+            <Setter Property="Foreground" Value="#FFE8EEF7" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Padding" Value="11,5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bg" CornerRadius="6" Background="Transparent"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="#26FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="RegionActionButtonOn" TargetType="Button" BasedOn="{StaticResource RegionActionButton}">
+            <Setter Property="Foreground" Value="#FFFFFFFF" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bg" CornerRadius="6" Background="#FF2E9BFF"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="#FF4FADFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <!--
         层次必须**从下到上**是：已截好的那一帧 → 45% 黑遮罩 → 选区框 → 提示与尺寸。
         那一帧是"静帧"，不是透明窗口后面透出来的实时桌面 —— 这是有意的：
         窗口盖住桌面之后，实时桌面已经被我们自己遮住了，只有静帧才能让用户
@@ -38,6 +88,49 @@
                    Stroke="#2E9BFF"
                    StrokeThickness="2" />
 
+        <!--
+            调整手柄：8 个，**位置一律由代码按矩形算**（见 RegionGeometry.HandleCenter）。
+            不用百分比/Grid 均分：边框宽度一变，百分比就会差半格，而手柄偏半格
+            在框选工具上就是"我明明抓的是角，它却没动"。
+            IsHitTestVisible=False：命中判定走窗口自己的 HitTest（半径 7 DIP 比
+            一个 10px 的方块更好抓），让 WPF 再去抢一次命中只会打架。
+        -->
+        <Canvas x:Name="HandleLayer" Visibility="Collapsed" IsHitTestVisible="False">
+            <Rectangle x:Name="HandleNW" Width="10" Height="10" Fill="#FFFFFFFF" Stroke="#2E9BFF" StrokeThickness="2" RadiusX="2" RadiusY="2" />
+            <Rectangle x:Name="HandleN" Width="10" Height="10" Fill="#FFFFFFFF" Stroke="#2E9BFF" StrokeThickness="2" RadiusX="2" RadiusY="2" />
+            <Rectangle x:Name="HandleNE" Width="10" Height="10" Fill="#FFFFFFFF" Stroke="#2E9BFF" StrokeThickness="2" RadiusX="2" RadiusY="2" />
+            <Rectangle x:Name="HandleW" Width="10" Height="10" Fill="#FFFFFFFF" Stroke="#2E9BFF" StrokeThickness="2" RadiusX="2" RadiusY="2" />
+            <Rectangle x:Name="HandleE" Width="10" Height="10" Fill="#FFFFFFFF" Stroke="#2E9BFF" StrokeThickness="2" RadiusX="2" RadiusY="2" />
+            <Rectangle x:Name="HandleSW" Width="10" Height="10" Fill="#FFFFFFFF" Stroke="#2E9BFF" StrokeThickness="2" RadiusX="2" RadiusY="2" />
+            <Rectangle x:Name="HandleS" Width="10" Height="10" Fill="#FFFFFFFF" Stroke="#2E9BFF" StrokeThickness="2" RadiusX="2" RadiusY="2" />
+            <Rectangle x:Name="HandleSE" Width="10" Height="10" Fill="#FFFFFFFF" Stroke="#2E9BFF" StrokeThickness="2" RadiusX="2" RadiusY="2" />
+        </Canvas>
+
+        <!--
+            动作条（框选后可调整时才出现）：框好了但还没执行，可以在这里改成
+            另一个用途，双击/回车执行高亮的那个。
+            按钮由代码生成 —— 文案与顺序都在 RegionActions 一份里，
+            写在 XAML 就要维护第二份，迟早出现"界面上有四个、代码只认三个"。
+        -->
+        <Border x:Name="ActionBar"
+                Visibility="Collapsed"
+                Background="#E6101216"
+                BorderBrush="#33FFFFFF"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="4">
+            <StackPanel Orientation="Horizontal">
+                <StackPanel x:Name="ActionButtons" Orientation="Horizontal" />
+                <Border Width="1" Margin="4,3" Background="#33FFFFFF" />
+                <TextBlock x:Name="ActionHint"
+                           Foreground="#FFC9D7EA"
+                           FontSize="12"
+                           VerticalAlignment="Center"
+                           Margin="6,0,8,0"
+                           Text="拖角调整 · 双击执行 · Esc 取消" />
+            </StackPanel>
+        </Border>
+
         <!-- 尺寸气泡：跟着选区右下角，告诉用户"我在裁多大一块" -->
         <Border x:Name="SizeBadge"
                 Visibility="Collapsed"
@@ -58,7 +151,8 @@
                 Background="#CC000000"
                 CornerRadius="6"
                 Padding="14,7">
-            <TextBlock Foreground="White"
+            <TextBlock x:Name="HintText"
+                       Foreground="White"
                        FontSize="13"
                        Text="拖动鼠标框选要识别的区域    ·    Esc 或右键取消" />
         </Border>

@@ -132,6 +132,7 @@ public partial class SelectionView : UserControl
             Select(PositionBox, bar.Position);
             ShowTooltipBox.IsChecked = bar.ShowTooltip;
             NeedsTextBox.IsChecked = bar.NeedsText;
+            RegionAdjustBox.IsChecked = bar.RegionAdjust;
             AnimationsBox.IsChecked = bar.Animations;
             NotifyFeatureBox.IsChecked = bar.NotifyFeature;
             UnifyIconsBox.IsChecked = bar.UnifyIcons;
@@ -186,6 +187,7 @@ public partial class SelectionView : UserControl
             bar.Position = TagOf(PositionBox) is { Length: > 0 } pos ? pos : "below";
             bar.ShowTooltip = ShowTooltipBox.IsChecked == true;
             bar.NeedsText = NeedsTextBox.IsChecked == true;
+            bar.RegionAdjust = RegionAdjustBox.IsChecked == true;
             bar.Animations = AnimationsBox.IsChecked == true;
             bar.NotifyFeature = NotifyFeatureBox.IsChecked == true;
             bar.UnifyIcons = UnifyIconsBox.IsChecked == true;

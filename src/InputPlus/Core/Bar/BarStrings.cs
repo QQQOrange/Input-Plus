@@ -151,6 +151,15 @@ public static class BarStrings
         "开着：真的选到文字才弹 —— 拖滚动条、拖画布、拖图片都不会冒空条。" +
         "关掉：拖一下就弹一条空的，适合自绘界面取不到词时仍想点「识图 / 文字识别」。";
 
+    /// <summary>框选后可调整 / 换用途（v1.8.13，对齐 Quick Achieve <c>s-regionAdjust</c>）。</summary>
+    public const string RegionAdjust = "框选后可调整 / 换用途";
+
+    /// <summary>框选后可调整的说明。默认关的理由照抄 Quick Achieve v2.23.3。</summary>
+    public const string RegionAdjustTip =
+        "默认关：框完立刻执行你点的那个功能（识别就是识别、识图就是识图），不弹动作条、不问你第二遍。" +
+        "打开：松手后停在选区上 —— 四角出拖角手柄可微调，旁边浮出动作条可临时换成识别 / 翻译 / 识图 / " +
+        "复制图片，双击或回车才执行。";
+
     /* ── 外观细项（v1.8.8 第二轮，对齐 Quick Achieve「横条外观」）──
      *
      * 这几项的说明都写成"一句人话 + 括号里的边界值"，和上面那四项同一套写法：

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using InputPlus.Core;
@@ -38,6 +38,10 @@ internal sealed class QaActionHost : IQaActionHost
 
     private QaSettings Settings => _host.Settings.Qa;
 
+    /// <summary>横条那份设置 —— 「框选后可调整」这一档住在 <see cref="BarSettings"/> 里，
+    /// 与「没取到文字就不弹」同一组（都属于"框选行为"，不属于引擎配置）。</summary>
+    private BarSettings Bar => _host.Settings.Bar;
+
     // ── 识别 ──
 
     /// <summary>
@@ -59,7 +63,7 @@ internal sealed class QaActionHost : IQaActionHost
                 return false;
             }
 
-            RegionCaptureResult? shot = RegionCaptureWindow.Capture();
+            RegionCaptureResult? shot = RegionCaptureWindow.Capture(Bar.RegionAdjust, RegionAction.Ocr);
             /* null = 用户按 Esc / 右键取消，或者框太小被当成误触。
              * 这两种都不是"失败"，日志里也不该出现错误字样。 */
             if (shot == null || shot.Png.Length == 0)
@@ -68,20 +72,128 @@ internal sealed class QaActionHost : IQaActionHost
                 return false;
             }
 
-            var win = new OcrResultWindow(_host, shot.Png);
-            /* 非模态 Show：用户可能想一边看识别结果一边回原程序复制别的东西。
-             * 但必须 Activate —— 它要能接键盘（Esc 关闭、Ctrl+Enter 复制），
-             * 和横条那种"绝不抢焦点"的窗口正好相反。 */
-            win.Show();
-            win.Activate();
-
-            CoreLog.Info($"识别：截图 {shot.Width}×{shot.Height} / PNG {shot.Png.Length} 字节，结果窗已打开");
-            return true;
+            return Dispatch(shot);
         }
         catch (Exception ex)
         {
             CoreLog.Error("识别动作启动失败", ex);
             return false;
+        }
+    }
+
+    // ── 框选之后按「动作」分流 ──
+
+    /// <summary>
+    /// 一块框好的区域到底走哪条路。
+    ///
+    /// 以前这里是**两段各自写死**的代码（<see cref="RunOcr"/> 里必然识别、
+    /// <see cref="RunImgSearch"/> 里必然搜图）。打开「框选后可调整」之后，
+    /// 同一个框可能被用户临时改成别的用途，所以分流必须收在一处 ——
+    /// 分成两段迟早出现"从识图进来、换成了识别，却仍然去搜图"。
+    /// </summary>
+    private bool Dispatch(RegionCaptureResult shot)
+    {
+        CoreLog.Info($"框选：{shot.Width}×{shot.Height} / {RegionActions.Describe(shot.Action)}"
+                     + $" / PNG {shot.Png.Length} 字节");
+
+        switch (shot.Action)
+        {
+            case RegionAction.CopyImage:
+                return CopyImage(shot);
+
+            case RegionAction.Translate:
+                /* 截图翻译 = 先认字再翻。两步都异步，返回 true 表示"已经启动了"。 */
+                _ = TranslateShotAsync(shot.Png);
+                return true;
+
+            case RegionAction.ImgSearch:
+                _ = RunImgSearchAsync(shot.Png);
+                return true;
+
+            default:
+                return OpenOcrWindow(shot);
+        }
+    }
+
+    private bool OpenOcrWindow(RegionCaptureResult shot)
+    {
+        var win = new OcrResultWindow(_host, shot.Png);
+        /* 非模态 Show：用户可能想一边看识别结果一边回原程序复制别的东西。
+         * 但必须 Activate —— 它要能接键盘（Esc 关闭、Ctrl+Enter 复制），
+         * 和横条那种"绝不抢焦点"的窗口正好相反。 */
+        win.Show();
+        win.Activate();
+        CoreLog.Info("识别：结果窗已打开");
+        return true;
+    }
+
+    /// <summary>
+    /// 复制图片：把框出来的那块直接放进剪贴板。
+    ///
+    /// <b>唯一不需要 ipqa 内核的动作</b> —— 用户只是想截一块图贴到别处时，
+    /// 这条不该因为"识别引擎没配好"而不可用。
+    /// </summary>
+    private bool CopyImage(RegionCaptureResult shot)
+    {
+        try
+        {
+            if (shot.Image == null)
+            {
+                CoreLog.Warn("复制图片：截图里没有位图");
+                _host.Notify("没拿到图片，没法复制");
+                return false;
+            }
+
+            /* 走 ClipboardAccess 门面，不直接碰 System.Windows.Clipboard：
+             * 自检跑的是内存后端，直接调系统剪贴板会把哨兵串写进真实剪贴板。 */
+            Core.Text.ClipboardAccess.SetImage(shot.Image);
+            _host.Notify("已复制图片");
+            CoreLog.Info($"复制图片：{shot.Width}×{shot.Height} px → 剪贴板");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("复制图片失败", ex);
+            _host.Notify("复制图片失败：" + ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 截图翻译的后半段：先 <c>ipqa_ocr</c> 认出文字，再交给翻译窗。
+    ///
+    /// 只跑**主引擎一家**（不跑 peers）：翻译要的是一段确定的原文，
+    /// 并行几家再挑一个会让"上次翻的和这次翻的不一样"。
+    /// </summary>
+    private async Task TranslateShotAsync(byte[] png)
+    {
+        try
+        {
+            OcrOutcome ocr = await Task.Run(() => QaNative.Ocr(png, Settings.BuildOcrReq()))
+                                       .ConfigureAwait(true);
+
+            if (!ocr.Ok)
+            {
+                CoreLog.Info("截图翻译：识别失败 —— " + ocr.Error);
+                _host.Notify("截图里没认出文字，没法翻译：" + ocr.Error);
+                return;
+            }
+
+            string text = ocr.Text.Trim();
+            if (text.Length == 0)
+            {
+                CoreLog.Info("截图翻译：相册里没有文字");
+                _host.Notify("截图里没有文字，没法翻译");
+                return;
+            }
+
+            CoreLog.Info($"截图翻译：识别到 {text.Length} 字，转交翻译窗");
+            RunTranslate(text);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("截图翻译失败", ex);
+            _host.Notify("截图翻译出错了：" + ex.Message);
         }
     }
 
@@ -115,15 +227,14 @@ internal sealed class QaActionHost : IQaActionHost
                 return false;
             }
 
-            RegionCaptureResult? shot = RegionCaptureWindow.Capture();
+            RegionCaptureResult? shot = RegionCaptureWindow.Capture(Bar.RegionAdjust, RegionAction.ImgSearch);
             if (shot == null || shot.Png.Length == 0)
             {
                 CoreLog.Info("识图：没有取到截图（用户取消或框太小），本次不执行");
                 return false;
             }
 
-            _ = RunImgSearchAsync(shot.Png);
-            return true;
+            return Dispatch(shot);
         }
         catch (Exception ex)
         {

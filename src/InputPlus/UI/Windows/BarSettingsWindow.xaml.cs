@@ -81,6 +81,7 @@ public partial class BarSettingsWindow : Window
         ModeActive.IsChecked = bar.TriggerMode == "active";
         ShowTooltipCheck.IsChecked = bar.ShowTooltip;
         NeedsTextCheck.IsChecked = bar.NeedsText;
+        RegionAdjustCheck.IsChecked = bar.RegionAdjust;
         AnimationsCheck.IsChecked = bar.Animations;
         NotifyFeatureCheck.IsChecked = bar.NotifyFeature;
         UnifyIconsCheck.IsChecked = bar.UnifyIcons;
@@ -503,6 +504,7 @@ public partial class BarSettingsWindow : Window
             bar.ActiveCapture = ModeActive.IsChecked == true;
             bar.ShowTooltip = ShowTooltipCheck.IsChecked == true;
             bar.NeedsText = NeedsTextCheck.IsChecked == true;
+            bar.RegionAdjust = RegionAdjustCheck.IsChecked == true;
             bar.Animations = AnimationsCheck.IsChecked == true;
             bar.NotifyFeature = NotifyFeatureCheck.IsChecked == true;
             bar.UnifyIcons = UnifyIconsCheck.IsChecked == true;

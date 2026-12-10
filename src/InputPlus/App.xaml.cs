@@ -1213,6 +1213,20 @@ public partial class App : Application
             return;
         }
 
+        /* --region-adjust-shot "输出.png"：把框选窗的「可调整」阶段渲染成 PNG。
+         * 那一屏只有真去框一次才看得见，验收机器上截屏又被安全策略挡掉，
+         * 不给出图开关就只能靠肉眼试（手柄位置、动作条会不会压住选区）。 */
+        int regionAdjustShotIndex = Array.FindIndex(e.Args,
+            a => a.Equals("--region-adjust-shot", StringComparison.OrdinalIgnoreCase));
+        if (regionAdjustShotIndex >= 0)
+        {
+            string shotPath = regionAdjustShotIndex + 1 < e.Args.Length
+                ? e.Args[regionAdjustShotIndex + 1]
+                : Path.Combine(AppPaths.DataDir, "region-adjust.png");
+            Environment.Exit(RenderTools.RunRegionAdjust(shotPath));
+            return;
+        }
+
         bool startHidden = e.Args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
         string? page = ParsePageArg(e.Args);
         bool justUpdated = e.Args.Any(a => a.Equals("--updated", StringComparison.OrdinalIgnoreCase));

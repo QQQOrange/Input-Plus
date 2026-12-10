@@ -114,6 +114,7 @@ internal static class QbarSettingsDump
         sb.AppendLine("  收起策略: 出现延迟 " + bar.ShowDelayMs + "ms / 无操作 " + bar.IdleHideSecs
                       + " 秒（0=不收起） / 移远 " + bar.AwayHidePx + "px（0=不收起）"
                       + " / 需要文字 " + bar.NeedsText);
+        sb.AppendLine("  框选: 可调整 " + (bar.RegionAdjust ? "开（松手停下，可换用途）" : "关（松手立刻执行）"));
         sb.AppendLine("  提示: 右下角「已使用」" + (bar.NotifyFeature ? "开" : "关")
                       + " / 停留 " + bar.NotifySeconds + " 秒");
 

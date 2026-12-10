@@ -174,6 +174,41 @@ public static class RenderTools
         }
     }
 
+    /// <summary>
+    /// 框选窗的「可调整」阶段出一张图（<c>--region-adjust-shot</c>）。
+    ///
+    /// 为什么需要：这个窗口平时**只能靠真去框一次**才看得见，而验收机器上截屏
+    /// 会被安全策略挡掉 —— 于是"手柄摆得对不对、动作条会不会压住选区、
+    /// 高亮那颗是不是双击会执行的那个"三项全靠肉眼试。
+    /// 这里给一张假底图 + 一个演示选区，把它摆成调整态再存 PNG。
+    /// </summary>
+    public static int RunRegionAdjust(string outPath)
+    {
+        try
+        {
+            var win = RegionCaptureWindow.CreateForShot();
+            win.Width = 1000;
+            win.Height = 640;
+            win.WindowStartupLocation = WindowStartupLocation.Manual;
+            win.Left = -32000;
+            win.Top = -32000;
+            win.ShowInTaskbar = false;
+            win.Show();
+            Pump(300);
+            win.PaintDemo();
+            Pump(200);
+            Save(win, outPath);
+            CoreLog.Info("region-adjust-shot: 已保存 " + outPath + " / " + win.Describe());
+            win.Close();
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("region-adjust-shot 失败", ex);
+            return 2;
+        }
+    }
+
     public static int Run(AppHost host, string outDir)
     {
         Directory.CreateDirectory(outDir);

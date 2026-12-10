@@ -389,6 +389,16 @@
                               ToolTip="{x:Static bar:BarStrings.NeedsTextTip}"
                               Foreground="{DynamicResource Brush.OverlayText}" />
 
+                    <!-- 框选后可调整（v1.8.13）：与主窗口那一行同名同义。
+                         这一窗是紧凑表单，说明走 ToolTip —— 但控件必须在，
+                         否则用户在托盘里找不到这一档会以为它不存在。 -->
+                    <CheckBox x:Name="RegionAdjustCheck"
+                              Content="{x:Static bar:BarStrings.RegionAdjust}"
+                              FontSize="12"
+                              Margin="0,8,0,0"
+                              ToolTip="{x:Static bar:BarStrings.RegionAdjustTip}"
+                              Foreground="{DynamicResource Brush.OverlayText}" />
+
                     <!-- 提示（v1.9.0）：与主窗口那一页同名同义。
                          这一窗是个紧凑表单，没有主窗口那种"每行带说明"的余量，
                          所以说明文字走 ToolTip —— 但**控件本身必须都在**，

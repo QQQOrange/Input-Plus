@@ -271,6 +271,21 @@ public sealed class BarSettings
     public bool NeedsText { get; set; } = true;
 
     /// <summary>
+    /// 框选后可调整 / 换用途。**默认 false**（Quick Achieve 出厂也是 false）。
+    ///
+    /// 关着（默认）：框完**立刻**执行你点进来的那个功能 —— 识别就是识别、识图就是识图，
+    /// 不弹动作条、不出现手柄、也不问你第二遍。
+    ///
+    /// 打开：松手后停在选区上 —— 四角/四边出拖角手柄可以微调，旁边浮出动作条可以
+    /// 临时换成识别 / 翻译 / 识图 / 复制图片，双击或回车才执行。
+    ///
+    /// 为什么默认关（Quick Achieve v2.23.3 的原话）：用户点「文字识别」就是只要
+    /// 文本识别，不要识图、不要翻译；入口本身已经表达了用途，框完再摆一排
+    /// "你要哪个"属于多此一问。
+    /// </summary>
+    public bool RegionAdjust { get; set; } = false;
+
+    /// <summary>
     /// **图标覆盖表**：引擎名 → 图标**文件名**（不是路径）。
     ///
     /// 为什么只存文件名：路径会随"数据目录搬家"失效（便携版换盘、云同步目录改名），
@@ -512,6 +527,7 @@ public sealed class BarSettings
             AwayHidePx = AwayHidePx,
             ShowDelayMs = ShowDelayMs,
             NeedsText = NeedsText,
+            RegionAdjust = RegionAdjust,
             NotifyFeature = NotifyFeature,
             NotifySeconds = NotifySeconds,
             UnifyIcons = UnifyIcons,

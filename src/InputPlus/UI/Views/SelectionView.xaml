@@ -411,6 +411,22 @@
                                   VerticalAlignment="Center" Click="OnAnyChange" />
                     </Grid>
 
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{x:Static bar:BarStrings.RegionAdjust}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.RegionAdjustTip}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" x:Name="RegionAdjustBox" Style="{StaticResource ToggleSwitch}"
+                                  VerticalAlignment="Center" Click="OnAnyChange" />
+                    </Grid>
+
                     <!-- ══ 提示 ══ -->
                     <Border Style="{StaticResource Divider}" Margin="0,14,0,4" />
                     <TextBlock Text="{x:Static bar:BarStrings.NotifyGroup}" Style="{StaticResource Text.Secondary}"

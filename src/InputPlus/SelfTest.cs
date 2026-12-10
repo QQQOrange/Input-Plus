@@ -538,6 +538,9 @@ public static partial class SelfTest
         /* 网格页（v1.8.12）：通配匹配与"按应用选页"的取值链。 */
         T(nameof(TestAppPattern), TestAppPattern);
         T(nameof(TestGridPages), TestGridPages);
+
+        /* 框选的可调整阶段（v1.8.13）：纯几何那层（拖角/平移/吸附/命中）。 */
+        T(nameof(TestRegionGeometry), TestRegionGeometry);
         T(nameof(TestBarActionIcons), TestBarActionIcons);
         T(nameof(TestBarIconsPack), TestBarIconsPack);
         T(nameof(TestBarCopyInto), TestBarCopyInto);
