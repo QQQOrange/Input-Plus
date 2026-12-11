@@ -197,15 +197,25 @@ public partial class MainWindow : Window
     /// </summary>
     internal static readonly string[] NavOrderForTest =
     {
-        "guide", "keys", "hotstrings", "qbar", "clipboard", "macros",
-        "layers", "gestures", "scroll", "holddrag", "backup", "settings", "test", "help", "about",
+        "guide", "keys", "layers", "qbar", "gestures", "scroll", "holddrag",
+        "hotstrings", "clipboard", "macros", "backup", "settings", "test", "help", "about",
     };
 
     /// <summary>页面名 → 侧栏下标；未知页面退回第一项（和原来 switch 的 _ => 0 一致）。</summary>
-    private static int NavIndexOf(string page)
+    private int NavIndexOf(string page)
     {
-        int i = Array.IndexOf(NavOrderForTest, page);
-        return i >= 0 ? i : 0;
+        /* 以 XAML 里的**实际顺序**为准：侧栏是一排手写的 ListBoxItem，再抄一张数组下来
+         * 必然有对不上的一天（v4.5.10：只改 XAML 没改表，点「宏」高亮跑到「触发键与层」）。
+         * 那张表只作"控件还没建出来"时的兜底，不再参与正常路径。 */
+        for (int i = 0; i < NavList.Items.Count; i++)
+        {
+            if (NavList.Items[i] is ListBoxItem item &&
+                string.Equals(item.Tag as string, page, StringComparison.Ordinal))
+                return i;
+        }
+
+        int fallback = Array.IndexOf(NavOrderForTest, page);
+        return fallback >= 0 ? fallback : 0;
     }
 
     public void Navigate(string page)
