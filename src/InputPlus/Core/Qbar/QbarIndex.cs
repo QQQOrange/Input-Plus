@@ -104,6 +104,179 @@ internal static class QbarIndex
     private static int _ready;
 
     /// <summary>
+    /// 这一轮全量建索引的写入通道是否已经彻底死了（Tantivy 的 writer 线程被 kill）。
+    ///
+    /// 为什么需要单独一个标志：<see cref="FlushBatch"/> 只能看到"这一批失败了"，
+    /// 分不出"偶发一次 IO 错误"和"writer 没了、后面每一批都必然失败"。
+    ///
+    /// **注意：`TantivyApi.CurrentDir` 变空不是可靠信号。** 最初就是这么写的，后来查实
+    /// `AddDocsBinary` 失败只 `return -1`、并不 `Close()`，而 `CurrentDir` 只在
+    /// `OpenEx` / `Close()` 里清空 —— 于是 writer 被杀之后它一直是满的，判死永不触发。
+    /// 真正的判据是"连续失败批数"，见 <see cref="WriterDeadOnFailure"/>。
+    ///
+    /// 有了它，收尾那一处才敢做判断：**writer 死了就绝不许写 Done=true 的 state.json** ——
+    /// 那会让下一次启动认为"索引已建完"从而跳过全量扫描，索引永久空着，
+    /// 而状态页一路报"就绪"。0 = 正常，1 = 已死。
+    ///
+    /// ★ 2026-12-11 补正：这个标志**一开始是只写不读的**。收尾判定把
+    /// `CurrentDir.Length == 0` 当成"通道没了"传了进去，而 `_writerDead` 立起来之后
+    /// 没有任何人读它 —— 于是"writer 中途死掉、后面又被重开救活"的那一轮照样写
+    /// `Done=true`。真机日志（`ip-fault-run2`）把这个现场留得很完整：
+    /// `写入索引失败：… An index writer was killed.` → 后面 commit 成功把
+    /// `_writeFailStreak` 清零 → 收尾只看"最后一次提交成功" → 307,200 条的盘上
+    /// 只落了 127,873 条，`state.json` 却写着 `Done: true, Completed: [C:\, D:\]`。
+    /// 现在它被 <see cref="RoundIncomplete"/> 直接读，这一类残缺再也过不去。
+    /// </summary>
+    private static int _writerDead;
+
+    /// <summary>
+    /// 本轮**枚举**了多少目录 / 文件（配额判据用）。
+    ///
+    /// 为什么不用 `_dirs` / `_files`：那两个是"**索引里现在有多少**"，由
+    /// `RefreshCounters` 在每次 commit 后从原生 `Stats()` 刷进来。拿它和本轮
+    /// 扫描本地计数相加来判配额，等于把两个不同口径的量混算 —— 结果要么配额被提前
+    /// 用光（扫描中 `_dirs` 一路涨），要么凭空少掉十几万（整根重扫时 `_dirs` 是
+    /// 上一轮的存量）。两种都会让枚举**静默**停在一个随机目录上，后面的子树全丢。
+    /// </summary>
+    private static int _roundDirs;
+    private static int _roundFiles;
+
+    /// <summary>本轮是否撞到 <see cref="MaxFiles"/> / <see cref="MaxDirs"/> 配额（撞到就说明索引不全）。</summary>
+    private static int _scanCapped;
+
+    /// <summary>
+    /// 自检夹具索引开过的临时目录（2026-12-11 补）。
+    ///
+    /// 为什么要有这本账：<see cref="PublishForTest"/> 每次都给夹具索引开一个**新**的
+    /// `%TEMP%\inputplus-qbar-idx-&lt;guid&gt;` —— 必须新，复用同一个名字会和上一轮没放干净的
+    /// 句柄打架（火绒会瞬时捏住段文件，`OpenEx` 直接 PermissionDenied）。
+    /// 但开完从来没人删：本机实测攒下 **2,484 个、309 MB**，全是自检留下的空壳索引。
+    /// 现在开的时候记一笔，`SelfTest.Run` 收尾时统一删（见 <see cref="CleanupFixtureDirsForTest"/>）。
+    /// </summary>
+    private static readonly List<string> _fixtureDirs = new();
+
+    /// <summary>夹具索引目录的固定前缀。<see cref="IsFixtureDir"/> 的唯一判据。</summary>
+    internal const string FixtureDirPrefix = "inputplus-qbar-idx-";
+
+    /// <summary>本轮最后一次写入成功的时间戳（<see cref="Environment.TickCount64"/>）。</summary>
+    private static long _lastWriteOkMs;
+
+    /// <summary>
+    /// writer 判死之后，还要等这么久没写进去任何一批，才停掉扫描。
+    ///
+    /// 为什么不是"判死即停"：这台机器上真实现场是 **transient kill** ——
+    /// 同一轮里 280 批被拒、却仍有十二万条落了盘。立刻停扫会把"能搜到十二万条"
+    /// 换成"一条都没有"，而用户只是在搜文件。改成"连续 10 秒一条都没写进去"
+    /// 才停：真正死透的通道照样几秒内收工，时好时坏的通道则尽量把能写的写进去
+    /// （反正这一轮已经注定不写完成标记，下次启动会重扫，多写进去的都是纯收益）。
+    /// </summary>
+    internal const int WriterDeadGraceMs = 10_000;
+
+    /// <summary>本轮被配额截断过没有（`--index-status` 与状态行据此说实话）。</summary>
+    internal static bool ScanCapped => Volatile.Read(ref _scanCapped) == 1;
+
+    /// <summary>
+    /// 连续写失败了多少批（成功一批就清零）。<see cref="WriterDeadOnFailure"/> 的输入。
+    ///
+    /// 为什么用整型计数而不是布尔：单次失败是常态（杀软瞬时捏住 `.store`），
+    /// 只有"批批都失败"才说明通道没了。计数让两者可区分，也让日志里能看出严重程度。
+    /// </summary>
+    private static int _writeFailStreak;
+
+    /// <summary>
+    /// 本轮被 writer **整批拒收**的文档数（`AddDocsBinary` 返回负数时那一批）。
+    ///
+    /// 为什么不能只靠 `_writeFailStreak`：它是"连续失败"计数，成功一批就清零，
+    /// 用来判"通道还在不在"；而丢掉的文档**永远不会回来**。今天真机那一轮
+    /// （见上一段的 127,873 / 307,200）就是同一个盲点：中途丢了三十万条，
+    /// 之后通道被重开救活、计数清零，收尾只看"最后一次提交成功"，于是判定"建完了"。
+    /// 现在只要这一轮丢过一条，就绝不许写完成标记。
+    /// </summary>
+    private static long _droppedDocs;
+
+    /// <summary>
+    /// 本轮**第一次**写入/提交失败的原话，整轮不清。
+    ///
+    /// 为什么不用 <see cref="_problem"/>：`CommitLocked` 成功时会把它清空
+    /// （那是对的 —— "现在没有问题"）。于是"中途炸过、后来恢复了"的一轮里，
+    /// 诊断报告会显示"无问题"，而索引其实缺了一大截。这里留一份不会被覆盖的现场。
+    /// </summary>
+    private static string _writeFault = "";
+
+    /// <summary>
+    /// 写入失败之后的判死规则（纯函数，`--selftest` 钉住）。
+    ///
+    /// ## 为什么不能只看 `CurrentDir`
+    ///
+    /// 最初的写法是"`TantivyApi.CurrentDir` 变空 = writer 死了"。**那条判据在真实现场不成立**：
+    /// `AddDocsBinary` 失败时只是 `return -1`（见 <c>TantivyApi.cs:296-300</c>），
+    /// 并不调 <c>Close()</c>；而 `CurrentDir` 只在 `OpenEx` / `Close()` 里被清空。
+    /// 于是 Rust 侧 writer 线程被 kill 之后，`CurrentDir` 一直是满的 ——
+    /// 判死永不触发，`ready` 不清、`Done=true` 照写，修复等于没做。
+    ///
+    /// ## 所以改成"连续失败"
+    ///
+    /// 单次失败是常态（杀软瞬时捏住 `.store`），下一批照常能写，不该判死；
+    /// 而 writer 真的没了的时候**每一批都失败**，连续 <see cref="WriteFailureStreakForDead"/> 批
+    /// 足以区分两者。`writerClosed`（CurrentDir 变空）作为快路径保留：
+    /// 那种情况是确定死了，不必再等三批。
+    /// </summary>
+    internal const int WriteFailureStreakForDead = 3;
+
+    /// <summary>连续写失败这么多批（或 writer 已被显式关闭）就判死。见上面的说明。</summary>
+    internal static bool WriterDeadOnFailure(int consecutiveFailures, bool writerClosed)
+        => writerClosed || consecutiveFailures >= WriteFailureStreakForDead;
+
+    /// <summary>
+    /// 这一轮全量建索引是不是**没建成**（= 绝不许写 Done=true 的 state.json）。
+    ///
+    /// ## 四个判据，每一个都能独立导致"没建成"
+    ///
+    /// · <paramref name="lastFlushOk"/> = false → 最后一批没落盘
+    /// · <paramref name="writerDead"/> → writer 在本轮**任一时点**死过
+    /// · <paramref name="droppedDocs"/> &gt; 0 → 本轮丢过文档（丢掉的不会回来）
+    /// · 连续失败到阈值 / writer 已关闭 → 通道现在就是没了
+    ///
+    /// ## 为什么后两条必须单列（而不是靠"连续失败"兜住）
+    ///
+    /// `_writeFailStreak` 是**连续**计数，成功一批就清零 —— 这对"通道还在不在"
+    /// 是对的，对"这一轮有没有丢过东西"是错的。真机现场（2026-12-11 `ip-fault-run2`）：
+    ///
+    /// ```text
+    /// 15:29:56 [WARN] 写入索引失败：写入文档失败：… An index writer was killed.
+    /// 15:30:35 [WARN] 提交索引失败：commit 失败：PermissionDenied … "拒绝访问。"
+    /// 15:30:47 收尾：Flush(force:true) 成功 → 连续失败清零 → 判定"建完了"
+    /// ```
+    ///
+    /// 结果：`Done: true, Completed: [C:\, D:\]`，盘上 127,873 条、应有 307,200 条。
+    /// 收尾看到的是"最后一批成功、通道现在活着"，而这一轮实际丢了 58% 的文档。
+    /// 所以"丢过"必须是**单调**的（死过就是死过、丢过就是丢过），不能只看当下的状态。
+    /// </summary>
+    internal static bool RoundIncomplete(bool lastFlushOk, int consecutiveFailures, bool writerClosed,
+                                         bool writerDead, long droppedDocs)
+        => !lastFlushOk
+           || writerDead
+           || droppedDocs > 0
+           || WriterDeadOnFailure(consecutiveFailures, writerClosed);
+
+    /// <summary>本轮被整批拒收的文档数（诊断用，`--index-status` 里单列一行）。</summary>
+    internal static long DroppedDocs => Interlocked.Read(ref _droppedDocs);
+
+    /// <summary>本轮第一次写入/提交失败的原话（整轮不清；没有失败就是空串）。</summary>
+    internal static string WriteFaultNote => _writeFault;
+
+    /// <summary>记下本轮**第一次**写入/提交失败的现场（只认第一次，后面的不再覆盖）。</summary>
+    private static void NoteWriteFault(string text)
+    {
+        if (text.Length == 0) return;
+        /* 先读后写不是原子的，但这里只要求"别把第一条冲掉"：两个扫描线程可能同时进来，
+         * 最坏结果是记下后进来那条而不是先来的那条，都还是**同一轮的真实失败**，
+         * 不影响收尾判定（判定读的是计数与标志，不是这段文字）。加锁不值得 ——
+         * 它在写入热路径上，每批都要过。 */
+        if (_writeFault.Length == 0) _writeFault = text;
+    }
+
+    /// <summary>
     /// 当前占着 <c>_started</c> 槽位的那个 worker 的 generation（0 = 槽位空着）。
     ///
     /// 为什么不能只看 <c>_generation</c>：worker 收尾时要判断"槽位是不是还归我"，
@@ -900,7 +1073,20 @@ internal static class QbarIndex
             if (!reusable)
             {
                 TantivyApi.Close();
-                TryClearIndex();
+                /* ★ 2026-12-11：清不干净就**不要**在残骸上重建。
+                 * 真机实测：段文件删不掉时重建能"成功"收尾，条数只有 4,802 / 171,352，
+                 * 还写 Done=true。那比直接失败更坏 —— 用户看到"索引已就绪"，
+                 * 从此搜索只覆盖 3% 的文件，而且再也不会重扫。
+                 * 现在这一轮就地说实话、退出，下次启动重试（持有文件的程序一走就能好）。 */
+                if (!TryClearIndex())
+                {
+                    _status = "索引无法清空，本轮不重建（有文件被占用）";
+                    _problem = "清空索引目录失败：仍有段文件/ meta.json 删不掉";
+                    CoreLog.WarnOnce("索引无法清空", _problem);
+                    Volatile.Write(ref _starting, 0);
+                    ReleaseStartingIfOrphaned(generation);
+                    return;
+                }
                 rc = OpenIndexWithRecovery(IndexDir, out healed);
                 if (rc != 0)
                 {
@@ -975,6 +1161,23 @@ internal static class QbarIndex
             /* ★ NEW-01（v1.7.98）：这一轮**独占**的取消标志。
              * lambda 写点与下面的读点拿的是同一个对象；上一轮被取消的 worker 的 lambda
              * 手里是上一轮那个对象，迟到的写落不到这里。 */
+            /* 新一轮开始：把"writer 已死"的标记与连续失败计数一起清掉。
+             * 它们只描述**本轮**的写入通道 —— 上一轮死掉、这一轮 RequestRebuild 换了个
+             * 新 writer（OpenIndexWithRecovery 会重新 OpenEx），不清就会把这一轮也判死。 */
+            Interlocked.Exchange(ref _writerDead, 0);
+            Interlocked.Exchange(ref _writeFailStreak, 0);
+            /* 丢条计数与失败现场同样是"本轮"的账，一起清零 ——
+             * 它们现在是单调量（丢过就不许写完成标记），不清就会把上一轮的账
+             * 记到这一轮头上，让本该成功的一轮永远判"没建成"。 */
+            Interlocked.Exchange(ref _droppedDocs, 0);
+            _writeFault = "";
+            /* 配额是"这一轮枚举了多少"，必须随轮清零 —— 不清的话第二轮一开始
+             * 就已经超过上限，一个条目都不会再进索引。 */
+            Interlocked.Exchange(ref _roundDirs, 0);
+            Interlocked.Exchange(ref _roundFiles, 0);
+            Volatile.Write(ref _scanCapped, 0);
+            Volatile.Write(ref _lastWriteOkMs, Environment.TickCount64);
+
             ScanCancelFlag round = NewScanRound();
             DropStampSink();
             EnsureStampSink();
@@ -1031,6 +1234,18 @@ internal static class QbarIndex
                  * 清成 0）就整段 return，_starting 会漏在这里。所以这条出口自己补一刀，
                  * 但必须带归属判据（见 ReleaseStartingIfOrphaned）：槽位已经有新 worker
                  * 接手时不能抹掉人家的 _starting。 */
+                /* ★ 2026-12-11：writer 中途死掉也会从这条出口走（ScanRoot 见到
+                 * `_writerDead` 就提前返回 false，省掉几分钟白扫）。那种情况**不是**
+                 * 用户取消，状态行必须说清是写入通道断了 —— 否则用户看到的是
+                 * "索引已取消"这种听上去像他自己点了取消的话。 */
+                if (Volatile.Read(ref _writerDead) == 1)
+                {
+                    string why = _writeFault.Length > 0 ? _writeFault : _problem;
+                    _status = "索引建立中断：" + why;
+                    CoreLog.WarnOnce("索引本轮作废", _status + "（writer 已死，本轮未写入完成标记）");
+                    /* 同"建立失败"那条出口：已落盘的部分仍然可搜，把 ready 按真实条数恢复。 */
+                    RefreshCounters(commit: false);
+                }
                 Volatile.Write(ref _building, 0);
                 ReleaseStartingIfOrphaned(generation);
                 return;
@@ -1067,7 +1282,55 @@ internal static class QbarIndex
             indexWatch.Stop();
             Volatile.Write(ref _buildMs, indexWatch.ElapsedMilliseconds);
 
-            Flush(force: true);
+            /* 最后一批必须**真的提交成功**，这一轮才算建完。
+             *
+             * ★ 2026-12-11（真机故障注入查出）：这行的返回值以前是直接丢掉的。
+             * 于是"停在最后一两万条上"的场景 —— 进程被杀、杀软正好捏住 `.store`
+             * 那一秒 —— Flush 失败把 pending 原样回滚，索引少一截，而下面照样写
+             * `Done=true`，下一次启动读到它就再也不补扫了。和"writer 中途死掉"
+             * 是同一个结局，只是从另一扇门进去。
+             *
+             * 为什么只判返回值就够：CommitLocked 失败时会把这一批的条数重新加回
+             * pending，所以"最终 flush 成功"等价于"这一轮 add 进去的文档全部落了盘"。 */
+            bool flushed = Flush(force: true);
+
+            /* ★ 2026-12-11：这一轮没建成 → **绝不写 Done=true 的 state.json**。
+             *
+             * 为什么这条比日志噪声重要得多：那次扫描一条都没落进索引，可 state.json
+             * 一旦写上 `Done=true` + 根目录列表，下一次启动读到它就会认为"这棵子树已经
+             * 建完了"，**直接跳过全量扫描**。索引从此永久空着，而 `--index-status`
+             * 一路上报"索引已就绪" —— 用户唯一的自救办法是手动点「重建索引」。
+             *
+             * 同理不写目录快照（WriteDirStamps）：快照是"这些目录已经比对过"的依据，
+             * 留着它下一次启动的 mtime diff 也不会补扫。
+             *
+             * 停在"这一轮作废"的出口上：writer 已死时 ready 已在 FlushBatch 里清 0；
+             * 只是最后一批没落盘时**不动 ready** —— 旧索引仍然可搜，把 ready 打掉
+             * 会把"缺了几千条"升级成"什么都搜不到"。状态行说实话，下次启动重扫。 */
+            if (RoundIncomplete(flushed, Volatile.Read(ref _writeFailStreak),
+                                TantivyApi.CurrentDir.Length == 0,
+                                Volatile.Read(ref _writerDead) == 1,
+                                Interlocked.Read(ref _droppedDocs)))
+            {
+                /* 原因优先用整轮留痕的 `_writeFault`：`_problem` 会被后来成功的 commit
+                 * 清空，那时它会只剩一句"索引建立失败："。 */
+                string why = _writeFault.Length > 0 ? _writeFault : _problem;
+                long lost = Interlocked.Read(ref _droppedDocs);
+                _status = "索引建立失败：" + why + (lost > 0 ? $"（本轮丢条 {lost:N0}）" : "");
+                CoreLog.WarnOnce("索引本轮未建成",
+                    _status + "（未写入完成标记：下次启动会重扫，期间搜索只覆盖旧索引）");
+                /* ★ 2026-12-11：**已经落盘的文档仍然可搜**，所以这里要按真实条数
+                 * 把 ready 恢复回来。FlushBatch 判死那一刻清过 ready（防止状态页谎报
+                 * "一切正常"），但那条清法在"只缺一截"的现场会把可用性一起打掉 ——
+                 * 用户会从"少搜到一些文件"直接掉到"什么都搜不到"，而搜索框背后
+                 * 明明还有十几万条索引好的记录。状态行已经说了"建立失败 + 丢条 N"，
+                 * 谎报问题已经解决，不需要再牺牲可用性。 */
+                RefreshCounters(commit: false);
+                Volatile.Write(ref _building, 0);
+                ReleaseStartingIfOrphaned(generation);
+                return;
+            }
+
             WriteState(new IndexState
             {
                 Version = SchemaVersion,
@@ -1091,7 +1354,15 @@ internal static class QbarIndex
             /* 到这里这一轮**全量**建索引才算真的建完（v1.7.13）：
              * 「重建索引」按钮等的就是这一行，而不是 `_ready` 那个缓存事实。 */
             Volatile.Write(ref _doneGeneration, generation);
-            LoadStats("索引已就绪");
+            /* 配额截断是**有意**的上限（防跑飞），但它意味着"索引不全"，
+             * 所以状态行必须写出来 —— 以前撞上限之后照样只说"索引已就绪：N 个文件"，
+             * 用户看到的是一个随机的、每年都在变小的数字，却没有任何提示。 */
+            if (ScanCapped)
+            {
+                _problem = $"索引已达上限（文件 {MaxFiles:N0} / 目录 {MaxDirs:N0}），本轮枚举被截断：索引可用但不全";
+                CoreLog.WarnOnce("索引被配额截断", _problem);
+            }
+            LoadStats(ScanCapped ? "索引已就绪（已达上限，索引不全）" : "索引已就绪");
             CalibrateLoop(generation, token);
         }
         catch (OperationCanceledException)
@@ -1220,6 +1491,18 @@ internal static class QbarIndex
         {
             if (IsRoundStale(token, generation)) return false;
 
+            /* ★ 2026-12-11：writer 判死之后再看"是不是真的写不进去了"。
+             *
+             * 真机现场：writer 在第 15 秒被判死，之后**仍有批次写进去**（同一轮 280 批被拒、
+             * 十二万条落盘）。那种情况继续扫是有收益的 —— 这一轮反正不会写完成标记，
+             * 多写进去的每一条下次搜索都能用上。所以停扫的判据不是"判死过"，
+             * 而是"判死过，且已经 WriterDeadGraceMs 没写进去任何一批"。
+             *
+             * 只读托管字段，不碰原生调用 —— 它在扫描热路径上，每个目录都要过一次。 */
+            if (Volatile.Read(ref _writerDead) == 1
+                && Environment.TickCount64 - Volatile.Read(ref _lastWriteOkMs) > WriterDeadGraceMs)
+                return false;
+
             (string dir, int depth, long dirMtime) = stack.Pop();
 
             /* 用 EnumerateFileSystemInfos 而不是 EnumerateFileSystemEntries + FileInfo：
@@ -1278,7 +1561,24 @@ internal static class QbarIndex
                     /* 自己的数据目录（日志/段文件/settings）永远不进索引：
                      * 否则索引自己的写入会立刻变成 watcher 事件，形成自激回路。 */
                     if (QbarRoots.IsOwnData(path)) continue;
-                    if (Interlocked.Read(ref _dirs) + dirs >= MaxDirs) continue;
+                    /* ★ 2026-12-11：配额判据改成**只看本轮**（以前是
+                     * `Interlocked.Read(ref _dirs) + dirs`，把"索引里已有的目录数"
+                     * 和"这一轮这根扫到的目录数"加在一起 —— 两个口径不同的量）。
+                     *
+                     * 那个加法会有两种读法，两种都错：
+                     *   · 若 `_dirs` 跟着每次 commit 涨（它确实会，RefreshCounters 就在
+                     *     每次 commit 后刷它），判据等于"2 × 已扫目录数"，上限 200,000
+                     *     在扫到十万个目录时就被提前用光；
+                     *   · 若此刻 `_dirs` 还是上一轮留下的数（整根重扫、增量重扫都会这样），
+                     *     配额直接少掉十几万个。
+                     * 两种读法都会让枚举**静默**停在一个随机的目录上，后面的整棵子树
+                     * 连文件带目录一起消失 —— 现场就是"重建成功、Done=true，但只有
+                     * 136k 里的 89k 个目录"。配额本身是对的（防跑飞），错的只是它的口径。 */
+                    if (Interlocked.Increment(ref _roundDirs) > MaxDirs)
+                    {
+                        Volatile.Write(ref _scanCapped, 1);
+                        continue;
+                    }
                     dirs++;
                     stack.Push((path, depth + 1, childMtime));
                     long docTick = Stopwatch.GetTimestamp();
@@ -1300,7 +1600,12 @@ internal static class QbarIndex
                      *
                      * 放在尺寸判断之前：`MaxFiles` 的配额不该被自己的段文件占掉。 */
                     if (QbarRoots.IsOwnData(path)) continue;
-                    if (Interlocked.Read(ref _files) + files >= MaxFiles) continue;
+                    /* 同目录那一支的说明：配额只算本轮，不把索引里的存量叠进来。 */
+                    if (Interlocked.Increment(ref _roundFiles) > MaxFiles)
+                    {
+                        Volatile.Write(ref _scanCapped, 1);
+                        continue;
+                    }
                     files++;
                     long docTick = Stopwatch.GetTimestamp();
                     batch.Add(MakeDoc(path, false, size, day, depth + 1, entry.Name));
@@ -1398,11 +1703,51 @@ internal static class QbarIndex
             {
                 // 写不进去就整批丢掉并记问题：静默丢会让"索引少了一部分"永远查不出来。
                 _problem = "写入索引失败：" + TantivyApi.LastError;
-                CoreLog.Warn(_problem);
+                NoteWriteFault(_problem);
+
+                /* 这一批文档**真的没了**（batch 下面就被 Clear 掉）。
+                 * 必须单独记账：连续失败计数会被后面任意一次成功清零，
+                 * 而丢掉的文档不会回来 —— 收尾判定读的就是这个单调计数。 */
+                Interlocked.Add(ref _droppedDocs, batch.Count);
+
+                /* 节流：writer 死了以后**每一批都会失败**。以前这里是裸 Warn，
+                 * 实测一次会话刷了 6458 条同一句话（明文日志的 98%），
+                 * 把 app.log 顶到 2 MB 轮转线 —— 而轮转是 File.Delete，
+                 * 于是真正的历史日志被这条噪声删干净了。 */
+                CoreLog.WarnOnce("索引写入失败", _problem);
+
+                /* 先记这一笔失败，再判死。顺序不能反：判据要读到**含本次**的连续失败数。
+                 *
+                 * 为什么不能只看 `CurrentDir`：`AddDocsBinary` 失败只 `return -1`，
+                 * 不 `Close()`，`CurrentDir` 因此一直是满的 —— 拿它判死，这条修复在
+                 * 真实现场永远不会生效（只有日志节流那半起作用）。
+                 *
+                 * 判死之后做两件事：清 ready（状态页 / --index-status 别继续报
+                 * "N 个文件、一切正常"），立起 _writerDead（收尾处据此拒绝写 Done=true）。
+                 * 判据收在纯函数 WriterDeadOnFailure 里，两处调用点共用同一份。 */
+                int streak = Interlocked.Increment(ref _writeFailStreak);
+                if (WriterDeadOnFailure(streak, TantivyApi.CurrentDir.Length == 0))
+                {
+                    Interlocked.Exchange(ref _ready, 0);
+                    Interlocked.Exchange(ref _writerDead, 1);
+                }
+
                 batch.Clear();
                 return;
             }
+            /* 这一批写进去了 → 通道是活的，连续失败清零。
+             * 不清的话"一天里零星失败三次"会被误判成 writer 已死（过度修复）。 */
+            Interlocked.Exchange(ref _writeFailStreak, 0);
+            /* 短收（n < batch.Count）**不算成功**：Rust 侧那个循环里
+             * 空路径会被 `continue` 跳过，C# 这边虽然不会产生空路径，但"条数对不上"
+             * 就是丢条，必须和整批拒收一样记账 —— 否则又是一处"静默少一截"。 */
+            if (n < batch.Count)
+            {
+                Interlocked.Add(ref _droppedDocs, batch.Count - n);
+                NoteWriteFault($"写入索引短收：提交 {batch.Count} 条、接收 {n} 条");
+            }
             _pendingSinceCommit += n;
+            if (n > 0) Volatile.Write(ref _lastWriteOkMs, Environment.TickCount64);
         }
         batch.Clear();
         MaybeCommit();
@@ -1465,7 +1810,8 @@ internal static class QbarIndex
         if (!ok)
         {
             _problem = "提交索引失败：" + TantivyApi.LastError;
-            CoreLog.Warn(_problem);
+            NoteWriteFault(_problem);
+            CoreLog.WarnOnce("索引提交失败", _problem);
             Interlocked.Add(ref _pendingSinceCommit, pending);
             return false;
         }
@@ -1553,7 +1899,7 @@ internal static class QbarIndex
         if (!ok)
         {
             _problem = "增量写入失败：" + TantivyApi.LastError;
-            CoreLog.Warn(_problem);
+            CoreLog.WarnOnce("索引增量写入失败", _problem);
             /* 提交失败、重开也失败时，writer 已经被 Close() 掉了（CurrentDir 变空）。
              * 这时 _ready 仍是 1：Describe()/--index-status 照旧报"N 个文件、建索引于 …"一切正常，
              * 而之后每一批写入都会失败、每次搜索都回"索引未打开" —— 用户看到的是
@@ -1592,7 +1938,7 @@ internal static class QbarIndex
         if (!ok)
         {
             _problem = "删除索引条目失败：" + TantivyApi.LastError;
-            CoreLog.Warn(_problem);
+            CoreLog.WarnOnce("索引删除失败", _problem);
             return 0;
         }
         ContentIndex.NotifyDeleted(unique);
@@ -1628,7 +1974,7 @@ internal static class QbarIndex
         if (!ok)
         {
             _problem = "重扫写入失败：" + TantivyApi.LastError;
-            CoreLog.Warn(_problem);
+            CoreLog.WarnOnce("索引重扫写入失败", _problem);
             return;
         }
         ContentIndex.NotifyChanged(stale);
@@ -2026,7 +2372,24 @@ internal static class QbarIndex
                      * 否则一次重扫就把整棵子树写成两份 —— 这正是"每个文件都被重复写一遍"的来源。 */
                     ScanRoot(root, ref files, ref dirs, token, generation, idempotent: true);
                     if (IsRoundStale(token, generation)) return;
-                    Flush(force: true);
+                    /* ★ 2026-12-11：提交没成功就不许说"就绪"（同全量收尾那条）。
+                     * 但**不动 ready** —— 旧内容都还在索引里，搜索仍然可用；
+                     * 掉 ready 会把"稍微落后"变成"完全搜不到"，那是更重的伤害。 */
+                    if (!Flush(force: true))
+                    {
+                        _status = "索引写入失败：" + (_writeFault.Length > 0 ? _writeFault : _problem);
+                        CoreLog.WarnOnce("索引重扫后写入失败", _status);
+                        return;
+                    }
+                    /* 重扫这条路径同样不能用"最后一次提交成功"当全部证据：
+                     * 中途丢过条（writer 死过一次、之后被重开救活）时，
+                     * 索引缺的那一截不会自己回来，状态也不能说"已就绪"。 */
+                    if (Volatile.Read(ref _writerDead) == 1 || Interlocked.Read(ref _droppedDocs) > 0)
+                    {
+                        _status = "索引重扫未完成：" + (_writeFault.Length > 0 ? _writeFault : _problem);
+                        CoreLog.WarnOnce("索引重扫有丢条", _status);
+                        return;
+                    }
                     Volatile.Write(ref _ready, 1);
                     SetStatusFromCounts("索引已就绪");
                 }
@@ -2531,8 +2894,9 @@ internal static class QbarIndex
         {
             if (!TantivyApi.IsAvailable) return 0;
 
-            string dir = Path.Combine(Path.GetTempPath(), "inputplus-qbar-idx-" + Guid.NewGuid().ToString("N"));
+            string dir = Path.Combine(Path.GetTempPath(), FixtureDirPrefix + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
+            lock (_fixtureDirs) _fixtureDirs.Add(dir);
 
             lock (WriteGate)
             {
@@ -2600,6 +2964,77 @@ internal static class QbarIndex
         }
     }
 
+    /// <summary>
+    /// 这个路径是不是<b>我们自己建</b>的夹具索引目录。
+    ///
+    /// 单独抽成纯函数是因为清理动作**会删目录树**：判据错一次的后果不是"少删一个"，
+    /// 而是"删掉别人的目录"。所以判据要能被断言钉住（见 `SelfTest.QbarIndex`），
+    /// 而不是散落在 `if (dir.StartsWith(...))` 里靠肉眼保证。
+    ///
+    /// 只认**最后一段目录名**的前缀，不做任何路径规范化/去尾斜杠的宽容处理：
+    /// 传进来的是 `Path.Combine` 出来的目录路径，带尾斜杠就说明调用方拿错了东西。
+    /// </summary>
+    internal static bool IsFixtureDir(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        string name = Path.GetFileName(path);
+        if (name.Length <= FixtureDirPrefix.Length) return false;
+        return name.StartsWith(FixtureDirPrefix, StringComparison.Ordinal);
+    }
+
+    /// <summary>自检夹具索引还留着几个临时目录（收尾前后各读一次就能证明没漏）。</summary>
+    internal static int FixtureDirCountForTest
+    {
+        get { lock (_fixtureDirs) return _fixtureDirs.Count; }
+    }
+
+    /// <summary>
+    /// 删掉本轮自检开过的夹具索引目录，返回真正删掉的个数。
+    ///
+    /// 由 `SelfTest.Run` 在写报告**之前**调一次。为什么是"本轮记过账的那些"而不是
+    /// 去 `%TEMP%` 里按前缀扫：扫前缀会把**另一个正在跑的自检进程**的目录一起删掉
+    /// （两个进程同时自检时真的会发生，那时对方正拿着 writer 在写），
+    /// 而名单里的每一个都是本进程自己建的、此刻必然没有别的进程在用。
+    ///
+    /// 还开着的那个要先 <see cref="TantivyApi.Close"/>：Windows 上段文件被 writer 持有，
+    /// 直接删会留下半个目录（这比不删更糟，下次 `OpenEx` 会读到残缺索引）。
+    /// 删失败只记日志不抛：收尾清理不该把一次本来全绿的自检变成崩溃。
+    /// </summary>
+    internal static int CleanupFixtureDirsForTest()
+    {
+        string[] dirs;
+        lock (_fixtureDirs)
+        {
+            if (_fixtureDirs.Count == 0) return 0;
+            dirs = _fixtureDirs.ToArray();
+            _fixtureDirs.Clear();
+        }
+
+        int deleted = 0;
+        foreach (string dir in dirs)
+        {
+            /* 名单也可能被污染（比如将来有人往里塞了别的路径）：再判一次前缀。 */
+            if (!IsFixtureDir(dir)) continue;
+            try
+            {
+                if (string.Equals(TantivyApi.CurrentDir, dir, StringComparison.OrdinalIgnoreCase))
+                {
+                    lock (WriteGate) { TantivyApi.Close(); }
+                }
+                if (Directory.Exists(dir))
+                {
+                    Directory.Delete(dir, recursive: true);
+                    deleted++;
+                }
+            }
+            catch (Exception ex)
+            {
+                CoreLog.Swallow(ex, "删除夹具索引目录");
+            }
+        }
+        return deleted;
+    }
+
     /// <summary>自检专用：直接喂一个 watcher 批次给写入路径（不依赖真实文件系统事件）。</summary>
     internal static void OnWatcherBatchForTest(WatcherBatch batch) => OnWatcherBatch(batch);
 
@@ -2623,6 +3058,16 @@ internal static class QbarIndex
              * 上一轮留下的 doneGeneration，于是第一拍就判"建完了"。 */
             Interlocked.Exchange(ref _doneGeneration, 0);
             Interlocked.Exchange(ref _forceRebuild, 0);
+            /* 2026-12-11：writer 死亡标记与连续失败计数也归零，否则一条把 _writerDead
+             * 立起来的自检会把它后面的"收尾不许写 Done"断言连带染红/染绿。 */
+            Interlocked.Exchange(ref _writerDead, 0);
+            Interlocked.Exchange(ref _writeFailStreak, 0);
+            Interlocked.Exchange(ref _droppedDocs, 0);
+            _writeFault = "";
+            Interlocked.Exchange(ref _roundDirs, 0);
+            Interlocked.Exchange(ref _roundFiles, 0);
+            Volatile.Write(ref _scanCapped, 0);
+            Volatile.Write(ref _lastWriteOkMs, Environment.TickCount64);
             /* ★ NEW-01（v1.7.98）：这里以前还要清进程级的 _scanCancelled。
              * 现在取消标志改成每轮一个 ScanCancelFlag 对象，自检之间不存在共享状态，
              * 也就没有什么脏标记需要清 —— 反而是"在这里清上一轮的标志"这件事本身
@@ -2814,7 +3259,42 @@ internal static class QbarIndex
         return true;
     }
 
-    private static void TryClearIndex() => TryClearIndex(IndexDir);
+    private static bool TryClearIndex() => TryClearIndex(IndexDir);
+
+    /// <summary>
+    /// 索引目录里还有没有**索引本体**（段文件或 meta.json）。
+    ///
+    /// 为什么不看整个目录空不空：`state.json` / `dirstamps.json` 也住在同一个目录里，
+    /// 它们在"清空索引"之后本来就该继续存在（前者马上要被重写，后者是快照）。
+    /// 判据只认 tantivy 的产物 —— 少认一个都等于把"没清干净"当成"清干净了"。
+    /// </summary>
+    internal static bool HasIndexArtifacts(string dir)
+    {
+        try
+        {
+            if (!Directory.Exists(dir)) return false;
+            if (File.Exists(Path.Combine(dir, "meta.json"))) return true;
+            foreach (string file in Directory.EnumerateFiles(dir))
+            {
+                string ext = Path.GetExtension(file);
+                if (ext.Equals(".store", StringComparison.OrdinalIgnoreCase)
+                    || ext.Equals(".idx", StringComparison.OrdinalIgnoreCase)
+                    || ext.Equals(".term", StringComparison.OrdinalIgnoreCase)
+                    || ext.Equals(".pos", StringComparison.OrdinalIgnoreCase)
+                    || ext.Equals(".fast", StringComparison.OrdinalIgnoreCase)
+                    || ext.Equals(".fieldnorm", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            /* 连枚举都失败（目录被拒访问）→ 当成"没清干净"。这里不能乐观：
+             * 乐观的后果是在一份读不清的目录上继续重建。 */
+            CoreLog.Swallow(ex, "检查索引残留");
+            return true;
+        }
+        return false;
+    }
 
     /// <summary>
     /// 清空索引目录（删掉所有段文件与子目录）。
@@ -2832,23 +3312,33 @@ internal static class QbarIndex
     /// 调用方都**没有**已经持有 WriteGate（Worker :618 与 OpenIndexWithRecovery），
     /// 所以这里直接加锁不会重入。
     /// </summary>
-    private static void TryClearIndex(string dir)
+    /// ★ 2026-12-11（真机故障注入）：这段以前是"尽力而为且静默" —— 逐个 `File.Delete`、
+    /// 每个都 `catch { }`、最后**不检查到底删掉了没有**。于是"一次提交失败之后用户点
+    /// 「重建索引」"会安静地失败：段文件删不掉（映射没释放 / 杀软捏着），重建落在一份
+    /// 半删目录上跑完，实测产出 **4,802 条**（同一台机器正常是 171,352 条）的索引，
+    /// 并且照常写 `Done=true`、状态页写"索引已就绪"。
+    ///
+    /// 清空是"重建"的前提。前提不成立就必须让这一轮**失败**，而不是产出一份假索引 ——
+    /// 所以这里改成返回"确实清干净了没有"，调用方据此决定要不要往下走。
+    /// </summary>
+    private static bool TryClearIndex(string dir)
     {
         lock (WriteGate)
         {
             try
             {
-                if (!Directory.Exists(dir)) { Directory.CreateDirectory(dir); return; }
+                if (!Directory.Exists(dir)) { Directory.CreateDirectory(dir); return true; }
                 foreach (string file in Directory.EnumerateFiles(dir))
                 {
-                    try { File.Delete(file); } catch { }
+                    try { File.Delete(file); } catch (Exception ex) { CoreLog.Swallow(ex, "删除索引文件"); }
                 }
                 foreach (string sub in Directory.EnumerateDirectories(dir))
                 {
-                    try { Directory.Delete(sub, true); } catch { }
+                    try { Directory.Delete(sub, true); } catch (Exception ex) { CoreLog.Swallow(ex, "删除索引子目录"); }
                 }
+                return !HasIndexArtifacts(dir);
             }
-            catch (Exception ex) { CoreLog.Swallow(ex, "清空索引目录"); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "清空索引目录"); return false; }
         }
     }
 

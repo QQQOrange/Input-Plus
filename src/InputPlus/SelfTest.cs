@@ -229,6 +229,22 @@ public static partial class SelfTest
                 : $"[观测] 真实系统剪贴板在自检期间变了（多半是外部进程，不是自检）：{detail}");
         }
 
+        /* 夹具索引的临时目录要清（2026-12-11）。
+         *
+         * `PublishForTest` 每建一次夹具索引就在 %TEMP% 里开一个新目录（必须新，
+         * 复用名字会撞上一轮没放干净的句柄），但以前**没人删**：本机实测攒下
+         * 2,484 个、309 MB 的空壳索引。放在写报告之前，是因为报告本身也要落盘，
+         * 而这一步只该动 %TEMP%；失败只记一行，不把全绿的自检变成崩溃。 */
+        try
+        {
+            int swept = Core.Qbar.QbarIndex.CleanupFixtureDirsForTest();
+            if (swept > 0) Log.AppendLine($"[观测] 已清理本轮夹具索引临时目录 {swept} 个");
+        }
+        catch (Exception ex)
+        {
+            Log.AppendLine("[观测] 清理夹具索引临时目录失败：" + ex.Message);
+        }
+
         Log.AppendLine();
         if (SubsetMode)
             Log.AppendLine($"（子集模式 --only={_only}：执行 {_ran} 个用例方法，跳过其余）");
@@ -511,6 +527,10 @@ public static partial class SelfTest
         T(nameof(TestQbarIndexQuery), TestQbarIndexQuery);
         T(nameof(TestQbarIndexLifecycle), TestQbarIndexLifecycle);
 
+        Section("告警节流与失败收尾");
+        /* 2026-12-11：告警节流 + "写入失败之后怎么收尾"（实测那条刷了 6458 次的日志）。 */
+        T(nameof(TestLogThrottle), TestLogThrottle);
+
         Section("轨迹校正");
         T(nameof(TestGestureCanonical), TestGestureCanonical);
 
@@ -666,6 +686,8 @@ public static partial class SelfTest
         T(nameof(TestQbarSnippetInlineExpand), TestQbarSnippetInlineExpand);
         T(nameof(TestQbarSnippetEngineYield), TestQbarSnippetEngineYield);
         T(nameof(TestQbarSnippetImeSeparator), TestQbarSnippetImeSeparator);
+        /* 2026-12-11：钩子在宿主进程时，闸门要靠 SNIPSCOPE 命令递过去（真正的根因）。 */
+        T(nameof(TestQbarSnippetHostScopeBridge), TestQbarSnippetHostScopeBridge);
 
         Section("启动密码");
         T(nameof(TestStartupPassword), TestStartupPassword);

@@ -144,7 +144,9 @@ public static class SecureFile
         }
         catch (Exception ex)
         {
-            CoreLog.Warn($"加密日志 {Path.GetFileName(path)} 失败：{ex.Message}");
+            /* 节流：主进程与 --hookhost 宿主会写同一个日志文件，冲突时这里会被
+             * 反复调到（The process cannot access the file ...），别让它互刷。 */
+            CoreLog.WarnOnce("加密日志写入失败", $"加密日志 {Path.GetFileName(path)} 失败：{ex.Message}");
             return false;
         }
     }

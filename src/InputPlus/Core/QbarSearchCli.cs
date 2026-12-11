@@ -143,10 +143,96 @@ internal static class QbarSearchCli
     /// --index-status：文件索引的体检。条数、体积、构建进度、最近一次提交、watcher 状态、
     /// 查询 p50/p95，一次说清 —— 排查"为什么搜索是空的 / 为什么刚建的文件搜不到"时的第一条命令。
     /// </summary>
+    /// <summary>
+    /// 体检命令的硬时钟（毫秒，从进入命令算起）。
+    ///
+    /// 为什么要有一道：2026-12-11 的真机故障注入里，索引目录在**打开之后**被拒写，
+    /// 原生 commit 在 Rust 侧挂着不返回，主线程随后调 native `Stats()` 就再也走不到
+    /// 写报告那一行 —— 进程跑了 8 分半、CPU 恒为 0、`clp-index-status.txt` 从没更新、
+    /// 退出码永远不出现。**一个用来排障的命令卡死，比报错更糟：用户手上唯一的证据没了。**
+    ///
+    /// 360 秒的依据：`EnsureIndex` 自己封顶 300s（首次全量重建实测 66s，慢机器上更久），
+    /// 再加 `Stats()` / 20 轮查询所需的余量。正常路径永远用不到它。
+    /// </summary>
+    private const int IndexStatusBudgetMs = 360_000;
+
     public static int RunIndexStatus(string[]? args = null)
     {
         try { Console.OutputEncoding = Encoding.UTF8; } catch (IOException) { }
 
+        /* 真正干活的放后台线程，主线程只当"到点交卷"的裁判。
+         * 为什么必须是另一个线程而不是 Task.Wait：卡住的那次是**原生**调用，
+         * 它不会响应取消，只能靠主线程放手走人（后台线程不阻止进程退出）。 */
+        int rc = 2;
+        var finished = new ManualResetEventSlim(false);
+        var worker = new Thread(() =>
+        {
+            try { rc = RunIndexStatusCore(args); }
+            catch (Exception ex)
+            {
+                Write("clp-index-status.txt", "索引体检抛出异常：\n" + ex);
+                rc = 2;
+            }
+            finally { finished.Set(); }
+        })
+        { IsBackground = true, Name = "index-status" };
+
+        var clock = Stopwatch.StartNew();
+        worker.Start();
+
+        if (finished.Wait(IndexStatusBudgetMs))
+        {
+            clock.Stop();
+            return rc;
+        }
+
+        /* 到点了还没回来：把**托管侧一定能确定**的那部分交出去，再说清为什么停了。 */
+        clock.Stop();
+        Write("clp-index-status.txt",
+            DegradedIndexReport(clock.ElapsedMilliseconds) + "\n"
+            + "退出码 2 = 本次体检未能完成（不是\"索引有问题\"的判定，是\"没能读到\"）。\n");
+        return 2;
+    }
+
+    /// <summary>
+    /// 交不出完整报告时的降级版：只用**托管侧**的字段，一次原生调用都不做。
+    ///
+    /// 这些字段全是 `volatile` / `Interlocked` 读，即使原生层卡死也读得到 ——
+    /// 它们恰好就是判断"卡在哪一步"最需要的几个（状态、问题、是否在建、条数）。
+    /// </summary>
+    private static string DegradedIndexReport(long elapsedMs)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("=== 文件索引状态（进程内 tantivy）· 降级报告 ===");
+        sb.AppendLine("时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+        sb.AppendLine("原生库: " + TantivyApi.StatusText);
+        sb.AppendLine("索引目录: " + QbarIndex.IndexDir);
+        sb.AppendLine("状态: " + QbarIndex.Status);
+        if (QbarIndex.Problem.Length > 0) sb.AppendLine("问题: " + QbarIndex.Problem);
+        if (QbarIndex.RecoveryNote.Length > 0) sb.AppendLine("问题: " + QbarIndex.RecoveryNote);
+        if (QbarIndex.DroppedDocs > 0 || QbarIndex.WriteFaultNote.Length > 0)
+            sb.AppendLine("写入异常: " + (QbarIndex.DroppedDocs > 0
+                ? "本轮丢条 " + QbarIndex.DroppedDocs.ToString("N0") + " 条"
+                : "本轮未丢条")
+                + (QbarIndex.WriteFaultNote.Length > 0 ? " · 首次失败：" + QbarIndex.WriteFaultNote : ""));
+        sb.AppendLine("正在建立: " + QbarIndex.Building);
+        sb.AppendLine("就绪: " + QbarIndex.Ready);
+        sb.AppendLine("文件 / 目录（托管计数）: " + QbarIndex.FileCount + " / " + QbarIndex.DirCount);
+        sb.AppendLine("watcher: " + QbarIndex.WatcherStatus);
+        sb.AppendLine("目录快照: " + QbarIndex.StampStatus);
+        sb.AppendLine();
+        sb.AppendLine("体检在 " + (elapsedMs / 1000) + " 秒内没有完成：原生索引调用没有返回，"
+                    + "上面这些是托管侧能确定的部分。");
+        sb.AppendLine("最常见的两个原因：");
+        sb.AppendLine("  1) 索引目录在打开之后被拒写 / 被杀软隔离 —— commit 会卡在 Rust 侧的文件操作上；");
+        sb.AppendLine("  2) 索引所在磁盘被拔出或进入睡眠，写句柄一直等不回来。");
+        sb.AppendLine("可以试：关掉占用该目录的程序，然后 InputPlus.exe --index-status --rebuild。");
+        return sb.ToString();
+    }
+
+    /// <summary>体检的正文（原 <c>RunIndexStatus</c> 全部逻辑）。</summary>
+    private static int RunIndexStatusCore(string[]? args)
+    {
         bool rebuild = args != null && args.Any(a => a.Equals("--rebuild", StringComparison.OrdinalIgnoreCase));
 
         if (rebuild) QbarIndex.RequestRebuild();
@@ -163,6 +249,13 @@ internal static class QbarSearchCli
         /* 自愈过的话必须单独说一句：否则用户看到的是"索引已就绪"，而索引其实是空的
          * （正在重建）—— 那会被当成"搜索功能坏了"。 */
         if (QbarIndex.RecoveryNote.Length > 0) sb.AppendLine("问题: " + QbarIndex.RecoveryNote);
+        /* 本轮丢过条就单列一行：`问题` 会被后来成功的 commit 清空，
+         * 而"这一轮少了一截"是**不可逆**的事实，必须在报告里留到进程结束。 */
+        if (QbarIndex.DroppedDocs > 0 || QbarIndex.WriteFaultNote.Length > 0)
+            sb.AppendLine("写入异常: " + (QbarIndex.DroppedDocs > 0
+                ? "本轮丢条 " + QbarIndex.DroppedDocs.ToString("N0") + " 条"
+                : "本轮未丢条")
+                + (QbarIndex.WriteFaultNote.Length > 0 ? " · 首次失败：" + QbarIndex.WriteFaultNote : ""));
         sb.AppendLine("正在建立: " + QbarIndex.Building);
         sb.AppendLine("根目录: " + (QbarIndex.Roots.Count == 0 ? "（还没算）" : string.Join(" ；", QbarIndex.Roots)));
         sb.AppendLine("等待索引: " + waited + " ms");
@@ -215,7 +308,10 @@ internal static class QbarSearchCli
         }
 
         Write("clp-index-status.txt", sb.ToString());
-        return stats.Ok && stats.Files > 0 ? 0 : 1;
+        /* 退出码必须和状态行一致。真机注入跑出来的现场：状态写着
+         * "索引建立失败：提交索引失败：… 拒绝访问"，而这里只看了 `Files > 0` 就回 0 ——
+         * 脚本/CI 会当成成功，用户也会当成"体检通过"。带 `Problem` 一起判。 */
+        return stats.Ok && stats.Files > 0 && QbarIndex.Problem.Length == 0 ? 0 : 1;
     }
 
     /// <summary>

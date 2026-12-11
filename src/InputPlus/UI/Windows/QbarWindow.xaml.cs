@@ -364,6 +364,43 @@ public partial class QbarWindow : Window, IComponentConnector
 	internal const int SnippetImeCommitWindowMs = 600;
 
 	/// <summary>
+	/// 这一次 TextInput 之前，输入法是不是**真的**在组字（`CompositionText` 非空）。
+	///
+	/// ★ 2026-12-11：`OnCompositionEnd` 挂的是 `TextCompositionManager` 的
+	/// PreviewTextInput —— 而 WPF 对**普通键盘输入**也会派发这一串 Start/Update/TextInput
+	/// 事件（只是 `CompositionText` 一直是空的）。于是"组字结束"这个语义根本不存在：
+	/// 每敲一个字都会被当成一次"提交"，`_snippetImeCommitAtMs` 被刷新成"刚刚"，
+	/// 后续 600ms 内所有 `TextChanged` 都按"有分隔符"判。
+	///
+	/// 现场（1.9.0，英文模式逐字输入 `;zzqd`）：
+	/// <code>
+	/// 13:49:09.025 文本=[;]     待分隔符=1     ← 第一个字就"有分隔符"了
+	/// 13:49:09.245 文本=[;zzqd] 待分隔符=1 命中=;zzqd   → 立刻展开
+	/// 13:49:09.602 [Qbar按键] 空格 … 文本=[SANDBOX-OK]  ← 用户按的空格多出来了
+	/// </code>
+	/// 后果三条，用户都能感知：**没按空格就展开**（违背 `ExpandOnSpace`）、
+	/// 展开后**多一个空格**、以及再想接着打 `;zzqdx` 时触发词已经被替换掉了。
+	/// </summary>
+	private bool _imeHadComposition;
+
+	/// <summary>
+	/// 这一次 TextInput 算不算"输入法真的提交了一次组字"（纯函数，自检逐格钉住）。
+	///
+	/// 判据刻意保守，两条只要一条成立就算：
+	///   · 之前确实有组字内容（`CompositionText` 非空）—— 中文输入法提交汉字/字母串就是这种；
+	///   · 提交出来的文本长度 ≥ 2 —— 一次按键不可能送出两个字，所以只能是输入法提交。
+	///
+	/// 两条都不成立的（普通键盘输入、单字符提交）就是**普通的打字**，不是分隔符：
+	/// 该让它走 `PreviewKeyDown` 那条"按空格才展开"的正路。
+	///
+	/// 为什么容忍"单字符提交被当成普通打字"：那种情况下用户接着按空格，
+	/// <see cref="OnInputKeyDown"/> 会当场按 `separatorPending: true` 再判一次，
+	/// 照样能展开 —— 反过来（把普通打字当成提交）会**没法**补救。
+	/// </summary>
+	internal static bool IsRealImeCommit(bool hadComposition, int committedLength)
+		=> hadComposition || committedLength >= 2;
+
+	/// <summary>
 	/// 一个"事件时刻戳"还在窗口内吗（纯函数，`--selftest` 逐条钉住）。
 	///
 	/// 抽出来是因为这条判据有三个容易写错的边界，而它们全都在**真实输入时序**里
@@ -3094,6 +3131,9 @@ public partial class QbarWindow : Window, IComponentConnector
 		_imeComposing = false;
 		_pendingQueryAfterComposition = false;
 		_snippetImeCommitAtMs = 0;
+		/* 同理：上一局留下"还在组字"的记账（见 _imeHadComposition）会让下一局
+		 * 第一个字符就被当成"输入法提交"，于是刚打完触发词就自己展开。 */
+		_imeHadComposition = false;
 
 		_imeApplied = false;
 		_imeKey = "";
@@ -4233,6 +4273,14 @@ public partial class QbarWindow : Window, IComponentConnector
 			 * 尤其是最后一条 —— 不撤的话用户在搜索框里按的空格会被 iphook 吃掉，
 			 * TextBox 根本收不到，就地展开永远等不到那个分隔符。 */
 			_host.Engine.YieldSnippetToPopup();
+
+			/* ★ 2026-12-11：上面两行只管**本进程**的引擎。钩子在 `--hookhost`
+			 * 宿主里时（非管理员模式的默认形状），宿主那份引擎看不见这里的闸门，
+			 * 会照常回删+注入一遍 —— 用户在搜索框里看到的正文被贴两遍。
+			 * 这条通路把同一个意思递给宿主（见 AppHost.NotifyHostPopupSnippetScope）。 */
+			_host.NotifyHostPopupSnippetScope(true);
+			CoreLog.Info("[片段] Qbar 接管就地展开（本进程闸门开" +
+			             (_host.Engine.HookDelegatedToHost ? "，已通知宿主" : "，钩子在本进程") + "）");
 		}
 		catch (Exception ex) { CoreLog.Swallow(ex, "Qbar 接管片段展开"); }
 	}
@@ -4248,7 +4296,15 @@ public partial class QbarWindow : Window, IComponentConnector
 			return;
 		}
 		_snippetScopeHeld = false;
-		try { SnippetScope.Exit(); }
+		try
+		{
+			SnippetScope.Exit();
+			/* 与 Hold 那一半配对：让宿主引擎重新接管片段（它在自己的进程里
+			 * 也有一个 SnippetScope，靠这条命令进/出）。漏发的兜底在宿主那侧
+			 * （前台连续 3 秒不是本程序就自动收回），见 Core.HookHost。 */
+			_host.NotifyHostPopupSnippetScope(false);
+			CoreLog.Info("[片段] Qbar 交回片段展开（闸门关）");
+		}
 		catch (Exception ex) { CoreLog.Swallow(ex, "Qbar 交回片段展开"); }
 	}
 
@@ -4382,6 +4438,9 @@ public partial class QbarWindow : Window, IComponentConnector
 		_imeComposing = e.TextComposition.CompositionText.Length > 0;
 		if (_imeComposing)
 		{
+			/* 只有**真的有组字内容**才记这一笔：普通键盘输入也会走这条事件，
+			 * 但它的 CompositionText 一直是空的（见 _imeHadComposition 的说明）。 */
+			_imeHadComposition = true;
 			_pendingQueryAfterComposition = true;
 		}
 	}
@@ -4393,8 +4452,22 @@ public partial class QbarWindow : Window, IComponentConnector
 		/* ★ 2026-12-04 晚（T6）：组字结束 = 用户**提交**了这次输入，这是全角触发符那条路
 		 * 唯一不依赖按键事件的信号（见 `_snippetImeCommitAtMs`）。
 		 * 记下来之后，紧跟着的那一次 TextChanged 无论落在哪个优先级上，都能按
-		 * "有分隔符"再判一次 —— 而以前这里要靠 `PreviewKeyDown` 抓到空格，抓不到就全哑。 */
-		_snippetImeCommitAtMs = Environment.TickCount64;
+		 * "有分隔符"再判一次 —— 而以前这里要靠 `PreviewKeyDown` 抓到空格，抓不到就全哑。
+		 *
+		 * ★ 2026-12-11：但**不能无条件记**。这个回调对普通键盘输入也会触发
+		 * （WPF 的 PreviewTextInput），无条件记就等于"每敲一个字都算提交"，
+		 * 别名于是刚打完触发词就自己展开、用户按的那颗空格还会多出来。
+		 * 现在只认真提交：之前有组字内容，或者一次送出两个以上的字。 */
+		bool hadComposition = _imeHadComposition;
+		_imeHadComposition = false;
+		int committedLength = e.TextComposition.Text?.Length ?? 0;
+		bool realCommit = IsRealImeCommit(hadComposition, committedLength);
+		if (realCommit) _snippetImeCommitAtMs = Environment.TickCount64;
+		else if (QbarTextDebugOn)
+		{
+			CoreLog.Info($"[Qbar提交] 不算输入法提交（组字过={hadComposition} 长度={committedLength}）：" +
+			             $"按普通打字处理，等空格再展开 文本=[{Escaped(Input.Text)}]");
+		}
 
 		/* ★ 不再拿 `_pendingQueryAfterComposition` 当闸门。
 		 *
@@ -4407,8 +4480,11 @@ public partial class QbarWindow : Window, IComponentConnector
 		_pendingQueryAfterComposition = false;
 
 		/* separatorPending 直接给 true：组字刚提交，那颗分隔空格**已经被输入法吃掉**，
-		 * 它不会出现在控件里。尾部要真是一条完整触发词才会命中，否则原样放行。 */
-		if (TryExpandSnippetInPlace(separatorPending: true))
+		 * 它不会出现在控件里。尾部要真是一条完整触发词才会命中，否则原样放行。
+		 *
+		 * ★ 2026-12-11：只在**真的提交**时才这么判。普通打字这一格不能进 ——
+		 * 否则触发词刚打完就被换掉、用户按的空格还会多出来（见 _imeHadComposition）。 */
+		if (realCommit && TryExpandSnippetInPlace(separatorPending: true))
 		{
 			return;
 		}

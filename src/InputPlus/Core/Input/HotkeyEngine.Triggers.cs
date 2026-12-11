@@ -692,9 +692,15 @@ public sealed partial class HotkeyEngine
 
         if (SnippetDebugOn)
         {
-            CoreLog.Info($"[片段DBG] vk=0x{vk:X2} mods={SnippetModsText()} " +
+            /* pid + scope 两个字段是 2026-12-11 加的：钩子在宿主进程里时
+             * 同一条日志会由**两个进程**写进同一个 app.log，不给 pid 就分不清
+             * "是谁展开的"；而 scope 直接说明那一刻闸门是开是关 ——
+             * 现场排查"贴了两遍"全靠这两个字段指向。
+             * （`pid` 取一次就够：Environment.ProcessId 是缓存的。） */
+            CoreLog.Info($"[片段DBG] pid={Environment.ProcessId} vk=0x{vk:X2} mods={SnippetModsText()} " +
                          $"buf=[{_snippetBuffer.Snapshot()}] trusted={_snippetBuffer.Trusted} " +
-                         $"cand={list.Count} fg={ForegroundProcess ?? "-"} composing={ImeHasCompositionString()}");
+                         $"cand={list.Count} fg={ForegroundProcess ?? "-"} composing={ImeHasCompositionString()} " +
+                         $"scope={(SnippetScope.ExpandedByPopup ? 1 : 0)}");
         }
 
         /* ③ 输入法组字保护（新增）。

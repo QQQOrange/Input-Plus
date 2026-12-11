@@ -1,3 +1,373 @@
+## v1.9.1 — 别名在 Qbar 里用全角/输入法不展开（第五轮，根因在宿主进程）；控制通道从未启动
+
+用户报的是老问题：Qbar 弹窗里用**全角触发符**、或者**配合输入法**打触发词，别名不展开。
+前四轮（v1.7.88 / v1.7.99 / v1.7.100 / 1.9.0 基线）都在修主进程这一侧的判据，
+这一轮用 1.9.0 真实二进制在沙箱里复现，日志把方向直接翻了过来。
+
+### 根因一：闸门是进程内的，而钩子在另一个进程
+
+`AppHost.StartHookHost` 里 `bool wantRelay = elevated` —— **非管理员**运行时钩子装在
+`--hookhost` 宿主进程里，`HotkeyEngine.ObserveSnippet` 也在宿主里跑。而 Qbar 的
+「片段展开归我」闸门 `SnippetScope` 是**进程内静态量**，宿主看不见。于是两条路同时活着：
+
+```
+13:31:55.820 [片段] 预装吞空格：缓冲区命中 ;zzqd，下一颗空格在原生层吞掉
+13:31:56.239 [注入#1] backspace↓ ×5
+13:31:56.555 [Qbar文本] 文本=[SANDBOX-OK] 待分隔符=1 … 命中=否
+```
+
+宿主把搜索框里的字删了、正文也注入了，Qbar 的就地替换**每次扑空**；再打一轮就是
+`SANDBOX-OKSANDBOX-OK`（正文贴两遍）。
+
+修法：主程序控制管道上新增 `SNIPSCOPE 1/0`，宿主收到后对自己的闸门做同样的进出，
+并**同时**调 `YieldSnippetToPopup()` 撤掉已预装进 iphook 原生表的那颗空格
+（只设闸门挡不住它，那颗空格会被原生层吃掉、连 TextBox 都收不到）。
+
+配套两条兜底，因为 `SNIPSCOPE 0` 是**状态**不是心跳，丢一次就会"关掉 Qbar 之后
+哪儿都不展开别名"，而用户只能重启：
+
+* `HookHost.OrphanScopeExpired`：闸门开着、前台连续 3 秒不是本程序 ⇒ 自动收回；
+* 宿主 READY 时若 Qbar 已接管则补投一条（`--qbar` 启动可能赶在宿主就绪之前）。
+
+### 根因二：宿主的控制通道线程 `new` 出来就没 `Start()`
+
+```csharp
+_ = new Thread(() => { … CAPTURE / ENABLED / SUSPEND / SWALLOW / REHOOK … })
+    { IsBackground = true, Name = "HookHost.Ctl" };   // ← 少了 .Start()
+```
+
+也就是说钩子模式下这些命令**一次都没生效过**，而且不报错、不写日志：
+
+| 命令 | 本意 | 实际（1.9.0 及之前） |
+|---|---|---|
+| `CAPTURE 1/0` | 录键期间宿主停止吞键 | 录 Caps/Tab 仍被吞，录不到 |
+| `ENABLED 0` | 托盘"暂停" | 暂停后宿主照常吞键、照常触发 |
+| `SUSPEND` | 录制中挂起引擎 | 无效 |
+| `SWALLOW 0/1` | 钩子失效时先放行按键 | 无效 |
+| `REHOOK` | 宿主重装被摘掉的钩子 | 无效（日志说"让宿主重装"，宿主没动） |
+
+现场证据：主进程发出 `SNIPSCOPE 1` 之后，管道服务端连"已连上"都没有 —— 客户端没人 `Connect`。
+
+### 根因三：`OnCompositionEnd` 不是"输入法提交"
+
+WPF 对**普通键盘输入**也派发 `PreviewTextInputStart/Update/TextInput`，只是
+`CompositionText` 为空。而 T6 那轮把 `OnCompositionEnd` 当成"用户提交了组字"，无条件刷新
+600ms 提交窗口并当场展开 —— "提交"于是退化成"刚敲了一个字"：
+
+```
+13:49:09.025 文本=[;]     待分隔符=1     ← 第一个字就"有分隔符"
+13:49:09.245 文本=[;zzqd] 待分隔符=1 命中=;zzqd  ← 还没按空格就展开
+13:49:09.602 [Qbar按键] 空格 … 文本=[SANDBOX-OK]  ← 用户按的空格多出来
+```
+
+三条用户能直接感知的后果：**没按空格就展开**（违背 `ExpandOnSpace`）、展开后**多一个空格**、
+想接着打 `;zzqdx` 时触发词已经被换掉。
+
+修法：纯函数 `QbarWindow.IsRealImeCommit(hadComposition, committedLength)` ——
+只有"之前真有组字内容"或"这次送出 ≥2 个字"才算输入法提交；普通打字走回"按空格才展开"的正路
+（空格键本身会把这一颗吞掉，屏幕上不会多出来）。
+
+### 验证
+
+* `--selftest --only=QbarSnippet`：**100 项全过**（原 96 项 + 新增 16 条宿主闸门钉子 +
+  4 条 `IsRealImeCommit` 钉子）；
+* 沙箱端到端（新二进制，三轮 + 收起面板）：
+
+```
+宿主让开(SNIPSCOPE 1): True        宿主收回(SNIPSCOPE 0): True
+宿主抢跑(预装吞空格): False  ← 修复前 True
+宿主回删(backspace↓): False  ← 修复前 True
+Qbar 就地展开次数: 3（三轮各一次，没有贴两遍）
+```
+
+* 详细根因、日志与未覆盖项见 `docs/fix-qbar-snippet-host-scope-2026-12-11.md`。
+
+> 仍待人工验收：真实中文输入法**组字提交**那条路（沙箱送不了 TSF 组字）；
+> 以及 `CAPTURE` / `ENABLED` / `REHOOK` 首次真正通到宿主之后的行为
+> （录 Caps 能不能录到、托盘暂停是否真的停）。
+
+### 顺带修掉：索引写入失败会把自己记成"一切正常"，还把日志刷爆
+
+这一轮排查时用 `--export-log` 把沙箱的加密日志解成明文，数出来的结果比 bug 本身更难看：
+
+```
+总行数 6578
+ 6458  写入索引失败：写入文档失败：An error occurred in a thread:
+       'An index writer was killed.. A worker thread encountered an error (io::Error …) or panicked.'
+```
+
+**98.2% 的日志是同一句话。** `app.log` 1.96 MB，贴着 `CoreLog.MaxBytes = 2MB` 的轮转线，
+而轮转是 `File.Delete` —— 它会在用户报"搜索坏了"、最需要那份日志的时候，**把真正的历史日志删掉**。
+
+三个问题叠在一起：
+
+1. `QbarIndex.FlushBatch` 写失败时是**裸 `Warn`**（失败可预期、但每批都会重来），
+   而 `CoreLog` 当时只有 `Swallow(Exception)` 带 60 秒节流，字符串告警没有出口；
+2. 失败后不清 `_ready`，`--index-status` 继续报"N 个文件、建于 …"——**状态页说谎**；
+3. 更糟的是收尾那一处照样写 `Done=true` 的 state.json。writer 死了那次扫描一条都没落进索引，
+   这个完成标记却告诉下一次启动"这棵子树建完了、别扫了"，**索引永久空着**，
+   用户唯一的自救是手动点「重建索引」。
+
+修法三处，判据都收在纯函数里：
+
+```csharp
+// ① 节流出口（CoreLog），与 Swallow 同语义：同一场景 60 秒一条
+CoreLog.WarnOnce("索引写入失败", _problem);
+
+// ② 判死：连续失败 3 批，或 writer 已被显式关闭（CurrentDir 变空）
+internal static bool WriterDeadOnFailure(int consecutiveFailures, bool writerClosed)
+    => writerClosed || consecutiveFailures >= WriteFailureStreakForDead;
+
+// ③ 收尾：这一轮没建成就绝不写 Done=true，也不写目录快照（快照留着同样会让下次跳过补扫）
+internal static bool RoundIncomplete(bool lastFlushOk, int consecutiveFailures, bool writerClosed)
+    => !lastFlushOk || WriterDeadOnFailure(consecutiveFailures, writerClosed);
+```
+
+> **这段我第一版写错了，得记下来**：最初的判据是"`TantivyApi.CurrentDir` 变空 = writer 死了"。
+> 查 `TantivyApi.AddDocsBinary`（`TantivyApi.cs:296-300`）才发现 —— 它失败时**只 `return -1`，
+> 不调 `Close()`**，而 `CurrentDir` 只在 `OpenEx` / `Close()` 里清空。所以 Rust 侧 writer
+> 被杀之后 `CurrentDir` 一直是满的，那条判死**在真实现场永远不触发**，整条修复等于只做了日志节流。
+> 现在主判据是"连续失败批数"，`CurrentDir` 只留作"确定死了"的快路径。
+
+正文索引 `ContentIndex` 有同一处毛病（写失败后仍 `WriteState(done:true)` + `_ready=1`），一起修了：
+新增本轮的 `writeFailed` 判据，失败时状态写「失败」、`ready` 保持 0。
+
+节流同时铺到另外四个会重复告警的点：输入法静默期拦注入、建议热键被占用、
+加密日志多进程并发写、索引提交/删除/重扫失败。
+
+**故意没做**：写入失败后提前终止本轮扫描。那要把"取消"信号穿过 worker 的
+`IsRoundStale` / `RecordScanRootResult` 那一套记账，风险远大于收益 ——
+日志已经压到 1 条/分钟，状态页也不再撒谎，剩下那点空转是有限且可见的。
+
+验收：
+
+```
+--selftest --only=LogThrottle:  22 条钉子全过（WarnOnceDue 五边界 + WarnOnce 只写一条
+                                + 判死规则五例 + 收尾判定四例）
+--selftest（全量）:             8729 通过 / 0 失败 / 1 按设计跳过
+```
+
+> 审查全文（含 P0–P2 分级与"已核实不是问题"那张表）见 `docs/OPTIMIZATION-REVIEW-2026-12-11.md`。
+
+### 真机故障注入：同一台机器上又查出两处（比上面那条更值得修）
+
+前面三处都靠读代码推断。2026-12-11 以管理员权限在**隔离数据目录**（`INPUTPLUS_DATA` 指到
+`%TEMP%`）里跑了真实的端到端注入，不再碰用户现成的索引。基线先立住：
+
+```
+--index-status（隔离目录，首次全量建）
+  66 秒 · 307,189 条 · 170,506 文件 / 136,683 目录 · 106.0 MB · 段数 116
+  枚举 3019 ms · 写索引 6836 ms · watcher 6 个根全部实时 · 查询 p50 6.3 ms / p95 21.6 ms
+  日志：1 条记录
+```
+
+然后在**写入阶段**注入（`icacls <索引目录> /deny <用户>:(OI)(CI)(WD,AD)`，等价于"杀软把目录捏住"
+或"盘变只读"），查出两件事：
+
+#### ① 收尾把 `Flush(force: true)` 的返回值**丢掉了**
+
+```csharp
+Flush(force: true);          // ← 返回值没人接
+… 后面照样写 Done = true 的 state.json
+```
+
+`CommitLocked` 失败时会把这一批的条数**原样加回 pending**（不丢数据，但也没落盘）。
+所以"停在最后一万条上"的现场 —— 进程被更新程序杀掉、杀软正好捏住 `.store` 那一秒 ——
+索引缺一截，`Done=true` 却照写。下一次启动读到它就再也不补扫，**和 writer 中途死掉是同一个结局，
+只是从另一扇门进去**。这条路不需要任何罕见竞态，一次瞬时占用就够。
+
+修法就是别丢返回值，并把它并入收尾判据（`RoundIncomplete`）。
+
+同一处野路子还有第二份：`MarkDirtyAndRescan` 里 `Flush(force: true)` 之后**无条件**
+`Volatile.Write(ref _ready, 1)` + "索引已就绪"。那条改的是"不动 ready、但别再说就绪" ——
+增量重扫失败时索引里的旧内容仍然可搜，把 `ready` 打掉会把"落后一点"升级成"完全搜不到"。
+
+#### ② `--index-status` 在这个现场会**永久挂住**
+
+注入之后那个进程跑了 **8 分半**：CPU 恒定 54.03 秒不再增长、13 个线程、`clp-index-status.txt`
+从没更新、退出码永远不出现。删掉 ACL 也不再恢复。
+
+链条是：索引目录在**打开之后**被拒写 → 原生 `commit` 卡在 Rust 侧的文件操作上不返回 →
+`EnsureIndex` 那 300 秒上限到点后主线程去调 native `Stats()` → 跟着卡死 → 写报告那一行永远到不了。
+
+**一个用来排障的命令卡死，比报错更糟：用户手上唯一的证据没了。** 所以给 `--index-status`
+加了一道 360 秒硬时钟（`IndexStatusBudgetMs`）：正文跑在后台线程，到点就把**托管侧一定读得到**的
+那部分交出去 —— 状态 / 问题 / 是否在建 / 条数 / watcher / 快照，外加一句"原生调用没返回，
+最常见原因是目录被拒写或被隔离" —— 并以退出码 2 结束。
+
+#### ③ `_writerDead` 立起来了，**却没有任何人读它**（上一轮我自己留的洞）
+
+上面①的修法是"把 writer 死亡这件事记下来，收尾就不许写 Done=true"。当时立了一个
+`_writerDead` 标志，注释里写着"收尾处据此拒绝写 Done=true"。**收尾那一处并没有读它** ——
+它读的是 `TantivyApi.CurrentDir.Length == 0`（另一个信号）。
+
+真机日志把这个现场留得很完整（`ip-fault-run2`，隔离目录 + 目录拒写）：
+
+```
+15:29:56 [WARN] 写入索引失败：写入文档失败：… An index writer was killed.
+15:30:35 [WARN] 提交索引失败：commit 失败：PermissionDenied … "拒绝访问。"
+15:30:47       收尾：Flush(force:true) 成功 → 连续失败计数被清零 → 判定"建完了"
+```
+
+那一轮的 `state.json` 是 `Done: true`、`Completed: ["C:\\","D:\\"]`，而盘上只有
+**127,873 条**（应有 307,200 条）。收尾看到的是"最后一批成功、通道现在活着"，
+这一轮实际丢了 58% 的文档。
+
+根因是判据用了一个**连续**计数（成功一批就清零）去回答一个**单调**问题
+（"这一轮有没有丢过东西"）。修法是把两个单调量补进来：
+
+```csharp
+internal static bool RoundIncomplete(bool lastFlushOk, int consecutiveFailures, bool writerClosed,
+                                     bool writerDead, long droppedDocs)
+    => !lastFlushOk || writerDead || droppedDocs > 0
+       || WriterDeadOnFailure(consecutiveFailures, writerClosed);
+```
+
+配套三处，缺一处这条修复就还是"只给测试看"：
+
+| 配套 | 为什么缺不得 |
+|---|---|
+| `_droppedDocs` 单调计数（整批拒收 + 短收都记） | `_writeFailStreak` 会被任意一次成功清零，丢掉的条数不会 |
+| `_writeFault` 整轮留痕 | `_problem` 在 commit 成功时会被清空，那时状态行会只剩一句"索引建立失败：" |
+| 停扫宽限 `WriterDeadGraceMs = 10s` | 判死即停会把"能搜到十二万条"换成"一条都没有"；真实现场是**时好时坏**（同一轮 280 批被拒、仍有 129,853 条落盘） |
+
+还有一处可用性倒退，我自己改出来又改回去了：判死时清 `_ready` 的本意是"别让状态页谎报
+一切正常"，但那会让"缺一截"直接掉到"什么都搜不到"。现在收尾按真实条数
+`RefreshCounters(commit: false)` 把 `ready` 恢复回来 —— 状态行已经说了"建立失败 + 丢条 N"，
+谎报问题解决了，不该再拿可用性去换。
+
+#### ④ 同条件 A/B：旧版会说"已就绪"，新版说实话
+
+同一分钟、同一台机器、同样的隔离目录，只换二进制：
+
+| | 1.9.0（旧） | 本轮修复后 |
+|---|---|---|
+| 状态行 | `索引已就绪：82,850 个文件、47,003 个目录` | `索引建立中断：… An index writer was killed` |
+| 文档 | 129,853（应有 ~307,000） | 75,620，并单列`写入异常: 本轮丢条 67,287 条` |
+| 完成标记 | `Done: true`、`Completed: ["C:\\","D:\\"]` | **未写**（下次启动重扫） |
+| 退出码 | 0 | 1 |
+| 日志 | `writer was killed` **280 次**（WarnOnce 节流后仍这么多） | 同样原因，只是不再埋着 |
+
+注意左边那一行：**旧版跑到 42% 就收工，还告诉调用方"已就绪"**。这正是要修的东西 ——
+不是"重建慢"，是"残缺的索引被登记成了完整的"。
+
+#### ⑤ 顺带修掉一处混算的配额（会让枚举静默截断）
+
+```csharp
+if (Interlocked.Read(ref _dirs) + dirs >= MaxDirs) continue;    // 旧
+if (Interlocked.Increment(ref _roundDirs) > MaxDirs) { … }      // 新
+```
+
+`_dirs` 是"**索引里现在有多少个目录**"（`RefreshCounters` 每次 commit 后从原生 `Stats()` 刷回来），
+`dirs` 是"**这一根扫到了多少个目录**"。两个口径不同的量相加去比 `MaxDirs`，两种读法都错：
+
+· 扫描中 `_dirs` 一路涨 → 判据实际等于"2 × 已扫目录数"，上限在扫到十万个目录时就被用光；
+· 整根重扫 / 增量重扫时 `_dirs` 是上一轮的存量 → 配额凭空少掉十几万。
+
+两种都会让枚举**静默**停在一个随机目录上，后面的整棵子树连文件带目录一起消失。
+现场证据：同一条命令跑两轮，一轮的快照里有 146,381 个目录、另一轮只有 119,841 个，
+且后者是前者的**真子集** —— 少的 26,540 个非空目录不是"新建的"，是被跳过的。
+
+配额本身（防跑飞）是对的，现在只看本轮计数，并且撞上限时
+`--index-status` 会明说"索引已达上限、索引不全"，不再假装完整。
+
+#### ⑥ 没有解决的：writer 为什么会被 kill
+
+到这一步必须说清楚**边界**：上面修的是"后果"，不是"原因"。writer 被 kill 的触发条件
+在这台机器上仍然存在，而且不是测试环境特有 —— 用户正在运行的实例
+（`D:\software\myself\InputPlus Data`，v1.9.0）当天日志里就有：
+
+```
+13:21:18 [WARN] 提交索引失败：commit 失败：PermissionDenied … "拒绝访问。"
+13:56:24 [WARN] 增量写入失败：… An index writer was killed.
+```
+
+`PermissionDenied` + `An index writer was killed` 是同一个链子的两端：段文件在被写入的
+那一瞬间被别的进程捏住（实时扫描 / 同步盘 / 备份工具），Rust 侧 writer 线程随之死亡。
+下一步该做的是"写索引时对段文件加占用退避重试"，那是**另一个改动**，本轮不夹带。
+
+#### ⑦ 自检每跑一次，往 `%TEMP%` 里漏一个索引目录
+
+收尾清理测试残留时发现的，顺手量了一下：`%TEMP%\inputplus-qbar-idx-*` 有 **2,484 个、309 MB**。
+
+`PublishForTest` 每次都给夹具索引开一个**新**目录，而且必须新 —— 复用同一个名字会和上一轮
+没放干净的句柄打架（火绒会瞬时捏住段文件，`OpenEx` 直接 `PermissionDenied`）。
+但开完从来没人删：
+
+```csharp
+string dir = Path.Combine(Path.GetTempPath(), "inputplus-qbar-idx-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(dir);      // ← 这就是全部的"生命周期管理"
+```
+
+一个自检进程跑一轮会开好几个；CI 每跑一次留一批。单个目录 ~124 KB（`meta.json` +
+`.store/.idx/.term/.pos/.fieldnorm/.fast` 各一份），看着不多，两年下来就是几百 MB 的垃圾
+落在用户机器的临时目录里 —— 而且**没人知道它们是谁的**，因为目录名里没有程序名以外的线索。
+
+修法：建的时候记进 `_fixtureDirs`，`SelfTest.Run` 写报告前统一删（先 `TantivyApi.Close`，
+Windows 上段文件被 writer 持有，直接删会留下半个目录 —— 那比不删更糟，下次 `OpenEx` 读到残缺索引）。
+
+判据抽成纯函数 `IsFixtureDir` 并钉了 6 条断言，因为这个动作**会删目录树**：
+判据错一次的后果不是"少删一个"，而是"删掉别人的目录"。所以：
+只认**最后一段目录名**的前缀、前缀后面必须还有内容（只有前缀的那个不是我们建的）、
+不碰 `ip-selftest-*` 这类别的程序的临时目录、空串/null 一律不认。
+
+实测（本轮）：
+
+```
+跑前 %TEMP%\inputplus-qbar-idx-* : 2,484
+--only=QbarIndex 连跑三轮        : 每轮 [观测] 已清理本轮夹具索引临时目录 2 个
+跑后                             : 2,484        （净值 0，不再增长）
+```
+
+### 再修一处：闸门命令是**状态**，却放在一条**会丢**的队列里
+
+顺着上一节查"还有没有同类问题"时发现的，属于上一轮修复留下的洞：
+
+```
+private bool SendHookHostCommand(string command)
+{
+    if (_hookHostCommands.Count >= HookHostCommandLimit) return false;   // 上限 32，满了直接拒收
+    _hookHostCommands.Enqueue(command);
+    return true;
+}
+```
+
+`SNIPSCOPE 1/0` 和 `CAPTURE` / `SWALLOW` / `REHOOK` 共用这条队列。这几种命令的语义根本不同：
+
+| | 丢了会怎样 |
+|---|---|
+| `CAPTURE` / `SWALLOW`（事件） | 少一次动作，下一次还会发 |
+| `SNIPSCOPE 1`（状态） | 宿主以为闸门没开 → **两条路同时展开，正文贴两遍**（就是用户报的那个 bug） |
+| `SNIPSCOPE 0`（状态） | 宿主的闸门**永远开着** → **关掉面板之后哪儿都不再展开别名**，只能重启 |
+
+而且当时唯一的兜底 `OrphanScopeExpired` 判的是"前台不是本程序"——
+用户收起面板后回到自己的设置窗口时这条判据不成立，兜底不会触发。
+
+修法：状态走单独的"最新值"槽（最后写入者赢，与事件语义正好相反），
+推不出去就留在槽里，由 3 秒一次的钩子流量巡检和管道重连后各重发一次：
+
+```csharp
+internal static bool TryFlushScopeState(ref int pending, Func<string, bool> send)
+{
+    int value = Volatile.Read(ref pending);
+    if (value < 0) return true;                     // 没有待发
+    if (!send(SnippetScopeCommand(value == 1))) return false;   // 推失败 → 值原样留着
+    Interlocked.CompareExchange(ref pending, -1, value);        // 只清"我推出去的那个值"
+    return true;
+}
+```
+
+`CompareExchange` 那一句不是多余的：用户快速开合面板时，推的过程中状态可能已经翻了，
+新值必须留着，不能被当成"已发送"。
+
+验收：`--selftest --only=QbarSnippet` **103 项全过**（原 100 + 3 条新钉子：
+没有待发 → 不发 / 推成功 → 清槽 / **推失败 → 槽里的值原样留着**）；
+全量 **8717 通过 / 0 失败 / 1 按设计跳过**。
+
+> 索引那组用例偶发 `PermissionDenied` 是老现象（`docs/SELFTEST-NOTES.md` 第 1、2 条）。
+> 这次按第 4 条的姿势比过基线：**未改动的 1.9.0 发布二进制三次里也失败过一次**，
+> 改动后的二进制同组用例三次全绿 —— 是环境，不是改动。判据已补进那份文档。
+
 ## v1.9.0 — 撤掉划词横条与 Quick Achieve 内核；侧栏按使用频率重排
 
 这一版是一次**回退**，起因也要说清楚：v1.8 整条线把 Quick Achieve 的能力搬进来，

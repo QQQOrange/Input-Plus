@@ -373,5 +373,216 @@ public static partial class SelfTest
         CheckEqual("没有分隔符待定：不展开（组字提交本身不算分隔符）",
             SnippetInlineExpand.TryApply("；ipdv", one, opt)?.Text ?? "<null>",
             "<null>");
+
+        /* ⑥ 什么才算"输入法真的提交了组字"（T6 那道时间窗的**前置条件**）。
+         *
+         * ★ 2026-12-11：这一格原来是缺的 —— 代码把 `OnCompositionEnd` 当成"输入法提交"，
+         * 可 WPF 对**普通键盘输入**也派发同一个 PreviewTextInput 事件。于是"提交"
+         * 退化成"刚敲了一个字"，每个字符都刷新 600ms 窗口，别名刚打完触发词就展开、
+         * 用户按的那颗空格还多出来一个。现在由纯函数把这件事定死：
+         * 只有"之前真有组字内容"或"一次送出两个字以上"才算提交。 */
+        Check("算不算组字提交：有组字内容 + 单字 → 算（中文输入法选一个字）",
+            UI.Windows.QbarWindow.IsRealImeCommit(hadComposition: true, committedLength: 1));
+        Check("算不算组字提交：无组字内容 + 多字 → 算（一次按键送不出两个字）",
+            UI.Windows.QbarWindow.IsRealImeCommit(hadComposition: false, committedLength: 2));
+        Check("算不算组字提交：无组字内容 + 单字 → **不算**（这就是普通打字）",
+            !UI.Windows.QbarWindow.IsRealImeCommit(hadComposition: false, committedLength: 1));
+        Check("算不算组字提交：什么都没送出来 → 不算（空事件不能当分隔符）",
+            !UI.Windows.QbarWindow.IsRealImeCommit(hadComposition: false, committedLength: 0));
+    }
+
+    /// <summary>
+    /// 「闸门跨进程」这一格（2026-12-11，第五次返工的真正根因）。
+    ///
+    /// ## 前四轮为什么都没修到
+    ///
+    /// 前四轮（v1.7.88 / v1.7.99 / v1.7.100 / 1.9.0 基线）都在修**主进程**这一侧：
+    /// 空格键事件、时间窗、组字提交、就地展开的匹配规则。可用户的形状是
+    /// **非管理员**运行 —— 那种情况下钩子在 `--hookhost` 宿主进程里
+    /// （见 `AppHost.StartHookHost` 的 `wantRelay = elevated`），
+    /// 而 <see cref="SnippetScope"/> 是进程内静态量，Qbar 的 `Enter()` 宿主看不见。
+    ///
+    /// 1.9.0 真实二进制的沙箱日志（`--qbar --text=` + SendInput 打 `;zzqd`）：
+    /// <code>
+    /// 13:31:55.820 [片段] 预装吞空格：缓冲区命中 ;zzqd，下一颗空格在原生层吞掉
+    /// 13:31:56.229 [片段DBG] 开始展开 ;zzqd：删除=5 内容=10 字 前台=inputplus.exe
+    /// 13:31:56.239 [注入#1] backspace↓ ×5
+    /// 13:31:56.555 [Qbar文本] 文本=[SANDBOX-OK] 待分隔符=1 … 命中=否
+    /// </code>
+    /// 宿主把搜索框里的字删了、正文也注入了，Qbar 的就地替换**每次都扑空**；
+    /// 再打一轮就变成 `SANDBOX-OKSANDBOX-OK`（正文贴两遍）。
+    ///
+    /// ## 这里钉什么
+    ///
+    /// 管道协议那一头的**三个动作**，以及那个不能靠管道的兜底：
+    ///   · 字面量/解析往返（拼错 = 命令发出去、宿主不认识）；
+    ///   · 宿主收到接管后自己的闸门打开，并**真的撤掉原生表里预装的空格**；
+    ///   · 收到交回后闸门关上、引擎照常展开（不能把宿主那边的别名彻底弄哑）；
+    ///   · 闸门"漏还"的纯函数判据（一条丢掉的 `SNIPSCOPE 0` 会让别名永久不展开）。
+    /// </summary>
+    private static void TestQbarSnippetHostScopeBridge()
+    {
+        /* ① 协议往返。两头拼字面量的地方只有 AppHost.SnippetScopeCommand 和
+         *    HookHost.ParseScopeCommand 两处；它们对不上时的症状极其隐蔽：
+         *    宿主只会打一行"中继模式：忽略控制命令"，闸门压根没动。 */
+        CheckEqual("宿主闸门：接管命令字面量",
+            UI.AppHost.SnippetScopeCommand(true), "SNIPSCOPE 1");
+        CheckEqual("宿主闸门：交回命令字面量",
+            UI.AppHost.SnippetScopeCommand(false), "SNIPSCOPE 0");
+        Check("宿主闸门：命令带同一个前缀",
+            UI.AppHost.SnippetScopeCommand(true).StartsWith(Core.HookHost.ScopeCommandPrefix, StringComparison.Ordinal)
+            && UI.AppHost.SnippetScopeCommand(false).StartsWith(Core.HookHost.ScopeCommandPrefix, StringComparison.Ordinal));
+        Check("宿主闸门：宿主认得出接管", Core.HookHost.ParseScopeCommand("SNIPSCOPE 1"));
+        Check("宿主闸门：宿主认得出交回", !Core.HookHost.ParseScopeCommand("SNIPSCOPE 0"));
+        /* 没有数字（老版本拼法/截断）按"交回"处理 —— 宁可多放行一次，
+         * 也不要让闸门永久卡在打开状态（那会让别名在**所有程序**里都不再展开）。 */
+        Check("宿主闸门：缺数字按交回处理（宁可多放行）",
+            !Core.HookHost.ParseScopeCommand("SNIPSCOPE"));
+
+        SnippetScope.Reset();
+        try
+        {
+            /* ② 闸门本体：宿主进程里收到的也是同一套 Enter/Exit。
+             *    engine 传 null 是对的 —— 中继模式/引擎没建好时只动这一位。 */
+            Core.HookHost.ApplySnippetScope(taken: true, engine: null);
+            Check("宿主闸门：收到接管 → 宿主自己的闸门打开", SnippetScope.ExpandedByPopup);
+
+            Core.HookHost.ApplySnippetScope(taken: false, engine: null);
+            Check("宿主闸门：收到交回 → 关上", !SnippetScope.ExpandedByPopup && SnippetScope.Depth == 0);
+
+            Core.HookHost.ApplySnippetScope(taken: false, engine: null);
+            Check("宿主闸门：重复交回不会把计数压负（否则下次 Enter 后仍然 ≠ 1）",
+                SnippetScope.Depth == 0);
+
+            /* ③ 光设闸门不够：预装进原生吞键表的那颗空格必须**当场**撤掉。
+             *    不撤的话那颗空格被 iphook 在原生层吃掉，Qbar 的 TextBox 连
+             *    TextChanged 都等不到 —— 就地展开永远等不到分隔符。 */
+            var writes = new List<(int Vk, int Mask)>();
+            NativeHook.SwallowMaskWriterForTest = (vk, mask) => writes.Add((vk, mask));
+
+            var s = DefaultSettings.Create();
+            foreach (var t in s.Triggers) t.Enabled = false;
+            s.Global.Snippets.Clear();
+            s.Hotstring.Prefix = ";";
+            s.Hotstring.ExpandOnSpace = true;
+            s.Hotstring.VerifyWithControlText = false;
+            s.Global.Snippets.Add(new Snippet { Trigger = ";ipdv", Text = "身份证" });
+
+            using var q = new ActionQueue();
+            using var e = new HotkeyEngine(q, () => s, (_, _) => true)
+            {
+                EditableForTest = () => true,
+                NativeModeForTest = true,          // 有一张原生表可写（用户那台机器的形状）
+                SwallowEffectiveForTest = false,   // 返回值被丢弃 → 必须预装
+            };
+            var queued = new List<Action>();
+            e.QueueForTest = a => { lock (queued) queued.Add(a); return true; };
+
+            static void TypeTrigger(HotkeyEngine eng)
+            {
+                foreach (int vk in new[] { 0xBA, 'I', 'P', 'D', 'V' })
+                {
+                    eng.SimulateKey(vk, true);
+                    eng.SimulateKey(vk, false);
+                }
+            }
+
+            TypeTrigger(e);
+            Check("宿主闸门：宿主引擎先 armed 了（前置条件，否则下面几条是假绿）",
+                e.SnippetSpaceArmedForTest && e.SnippetSpaceExtraVkForTest == 0x20,
+                $"armed={e.SnippetSpaceArmedForTest} extra=0x{e.SnippetSpaceExtraVkForTest:X2}");
+
+            Core.HookHost.ApplySnippetScope(taken: true, engine: e);
+            Check("宿主闸门：接管时撤掉预装（那颗空格必须能落进 TextBox）",
+                !e.SnippetSpaceArmedForTest && e.SnippetSpaceExtraVkForTest < 0,
+                $"armed={e.SnippetSpaceArmedForTest} extra={e.SnippetSpaceExtraVkForTest}");
+            Check("宿主闸门：撤装是真的写回了原生表（0x20 → 0），不是只改状态位",
+                writes.Any(w => w.Vk == 0x20 && w.Mask == 0),
+                string.Join(",", writes.Select(w => $"0x{w.Vk:X2}:0x{w.Mask:X4}")));
+            CheckEqual("宿主闸门：接管时清空缓冲（面板收起后不会拿旧尾巴去匹配）",
+                e.SnippetBufferForTest.Length, 0);
+
+            /* 接管期间：宿主引擎一个字符都不许碰（这就是"贴两遍"的那一半）。 */
+            int matchesBefore = e.SnippetMatchesForTest;
+            int deletesBefore = e.SnippetDeletesForTest;
+            TypeTrigger(e);
+            e.SimulateKey(0x20, true);
+            e.SimulateKey(0x20, false);
+            DoEvents(60);
+            CheckEqual("宿主闸门：接管期间宿主引擎一次都不匹配",
+                e.SnippetMatchesForTest, matchesBefore);
+            CheckEqual("宿主闸门：接管期间宿主引擎一个字符都不删",
+                e.SnippetDeletesForTest, deletesBefore);
+            Check("宿主闸门：接管期间也不会重新预装吞空格",
+                !e.SnippetSpaceArmedForTest && e.SnippetSpaceExtraVkForTest < 0);
+
+            /* ④ 交回之后必须**照常**能展开 —— 别把宿主的别名弄哑了。
+             *    这半格同样重要：闸门卡住的表现是"关掉 Qbar 之后哪儿都不展开别名"。 */
+            Core.HookHost.ApplySnippetScope(taken: false, engine: e);
+            Check("宿主闸门：交回后闸门关上", !SnippetScope.ExpandedByPopup);
+
+            TypeTrigger(e);
+            e.SimulateKey(0x20, true);
+            e.SimulateKey(0x20, false);
+            WaitUntil(() => { lock (queued) return queued.Count >= 1; });
+            lock (queued)
+            {
+                foreach (var work in queued) work();
+                queued.Clear();
+            }
+            CheckEqual("宿主闸门：交回后宿主引擎照常展开（删 5 个字符）",
+                e.SnippetDeletesForTest - deletesBefore, 5);
+        }
+        finally
+        {
+            NativeHook.SwallowMaskWriterForTest = null;
+            SnippetScope.Reset();
+        }
+
+        /* ⑤ 「闸门漏还」的纯函数判据（<see cref="Core.HookHost.OrphanScopeExpired"/>）。
+         *
+         * 为什么必须有不依赖管道的兜底：`SNIPSCOPE 0` 是**状态**而不是心跳，
+         * 丢了就再也不会重发。卡在打开状态的后果是"关掉 Qbar 之后在记事本里
+         * 也不展开别名"，而用户没有任何办法自己恢复（只能重启软件）。
+         * 判据刻意只看一个与管道无关的事实：Qbar 只有在它是前台窗口时才有意义。 */
+        const int grace = Core.HookHost.OrphanScopeGraceMs;
+        Check("闸门兜底：闸门没开 → 永远不判",
+            !Core.HookHost.OrphanScopeExpired(false, false, 1_000, 1_000 + grace, grace));
+        Check("闸门兜底：前台还是本程序 → 不判（面板正开着，这是正常状态）",
+            !Core.HookHost.OrphanScopeExpired(true, true, 1_000, 1_000 + grace * 10, grace));
+        Check("闸门兜底：还没开始计时（0）→ 不判",
+            !Core.HookHost.OrphanScopeExpired(true, false, 0, 9_999_999, grace));
+        Check("闸门兜底：差 1ms 到宽限 → 不判（必须晚于 Qbar 的前台切换通知）",
+            !Core.HookHost.OrphanScopeExpired(true, false, 1_000, 1_000 + grace - 1, grace));
+        Check("闸门兜底：正好到宽限 → 收回",
+            Core.HookHost.OrphanScopeExpired(true, false, 1_000, 1_000 + grace, grace));
+        Check("闸门兜底：宽限默认 3 秒（够管道往返，又不至于让用户等太久）",
+            grace == 3000, grace.ToString());
+
+        /* ⑥ 闸门命令"不许丢"（<see cref="UI.AppHost.TryFlushScopeState"/>）。
+         *
+         * 上面 ⑤ 是兜底，这一格是**主路的正确性**：`SNIPSCOPE` 走的那条命令队列
+         * 在上限 32 条时会直接拒收（CAPTURE / SWALLOW 挤满时就会）。闸门命令是
+         * **状态**不是事件，丢一条 `1` 是正文被贴两遍，丢一条 `0` 是"关掉 Qbar 之后
+         * 哪儿都不再展开别名"直到重启。所以它必须"只留最新一条 + 推不出去就留着重试"。
+         *
+         * 这三个断言就是那三条语义，任何一条被改回"丢了就算了"，这里都会红。 */
+        int noPending = -1;
+        int calls = 0;
+        Check("闸门命令：没有待发状态 → 什么都不发",
+            UI.AppHost.TryFlushScopeState(ref noPending, _ => { calls++; return true; })
+            && calls == 0 && noPending == -1);
+
+        int pendingTake = 1;
+        string? sent = null;
+        Check("闸门命令：推成功后清槽（不然会每 3 秒重发同一条）",
+            UI.AppHost.TryFlushScopeState(ref pendingTake, c => { sent = c; return true; })
+            && pendingTake == -1 && sent == "SNIPSCOPE 1",
+            $"pending={pendingTake} sent={sent}");
+
+        int pendingBack = 0;
+        Check("闸门命令：推失败时槽里的值原样留着（这就是「不许丢」那条）",
+            !UI.AppHost.TryFlushScopeState(ref pendingBack, _ => false) && pendingBack == 0,
+            $"pending={pendingBack}");
     }
 }

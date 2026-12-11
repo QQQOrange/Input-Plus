@@ -92,8 +92,9 @@ internal static class ImeSwitch
             if (InputSender.SendingMuted)
             {
                 /* 启动头两秒不许注入（AppHost 的物理保险）。这时候按了也发不出去，
-                 * 直接说清楚，别让调用方以为"按过了、失败的是输入法"。 */
-                CoreLog.Warn("[Qbar] 输入法：启动静默期里不注入 Shift，这一次跳过");
+                 * 直接说清楚，别让调用方以为"按过了、失败的是输入法"。
+                 * 节流：静默期内连按几次 Shift 会连刷十几条，这里只留第一条。 */
+                CoreLog.WarnOnce("输入法切换被静默期拦住", "[Qbar] 输入法：启动静默期里不注入 Shift，这一次跳过");
                 return false;
             }
             InputSender.Tap(VkShift);

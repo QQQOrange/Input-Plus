@@ -754,6 +754,11 @@ internal static class ContentIndex
         var docs = new List<ContentDoc>(BuildBatch);
         long added = 0, failed = 0, skipped = 0, visited = 0;
 
+        /* 写入通道是否已经死了（见下面 FlushBatch 失败的那两处）。
+         * 它决定收尾时**能不能写 done=true 的状态文件**：写了就等于告诉下一次启动
+         * "正文索引已经建完了、别扫了"，索引永久空着而状态页一路报"就绪"。 */
+        bool writeFailed = false;
+
         try
         {
             if (clearFirst)
@@ -849,6 +854,7 @@ internal static class ContentIndex
                     if (!FlushBatch(docs, out string error))
                     {
                         _problem = error;
+                        writeFailed = true;
                         break;
                     }
                     added += BuildBatch;
@@ -861,7 +867,7 @@ internal static class ContentIndex
 
             if (docs.Count > 0 && !token.IsCancellationRequested)
             {
-                if (!FlushBatch(docs, out string error)) _problem = error;
+                if (!FlushBatch(docs, out string error)) { _problem = error; writeFailed = true; }
                 else added += docs.Count;
             }
 
@@ -871,7 +877,18 @@ internal static class ContentIndex
             Volatile.Write(ref _lastCommitMs, (int)watch.ElapsedMilliseconds);
             ReloadStatsQuietly();
 
-            if (!token.IsCancellationRequested)
+            if (writeFailed)
+            {
+                /* ★ 2026-12-11：写入失败**不许**写 done=true（同 QbarIndex 那一处）。
+                 * 状态要能看出来是"失败了"，而不是"就绪"；ready 保持 0，
+                 * 下一次启动会重新建。 */
+                _phase = "失败";
+                _status = _problem;
+                Volatile.Write(ref _ready, 0);
+                CoreLog.WarnOnce("正文索引本轮未建成",
+                    "正文索引建立失败：" + _problem + "（未写入完成标记：下次启动会重扫）");
+            }
+            else if (!token.IsCancellationRequested)
             {
                 WriteState(roots, done: true);
                 Volatile.Write(ref _ready, 1);

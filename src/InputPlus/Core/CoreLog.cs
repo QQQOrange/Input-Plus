@@ -91,6 +91,52 @@ public static class CoreLog
         Warn($"[已忽略] {scene}：{ex.GetType().Name} {ex.Message}");
     }
 
+    /* ---- 告警节流 ----
+     *
+     * Swallow() 只接异常，可还有一批"失败可预期、但会**重复**发生"的纯字符串告警：
+     * 索引 writer 死掉之后每一批写入都失败、输入法静默期里每次注入都被拦、
+     * 建议热键被占用每次启动都注册不上、两个进程同时写同一个加密日志……
+     *
+     * 这些地方以前各自裸调 Warn()。实测代价很具体：一次会话里某一条重复了 6458 次，
+     * app.log 撞到 2 MB 轮转线，而轮转是 `File.Delete` —— **它会把前面真正有用的
+     * 历史日志删掉**，偏偏就在用户报"某某功能坏了"、最需要那份日志的时候。
+     *
+     * WarnOnce() 给这类地方一个和 Swallow 同语义的出口：同一 scene 60 秒一条。
+     *
+     * 与 Swallow 分开两个字典：场景名撞车时，一个异常告警不该把一条业务告警吃掉。
+     */
+    private static readonly ConcurrentDictionary<string, long> WarnOnceTicks = new();
+    internal const int WarnOnceWindowMs = 60_000;
+
+    /// <summary>
+    /// 纯函数：这个场景这次该不该记。
+    /// <paramref name="seen"/> 为假 = 从来没记过（不能拿 <c>lastMs == 0</c> 当哨兵：
+    /// 开机后 TickCount64 确实可能是 0 附近，那会让每一条都放行）。
+    /// </summary>
+    internal static bool WarnOnceDue(bool seen, long lastMs, long nowMs, int windowMs)
+        => !seen || nowMs - lastMs >= windowMs || nowMs < lastMs;   // 回拨也要放行，别把日志卡死
+
+    /// <summary>自检用：真正写出去时回调一次（用来断言"节流之后只写了一条"）。</summary>
+    internal static Action<string>? WarnOnceProbeForTest;
+
+    /// <summary>
+    /// 写一条告警，但同一 <paramref name="scene"/> 60 秒内只写一次。
+    /// 用于"失败可预期、但会不断重复"的地方（索引写入失败、注入被静默期拦住、热键被占用…）。
+    /// </summary>
+    public static void WarnOnce(string scene, string message)
+    {
+        long now = Environment.TickCount64;
+        bool seen = WarnOnceTicks.TryGetValue(scene, out long last);
+        if (!WarnOnceDue(seen, last, now, WarnOnceWindowMs)) return;
+
+        WarnOnceTicks[scene] = now;
+        WarnOnceProbeForTest?.Invoke(scene);
+        Warn(message);
+    }
+
+    /// <summary>自检用：清掉节流记录，让本轮的第一条一定写得出去。</summary>
+    internal static void ResetWarnOnceForTest() => WarnOnceTicks.Clear();
+
     private static void Write(string level, string message, Exception? ex)
     {
         string line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level}] {message}";

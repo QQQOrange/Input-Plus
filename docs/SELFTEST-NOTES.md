@@ -32,3 +32,22 @@ writer/reader 还没放干净，commit 就撞 `PermissionDenied`。
 
 `--selftest --only=<方法名里的片段>` —— 过滤的是**用例方法名**，不是断言名。
 例：`--only=SnippetStream`、`--only=QbarIndex`、`--only=HoldDrag`、`--only=GestureWheel`。
+
+## 4. 怎么证明一次索引失败是"环境的"而不是"改坏的"（2026-12-11 补）
+
+上面第 1、2 条说的现象，判据不能只靠"单跑一次绿了就没事"—— 单跑也可能偶发。
+
+**用未改动的发布二进制跑同一组用例**，这是唯一能分清责任的办法：
+
+```bash
+# 同一个 --only=QbarIndex，各跑三次
+dist/1.9.0/InputPlus.exe --selftest --only=QbarIndex     # 基线
+src/InputPlus/bin/Debug/.../InputPlus.exe --selftest --only=QbarIndex
+```
+
+当天实测：**基线二进制三次里也失败过一次**（`PermissionDenied` 在 `.pos/.fieldnorm`），
+改动后的二进制同组用例三次全绿。结论是环境（杀软实时扫描 / 临时目录里的段文件被带走），
+与改动无关 —— 错误信息全是原生 IO 词（`PermissionDenied` / `FileDoesNotExist`），
+而且一条失败会级联出一片（索引不可用之后每条断言都跟着红）。
+
+**别拿"全量跑偶发 1~2 项索引失败"去改索引逻辑。** 先按这条比一遍基线。

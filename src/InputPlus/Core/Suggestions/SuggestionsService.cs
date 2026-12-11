@@ -150,7 +150,7 @@ public sealed class SuggestionsService : IDisposable
             // MOD_NOREPEAT：按住不放不该反复隐藏（一秒钟能把几十条塞进黑名单）
             if (!NativeHotkey.RegisterHotKey(_hotkeyHost.Handle, HideHotkeyId,
                     parsed.Value.Mods | NativeHotkey.ModNoRepeat, (uint)parsed.Value.Vk))
-                CoreLog.Warn("注册建议隐藏热键失败：" + combo);
+                CoreLog.WarnOnce("注册建议隐藏热键失败", "注册建议隐藏热键失败：" + combo);
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "注册建议隐藏热键"); }
     }

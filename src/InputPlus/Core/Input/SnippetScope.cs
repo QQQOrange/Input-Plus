@@ -32,13 +32,27 @@ namespace InputPlus.Core.Input;
 /// 4. **复位要能兜住崩溃**：窗口没走正常关闭路径（进程内的意外、渲染线程把窗口拆了）
 ///    时，<see cref="Reset"/> 是唯一出口，由宿主退出流程与自检各调一次。
 ///
-/// ## 已知边界：跨进程
+/// ## 跨进程（2026-12-11 补齐）
 ///
-/// 闸门是**进程内**的静态量。钩子宿主模式（`--hookhost`，钩子在另一个进程里）下，
-/// 宿主那份引擎看不到这里 —— 但那种模式里 Qbar 前面板上根本收不到钩子事件
-/// （见 <see cref="HotkeyEngine.OwnWindowInputMode"/> 的现场记录），引擎那条链本来就走不到。
-/// 提权/中继模式（用户在跑的那一种）钩子在**本进程**，闸门有效。
-/// 要覆盖跨进程得加 IPC，为这一格不值当，这里只把边界写清楚。
+/// 闸门本身仍是**进程内**的静态量，但钩子宿主模式（`--hookhost`，钩子在另一个进程里）
+/// 下这句话现在也成立 —— 靠主程序控制管道上的一条 <c>SNIPSCOPE 1/0</c>
+/// （见 <see cref="HookHost.ApplySnippetScope"/>），宿主收到后对自己的
+/// <see cref="SnippetScope"/> 做同样的进出，并顺手调
+/// <see cref="HotkeyEngine.YieldSnippetToPopup"/> 撤掉已经预装进原生表的那颗空格。
+///
+/// 为什么不能只靠"钩子不在本进程时 Qbar 收不到键"这个旧结论：
+/// 那条结论（见 <see cref="HotkeyEngine.OwnWindowInputMode"/>）说的是**主进程的引擎**
+/// 收不到钩子事件，可宿主的钩子是全局的、看得见 Qbar 前台时的输入。1.9.0 实测：
+/// 宿主的引擎在 Qbar 里照样回删 5 个字符 + 注入正文，和 Qbar 的就地替换同时发生，
+/// 搜索框里最终是 `SANDBOX-OKSANDBOX-OK`（正文贴了两遍）。
+///
+/// 两件配套，缺一不可：
+///   · 主程序在 <c>HoldSnippetScope</c> / <c>ReleaseSnippetScope</c> 里把状态递给宿主
+///     （`AppHost.NotifyHostPopupSnippetScope`，只在 `HookDelegatedToHost` 时发）；
+///   · 宿主那侧有一条**不依赖管道**的兜底（<see cref="HookHost.OrphanScopeExpired"/>）：
+///     闸门开着而前台连续 3 秒不是本程序 ⇒ 这条闸门没人认领，自动收回。
+///     否则一条丢掉的 `SNIPSCOPE 0` 会让"关掉 Qbar 之后哪儿都不展开别名"永久成立，
+///     而用户没有任何办法自己恢复。
 /// </summary>
 public static class SnippetScope
 {

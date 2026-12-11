@@ -30,10 +30,53 @@ namespace InputPlus.Core;
 ///   <c>ACT\t动作名\t参数</c> —— 请主程序执行一个动作
 ///   <c>READY</c>              —— 宿主已装好钩子、开始工作
 ///   <c>BYE</c>                —— 宿主即将退出
-/// 主程序 → 宿主：<c>RELOAD</c> 让宿主重新读配置。
+/// 主程序 → 宿主：<c>RELOAD</c> 让宿主重新读配置；
+///   <c>SNIPSCOPE 1/0</c> 让宿主的引擎**让开/收回**片段展开（Qbar 就地替换，
+///   见 <see cref="SnippetScope"/> 的「跨进程」一节）。
 /// </summary>
 internal static class HookHost
 {
+    /// <summary>片段闸门的跨进程命令前缀（主程序 → 宿主）。</summary>
+    internal const string ScopeCommandPrefix = "SNIPSCOPE";
+
+    /// <summary>闸门"没人认领"的宽限：前台连续这么久不属于本程序，才判它是漏还的。</summary>
+    /// <remarks>
+    /// 3 秒是刻意放宽的：<c>SNIPSCOPE 1</c> 走管道要多走几十毫秒，而 Qbar 的
+    /// 前台切换通知同一时刻才发出来 —— 太紧会在"面板刚弹出"那一瞬误判，
+    /// 于是宿主抢在 Qbar 前面展开一次。宁可晚 3 秒兜底，也不要抢跑。
+    /// </remarks>
+    internal const int OrphanScopeGraceMs = 3000;
+
+    /// <summary>解析 <c>SNIPSCOPE 1/0</c>（纯函数，自检钉住）。true = 弹出层接管。</summary>
+    internal static bool ParseScopeCommand(string line)
+        => line != null && line.Trim().EndsWith("1", StringComparison.Ordinal);
+
+    /// <summary>
+    /// 落实一条闸门命令：进/出闸门 + 收干净现场（纯函数式，自检直接调）。
+    ///
+    /// <paramref name="engine"/> 可空：中继模式/还没建引擎时只动闸门那一位。
+    /// </summary>
+    internal static void ApplySnippetScope(bool taken, HotkeyEngine? engine)
+    {
+        if (!taken) { SnippetScope.Exit(); return; }
+        SnippetScope.Enter();
+        engine?.YieldSnippetToPopup();
+    }
+
+    /// <summary>
+    /// 「闸门是漏还的」判据（纯函数，自检钉住）。
+    ///
+    /// 管道是**状态传递**，不是心跳：<c>SNIPSCOPE 0</c> 一旦丢了，宿主就会永远
+    /// 让开片段 —— 用户看到的是"关掉 Qbar 之后哪儿都不展开别名"，而且只能重启。
+    /// 兜底判据不能再依赖管道，得依赖一个**与管道无关的事实**：
+    /// Qbar 只在它是前台窗口时才算数，所以闸门开着、前台却早就不是本程序，
+    /// 那条闸门一定是没人认领的。
+    /// </summary>
+    /// <param name="missSinceMs">"开始不属于本程序"的时刻；0 = 还没开始算。</param>
+    internal static bool OrphanScopeExpired(bool scopeHeld, bool foregroundIsOwn,
+                                           long missSinceMs, long nowMs, int graceMs)
+        => scopeHeld && !foregroundIsOwn && missSinceMs != 0 && nowMs - missSinceMs >= graceMs;
+
     /// <param name="relayOnly">
     /// 中继模式：不装钩子，只执行主程序发来的 <c>INJECT</c> 命令（见
     /// <see cref="App.InjectionBridge"/>）。主程序是管理员时用它 —— 钩子留在
@@ -184,8 +227,18 @@ internal static class HookHost
                        droppableWhenFull: true);
 
         /* 控制通道（主程序 → 宿主）：CAPTURE 1/0 —— 录键期间宿主必须停止吞键，
-         * 否则用户想录 Caps/Tab 这类触发键会永远录不到。 */
-        _ = new Thread(() =>
+         * 否则用户想录 Caps/Tab 这类触发键会永远录不到。
+         *
+         * ★ 2026-12-11：这条线程**以前只 new 出来、从来没 Start**。
+         * 于是整条控制通道在钩子模式下是死的，而且死得毫无痕迹（不报错、不写日志）：
+         *   · `CAPTURE 1` 到不了 ⇒ 录键期间宿主继续吞键，用户录不到 Caps/Tab；
+         *   · `ENABLED 0`（托盘暂停）到不了 ⇒ 暂停之后宿主照样吞键、照样触发；
+         *   · `SUSPEND`、`SWALLOW` 同理；
+         *   · `REHOOK` 到不了 ⇒ 日志里写着"让宿主重装钩子"，宿主什么都没做，
+         *     用户那边一直是漏键，最后只能靠"杀掉宿主、本进程接管"那条兜底。
+         * 现场证据：主程序侧 `[DBG闸门] 请求 taken=True delegated=True` 之后，
+         * 管子这一头连"已连上"都没有 —— 客户端根本没人在 Connect。 */
+        var ctlThread = new Thread(() =>
         {
             while (true)
             {
@@ -245,6 +298,28 @@ internal static class HookHost
                             engine!.Suspended = on;
                             CoreLog.Info($"钩子宿主：引擎{(on ? "挂起（录制中）" : "恢复")}（SUSPEND {(on ? 1 : 0)}）");
                         }
+                        else if (cmdLine.StartsWith(ScopeCommandPrefix, StringComparison.Ordinal))
+                        {
+                            /* ★ 2026-12-11：片段闸门的**跨进程**那一半。
+                             *
+                             * 钩子在这个进程里时，「Qbar 就地展开、引擎让开」这句话
+                             * 只有这里能让它成真：<see cref="SnippetScope"/> 是进程内静态量，
+                             * 主进程那份 Qbar 的 Enter 宿主看不见。
+                             *
+                             * 不让开的后果不是"少展开一次"，是**两条路同时展开**：
+                             * 宿主按物理键回删 5 个字符 + 注入正文，Qbar 同时也在做就地替换，
+                             * 用户看到正文被贴两遍（`SANDBOX-OKSANDBOX-OK`），而 Qbar 那侧的
+                             * 命中日志全程是"否"—— 因为文本已经被宿主换掉了。
+                             *
+                             * 注意必须连 <see cref="HotkeyEngine.YieldSnippetToPopup"/> 一起做：
+                             * 光设闸门只挡"之后"的按键，挡不住**已经预装进原生吞键表**的那颗空格
+                             * （`SetSwallowExtraVk` 是写进 iphook 的表里的），
+                             * 那颗空格会被原生层吃掉、连 TextBox 都收不到。 */
+                            bool taken = ParseScopeCommand(cmdLine);
+                            ApplySnippetScope(taken, engine);
+                            CoreLog.Info($"钩子宿主：片段展开{(taken ? "交给弹出层（本进程让开）" : "收回本进程")}"
+                                          + $"（{ScopeCommandPrefix} {(taken ? 1 : 0)}）");
+                        }
                         else if (cmdLine.StartsWith(App.InjectionBridge.Prefix, StringComparison.Ordinal))
                         {
                             /* 主程序是管理员：它算出来的按键由我们代发。
@@ -258,12 +333,16 @@ internal static class HookHost
                 catch { Thread.Sleep(500); }
             }
         }) { IsBackground = true, Name = "HookHost.Ctl" };
+        ctlThread.Start();
 
         /* 配置改动靠**文件修改时间**发现：主程序每次保存都会重写 settings.json，
          * 这里每秒看一眼有没有变，变了就重读。比再开一条控制管道简单也更稳。 */
         DateTime settingsStamp = SafeStamp();
         long lastReloadLog = 0;
         int lastLayer = -1;
+
+        /// 闸门"前台已不是本程序"的起始时刻（0 = 还没开始算），见 <see cref="OrphanScopeExpired"/>。
+        long orphanScopeSince = 0;
 
         /* ⚠ 重读要节流。
          *
@@ -367,6 +446,31 @@ internal static class HookHost
                 {
                     lastLayer = layerNow;
                     Enqueue($"LAYER\t{layerNow}", droppableWhenFull: true);
+                }
+            }
+
+            /* ★ 闸门漏还的兜底（2026-12-11，与 SNIPSCOPE 命令配套）。
+             *
+             * 正常情况下 Qbar 收起会发 SNIPSCOPE 0。但这条命令是**状态**而不是心跳：
+             * 管道一时断了、面板被异常路径拆掉、主进程的发布点漏掉一处 ——
+             * 都会让宿主永远认为"弹出层还在展开"，于是**任何程序里都不再展开别名**，
+             * 而且用户没有任何办法自救（只能重启）。
+             *
+             * 兜底判据刻意不依赖管道，只看一个与它无关的事实：
+             * Qbar 只有在它是前台窗口时才有意义。所以闸门开着、前台却连续
+             * 3 秒不是本程序 —— 这条闸门一定是没人认领的，收回即可。
+             * 收回是幂等的（SnippetScope.Reset 无条件清零）。 */
+            if (!relayOnly && SnippetScope.ExpandedByPopup)
+            {
+                bool own = HotkeyEngine.IsOwnProcess(foreground.Current);
+                if (own) orphanScopeSince = 0;
+                else if (orphanScopeSince == 0) orphanScopeSince = Environment.TickCount64;
+                else if (OrphanScopeExpired(true, own, orphanScopeSince,
+                                            Environment.TickCount64, OrphanScopeGraceMs))
+                {
+                    orphanScopeSince = 0;
+                    ApplySnippetScope(taken: false, engine);
+                    CoreLog.Warn("钩子宿主：片段闸门无人认领（前台已不是本程序且超时），已自动收回");
                 }
             }
 

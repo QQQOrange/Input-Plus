@@ -187,6 +187,22 @@ public static partial class SelfTest
             Check("索引：索引体积可读", QbarIndex.IndexBytes > 0, QbarIndex.IndexBytes + " 字节");
             Check("索引：状态行可读", QbarIndex.Describe().Length > 0, QbarIndex.Describe());
 
+            /* ---- 夹具索引的临时目录（2026-12-11 补）----
+             * `PublishForTest` 每建一次夹具就在 %TEMP% 开一个新目录，而且开完没人删 ——
+             * 本机实测攒下 2,484 个、309 MB。清理动作会**删目录树**，所以判据先钉死：
+             * 只认自己那个前缀，别人的目录一个都不许碰。 */
+            CheckEqual("索引：夹具临时目录认自己建的那些",
+                QbarIndex.IsFixtureDir(Path.Combine(Path.GetTempPath(),
+                    QbarIndex.FixtureDirPrefix + "0123456789abcdef")), true);
+            CheckEqual("索引：前缀相同但只有前缀（没有 guid）不算夹具目录",
+                QbarIndex.IsFixtureDir(Path.Combine(Path.GetTempPath(), QbarIndex.FixtureDirPrefix)), false);
+            CheckEqual("索引：别的程序的临时目录不算夹具目录",
+                QbarIndex.IsFixtureDir(Path.Combine(Path.GetTempPath(), "ip-selftest-0337b630")), false);
+            CheckEqual("索引：空路径不算夹具目录", QbarIndex.IsFixtureDir(""), false);
+            CheckEqual("索引：null 不算夹具目录", QbarIndex.IsFixtureDir(null), false);
+            Check("索引：建过夹具之后账上至少有一个待清目录",
+                QbarIndex.FixtureDirCountForTest >= 1, QbarIndex.FixtureDirCountForTest.ToString());
+
             IndexStats stats = TantivyApi.Stats();
             Check("索引：stats 返回 ok", stats.Ok, stats.Error);
             Check("索引：stats 的 schema 版本对得上", stats.SchemaVersion == QbarIndex.SchemaVersion,

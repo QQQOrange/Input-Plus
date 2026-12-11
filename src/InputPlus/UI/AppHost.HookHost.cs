@@ -34,6 +34,15 @@ public sealed partial class AppHost
     /// <summary>发给宿主的管理命令（CAPTURE 1/0 之类）。</summary>
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> _hookHostCommands = new();
 
+    /// <summary>
+    /// 片段闸门的**最新状态**（-1 = 没有待发；0/1 = 待发出的状态）。
+    ///
+    /// 为什么不和上面那条队列共用：那一条会拒收（上限 32）。而闸门命令是状态不是事件，
+    /// 丢一条就是"面板收起后别名再也不展开"或者"正文被贴两遍"。
+    /// 详情见 <see cref="NotifyHostPopupSnippetScope"/>。
+    /// </summary>
+    private int _snippetScopePending = -1;
+
     /// <summary>钩子宿主进程（最小进程，只装钩子跑热键）。</summary>
     private System.Diagnostics.Process? _hookHost;
 
@@ -213,6 +222,11 @@ public sealed partial class AppHost
     /// </summary>
     private void PumpHookTraffic()
     {
+        /* 顺手把"闸门最新状态"补发一次：它可能因为队列满没推出去。
+         * 放在 CAS 之前 —— 这几个字节比下面那一整轮探活便宜得多，
+         * 不该因为"上一轮还没跑完"就跟着被跳过。 */
+        FlushSnippetScopeCommand();
+
         if (Interlocked.CompareExchange(ref _hookTrafficBusy, 1, 0) != 0) return;
         _ = System.Threading.Tasks.Task.Run(() =>
         {
@@ -353,6 +367,85 @@ public sealed partial class AppHost
         return true;
     }
 
+    /// <summary>闸门命令的字面量（纯函数：主程序与宿主两头的协议只在两处拼，别各写一份）。</summary>
+    internal static string SnippetScopeCommand(bool taken)
+        => Core.HookHost.ScopeCommandPrefix + (taken ? " 1" : " 0");
+
+    /// <summary>
+    /// 告诉**持有钩子的那个进程**："Qbar 在自己展开片段，你的引擎让开"（或收回）。
+    ///
+    /// ## 为什么必须有这一条（2026-12-11）
+    ///
+    /// <see cref="Core.Input.SnippetScope"/> 是**进程内**静态量，而钩子在非管理员模式下
+    /// 跑在 `--hookhost` 宿主进程里（见 <see cref="StartHookHost(bool)"/> 的
+    /// `wantRelay = elevated`：普通权限 → 宿主装钩子）。于是主进程 Qbar 的 `Enter()`
+    /// 宿主根本看不见，宿主的 <c>HotkeyEngine.ObserveSnippet</c> 照常跑完一整条链：
+    /// 回删 5 个字符 + 注入正文 —— 而 Qbar 那边同时也在就地替换。
+    ///
+    /// 实测（1.9.0 真实二进制，沙箱 + `--qbar --text=`）就是这么坏掉的：
+    ///   · 宿主：`[片段] 预装吞空格` `backspace↓ ×5` `U+0000 ×18`；
+    ///   · Qbar：`[Qbar文本] 文本=[SANDBOX-OK] … 命中=否`（文本已被宿主换掉，当然不命中）；
+    ///   · 两轮之后搜索框里是 `SANDBOX-OKSANDBOX-OK` —— 正文被贴了两遍。
+    ///
+    /// 只在"钩子真的交给宿主了"时发：否则钩子在本进程，本地 `SnippetScope` 已经够用，
+    /// 多发一条只会让日志变吵（中继模式的宿主也会直接忽略非 INJECT 命令）。
+    /// </summary>
+    internal void NotifyHostPopupSnippetScope(bool taken)
+    {
+        if (!Engine.HookDelegatedToHost) return;
+
+        /* ★ 2026-12-11（第二个坑）：闸门命令是**状态**，不是事件，不能走"会丢"的路。
+         *
+         * `SendHookHostCommand` 在上限 32 条时直接拒收。丢一条 `SNIPSCOPE 1` 的后果是
+         * 两条路同时展开、正文被贴两遍；丢一条 `SNIPSCOPE 0` 的后果更隐蔽 ——
+         * 宿主的闸门永远开着，**关掉面板之后任何地方都不再展开别名**，用户只能重启。
+         *
+         * 而当时唯一的兜底 `Core.HookHost.OrphanScopeExpired` 判的是"前台不是本程序"，
+         * 用户收起面板后回到自己的设置窗口时这条判据不成立，兜底不会触发。
+         *
+         * 所以状态走单独的"最新值"槽：只保留最后一次，推不出去就留在槽里，
+         * 由 3 秒一次的钩子流量巡检（PumpHookTraffic）和管道重连后各重发一次。
+         * 最后写入者赢，与"事件"的排队语义正好相反 —— 这里要的就是最后写入者赢。 */
+        Interlocked.Exchange(ref _snippetScopePending, taken ? 1 : 0);
+        FlushSnippetScopeCommand();
+    }
+
+    /// <summary>
+    /// 把"闸门最新状态"推给宿主。推不出去（队列满）就留在槽里等下一轮重发。
+    ///
+    /// 只在**确认推出去之后**才清槽，而且清的是"我推出去的那个值"：
+    /// 期间状态又翻了（用户快速开合面板），新值必须留着，不能被当成已发送。
+    /// </summary>
+    private void FlushSnippetScopeCommand()
+    {
+        if (TryFlushScopeState(ref _snippetScopePending, SendHookHostCommand)) return;
+
+        int pending = Volatile.Read(ref _snippetScopePending);
+        CoreLog.WarnOnce("钩子宿主命令队列已满（片段闸门）",
+            $"钩子宿主命令队列已满：片段闸门{(pending == 1 ? "接管" : "交回")}这条留给下一轮重发"
+            + $"（{SnippetScopeCommand(pending == 1)}）");
+    }
+
+    /// <summary>
+    /// 把待发的闸门状态推一次（逻辑在这里，发送通道由调用方传入，自检时换成假的）。
+    ///
+    /// 三条语义，缺一条就回到"丢状态"的老路上：
+    ///   · 没有待发 → 什么都不做；
+    ///   · 推成功 → 清槽，但只清"我推出去的那一个值"（CompareExchange）；
+    ///   · 推失败 → **槽里的值原样留着**，下一轮再来。
+    /// </summary>
+    /// <returns>true = 已经没有待发状态（推成功或本来就没有）；false = 还堵着。</returns>
+    internal static bool TryFlushScopeState(ref int pending, Func<string, bool> send)
+    {
+        int value = Volatile.Read(ref pending);
+        if (value < 0) return true;
+
+        if (!send(SnippetScopeCommand(value == 1))) return false;
+
+        Interlocked.CompareExchange(ref pending, -1, value);
+        return true;
+    }
+
     /// <summary>
     /// 宿主的控制通道（本进程是服务端，宿主是客户端）。
     /// 目前只用来通知"开始/结束录键"：录键期间宿主不能吞键，否则触发键录不到。
@@ -370,12 +463,18 @@ public sealed partial class AppHost
                         System.IO.Pipes.PipeTransmissionMode.Byte,
                         System.IO.Pipes.PipeOptions.None);
                     server.WaitForConnection();
+                    CoreLog.Info("钩子宿主控制通道已连上（CAPTURE/SWALLOW/REHOOK/SNIPSCOPE 走这条）");
+                    /* 重连的第一件事：把可能积在"最新值槽"里的闸门状态补发出去。
+                     * 断线期间攒下的那一条如果还留着，宿主会一直按旧状态跑 ——
+                     * 那正是"关掉面板之后别名再也不展开"的样子。 */
+                    FlushSnippetScopeCommand();
                     using var w = new System.IO.StreamWriter(server, System.Text.Encoding.UTF8) { AutoFlush = true };
                     while (server.IsConnected && !ct.IsCancellationRequested)
                     {
                         if (_hookHostCommands.TryDequeue(out string? cmd)) w.WriteLine(cmd);
                         else Thread.Sleep(30);
                     }
+                    CoreLog.Warn("钩子宿主控制通道断开：命令会排队等它重连");
                 }
                 catch { Thread.Sleep(500); }
             }
@@ -654,6 +753,17 @@ public sealed partial class AppHost
                 _hookHostReady = true;
                 Engine.HookDelegatedToHost = true;
                 CoreLog.Info($"钩子宿主已就绪（PID={hostPidText}）：钩子由它负责");
+
+                /* ★ 交接补发：Qbar 可能**赶在宿主就绪之前**就打开了（`--qbar` 启动、
+                 * 或者用户在启动那一秒按了唤出键）。那一刻 `HookDelegatedToHost` 还是
+                 * false，闸门命令自然没发出去；而 HoldSnippetScope 不会再来一次 ——
+                 * 结果就是这次面板里两条路同时展开（正文贴两遍）。
+                 * 现在把**当前状态**补投一次：闸门开着就补一条 SNIPSCOPE 1。 */
+                if (Core.Input.SnippetScope.ExpandedByPopup)
+                {
+                    CoreLog.Info("钩子宿主就绪时 Qbar 已接管片段：补发闸门命令");
+                    NotifyHostPopupSnippetScope(true);
+                }
                 return true;
             }
 
