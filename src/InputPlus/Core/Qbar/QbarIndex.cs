@@ -23,8 +23,10 @@ namespace InputPlus.Core.Qbar;
 ///     两个索引覆盖面差一个量级，静默降级会让用户以为"文件不存在"。
 ///
 /// 写入策略：单 writer；攒够 <see cref="CommitBatchDocs"/> 条或满 <see cref="CommitIntervalMs"/>
-/// 毫秒就 commit 一次。commit 失败**不重试**——那一批文档已经被 writer 取走，
-/// 重试只会提交出一个空索引；正确做法是把这一批重新 add 一遍（见 <see cref="Flush"/>）。
+/// 毫秒就 commit 一次。commit 失败**不许在原地重试**——那一批文档已经被 writer 取走，
+/// 而且同一个 writer 在失败之后再 commit 会"成功却什么都没写进去"（见
+/// <see cref="IsWriterKilledError"/> 那段现场）；正确做法是关掉、重开一个新的 writer、
+/// 把没确认落盘的文档重放一遍（见 <see cref="ReopenAndReplayLocked"/>）。
 /// </summary>
 internal static class QbarIndex
 {
@@ -195,6 +197,76 @@ internal static class QbarIndex
     private static long _droppedDocs;
 
     /// <summary>
+    /// 本轮"一度没算准、后来确认已经落盘"的条数（QA 2026-12-12 ③）。
+    ///
+    /// ## 为什么需要这本账
+    ///
+    /// 现场（QA 复测）：`文档总数 386,775 + 丢条 32,087 = 418,862`，而这一轮计划的
+    /// 条数是 `413,847` —— 多出 **5,015**。这 5,015 条被记进了丢条，可它们其实
+    /// **已经在盘上**：`ReopenAndReplayLocked` 三次重放都失败之后按"整份清单"记丢条，
+    /// 而清单里有一部分早已被 `Close()` 内部那句 `writer.commit()`
+    /// （src/ipidx/src/lib.rs:1144）顺手落了盘。
+    ///
+    /// 记账一旦重叠，用户看到的两个数字互相矛盾（"丢了 32,087 条"却又"盘上有 386,775 条"，
+    /// 加起来超过文件总数），任何以它为依据的判断都不可信。所以这本账只装
+    /// "**曾经可能丢、后来实测补回来了**"的条数，专门用来把口径说清
+    /// （见 <see cref="ReplayedBackDocs"/> 与 `--index-status` 的"另有 M 条已重放补回"）。
+    ///
+    /// 它**不参与** <see cref="RoundIncomplete"/> / `Done=true` 的判定：那些文档确实在索引里，
+    /// 拿它去抵丢条等于给"少了一截"开后门。只有在展示层面，丢条才减得掉它。
+    /// </summary>
+    private static long _replayedBack;
+
+    /// <summary>
+    /// 已被 writer 接收、但**没进留底清单**的 add 条数（重放预算满时那一批）。
+    ///
+    /// 这批文档能不能落盘取决于**下一次提交**：提交成功就随 writer 一起落盘（不该算丢），
+    /// writer 被换掉就确定没了（该算丢）。所以先挂在这里，等下一步的结果再记账 ——
+    /// 记早了会重复计数（提交成功时"盘上有 + 丢条也有"），记晚了会静默少记。
+    /// </summary>
+    private static long _provisionalAdds;
+
+    /// <summary>
+    /// 本轮**开始扫**时盘上已有多少条（可信基线，不受"这一轮提交过没有"影响）。
+    ///
+    /// 为什么要它：判断"重放失败那次到底有多少条真的落了盘"要拿盘上条数和基线做差，
+    /// 而 `_docs` 只在**提交成功**时才刷新 —— 一个从没提交成功过的 round 里 `_docs`
+    /// 是 0，"比基线多了多少"就无从算起，于是只能整份记丢条（正是 QA ③ 那 5,015 条重叠）。
+    /// </summary>
+    private static long _docsAtRoundStart;
+
+    /// <summary>
+    /// 连续**补开**（<see cref="EnsureOpenLocked"/> / 重开重放）失败了多少次。任何一次打开成功即清零。
+    ///
+    /// ## 为什么不能复用 `_commitFailStreak`
+    ///
+    /// QA 2026-12-12 ① 的现场：目录被永久拒写时**只有 1 次 commit 失败** —— 之后 writer 判死、
+    /// 索引停在"未打开"，后续批次在 <see cref="TantivyApi.AddDocsBinary"/> 就失败，
+    /// `Commit` 再也不会被调用，于是 `_commitFailStreak` 永远停在 1，那道"3 次失败才熔断"
+    /// 的闸**永远不合上**。而 <see cref="EnsureOpenLocked"/> 每一批都来问一次，
+    /// 2.6 秒里发了 1,377 次 `OpenEx`、写了 1,377 行日志（占 app.log 的 67%）、
+    /// CPU 单核均值 135.6%。所以补开必须自己记一本账，而且口径要短
+    /// （<see cref="OpenBlockMs"/> = 3 秒，不是 5 分钟）：补开是廉价的探测，
+    /// 熔断是昂贵的止损，两者不该共用一个时长。
+    /// </summary>
+    private static int _openFailStreak;
+
+    /// <summary>补开暂停到期时刻（TickCount64）。见 <see cref="_openFailStreak"/>。</summary>
+    private static long _openBlockedUntil;
+
+    /// <summary>"补开暂停"这句话只打一次，恢复后复位。</summary>
+    private static int _openBlockedNoticed;
+
+    /// <summary>
+    /// 查询侧下一次允许尝试补开的时刻（TickCount64），**1 秒**节流。
+    ///
+    /// 只有查询侧用它，写侧用的是 <see cref="_openBlockedUntil"/>（<see cref="OpenBlockMs"/>）。
+    /// 两者不能合并：查询是用户/诊断驱动的、每次最多打一次 `OpenEx`，而可用性要求它
+    /// "拒写一结束就能读到盘上已有的条数"；写侧则会被扫描批次每秒问几百次。
+    /// </summary>
+    private static long _queryOpenRetryAt;
+
+    /// <summary>
     /// 本轮**第一次**写入/提交失败的原话，整轮不清。
     ///
     /// 为什么不用 <see cref="_problem"/>：`CommitLocked` 成功时会把它清空
@@ -226,6 +298,238 @@ internal static class QbarIndex
     /// <summary>连续写失败这么多批（或 writer 已被显式关闭）就判死。见上面的说明。</summary>
     internal static bool WriterDeadOnFailure(int consecutiveFailures, bool writerClosed)
         => writerClosed || consecutiveFailures >= WriteFailureStreakForDead;
+
+    /// <summary>
+    /// 连续补开失败这么多批就不再问（见 <see cref="_openFailStreak"/>）。
+    /// 取 3 与 <see cref="WriteFailureStreakForDead"/> 对齐：单次 `OpenEx` 失败在这台机器上是
+    /// 常态（杀软瞬时捏住 meta.json），三次连续失败才说明门确实锁上了。
+    /// </summary>
+    internal const int OpenFailStreakForBlock = 3;
+
+    /// <summary>
+    /// 补开暂停时长（3 秒）。**故意比 <see cref="NoteCommitFailure"/> 那 5 分钟短得多。**
+    ///
+    /// ## 为什么不是 QA 建议的 30 秒
+    ///
+    /// 30 秒会让 Phase 2 ① 的验收退回原样：6 秒拒写那一轮，重开重放的三次失败正好落在
+    /// 拒写窗口里，暂停会一直挂到 30 秒之后 —— 而扫描线程自己的停扫判据是
+    /// `_writerDead && 距最后写成功 > WriterDeadGraceMs(10 秒)`，它会先停，
+    /// 于是"拒写一结束立刻补开、把剩下的文件接着写进去"（那一轮 386,775 条就是这么来的）
+    /// 变成"永远没机会补开"。可用性倒退是 QA 上一轮就判定过的缺陷，不能为了消噪声换回来。
+    ///
+    /// 3 秒的依据是**次数预算**：永久拒写的一轮进程只活 11~15 秒，而
+    ///   · 重开重放本身会连发 3 次 `OpenEx`（那是自愈路径，该试）；
+    ///   · 之后每 3 秒只允许**一次**探测。
+    /// 15 秒内合计 ≤ 3 + 5 = 8 次，落在 QA 的"≤ 10 次"之内；日志 ≤ 10 行，远低于 50 行。
+    /// 而拒写一结束，最多 3 秒后就能补开成功 —— 这个延迟短于扫描线程的 10 秒停扫宽限。
+    /// </summary>
+    internal const int OpenBlockMs = 3_000;
+
+    /// <summary>
+    /// 现在**该不该再去试一次补开**（纯函数，`--selftest` 钉住）。QA 2026-12-12 ①。
+    ///
+    /// 两个"别再问"的理由，任一成立就短路：
+    ///   · <paramref name="writerDead"/> 且距最后一次写成功已超过 <paramref name="graceMs"/>：
+    ///     通道已经判死、而且十几秒没写进去任何一条 —— 补开也不会让这一批进去，
+    ///     只会白白烧一次 `OpenEx`（492 MB 索引目录上就是一次完整的 meta 读取）。
+    ///     这与 `ScanRoot` 里"writer 死了且超宽限就停扫"是同一条判据，两处必须一致，
+    ///     否则会出现"扫描停了、补开还在每批问一次"的半截状态；
+    ///   · <paramref name="openFailStreak"/> 到 <see cref="OpenFailStreakForBlock"/>：
+    ///     门确定锁着 —— 直到有东西证明它打开了（任何一次打开成功会把这个计数清零）
+    ///     之前，一次都不该再发。
+    ///
+    /// 宽限期内仍然要试：那次判死可能只是瞬时拒写，而"能搜到旧文档"比"省一次 OpenEx"值钱得多
+    /// （QA ① 的原始症状就是索引停在未打开、`文档总数 0`）。
+    /// </summary>
+    /// <param name="lastWriteOkMs">本轮最后一次写成功的时间（TickCount64）；&lt;= 0 = 没有基线。</param>
+    /// <param name="nowMs">当前时间（TickCount64）。</param>
+    internal static bool ShouldTryReopen(bool writerDead, long lastWriteOkMs, long nowMs,
+                                        int graceMs, int openFailStreak)
+    {
+        if (openFailStreak >= OpenFailStreakForBlock) return false;
+        if (!writerDead) return true;
+        /* 没有基线（这一轮一条都没写成功过）就当作"刚判死"：先试，让 GraceMs 重新起算。
+         * 反过来（无基线 = 超宽限 = 不试）会让"从未成功过的通道"直接放弃补开。 */
+        if (lastWriteOkMs <= 0) return true;
+        long idle = nowMs > lastWriteOkMs ? nowMs - lastWriteOkMs : 0;
+        return idle < graceMs;
+    }
+
+    /// <summary>
+    /// add 失败之后**要不要走自愈**（纯函数，`--selftest` 钉住）。
+    ///
+    /// 三条判据，顺序有意义：
+    ///   · 错误原话是 "index writer was killed" → 立刻换 writer。同一个 writer 之后每一批
+    ///     都会被拒，等三批只是白丢两批文档；
+    ///   · 连续失败到 <see cref="WriteFailureStreakForDead"/> → 先换 writer 再判，
+    ///     因为真实故障多为"段文件被反复捏住"，换完往往就好了；
+    ///   · 只是零星一次 `PermissionDenied` 且没到阈值 → **不自愈**。这类失败下一批通常自己就好了，
+    ///     而一次自愈 = 关索引 + 重开 492 MB + 重放一整批，代价比丢掉那一批高得多。
+    /// </summary>
+    internal static bool ShouldHealOnAddFailure(int streak, string? error)
+    {
+        if (IsWriterKilledError(error)) return true;
+        return streak >= WriteFailureStreakForDead;
+    }
+
+
+    /* ── 写入通道自愈（2026-12-12）─────────────────────────────────────
+     *
+     * 现场（真机日志，1.9.1）：一次 `commit` 因 PermissionDenied 失败之后，
+     * 同一个 writer 再 commit 会**"成功"却什么都没写进去** —— tantivy 的 writer 线程
+     * 一旦因 IO 错误 panic 就被标记为 killed，之后所有 add/commit 都被它拒收。
+     *
+     *   13:21:18 [WARN] 提交索引失败：commit 失败：PermissionDenied … .store
+     *   13:56:24 [WARN] 增量写入失败：… An index writer was killed.
+     *
+     *   15:29:56 写入索引失败：… An index writer was killed.
+     *   15:30:35 提交索引失败：PermissionDenied "拒绝访问。"  (.fieldnorm)
+     *   15:30:47 索引写入器已判定不可用（连续 3 批失败），本轮建索引就此作废
+     *
+     * 那一轮只落了 127,873 条 / 应有 307,200 条（41.6%），而且后面每一批都喂给同一个
+     * 死掉的 writer。1.9.0 的对照轮里 280 批被拒、却仍有 129,853 条落盘 —— 说明真实故障
+     * 是**短暂**的（杀软实时扫描 / 同步盘 / 备份工具瞬时捏住段文件），换掉 writer 就能继续。
+     *
+     * 所以修法不是"重试同一个 writer"，而是：关掉 → 重开 → 把没落盘的那批**重放**一遍。
+     * 下面三个纯函数是这条路径的判据，全部由 `--selftest --only=LogThrottle` 钉住。
+     */
+
+    /// <summary>
+    /// 这条错误原话是不是"writer 线程已经被杀了"（这类错误下原地重试**必然假成功**）。
+    ///
+    /// 判据卡在 tantivy 的原始文案上而不是错误码：Rust 侧把 panic 包成
+    /// `TantivyError::SystemError`，跨 FFI 只剩一句文本，没有可判的种类位。
+    /// 大小写不敏感 —— 真机日志里同时出现过 "An index writer was killed." 与
+    /// "an index writer was killed"，后者来自库内部 `format!` 的拼接路径。
+    /// </summary>
+    internal static bool IsWriterKilledError(string? error)
+        => !string.IsNullOrEmpty(error)
+           && error.Contains("index writer was killed", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>自愈时最多换几个 writer（含第一次）。</summary>
+    internal const int ReopenAttempts = 3;
+
+    /// <summary>
+    /// 第 <paramref name="attempt"/> 次重放失败之后，等多久再换下一个 writer（毫秒）。
+    ///
+    /// 为什么要有退避：失败几乎都是"段文件被外部**短暂**占住"（杀软扫描刚写出来的
+    /// `.term` / `.idx`、同步盘、备份工具），立刻重开撞上的往往还是同一堵墙。
+    /// 200 / 500 / 1200 ms 覆盖这类占用的典型时长；再长就没意义了 —— 真被长期占着时
+    /// 该由熔断接手（见 <see cref="_commitBlockedUntil"/>），不是让扫描线程一路干等。
+    /// 约定"最后一次之后不再等"，所以调用点只在 `attempt < ReopenAttempts` 时睡。
+    ///
+    /// 纯函数：自检钉住"单调递增 + 有上限 + attempt 0 / 负数不抛异常"。
+    /// </summary>
+    internal static int BackoffDelayMs(int attempt)
+    {
+        if (attempt <= 1) return 200;
+        if (attempt == 2) return 500;
+        return 1200;
+    }
+
+    /// <summary>
+    /// 重放留底最多留多少条文档：**一个扫描批 + 一点余量**。
+    ///
+    /// 为什么必须有上限：留底里是"已经交给 writer、但还没确认 commit"的那部分。健康状态
+    /// 下它最多只装一个批次（<see cref="BuildBatchDocs"/> = 20000，add 完立刻满足提交条件），
+    /// 每次 commit 成功就清空；可是索引目录被占住、commit 连续失败时会跟着扫描一路涨 ——
+    /// 2026-11-25 那次工作集冲到 5 GB，就是"失败时还继续攒、失败也不清"造成的。
+    ///
+    /// 为什么是"一个批 + 4000"而不是正好一个批：留底装的是一个**还没提交**的批次，
+    /// 而这段窗口里 watcher / 校准的增量批次会插进来（它们各自只有几条到几百条）。
+    /// 卡在 20000 上，那个批次的留底就会把增量批次挤掉 —— 明明是大好局面，
+    /// 却被记成"丢条"、整轮判成没建成。多留 4000 条（实测增量批次远小于这个数）
+    /// 就把这段窗口抹平了，同时把内存钉死在 24,000 条。
+    ///
+    /// 一个 <see cref="IndexDoc"/> 实测约 500 B（路径 ~80 字符 + 中文全拼串 + 对象头），
+    /// 24,000 条约 12 MB，最坏（长中文路径 + 全拼）约 36 MB。超了就不再留底：这一批按
+    /// "放弃重放"处理并如实记账（见 <see cref="RetainForReplayLocked"/>），
+    /// 内存绝不跟着目录树涨。
+    /// </summary>
+    internal const int PendingDocsMax = BuildBatchDocs + 4_000;
+
+    /// <summary>
+    /// 再加 <paramref name="incoming"/> 条会不会超出重放缓冲预算（纯函数，自检钉住边界）。
+    ///
+    /// 写成 `retained &gt; Max - incoming` 而不是 `retained + incoming &gt; Max`：后者在
+    /// incoming 很大时会整型溢出回绕成负数，于是"明显超了"被判成"没超" ——
+    /// 这一条正好是内存防线，不能有能绕过去的输入。
+    /// </summary>
+    internal static bool ReplayBudgetExceeded(int retained, int incoming)
+        => incoming > 0 && retained > PendingDocsMax - incoming;
+
+    /// <summary>
+    /// 重放时该从留底的第几条开始（纯函数，自检钉住四个边界）。
+    ///
+    /// ## 为什么需要它：重开那一步**可能已经把文档落盘了**
+    ///
+    /// `ReopenAndReplayLocked` 的第一件事是 `TantivyApi.Close()`，而 `ipidx_close()`
+    /// 内部有一句 `engine.writer.commit()`（src/ipidx/src/lib.rs:1144）——
+    /// writer 还活着的时候，那次 Close **会把待提交的文档真的写进去**。
+    /// 这时再整份重放，同一批 add 就进了两次：tantivy 是 append-only，
+    /// 搜索里出现两条一模一样的文档，而且删不掉（`delete_term` 一次只吃一个 opstamp 之前）。
+    /// 反过来说，Close 的那次 commit 也失败时（writer 被 kill / 拒写窗口没过去），
+    /// 那些文档就是真的没了，一条都不能少放 —— 少放就是 1.9.1 那个 307,200 → 127,873。
+    ///
+    /// 所以判据不能是"猜"，只能是**数**：重开之后看盘上多了几条，多出来的就是
+    /// Close 顺手落盘的；重放从第 `accepted` 条开始。QA 2026-12-12 报的
+    /// "短收 + commit 失败 → 重放把已接收的 n 条写重"就是这条判据取
+    /// `accepted = 已接收条数` 时的一个特例（短收时前 n 条同样是"已经在索引里"的）。
+    ///
+    /// 边界：一条都没落盘（accepted &lt;= 0）→ 整份重放；全都在（accepted &gt;= submitted）
+    /// → 不用重放；中间 → 从 accepted 开始；submitted 本身非法（&lt;= 0）→ 没有东西可放。
+    /// </summary>
+    internal static int ReplayTailStart(int submitted, int accepted)
+    {
+        if (submitted <= 0) return 0;
+        if (accepted <= 0) return 0;
+        if (accepted >= submitted) return submitted;
+        return accepted;
+    }
+
+    /// <summary>
+    /// 重放**短收的缺口**（纯函数，自检钉住七个边界）。QA 2026-12-12 第三轮.
+    ///
+    /// ## 为什么需要它：`AddDocsBinary` 返回的是"接收条数"，不是"成功与否"
+    ///
+    /// 磁盘被持续捏住时它会短收：`0 &lt;= got &lt; docs.Count`。旧代码在
+    /// <see cref="ReplayOps"/> 里只判 `<![CDATA[got < 0]]>`，短收被当成写成功，
+    /// 于是 `commit` 之后走 `HealResult.Replayed` 分支 —— "自愈成功 ⇒ 一条都不丢"
+    /// 这条核心承诺出现了**唯一的口子**：QA 现场两次"重放 400 条成功"，
+    /// 盘上实际只多了 201 / 2 条，而那 199 / 398 条**没有任何一本账记得**。
+    ///
+    /// 主路（<see cref="FlushBatch"/> 的 `NotAccepted`）一直是对的，这条只是把重放路对齐。
+    ///
+    /// 边界：全收（0 缺口）；短收（差值）；一条都没收（等于提交数）；
+    /// 没有提交（0）；ABI 异常回负值（按全丢 —— 负值不能变成"负缺口"去抵别的账）；
+    /// 回多于提交数（按 0 记 —— 多记会让 `盘上 + 丢条` 越过计划条数）；非法输入不抛。
+    /// </summary>
+    internal static int ReplayShortfall(int submitted, int accepted)
+    {
+        if (submitted <= 0) return 0;
+        if (accepted <= 0) return submitted;
+        if (accepted >= submitted) return 0;
+        return submitted - accepted;
+    }
+
+    /// <summary>
+    /// 自愈日志该不该落一条（纯函数，自检钉住四种情形）。
+    ///
+    /// 为什么不能用 <see cref="CoreLog.WarnOnce"/>：它是**每进程一次**。QA 那轮 16:58:02
+    /// 的第二次自愈一行日志都没有 —— 用户报"索引少了一截"时，日志里只有第一次，
+    /// 会被引到错误的方向（"只坏过一次"）。
+    ///
+    /// 所以改成"计数变化 + 时间窗口"：计数一变就必须留痕（自愈是稀有事件，一次一行不算多）；
+    /// 计数没变时按窗口周期性提醒（状态还在，用户随时能看到最新一次）。
+    /// 时间回拨也要放行 —— 宁可多一条，不能因为一条回拨就把日志永久卡死
+    /// （同 <see cref="CoreLog.WarnOnceDue"/> 的取舍）。
+    /// </summary>
+    internal static bool HealLogDue(int healCount, int loggedCount, long lastMs, long nowMs, int windowMs)
+    {
+        if (nowMs < lastMs) return true;
+        if (healCount > loggedCount) return true;
+        return nowMs - lastMs >= windowMs;
+    }
 
     /// <summary>
     /// 这一轮全量建索引是不是**没建成**（= 绝不许写 Done=true 的 state.json）。
@@ -261,6 +565,17 @@ internal static class QbarIndex
 
     /// <summary>本轮被整批拒收的文档数（诊断用，`--index-status` 里单列一行）。</summary>
     internal static long DroppedDocs => Interlocked.Read(ref _droppedDocs);
+
+    /// <summary>
+    /// 本轮**重放成功补回**的条数（QA 2026-12-12 ③ 的口径字段）。
+    ///
+    /// 与 <see cref="DroppedDocs"/> 互斥：这些文档一度在 writer 里"没确认"，是靠
+    /// "关掉 → 换 writer → 重放"救回来的，**从来没进过丢条账**。单列出来只为一件事：
+    /// 用户看到"本轮丢条 0 条"时，也能看到"另有 5,134 条已重放补回"，
+    /// 从而知道这一轮中途出过事、但没缺——而不是以为一路顺利。
+    /// </summary>
+    internal static long ReplayedBackDocs => Interlocked.Read(ref _replayedBack);
+
 
     /// <summary>本轮第一次写入/提交失败的原话（整轮不清；没有失败就是空串）。</summary>
     internal static string WriteFaultNote => _writeFault;
@@ -380,6 +695,95 @@ internal static class QbarIndex
     private static readonly Stopwatch SinceCommit = Stopwatch.StartNew();
     private static int _pendingSinceCommit;
 
+    /// <summary>
+    /// **留底**：已经交给 writer、但还没确认 commit 的写操作，按发生顺序排。
+    ///
+    /// 为什么必须留：commit 一失败，writer 的内部状态就不可信了（失败之后同一个 writer
+    /// 再 commit 会"成功却什么都没写进去"），唯一的出路是关掉、重开一个新的 writer、
+    /// 把没落盘的部分**重放**一遍 —— 而重放要有东西可放。改造前 `FlushBatch` 在 add
+    /// 成功之后就把 batch `Clear()` 掉，扫描路径**没有任何**重放的可能，
+    /// 一次 commit 失败就等于这一整段文档永久缺失（1.9.1 现场：307,200 → 127,873）。
+    ///
+    /// 为什么存"操作"而不是只存文档：upsert 的语义是"先按路径删旧、再加新"，只重放 add
+    /// 会把同一路径写成两条（tantivy 是 append-only，搜索结果里出现两个一模一样的条目）。
+    /// 而 delete 又不能简单地"全部提到最前面"——`delete_term` 只吃它**之前**的 add，
+    /// 顺序一乱就出现"删了又加回来"的幽灵条目。所以按发生顺序原样排。
+    ///
+    /// 只被持有 <see cref="WriteGate"/> 的写入路径碰；每次 commit 成功即清空，
+    /// 所以健康状态下最多只装一个批次。上限与超限处理见 <see cref="PendingDocsMax"/>。
+    /// </summary>
+    private static readonly List<PendingWrite> _pendingOps = new();
+
+    /// <summary>
+    /// 一条"已经交给 writer、但还没确认 commit"的写操作（重放的最小单位）。
+    ///
+    /// 两个列表二选一：<see cref="IsDelete"/> 为真时用 <see cref="Paths"/>，
+    /// 否则用 <see cref="Docs"/>。批量而不是单条，是为了重放时不必按文档粒度重排
+    /// （一批删 + 一批加就是两次 FFI 调用，与原来一次写入的开销同量级）。
+    /// </summary>
+    private sealed class PendingWrite
+    {
+        internal bool IsDelete;
+
+        /// <summary>
+        /// 这一批里"没被接收"的条数（`AddDocsBinary` 短收时 &gt; 0）。
+        ///
+        /// 为什么要单独记：短收的尾巴**没进过 writer**。commit 一次就成时它们确定不在
+        /// 索引里、也没有谁会再重放它们，必须当场补记丢条（见 CountRetainedGapsLocked）；
+        /// 而如果这一批走上了重开重放并且成功，它们就真落盘了，**不许**再记。
+        /// 两种情况靠这一个数区分，记账才不会多一笔或少一笔。
+        /// </summary>
+        internal int NotAccepted;
+
+        internal List<IndexDoc> Docs = new();
+        internal List<string> Paths = new();
+
+        /// <summary>这条操作涉及多少条目 —— 预算与"丢条"记账都按这个数。</summary>
+        internal int Count => IsDelete ? Paths.Count : Docs.Count;
+    }
+
+    /// <summary>
+    /// 最后一次**成功打开**过的索引目录（QA 2026-12-12 ①）。
+    ///
+    /// 为什么需要单独记住它：`TantivyApi.CurrentDir` 是"现在开着哪个目录"，一旦
+    /// `Close()` 就清空 —— 而"索引被留在未打开状态"恰恰是我们唯一需要这个目录的时刻。
+    /// 以前只能拿 <see cref="IndexDir"/> 兜底，可自检的夹具索引在
+    /// `%TEMP%\inputplus-qbar-index-*` 下，拿默认目录去补开会打到另一份索引上
+    /// （轻则"打开失败"，重则对着一个空目录建出新索引、让用户那份可搜的索引彻底失联）。
+    /// 所以每次 `OpenEx` 成功就记一笔，补开时优先用它。
+    /// </summary>
+    private static volatile string _lastOpenedDir = "";
+
+    /// <summary>
+    /// 本轮自愈成功了多少次（单调，`Interlocked`）。见 <see cref="HealLogDue"/>。
+    ///
+    /// 为什么不用 <see cref="CoreLog.WarnOnce"/>：那是**每进程一次**。QA 那轮
+    /// 16:58:02 的第二次自愈一行日志都没有 —— 用户报"索引少了一截"时，日志里只有第一次，
+    /// 会把人引向"只坏过一次"的错误结论。
+    /// </summary>
+    private static int _healCount;
+
+    /// <summary>上一次**落日志**时的自愈次数（和 `_healCount` 一起判"该不该再写一行"）。</summary>
+    private static int _healLoggedCount;
+
+    /// <summary>上一次落自愈日志的时刻（TickCount64）。</summary>
+    private static long _healLogAtMs;
+
+    /// <summary>最后一次自愈的摘要，形如 `第 2 次重开+重放成功（重放 5,134 条）`。</summary>
+    private static volatile string _lastHealText = "";
+
+    /// <summary>自愈日志的窗口：计数没变时按这个周期提醒（正常路径根本走不到，见 HealLogDue）。</summary>
+    private static readonly int HealLogWindowMs = 30_000;
+
+    /// <summary>
+    /// "补开失败"这条日志的闸门：一次故障期只写一条，写入/提交成功后再复位。
+    ///
+    /// 为什么不用 <see cref="CoreLog.WarnOnce"/>：它每进程只放一条，第二次拒写窗口
+    /// 就彻底静音；也不能裸 `Warn` —— 拒写窗口里每一批都会补开失败，1.9.1 实测刷了
+    /// 6458 条同一句话（明文日志的 98%）。所以按"故障期"计时，成功即复位。
+    /// </summary>
+    private static int _reopenNoticed;
+
     /* 「等也没用」标记：自检进程 / CLP_NO_INDEX / 原生库缺失。
      * 界面层靠它区分"索引正在打开（等一会儿就有）"和"这条路根本不通"，
      * 免得挂一个永远不会成功重查定时器，或者让用户对着"正在打开"干等。 */
@@ -438,6 +842,28 @@ internal static class QbarIndex
 
     /// <summary>本次启动有没有因为索引损坏而清空重建过（--index-status 的「问题」一行用）。</summary>
     internal static string RecoveryNote => _recoveryNote;
+
+    /// <summary>本轮自愈成功了几次（0 = 一次都没有；诊断用）。</summary>
+    internal static int HealCount => Volatile.Read(ref _healCount);
+
+    /// <summary>
+    /// 本轮自愈摘要，没有自愈过就是空串。样子：
+    /// `本轮自愈: 2 次 · 最后一次 第 2 次重开+重放成功（重放 5,134 条）`。
+    ///
+    /// 为什么要单列一行：`问题` 那一栏只记"本轮第一次失败的原话"（诊断要它），
+    /// 用户看到"写入索引失败：… writer was killed"会以为索引一直是坏的；
+    /// 而事实可能是"坏过两次、两次都自己救回来了"，这两种局面的处理方式完全不同。
+    /// </summary>
+    internal static string HealNote
+    {
+        get
+        {
+            int count = Volatile.Read(ref _healCount);
+            if (count <= 0) return "";
+            string last = _lastHealText;
+            return "本轮自愈: " + count + " 次" + (last.Length > 0 ? " · 最后一次 " + last : "");
+        }
+    }
 
     internal static DateTime BuiltAt
     {
@@ -593,7 +1019,15 @@ internal static class QbarIndex
         try
         {
             Touch();
-            if (Volatile.Read(ref _lazy) == 0) return;          // 旧行为：本来就常驻
+            if (Volatile.Read(ref _lazy) == 0)
+            {
+                /* 旧行为（常驻）不归唤醒管；但"索引不知怎么被留在未打开"时，
+                 * 这条路上**没有别人会管它**（StartCore 只在按需模式下才被唤醒调到），
+                 * 所以顺手补开一次。EnsureQueryable 只读、不看熔断、
+                 * 并且会避开"worker 正在启动 / 正在跑"的时刻。 */
+                if (!Ready) EnsureQueryable(reason);
+                return;
+            }
             if (IsSelfTestProcess()) return;
             if (Environment.GetEnvironmentVariable("CLP_NO_INDEX") == "1") return;
             if (!TantivyApi.IsAvailable) return;
@@ -899,7 +1333,10 @@ internal static class QbarIndex
                 Volatile.Write(ref _starting, 0);
             }
             QbarIndexWatcher.StopAll();
-            lock (WriteGate) { TantivyApi.Close(); }
+            /* ★ 2026-12-12：关闭 writer 会丢掉所有没提交的文档，留底清单跟着一起作废 ——
+             * 留着它只会在下一次打开索引之后被当成"待重放"重新塞进去，
+             * 而那些文档要么已经被重扫补上（重复），要么属于上一轮的旧目录树（幽灵）。 */
+            lock (WriteGate) { TantivyApi.Close(); ForgetPendingReplayLocked(); }
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "停止文件索引"); }
     }
@@ -1170,7 +1607,34 @@ internal static class QbarIndex
              * 它们现在是单调量（丢过就不许写完成标记），不清就会把上一轮的账
              * 记到这一轮头上，让本该成功的一轮永远判"没建成"。 */
             Interlocked.Exchange(ref _droppedDocs, 0);
+            /* ★ QA ③（2026-12-12）：口径账与待定账同样是"本轮"的账。
+             * `_docsAtRoundStart` 是"重放失败那次到底落了多少"的**可信基线** ——
+             * 这一轮刚把索引清空重开，所以它在这里通常就是 0；但一定要**现数一次**
+             * 而不是写死 0：清不干净的残骸（段文件被占用）会让盘上留下几条旧文档，
+             * 拿 0 当基线会把这几个算成"这次落盘的"，丢条就少记了。 */
+            Interlocked.Exchange(ref _replayedBack, 0);
+            Interlocked.Exchange(ref _provisionalAdds, 0);
+            Volatile.Write(ref _docsAtRoundStart, CurrentDocCount());
+            /* 补开的账也随轮清零：上一轮门锁着，不代表这一轮也锁着。 */
+            Interlocked.Exchange(ref _openFailStreak, 0);
+            Volatile.Write(ref _openBlockedUntil, 0);
+            Volatile.Write(ref _openBlockedNoticed, 0);
+            Volatile.Write(ref _queryOpenRetryAt, 0);
             _writeFault = "";
+            /* ★ QA ②（2026-12-12）：自愈计数同样是"本轮"的账，随轮清零。
+             * `_lastHealText` 必须一起清 —— 否则新一轮会挂着上一轮那句
+             * "最后一次 第 2 次…"，而 `本轮自愈: 0 次` 又不会显示它，
+             * 两个字段自相矛盾，以后谁读都得先猜哪一个是准的。
+             * `_reopenNoticed` 也得复位：新一轮的第一次补开失败要能再留一条痕。 */
+            Interlocked.Exchange(ref _healCount, 0);
+            Interlocked.Exchange(ref _healLoggedCount, 0);
+            Interlocked.Exchange(ref _healLogAtMs, 0);
+            _lastHealText = "";
+            Interlocked.Exchange(ref _reopenNoticed, 0);
+            /* ★ 2026-12-12：留底清单是"这一轮还没落盘的那几批"，同样随轮作废 ——
+             * 上一轮丢下的批次属于上一轮的目录树，重放进这一轮的索引只会变成幽灵条目
+             * （这一轮会自己重扫一遍，该有的都会有）。 */
+            lock (WriteGate) { ForgetPendingReplayLocked(); }
             /* 配额是"这一轮枚举了多少"，必须随轮清零 —— 不清的话第二轮一开始
              * 就已经超过上限，一个条目都不会再进索引。 */
             Interlocked.Exchange(ref _roundDirs, 0);
@@ -1417,7 +1881,7 @@ internal static class QbarIndex
     {
         healed = false;
         int rc = TantivyApi.OpenEx(dir);
-        if (rc == 0) return 0;
+        if (rc == 0) { RememberOpen(dir); return 0; }
         if (rc != -4 && rc != -7) return rc;
 
         string reason = TantivyApi.LastError;
@@ -1437,6 +1901,7 @@ internal static class QbarIndex
 
         rc = TantivyApi.OpenEx(dir);
         healed = rc == 0;
+        if (healed) RememberOpen(dir);
         return rc;
     }
 
@@ -1692,11 +2157,306 @@ internal static class QbarIndex
 
     // ─────────────────────────── 写入 ───────────────────────────
 
+    /// <summary>记下"现在打开的是哪个目录"，`Close()` 之后就靠它补开（见 <see cref="EnsureOpenLocked"/>）。</summary>
+    private static void RememberOpen(string dir)
+    {
+        if (dir.Length > 0) _lastOpenedDir = dir;
+
+        /* ★ QA 2026-12-12 ①：打开成功 = 门开了，补开失败的三本账一起归零
+         * （计数、暂停到期时刻、暂停提示的一次性标志）。任何一个漏掉，
+         * 下一次真故障都会被上一轮遗留的"暂停中"或"已经报过了"给吃掉。 */
+        Interlocked.Exchange(ref _openFailStreak, 0);
+        Volatile.Write(ref _openBlockedUntil, 0);
+        Volatile.Write(ref _openBlockedNoticed, 0);
+        Volatile.Write(ref _queryOpenRetryAt, 0);
+        /* 补开失败那行日志的故障期闸门也复位：下一次故障必须能再留一条痕。 */
+        Interlocked.Exchange(ref _reopenNoticed, 0);
+    }
+
+    /// <summary>
+    /// 记一次补开失败：计数 +1、按故障期节流留一条痕、连续失败到阈值就暂停补开
+    /// （<see cref="OpenBlockMs"/>）。
+    ///
+    /// **注意日志来源**：`TantivyApi.OpenEx` 自己在失败时也会 `CoreLog.Warn`
+    /// （TantivyApi.cs:176），而那一行是**每次调用都写**的 —— QA ① 的 1,377 行噪声就是它，
+    /// 不是这里的 Warn。所以这里压日志只是补充说明；真正止住风暴靠
+    /// <see cref="ShouldTryReopen"/> 让调用点**根本不发** `OpenEx`。
+    /// </summary>
+    private static void NoteOpenFailure(int rc, string reason)
+    {
+        int streak = Interlocked.Increment(ref _openFailStreak);
+
+        if (Interlocked.Exchange(ref _reopenNoticed, 1) == 0)
+        {
+            CoreLog.Warn($"索引仍是未打开状态，补开失败（{reason}，rc={rc}，连续 {streak} 次）："
+                         + TantivyApi.LastError);
+        }
+
+        if (streak >= OpenFailStreakForBlock)
+        {
+            Volatile.Write(ref _openBlockedUntil, Environment.TickCount64 + OpenBlockMs);
+            if (Interlocked.CompareExchange(ref _openBlockedNoticed, 1, 0) == 0)
+            {
+                CoreLog.Warn($"连续 {streak} 次补不开索引，{OpenBlockMs / 1000} 秒内不再尝试"
+                             + "（盘上索引保持原样、查询照旧，只是这一轮的新文档写不进去）。"
+                             + "最后一条错误：" + TantivyApi.LastError);
+            }
+        }
+    }
+
+
+    /// <summary>
+    /// 补开时该用哪个目录：优先最后一次成功打开的那个；没有就退回默认目录 ——
+    /// 而且**只在默认目录真的存在时**才退回。
+    ///
+    /// 为什么不让 `OpenEx` 去创建一个不存在的目录：那是"凭空建一份空索引"，
+    /// 界面会立刻蹦出一条误导人的"索引打开失败"，索引目录还会出现在用户根本
+    /// 没建过索引的位置。宁可什么都不做，等下一轮 worker 正常建。
+    /// </summary>
+    private static string LastKnownIndexDir
+    {
+        get
+        {
+            string dir = _lastOpenedDir;
+            if (dir.Length > 0) return dir;
+            return Directory.Exists(IndexDir) ? IndexDir : "";
+        }
+    }
+
+    /// <summary>
+    /// 索引被留在"未打开"状态时补开一次（QA 2026-12-12 ①）。<b>调用方必须持有 <see cref="WriteGate"/>。</b>
+    ///
+    /// 现场：6 秒拒写那一轮，<see cref="ReopenAndReplayLocked"/> 三次重放失败后的收尾
+    /// `OpenEx` 正落在拒写窗口里 → 索引停在"未打开"，之后每一批都撞"索引未打开"，
+    /// `--index-status` 读到 `文档总数: 0`。而 1.9.1 在同一个现场还留着 83,578 条可搜 ——
+    /// 这是纯粹的可用性倒退：**新文档写不进去，不等于连旧文档都不能搜**。
+    ///
+    /// 凭什么不会死循环、不会把 CPU 烧掉：
+    ///   · 只在 `CurrentDir` 为空时试**一次**；成功就进正常写入，失败也不原地重试；
+    ///   · 熔断期内**一次 `OpenEx` 都不发**（`_commitBlockedUntil` 是
+    ///     <see cref="NoteCommitFailure"/> 在连续 3 次失败后设下的 5 分钟闸）。写线程
+    ///     每一批都会走到这里，没有这道闸，目录被永久拒写时就变成"每秒重开一次
+    ///     492 MB 索引"—— 1.9.0 那个"手势和拖拽都失效"的现场就是它；
+    ///   · 失败日志按**故障期**节流（<see cref="_reopenNoticed"/>，成功写入后复位），
+    ///     既不像裸 `Warn` 那样刷 6458 条，也不像 `WarnOnce` 那样第二个窗口就彻底静音。
+    ///
+    /// ## ★ QA 2026-12-12 ①：**开不起来就别再问**
+    ///
+    /// 上面那段"熔断期内一次 `OpenEx` 都不发"只在 `_commitFailStreak >= 3` 时成立，
+    /// 而**永久拒写下只会发生 1 次 commit 失败**：writer 判死之后，后续批次在
+    /// <see cref="TantivyApi.AddDocsBinary"/> 就失败，`Commit` 再也不被调用，
+    /// 熔断永远不合上。于是这里每批都发一次 `OpenEx`（它自己每次都会 `CoreLog.Warn`）：
+    /// 实测 2.6 秒 1,377 次、日志 67% 是这条、CPU 单核均值 135.6%。
+    ///
+    /// 现在入口有三道短路，全部在**调用 `OpenEx` 之前**（判据是纯函数
+    /// <see cref="ShouldTryReopen"/>，`--selftest` 钉了四个边界）：
+    ///   1. 熔断期内（提交级，5 分钟，见 <see cref="NoteCommitFailure"/>）；
+    ///   2. 补开暂停期内（补开级，<see cref="OpenBlockMs"/>，见 <see cref="_openFailStreak"/>）；
+    ///   3. writer 已判死且距最后一次写成功超过 <see cref="WriterDeadGraceMs"/> ——
+    ///      与 `ScanRoot` 的停扫判据同形，扫描都不再产批次了，也就没有"补开让它写进去"
+    ///      这回事了（宽限期内仍然试：那次判死可能只是瞬时拒写）。
+    ///
+    /// **故意不动 `_writerDead`**：那是"这一轮到底建成了没有"的单调账。补开成功只说明
+    /// "现在能写"，不说明"这一轮没丢过东西"。清它等于伪造完成标记
+    /// （<see cref="RoundIncomplete"/> 读它，`Done=true` 要不要写也看它）。
+    /// </summary>
+    private static bool EnsureOpenLocked(string reason)
+    {
+        if (TantivyApi.CurrentDir.Length > 0) return true;
+        if (!TantivyApi.IsAvailable) return false;
+
+        long now = Environment.TickCount64;
+
+        /* ① 提交级熔断。pending 不动，熔断结束后还要提交。 */
+        if (now < Volatile.Read(ref _commitBlockedUntil)) return false;
+
+        /* ② 补开级暂停。**排在 OpenEx 之前**——这是消掉风暴的那一行：
+         * 永久拒写下：重开重放那 3 次之后计数到阈值，这里每次探测失败都会把暂停
+         * 再往后推 <see cref="OpenBlockMs"/> —— 一个 15 秒的进程总共只发 ≤ 8 次 `OpenEx`。 */
+        if (now < Volatile.Read(ref _openBlockedUntil)) return false;
+
+        /* ③ writer 判死且已超宽限 / 补开连续失败到阈值 → 直接放弃，不发 OpenEx。 */
+        if (!ShouldTryReopen(Volatile.Read(ref _writerDead) == 1,
+                             Interlocked.Read(ref _lastWriteOkMs),
+                             now, WriterDeadGraceMs, Volatile.Read(ref _openFailStreak)))
+        {
+            return false;
+        }
+
+        string dir = LastKnownIndexDir;
+        /* `ipidx_open` 里有一句 `create_dir_all`（src/ipidx/src/lib.rs:1018）：
+         * 拿一个**已经被删掉**的目录去补开，等于在原地造一份空索引 —— 之后的写入
+         * 全进黑洞，而状态页看着一切正常。补开只认"此刻真的还在"的目录。 */
+        if (dir.Length == 0 || !Directory.Exists(dir)) return false;
+
+        int rc = TantivyApi.OpenEx(dir);
+        if (rc != 0)
+        {
+            NoteOpenFailure(rc, reason);
+            return false;
+        }
+
+        RememberOpen(dir);
+        RefreshCounters(commit: false);
+        CoreLog.Warn($"索引已补开（{reason}）：{dir} · 盘上现有 {FileCount:N0} 个文件 / {DirCount:N0} 个目录");
+        return true;
+    }
+
+    /// <summary>
+    /// 查询 / 诊断侧的补开（QA 2026-12-12 ①）。和写侧只差一件事：**不看写侧那两道闸**
+    /// （提交级熔断 `_commitBlockedUntil` 与补开暂停 `_openBlockedUntil`）。
+    /// 查询只用 1 秒节流（`_queryOpenRetryAt`）：它每次最多发一个 `OpenEx`，不会成灾，
+    /// 而"拒写一结束就能搜到旧文档"是可用性的底线（见 <see cref="EnsureQueryable"/> 里的说明）。
+    ///
+    /// 熔断管的是"别写坏、别拿重开去烧 CPU"；这里只是把盘上**已有的**索引打开来读，
+    /// 用户正等着搜索结果，让他看到 0 条是最糟的答案。成功之后：
+    ///   · <see cref="RefreshCounters"/> 把真实条数读回来；
+    ///   · 按**真实条数**把 `_ready` 恢复成 1 —— 一条都没有就不恢复，空的仍然算"没建好"，
+    ///     不能让状态页对着空索引报"就绪"；
+    ///   · 状态行同时说清"这一轮没建成"和"已有 N 条可搜"（`问题` 栏保留当时失败的原话）。
+    /// </summary>
+    /// <returns>true = 索引现在打开着。</returns>
+    internal static bool EnsureQueryable(string reason)
+    {
+        if (!TantivyApi.IsAvailable) return false;
+        if (Environment.GetEnvironmentVariable("CLP_NO_INDEX") == "1") return false;
+        /* 自检进程里索引是夹具、由用例自己 PublishForTest，查询侧不许偷偷换回上一个目录：
+         * 有断言就是"ResetForTest 之后不再是就绪态"，被这里一补开就染红了。 */
+        if (IsSelfTestProcess()) return false;
+        if (TantivyApi.CurrentDir.Length > 0) return true;
+        /* worker 在跑（或正在启动）时**不许抢着开**：它自己会 `OpenEx`，而 `OpenEx`
+         * 不会先关掉已经打开的索引 —— 两边同时开同一个目录，轻则撞上 writer 锁
+         * （rc=-6，日志里留一条假的"打开失败"），重则写出两份 writer 抢同一份 meta。 */
+        if (Starting || Volatile.Read(ref _started) == 1) return false;
+
+        lock (WriteGate)
+        {
+            if (TantivyApi.CurrentDir.Length > 0) return true;
+
+            /* ★ QA ①（2026-12-12）：查询侧**只做 1 秒节流**，不跟写侧共用 `_openBlockedUntil`。
+             *
+             * 为什么不能共用：Phase 2 ① 的验收就是"6 秒拒写结束后，同进程里
+             * `--index-status` 还能读到盘上 386,775 条" —— 那 386,775 条是拒写之前
+             * 已经提交的，全部要靠这次补开才读得到。而拒写期间重开重放的三次失败
+             * 会把写侧的暂停推后，拿同一个闸去挡查询，那一条就会退回
+             * `文档总数 0`，可用性倒退原样复现。
+             *
+             * 查询侧本来也不会成灾：它是用户/诊断驱动的（每按一次键最多一次），
+             * 不像扫描批次那样每秒几百次。1 秒节流足够把最坏情况压到"每秒一行日志"。 */
+            long now = Environment.TickCount64;
+            if (now < Interlocked.Read(ref _queryOpenRetryAt)) return false;
+
+            string dir = LastKnownIndexDir;
+            /* 同 EnsureOpenLocked：`OpenEx` 会顺手 create_dir_all，绝不拿一个已经
+             * 不存在的目录去补开（那是在原地造一份空索引）。 */
+            if (dir.Length == 0 || !Directory.Exists(dir)) return false;
+
+            int rc = TantivyApi.OpenEx(dir);
+            if (rc != 0)
+            {
+                Interlocked.Exchange(ref _queryOpenRetryAt, Environment.TickCount64 + 1_000);
+                NoteOpenFailure(rc, reason);
+                return false;
+            }
+
+            RememberOpen(dir);
+            RefreshCounters(commit: false);
+            Volatile.Write(ref _awake, 1);
+            if (FileCount > 0)
+            {
+                Interlocked.Exchange(ref _ready, 1);
+                SetStatusFromCounts("本轮没建完，但索引已恢复可搜");
+            }
+            CoreLog.Warn($"索引已补开（{reason}）：{dir} · 盘上现有 {FileCount:N0} 个文件 / {DirCount:N0} 个目录");
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// **唯一**的"记丢条"入口（QA 2026-12-12 ③）。所有丢条都从这一行加，
+    /// 为了能一眼看清这本账到底有哪几个写入点，以及它们与"重放补回"的互斥关系：
+    ///   · <see cref="FlushBatch"/> 的 add 直接失败 → 那批**从没进过 writer**，确定丢；
+    ///   · <see cref="CountRetainedGapsLocked"/> → 短收的尾巴在**提交成功**那一刻结算，
+    ///     而提交成功之后同一批的留底清单在同一步被放掉，没人会再重放它；
+    ///   · <see cref="ReopenAndReplayLocked"/> 三次全败 → 只记"实测差值"
+    ///     （`atRisk - landed`），已经落盘的那一截先减掉。
+    ///
+    /// 三处互斥的依据：同一批 add 要么在留底清单里（由第 2 或第 3 处结算**一次**），
+    /// 要么压根没进 writer（由第 1 处结算**一次**）；清单在每次结算之后立即
+    /// <see cref="ForgetPendingReplayLocked"/>，所以同一批不会走到两次结算。
+    /// 只收 **add 条数**：删除没落盘的后果是"盘上留着一条旧条目"，不是少一条文档。
+    /// </summary>
+    private static void CountDroppedLocked(long addDocs)
+    {
+        if (addDocs <= 0) return;
+        Interlocked.Add(ref _droppedDocs, addDocs);
+    }
+
+    /// <summary>
+    /// 把留底里"短收的尾巴"（<see cref="PendingWrite.NotAccepted"/>）记进丢条。
+    /// <b>只在 commit 成功那一刻调用</b>：这时它们确定没在索引里，也不会再有重放来救；
+    /// 反过来重放成功了就不许记（<see cref="ReopenAndReplayLocked"/> 会整份清单重放）。
+    /// </summary>
+    private static void CountRetainedGapsLocked()
+    {
+        long gap = 0;
+        foreach (PendingWrite op in _pendingOps)
+            if (!op.IsDelete) gap += op.NotAccepted;
+        if (gap <= 0) return;
+        CountDroppedLocked(gap);
+        NoteWriteFault($"写入索引短收：{gap:N0} 条没进索引（同批提交已成功，这部分补不回来）");
+    }
+
+    /// <summary>
+    /// 记一次自愈成功：计数 +1、更新摘要、**按 <see cref="HealLogDue"/> 决定要不要落日志**。
+    ///
+    /// 为什么不再用 `WarnOnce("索引已自愈", …)`：那是每进程一次。QA 那轮 16:58:02 的
+    /// 第二次自愈一行日志都没有，用户报"索引少了一截"时日志里只有第一次，会把排查
+    /// 引到"只坏过一次"。自愈是稀有事件（一轮里通常 0~2 次），一次一行不算噪声；
+    /// 而 30 秒窗口那一支是给"计数没变却还在反复问"的调用点兜底的
+    /// （见 <see cref="HealLogDue"/> 的注释）。
+    ///
+    /// ★ QA 第三轮（2026-12-12）：**日志必须打"实际接收"**。旧文案只打 `replayed`
+    /// （= 提交条数），而短收时"重放 400 条"这句话是误导读者的 —— QA 就是被它骗的
+    /// （现场两次"重放 400 条成功"，盘上只多 201 / 2 条）。
+    /// 没有短收时措辞**一个字都不改**（那是绝大多数正常轮的日志，不要动）；
+    /// 有短收才补两句，且三个数自洽：`实际接收 + 记丢条 = 重放`。
+    /// </summary>
+    /// <param name="attempt">第几次重开尝试成的（1..3）。</param>
+    /// <param name="replayed">这次提交的写操作条数（add + delete）。</param>
+    /// <param name="accepted">真正进了索引的条数（= <paramref name="replayed"/> - <paramref name="shortfall"/>）。</param>
+    /// <param name="shortfall">短收、已经记进丢条的条数（0 = 全部接收）。</param>
+    private static void NoteHeal(int attempt, int replayed, int accepted, int shortfall)
+    {
+        int count = Interlocked.Increment(ref _healCount);
+        _lastHealText = shortfall > 0
+            ? $"第 {count} 次重开+重放成功（重放 {replayed:N0} 条，实际接收 {accepted:N0} 条，"
+              + $"{shortfall:N0} 条记丢条）"
+            : $"第 {count} 次重开+重放成功（重放 {replayed:N0} 条）";
+
+        long now = Environment.TickCount64;
+        if (!HealLogDue(count, Volatile.Read(ref _healLoggedCount), Interlocked.Read(ref _healLogAtMs),
+                        now, HealLogWindowMs))
+        {
+            return;
+        }
+        Interlocked.Exchange(ref _healLoggedCount, count);
+        Interlocked.Exchange(ref _healLogAtMs, now);
+        CoreLog.Warn($"索引已自愈：{_lastHealText}（第 {attempt} 次重开尝试）。"
+                     + $"本轮第一次失败的原话：{_writeFault}");
+    }
+
     private static void FlushBatch(List<IndexDoc> batch)
     {
         if (batch.Count == 0) return;
         lock (WriteGate)
         {
+            /* ★ QA ①（2026-12-12）：**进写之前先看索引还在不在**。上一轮写坏时
+             * ReopenAndReplayLocked 的收尾 OpenEx 可能正落在拒写窗口里，索引就停在
+             * "未打开"；不补开的话这里每一批都撞"索引未打开"，连旧文档也一起搜不到。
+             * 熔断期内它一次 OpenEx 都不发，所以不会变成"每秒重开一次索引"。 */
+            EnsureOpenLocked("扫描批次写入前");
+
             /* 建索引的热路径：走二进制入口（JSON 那条留给夹具与调试，见 D68）。 */
             int n = TantivyApi.AddDocsBinary(batch);
             if (n < 0)
@@ -1704,11 +2464,6 @@ internal static class QbarIndex
                 // 写不进去就整批丢掉并记问题：静默丢会让"索引少了一部分"永远查不出来。
                 _problem = "写入索引失败：" + TantivyApi.LastError;
                 NoteWriteFault(_problem);
-
-                /* 这一批文档**真的没了**（batch 下面就被 Clear 掉）。
-                 * 必须单独记账：连续失败计数会被后面任意一次成功清零，
-                 * 而丢掉的文档不会回来 —— 收尾判定读的就是这个单调计数。 */
-                Interlocked.Add(ref _droppedDocs, batch.Count);
 
                 /* 节流：writer 死了以后**每一批都会失败**。以前这里是裸 Warn，
                  * 实测一次会话刷了 6458 条同一句话（明文日志的 98%），
@@ -1720,12 +2475,53 @@ internal static class QbarIndex
                  *
                  * 为什么不能只看 `CurrentDir`：`AddDocsBinary` 失败只 `return -1`，
                  * 不 `Close()`，`CurrentDir` 因此一直是满的 —— 拿它判死，这条修复在
-                 * 真实现场永远不会生效（只有日志节流那半起作用）。
-                 *
-                 * 判死之后做两件事：清 ready（状态页 / --index-status 别继续报
-                 * "N 个文件、一切正常"），立起 _writerDead（收尾处据此拒绝写 Done=true）。
-                 * 判据收在纯函数 WriterDeadOnFailure 里，两处调用点共用同一份。 */
+                 * 真实现场永远不会生效（只有日志节流那半起作用）。 */
                 int streak = Interlocked.Increment(ref _writeFailStreak);
+
+                /* ★ 2026-12-12：writer 死了要**换一个新的**，不是在原地宣布整块功能死亡。
+                 *
+                 * 判据两个：
+                 *   · 错误原话是 "index writer was killed" → 同一个 writer 之后每一批
+                 *     都会被拒（1.9.1 现场：判死之后剩下的 58% 一条都没进去）；
+                 *   · 连续失败到阈值 → 也可能只是段文件被反复捏住，先换 writer 再判，
+                 *     换完重放还是失败，才真的判死。
+                 *
+                 * 自愈成功时**一条都不记丢**：这批文档已经在重放里落盘了，
+                 * 而 `_writeFailStreak` 已在重开那条路里清零。
+                 * `_writeFault` 保留（那是"本轮第一次失败的原话"，诊断要它）。 */
+                if (ShouldHealOnAddFailure(streak, TantivyApi.LastError))
+                {
+                    HealResult heal = ReopenAndReplayLocked(batch, jsonLegacy: false);
+                    if (heal == HealResult.Replayed)
+                    {
+                        /* 自愈成功 = 现在没有问题了：把 `_problem` 清掉，否则状态页 /
+                         * --index-status 会一直挂着一条已经不复存在的"写入索引失败"。
+                         * `_writeFault` 不清 —— 那是"本轮第一次失败的原话"，诊断要用。 */
+                        _problem = "";
+                        batch.Clear();
+                        return;
+                    }
+                    if (heal == HealResult.FailedAndCounted)
+                    {
+                        /* 换 writer 也没救回来 —— 这时候才真的判死。这一批与缓冲里那批的
+                         * 条数已经在重开那条路上如实记过（记在 `_droppedDocs`），
+                         * 这里只补标志位：清 ready（状态页别继续报"一切正常"）、
+                         * 立起 `_writerDead`（收尾处据此拒绝写 Done=true）。 */
+                        Interlocked.Exchange(ref _ready, 0);
+                        Interlocked.Exchange(ref _writerDead, 1);
+                        batch.Clear();
+                        return;
+                    }
+                    /* NotAttempted：从没打开过索引，或正在熔断期内 —— writer 还是原来那个，
+                     * 缓冲也没动过，往下走原来那条"整批丢掉记账"的路。 */
+                }
+
+                /* 这一批文档**真的没了**（batch 下面就被 Clear 掉）。
+                 * 必须单独记账：连续失败计数会被后面任意一次成功清零，
+                 * 而丢掉的文档不会回来 —— 收尾判定读的就是这个单调计数。
+                 * 这一批从没进过 writer，所以是全账里唯一"不用实测"就能确定的损失。 */
+                CountDroppedLocked(batch.Count);
+
                 if (WriterDeadOnFailure(streak, TantivyApi.CurrentDir.Length == 0))
                 {
                     Interlocked.Exchange(ref _ready, 0);
@@ -1738,14 +2534,30 @@ internal static class QbarIndex
             /* 这一批写进去了 → 通道是活的，连续失败清零。
              * 不清的话"一天里零星失败三次"会被误判成 writer 已死（过度修复）。 */
             Interlocked.Exchange(ref _writeFailStreak, 0);
+            /* 补开日志的闸门也跟着复位：下一次故障期该重新留一条痕。 */
+            Interlocked.Exchange(ref _reopenNoticed, 0);
             /* 短收（n < batch.Count）**不算成功**：Rust 侧那个循环里
              * 空路径会被 `continue` 跳过，C# 这边虽然不会产生空路径，但"条数对不上"
-             * 就是丢条，必须和整批拒收一样记账 —— 否则又是一处"静默少一截"。 */
+             * 就是丢条，必须留痕 —— 否则又是一处"静默少一截"。
+             *
+             * ★ QA ③（2026-12-12）：尾巴（第 n 条之后那些）现在要**留底待重放**，
+             * 所以不能当场记丢条。当场记会错两次：重放救回来时账上还挂着"丢了"
+             * （这一轮明明完整却被判成没建成），重放也失败时又会被
+             * ReopenAndReplayLocked 再记一遍（一笔损失记成两笔）。
+             * 记账推迟到"确定没人会再写它"的那一刻：
+             *   · commit 成功 → CountRetainedGapsLocked（尾巴确定没进索引）；
+             *   · 重放失败 → ReopenAndReplayLocked 按整份清单记（含尾巴）。 */
             if (n < batch.Count)
-            {
-                Interlocked.Add(ref _droppedDocs, batch.Count - n);
                 NoteWriteFault($"写入索引短收：提交 {batch.Count} 条、接收 {n} 条");
-            }
+            /* ★ 2026-12-12：**留底**才能重放。放 Clear() 之前，之后就没东西可放了。
+             * 这不只是"以防万一"：commit 是下一步的事，而它一旦失败，writer 里这一批
+             * 就跟着作废（见 CommitLocked 失败分支）。
+             *
+             * 整批都留（包含 `n` 条已被接收的）：重开那一步的 `Close()` 可能把它们
+             * 落盘、也可能没有，只有重开之后数一遍才知道该从第几条开始重放
+             * （见 ReplayTailStart / ReplayOps 的幂等删除）。`n` 只用来记
+             * "有多少条压根没进过 writer"，供 commit 一次就成时补记丢条。 */
+            RetainForReplayLocked(batch, null, n);
             _pendingSinceCommit += n;
             if (n > 0) Volatile.Write(ref _lastWriteOkMs, Environment.TickCount64);
         }
@@ -1780,8 +2592,8 @@ internal static class QbarIndex
         /* 自检进程：每次写都立刻提交。
          *
          * 断言是"写完立刻能搜到"，让它等 15 秒既拖时间又不确定；更重要的是
-         * 自检里那道"commit 失败 → 关掉重开 → 重放这一批"的自愈链路只在
-         * ApplyAndCommitLocked 里，绕过它就等于把容错也绕掉了。
+         * 自检里那道"commit 失败 → 关掉重开 → 重放这一批"的自愈链路（现在在
+         * CommitLocked 里，两条写路径共用），只有每次都真提交才会被走到。
          * 这个分支在正常运行（含全部生产写路径）里**恒为假**。 */
         if (IsSelfTestProcess()) return true;
         if (pending >= CommitBatchDocs) return true;                     // 攒够了：立刻提交
@@ -1796,9 +2608,22 @@ internal static class QbarIndex
     /// "谁清零、谁提交"必须原子。锁外 Exchange(0) 会出现这种情况：
     /// 增量线程刚把文档 add 进 writer、还没到提交条件，另一个线程的 Flush
     /// 在锁外把 pending 清成 0 —— 那批文档要再等一整个 15 秒窗口才可能被提交。
+    ///
+    /// ★ 2026-12-12：失败之后的自愈也收在这里，两条写路径（扫描批次 / 增量 upsert）
+    /// 因此共用同一份"换 writer + 重放"的实现。在此之前只有增量那一侧有这段逻辑，
+    /// 扫描批次路径一次 commit 失败就等于整轮作废（1.9.1 现场）。
     /// </summary>
-    private static bool CommitLocked()
+    /// <param name="jsonLegacy">
+    /// true = 重放时走 JSON 入口（`ipidx_add_docs`）。只有夹具构建用得到它：
+    /// 那条 ABI 必须留着且被真实用到，重放跟着走同一条才对得上。
+    /// </param>
+    private static bool CommitLocked(bool jsonLegacy = false)
     {
+        /* 熔断期内不提交、也不重开。这一段跑在写线程上，撞同一堵墙每秒一轮就能稳定
+         * 烧掉 60% 一个核，而钩子回调、手势 8 ms 采样、拖拽看门狗全在等 CPU ——
+         * 1.9.0 现场用户的原话是"手势和拖拽都失效"。pending 不动，熔断结束后还要提交。 */
+        if (Environment.TickCount64 < Volatile.Read(ref _commitBlockedUntil)) return false;
+
         int pending = Interlocked.Exchange(ref _pendingSinceCommit, 0);
         var watch = Stopwatch.StartNew();
         bool ok = TantivyApi.Commit();
@@ -1807,25 +2632,483 @@ internal static class QbarIndex
         /* commit（含段合并）本质上是"写索引"的一部分：只算 add_document 会漏掉
          * 建索引时最贵的那一段，分段数字就会自相矛盾（各段之和远小于墙钟）。 */
         if (Volatile.Read(ref _building) == 1) AddMs(ref _flushMs, watch.ElapsedMilliseconds);
-        if (!ok)
+        if (ok)
         {
-            _problem = "提交索引失败：" + TantivyApi.LastError;
-            NoteWriteFault(_problem);
-            CoreLog.WarnOnce("索引提交失败", _problem);
-            Interlocked.Add(ref _pendingSinceCommit, pending);
-            return false;
+            _problem = "";
+            /* 只有"一次就成"才把失败计数清零。靠重开重放救回来的那批仍然说明索引目录
+             * 有问题 —— 清了熔断就永远不触发，于是每批都"失败一次 + 重开一次 492 MB 索引"，
+             * CPU 一直被这个循环吃掉（见 ReopenAndReplayLocked 里的现场）。 */
+            Interlocked.Exchange(ref _commitFailStreak, 0);
+            Volatile.Write(ref _commitBlockedNoticed, 0);
+            Interlocked.Exchange(ref _reopenNoticed, 0);
+            /* ★ QA ①（2026-12-12）：提交成功也是"门开着"的证据，补开那本账一起归零 ——
+             * 否则一次历史失败留下的"补开暂停"会把之后真需要的补开挡在门外。 */
+            Interlocked.Exchange(ref _openFailStreak, 0);
+            Volatile.Write(ref _openBlockedUntil, 0);
+            Volatile.Write(ref _openBlockedNoticed, 0);
+            Volatile.Write(ref _queryOpenRetryAt, 0);
+            /* ★ QA ③（2026-12-12）：这批"没进留底清单的 add"（重放预算满时挂起的）
+             * 这次提交**已经落盘了** —— 从待定账上放掉，绝不能算丢条。 */
+            Interlocked.Exchange(ref _provisionalAdds, 0);
+            /* ★ QA ③：短收的尾巴在此之前一直是"待重放"，而这次提交成功了 ——
+             * 它们确定没进索引，也没有谁会再写它们，必须在**这一刻**补记丢条
+             * （放到 Clear() 之后就找不到它们了）。 */
+            CountRetainedGapsLocked();
+            /* ★ 2026-12-12：提交成功 = 留底清单里的东西**真的落盘了**，立刻放掉。
+             * 健康状态下这个清单只活一个批次的时间（add 完立刻提交），不会常驻。 */
+            ForgetPendingReplayLocked();
+            Interlocked.Exchange(ref _builtAtTicks, DateTime.Now.Ticks);
+            SinceCommit.Restart();
+            RefreshCounters(commit: true);
+            return true;
         }
-        _problem = "";
-        Interlocked.Exchange(ref _builtAtTicks, DateTime.Now.Ticks);
-        SinceCommit.Restart();
-        RefreshCounters(commit: true);
+
+        _problem = "提交索引失败：" + TantivyApi.LastError;
+        NoteWriteFault(_problem);
+        CoreLog.WarnOnce("索引提交失败", _problem);
+        NoteCommitFailure();
+
+        /* ★ 2026-12-12：不是原地重试，而是**关掉、换一个 writer、把没落盘的这批重放一遍**。
+         *
+         * 为什么不能重试同一个 writer：本机实测过，commit 失败之后同一个 writer 再 commit
+         * 会返回成功却什么都没写进去 —— 表面全绿、索引缺一大截。而扫描批次路径原来在这里
+         * 只做"设 _problem + 把条数加回 pending + 返回 false"，于是后面每一批都喂给那个
+         * 死掉的 writer，整轮作废（1.9.1 现场：307,200 条只落 127,873 条）。 */
+        if (ReopenAndReplayLocked(null, jsonLegacy) == HealResult.Replayed)
+        {
+            _problem = "";
+            return true;
+        }
+        Interlocked.Add(ref _pendingSinceCommit, pending);
+        return false;
+    }
+
+    /// <summary>
+    /// 记一次提交失败：30 秒节流的警告 + 连续失败计数 + 熔断。<b>调用方必须持有 <see cref="WriteGate"/>。</b>
+    ///
+    /// 熔断的现场依据（原样保留，别删）：真机数据目录上每批 commit 都 PermissionDenied
+    /// （段文件被外部占用），"失败 → 重开 → 重放"每秒跑一轮，进程稳定烧掉 60% 一个核，
+    /// 用户看到的就是"手势和拖拽都失效"。失败 3 次就闭嘴 5 分钟：这期间的批次直接丢
+    /// （本来也写不进去），索引保持打开、查询照旧可用。
+    /// </summary>
+    private static void NoteCommitFailure()
+    {
+        long now = Environment.TickCount64;
+        if (now - Interlocked.Read(ref _commitWarnAt) >= 30000)
+        {
+            Interlocked.Exchange(ref _commitWarnAt, now);
+            CoreLog.Warn("提交索引失败，重开索引后重放这一批：" + TantivyApi.LastError);
+        }
+
+        if (Interlocked.Increment(ref _commitFailStreak) >= 3)
+        {
+            Volatile.Write(ref _commitBlockedUntil, Environment.TickCount64 + 5 * 60 * 1000);
+            if (Interlocked.CompareExchange(ref _commitBlockedNoticed, 1, 0) == 0)
+            {
+                CoreLog.Warn("索引写入连续失败 3 次：暂停写入 5 分钟（查询不受影响），"
+                             + "先排查索引目录是不是被杀软/同步盘占着。最后一条错误：" + TantivyApi.LastError);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 重开重放的结果。三个值各有**不同的记账义务**，所以不能用一个 bool 表示：
+    ///   · <see cref="Replayed"/> —— 这批文档已经落盘。调用方**不许**再记"丢条"；
+    ///   · <see cref="NotAttempted"/> —— 根本没去重开（从没打开过索引 / 熔断期内）。
+    ///     writer 还是原来那个，留底清单也没动，调用方按原逻辑处理；
+    ///   · <see cref="FailedAndCounted"/> —— writer 确实换掉了，但重放没成，清单里那批
+    ///     **确定**不在索引里。条数已经在这个方法里如实记进 `_droppedDocs`，
+    ///     调用方再加一次就成了重复计数。
+    /// </summary>
+    private enum HealResult
+    {
+        Replayed,
+        NotAttempted,
+        FailedAndCounted,
+    }
+
+    /// <summary>
+    /// 把现在的 writer 换成一个干净的，再把"没确认落盘的那批"按原顺序重放一遍。
+    /// <b>调用方必须已经持有 <see cref="WriteGate"/>。</b>
+    ///
+    /// 为什么必须换 writer 而不是原地重试：见 <see cref="IsWriterKilledError"/> 上面那段
+    /// 现场 —— 死掉的 writer 再 commit 会"成功却什么都没写进去"，表面全绿、索引缺一大截。
+    ///
+    /// 为什么每次重放都要带上**整个**留底清单而不只是触发这一次的那批：`ipidx_open`
+    /// 换掉 writer 时，旧 writer 里所有待提交的文档一起没了。只重放"这一批"等于把之前
+    /// 攒的十几批静默扔掉。
+    /// </summary>
+    /// <param name="extra">
+    /// 还没进过 writer 的一批（`FlushBatch` 里 add 直接失败的那批）。已经 add 成功的
+    /// 调用方传 null —— 它们已经在留底清单里了。
+    /// </param>
+    private static HealResult ReopenAndReplayLocked(List<IndexDoc>? extra, bool jsonLegacy)
+    {
+        /* 熔断期内不重开：见 NoteCommitFailure。 */
+        if (Environment.TickCount64 < Volatile.Read(ref _commitBlockedUntil)) return HealResult.NotAttempted;
+
+        /* ★ QA ①（2026-12-12）：补开暂停期内也不重开。这条以前没有，于是永久拒写下
+         * 每次 add 失败都会一路走到这里、连发 3 次 `OpenEx` + 收尾 1 次 ——
+         * 风暴的另一半在这里（QA 数的 1,377 行里有一部分是这 4 行 × 批数）。
+         *
+         * **这里只认"门锁着"这一本账，故意不认 `_writerDead`**：重开重放本身就是
+         * "换一个 writer"的动作，而 `_writerDead` 是"这一轮建成了没有"的结论 ——
+         * 拿结论去挡唯一的出路，会让批次永远停在 pending 上（自检里"并发写入后条目数正确"
+         * 就是这么短的：同一个用例方法里前一个断言把 `_writerDead` 立起来，
+         * 之后距最后一次写成功又过了 10 秒宽限，于是一次普通的瞬时 commit 失败
+         * 不再被重放，200 条留在 pending 里没落盘）。 */
+        long now = Environment.TickCount64;
+        if (now < Volatile.Read(ref _openBlockedUntil)) return HealResult.NotAttempted;
+
+        /* 从没打开过索引（CLP_NO_INDEX / 原生库缺失 / 夹具还没发布）：没有目录可重开。
+         * 别去 OpenEx("") —— 那是一定失败的，只会白写一条误导人的日志。 */
+        string dir = TantivyApi.CurrentDir;
+        if (dir.Length == 0) return HealResult.NotAttempted;
+
+        /* 快照一份再重放：重放期间 `_pendingOps` 可能被新批次追加（扫描线程在等 WriteGate，
+         * 正常情况下等不到，但别把正确性押在"谁先进锁"上）。 */
+        var ops = new List<PendingWrite>(_pendingOps.Count + 1);
+        ops.AddRange(_pendingOps);
+        if (extra != null && extra.Count > 0)
+            ops.Add(new PendingWrite { Docs = new List<IndexDoc>(extra) });
+
+        int total = 0;
+        foreach (PendingWrite op in ops) total += op.Count;
+        int totalAdds = 0;
+        foreach (PendingWrite op in ops)
+            if (!op.IsDelete) totalAdds += op.Count;
+        /* 上一次**成功提交**时盘上有多少条。每次尝试重开之后拿它和当前条数一比，
+         * 就知道 `Close()` 那句 `writer.commit()` 到底把多少条真的落了盘。 */
+        long committedDocs = Interlocked.Read(ref _docs);
+
+        string trace = "";
+        /* 门已经确定锁着的时候（连续开不起来 ≥ OpenFailStreakForBlock），每轮只**探一次**，
+         * 不再连发三次：三次连发是给"第一次开门失败、第二次就好"的瞬时故障留的余量，
+         * 而门被占着的时候它只会把 `OpenEx` 次数按三倍烧掉（QA ① 的 1,377 次里
+         * 有一大半是这么来的）。只探一次也就把"永久拒写的一轮 ≤ 8 次"钉死了。 */
+        int attempts = Volatile.Read(ref _openFailStreak) >= OpenFailStreakForBlock ? 1 : ReopenAttempts;
+        for (int attempt = 1; attempt <= attempts; attempt++)
+        {
+            /* ★ QA 第三轮：重放的"计划 / 实际接收"必须带出来记账（见 ReplayShortfall）。
+             * 声明在 if 之前是因为下面用 `&&` 短路串了两次调用，out 参数不能就地声明。 */
+            int plannedAdds = 0, acceptedAdds = 0;
+            TantivyApi.Close();
+            int rc = TantivyApi.OpenEx(dir);
+            if (rc != 0)
+            {
+                /* 重开失败本身就说明目录还被占着，直接进下一轮退避。
+                 * 记进补开那本账：连续 3 次就暂停补开（<see cref="OpenBlockMs"/>），
+                 * 把后续批次的 `OpenEx` 全挡掉
+                 * （QA ① 的风暴有一半就发生在这一格）。 */
+                NoteOpenFailure(rc, "重开重放");
+                trace += $"第{attempt}次重开失败(rc={rc}) ";
+            }
+            else if (ReplayOps(ops, jsonLegacy, ReplayTailStart(totalAdds, DurableAddsLocked(committedDocs)),
+                               out plannedAdds, out acceptedAdds)
+                     && TantivyApi.Commit())
+            {
+                RememberOpen(dir);
+                Interlocked.Exchange(ref _pendingSinceCommit, 0);
+                ForgetPendingReplayLocked();
+                /* ★ QA 第三轮（2026-12-12）：**短收的缺口必须现在记**。
+                 *
+                 * 此刻 `ForgetPendingReplayLocked()` 已经把留底清单放掉了 ——
+                 * 短收的那几条从此没人再重放，只有这里能记，不记就是静默缺失
+                 * （QA 现场："重放 400 条成功"、盘上只多 201 / 2 条）。
+                 *
+                 * 为什么不在 ReplayOps 里记：`ReplayOps` 返回 false 时会落到下面的
+                 * 失败分支，那里用"盘上实测差值"（`atRisk - landed`）把同一批算了一遍；
+                 * 两处都记就是双计，`盘上 + 丢条 <= 计划` 立刻破。
+                 * 成功分支必须自己记，因为是**互斥的两条路**：要么这里记，要么下面记。 */
+                int shortfall = ReplayShortfall(plannedAdds, acceptedAdds);
+                if (shortfall > 0)
+                {
+                    CountDroppedLocked(shortfall);
+                    NoteWriteFault($"索引重放短收：提交 {plannedAdds:N0} 条、只接收 {acceptedAdds:N0} 条，"
+                                   + $"{shortfall:N0} 条记丢条");
+                }
+                /* ★ QA ③（2026-12-12）：这些文档从来没进过丢条账（它们在 writer 里"没确认"时
+                 * 只挂在留底清单上），所以这里**不加** `_droppedDocs`，只把"救回来多少"
+                 * 记进口径账，供 `--index-status` 说清"本轮丢条 0 条，另有 M 条已重放补回"。
+                 * ★ 第三轮：口径账也只算**真的进了索引**的那些 —— `totalAdds` 里含 skip 掉的
+                 * 那批（已确认落盘），实到 = `skip + accepted = totalAdds - shortfall`。 */
+                Interlocked.Add(ref _replayedBack, totalAdds - shortfall);
+                Interlocked.Exchange(ref _writeFailStreak, 0);
+                Interlocked.Exchange(ref _reopenNoticed, 0);
+                Volatile.Write(ref _lastWriteOkMs, Environment.TickCount64);
+                Interlocked.Exchange(ref _builtAtTicks, DateTime.Now.Ticks);
+                SinceCommit.Restart();
+                RefreshCounters(commit: true);
+                /* ★ QA ③（2026-12-12）：换 writer 时旧的那批"没进留底清单的 add"
+                 * （重放预算满时登记的 `_provisionalAdds`）**不在**重放清单里 ——
+                 * 它们只有"被那次 `Close()` 的 commit 顺手落盘"这一条活路。
+                 * 所以既不默认丢掉、也不默认救回来，**量一遍**：重放之后再数盘上条数，
+                 * 超出 `totalAdds` 的那一截才是它们真的落盘的部分，剩下的才记丢条。
+                 * 这样"补记丢条"与"重放补回"两本账不会同时命中同一批文档。 */
+                long healBase = committedDocs > 0 ? committedDocs : Interlocked.Read(ref _docsAtRoundStart);
+                long healNow = CurrentDocCount();
+                long healGrew = healNow > healBase ? healNow - healBase : 0;
+                long beyondReplay = healGrew > totalAdds ? healGrew - totalAdds : 0;
+                long stagedOnHeal = Interlocked.Exchange(ref _provisionalAdds, 0);
+                long lostOnHeal = stagedOnHeal > beyondReplay ? stagedOnHeal - beyondReplay : 0;
+                if (lostOnHeal > 0)
+                {
+                    CountDroppedLocked(lostOnHeal);
+                    NoteWriteFault($"索引写入器已换新：另有 {lostOnHeal:N0} 条没进重放清单，且盘上确认没有");
+                }
+                /* 一次自愈一行（带计数与窗口，见 NoteHeal）：别每个重放步骤打一行 ——
+                 * 1.9.1 实测一次会话刷了 6458 条同一句话，把 app.log 顶到轮转线，
+                 * 而轮转是 File.Delete，真正的历史日志被这条噪声删干净了。
+                 * 第几次尝试、重放了多少、本轮第一次错在哪，这一行里全有。 */
+                NoteHeal(attempt, total, total - shortfall, shortfall);
+                return HealResult.Replayed;
+            }
+            trace += $"第{attempt}次重放未成 ";
+            if (attempt < ReopenAttempts) Thread.Sleep(BackoffDelayMs(attempt));
+        }
+
+        /* 三次都没成。先把 writer 关掉再重开一个干净的：最后一次可能停在"add 成功、
+         * commit 失败"那一格，那个 writer 的待提交内容不可信（见 IsWriterKilledError）。
+         * 重开的目的是让后面的写入不至于全变成"索引未打开"——
+         * 一个坏批次不该让整块功能停摆。 */
+        TantivyApi.Close();
+        /* 收尾这次重开也要过**同一道闸**（ShouldTryReopen + 补开暂停）：连续开不起来的时候
+         * 再发一次只是多一行噪声。真需要打开时，EnsureOpenLocked / EnsureQueryable 会在
+         * 暂停期结束后自己补开（它们看的是同一本账）。 */
+        bool tryFinalReopen = Environment.TickCount64 >= Volatile.Read(ref _openBlockedUntil)
+                              && ShouldTryReopen(writerDead: false, lastWriteOkMs: 0,
+                                                 Environment.TickCount64, WriterDeadGraceMs,
+                                                 Volatile.Read(ref _openFailStreak));
+        int reopen = tryFinalReopen ? TantivyApi.OpenEx(dir) : -1;
+        if (reopen != 0 && tryFinalReopen)
+        {
+            /* 打不开就退一步，别把索引永久留在"未打开"：目录已经记在
+             * `_lastOpenedDir` 里，写路径（EnsureOpenLocked）与查询路径
+             * （EnsureQueryable）之后会自己补开 —— QA ① 那轮就是卡在这一格：
+             * 这里放弃之后索引一直"未打开"，连原本可搜的 83,578 条也读不到了。 */
+            NoteOpenFailure(reopen, "重开重放收尾");
+            CoreLog.WarnOnce("索引重开失败",
+                "索引重开重放失败后仍打不开索引（rc=" + reopen + "）：" + TantivyApi.LastError
+                + "。索引暂时停在未打开，下次写入 / 查询时用 " + dir + " 补开");
+        }
+        else if (reopen == 0)
+        {
+            RememberOpen(dir);
+            RefreshCounters(commit: false);
+        }
+
+        /* ★ QA ③（2026-12-12）：**只记"确定没进盘"的那些**。
+         *
+         * 原来是按整份清单记 `total`，理由是"宁可多记"。QA 复测证明多记会自相矛盾：
+         * `文档总数 386,775 + 丢条 32,087 = 418,862 > 计划 413,847`，多出 **5,015** ——
+         * 那 5,015 条被记进了丢条，可它们其实已经被 `Close()` 里那句 `writer.commit()`
+         * （src/ipidx/src/lib.rs:1144）落了盘。用户看到"丢了 32,087 条"却又"盘上有 386,775 条"，
+         * 两个数字加起来超过文件总数，之后所有基于它们的判断都不可信。
+         *
+         * 现在按实测差值记账：
+         *   · `baseDocs` = 本轮可信基线。优先 `_docs`（上一次成功提交时的盘上条数）；
+         *     这一轮还没提交成功过时 `_docs` 是 0，退回 `_docsAtRoundStart`
+         *     （worker 开扫之前数过的盘上条数）——就是这一格让 QA 那 5,015 条漏算的；
+         *   · `landed` = 重开之后盘上比基线多出来的条数 = 这次真的落了多少；
+         *   · `atRisk` = 留在旧 writer 里、没确认落盘的 add 总数（留底清单里的
+         *     `totalAdds` + 没进清单的 `_provisionalAdds`）；
+         *   · 只有 `atRisk - landed` 才是**确定没进盘**的，记丢条。
+         *
+         * 恒等式由此成立：`盘上条数 + 丢条 <= 计划条数`（同一批文档只会落在一边）。
+         * delete 不并进这本账：删除没落盘的后果是"盘上留着一条旧条目"，
+         * 不是"少了一条文档"，记进丢条会把恒等式撑破（它由 <see cref="WriteFaultNote"/> 交代）。
+         *
+         * 必须现在记账并清空：
+         *   · 不记 → 收尾看到"丢条 0、最后一批也成功"，写 Done=true，索引永久缺这一截；
+         *   · 不清 → 下一批失败时这批会被再算一次，条数越滚越大（重复计数）。
+         * 两步都在 WriteGate 里，中间态不会被收尾读到。 */
+        long baseDocs = committedDocs > 0 ? committedDocs : Interlocked.Read(ref _docsAtRoundStart);
+        long nowDocs = CurrentDocCount();
+        long grew = nowDocs > baseDocs ? nowDocs - baseDocs : 0;
+        long staged = Interlocked.Exchange(ref _provisionalAdds, 0);
+        long atRisk = atRiskIsOverflow(totalAdds, staged);
+        long landed = grew > atRisk ? atRisk : grew;
+        long lostAdds = atRisk - landed;
+        if (lostAdds > 0)
+        {
+            CountDroppedLocked(lostAdds);
+            NoteWriteFault($"索引写入器已换新但重放失败：{lostAdds:N0} 条没落盘（{trace.Trim()}）");
+        }
+        ForgetPendingReplayLocked();
+        CoreLog.WarnOnce("索引重开重放失败",
+            $"索引写入器换了 {attempts} 次都没救回来：{trace.Trim()}"
+            + (lostAdds > 0 ? $"，{lostAdds:N0} 条记入丢条"
+                            : (atRisk > 0 ? "，但盘上条数显示它们已经落盘，不记丢条" : "")));
+        return HealResult.FailedAndCounted;
+    }
+
+    /// <summary>`totalAdds + staged`（不溢出）。收尾记账用，见 <see cref="ReopenAndReplayLocked"/>。</summary>
+    private static long atRiskIsOverflow(int totalAdds, long staged)
+        => totalAdds + Math.Max(0, Math.Min(staged, long.MaxValue - totalAdds));
+
+    /// <summary>
+    /// 重开之后盘上"比上次成功提交时多出来"的条数 —— 也就是 `Close()` 里那句
+    /// `writer.commit()`（src/ipidx/src/lib.rs:1144）顺手落盘的条数，可能为 0。
+    ///
+    /// 为什么要数而不是猜：见 <see cref="ReplayTailStart"/>。这里只取"变多了多少"，
+    /// 变少（删除生效、或索引被清空）一律当 0 —— 宁可多放一遍也不能少放。
+    /// </summary>
+    private static int DurableAddsLocked(long committedDocs)
+    {
+        /* 没有可信基线（本轮一次都没数过）就不要跳：`_docs` 比盘上少的时候，
+         * "变多了多少"会把索引里**本来就有的**文档算成"这次落盘的"，于是一跳就跳掉
+         * 一整批。跳过多 = 丢文档且无从发现；不跳只是多重放一遍，而重放是幂等的
+         * （见 ReplayOps 的"先删后加"）。这个方向永远选安全的那一边。 */
+        if (committedDocs <= 0) return 0;
+
+        long grew = CurrentDocCount() - committedDocs;
+        if (grew <= 0) return 0;
+        return grew > int.MaxValue ? int.MaxValue : (int)grew;
+    }
+
+    /// <summary>
+    /// 按原顺序把一批写操作重放到**当前** writer 上。任一步失败就停（后面的顺序已经不可信）。
+    ///
+    /// 每个 add 之前都先按路径删一遍：这一步让重放**幂等**。没有它，重放就有了一个
+    /// 无法回避的两难 —— `Close()` 里的 `writer.commit()` 可能已经把待提交的文档落盘，
+    /// 整份重放就写重（append-only，搜索里两条一样的）；不整份重放又会在
+    /// "Close 也没救回来"时丢一整批。先删后加两头都对：真落过盘的被删掉再补一次，
+    /// 没落盘的删不到东西、照常加进去。这与 upsert 的"先删后加"是同一个道理
+    /// （见 <see cref="ApplyUpsert"/>：那不是优化，是正确性）。
+    ///
+    /// 删除失败不算致命：最多多出一条同路径的旧条目，比"整批没进去"轻得多。
+    ///
+    /// ## ★ QA 2026-12-12（第三轮）：短收不是成功
+    ///
+    /// `AddDocsBinary` / `AddDocs` 返回的是**接收条数**。旧写法只判 `&lt; 0`：
+    /// 磁盘被持续捏住时它短收（`0 &lt;= got &lt; docs.Count`），这里却继续写后面的 op、
+    /// 照样 `return true`，调用方于是宣布"重放成功" —— QA 现场两次"重放 400 条成功"，
+    /// 盘上只多 201 / 2 条，那 199 / 398 条连账都没有。
+    ///
+    /// 所以现在通过 <paramref name="plannedAdds"/> / <paramref name="acceptedAdds"/>
+    /// 把"计划 / 实际接收"如实回报给调用方**去记账**。
+    /// **故意不在这里记丢条**：`return false` 之后调用方会走失败分支，那里用
+    /// "盘上实测差值"（`atRisk - landed`）把同一批算了一遍；两处都记就双计，
+    /// `盘上 + 丢条 <= 计划` 立刻破。
+    /// `got &lt; 0` 仍然立刻 `return false`（它之后那个 op 的顺序已经不可信）。
+    /// </summary>
+    /// <param name="ops">留底清单的快照（按发生顺序）。</param>
+    /// <param name="jsonLegacy">true = 走 JSON 入口（`ipidx_add_docs`），只有夹具构建用得到。</param>
+    /// <param name="skipAdds">前多少条 add 已经确认在盘上，从第几条开始重放（见 <see cref="ReplayTailStart"/>）。</param>
+    /// <param name="plannedAdds">这次真正提交给 writer 的 add 条数（已扣掉 skip 的部分）。</param>
+    /// <param name="acceptedAdds">writer 实际接收的 add 条数（短收时小于 <paramref name="plannedAdds"/>）。</param>
+    private static bool ReplayOps(List<PendingWrite> ops, bool jsonLegacy, int skipAdds,
+                                  out int plannedAdds, out int acceptedAdds)
+    {
+        plannedAdds = 0;
+        acceptedAdds = 0;
+        int skip = Math.Max(0, skipAdds);
+        foreach (PendingWrite op in ops)
+        {
+            if (op.Count == 0) continue;
+            if (op.IsDelete)
+            {
+                if (TantivyApi.DeletePaths(op.Paths) < 0)
+                {
+                    CoreLog.WarnOnce("索引重放删除失败", "重放删除失败：" + TantivyApi.LastError);
+                }
+                continue;
+            }
+
+            List<IndexDoc> docs = op.Docs;
+            if (skip > 0)
+            {
+                /* 前 skip 条已经确认在索引里（Close 落过盘，或上一次尝试已经写进去），
+                 * 跳过去 —— 重放它们纯属白烧 I/O。 */
+                if (skip >= docs.Count) { skip -= docs.Count; continue; }
+                docs = docs.GetRange(skip, docs.Count - skip);
+                skip = 0;
+            }
+
+            var paths = new List<string>(docs.Count);
+            foreach (IndexDoc doc in docs) paths.Add(doc.Path);
+            if (TantivyApi.DeletePaths(paths) < 0)
+                CoreLog.WarnOnce("索引重放删除失败", "重放前删除同路径旧条目失败：" + TantivyApi.LastError);
+
+            int got = AddBatch(docs, jsonLegacy);
+            if (got < 0) return false;
+
+            /* 先记账再判短收：短收的这批**顺序没坏**（writer 收了前 got 条），
+             * 所以不中断，继续写后面的 op —— 中断只会让后面的文档也无谓地丢。 */
+            plannedAdds += docs.Count;
+            acceptedAdds += Math.Min(got, docs.Count);
+        }
         return true;
     }
 
     /// <summary>
-    /// 提交。失败时把这一批重新 add 一遍再试一次 —— commit 之后 writer 里就没有它们了，
-    /// 直接重试 commit 只会提交出一个空索引（这是 Windows 上杀软瞬时占住 .store 时
-    /// 最容易踩的坑）。
+    /// 把一批刚交给 writer 的写操作记进留底清单（commit 成功后才清）。
+    /// <b>调用方必须持有 <see cref="WriteGate"/>。</b>
+    ///
+    /// 超预算时**这一批直接放弃留底**并如实记账，而不是继续攒：一旦要重开，它就注定
+    /// 回不来。宁可现在就把它记成"丢条"（收尾会因此拒绝写 Done=true、下次启动重扫），
+    /// 也不能等到重放时才发现少了一截却没账。内存上限的取值依据见 <see cref="PendingDocsMax"/>。
+    /// </summary>
+    /// <param name="acceptedAdds">
+    /// 这一批里 `AddDocsBinary` 实际接收了多少条（`n &lt; 0` 时调用方根本不会走到这里）。
+    /// **整批都要留底**：重开那一步的 `Close()` 可能把待提交的文档落盘、也可能没落，
+    /// 只有重开之后数一遍才知道该从第几条开始重放（见 <see cref="ReplayTailStart"/>）。
+    /// 这个数只用来记"有多少条压根没进过 writer"（<see cref="PendingWrite.NotAccepted"/>），
+    /// 供 commit 一次就成时补记丢条。传 &lt; 0 = 全部都被接收。
+    /// </param>
+    private static void RetainForReplayLocked(List<IndexDoc>? adds, List<string>? deletes, int acceptedAdds = -1)
+    {
+        int retained = 0;
+        foreach (PendingWrite op in _pendingOps) retained += op.Count;
+        int incoming = (adds?.Count ?? 0) + (deletes?.Count ?? 0);
+        if (incoming == 0) return;
+
+        if (ReplayBudgetExceeded(retained, incoming))
+        {
+            /* ★ QA ③（2026-12-12）：这一批的 add **已经进了 writer**（调用方是在 add 成功之后
+             * 才来留底的），能不能落盘取决于**下一次提交**，所以此刻还不能记丢条 ——
+             * 记早了会和"提交成功"重复命中同一批文档（盘上有、丢条也有），
+             * 恒等式 `盘上 + 丢条 <= 计划` 立刻破掉。
+             * 先挂在 `_provisionalAdds` 上，由两个结算点收口：
+             *   · 提交成功 → 放掉（确实落盘了）；
+             *   · 重开重放 → 按实测差值结算（见 ReopenAndReplayLocked 的失败分支）。
+             * delete 不并进这本账：删除没落盘的后果是"盘上留着一条旧条目"，不是少一条文档。 */
+            int unstaged = adds?.Count ?? 0;
+            if (unstaged > 0) Interlocked.Add(ref _provisionalAdds, unstaged);
+            NoteWriteFault($"索引重放缓冲已满（{retained:N0}/{PendingDocsMax:N0}）："
+                           + $"这一批 {unstaged:N0} 条没留底，能否落盘看下一次提交"
+                           + (deletes != null && deletes.Count > 0
+                               ? $"，另有 {deletes.Count:N0} 条删除同样没留底" : ""));
+            CoreLog.WarnOnce("索引重放缓冲已满",
+                $"重放缓冲已满（{retained:N0}/{PendingDocsMax:N0} 条），新批次不再留底："
+                + $"{unstaged:N0} 条 add 先挂起，等下一次提交确认是否真的落盘");
+            return;
+        }
+
+        if (deletes != null && deletes.Count > 0)
+        {
+            /* 删除必须排在它对应的 add 之前 —— 这就是 upsert 的原语义，
+             * 也是 `delete_term` 的 opstamp 语义要求（只吃它之前 add 进去的文档）。 */
+            _pendingOps.Add(new PendingWrite { IsDelete = true, Paths = new List<string>(deletes) });
+        }
+        if (adds != null && adds.Count > 0)
+        {
+            int notAccepted = acceptedAdds < 0 ? 0 : Math.Max(0, adds.Count - acceptedAdds);
+            _pendingOps.Add(new PendingWrite
+            {
+                Docs = new List<IndexDoc>(adds),
+                NotAccepted = notAccepted,
+            });
+        }
+    }
+
+    /// <summary>放掉留底清单。<b>调用方必须持有 <see cref="WriteGate"/>。</b></summary>
+    private static void ForgetPendingReplayLocked() => _pendingOps.Clear();
+
+    /// <summary>
+    /// 提交。失败时**换一个 writer**、把没落盘的那批重放一遍（见 <see cref="CommitLocked"/>）——
+    /// 直接重试同一个 writer 会"返回成功却什么都没写进去"，这是 Windows 上杀软瞬时占住
+    /// `.store` 时最容易踩的坑。
     /// </summary>
     internal static bool Flush(bool force)
     {
@@ -2004,6 +3287,11 @@ internal static class QbarIndex
         /* 熔断期内直接丢批次：这一段在写线程上，不能让它一直烧 CPU 去撞同一堵墙。 */
         if (Environment.TickCount64 < Volatile.Read(ref _commitBlockedUntil)) return false;
 
+        /* ★ QA ①（2026-12-12）：进写之前先看索引还在不在（同 FlushBatch）。
+         * watcher 的增量批次是最容易碰上"上一轮写坏、索引停在未打开"的那条路：
+         * 它每 1.5 秒就来一次，不补开的话用户改个文件名永远搜不到。 */
+        EnsureOpenLocked("增量写入前");
+
         if (stale.Count > 0 && TantivyApi.DeletePaths(stale) < 0)
         {
             /* 删不掉旧条目最多是"同一路径两条"，写不进去才是"没有" —— 留痕后继续。 */
@@ -2015,6 +3303,16 @@ internal static class QbarIndex
             added = AddBatch(docs, jsonLegacy);
             if (added < 0) return false;
         }
+        /* ★ 2026-12-12：留底。"删旧 + 加新"都已经进了 writer，但还没落盘 —— commit
+         * 一旦失败，writer 会被整个换掉（见 ReopenAndReplayLocked），没留底就等于把
+         * 这一批静默扔掉。delete 排在前、add 排在后，与 upsert 的原语义一致。
+         *
+         * ★ QA ③：整批都留（`added` 条也已接收），`added` 只用来记"有多少条没进过
+         * writer"。为什么不能只留尾巴：重开那一步的 `Close()` 内部会 `writer.commit()`
+         * （src/ipidx/src/lib.rs:1144），它可能把这一批真的落了盘、也可能没落 ——
+         * 只留尾巴等于赌"它一定落了盘"，赌输一次就是整批消失。重放侧改成
+         * "先按路径删一遍再 add"（幂等），所以留整批不会写重。 */
+        RetainForReplayLocked(docs, stale, added);
 
         /* ── 攒着，不再每批提交 ────────────────────────────────────────
          *
@@ -2035,73 +3333,19 @@ internal static class QbarIndex
         int pending = Interlocked.Add(ref _pendingSinceCommit, Math.Max(added, 0) + stale.Count);
         if (!ShouldCommit(pending, incremental: true)) return true;
 
-        if (CommitLocked())
-        {
-            /* 只有"一次就成"才算健康。靠重开重放救回来的那批仍然说明索引目录有问题，
-             * 不能把失败计数清零 —— 否则每批都"失败一次 + 重开一次 492MB 索引"，
-             * 熔断永远不触发，CPU 就一直被这个重开循环吃掉。 */
-            Interlocked.Exchange(ref _commitFailStreak, 0);
-            Volatile.Write(ref _commitBlockedNoticed, 0);
-            return true;
-        }
-
-        /* 走到这里：这一批已经被失败的 commit 取走，而且 writer 的内部状态也不再可信
-         * （本机实测过：失败之后同一个 writer 再 commit 会"成功"却什么都没写进去）。
-         * 所以不是原地重试，而是**关掉重开**，把 writer 换成一个干净的，再把这一批重放一次。 */
-        string dir = TantivyApi.CurrentDir;
-        /* 这条警告按 30 秒节流：索引目录出问题时它一秒能来一条，刷爆日志还占 CPU。 */
-        long nowTick = Environment.TickCount64;
-        if (nowTick - Interlocked.Read(ref _commitWarnAt) >= 30000)
-        {
-            Interlocked.Exchange(ref _commitWarnAt, nowTick);
-            CoreLog.Warn("提交索引失败，重开索引后重放这一批：" + TantivyApi.LastError);
-        }
-
-        /* 熔断：连续失败太多次就别再一轮轮重试了。
+        /* ★ 2026-12-12：提交与自愈都收进 CommitLocked 了。
          *
-         * 真机现场（用户数据目录）：每批 commit 都 PermissionDenied（段文件被外部占用），
-         * 于是"失败 → 重开 → 重放"每秒跑一轮，进程稳定烧掉 60% 一个核 —— 而钩子回调、
-         * 手势的 8ms 采样、拖拽看门狗全在等 CPU，用户看到的就是"手势和拖拽都失效"。
-         * 这里失败 3 次就闭嘴 5 分钟：这期间的批次直接丢（本来也写不进去），
-         * 索引保持打开、查询照旧可用。 */
-        if (Interlocked.Increment(ref _commitFailStreak) >= 3)
-        {
-            Volatile.Write(ref _commitBlockedUntil, Environment.TickCount64 + 5 * 60 * 1000);
-            if (Interlocked.CompareExchange(ref _commitBlockedNoticed, 1, 0) == 0)
-            {
-                CoreLog.Warn("索引写入连续失败 3 次：暂停写入 5 分钟（查询不受影响），"
-                             + "先排查索引目录是不是被杀软/同步盘占着。最后一条错误：" + TantivyApi.LastError);
-            }
-        }
+         * 以前这里自己写了一段"失败 → 关掉 → 重开 → 重放这一批"的循环，而扫描批次路径
+         * （CommitLocked 的唯一另一个调用方）**没有**对应的逻辑 —— 同一次故障，增量路径
+         * 能自愈、扫描路径整轮作废。现在两条路走同一份实现：换 writer、按原顺序重放
+         * 留底清单、成功才返回 true（失败计数只在"一次就成"时清零，熔断照旧）。 */
+        if (CommitLocked(jsonLegacy)) return true;
 
-        TantivyApi.Close();
-        if (dir.Length == 0) return false;
-
-        /* 重开 + 重放最多试三次，每次让一步。
-         *
-         * 失败最常见的原因是段文件被**外部短暂**占用（杀软实时扫描刚写出来的 .term/.idx、
-         * 同步盘、另一个进程的读句柄）—— 在 %TEMP% 下实测就是这样：同一份代码
-         * 一分钟前全绿、一分钟后这一组全红，错误都是 PermissionDenied。
-         * 注意这里**不能**复用原来那个 writer 重试：它失败之后内部状态不可信
-         * （本机实测过：同一个 writer 再 commit 会"成功"却什么都没写进去）。
-         * 所以每次都是关掉、重开一个新的 writer，再把这一批重放一遍。 */
-        for (int attempt = 1; attempt <= 3; attempt++)
-        {
-            if (attempt > 1) Thread.Sleep(150 * attempt);
-            if (TantivyApi.OpenEx(dir) != 0) continue;
-            if (stale.Count > 0) TantivyApi.DeletePaths(stale);
-            if (docs.Count > 0 && AddBatch(docs, jsonLegacy) < 0) continue;
-            if (TantivyApi.Commit())
-            {
-                Interlocked.Exchange(ref _pendingSinceCommit, 0);
-                return true;
-            }
-            TantivyApi.Close();
-        }
-        /* 三次都没成：至少把索引重新打开 —— 一个坏批次不该让后面**所有**写入都变成
-         * "索引未打开"（那才是真的整块功能停摆）。 */
-        if (TantivyApi.OpenEx(dir) == 0)
-            CoreLog.Warn("索引已重新打开，但这一批文档没写进去");
+        /* 走到这里 = 自愈也没救回来（CommitLocked 里已经重开重放最多三次）。留痕就够了：
+         *   · 熔断期内 → 这批本来也写不进去；
+         *   · writer 已换新但重放失败 → 条数已在 ReopenAndReplayLocked 里如实记过；
+         *   · 从没打开过索引 → 没东西可重放。
+         * 这里**不许**再补一笔丢条：重复记账会让"自愈成功"的一轮被判成"丢过条"。 */
         return false;
     }
 
@@ -2128,6 +3372,11 @@ internal static class QbarIndex
              * 是 Qbar 的后台查询线程，不是界面线程；等到了就能一次给出结果，
              * 否则用户会看到"第一次搜没结果、再打一个字才出来"。 */
             WaitReady(4_500);
+            /* ★ QA ①（2026-12-12）：唤醒之后仍然是"不就绪"，说明这一轮建索引没成、
+             * 索引被留在了"未打开"（worker 已退出，没人会再来开它）。这时候用户敲字
+             * 看到的是 0 条 —— 而盘上那份索引其实还在。查询侧自己补开一次：
+             * 只读、不看熔断、不动 `_writerDead`，自检进程里是空操作。 */
+            if (!Ready) EnsureQueryable("查询前");
         }
         return TantivyApi.IsAvailable ? run() : Unavailable();
     }
@@ -2226,9 +3475,33 @@ internal static class QbarIndex
     {
         if (!TantivyApi.IsAvailable) return "索引库不可用（" + TantivyApi.StatusText + "）";
         if (Building) return _status;
-        if (!Ready) return _status + (Problem.Length == 0 ? "" : "（" + Problem + "）");
-        return $"{FileCount:N0} 个文件 / {DirCount:N0} 个目录 · {IndexBytes / 1024.0 / 1024.0:0.0} MB · "
-               + "建索引于 " + BuiltAt.ToString("yyyy-MM-dd HH:mm:ss");
+
+        /* 自愈过就要说出来：`问题` 那一栏记的是"本轮第一次失败的原话"，
+         * 只看它的话用户会以为索引一直是坏的（见 HealNote）。 */
+        string heal = HealNote;
+
+        if (!Ready)
+            return _status + (Problem.Length == 0 ? "" : "（" + Problem + "）")
+                   + (heal.Length == 0 ? "" : " · " + heal);
+
+        string counts = $"{FileCount:N0} 个文件 / {DirCount:N0} 个目录 · {IndexBytes / 1024.0 / 1024.0:0.0} MB · "
+                        + "建索引于 " + BuiltAt.ToString("yyyy-MM-dd HH:mm:ss");
+
+        /* ★ QA ①（2026-12-12）：**就绪 ≠ 这一轮建成过**。写坏之后被补开的那一份，
+         * 盘上还有 N 条可搜，但这一轮确实没建完（丢过条 / writer 死过 / 失败原话还挂着）。
+         * 两件事必须同时出现在一行里：只报"就绪"会让用户以为一切都好（下次启动
+         * 发现又少一截），只报"失败"又会让他以为搜不到了。 */
+        string unfinished = Problem.Length > 0 ? Problem : WriteFaultNote;
+        if (unfinished.Length == 0 && DroppedDocs > 0)
+            unfinished = "本轮丢条 " + DroppedDocs.ToString("N0") + " 条";
+        if (unfinished.Length > 0) counts += "（本轮没建完：" + unfinished + "）";
+        if (heal.Length > 0) counts += " · " + heal;
+        /* ★ QA ③（2026-12-12）：丢条与补回是两本账，必须并排说清 —— 只报"丢条 0 条"
+         * 会让"中途坏过、但每次都救回来了"看起来像"一路顺利"，这两种局面的
+         * 处置完全不同（要不要查杀软、要不要重建索引）。 */
+        long replayedBack = ReplayedBackDocs;
+        if (replayedBack > 0) counts += " · 另有 " + replayedBack.ToString("N0") + " 条已重放补回";
+        return counts;
     }
 
     // ─────────────────────────── 校准 / watcher ───────────────────────────
@@ -2901,11 +4174,16 @@ internal static class QbarIndex
             lock (WriteGate)
             {
                 TantivyApi.Close();
+                /* 换到夹具目录了：上一个索引里没提交的文档与这棵夹具树无关，别带过去 —
+                 * 自检之间必须互不污染，否则一条用例的残留会让另一条"多出一条命中"。 */
+                ForgetPendingReplayLocked();
                 if (!TantivyApi.Open(dir))
                 {
                     _problem = "夹具索引打不开：" + TantivyApi.LastError;
                     return 0;
                 }
+                /* 夹具目录也要记账：自检里"补开"走的是这条目录，不是默认索引目录。 */
+                RememberOpen(dir);
 
                 var docs = new List<IndexDoc>(256);
                 var stack = new Stack<string>();
@@ -3064,6 +4342,21 @@ internal static class QbarIndex
             Interlocked.Exchange(ref _writeFailStreak, 0);
             Interlocked.Exchange(ref _droppedDocs, 0);
             _writeFault = "";
+            /* ★ QA ②：自愈计数与摘要也是"本轮"的账（同 Worker 那一处）。 */
+            Interlocked.Exchange(ref _healCount, 0);
+            Interlocked.Exchange(ref _healLoggedCount, 0);
+            Interlocked.Exchange(ref _healLogAtMs, 0);
+            _lastHealText = "";
+            Interlocked.Exchange(ref _reopenNoticed, 0);
+            /* ★ QA ③（2026-12-12）：口径账 / 待定账 / 补开账同样归零（同 Worker 那一处）。
+             * 不归零的话，前一个用例把补开计数推到阈值，后面那条"该不该补开"的断言会假红。 */
+            Interlocked.Exchange(ref _replayedBack, 0);
+            Interlocked.Exchange(ref _provisionalAdds, 0);
+            Volatile.Write(ref _docsAtRoundStart, 0);
+            Interlocked.Exchange(ref _openFailStreak, 0);
+            Volatile.Write(ref _openBlockedUntil, 0);
+            Volatile.Write(ref _openBlockedNoticed, 0);
+            Volatile.Write(ref _queryOpenRetryAt, 0);
             Interlocked.Exchange(ref _roundDirs, 0);
             Interlocked.Exchange(ref _roundFiles, 0);
             Volatile.Write(ref _scanCapped, 0);
@@ -3076,6 +4369,9 @@ internal static class QbarIndex
         lock (WriteGate)
         {
             TantivyApi.Close();
+            /* ★ 2026-12-12：自检之间不许通过留底清单串味 —— 一条用例把 writer 关掉之后
+             * 留下的"待重放"如果被下一条用例偷偷重放进去，它的断言就会看到别人的文档。 */
+            ForgetPendingReplayLocked();
             Interlocked.Exchange(ref _ready, 0);
             Interlocked.Exchange(ref _docs, 0);
             Interlocked.Exchange(ref _files, 0);
@@ -3327,6 +4623,10 @@ internal static class QbarIndex
         {
             try
             {
+                /* ★ 2026-12-12：目录都要清空了，留底清单一起放掉。否则重建过程中一旦
+                 * 触发自愈，上一份索引里没提交的文档会被重放进新索引 —— 那些路径可能
+                 * 根本不在本次扫描的根里，重扫永远补不掉它们（真正的幽灵条目）。 */
+                ForgetPendingReplayLocked();
                 if (!Directory.Exists(dir)) { Directory.CreateDirectory(dir); return true; }
                 foreach (string file in Directory.EnumerateFiles(dir))
                 {

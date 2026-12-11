@@ -210,10 +210,15 @@ internal static class QbarSearchCli
         sb.AppendLine("状态: " + QbarIndex.Status);
         if (QbarIndex.Problem.Length > 0) sb.AppendLine("问题: " + QbarIndex.Problem);
         if (QbarIndex.RecoveryNote.Length > 0) sb.AppendLine("问题: " + QbarIndex.RecoveryNote);
-        if (QbarIndex.DroppedDocs > 0 || QbarIndex.WriteFaultNote.Length > 0)
+        /* ★ QA ③（2026-12-12）：降级报告也带丢条与补回。这两个都是 `Interlocked` 读，
+         * 原生层卡死时照样读得到 —— 它们恰恰是"这一轮到底缺没缺"最要紧的两个数。 */
+        if (QbarIndex.DroppedDocs > 0 || QbarIndex.WriteFaultNote.Length > 0 || QbarIndex.ReplayedBackDocs > 0)
             sb.AppendLine("写入异常: " + (QbarIndex.DroppedDocs > 0
                 ? "本轮丢条 " + QbarIndex.DroppedDocs.ToString("N0") + " 条"
                 : "本轮未丢条")
+                + (QbarIndex.ReplayedBackDocs > 0
+                    ? "（另有 " + QbarIndex.ReplayedBackDocs.ToString("N0") + " 条已重放补回）"
+                    : "")
                 + (QbarIndex.WriteFaultNote.Length > 0 ? " · 首次失败：" + QbarIndex.WriteFaultNote : ""));
         sb.AppendLine("正在建立: " + QbarIndex.Building);
         sb.AppendLine("就绪: " + QbarIndex.Ready);
@@ -237,6 +242,11 @@ internal static class QbarSearchCli
 
         if (rebuild) QbarIndex.RequestRebuild();
         long waited = EnsureIndex();
+        /* ★ QA ①（2026-12-12）：上一轮写坏时索引会被留在"未打开"，而 `Start()` 不会
+         * 再替它开一次（那一轮的 worker 已经退出了，`_ready` 也被清成 0）。体检要回答
+         * 的是"盘上还剩多少能搜"，所以这里补开一次 —— 只读，不动 state.json，
+         * 更不会把 Done 写成 true。 */
+        QbarIndex.EnsureQueryable("索引体检");
 
         var sb = new StringBuilder();
         sb.AppendLine("=== 文件索引状态（进程内 tantivy） ===");
@@ -249,12 +259,24 @@ internal static class QbarSearchCli
         /* 自愈过的话必须单独说一句：否则用户看到的是"索引已就绪"，而索引其实是空的
          * （正在重建）—— 那会被当成"搜索功能坏了"。 */
         if (QbarIndex.RecoveryNote.Length > 0) sb.AppendLine("问题: " + QbarIndex.RecoveryNote);
+        /* ★ QA ②（2026-12-12）：自愈过几次必须单列一行。`问题` 只记"本轮第一次失败的
+         * 原话"，只看它用户会以为索引一直是坏的；而事实可能是"坏过两次、两次都自己
+         * 救回来了"—— 这两种局面的处置完全不同（要不要重建、要不要查杀软）。 */
+        if (QbarIndex.HealNote.Length > 0) sb.AppendLine(QbarIndex.HealNote);
+        /* ★ QA ①：「就绪」与「这一轮建成了没有」是两件事，一行摘要同时说清
+         * （盘上还有 N 条可搜 + 本轮没建完的失败原话）。 */
+        sb.AppendLine("摘要: " + QbarIndex.Describe());
         /* 本轮丢过条就单列一行：`问题` 会被后来成功的 commit 清空，
-         * 而"这一轮少了一截"是**不可逆**的事实，必须在报告里留到进程结束。 */
-        if (QbarIndex.DroppedDocs > 0 || QbarIndex.WriteFaultNote.Length > 0)
+         * 而"这一轮少了一截"是**不可逆**的事实，必须在报告里留到进程结束。
+         * ★ QA ③（2026-12-12）：补回多少也要写在同一行 —— 丢条与补回是互斥的两本账，
+         * 只写丢条会让"坏过但都救回来了"和"一路顺利"看着一模一样。 */
+        if (QbarIndex.DroppedDocs > 0 || QbarIndex.WriteFaultNote.Length > 0 || QbarIndex.ReplayedBackDocs > 0)
             sb.AppendLine("写入异常: " + (QbarIndex.DroppedDocs > 0
                 ? "本轮丢条 " + QbarIndex.DroppedDocs.ToString("N0") + " 条"
                 : "本轮未丢条")
+                + (QbarIndex.ReplayedBackDocs > 0
+                    ? "（另有 " + QbarIndex.ReplayedBackDocs.ToString("N0") + " 条已重放补回）"
+                    : "")
                 + (QbarIndex.WriteFaultNote.Length > 0 ? " · 首次失败：" + QbarIndex.WriteFaultNote : ""));
         sb.AppendLine("正在建立: " + QbarIndex.Building);
         sb.AppendLine("根目录: " + (QbarIndex.Roots.Count == 0 ? "（还没算）" : string.Join(" ；", QbarIndex.Roots)));
@@ -310,8 +332,26 @@ internal static class QbarSearchCli
         Write("clp-index-status.txt", sb.ToString());
         /* 退出码必须和状态行一致。真机注入跑出来的现场：状态写着
          * "索引建立失败：提交索引失败：… 拒绝访问"，而这里只看了 `Files > 0` 就回 0 ——
-         * 脚本/CI 会当成成功，用户也会当成"体检通过"。带 `Problem` 一起判。 */
-        return stats.Ok && stats.Files > 0 && QbarIndex.Problem.Length == 0 ? 0 : 1;
+         * 脚本/CI 会当成成功，用户也会当成"体检通过"。带 `Problem` 一起判。
+         *
+         * ★ QA ②（2026-12-12）：**丢过条也是失败**。QA 复测那一轮：`文档总数 386,775`、
+         * 本轮丢条 `32,087`、`state.json` 的 `Done=false` —— 状态行明明写着"本轮丢条"，
+         * 这里却回了 0：因为判据里的 `Problem` 已经被那次成功的自愈清空了
+         * （`CommitLocked` 成功时清 `_problem` 是对的，"现在没有问题"），
+         * 而失败原话只留在 `_writeFault`（整轮不清）。**丢条是单调账，只能看它。**
+         *
+         * 退出码矩阵（四行，脚本按这个写）：
+         *   · 0 —— 就绪、本轮没丢过条、`Problem` 为空；
+         *   · 1 —— 就绪但**本轮丢过条**（`DroppedDocs > 0`）：能搜，但这一轮不全；
+         *   · 1 —— 没建成 / 索引未打开（`Files == 0`）/ `Problem` 非空：搜不全或搜不了；
+         *   · 2 —— 原生卡死、体检没跑完（见 `RunIndexStatus` 的 360s 预算），
+         *          这是"没能读到"而不是"索引有问题"。
+         *
+         * **故意不看 `WriteFaultNote`**：干净基线"被杀软捏过一次又自己救回来"的那一轮
+         * 也会留首次失败的原话，拿它判失败会把一次完全成功的建索引判成失败。
+         * 它只用来在报告里说清"什么时候出过事"。 */
+        bool lostThisRound = QbarIndex.DroppedDocs > 0;
+        return stats.Ok && stats.Files > 0 && QbarIndex.Problem.Length == 0 && !lostThisRound ? 0 : 1;
     }
 
     /// <summary>
