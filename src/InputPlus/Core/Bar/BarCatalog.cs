@@ -160,7 +160,7 @@ public static class BarCatalog
         => string.Equals(name, SeparatorName, StringComparison.Ordinal);
 
     /// <summary>
-    /// 把"设置页勾选出来的结果"与"原来那份列表"合并，**保住分隔线及其相对位置**。
+    /// 把"设置页勾选出来的结果"与"原来那份列表"合并，**保住结构 token 及其相对位置**。
     ///
     /// 为什么必须有这一步：设置页保存走的是
     /// <c>SelectedNames()</c> —— 它遍历 <see cref="Everything"/>（动作 + 777 条引擎）
@@ -168,8 +168,19 @@ public static class BarCatalog
     /// 所以用户辛苦摆好的分组线，只要动一下任意一项设置就会被静默丢掉。
     /// 这个 bug 的特征是"我摆的分隔线过一会儿自己没了"，而日志里一个字都没有。
     ///
+    /// <para>
+    /// ⚠ <b>v1.9.0（T01）起名单不再只有分隔线</b>：<c>c:</c>（自定义引擎）与
+    /// <c>g:</c>（智能直达）同样不在 <see cref="Everything"/> 里，同样"不会被勾选"，
+    /// 同样会被这一步静默抹掉 —— 症状比丢分隔线严重得多：
+    /// 用户改一次透明度，自建引擎和直达条目**集体消失**。
+    /// 判据统一收在 <see cref="BarEntries.IsStructural"/>，这里不再自己数 <c>"|"</c>
+    /// （两处判据必然分叉，那就是下一次漏掉新前缀的原因）。
+    /// 守门用例见 <c>SelfTest.BarEntries.cs</c> 里的
+    /// <c>TestBarEntriesSurvivePickerSave</c>（"保存不丢分隔线/自定义引擎/直达"三条断言）。
+    /// </para>
+    ///
     /// 定位规则：按**原来列表里它前面已出现在新结果中的条目数**插入。
-    /// 于是"用户取消了某一项勾选"不会让分隔线漂到别的位置 ——
+    /// 于是"用户取消了某一项勾选"不会让结构 token 漂到别的位置 ——
     /// 它仍然紧跟在原来那个邻居后面。
     /// </summary>
     public static List<string> MergeKeepingSeparators(
@@ -180,21 +191,84 @@ public static class BarCatalog
 
         var keep = new HashSet<string>(result, StringComparer.Ordinal);
         var counted = new HashSet<string>(StringComparer.Ordinal);
-        int placed = 0;
+        var seenStructural = new Dictionary<string, int>(StringComparer.Ordinal);
 
-        foreach (string name in before)
+        /* 落位游标：`placed` = 已经处理过的"进了新结果"的非结构条目数；
+         * anchorBase 是"当前这个锚点在新结果里的起始下标"（-1 = 需要现算），
+         * pending 是"这个锚点上已经插进去几个结构 token"。
+         *
+         * 为什么要 pending：同一个锚点上有两个结构 token 时（两条分隔线、
+         * 或"分隔线 + 自定义引擎"），各自插到 0 会把先后顺序颠倒 ——
+         * 用户在 before 里怎么摆，merge 之后就得还是怎么摆。 */
+        int placed = 0;
+        int anchorBase = -1;
+        int pending = 0;
+
+        foreach (string token in before)
         {
-            if (IsSeparatorName(name))
+            if (BarEntries.IsStructural(token))
             {
-                result.Insert(Math.Min(placed, result.Count), SeparatorName);
+                /* 同一种结构 token 在 before 里可能出现多次（两条分隔线是合法布局），
+                 * 所以按"这是第 k 次出现"决定要不要补：新结果里已经有 k 个了就不补。
+                 *
+                 * 这一段是给 T04 的 SelectedIds() 留的余量 —— 那时 selected 里
+                 * 会带着 c:/g: 条目一起回来，不判次数就会一格变两格。 */
+                seenStructural.TryGetValue(token, out int seen);
+                seen++;
+                seenStructural[token] = seen;
+                if (CountIn(result, token) >= seen) continue;
+
+                if (anchorBase < 0) anchorBase = AnchorAfter(result, counted, placed);
+                result.Insert(Math.Min(anchorBase + pending, result.Count), token);
+                pending++;
                 continue;
             }
+
             /* 只统计**真的进了新结果**的条目，且同名只算一次
-             * （目录里有 9 行是重名重复，去重之后 result 里只有一条）。 */
-            if (keep.Contains(name) && counted.Add(name)) placed++;
+             * （目录里有 9 行是重名重复，去重之后 result 里只有一条）。
+             * 注意：这与 <see cref="BarSettings.Items"/> 里"不去重"不冲突 ——
+             * 那条说的是**用户在横条上摆两个百度**是合法布局；这里说的是
+             * "目录里两条同名引擎"只算一格。 */
+            if (!keep.Contains(token) || !counted.Add(token)) continue;
+
+            placed++;
+            anchorBase = -1;   /* 锚点整体右移了一位，下个结构 token 要重算 */
+            pending = 0;
         }
 
         return result;
+    }
+
+    /// <summary>某个 token 在这个列表里出现几次（序数比较）。</summary>
+    private static int CountIn(IReadOnlyList<string> list, string token)
+    {
+        int n = 0;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (string.Equals(list[i], token, StringComparison.Ordinal)) n++;
+        }
+        return n;
+    }
+
+    /// <summary>
+    /// "已经接受了 <paramref name="acceptedCount"/> 个可选条目"这个位置在
+    /// <paramref name="result"/> 里的下标（即插在第几个元素之前）。
+    ///
+    /// 扫的时候只数 <paramref name="accepted"/> 里的值 —— 结构 token 本身不占一个"位"，
+    /// 所以它们是"插在谁后面"而不是"把谁往后推一格"。
+    /// </summary>
+    private static int AnchorAfter(IReadOnlyList<string> result, HashSet<string> accepted, int acceptedCount)
+    {
+        if (acceptedCount <= 0) return 0;
+
+        int seen = 0;
+        for (int i = 0; i < result.Count; i++)
+        {
+            if (!accepted.Contains(result[i])) continue;
+            seen++;
+            if (seen >= acceptedCount) return i + 1;
+        }
+        return result.Count;
     }
 
     /// <summary>按名字取条目。找不到返回 null（**不要**抛：设置文件里可能留着已被删掉的引擎名）。</summary>

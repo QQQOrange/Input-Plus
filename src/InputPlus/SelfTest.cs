@@ -536,6 +536,13 @@ public static partial class SelfTest
         T(nameof(TestBarTriggerModeMigration), TestBarTriggerModeMigration);
         /* 用户自定义分隔线（v1.8.15）：认得出来、不执行、保存不丢。 */
         T(nameof(TestBarSeparator), TestBarSeparator);
+        /* 数据模型层（v1.9.0 / T01）：token 解析、旧配置迁移恒等、三张新表清洗、
+         * "设置页保存不丢自定义引擎/直达条目"的守门用例。全部离线、只造内存对象。 */
+        T(nameof(TestBarEntriesLegacyMigration), TestBarEntriesLegacyMigration);
+        T(nameof(TestBarEntriesResolve), TestBarEntriesResolve);
+        T(nameof(TestBarEntriesTables), TestBarEntriesTables);
+        T(nameof(TestBarEntriesSurvivePickerSave), TestBarEntriesSurvivePickerSave);
+        T(nameof(TestBarEntriesClone), TestBarEntriesClone);
         T(nameof(TestFeatureNotifier), TestFeatureNotifier);
         T(nameof(TestBarIconCrop), TestBarIconCrop);
 

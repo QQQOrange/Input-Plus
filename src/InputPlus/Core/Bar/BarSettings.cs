@@ -84,11 +84,64 @@ public sealed class BarSettings
     public bool TriggerModeMigrated { get; set; } = false;
 
     /// <summary>
-    /// 进横条的引擎名（**按显示名存**，不是索引）。
+    /// 横条上的格子，**按稳定 token 存**（不是索引、也不只是引擎名）。
+    ///
+    /// token 语法见 <see cref="BarEntries"/> 的类注释，一句话版：
+    ///   · <c>百度</c> / <c>文字识别</c> —— 内置引擎 / 动作（旧配置的唯一形态）；
+    ///   · <c>|</c> —— 分隔线（<see cref="BarCatalog.SeparatorName"/>）；
+    ///   · <c>c:slug</c> —— 自定义引擎，指向 <see cref="CustomEngines"/>；
+    ///   · <c>g:xxxx</c> —— 智能直达，指向 <see cref="GoEntries"/>。
+    ///
+    /// <b>类型保持 <c>List&lt;string&gt;</c> 是刻意的</b>：改成 <c>List&lt;BarEntry&gt;</c>
+    /// 会让 12 处消费点同时改（中间态编译不过），且 JSON 形状一变，
+    /// 用户的布局就会在一次无关保存里被重写。理由全文见
+    /// <see cref="BarEntries"/> 的类注释。
+    ///
     /// 默认空 —— 真正填默认值的是 <see cref="EnsureDefaults"/>，
     /// 因为字段初始化器里不能去读 <see cref="BarCatalog"/>（可能还没加载、也可能加载失败）。
     /// </summary>
     public List<string> Items { get; set; } = new();
+
+    /// <summary>
+    /// 用户自建的引擎（P0-6 的数据那一半）。<b>只存自定义</b>：
+    /// 内置 777 条在 <c>Assets/bar-engines.json</c> 里，只读、不落盘。
+    ///
+    /// 归属关系由 <see cref="Items"/> 里的 <c>c:slug</c> 表达 ——
+    /// 这张表里有一条、但 Items 里没有它的 token，意味着"建过但没放进横条"，
+    /// **不是**数据损坏（用户随时可以在设置页勾上）。
+    /// </summary>
+    public List<EngineDef> CustomEngines { get; set; } = new();
+
+    /// <summary>
+    /// 智能直达条目（P0-4 的数据那一半）。归属关系同 <see cref="CustomEngines"/>：
+    /// Items 里的 <c>g:xxxx</c> 指向这里的 <see cref="GoEntry.Id"/>。
+    /// </summary>
+    public List<GoEntry> GoEntries { get; set; } = new();
+
+    /// <summary>
+    /// **按格多模型**（P0-5）：条目 id → 这一格要并行跑哪几家 OCR。
+    ///
+    /// <b>键不存在 = 用全局</b> <c>QaSettings.OcrPeers</c> —— 这条语义由"键不存在"表达，
+    /// 不靠空列表：否则"我特意清空"和"我从没设过"长得一样，设置页没法区分。
+    ///
+    /// 键既可能是引擎名（内置条目）也可能是 <c>c:</c>/<c>g:</c> id（自定义/直达），
+    /// 因为内置条目的 id **就是**名字（见 <see cref="BarEngineItem.Key"/>）。
+    /// 清理时会剪掉"当前配置里已经不存在的键"（<see cref="BarEntries.Normalize(BarSettings?)"/>），
+    /// 否则每删一格就积一条，永远只增不减。
+    /// </summary>
+    public Dictionary<string, List<string>> EntryPeers { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 数据模型层的**分区级**迁移标记：<c>0</c>/缺失 = 未迁移，<c>1</c> = 已迁移。
+    ///
+    /// 为什么不用 <see cref="AppSettings.SchemaVersion"/>：那一个是"旧 exe 能不能安全
+    /// 回写"的总开关，为一个分区抬它会让用户回滚版本时整份配置变成只读 ——
+    /// 这与 <see cref="TriggerModeMigrated"/> 用的是同一条纪律（分区自己的标记）。
+    ///
+    /// 目前<b>没有任何分支读它</b>：本次迁移是恒等映射（旧配置逐元素不变），
+    /// 留着是为了 T02~T05 若要"只对老配置跑一次改写"时有地方打戳。
+    /// </summary>
+    public int EntriesVersion { get; set; } = 0;
 
     /// <summary>
     /// 按应用绑定：某条规则命中当前前台 exe 时，横条只摆它那份列表。
@@ -379,6 +432,14 @@ public sealed class BarSettings
         Recent ??= new List<string>();
         PerApp ??= new List<BarAppRule>();
 
+        /* 数据模型层（T01）的三张新表。手改 settings.json 写成
+         * "CustomEngines": null 是完全可能的 —— 反序列化时属性被显式赋 null，
+         * 字段初始化器不生效。三者在 BarEntries.Normalize 里还会再兜一次
+         * （那条路可能被直接调用，不经过本函数）。 */
+        CustomEngines ??= new List<EngineDef>();
+        GoEntries ??= new List<GoEntry>();
+        EntryPeers ??= new Dictionary<string, List<string>>(System.StringComparer.Ordinal);
+
         /* 按应用规则：App 统一规整成小写 exe 名、Items 补空、**丢不掉 App 的规则**
          * （App 是空的规则永远匹配不上，留着只会让设置页列出一行空白，
          * 用户既删不掉也点不着，最后只能去手改 settings.json）。 */
@@ -532,6 +593,16 @@ public sealed class BarSettings
             cleanInsets[name] = System.Math.Clamp(kv.Value, BarIcons.MinInset, 1.0);
         }
         if (cleanInsets.Count != IconInsets.Count) IconInsets = cleanInsets;
+
+        /* ── 数据模型层迁移 / 清洗（T01）──
+         *
+         * **必须是本函数的最后一行**：它要读已经洗完的 Items / PerApp / GridPages
+         * （EntryPeers 的游离键按"这三处提到的 token"剪）。
+         *
+         * 幂等、不抛、不读盘、不依赖 BarCatalog 加载成功。对旧配置（Items 全是引擎名）
+         * 它是**恒等映射** + 一个版本戳 —— 元素数、顺序、`|` 的位置一个字都不动。
+         * 详细语义见 BarEntries.Normalize 的注释。 */
+        BarEntries.Normalize(this);
     }
 
     /// <summary>
@@ -563,6 +634,11 @@ public sealed class BarSettings
                 copy.GridPages ??= new List<GridPage>();
                 copy.GridPerApp ??= new List<GridAppRule>();
                 copy.GridDefault ??= "";
+                /* 数据模型层（T01）的三张新表走 JSON 往返时天然是新实例，
+                 * 但 null 仍可能出现（手写的 json 里 "CustomEngines": null）。 */
+                copy.CustomEngines ??= new List<EngineDef>();
+                copy.GoEntries ??= new List<GoEntry>();
+                copy.EntryPeers ??= new Dictionary<string, List<string>>(System.StringComparer.Ordinal);
                 return copy;
             }
         }
@@ -621,6 +697,12 @@ public sealed class BarSettings
             GridPages = new List<GridPage>(),
             GridPerApp = new List<GridAppRule>(),
             GridDefault = GridDefault,
+            /* 数据模型层（T01）的三张表 + 版本戳。同一条纪律：
+             * 漏掉的症状是"点一次取消，自定义引擎/直达条目/按格多模型全没了"。 */
+            CustomEngines = new List<EngineDef>(),
+            GoEntries = new List<GoEntry>(),
+            EntryPeers = new Dictionary<string, List<string>>(System.StringComparer.Ordinal),
+            EntriesVersion = EntriesVersion,
         };
         if (IconOverrides != null)
         {
@@ -655,6 +737,31 @@ public sealed class BarSettings
             foreach (GridAppRule rule in GridPerApp)
             {
                 if (rule != null) manual.GridPerApp.Add(rule.Clone());
+            }
+        }
+        /* 三张新表也必须**逐项 clone**：List<T> 浅拷会让副本与原件共享同一个
+         * EngineDef/GoEntry 实例，用户改副本里那一条的名字，原件跟着变 —— "取消"等于没取消。
+         * Dictionary 同理要重建（连内层 List 一起新造）。 */
+        if (CustomEngines != null)
+        {
+            foreach (EngineDef def in CustomEngines)
+            {
+                if (def != null) manual.CustomEngines.Add(def.Clone());
+            }
+        }
+        if (GoEntries != null)
+        {
+            foreach (GoEntry go in GoEntries)
+            {
+                if (go != null) manual.GoEntries.Add(go.Clone());
+            }
+        }
+        if (EntryPeers != null)
+        {
+            foreach (System.Collections.Generic.KeyValuePair<string, List<string>> kv in EntryPeers)
+            {
+                if (kv.Key == null) continue;
+                manual.EntryPeers[kv.Key] = new List<string>(kv.Value ?? new List<string>());
             }
         }
         return manual;

@@ -55,6 +55,69 @@ public sealed class BarEngineItem
     /// <summary>别名（拼音 / 英文 / 俗称）。v1 不用，留着免得重转表。</summary>
     public List<string> Alias { get; set; } = new();
 
+    /* ── 以下是 v1.9.0 数据模型层（T01）新增的字段与计算属性 ──
+     * **一个既有字段都没改名、没改类型**：这份类型既是 bar-engines.json 的反序列化
+     * 目标，也是 12 处消费点的入参，动它就是动那条"每步都能编译"的纪律。 */
+
+    /// <summary>
+    /// 稳定 id。空 = 用 <see cref="Name"/>（内置条目**永远**为空，于是旧配置、
+    /// 旧图标表、旧"最近用过"三张按名字索引的表完全不用迁移）。
+    /// 自定义引擎是 <c>c:slug</c>，直达是 <c>g:xxxx</c>，两者都由
+    /// <see cref="BarEntries"/> 填。
+    /// </summary>
+    public string Id { get; set; } = "";
+
+    /// <summary>
+    /// 来源：<c>""</c> = 内置（含三个动作与分隔线）/ <c>custom</c> = 自定义引擎 /
+    /// <c>go</c> = 智能直达。
+    ///
+    /// **运行期算出来的，不落盘** —— 它只描述"这一条是从哪张表合成的"，
+    /// 而落盘的永远是 <see cref="BarSettings.Items"/> 里那个 token。
+    /// </summary>
+    public string Source { get; set; } = "";
+
+    /// <summary>是不是用户自建的引擎（<see cref="Source"/> == <c>custom</c>）。</summary>
+    public bool IsCustom => string.Equals(Source, "custom", StringComparison.Ordinal);
+
+    /// <summary>
+    /// 这一格要并行跑哪几家 OCR 引擎（按格多模型 P0-5 的载荷）。
+    /// <b>空 = 用全局</b> <c>QaSettings.OcrPeers</c> —— 见 <see cref="BarEntries.PeersFor"/>。
+    ///
+    /// 本次只搬数据，不接线执行侧（T04b 做）。
+    /// </summary>
+    public List<string> Peers { get; set; } = new();
+
+    /// <summary>
+    /// <see cref="Kind"/> == <c>goto</c> 时的载荷（智能直达 P0-4）。
+    /// 为 null = 不是直达条目。执行分派留给 T04a 的 <c>BarGo</c>。
+    /// </summary>
+    public GoEntry? Go { get; set; }
+
+    /// <summary>是不是智能直达条目（<see cref="Kind"/> == <c>goto</c>）。</summary>
+    public bool IsGo => string.Equals(Kind, "goto", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// <see cref="IsGo"/> 的同义名，取的是设计文档 §1.2 里的写法。
+    /// 保留两个名字只是为了让 T04 的代码按设计文档写也能编过 ——
+    /// 语义完全一致，判据只有 <see cref="Kind"/> 一处。
+    /// </summary>
+    public bool IsGoto => IsGo;
+
+    /// <summary>
+    /// <c>hotkey</c> 类条目：先把这个程序拉起来再发键（空 = 直接发给当前前台窗口）。
+    /// 自定义引擎 <see cref="EngineDef.Path"/> 的落点；内置 26 条全部为空。
+    /// 本次只搬数据，发送路径留给 T02 的 <c>BarHotkeyCatalog</c>。
+    /// </summary>
+    public string AppPath { get; set; } = "";
+
+    /// <summary>
+    /// 图标覆盖表 / 内缩表 / 图标缓存用的键：有 <see cref="Id"/> 用 Id，没有用 Name。
+    ///
+    /// 内置条目 Id 为空 → 键就是 Name，与既有三张表**逐字兼容**；
+    /// 自定义条目用 <c>c:slug</c>，与任何引擎名天然不撞。
+    /// </summary>
+    public string Key => Id.Length > 0 ? Id : Name;
+
     /// <summary>是不是"拿选中文字去搜"这一类。</summary>
     public bool IsSearch => string.Equals(Kind, "search", StringComparison.OrdinalIgnoreCase);
 
@@ -84,11 +147,18 @@ public sealed class BarEngineItem
     /// 若沿用"看 Url"的旧判据会被界面灰掉 —— 表现为"新加的三个动作全是灰的"，
     /// 而这跟"引擎不可用"长得一模一样，极容易被当成功能没做。
     ///
+    /// <b>智能直达（<see cref="IsGo"/>）也一律 true</b>：同理 ——
+    /// 它是 <c>Kind = goto</c>，既不是 search 也不是 open，沿用旧判据会算出 false，
+    /// 于是用户新建的那一格在面板里是灰的、点不动，看起来像"功能没做"。
+    /// 目标是否真的存在**不在这里判**（执行时现场判断，见 <see cref="GoEntry.Probe"/>
+    /// 的注释：过期的 missing 是错的）。
+    ///
     /// 这个判断只用于**界面上灰掉**和自检，不能拿来当"数据有问题"的依据 ——
     /// QA 里确实有几条 open 只有名字没有网址（那些是"首页"占位）。
     /// </summary>
     public bool CanRun
         => IsAction
+           || IsGo
            || (IsSearch ? Url.Contains("%s", StringComparison.Ordinal) : IsOpen && Url.Length > 0);
 
     /// <summary>首字符（字母徽标用）。取第一个非空白字符，全是空白就是 '#'。</summary>
