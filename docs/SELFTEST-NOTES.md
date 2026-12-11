@@ -72,13 +72,16 @@ src/InputPlus/bin/Debug/.../InputPlus.exe --selftest --only=QbarIndex
 
 ## 6. 钉子数会变，别按老数字对账
 
-`--only=LogThrottle` 里放的是纯函数钉子（节流 / 退避 / 判据 / 记账口径），**只增不减**：
+`--only=LogThrottle` 里放的是纯函数钉子（节流 / 退避 / 判据 / 记账口径）。
+**"只增不减"是错的**（1.9.2 那版这里就是这么写的，1.9.3 打脸）：函数被删掉时，
+它的钉子必须一起删 —— 留着一台绿着的仪器去证明一个不再被调用的函数，比留着红的更危险。
 
-| 版本 | 条数 | 本轮加的是 |
+| 版本 | 条数 | 变化 |
 |---|---|---|
 | 1.9.1 | 24 → 51 | `RoundIncomplete` 七例、`IsFixtureDir` 六例 |
 | 1.9.1 收尾 | 58 | `BackoffDelayMs` / `IsWriterKilledError` / `ReplayBudgetExceeded` / `ReplayTailStart` / `HealLogDue` / `ShouldTryReopen` / `ShouldHealOnAddFailure` |
-| 1.9.2 | **65** | `ReplayShortfall` 六例 + 一格防御 |
+| 1.9.2 | 65 → **93** | `ReplayShortfall` 七例、`ReplayLandedShort` 六例、`ReplayBooked` 十二例、`ExpectedGrow` 三例、`ReplaySkipAdds` 六例 + r8 验收线 |
+| 1.9.3 | **82** | **删掉 11 条**：`ReplayTailStart` 四例、`ReplaySkipAdds` 六例、r8 验收线一条（三个函数一起被删，见第十章） |
 
 `--only=QbarIndex` 是 **171 条**（不是更老的 116），失败时先看是不是 `.idx/.pos/.term/.fast`
 的 `PermissionDenied`，按第 4 条做 A/B 归因。

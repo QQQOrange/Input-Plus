@@ -217,7 +217,7 @@ internal static class QbarSearchCli
                 ? "本轮丢条 " + QbarIndex.DroppedDocs.ToString("N0") + " 条"
                 : "本轮未丢条")
                 + (QbarIndex.ReplayedBackDocs > 0
-                    ? "（另有 " + QbarIndex.ReplayedBackDocs.ToString("N0") + " 条已重放补回）"
+                    ? "（另有 " + QbarIndex.ReplayedBackDocs.ToString("N0") + " 条重放进索引：整份幂等重放，含重放前已在盘上的）"
                     : "")
                 + (QbarIndex.WriteFaultNote.Length > 0 ? " · 首次失败：" + QbarIndex.WriteFaultNote : ""));
         sb.AppendLine("正在建立: " + QbarIndex.Building);
@@ -275,7 +275,7 @@ internal static class QbarSearchCli
                 ? "本轮丢条 " + QbarIndex.DroppedDocs.ToString("N0") + " 条"
                 : "本轮未丢条")
                 + (QbarIndex.ReplayedBackDocs > 0
-                    ? "（另有 " + QbarIndex.ReplayedBackDocs.ToString("N0") + " 条已重放补回）"
+                    ? "（另有 " + QbarIndex.ReplayedBackDocs.ToString("N0") + " 条重放进索引：整份幂等重放，含重放前已在盘上的）"
                     : "")
                 + (QbarIndex.WriteFaultNote.Length > 0 ? " · 首次失败：" + QbarIndex.WriteFaultNote : ""));
         sb.AppendLine("正在建立: " + QbarIndex.Building);

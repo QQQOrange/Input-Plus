@@ -237,32 +237,15 @@ public static partial class SelfTest
         CheckEqual("重放留底：超大 incoming 不能靠加法回绕绕过判据",
             QbarIndex.ReplayBudgetExceeded(1, int.MaxValue), true);
 
-        /* ── ⑨ 重放从留底的第几条开始（QA ③，2026-12-12）─────────────
+        /* ── ⑨ 重放起点（**1.9.3 已废除**）──────────────────────────────
          *
-         * 现场：`ReopenAndReplayLocked` 的第一件事是 `TantivyApi.Close()`，而
-         * `ipidx_close()` 内部有一句 `engine.writer.commit()`（src/ipidx/src/lib.rs:1144）——
-         * writer 还活着时，那次 Close **会把待提交的文档真的落盘**。这时整份重放
-         * 就是同一批 add 进两次：tantivy 是 append-only，搜索里出现两条一模一样的
-         * 文档，而且删不掉（`delete_term` 一次只吃一个 opstamp 之前）。
-         * 反过来，Close 的 commit 也失败时那些文档是真的没了，一条都不能少放 ——
-         * 少放就是 1.9.1 那个 307,200 → 127,873。
-         *
-         * 所以判据只能是"数"：重开之后盘上多了几条（`accepted`），重放就从第几条开始。
-         * QA 报的"短收 + commit 失败 → 重放把已接收的 n 条写重"是它决定
-         * `accepted = 已接收条数` 的那个特例。
-         *
-         * 四个边界一条都不能少：一条都没落盘（整份重放）、全都在（不用重放）、
-         * 中间（从 accepted 开始）、非法输入不抛（这段跑在写线程上，抛出去会让
-         * 一整轮扫描白跑几分钟）。
-         */
-        CheckEqual("重放起点：一条都没落盘 → 整份重放（漏放就是 1.9.1 那个 307,200 → 127,873）",
-            QbarIndex.ReplayTailStart(submitted: 200, accepted: 0), 0);
-        CheckEqual("重放起点：全都在盘上了 → 一条都不用再放（再放就是写重，append-only 删不掉）",
-            QbarIndex.ReplayTailStart(submitted: 200, accepted: 200), 200);
-        CheckEqual("重放起点：只落了一部分 → 从 accepted 开始（Close 顺手落盘的那截跳过）",
-            QbarIndex.ReplayTailStart(submitted: 200, accepted: 137), 137);
-        CheckEqual("重放起点：非法输入（没有东西可放）不抛异常、也不越界",
-            QbarIndex.ReplayTailStart(submitted: 0, accepted: 0), 0);
+         * 这里原来钉着 `ReplayTailStart` 的四个边界（"从第几条开始重放"）。
+         * 1.9.3 把"跳过已落盘的那一段"整个取消：upsert 批次里带着同路径的 delete，
+         * 重放时 delete **无条件执行**、add 却被跳过 ⇒ 净 −N。1.9.2 现场
+         * `20 → 220`、`丢条 0`、`Done=true`（30 轮压测第 12 轮）。
+         * 判据不是不够严，是方向错了 —— 它数的是"盘上多了几条"，
+         * 而重放的动作既有加也有删。函数与这四个钉子一起删掉，
+         * 理由写在 `QbarIndex.ReopenAndReplayLocked` 里那段长注释。 */
 
         /* ── ⑩ 自愈日志的节流（QA ②，2026-12-12）──────────────────────
          *
@@ -357,39 +340,16 @@ public static partial class SelfTest
             QbarIndex.ReplayShortfall(submitted: 400, accepted: 999), 0);
         CheckEqual("重放短收：非法输入（两个都非法）不抛异常、也不越界",
             QbarIndex.ReplayShortfall(submitted: -5, accepted: -5), 0);
-
-        /* ── ⑭ 重放"跳过"必须可证（QA 第四轮，2026-12-12）────────────────────
+        /* ── ⑭ 重放"跳过"（**1.9.3 已废除**）────────────────────────────────
          *
-         * ⑬ 那条量的是 `submitted − accepted`，接不住真实现场：`add_docs_common`
-         * 只在空路径上 `continue`，写失败一律 `return -5`（整批失败）——
-         * 它**从不短收**。磁盘被捏住时看到的是"全接收了、只落了一部分"，
-         * 缺口在 `accepted − landed`，而 ⑬ 那一格永远是 0。
-         *
-         * 真正吞掉那 199 条的是 `skip`：旧代码把"盘上多出来多少条"这个**总数**
-         * 当成了"清单的前多少条"。盘上多出来的完全可能是上一轮的文档，
-         * 而清单的前 199 条其实一条都没落盘 —— 跳过的从不进 writer，也不进任何账，
-         * 而且此后不会再被重放。
-         *
-         * 新判据只有"整份都在"才允许跳：`0 < grew < totalAdds` 一律 0。
-         * 跳过的代价是静默丢文档，不跳的代价只是多烧一点 I/O（重放是先删后加、幂等的）。
-         */
-        CheckEqual("重放跳过：盘上多了 400 条（整份都在）→ 全部跳过",
-            QbarIndex.ReplaySkipAdds(totalAdds: 400, durableGrew: 400, committedDocs: 20), 400);
-        CheckEqual("重放跳过：盘上多了 460 条（比清单还多）→ 也全跳过，不许超过清单条数",
-            QbarIndex.ReplaySkipAdds(totalAdds: 400, durableGrew: 460, committedDocs: 20), 400);
-        CheckEqual("重放跳过：盘上只多了 199 条 → 一条都不许跳（r8 现场：这 199 条就是这么丢的）",
-            QbarIndex.ReplaySkipAdds(totalAdds: 400, durableGrew: 199, committedDocs: 20), 0);
-        CheckEqual("重放跳过：盘上没变多 → 整份重放",
-            QbarIndex.ReplaySkipAdds(totalAdds: 400, durableGrew: 0, committedDocs: 20), 0);
-        CheckEqual("重放跳过：没有可信基线（本轮还没提交成功过）→ 一律不跳",
-            QbarIndex.ReplaySkipAdds(totalAdds: 400, durableGrew: 400, committedDocs: 0), 0);
-        CheckEqual("重放跳过：清单是空的 → 没有可跳的",
-            QbarIndex.ReplaySkipAdds(totalAdds: 0, durableGrew: 400, committedDocs: 20), 0);
-        /* 把 r8 现场那三个数字整条重算一遍：这是"验收线"本身，不是又一次边界检查。
-         * 基线 20 + 清单 400 - 跳过 N。旧代码 N=199 → 221（QA 连续三次看到的那个数）；
-         * 新代码 N=0 → 420。一个数字之差就是 199 条文档会不会回来。 */
-        CheckEqual("重放跳过：r8 的输入（基线 20 / 清单 400 / 盘上多 199）→ 终态 420，不是 221",
-            20L + (400 - QbarIndex.ReplaySkipAdds(totalAdds: 400, durableGrew: 199, committedDocs: 20)), 420L);
+         * 这里原来钉着 `ReplaySkipAdds` 的六格 + 一条 r8 验收线：判据是
+         * "盘上增量 >= 清单里的 add 条数 ⇒ 整份都在 ⇒ 可以整份跳过"。
+         * 1.9.3 的 30 轮压测第 12 轮把它打穿了：upsert 批次是"先删后加"，
+         * `Close()` 落盘的那 200 条会被同一次重放的 delete 删掉、而 add 被跳过 ——
+         * `20 → 220`、`丢条 0`、`Done=true`。
+         * 判据方向错：它数"盘上多了几条"，可重放的动作既有加也有删。
+         * 函数、六格钉子、验收线一起删掉；现在 `skip` 恒为 0，
+         * 权威的账改由 ⑮/⑯/⑰ 三组（落盘缺口 / 记账 / 期望净增）来量。 */
 
         /* ── ⑮ 落盘缺口（QA 第四轮，2026-12-12）──────────────────────────
          *

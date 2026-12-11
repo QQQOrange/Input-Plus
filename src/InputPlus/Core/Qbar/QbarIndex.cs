@@ -210,7 +210,11 @@ internal static class QbarIndex
     /// 记账一旦重叠，用户看到的两个数字互相矛盾（"丢了 32,087 条"却又"盘上有 386,775 条"，
     /// 加起来超过文件总数），任何以它为依据的判断都不可信。所以这本账只装
     /// "**曾经可能丢、后来实测补回来了**"的条数，专门用来把口径说清
-    /// （见 <see cref="ReplayedBackDocs"/> 与 `--index-status` 的"另有 M 条已重放补回"）。
+    /// （见 <see cref="ReplayedBackDocs"/> 与 `--index-status` 的"另有 M 条重放进索引"）。
+    ///
+    /// ★ 1.9.3：`skip` 取消之后这本账是**上界**而不是实测 —— 每次自愈都整份重放，
+    /// 重放前就已经在盘上的那些也会被算进 `M`。所以状态页的文案从"已重放补回"改成
+    /// "重放进索引：整份幂等重放，含重放前已在盘上的"。宁可啰嗦，也不许把上界读成"救回了这么多"。
     ///
     /// 它**不参与** <see cref="RoundIncomplete"/> / `Done=true` 的判定：那些文档确实在索引里，
     /// 拿它去抵丢条等于给"少了一截"开后门。只有在展示层面，丢条才减得掉它。
@@ -459,42 +463,6 @@ internal static class QbarIndex
         => incoming > 0 && retained > PendingDocsMax - incoming;
 
     /// <summary>
-    /// 重放时该从留底的第几条开始（纯函数，自检钉住四个边界）。
-    ///
-    /// ## 为什么需要它：重开那一步**可能已经把文档落盘了**
-    ///
-    /// `ReopenAndReplayLocked` 的第一件事是 `TantivyApi.Close()`，而 `ipidx_close()`
-    /// 内部有一句 `engine.writer.commit()`（src/ipidx/src/lib.rs:1144）——
-    /// writer 还活着的时候，那次 Close **会把待提交的文档真的写进去**。
-    /// 这时再整份重放，同一批 add 就进了两次：tantivy 是 append-only，
-    /// 搜索里出现两条一模一样的文档，而且删不掉（`delete_term` 一次只吃一个 opstamp 之前）。
-    /// 反过来说，Close 的那次 commit 也失败时（writer 被 kill / 拒写窗口没过去），
-    /// 那些文档就是真的没了，一条都不能少放 —— 少放就是 1.9.1 那个 307,200 → 127,873。
-    ///
-    /// 所以判据不能是"猜"，只能是**数**：重开之后看盘上多了几条，多出来的就是
-    /// Close 顺手落盘的；重放从第 `accepted` 条开始。QA 2026-12-12 报的
-    /// "短收 + commit 失败 → 重放把已接收的 n 条写重"就是这条判据取
-    /// `accepted = 已接收条数` 时的一个特例（短收时前 n 条同样是"已经在索引里"的）。
-    ///
-    /// 边界：一条都没落盘（accepted &lt;= 0）→ 整份重放；全都在（accepted &gt;= submitted）
-    /// → 不用重放；中间 → 从 accepted 开始；submitted 本身非法（&lt;= 0）→ 没有东西可放。
-    ///
-    /// ★ QA 2026-12-12（第四轮）：**这条函数只负责"截断"，不负责"取信"**。
-    /// 以前调用点直接把 `DurableAddsLocked` 数出来的**总数**当 `accepted` 喂进来 ——
-    /// 于是"中间"那一格（从第 N 条开始）成了一个没有任何证据的假设：
-    /// 盘上多出来的 N 条完全可能是**上一轮**的文档。现在中间那一格不再被使用，
-    /// 只留两个值：0（整份重放）与 `submitted`（整份都在）。
-    /// 取信的责任在 <see cref="ReplaySkipAdds"/>，它只在"整份覆盖"时才给出非零值。
-    /// </summary>
-    internal static int ReplayTailStart(int submitted, int accepted)
-    {
-        if (submitted <= 0) return 0;
-        if (accepted <= 0) return 0;
-        if (accepted >= submitted) return submitted;
-        return accepted;
-    }
-
-    /// <summary>
     /// 重放**短收的缺口**（纯函数，自检钉住七个边界）。QA 2026-12-12 第三轮.
     ///
     /// ## 为什么需要它：`AddDocsBinary` 返回的是"接收条数"，不是"成功与否"
@@ -595,38 +563,6 @@ internal static class QbarIndex
         return Math.Min(planned, Math.Max(byReceive, byLanded));
     }
 
-    /// <summary>
-    /// 重放**允许跳过多少条 add**（纯函数，自检钉住五个边界）。QA 2026-12-12 第四轮 ②.
-    ///
-    /// ## 为什么"跳一部分"这个动作本身就是错的
-    ///
-    /// 原来 <c>skip = ReplayTailStart(totalAdds, DurableAddsLocked(committedDocs))</c>，
-    /// 而 `DurableAddsLocked` = `CurrentDocCount() - committedDocs`。它默认"盘上多出来的 N 条
-    /// 恰好是清单的**前** N 条"。这个假设没有任何证据支撑：清单是 uid + add + delete 的交错序列，
-    /// `grew` 只是一个总数，**数不出是哪几条**。跳错一次，那 N 条既没进 writer、
-    /// 也没进任何一本账、而且从此不会再被重放 —— 静默丢 199 条就是这么来的。
-    ///
-    /// 所以判据收紧成"**要么整份都在，要么一条都不跳**"：
-    ///   · `grew &gt;= totalAdds`：清单里每一条都已确认在盘上，跳过是安全的（也是唯一省 I/O 的格）；
-    ///   · `0 &lt; grew &lt; totalAdds`：只知道"多了一些"，不可能映射回"前 N 条"，一律 `skip = 0`；
-    ///   · 没有可信基线（`committedDocs &lt;= 0`）或盘上没变多：`skip = 0`。
-    ///
-    /// `skip = 0` 的代价只是"多烧一点 I/O" —— <see cref="ReplayOps"/> 是**先删后加**的，
-    /// 重放幂等，不会写重（这条幂等性是 9.2 那轮就落下的，见该方法的注释）。
-    /// 跳过的代价则是静默丢文档。两个方向的代价差一个数量级，所以永远选安全的那边。
-    /// </summary>
-    internal static int ReplaySkipAdds(int totalAdds, int durableGrew, long committedDocs)
-    {
-        if (totalAdds <= 0) return 0;
-        if (committedDocs <= 0) return 0;
-        if (durableGrew <= 0) return 0;
-        /* 整份都在 → 从第 `durableGrew` 条之后开始重放（`durableGrew >= totalAdds` 时即"全部跳过"）。
-         * 走 <see cref="ReplayTailStart"/> 而不是直接 `return totalAdds`：
-         * 那条函数的四个边界（0 / 中间 / 超过 / 非法）**已经**被钉住了，
-         * 这里再复刻一遍"截断到总数"的逻辑就多了一份会漂移的实现。 */
-        if (durableGrew >= totalAdds) return ReplayTailStart(totalAdds, durableGrew);
-        return 0;
-    }
 
     /// <summary>
     /// 自愈日志该不该落一条（纯函数，自检钉住四种情形）。
@@ -2695,7 +2631,7 @@ internal static class QbarIndex
              *
              * 整批都留（包含 `n` 条已被接收的）：重开那一步的 `Close()` 可能把它们
              * 落盘、也可能没有，只有重开之后数一遍才知道该从第几条开始重放
-             * （见 ReplayTailStart / ReplayOps 的幂等删除）。`n` 只用来记
+             * （见 ReplayOps 的先删后加：重放幂等，落过的再放一遍也不会写重）。`n` 只用来记
              * "有多少条压根没进过 writer"，供 commit 一次就成时补记丢条。 */
             RetainForReplayLocked(batch, null, n);
             _pendingSinceCommit += n;
@@ -2917,9 +2853,11 @@ internal static class QbarIndex
         int totalAdds = 0;
         foreach (PendingWrite op in ops)
             if (!op.IsDelete) totalAdds += op.Count;
-        /* 上一次**成功提交**时盘上有多少条。每次尝试重开之后拿它和当前条数一比，
-         * 就知道 `Close()` 那句 `writer.commit()` 到底把多少条真的落了盘。 */
-        long committedDocs = Interlocked.Read(ref _docs);
+        /* ★ 1.9.3：这里原来有一个 `committedDocs = _docs`（"上一次成功提交时盘上有多少条"），
+         * 被当成落盘验证的基线。它有两个毛病：
+         *   · `_docs` 只在 `Stats()` 成功时刷新，并发轮里可能停在**别的线程那一批提交之前**；
+         *   · 它答的是"上次提交时多少条"，而我们要问的是"**这次 Close 之前**多少条"。
+         * 现在基线一律在 `Close()` 之前现场数（见下面的 `landedBase`），这个变量已无用。 */
 
         string trace = "";
         /* 门已经确定锁着的时候（连续开不起来 ≥ OpenFailStreakForBlock），每轮只**探一次**，
@@ -2934,13 +2872,20 @@ internal static class QbarIndex
         /* 删除操作在清单里占的条数：提交它们会让盘上条数**变少**，
          * 落盘验证的下界必须把这部分扣掉（见下面 `expectedGrow` 的推导）。 */
         long deleteOps = Math.Max(0, (long)total - totalAdds);
+        /* 每次尝试在 `Close()` 之前现场数一遍的基线（`-1` = 读不到）。失败分支也要用。 */
+        long landedBase = -1;
 
         for (int attempt = 1; attempt <= attempts; attempt++)
         {
             /* ★ QA 第三轮：重放的"计划 / 实际接收"必须带出来记账（见 ReplayShortfall）。
              * 声明在 if 之前是因为下面用 `&&` 短路串了两次调用，out 参数不能就地声明。 */
             int plannedAdds = 0, acceptedAdds = 0;
-            int skipAdds;
+            /* ★ 1.9.3（1.9.2 发版后 30 轮压测抓到的静默丢条）：落盘验证的基线必须
+             * **在 Close 之前现场数一遍**，不能再借 `_docs`（"上一次成功提交时多少条"）：
+             * 那本账在并发轮里可能刚好停在"另一个线程那一批提交之前"，于是
+             * `Close()` 落盘的那个 200 会被算成"这批落盘的"。现场数没有这个时间差。
+             * 读不到（`-1`）就不许当基线 —— 那样这一轮的落盘验证一律 `measurable = false`。 */
+            landedBase = DocsIfKnown();
             TantivyApi.Close();
             int rc = TantivyApi.OpenEx(dir);
             if (rc != 0)
@@ -2955,18 +2900,34 @@ internal static class QbarIndex
                 continue;
             }
 
-            /* ★ QA 第四轮 ②：`skip` 必须可证（见 <see cref="ReplaySkipAdds"/>）。
-             * 以前这里是 `ReplayTailStart(totalAdds, DurableAddsLocked(committedDocs))` ——
-             * 把一个"盘上总共多出来多少条"的**总数**当成"清单的前多少条"。
-             * 那个假设没有任何证据：`_docs`（基线）本身可能是旧值，多出来的那些完全可能
-             * 是**上一轮**的文档，而清单的前 199 条其实一条都没落盘 —— 于是跳过 = 静默丢失，
-             * 且此后没有人会再重放它们（QA r8 现场的 199 条）。 */
-            skipAdds = ReplaySkipAdds(totalAdds, DurableAddsLocked(committedDocs), committedDocs);
+            /* ★ 1.9.3：**`skip` 整个取消**（这是 1.9.2 那个静默丢口的正解）。
+             *
+             * 1.9.2 里这里是 `skip = ReplaySkipAdds(totalAdds, 盘上增量, 基线)`，
+             * 判据是"盘上多出来的条数 >= 清单里的 add 条数 ⇒ 整份都在盘上 ⇒ 可以整份跳过"。
+             * 30 轮压测第 12 轮的现场把这句判据打穿了：
+             *
+             * ```
+             * 20 → 220（期望 +400，丢条 0 · Done 会写成 true）
+             * 最后一次 第 1 次重开+重放成功（重放 400 条，跳过 200 条，实际接收 200 条
+             *   〔跳过分母：清单 add 200 · 删除 200 · 基线 220 · 实测增量 200〕）
+             * ```
+             *
+             * `Close()` 确实把那 200 条落了盘（基线 220 → 重开后 420，"实测增量 200"是真的），
+             * 于是"整份都在盘上"成立、200 条 add 被整份跳过。**但清单里紧挨着还有 200 条
+             * delete**（upsert 的"先删后加"，见 ApplyUpsert 与 RetainForReplayLocked），
+             * 而 `ReplayOps` 对 delete 是**无条件执行**的：删掉刚被 Close 落盘的那 200 条，
+             * 再把手里的 add 跳过去 —— 净 −200，一条账都没有。
+             *
+             * 换句话说：`skip` 的前提"这批 add 已经 durable"在 upsert 批次里**永远不成立**，
+             * 因为让它们 durable 的那个动作会被同一次重放的 delete 撤销。判据不是不够严，
+             * 是**方向错了** —— 它数的是"盘上多了几条"，而重放的动作既有加也有删。
+             *
+             * 代价换法：`skip = 0` 只是把这 200 条 delete + 200 条 add 重放一遍（重放是
+             * 先删后加、幂等的，不会写重），代价是几百次 I/O；跳错一次是静默丢文档、
+             * 而且没人会再重放它们。自愈本来就是稀有事件，这点 I/O 不值得为它冒一次静默丢失。 */
 
-            /* 落盘验证的基线：上一次成功提交时的条数；这一轮还没提交成功过时退回开扫前数过的条数。 */
-            long landedBase = committedDocs > 0 ? committedDocs : Interlocked.Read(ref _docsAtRoundStart);
-
-            if (!ReplayOps(ops, jsonLegacy, skipAdds, out plannedAdds, out acceptedAdds)
+            /* 落盘验证的基线与"实测增量"都相对 `landedBase` 算（`-1` = 读不到）。 */
+            if (!ReplayOps(ops, jsonLegacy, out plannedAdds, out acceptedAdds)
                 || !TantivyApi.Commit())
             {
                 trace += $"第{attempt}次重放未成 ";
@@ -2997,27 +2958,28 @@ internal static class QbarIndex
             long docsNow = DocsIfKnown();
             /* 测不出（`Stats()` 失败）时 `measurable = false`：这时候既不能验证落盘、
              * 也不能按"盘上一动不动"去记丢条 —— 只记客观已知的接收缺口。 */
-            bool measurable = docsNow >= 0;
+            /* ★ 1.9.3：基线读不到（`-1`）时**一律不许测** —— 拿 `0` 当基线会把
+             * "盘上**本来就有**的那些条"算成这一轮的落盘增量，直接放过真缺口。 */
+            bool measurable = docsNow >= 0 && landedBase >= 0;
             long landedOnHeal = measurable && docsNow > landedBase ? docsNow - landedBase : 0;
             long expectedGrow = ExpectedGrow(plannedAdds, shortfall, deleteOps);
 
             /* ★ QA 第四轮 ③：**不认这次成功**。这些条还在留底清单里 ——
              * 重放一次就真救得回来。"能救回来却选择记丢了"和"救不回来如实记丢"
              * 是两种性质，前者是 bug，后者才是诚实。
-             * `skip` 强制归零，整份再放一遍（幂等，删了再加不会重）。 */
+             * 整份再放一遍（幂等，删了再加不会重）。 */
             if (measurable && landedOnHeal < expectedGrow && !forcedFullReplay)
             {
                 forcedFullReplay = true;
-                skipAdds = 0;
                 int plannedAgain = 0, acceptedAgain = 0;
-                if (ReplayOps(ops, jsonLegacy, 0, out plannedAgain, out acceptedAgain)
+                if (ReplayOps(ops, jsonLegacy, out plannedAgain, out acceptedAgain)
                     && TantivyApi.Commit())
                 {
                     plannedAdds = plannedAgain;
                     acceptedAdds = acceptedAgain;
                     shortfall = ReplayShortfall(plannedAdds, acceptedAdds);
                     docsNow = DocsIfKnown();
-                    measurable = docsNow >= 0;
+                    measurable = docsNow >= 0 && landedBase >= 0;
                     landedOnHeal = measurable && docsNow > landedBase ? docsNow - landedBase : 0;
                     expectedGrow = ExpectedGrow(plannedAdds, shortfall, deleteOps);
                 }
@@ -3119,7 +3081,7 @@ internal static class QbarIndex
                 ? $"，（提交 {plannedAdds:N0} · 接收 {acceptedAdds:N0} · 删除 {deleteOps:N0}"
                   + $" · 期望净增 {expectedGrow:N0} · 实测净增 {landedText}）"
                 : "";
-            NoteHeal(attempt, total - booked, total - booked - skipAdds, booked, skipAdds, healDetail);
+            NoteHeal(attempt, total - booked, total - booked, booked, 0, healDetail);
             return HealResult.Replayed;
         }
 
@@ -3162,9 +3124,11 @@ internal static class QbarIndex
          * 两个数字加起来超过文件总数，之后所有基于它们的判断都不可信。
          *
          * 现在按实测差值记账：
-         *   · `baseDocs` = 本轮可信基线。优先 `_docs`（上一次成功提交时的盘上条数）；
-         *     这一轮还没提交成功过时 `_docs` 是 0，退回 `_docsAtRoundStart`
-         *     （worker 开扫之前数过的盘上条数）——就是这一格让 QA 那 5,015 条漏算的；
+         *   · `baseDocs` = 本轮可信基线。★ 1.9.3 起用"每一次尝试在 `Close()` 之前
+         *     **现场数**的那个数"（`landedBase`）—— 原来优先 `_docs`（"上一次成功提交时
+         *     多少条"），而它在并发轮里可能停在别的线程提交之前，把**别人**刚落盘的条数
+         *     算成这一批的（1.9.2 的 200 条静默丢失就是这么被误判成"都落了"）。
+         *     现场数不到（`-1`）才退回 `_docsAtRoundStart`；
          *   · `landed` = 重开之后盘上比基线多出来的条数 = 这次真的落了多少；
          *   · `atRisk` = 留在旧 writer 里、没确认落盘的 add 总数（留底清单里的
          *     `totalAdds` + 没进清单的 `_provisionalAdds`）；
@@ -3178,7 +3142,7 @@ internal static class QbarIndex
          *   · 不记 → 收尾看到"丢条 0、最后一批也成功"，写 Done=true，索引永久缺这一截；
          *   · 不清 → 下一批失败时这批会被再算一次，条数越滚越大（重复计数）。
          * 两步都在 WriteGate 里，中间态不会被收尾读到。 */
-        long baseDocs = committedDocs > 0 ? committedDocs : Interlocked.Read(ref _docsAtRoundStart);
+        long baseDocs = landedBase >= 0 ? landedBase : Interlocked.Read(ref _docsAtRoundStart);
         long nowDocs = CurrentDocCount();
         long grew = nowDocs > baseDocs ? nowDocs - baseDocs : 0;
         long staged = Interlocked.Exchange(ref _provisionalAdds, 0);
@@ -3201,26 +3165,6 @@ internal static class QbarIndex
     /// <summary>`totalAdds + staged`（不溢出）。收尾记账用，见 <see cref="ReopenAndReplayLocked"/>。</summary>
     private static long atRiskIsOverflow(int totalAdds, long staged)
         => totalAdds + Math.Max(0, Math.Min(staged, long.MaxValue - totalAdds));
-
-    /// <summary>
-    /// 重开之后盘上"比上次成功提交时多出来"的条数 —— 也就是 `Close()` 里那句
-    /// `writer.commit()`（src/ipidx/src/lib.rs:1144）顺手落盘的条数，可能为 0。
-    ///
-    /// 为什么要数而不是猜：见 <see cref="ReplayTailStart"/>。这里只取"变多了多少"，
-    /// 变少（删除生效、或索引被清空）一律当 0 —— 宁可多放一遍也不能少放。
-    /// </summary>
-    private static int DurableAddsLocked(long committedDocs)
-    {
-        /* 没有可信基线（本轮一次都没数过）就不要跳：`_docs` 比盘上少的时候，
-         * "变多了多少"会把索引里**本来就有的**文档算成"这次落盘的"，于是一跳就跳掉
-         * 一整批。跳过多 = 丢文档且无从发现；不跳只是多重放一遍，而重放是幂等的
-         * （见 ReplayOps 的"先删后加"）。这个方向永远选安全的那一边。 */
-        if (committedDocs <= 0) return 0;
-
-        long grew = CurrentDocCount() - committedDocs;
-        if (grew <= 0) return 0;
-        return grew > int.MaxValue ? int.MaxValue : (int)grew;
-    }
 
     /// <summary>
     /// 重放这批 add **本该换来多少净增**（纯函数口径，见 <see cref="ReopenAndReplayLocked"/>）。
@@ -3267,10 +3211,9 @@ internal static class QbarIndex
     /// 把"读不到"当成"一条都没有"，会凭空记出"丢了整批"；把它当成"都落了"，
     /// 又会把真实的缺口咽下去。两条都不许，所以第三个状态必须存在。
     ///
-    /// 与 <see cref="DurableAddsLocked"/> 同源（都是 `条数 - 基线`），但用途相反：
-    /// 那一个答"能不能跳过"，这一个答"到底落了没有"。
-    /// **同一个数字被当成两件事**才是 QA 第四轮那个洞的根源 ——
-    /// "盘上多了 199 条"既不能证明"清单前 199 条在盘上"，也不能证明"后 201 条没落盘"。
+    /// ★ 1.9.3：它曾经有一个"同源但用途相反"的兄弟（`DurableAddsLocked`，答"能不能跳过"），
+    /// 那个兄弟已经被删掉 —— "盘上多了 N 条"既不能证明"清单前 N 条在盘上"，
+    /// 也不能证明"后 201 条没落盘"，拿它做跳过判据时 200 条就是这样静默没的（见 ReopenAndReplayLocked）。
     /// </summary>
     private static long DocsIfKnown()
     {
@@ -3306,15 +3249,13 @@ internal static class QbarIndex
     /// </summary>
     /// <param name="ops">留底清单的快照（按发生顺序）。</param>
     /// <param name="jsonLegacy">true = 走 JSON 入口（`ipidx_add_docs`），只有夹具构建用得到。</param>
-    /// <param name="skipAdds">前多少条 add 已经确认在盘上，从第几条开始重放（见 <see cref="ReplayTailStart"/>）。</param>
-    /// <param name="plannedAdds">这次真正提交给 writer 的 add 条数（已扣掉 skip 的部分）。</param>
+    /// <param name="plannedAdds">这次真正提交给 writer 的 add 条数。</param>
     /// <param name="acceptedAdds">writer 实际接收的 add 条数（短收时小于 <paramref name="plannedAdds"/>）。</param>
-    private static bool ReplayOps(List<PendingWrite> ops, bool jsonLegacy, int skipAdds,
+    private static bool ReplayOps(List<PendingWrite> ops, bool jsonLegacy,
                                   out int plannedAdds, out int acceptedAdds)
     {
         plannedAdds = 0;
         acceptedAdds = 0;
-        int skip = Math.Max(0, skipAdds);
         foreach (PendingWrite op in ops)
         {
             if (op.Count == 0) continue;
@@ -3328,14 +3269,6 @@ internal static class QbarIndex
             }
 
             List<IndexDoc> docs = op.Docs;
-            if (skip > 0)
-            {
-                /* 前 skip 条已经确认在索引里（Close 落过盘，或上一次尝试已经写进去），
-                 * 跳过去 —— 重放它们纯属白烧 I/O。 */
-                if (skip >= docs.Count) { skip -= docs.Count; continue; }
-                docs = docs.GetRange(skip, docs.Count - skip);
-                skip = 0;
-            }
 
             var paths = new List<string>(docs.Count);
             foreach (IndexDoc doc in docs) paths.Add(doc.Path);
@@ -3364,7 +3297,7 @@ internal static class QbarIndex
     /// <param name="acceptedAdds">
     /// 这一批里 `AddDocsBinary` 实际接收了多少条（`n &lt; 0` 时调用方根本不会走到这里）。
     /// **整批都要留底**：重开那一步的 `Close()` 可能把待提交的文档落盘、也可能没落，
-    /// 只有重开之后数一遍才知道该从第几条开始重放（见 <see cref="ReplayTailStart"/>）。
+    /// 只有重开之后数一遍才知道它们落没落盘。
     /// 这个数只用来记"有多少条压根没进过 writer"（<see cref="PendingWrite.NotAccepted"/>），
     /// 供 commit 一次就成时补记丢条。传 &lt; 0 = 全部都被接收。
     /// </param>
