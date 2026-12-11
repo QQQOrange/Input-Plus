@@ -421,22 +421,64 @@ public static partial class SelfTest
          * 所以两条来源都要覆盖、且不双计：接收缺口（`submitted − accepted`）与
          * 落盘缺口（`planned − landed`）取 `max`，上限截到 `planned`。
          * 测不出落盘（`measurable == false`）时**只记接收缺口**，不许按"盘上一动不动"猜。
+         *
+         * ★ QA 第五轮（2026-12-12）：第三个参数改收**已经算好的落盘缺口**
+         * （调用方按 `ReplayLandedShort(expectedGrow, landedOnHeal)` 先算出来），
+         * 不再收"净增 `landed − skip`"。上一版这里收净增、触发验证那边收
+         * `accepted − deleteOps` —— 两个分母不一致：清单里删除条数 ≥ 净增时触发被放过、
+         * 记账照记整批，于是出现「重放 400 条，实际接收 400 条，400 条记丢条」
+         * （QA 11 轮里撞到 4 次）。现在两边共用 `expectedGrow` 这一个下界。
          */
-        CheckEqual("重放记账：全接收且全落盘 → 记 0 条（这是绝大多数正常轮）",
-            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedAfterNet: 400, measurable: true), 0);
-        CheckEqual("重放记账：短收 179 条 → 记 179",
-            QbarIndex.ReplayBooked(planned: 400, shortfall: 179, landedAfterNet: 221, measurable: true), 179);
-        CheckEqual("重放记账：全接收、一条没落 → 记满 400（r8 该记的那个数，以前是 0）",
-            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedAfterNet: 0, measurable: true), 400);
-        CheckEqual("重放记账：没有计划 → 记 0",
-            QbarIndex.ReplayBooked(planned: 0, shortfall: 400, landedAfterNet: 0, measurable: true), 0);
-        CheckEqual("重放记账：盘上多于计划 → 记 0，不许回负数去抵别的账",
-            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedAfterNet: 999, measurable: true), 0);
-        CheckEqual("重放记账：测不出落盘 → 只记接收缺口（不猜、也不吞）",
-            QbarIndex.ReplayBooked(planned: 400, shortfall: 179, landedAfterNet: 0, measurable: false), 179);
+        /* ★ QA 第五轮的四个数（team-lead 点名的验收格，前两条是方向相反的两个病）：
+         *   ① 清单里 delete 条数 ≥ 净增（`ExpectedGrow = 0`）、盘点净增也是 0 → **0**。
+         *      上一版这一格会记 400：触发那边扣了 delete（`expected = 0`，0 < 0 为假，放过），
+         *      记账那边收的是净增（`landedAfterNet = 0` → 记满 400）。代价是 `Done=false`
+         *      + 下次启动整盘重扫 80–100 s + 状态页写"本轮丢条 400 条"。
+         *   ② 接收 == 提交、盘上只多 199 → **199**。真缺口不许被顺手吞掉。
+         *   ③ 测不出 → 0（"不知道"不许掰成"全丢"）。
+         *   ④ 短收 400 且落盘缺口 400 → **400**，不是 800（取 max，不双计）。 */
+        CheckEqual("重放记账：清单里删除占满（期望净增 0）、盘点也没长 → 记 0（第五轮那 4 次假丢条就是这一格）",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedShort: 0, measurable: true), 0);
+        CheckEqual("重放记账：接收 == 提交但盘上只多 199 → 记 199（r8 的真缺口，不许丢）",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedShort: 199, measurable: true), 199);
         CheckEqual("重放记账：测不出落盘且接收没缺口 → 记 0（不许凭空记出「丢了一批」）",
-            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedAfterNet: 0, measurable: false), 0);
-        CheckEqual("重放记账：落盘增量是负数（删得比加得多）→ 按 0 算，仍记满计划数",
-            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedAfterNet: -5, measurable: true), 400);
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedShort: 0, measurable: false), 0);
+        CheckEqual("重放记账：短收 400 + 落盘缺口 400 → 记 400，不是 800（取 max，不双计）",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 400, landedShort: 400, measurable: true), 400);
+
+        CheckEqual("重放记账：全接收、一条没落 → 记满 400（r8 该记的那个数，以前是 0）",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedShort: 400, measurable: true), 400);
+        CheckEqual("重放记账：两个缺口一致（179/179）→ 记 179，也不双计",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 179, landedShort: 179, measurable: true), 179);
+        CheckEqual("重放记账：落盘缺口大于接收缺口（179 / 300）→ 记 300（大者胜）",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 179, landedShort: 300, measurable: true), 300);
+        CheckEqual("重放记账：接收缺口大于落盘缺口（300 / 179）→ 记 300（大者胜，反向也一样）",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 300, landedShort: 179, measurable: true), 300);
+        CheckEqual("重放记账：没有计划 → 记 0",
+            QbarIndex.ReplayBooked(planned: 0, shortfall: 400, landedShort: 0, measurable: true), 0);
+        CheckEqual("重放记账：缺口撑破计划（999）→ 截到 400，保证 `盘上 + 丢条 <= 计划`",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedShort: 999, measurable: true), 400);
+        CheckEqual("重放记账：测不出落盘 → 只记接收缺口（不猜、也不吞）",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 179, landedShort: 0, measurable: false), 179);
+        CheckEqual("重放记账：缺口是负数（调用方算错）→ 按 0 算，不许凭负数抵账、也不许凭空记丢条",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedShort: -5, measurable: true), 0);
+
+        /* ── ⑰ 期望净增（QA 第六轮，2026-12-12）──────────────────────────
+         *
+         * `ExpectedGrow` 是**唯一的分母**：触发落盘验证用它（`landedOnHeal < expectedGrow`），
+         * 记账也用它（`ReplayLandedShort(expectedGrow, landedOnHeal)`）。
+         * 上一轮它没有自己的钉子，只有 `ReplayBooked` 的四格间接兜着 ——
+         * 间接兜住的格子挡不住"返回值本身是负数"这种漂移，所以这里直接量它。
+         *
+         * `accepted = planned − shortfall`（`ReplayShortfall` 的契约，这里 shortfall 取 0）。
+         * 三格要钉的语义：delete 吞掉净增 → 0；delete 比接收还多 → 仍 0（不许负）；
+         * 没有 delete → 全额。
+         */
+        CheckEqual("期望净增：接收 400、没有删除 → 400（全额）",
+            QbarIndex.ExpectedGrow(plannedAdds: 400, shortfall: 0, deleteOps: 0), 400L);
+        CheckEqual("期望净增：接收 400、删除 400 → 0（删除吞掉全部净增，不许变成负数）",
+            QbarIndex.ExpectedGrow(plannedAdds: 400, shortfall: 0, deleteOps: 400), 0L);
+        CheckEqual("期望净增：接收 19、删除 500 → 0（删得比加得多也不许负数）",
+            QbarIndex.ExpectedGrow(plannedAdds: 19, shortfall: 0, deleteOps: 500), 0L);
     }
 }

@@ -552,7 +552,7 @@ internal static class QbarIndex
     }
 
     /// <summary>
-    /// 重放成功分支**该记多少丢条**（纯函数，自检钉住八个边界）。QA 2026-12-12 第四轮 ④.
+    /// 重放成功分支**该记多少丢条**（纯函数，自检钉住 12 个边界）。QA 2026-12-12 第四轮 ④.
     ///
     /// ## 为什么这一格升级成"`Done` 的唯一信号源"
     ///
@@ -578,18 +578,20 @@ internal static class QbarIndex
     /// 记满就是 `盘上 + 丢条 > 计划`。这一格的语义就是"不知道"，别在记账那端把"不知道"
     /// 掰成"全丢"（第三态 <see cref="DocsIfKnown"/> 的 -1 就是为了这个）。
     ///
-    /// 边界：全落全收（0）；短收（接收缺口）；一条没落（等于计划数）；
-    /// 没有计划（0）；盘上多于计划（0，绝不回负数去抵别的账）；
-    /// 测不出落盘（只记接收缺口，不猜）；负的 `landedAfterNet` 当 0；
-    /// 缺口大于计划数时截到计划数。
+    /// ★ QA 第五轮（2026-12-12）：第三个参数收的是**已经算好的落盘缺口**（不是净增），
+    /// 由调用方按 `ExpectedGrow` 这个下界算出来 —— 触发验证与记账因此共用同一个分母，
+    /// 不可能再出现"一边放过、一边记满"。
+    ///
+    /// 边界：全落全收（0）；短收（接收缺口）；落盘缺口（按落盘记）；
+    /// 没有计划（0）；盘上多于期望（0，绝不回负数去抵别的账）；
+    /// 测不出落盘（只记接收缺口，不猜）；缺口大于计划数时截到计划数。
     /// </summary>
-    internal static int ReplayBooked(int planned, int shortfall, long landedAfterNet, bool measurable)
+    internal static int ReplayBooked(int planned, int shortfall, int landedShort, bool measurable)
     {
         if (planned <= 0) return 0;
         int byReceive = shortfall > 0 ? Math.Min(shortfall, planned) : 0;
         if (!measurable) return byReceive;
-        if (landedAfterNet < 0) landedAfterNet = 0;
-        int byLanded = ReplayLandedShort(planned, landedAfterNet);
+        int byLanded = landedShort > 0 ? Math.Min(landedShort, planned) : 0;
         return Math.Min(planned, Math.Max(byReceive, byLanded));
     }
 
@@ -2554,7 +2556,13 @@ internal static class QbarIndex
     /// 还是 201，日志里查不出来 —— 排查时只能靠猜。skip 是"这条自愈链唯一能悄悄吃掉 N 条"的地方，
     /// 它必须出现在日志里，否则"重放条数"这个数字本身不可信。
     /// </param>
-    private static void NoteHeal(int attempt, int replayed, int accepted, int shortfall, int skipped)
+    /// <param name="detail">
+    /// 记了丢条时才带的五个数：`提交 / 接收 / 删除 / 期望净增 / 实测净增`（空串 = 一条没丢）。
+    /// ★ QA 第五轮：上一轮那个"接收 == 提交却记了整批丢条"是靠**人肉比对日志形状**才发现的；
+    /// 把这五个数打在一起，同类问题一眼就能看出来，不用再推理。
+    /// </param>
+    private static void NoteHeal(int attempt, int replayed, int accepted, int shortfall, int skipped,
+                                string detail = "")
     {
         int count = Interlocked.Increment(ref _healCount);
         /* 拼后缀而不是拼整句：无 skip、无 shortfall 时必须与旧文案**逐字一致**
@@ -2563,6 +2571,7 @@ internal static class QbarIndex
         if (skipped > 0) tail += $"，跳过 {skipped:N0} 条";
         if (shortfall > 0 || skipped > 0) tail += $"，实际接收 {accepted:N0} 条";
         if (shortfall > 0) tail += $"，{shortfall:N0} 条记丢条";
+        if (detail.Length > 0) tail += detail;
         _lastHealText = $"第 {count} 次重开+重放成功（重放 {replayed:N0} 条{tail}）";
 
         long now = Environment.TickCount64;
@@ -2923,7 +2932,7 @@ internal static class QbarIndex
          * 重放是"先删后加"幂等的，删了再加不会重）。放开这个闸就等于把重放变成死循环。 */
         bool forcedFullReplay = false;
         /* 删除操作在清单里占的条数：提交它们会让盘上条数**变少**，
-         * 落盘验证的下界必须把这部分扣掉（见下面 `expected` 的推导）。 */
+         * 落盘验证的下界必须把这部分扣掉（见下面 `expectedGrow` 的推导）。 */
         long deleteOps = Math.Max(0, (long)total - totalAdds);
 
         for (int attempt = 1; attempt <= attempts; attempt++)
@@ -2965,32 +2974,38 @@ internal static class QbarIndex
                 continue;
             }
 
-            /* ★ QA 第四轮 ③：`Commit()` 返回 0 **不算成功** —— 数一遍盘才算。
+            /* ★ QA 第五轮（2026-12-12）：**触发验证与记账必须用同一个分母**。
+             *
+             * 上一版这里有两个：触发用 `totalAdds − shortfall − deleteOps`，
+             * 记账用 `landedOnHeal − skipAdds`（净增）。清单里 delete 条数 ≥ 净增时
+             * （watcher 删除、upsert 先删后加都会），前一个归零、后一个仍按整批算缺口 ——
+             * "接收 400 / 提交 400"的一轮被记了 400 条丢条（11 轮里 4 次）。
+             * 那是**多记**：不藏文档，但 `RoundIncomplete` 拿到假信号，
+             * 主路径上就是 `Done=false` + 下次启动整盘重扫 + 状态页写"本轮丢条 400 条"。
+             * 与 1.9.1 "什么都没丢却说 Done=true" 是同一个病、反着犯。
+             *
+             * 现在统一成 `ExpectedGrow = accepted − deleteOps`（下界），
+             * 并且**不再**拿 `landedOnHeal − skipAdds` 当净增：被 skip 的文档在
+             * `landedBase` 里就已经算进去了（它们本来就 durable），既不在 `submitted` 里
+             * 也不在这次 growth 里 —— 减一次是双重惩罚。
              *
              * 为什么必须数：`add_docs_common`（src/ipidx/src/lib.rs:1348-1376）只在空路径上
              * `continue`，写失败一律 `return -5`（整批失败），所以它**从不短收**；
              * 磁盘被捏住时看到的是"全接收了、只落了一部分"，缺口在 `accepted − landed`，
-             * 而 `ReplayShortfall` 量的是 `submitted − accepted` —— 那一格永远是 0。
-             *
-             * `expected` 是"这次本该落多少"的**下界**：
-             *   · 起始 `totalAdds - shortfall` = skip 掉的（已确认在盘上）+ writer 实际接收的；
-             *   · 减掉 `deleteOps`：清单里的删除会把基线里的旧条目减掉（upsert 的
-             *     "先删后加"同路径时净增 0），不扣就会把正常的幂等重放误判成"没落全"。
-             * 取**下界**而不是精确值，是因为这一格的唯一目的是抓"少了一大截"（r8 的 199 条），
-             * 精确对账要读段元数据、代价远超收益。 */
+             * 而 `ReplayShortfall` 量的是 `submitted − accepted` —— 那一格永远是 0。 */
             int shortfall = ReplayShortfall(plannedAdds, acceptedAdds);
             long docsNow = DocsIfKnown();
             /* 测不出（`Stats()` 失败）时 `measurable = false`：这时候既不能验证落盘、
              * 也不能按"盘上一动不动"去记丢条 —— 只记客观已知的接收缺口。 */
             bool measurable = docsNow >= 0;
             long landedOnHeal = measurable && docsNow > landedBase ? docsNow - landedBase : 0;
-            long expected = Math.Max(0, (long)totalAdds - shortfall - deleteOps);
+            long expectedGrow = ExpectedGrow(plannedAdds, shortfall, deleteOps);
 
             /* ★ QA 第四轮 ③：**不认这次成功**。这些条还在留底清单里 ——
              * 重放一次就真救得回来。"能救回来却选择记丢了"和"救不回来如实记丢"
              * 是两种性质，前者是 bug，后者才是诚实。
              * `skip` 强制归零，整份再放一遍（幂等，删了再加不会重）。 */
-            if (measurable && landedOnHeal < expected && !forcedFullReplay)
+            if (measurable && landedOnHeal < expectedGrow && !forcedFullReplay)
             {
                 forcedFullReplay = true;
                 skipAdds = 0;
@@ -3004,43 +3019,61 @@ internal static class QbarIndex
                     docsNow = DocsIfKnown();
                     measurable = docsNow >= 0;
                     landedOnHeal = measurable && docsNow > landedBase ? docsNow - landedBase : 0;
-                    expected = Math.Max(0, (long)totalAdds - shortfall - deleteOps);
+                    expectedGrow = ExpectedGrow(plannedAdds, shortfall, deleteOps);
                 }
             }
-            if (measurable && landedOnHeal < expected)
+            if (measurable && landedOnHeal < expectedGrow)
             {
                 /* 整份重放也落不全 —— 这时候**真的救不回来了**。不认这次成功，
                  * 把这批留在留底清单里，交给下面的失败分支按"实测差值"（`atRisk - landed`）
                  * 如实记账。那条口径已经是对的，不要动它。
                  * ★ 这一支**也必须落到 CountDroppedLocked**（失败分支里那一句）：
-                 * "账记对了、`Done` 照写"是比记账缺口更难查的洞 ——
+                 * "账记对了、`Done` 照写"是比记账缺口更难的洞 ——
                  * 用户看到的每个字都是"正常"。 */
-                trace += $"第{attempt}次落盘不足(应落 {expected:N0}，实落 {landedOnHeal:N0}) ";
+                trace += $"第{attempt}次落盘不足(应落 {expectedGrow:N0}，实落 {landedOnHeal:N0}) ";
                 break;
             }
 
             RememberOpen(dir);
             Interlocked.Exchange(ref _pendingSinceCommit, 0);
             ForgetPendingReplayLocked();
-            /* ★ 第四轮 ④：成功分支的丢条**按落盘算**，不按接收算。
+            /* ★ 第四轮 ④（第五轮统一分母）：成功分支的丢条**按落盘算**。
              *
-             * `shortfall`（接收缺口）是落盘缺口的子集，所以取 `max` 不双计；
-             * `cap ≤ plannedAdds` 是为了不把缺口记成大于提交数
-             * （那会把 `盘上 + 丢条 <= 计划` 撑破）。
-             * `landedAfterNet` 扣掉 skip 掉的那部分 —— 它们本来就在基线之上，
-             * 不能算成"这次重放救回来的"。 */
-            long landedAfterNet = landedOnHeal - skipAdds;
-            /* ★ QA 第四轮 ④（升级版）：这一格是 **`Done` 的唯一信号源** ——
-             * 它是唯一在某条路径上报"重放成功"之后还去核对"落盘了没有"的地方。
-             * 回 0 就意味着 `droppedDocs` 不动、`RoundIncomplete` 为假、`Done=true` 照写；
-             * 所以它必须把"接收缺口"和"落盘缺口"都算进去（取 max，不双计），
-             * 且测不出落盘时（`measurable == false`）只记客观已知的接收缺口，绝不猜。 */
-            int booked = ReplayBooked(plannedAdds, shortfall, landedAfterNet, measurable);
+             * `landedShort` 是"按 `expectedGrow` 这个下界算出来的落盘缺口" ——
+             * 触发验证与记账是**同一个数**，所以不可能一边放过、一边记满。
+             * `ReplayBooked` 负责把"接收缺口"与"落盘缺口"取 `max`（不双计）
+             * 并截到 `plannedAdds`（不许撑破 `盘上 + 丢条 <= 计划`）。 */
+            /* ★ QA 第六轮（2026-12-12）：`measurable == false`（`Stats()` 读不到）时
+             * **不许算落盘缺口**。那一格 `landedOnHeal` 恒为 0（见上面
+             * `measurable && docsNow > landedBase ? … : 0`），于是
+             * `ReplayLandedShort(expectedGrow, 0)` 恰好等于 `expectedGrow` ——
+             * 「提交 400 · 接收 350 · 删除 0」就会被下面的文案判成"落盘不足"，
+             * 打出「应落 350 条、**盘上只多 0 条**」。可那一格压根没读到盘：
+             * `0` 是"不知道"被写成了"量出来是 0"。
+             * 记账本身不受影响（`ReplayBooked` 在 `!measurable` 时只认接收缺口，
+             * 传什么进去都一样），但**日志先撒了个谎** —— 这五个数刚加上就报假数，
+             * 比没有这五个数更坏：仪器说谎会把人引到错误的方向。
+             * 所以把"不知道"原样传下去：缺口按 0 算，文案落到"短收"那一支，
+             * 并在报文里明说"盘上条数读不到"。
+             * `landedBranch` 显式带上 `measurable`：以后谁再动上面那句三元，
+             * 也不至于让文案自己漂回"盘上只多 0 条"。 */
+            int landedShort = measurable
+                ? ReplayLandedShort((int)Math.Min(expectedGrow, int.MaxValue), landedOnHeal)
+                : 0;
+            bool landedBranch = measurable && landedShort > shortfall;
+            int booked = ReplayBooked(plannedAdds, shortfall, landedShort, measurable);
             if (booked > 0)
             {
                 CountDroppedLocked(booked);
-                NoteWriteFault($"索引重放短收：提交 {plannedAdds:N0} 条、只接收 {acceptedAdds:N0} 条，"
-                               + $"{booked:N0} 条记丢条");
+                /* 消息分开写：接收已经满了还说"只接收 N 条"会把人引到错的方向
+                 * （QA 第五轮就是靠"接收 == 提交却记了整批"这个形状才发现问题的）。
+                 * 测不出时只说客观已知的那一半（接收缺口），落盘那一半一个字都不许编。 */
+                NoteWriteFault(landedBranch
+                    ? $"索引重放落盘不足：应落 {expectedGrow:N0} 条、盘上只多 {landedOnHeal:N0} 条，"
+                      + $"{booked:N0} 条记丢条"
+                    : $"索引重放短收：提交 {plannedAdds:N0} 条、只接收 {acceptedAdds:N0} 条，"
+                      + $"{booked:N0} 条记丢条"
+                      + (measurable ? "" : "（盘上条数读不到，只记接收缺口）"));
             }
             /* ★ QA ③（2026-12-12）：这些文档从来没进过丢条账（它们在 writer 里"没确认"时
              * 只挂在留底清单上），所以这里**不加** `_droppedDocs`，只把"救回来多少"
@@ -3072,7 +3105,21 @@ internal static class QbarIndex
              * 1.9.1 实测一次会话刷了 6458 条同一句话，把 app.log 顶到轮转线，
              * 而轮转是 File.Delete，真正的历史日志被这条噪声删干净了。
              * 第几次尝试、重放了多少、跳过多少、本轮第一次错在哪，这一行里全有。 */
-            NoteHeal(attempt, total - booked, total - booked - skipAdds, booked, skipAdds);
+            /* ★ QA 第五轮：**记了丢条就把五个数打在一起**。
+             * 「重放 400 条，实际接收 400 条，400 条记丢条」这个形状上一轮是靠
+             * 人肉比对两行日志才发现的 —— 把提交 / 接收 / 删除 / 期望净增 / 实测净增
+             * 并排打出来，同一个病再犯时一眼就能看出来，不用再反推分母。
+             * `booked == 0` 时 `detail` 为空串，成功文案与历史逐字一致。 */
+            /* ★ QA 第六轮：`实测净增` 只在**真的量过**时才有数。
+             * `measurable == false` 时那个 0 不是"盘上一动不动"，是"读不到"——
+             * 打成 `实测净增 0` 等于替日志撒谎（同 `landedShort` 那一处，同一个病）。
+             * 打「未测」：不知道就说不知道，这一个字比假数字值钱。 */
+            string landedText = measurable ? landedOnHeal.ToString("N0") : "未测";
+            string healDetail = booked > 0
+                ? $"，（提交 {plannedAdds:N0} · 接收 {acceptedAdds:N0} · 删除 {deleteOps:N0}"
+                  + $" · 期望净增 {expectedGrow:N0} · 实测净增 {landedText}）"
+                : "";
+            NoteHeal(attempt, total - booked, total - booked - skipAdds, booked, skipAdds, healDetail);
             return HealResult.Replayed;
         }
 
@@ -3173,6 +3220,43 @@ internal static class QbarIndex
         long grew = CurrentDocCount() - committedDocs;
         if (grew <= 0) return 0;
         return grew > int.MaxValue ? int.MaxValue : (int)grew;
+    }
+
+    /// <summary>
+    /// 重放这批 add **本该换来多少净增**（纯函数口径，见 <see cref="ReopenAndReplayLocked"/>）。
+    ///
+    /// QA 2026-12-12 第五轮：这里以前有两个分母 —— 触发落盘验证用
+    /// `totalAdds − shortfall − deleteOps`，记账用 `landedOnHeal − skipAdds`（净增）。
+    /// 清单里 delete 条数 ≥ 净增时（watcher 删除、upsert 先删后加都会）前者归零、
+    /// 后者仍按整批算缺口，于是"接收 400 / 提交 400"的一轮被记了 **400 条丢条**
+    /// （11 轮里出现 4 次，`171/0` 全过、`20 → 420` 也对 —— 纯粹是假丢）。
+    ///
+    /// 现在两边共用一个量：`accepted − deleteOps`。取**下界**：
+    /// delete 实际没删掉东西时真实 growth 会大于它，那时不报缺口。
+    /// 宁可少记一笔，也不许再假丢 —— 假丢的代价是 `Done=false` + 整盘重扫 + 状态页撒谎。
+    ///
+    /// ## 为什么"取 0 不取负数"（QA 第六轮补钉子）
+    ///
+    /// 这个量直接进 `landedOnHeal < expectedGrow` 这个触发条件。回负数时
+    /// `0 < -5` 为假 ⇒ 放过（这一步恰好是对的），但它同时会被拿去算
+    /// `ReplayLandedShort(expectedGrow, landed)` —— 那里 `planned &lt;= 0` 回 0，
+    /// 于是"删除吞掉全部净增"的一轮会走到"没有应落的"那一格。两个坑都不许踩：
+    /// 负数会让 `盘上 + 丢条 &lt;= 计划` 的恒等式失去意义（负数抵账），
+    /// 而 `deleteOps &gt; accepted`（清单里删得比加得多）在被草稿成 `long` 之前
+    /// 就是 `accepted − deleteOps &lt; 0`。归零是唯一同时安全的选择。
+    ///
+    /// 三条钉子（`--only=LogThrottle` ⑰）把这三格钉住：
+    /// `(400, 0, 0) = 400`、`(400, 0, 400) = 0`、`(400, 0, 500) = 0`。
+    /// 参数是 `plannedAdds / shortfall / deleteOps`（`accepted = planned − shortfall`）：
+    /// team-lead 那张表里的 `(400, 400)` 在这里写作 `(400, 0, 400)`。
+    /// 之所以 `internal` 而不是 `private`：自检要能钉住它（见 `SelfTest.LogThrottle.cs`）——
+    /// 上一轮它只在 `ReplayBooked` 的四格里被**间接**兜住，没人直接量过它。
+    /// </summary>
+    internal static long ExpectedGrow(int plannedAdds, int shortfall, long deleteOps)
+    {
+        long accepted = (long)plannedAdds - shortfall;
+        if (accepted <= 0) return 0;
+        return accepted > deleteOps ? accepted - deleteOps : 0;
     }
 
     /// <summary>
