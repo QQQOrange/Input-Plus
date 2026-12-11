@@ -224,7 +224,7 @@ public static class FavoriteStore
         return removed;
     }
 
-    /// <summary>这批收藏一共占了多少字节（给"清理"按钮旁边那句提示用）。</summary>
+    /// <summary>这批收藏一共占了多少字节（「清理无用内容」点完之后报给用户的就是它）。</summary>
     public static long TotalBytes(IEnumerable<QEntry>? entries)
     {
         long total = 0;

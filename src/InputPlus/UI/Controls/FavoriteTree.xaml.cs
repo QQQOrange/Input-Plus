@@ -326,9 +326,6 @@ public partial class FavoriteTree : UserControl
         if (node != null) node.IsSelected = true;
     }
 
-    /// <summary>当前有没有东西（宿主用它决定要不要显示"空"提示）。</summary>
-    public int EntryCount => _all?.Count(x => x != null && (_keep == null || _keep(x))) ?? 0;
-
     // ───────────────────────── 建树 ─────────────────────────
 
     private void Rebuild(QEntry? select)
@@ -692,8 +689,9 @@ public partial class FavoriteTree : UserControl
     {
         if (_all == null) return;
         int removed = FavoriteStore.CleanupOrphans(_all);
+        long left = FavoriteStore.TotalBytes(_all);
         string text = removed > 0
-            ? Loc.F("已清理 {0} 个没有被引用的内容文件。", removed)
+            ? Loc.F("已清理 {0} 个没有被引用的内容文件，现在占用 {1}。", removed, SizeText(left))
             : Loc.T("没有需要清理的内容文件。");
         Message?.Invoke(text);
 
@@ -701,4 +699,10 @@ public partial class FavoriteTree : UserControl
            刷新一遍让树上的显示跟上。 */
         Rebuild(SelectedEntry);
     }
+
+    /// <summary>字节数给人看的一句话（和图片收藏对话框里那句同一套写法）。</summary>
+    private static string SizeText(long bytes)
+        => bytes >= 1024 * 1024
+            ? Loc.F("{0} MB", Math.Round(bytes / 1048576.0, 1))
+            : Loc.F("{0} KB", Math.Max(0, bytes / 1024));
 }
