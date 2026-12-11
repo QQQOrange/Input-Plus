@@ -693,11 +693,13 @@ public static partial class SelfTest
         T(nameof(TestFavoriteToEntryKeepsTextPath), TestFavoriteToEntryKeepsTextPath);
         T(nameof(TestFavoriteMatchPinned), TestFavoriteMatchPinned);
 
-        /* 收藏的两级目录要在附加菜单里看得见：分层、默认分组不动、组内按手排顺序。 */
-        Section("收藏在附加菜单里的出口");
+        /* 收藏的两级目录要在设置页建得出来、在附加菜单里看得见、在全局搜索里搜得到。
+           三个出口各钉一遍：菜单（分层）与全局搜索（说明行）是这一包的补丁。 */
+        Section("收藏在菜单与搜索里的出口");
         T(nameof(TestMiddleMenuPinnedGroups), TestMiddleMenuPinnedGroups);
         T(nameof(TestMiddleMenuPinnedHeatOrder), TestMiddleMenuPinnedHeatOrder);
         T(nameof(TestMiddleMenuPinnedGroupOrder), TestMiddleMenuPinnedGroupOrder);
+        T(nameof(TestGlobalSearchPinnedDetail), TestGlobalSearchPinnedDetail);
 
         Section("内存与回收");
         T(nameof(TestIdleReclaimer), TestIdleReclaimer);

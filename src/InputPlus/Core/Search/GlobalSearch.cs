@@ -1,4 +1,5 @@
 using InputPlus.Core.Actions;
+using InputPlus.Core.Qbar;
 using InputPlus.Core.Settings;
 using InputPlus.Core.Localization;
 
@@ -263,12 +264,22 @@ public static class GlobalSearch
         {
             if (string.IsNullOrWhiteSpace(entry.Key)) continue;
 
-            string detail = string.IsNullOrWhiteSpace(entry.Comment)
-                ? Loc.F("{0} · {1}", prefix, Shorten(entry.Value, 40))
-                : Loc.F("{0} · {1}", prefix, Shorten(entry.Comment, 40));
+            /* 说明行统一走 FavoriteNote.Of：
+             *   文本条目 → 备注，没备注退回内容（**逐字节与改动前相同**）；
+             *   图片 / 富文本 → "图片" / "图片 · 备注" / "图片 · 内容缺失"。
+             *
+             * 以前这里直接读 entry.Value，而存盘类收藏的 Value 恒为空（内容在
+             * qbar\favorites 里，条目只记文件名）—— 于是明细渲染成 "Qbar · 固定 · "
+             * 一条空尾巴，用户看到一条不知道是什么的条目。
+             *
+             * **不许**换成 QEntry.Target：那会把数据目录里 blob 的绝对路径写进界面。 */
+            string detail = Loc.F("{0} · {1}", prefix, Shorten(FavoriteNote.Of(entry), 40));
 
+            /* 关键词补上说明行和二级目录：图片收藏的 Value 是空的，
+             * 不补的话这类条目在 Ctrl+K 里除了关键字几乎搜不到（备注都没法搜）。 */
             hits.Add(new GlobalHit(kind, entry.Key.Trim(), detail, Page: page,
-                Keywords: entry.Value + " " + entry.Comment + " " + entry.Group));
+                Keywords: entry.Value + " " + entry.Comment + " " + entry.Group
+                          + " " + FavoriteNote.Of(entry) + " " + entry.Dir2));
         }
     }
 
