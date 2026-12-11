@@ -357,5 +357,58 @@ public static partial class SelfTest
             QbarIndex.ReplayShortfall(submitted: 400, accepted: 999), 0);
         CheckEqual("重放短收：非法输入（两个都非法）不抛异常、也不越界",
             QbarIndex.ReplayShortfall(submitted: -5, accepted: -5), 0);
+
+        /* ── ⑭ 重放"跳过"必须可证（QA 第四轮，2026-12-12）────────────────────
+         *
+         * ⑬ 那条量的是 `submitted − accepted`，接不住真实现场：`add_docs_common`
+         * 只在空路径上 `continue`，写失败一律 `return -5`（整批失败）——
+         * 它**从不短收**。磁盘被捏住时看到的是"全接收了、只落了一部分"，
+         * 缺口在 `accepted − landed`，而 ⑬ 那一格永远是 0。
+         *
+         * 真正吞掉那 199 条的是 `skip`：旧代码把"盘上多出来多少条"这个**总数**
+         * 当成了"清单的前多少条"。盘上多出来的完全可能是上一轮的文档，
+         * 而清单的前 199 条其实一条都没落盘 —— 跳过的从不进 writer，也不进任何账，
+         * 而且此后不会再被重放。
+         *
+         * 新判据只有"整份都在"才允许跳：`0 < grew < totalAdds` 一律 0。
+         * 跳过的代价是静默丢文档，不跳的代价只是多烧一点 I/O（重放是先删后加、幂等的）。
+         */
+        CheckEqual("重放跳过：盘上多了 400 条（整份都在）→ 全部跳过",
+            QbarIndex.ReplaySkipAdds(totalAdds: 400, durableGrew: 400, committedDocs: 20), 400);
+        CheckEqual("重放跳过：盘上多了 460 条（比清单还多）→ 也全跳过，不许超过清单条数",
+            QbarIndex.ReplaySkipAdds(totalAdds: 400, durableGrew: 460, committedDocs: 20), 400);
+        CheckEqual("重放跳过：盘上只多了 199 条 → 一条都不许跳（r8 现场：这 199 条就是这么丢的）",
+            QbarIndex.ReplaySkipAdds(totalAdds: 400, durableGrew: 199, committedDocs: 20), 0);
+        CheckEqual("重放跳过：盘上没变多 → 整份重放",
+            QbarIndex.ReplaySkipAdds(totalAdds: 400, durableGrew: 0, committedDocs: 20), 0);
+        CheckEqual("重放跳过：没有可信基线（本轮还没提交成功过）→ 一律不跳",
+            QbarIndex.ReplaySkipAdds(totalAdds: 400, durableGrew: 400, committedDocs: 0), 0);
+        CheckEqual("重放跳过：清单是空的 → 没有可跳的",
+            QbarIndex.ReplaySkipAdds(totalAdds: 0, durableGrew: 400, committedDocs: 20), 0);
+        /* 把 r8 现场那三个数字整条重算一遍：这是"验收线"本身，不是又一次边界检查。
+         * 基线 20 + 清单 400 - 跳过 N。旧代码 N=199 → 221（QA 连续三次看到的那个数）；
+         * 新代码 N=0 → 420。一个数字之差就是 199 条文档会不会回来。 */
+        CheckEqual("重放跳过：r8 的输入（基线 20 / 清单 400 / 盘上多 199）→ 终态 420，不是 221",
+            20L + (400 - QbarIndex.ReplaySkipAdds(totalAdds: 400, durableGrew: 199, committedDocs: 20)), 420L);
+
+        /* ── ⑮ 落盘缺口（QA 第四轮，2026-12-12）──────────────────────────
+         *
+         * `Commit()` 返回 0 只是"没报错"。这个缺口量的是"数一遍盘"的结果，
+         * 是 ⑬ 的上游：⑬ 量"writer 收了几条"，这里量"盘上真的多了几条"。
+         * 两个缺口取 `max` 记账（⑬ 是这里的子集），所以这里回多于计划必须是 0 —— 负数
+         * 会去抵掉另一本账，`盘上 + 丢条 <= 计划` 立刻破。
+         */
+        CheckEqual("落盘缺口：应落 400、实落 400 → 0",
+            QbarIndex.ReplayLandedShort(planned: 400, landed: 400), 0);
+        CheckEqual("落盘缺口：应落 400、实落 221 → 179（r8 的形状：全接收了但只落一部分）",
+            QbarIndex.ReplayLandedShort(planned: 400, landed: 221), 179);
+        CheckEqual("落盘缺口：应落 400、实落 0 → 400（一条都没落）",
+            QbarIndex.ReplayLandedShort(planned: 400, landed: 0), 400);
+        CheckEqual("落盘缺口：没有应落的 → 0",
+            QbarIndex.ReplayLandedShort(planned: 0, landed: 0), 0);
+        CheckEqual("落盘缺口：实落多于计划 → 0，不许返回负数（负数会去抵别的账）",
+            QbarIndex.ReplayLandedShort(planned: 400, landed: 999), 0);
+        CheckEqual("落盘缺口：非法输入不抛异常、也不越界",
+            QbarIndex.ReplayLandedShort(planned: -1, landed: -1), 0);
     }
 }

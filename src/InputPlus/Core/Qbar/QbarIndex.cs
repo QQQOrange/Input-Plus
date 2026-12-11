@@ -478,6 +478,13 @@ internal static class QbarIndex
     ///
     /// 边界：一条都没落盘（accepted &lt;= 0）→ 整份重放；全都在（accepted &gt;= submitted）
     /// → 不用重放；中间 → 从 accepted 开始；submitted 本身非法（&lt;= 0）→ 没有东西可放。
+    ///
+    /// ★ QA 2026-12-12（第四轮）：**这条函数只负责"截断"，不负责"取信"**。
+    /// 以前调用点直接把 `DurableAddsLocked` 数出来的**总数**当 `accepted` 喂进来 ——
+    /// 于是"中间"那一格（从第 N 条开始）成了一个没有任何证据的假设：
+    /// 盘上多出来的 N 条完全可能是**上一轮**的文档。现在中间那一格不再被使用，
+    /// 只留两个值：0（整份重放）与 `submitted`（整份都在）。
+    /// 取信的责任在 <see cref="ReplaySkipAdds"/>，它只在"整份覆盖"时才给出非零值。
     /// </summary>
     internal static int ReplayTailStart(int submitted, int accepted)
     {
@@ -510,6 +517,71 @@ internal static class QbarIndex
         if (accepted <= 0) return submitted;
         if (accepted >= submitted) return 0;
         return submitted - accepted;
+    }
+
+    /// <summary>
+    /// 重放的**落盘缺口**（纯函数，自检钉住六个边界）。QA 2026-12-12 第四轮.
+    ///
+    /// ## 为什么"接收了"不等于"落盘了"
+    ///
+    /// 上一轮补的 <see cref="ReplayShortfall"/> 量的是 `submitted − accepted`，
+    /// 它接不住真实现场，因为 `add_docs_common`（src/ipidx/src/lib.rs:1348-1376）
+    /// **从不短收**：只有空路径 `continue`，其余写失败一律 `return -5`（整批失败）。
+    /// 也就是说磁盘被捏住时看到的是"**全接收了、只落了一部分**" ——
+    /// 缺口长在 `accepted − landed` 这一格，`submitted − accepted` 永远是 0。
+    ///
+    /// QA 现场（3/3 复现）：日志"重放 400 条成功"、盘上只多 201，`ReplayShortfall` 算出 0、
+    /// `CountDroppedLocked` 一次没调 —— 那 199 条没有任何一本账记得。
+    ///
+    /// 所以"成功"必须定义成"**落盘验证过的成功**"：`Commit()` 返回 0 只是"没报错"，
+    /// 数一遍盘上真多了几条才是事实（见 <see cref="ReopenAndReplayLocked"/> ③）。
+    ///
+    /// 边界与 <see cref="ReplayShortfall"/> 一致（同一套取舍）：
+    /// 落全（0）；落一部分（差值）；一条没落（等于计划数）；
+    /// 没有计划（0）；盘上多于计划（0 —— 多记会把 `盘上 + 丢条` 顶过计划条数）；
+    /// 非法输入不抛也不越界。
+    /// `landed` 是 `long`：<see cref="CurrentDocCount"/> 给的是 `long`，
+    /// 这里收窄成 `int` 返回正好把"条数"这个量级钉在计划数上。
+    /// </summary>
+    internal static int ReplayLandedShort(int planned, long landed)
+    {
+        if (planned <= 0) return 0;
+        if (landed <= 0) return planned;
+        if (landed >= planned) return 0;
+        return planned - (int)landed;
+    }
+
+    /// <summary>
+    /// 重放**允许跳过多少条 add**（纯函数，自检钉住五个边界）。QA 2026-12-12 第四轮 ②.
+    ///
+    /// ## 为什么"跳一部分"这个动作本身就是错的
+    ///
+    /// 原来 <c>skip = ReplayTailStart(totalAdds, DurableAddsLocked(committedDocs))</c>，
+    /// 而 `DurableAddsLocked` = `CurrentDocCount() - committedDocs`。它默认"盘上多出来的 N 条
+    /// 恰好是清单的**前** N 条"。这个假设没有任何证据支撑：清单是 uid + add + delete 的交错序列，
+    /// `grew` 只是一个总数，**数不出是哪几条**。跳错一次，那 N 条既没进 writer、
+    /// 也没进任何一本账、而且从此不会再被重放 —— 静默丢 199 条就是这么来的。
+    ///
+    /// 所以判据收紧成"**要么整份都在，要么一条都不跳**"：
+    ///   · `grew &gt;= totalAdds`：清单里每一条都已确认在盘上，跳过是安全的（也是唯一省 I/O 的格）；
+    ///   · `0 &lt; grew &lt; totalAdds`：只知道"多了一些"，不可能映射回"前 N 条"，一律 `skip = 0`；
+    ///   · 没有可信基线（`committedDocs &lt;= 0`）或盘上没变多：`skip = 0`。
+    ///
+    /// `skip = 0` 的代价只是"多烧一点 I/O" —— <see cref="ReplayOps"/> 是**先删后加**的，
+    /// 重放幂等，不会写重（这条幂等性是 9.2 那轮就落下的，见该方法的注释）。
+    /// 跳过的代价则是静默丢文档。两个方向的代价差一个数量级，所以永远选安全的那边。
+    /// </summary>
+    internal static int ReplaySkipAdds(int totalAdds, int durableGrew, long committedDocs)
+    {
+        if (totalAdds <= 0) return 0;
+        if (committedDocs <= 0) return 0;
+        if (durableGrew <= 0) return 0;
+        /* 整份都在 → 从第 `durableGrew` 条之后开始重放（`durableGrew >= totalAdds` 时即"全部跳过"）。
+         * 走 <see cref="ReplayTailStart"/> 而不是直接 `return totalAdds`：
+         * 那条函数的四个边界（0 / 中间 / 超过 / 非法）**已经**被钉住了，
+         * 这里再复刻一遍"截断到总数"的逻辑就多了一份会漂移的实现。 */
+        if (durableGrew >= totalAdds) return ReplayTailStart(totalAdds, durableGrew);
+        return 0;
     }
 
     /// <summary>
@@ -2421,18 +2493,35 @@ internal static class QbarIndex
     /// （现场两次"重放 400 条成功"，盘上只多 201 / 2 条）。
     /// 没有短收时措辞**一个字都不改**（那是绝大多数正常轮的日志，不要动）；
     /// 有短收才补两句，且三个数自洽：`实际接收 + 记丢条 = 重放`。
+    ///
+    /// ★ QA 第四轮（2026-12-12）：**`skip` 也必须打**。第三轮那句"实际接收"补上之后
+    /// r8 现场依然查不出来，因为吞掉 199 条的不是"接收"而是"跳过"——
+    /// 旧文案只报 `totalAdds`，`skip` 从头到尾没出现在任何一个数字里，
+    /// 于是"重放 400 条"到底是提交 400 还是 201，日志里没有答案。
+    /// 现在三个数自洽且互不重叠：`skip + 实际接收 + 记丢条 = 重放`。
     /// </summary>
     /// <param name="attempt">第几次重开尝试成的（1..3）。</param>
     /// <param name="replayed">这次提交的写操作条数（add + delete）。</param>
-    /// <param name="accepted">真正进了索引的条数（= <paramref name="replayed"/> - <paramref name="shortfall"/>）。</param>
-    /// <param name="shortfall">短收、已经记进丢条的条数（0 = 全部接收）。</param>
-    private static void NoteHeal(int attempt, int replayed, int accepted, int shortfall)
+    /// <param name="accepted">
+    /// 真正进了索引的条数（= <paramref name="replayed"/> - <paramref name="shortfall"/> - <paramref name="skipped"/>）。
+    /// </param>
+    /// <param name="shortfall">短收或落盘不足、已经记进丢条的条数（0 = 一条不少）。</param>
+    /// <param name="skipped">
+    /// 判为"已在盘上、无需重放"而跳过的条数（0 = 整份重放）。
+    /// ★ QA 第四轮：这一格以前被**彻底吞掉**，于是 r8 那句「重放 400 条」到底是提交了 400
+    /// 还是 201，日志里查不出来 —— 排查时只能靠猜。skip 是"这条自愈链唯一能悄悄吃掉 N 条"的地方，
+    /// 它必须出现在日志里，否则"重放条数"这个数字本身不可信。
+    /// </param>
+    private static void NoteHeal(int attempt, int replayed, int accepted, int shortfall, int skipped)
     {
         int count = Interlocked.Increment(ref _healCount);
-        _lastHealText = shortfall > 0
-            ? $"第 {count} 次重开+重放成功（重放 {replayed:N0} 条，实际接收 {accepted:N0} 条，"
-              + $"{shortfall:N0} 条记丢条）"
-            : $"第 {count} 次重开+重放成功（重放 {replayed:N0} 条）";
+        /* 拼后缀而不是拼整句：无 skip、无 shortfall 时必须与旧文案**逐字一致**
+         * （那是绝大多数正常轮的日志，QA 还有一条 1:1 断言的钉子钉着它）。 */
+        string tail = "";
+        if (skipped > 0) tail += $"，跳过 {skipped:N0} 条";
+        if (shortfall > 0 || skipped > 0) tail += $"，实际接收 {accepted:N0} 条";
+        if (shortfall > 0) tail += $"，{shortfall:N0} 条记丢条";
+        _lastHealText = $"第 {count} 次重开+重放成功（重放 {replayed:N0} 条{tail}）";
 
         long now = Environment.TickCount64;
         if (!HealLogDue(count, Volatile.Read(ref _healLoggedCount), Interlocked.Read(ref _healLogAtMs),
@@ -2787,11 +2876,20 @@ internal static class QbarIndex
          * 而门被占着的时候它只会把 `OpenEx` 次数按三倍烧掉（QA ① 的 1,377 次里
          * 有一大半是这么来的）。只探一次也就把"永久拒写的一轮 ≤ 8 次"钉死了。 */
         int attempts = Volatile.Read(ref _openFailStreak) >= OpenFailStreakForBlock ? 1 : ReopenAttempts;
+        /* ★ QA 第四轮（2026-12-12）：落盘不足时**整份再放一遍**，但全局只许一次 ——
+         * 这属于"同一批文档的再一次尝试"，不额外烧 `OpenEx`（复用已打开的那个 writer，
+         * 重放是"先删后加"幂等的，删了再加不会重）。放开这个闸就等于把重放变成死循环。 */
+        bool forcedFullReplay = false;
+        /* 删除操作在清单里占的条数：提交它们会让盘上条数**变少**，
+         * 落盘验证的下界必须把这部分扣掉（见下面 `expected` 的推导）。 */
+        long deleteOps = Math.Max(0, (long)total - totalAdds);
+
         for (int attempt = 1; attempt <= attempts; attempt++)
         {
             /* ★ QA 第三轮：重放的"计划 / 实际接收"必须带出来记账（见 ReplayShortfall）。
              * 声明在 if 之前是因为下面用 `&&` 短路串了两次调用，out 参数不能就地声明。 */
             int plannedAdds = 0, acceptedAdds = 0;
+            int skipAdds;
             TantivyApi.Close();
             int rc = TantivyApi.OpenEx(dir);
             if (rc != 0)
@@ -2802,69 +2900,133 @@ internal static class QbarIndex
                  * （QA ① 的风暴有一半就发生在这一格）。 */
                 NoteOpenFailure(rc, "重开重放");
                 trace += $"第{attempt}次重开失败(rc={rc}) ";
+                if (attempt < ReopenAttempts) Thread.Sleep(BackoffDelayMs(attempt));
+                continue;
             }
-            else if (ReplayOps(ops, jsonLegacy, ReplayTailStart(totalAdds, DurableAddsLocked(committedDocs)),
-                               out plannedAdds, out acceptedAdds)
-                     && TantivyApi.Commit())
+
+            /* ★ QA 第四轮 ②：`skip` 必须可证（见 <see cref="ReplaySkipAdds"/>）。
+             * 以前这里是 `ReplayTailStart(totalAdds, DurableAddsLocked(committedDocs))` ——
+             * 把一个"盘上总共多出来多少条"的**总数**当成"清单的前多少条"。
+             * 那个假设没有任何证据：`_docs`（基线）本身可能是旧值，多出来的那些完全可能
+             * 是**上一轮**的文档，而清单的前 199 条其实一条都没落盘 —— 于是跳过 = 静默丢失，
+             * 且此后没有人会再重放它们（QA r8 现场的 199 条）。 */
+            skipAdds = ReplaySkipAdds(totalAdds, DurableAddsLocked(committedDocs), committedDocs);
+
+            /* 落盘验证的基线：上一次成功提交时的条数；这一轮还没提交成功过时退回开扫前数过的条数。 */
+            long landedBase = committedDocs > 0 ? committedDocs : Interlocked.Read(ref _docsAtRoundStart);
+
+            if (!ReplayOps(ops, jsonLegacy, skipAdds, out plannedAdds, out acceptedAdds)
+                || !TantivyApi.Commit())
             {
-                RememberOpen(dir);
-                Interlocked.Exchange(ref _pendingSinceCommit, 0);
-                ForgetPendingReplayLocked();
-                /* ★ QA 第三轮（2026-12-12）：**短收的缺口必须现在记**。
-                 *
-                 * 此刻 `ForgetPendingReplayLocked()` 已经把留底清单放掉了 ——
-                 * 短收的那几条从此没人再重放，只有这里能记，不记就是静默缺失
-                 * （QA 现场："重放 400 条成功"、盘上只多 201 / 2 条）。
-                 *
-                 * 为什么不在 ReplayOps 里记：`ReplayOps` 返回 false 时会落到下面的
-                 * 失败分支，那里用"盘上实测差值"（`atRisk - landed`）把同一批算了一遍；
-                 * 两处都记就是双计，`盘上 + 丢条 <= 计划` 立刻破。
-                 * 成功分支必须自己记，因为是**互斥的两条路**：要么这里记，要么下面记。 */
-                int shortfall = ReplayShortfall(plannedAdds, acceptedAdds);
-                if (shortfall > 0)
-                {
-                    CountDroppedLocked(shortfall);
-                    NoteWriteFault($"索引重放短收：提交 {plannedAdds:N0} 条、只接收 {acceptedAdds:N0} 条，"
-                                   + $"{shortfall:N0} 条记丢条");
-                }
-                /* ★ QA ③（2026-12-12）：这些文档从来没进过丢条账（它们在 writer 里"没确认"时
-                 * 只挂在留底清单上），所以这里**不加** `_droppedDocs`，只把"救回来多少"
-                 * 记进口径账，供 `--index-status` 说清"本轮丢条 0 条，另有 M 条已重放补回"。
-                 * ★ 第三轮：口径账也只算**真的进了索引**的那些 —— `totalAdds` 里含 skip 掉的
-                 * 那批（已确认落盘），实到 = `skip + accepted = totalAdds - shortfall`。 */
-                Interlocked.Add(ref _replayedBack, totalAdds - shortfall);
-                Interlocked.Exchange(ref _writeFailStreak, 0);
-                Interlocked.Exchange(ref _reopenNoticed, 0);
-                Volatile.Write(ref _lastWriteOkMs, Environment.TickCount64);
-                Interlocked.Exchange(ref _builtAtTicks, DateTime.Now.Ticks);
-                SinceCommit.Restart();
-                RefreshCounters(commit: true);
-                /* ★ QA ③（2026-12-12）：换 writer 时旧的那批"没进留底清单的 add"
-                 * （重放预算满时登记的 `_provisionalAdds`）**不在**重放清单里 ——
-                 * 它们只有"被那次 `Close()` 的 commit 顺手落盘"这一条活路。
-                 * 所以既不默认丢掉、也不默认救回来，**量一遍**：重放之后再数盘上条数，
-                 * 超出 `totalAdds` 的那一截才是它们真的落盘的部分，剩下的才记丢条。
-                 * 这样"补记丢条"与"重放补回"两本账不会同时命中同一批文档。 */
-                long healBase = committedDocs > 0 ? committedDocs : Interlocked.Read(ref _docsAtRoundStart);
-                long healNow = CurrentDocCount();
-                long healGrew = healNow > healBase ? healNow - healBase : 0;
-                long beyondReplay = healGrew > totalAdds ? healGrew - totalAdds : 0;
-                long stagedOnHeal = Interlocked.Exchange(ref _provisionalAdds, 0);
-                long lostOnHeal = stagedOnHeal > beyondReplay ? stagedOnHeal - beyondReplay : 0;
-                if (lostOnHeal > 0)
-                {
-                    CountDroppedLocked(lostOnHeal);
-                    NoteWriteFault($"索引写入器已换新：另有 {lostOnHeal:N0} 条没进重放清单，且盘上确认没有");
-                }
-                /* 一次自愈一行（带计数与窗口，见 NoteHeal）：别每个重放步骤打一行 ——
-                 * 1.9.1 实测一次会话刷了 6458 条同一句话，把 app.log 顶到轮转线，
-                 * 而轮转是 File.Delete，真正的历史日志被这条噪声删干净了。
-                 * 第几次尝试、重放了多少、本轮第一次错在哪，这一行里全有。 */
-                NoteHeal(attempt, total, total - shortfall, shortfall);
-                return HealResult.Replayed;
+                trace += $"第{attempt}次重放未成 ";
+                if (attempt < ReopenAttempts) Thread.Sleep(BackoffDelayMs(attempt));
+                continue;
             }
-            trace += $"第{attempt}次重放未成 ";
-            if (attempt < ReopenAttempts) Thread.Sleep(BackoffDelayMs(attempt));
+
+            /* ★ QA 第四轮 ③：`Commit()` 返回 0 **不算成功** —— 数一遍盘才算。
+             *
+             * 为什么必须数：`add_docs_common`（src/ipidx/src/lib.rs:1348-1376）只在空路径上
+             * `continue`，写失败一律 `return -5`（整批失败），所以它**从不短收**；
+             * 磁盘被捏住时看到的是"全接收了、只落了一部分"，缺口在 `accepted − landed`，
+             * 而 `ReplayShortfall` 量的是 `submitted − accepted` —— 那一格永远是 0。
+             *
+             * `expected` 是"这次本该落多少"的**下界**：
+             *   · 起始 `totalAdds - shortfall` = skip 掉的（已确认在盘上）+ writer 实际接收的；
+             *   · 减掉 `deleteOps`：清单里的删除会把基线里的旧条目减掉（upsert 的
+             *     "先删后加"同路径时净增 0），不扣就会把正常的幂等重放误判成"没落全"。
+             * 取**下界**而不是精确值，是因为这一格的唯一目的是抓"少了一大截"（r8 的 199 条），
+             * 精确对账要读段元数据、代价远超收益。 */
+            int shortfall = ReplayShortfall(plannedAdds, acceptedAdds);
+            long landedOnHeal = LandedSince(landedBase);
+            long expected = Math.Max(0, (long)totalAdds - shortfall - deleteOps);
+
+            /* 没有可信基线（`_docsAtRoundStart` 也是 0）时这个验证无法成立：
+             * 盘上任何条数都不能归因到"这一批落了没有"。此时不做判断 ——
+             * `skip` 已经是 0（见 ReplaySkipAdds），该放的都放了。 */
+            if (landedBase > 0 && landedOnHeal < expected && !forcedFullReplay)
+            {
+                /* ★ QA 第四轮 ③：**不认这次成功**。这 199 条还在留底清单里 ——
+                 * 重放一次就真救得回来。"能救回来却选择记丢了"和"救不回来如实记丢"
+                 * 是两种性质，前者是 bug，后者才是诚实。
+                 * `skip` 强制归零，整份再放一遍（幂等，删了再加不会重）。 */
+                forcedFullReplay = true;
+                skipAdds = 0;
+                int plannedAgain = 0, acceptedAgain = 0;
+                if (ReplayOps(ops, jsonLegacy, 0, out plannedAgain, out acceptedAgain)
+                    && TantivyApi.Commit())
+                {
+                    plannedAdds = plannedAgain;
+                    acceptedAdds = acceptedAgain;
+                    shortfall = ReplayShortfall(plannedAdds, acceptedAdds);
+                    landedOnHeal = LandedSince(landedBase);
+                    expected = Math.Max(0, (long)totalAdds - shortfall - deleteOps);
+                }
+            }
+            if (landedBase > 0 && landedOnHeal < expected)
+            {
+                /* 整份重放也落不全 —— 这时候**真的救不回来了**。不认这次成功，
+                 * 把这批留在留底清单里，交给下面的失败分支按"实测差值"（`atRisk - landed`）
+                 * 如实记账。那条口径已经是对的，不要动它。 */
+                trace += $"第{attempt}次落盘不足(应落 {expected:N0}，实落 {landedOnHeal:N0}) ";
+                break;
+            }
+
+            RememberOpen(dir);
+            Interlocked.Exchange(ref _pendingSinceCommit, 0);
+            ForgetPendingReplayLocked();
+            /* ★ 第四轮 ④：成功分支的丢条**按落盘算**，不按接收算。
+             *
+             * `shortfall`（接收缺口）是落盘缺口的子集，所以取 `max` 不双计；
+             * `cap ≤ plannedAdds` 是为了不把缺口记成大于提交数
+             * （那会把 `盘上 + 丢条 <= 计划` 撑破）。
+             * `landedAfterNet` 扣掉 skip 掉的那部分 —— 它们本来就在基线之上，
+             * 不能算成"这次重放救回来的"。 */
+            long landedAfterNet = landedOnHeal - skipAdds;
+            if (landedAfterNet < 0) landedAfterNet = 0;
+            /* 没有可信基线时不拿"盘上往多了涨"去推缺口：那时 `landedAfterNet` 可能是
+             * 整个索引的条数，`plannedAdds - landedAfterNet` 反而会算成负数或凭空多记。
+             * 这种情况下只记**客观已知**的接收缺口（`shortfall`），不猜落盘缺口 ——
+             * 宁可少记一笔，也不能凭空记出"丢了 N 条"把 `盘上 + 丢条 <= 计划` 撑破。 */
+            int landedShort = landedBase > 0 ? ReplayLandedShort(plannedAdds, landedAfterNet) : 0;
+            int booked = Math.Min(plannedAdds, Math.Max(shortfall, landedShort));
+            if (booked > 0)
+            {
+                CountDroppedLocked(booked);
+                NoteWriteFault($"索引重放短收：提交 {plannedAdds:N0} 条、只接收 {acceptedAdds:N0} 条，"
+                               + $"{booked:N0} 条记丢条");
+            }
+            /* ★ QA ③（2026-12-12）：这些文档从来没进过丢条账（它们在 writer 里"没确认"时
+             * 只挂在留底清单上），所以这里**不加** `_droppedDocs`，只把"救回来多少"
+             * 记进口径账，供 `--index-status` 说清"本轮丢条 0 条，另有 M 条已重放补回"。
+             * 口径账只算**真的进了索引**的那些：`totalAdds - booked`。 */
+            Interlocked.Add(ref _replayedBack, totalAdds - booked);
+            Interlocked.Exchange(ref _writeFailStreak, 0);
+            Interlocked.Exchange(ref _reopenNoticed, 0);
+            Volatile.Write(ref _lastWriteOkMs, Environment.TickCount64);
+            Interlocked.Exchange(ref _builtAtTicks, DateTime.Now.Ticks);
+            SinceCommit.Restart();
+            RefreshCounters(commit: true);
+            /* ★ QA ③（2026-12-12）：换 writer 时旧的那批"没进留底清单的 add"
+             * （重放预算满时登记的 `_provisionalAdds`）**不在**重放清单里 ——
+             * 它们只有"被那次 `Close()` 的 commit 顺手落盘"这一条活路。
+             * 所以既不默认丢掉、也不默认救回来，**量一遍**：重放之后再数盘上条数，
+             * 超出 `totalAdds` 的那一截才是它们真的落盘的部分，剩下的才记丢条。
+             * 这样"补记丢条"与"重放补回"两本账不会同时命中同一批文档。
+             * 复用上面那次实测（同一个基线，不再多打一次原生调用）。 */
+            long beyondReplay = landedOnHeal > totalAdds ? landedOnHeal - totalAdds : 0;
+            long stagedOnHeal = Interlocked.Exchange(ref _provisionalAdds, 0);
+            long lostOnHeal = stagedOnHeal > beyondReplay ? stagedOnHeal - beyondReplay : 0;
+            if (lostOnHeal > 0)
+            {
+                CountDroppedLocked(lostOnHeal);
+                NoteWriteFault($"索引写入器已换新：另有 {lostOnHeal:N0} 条没进重放清单，且盘上确认没有");
+            }
+            /* 一次自愈一行（带计数与窗口，见 NoteHeal）：别每个重放步骤打一行 ——
+             * 1.9.1 实测一次会话刷了 6458 条同一句话，把 app.log 顶到轮转线，
+             * 而轮转是 File.Delete，真正的历史日志被这条噪声删干净了。
+             * 第几次尝试、重放了多少、跳过多少、本轮第一次错在哪，这一行里全有。 */
+            NoteHeal(attempt, total - booked, total - booked - skipAdds, booked, skipAdds);
+            return HealResult.Replayed;
         }
 
         /* 三次都没成。先把 writer 关掉再重开一个干净的：最后一次可能停在"add 成功、
@@ -2964,6 +3126,21 @@ internal static class QbarIndex
         long grew = CurrentDocCount() - committedDocs;
         if (grew <= 0) return 0;
         return grew > int.MaxValue ? int.MaxValue : (int)grew;
+    }
+
+    /// <summary>
+    /// 自基线以来盘上**真正多出来**的条数（0 = 没多、或反而少了）。
+    ///
+    /// 与 <see cref="DurableAddsLocked"/> 同源（都是 `CurrentDocCount() - base`），
+    /// 但用途相反：那一个是"能不能跳过"，这一个是"到底落了没有"。
+    /// **同一个数字被当成了两件事**才是 QA 第四轮那个洞的根源 ——
+    /// "盘上多了 199 条"既不能证明"清单前 199 条在盘上"，也不能证明"后 201 条没落盘"。
+    /// 所以两处各写一个函数、各要一个结论，不许互相代用。
+    /// </summary>
+    private static long LandedSince(long baseDocs)
+    {
+        long now = CurrentDocCount();
+        return now > baseDocs ? now - baseDocs : 0;
     }
 
     /// <summary>

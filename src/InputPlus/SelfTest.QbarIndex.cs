@@ -574,6 +574,16 @@ public static partial class SelfTest
             Check("索引：并发写入后条目数正确", docsAfterParallel == docsBeforeParallel + 400,
                 docsBeforeParallel + " → " + docsAfterParallel + "（期望 +400，两批各写 " +
                 writtenA + "/" + writtenB + " 条 · 问题 " + QbarIndex.Problem + "）");
+            /* ★ QA 第四轮（2026-12-12）：**把数字留在报告里**。
+             * 这条断言以前只在失败时打明细，于是"全绿"的报告里看不到 `20 → 420` ——
+             * 而"这条用例到底是 +400 还是 +201"正是 QA 唯一能用的判据
+             * （r8 现场那次是 `20 → 221`，缺口 199 条没有任何一本账记得）。
+             * 自愈链路一动，这一行就是前后对比的全部证据。 */
+            Log.AppendLine($"[观测] 并发写入：{docsBeforeParallel} → {docsAfterParallel}"
+                           + $"（期望 +400，写回 {writtenA}/{writtenB} 条 · 丢条 {QbarIndex.DroppedDocs:N0}"
+                           + $" · 问题 {(QbarIndex.Problem.Length == 0 ? "无" : QbarIndex.Problem)}"
+                           + (QbarIndex.HealNote.Length == 0 ? " · 本轮没走自愈" : " · " + QbarIndex.HealNote)
+                           + "）");
 
             /* ---- 停机期间的增删：目录快照 diff（F6）---- */
             string newDir = Path.Combine(root, "快照新增");
