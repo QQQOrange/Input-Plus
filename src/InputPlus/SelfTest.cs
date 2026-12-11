@@ -678,9 +678,16 @@ public static partial class SelfTest
         T(nameof(TestFavoriteHeat), TestFavoriteHeat);
         T(nameof(TestFavoriteDraftNeverBlank), TestFavoriteDraftNeverBlank);
 
-        /* 收藏夹扩容（T05）：Clone 不再吃字段（这一条先修，不然新字段会跟着一起丢）。 */
+        /* 收藏夹扩容（T05）：Clone 不再吃字段（这一条先修，不然新字段会跟着一起丢）；
+           两级目录 / 内容类型 / 手动排序是同一个包里的后两块，共用一节。 */
         Section("收藏夹扩容");
         T(nameof(TestFavoriteEntryClone), TestFavoriteEntryClone);
+        T(nameof(TestFavoriteKindsNormalize), TestFavoriteKindsNormalize);
+        T(nameof(TestFavoriteGroupsTwoLevel), TestFavoriteGroupsTwoLevel);
+        T(nameof(TestFavoriteOrderWithinBucket), TestFavoriteOrderWithinBucket);
+        T(nameof(TestFavoriteOrderForMenu), TestFavoriteOrderForMenu);
+        T(nameof(TestFavoriteMove), TestFavoriteMove);
+        T(nameof(TestFavoriteNoteText), TestFavoriteNoteText);
 
         Section("内存与回收");
         T(nameof(TestIdleReclaimer), TestIdleReclaimer);

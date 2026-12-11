@@ -234,6 +234,13 @@
                     </DataGrid>
                 </Border>
 
+                <!-- 固定项：两级树（T05）。平表那四列在这一页换成一棵树 —— 平表没有"组"这一维，
+                     而固定项现在有「分组 → 目录 → 条目」两层。其余三个标签照旧用平表。
+                     两块占同一个格子（Grid.Row=2），按标签切换可见性，
+                     这样高度/边距和原来那张表完全对齐。 -->
+                <controls:FavoriteTree x:Name="PinnedTree" Grid.Row="2" Margin="0,10,0,0"
+                                       Visibility="Collapsed" />
+
                 <StackPanel x:Name="EntriesActions" Grid.Row="3" Orientation="Horizontal" Margin="0,12,0,0">
                     <Button Content="{loc:T '新增'}" Style="{StaticResource Button.Primary}" Click="OnAddClick" />
                     <Button Content="{loc:T '删除'}" Style="{StaticResource Button.Danger}" Margin="8,0,0,0"

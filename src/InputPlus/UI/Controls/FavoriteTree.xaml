@@ -1,0 +1,250 @@
+<UserControl x:Class="InputPlus.UI.Controls.FavoriteTree"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="clr-namespace:InputPlus.UI.Markup;assembly=InputPlus.Localization"
+             FontFamily="{DynamicResource Font.Ui}"
+             Focusable="False">
+    <!--
+        固定项的两级树（T05）。
+
+        为什么要独立成一个控件：设置页那一栏原来是平表（DataGrid 四列），
+        平表**没有"组"这一维** —— 老数据里的 Group 只能显示成一个字符串，
+        用户没法把条目拖进去、也没法在组下面再分一层。这一栏要的是
+        "一级组 → 二级目录 → 条目"，并且三个层级都能接住拖放。
+
+        为什么不去改 QbarChip：弹层里那条分栏按 ChipKind（搜索/程序/网址/命令）
+        分栏，和这里的"用户自定义分组"是两件事。本控件只服务设置页。
+
+        这个控件不碰设置对象：它拿着**同一个 List<QEntry> 引用**，
+        拖放时直接改条目上的 Group/Dir2/SortIndex/SortStamp，然后抛 Changed
+        让宿主去 SaveSettings。这样"拖一下"和"手改一行"走的是同一条落盘路径，
+        不会出现"树上动了、设置文件没动"。
+    -->
+    <UserControl.Resources>
+        <!-- 展开器的三角。默认的 TreeViewItem 展开器是系统主题画的，
+             方角、灰、和本页圆角块不搭；这里只留一个 8px 的三角。 -->
+        <Style x:Key="FavoriteTree.Expander" TargetType="ToggleButton">
+            <Setter Property="Width" Value="14" />
+            <Setter Property="Height" Value="14" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border Background="Transparent">
+                            <Path x:Name="Arrow" Data="M 1 0 L 5 4 L 1 8 Z"
+                                  Fill="{DynamicResource Brush.TextTertiary}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Arrow" Property="Data" Value="M 0 1 L 8 5 L 0 9 Z" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 行的选中块：和 RowItem 同一套（圆角 + Brush.Hover / Brush.Selected）。
+             默认 TreeViewItem 模板的选中是"系统实心蓝、直角、整行盖满"，
+             在这一页里会显得像另一套界面。 -->
+        <Style x:Key="FavoriteTree.Item" TargetType="TreeViewItem">
+            <Setter Property="IsExpanded" Value="True" />
+            <!-- 选中状态双向绑到节点上：重建树之后要能把"刚才那条"选回去，
+                 而那时容器还没生成，只能先给数据打标。 -->
+            <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0,1,0,1" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TreeViewItem">
+                        <StackPanel>
+                            <Border x:Name="Bd" Background="Transparent"
+                                    CornerRadius="{DynamicResource Radius.All}" Padding="6,3">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ToggleButton x:Name="Expander" Grid.Column="0"
+                                                  Style="{StaticResource FavoriteTree.Expander}"
+                                                  ClickMode="Press" Focusable="False"
+                                                  IsChecked="{Binding IsExpanded, Mode=TwoWay,
+                                                              RelativeSource={RelativeSource TemplatedParent}}" />
+                                    <ContentPresenter x:Name="PART_Header" Grid.Column="1"
+                                                      ContentSource="Header"
+                                                      HorizontalAlignment="Stretch" />
+                                </Grid>
+                            </Border>
+                            <ItemsPresenter x:Name="ItemsHost" Margin="14,0,0,0" />
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="False">
+                                <Setter TargetName="ItemsHost" Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                            <Trigger Property="HasItems" Value="False">
+                                <Setter TargetName="Expander" Property="Visibility" Value="Hidden" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Brush.Selected}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <!-- 三个操作都作用在"当前选中的那一条"上：
+             · 移到新分组 / 移到新目录 = 建一个之前不存在的分组或目录。
+               分组在这份数据模型里**不是独立实体**（条目上的 Group 字符串），
+               所以"新建一个空分组"做不出来 —— 空组没有地方存。
+               把这个动作做成"把这一条移过去"，语义和用户的预期一致，
+               也不会出现树上有个空节点、下次启动就没了的情况。
+             · 恢复常用排序 = 把这个桶的 SortIndex/SortStamp 清零，回到热度序。 -->
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Grid Grid.Row="0" Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Button x:Name="NewGroupButton" Grid.Column="0" Content="{loc:T '移到新分组…'}"
+                    Style="{StaticResource Button.Ghost}" Click="OnNewGroupClick" />
+            <Button x:Name="NewDirButton" Grid.Column="1" Content="{loc:T '移到新目录…'}"
+                    Style="{StaticResource Button.Ghost}" Margin="8,0,0,0" Click="OnNewDirClick" />
+            <Button x:Name="ResetOrderButton" Grid.Column="2" Content="{loc:T '恢复常用排序'}"
+                    Style="{StaticResource Button.Ghost}" Margin="8,0,0,0" Click="OnResetOrderClick" />
+            <TextBlock x:Name="HintText" Grid.Column="3" Style="{StaticResource Text.Tertiary}"
+                       VerticalAlignment="Center" Margin="10,0,0,0" TextWrapping="Wrap" />
+        </Grid>
+
+        <Border Grid.Row="1" Background="{DynamicResource Brush.SurfaceAlt}"
+                CornerRadius="{DynamicResource Radius.All}" Padding="4">
+            <TreeView x:Name="Tree"
+                      Background="Transparent" BorderThickness="0" Padding="0"
+                      AllowDrop="True"
+                      ItemContainerStyle="{StaticResource FavoriteTree.Item}"
+                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                      ScrollViewer.VerticalScrollBarVisibility="Auto"
+                      SelectedItemChanged="OnTreeSelectedItemChanged"
+                      PreviewMouseLeftButtonDown="OnTreePressDown"
+                      PreviewMouseMove="OnTreeMouseMove"
+                      PreviewMouseLeftButtonUp="OnTreeMouseUp"
+                      LostMouseCapture="OnTreeLostCapture"
+                      DragOver="OnTreeDragOver"
+                      DragLeave="OnTreeDragLeave"
+                      Drop="OnTreeDrop">
+                <TreeView.ItemTemplate>
+                    <HierarchicalDataTemplate ItemsSource="{Binding Children}">
+                        <Grid MinHeight="22" Background="Transparent">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <!-- 组 / 目录的标记：实心点 = 一级，空心点 = 二级。
+                                 不用文件夹图标是因为这一列只有 8px 宽，
+                                 小图标在 100% 缩放下会糊成一团灰。 -->
+                            <Ellipse x:Name="Dot" Grid.Column="0" Width="8" Height="8"
+                                     Margin="2,0,8,0" VerticalAlignment="Center" Visibility="Collapsed"
+                                     Fill="{DynamicResource Brush.Accent}" />
+
+                            <!-- 条目图标：有图标显示图标，没有就显示首字（和左边平表一致）。 -->
+                            <Grid x:Name="IconBox" Grid.Column="1" Width="14" Height="14"
+                                  Margin="0,0,7,0" VerticalAlignment="Center" Visibility="Collapsed">
+                                <Border Background="{Binding LetterBrush}"
+                                        CornerRadius="{DynamicResource Radius.All}"
+                                        Visibility="{Binding NoIconVisibility}">
+                                    <TextBlock Text="{Binding Initial}" FontSize="9" FontWeight="SemiBold"
+                                               Foreground="White" HorizontalAlignment="Center"
+                                               VerticalAlignment="Center" />
+                                </Border>
+                                <Image Source="{Binding Icon}" Stretch="Uniform"
+                                       RenderOptions.BitmapScalingMode="HighQuality"
+                                       Visibility="{Binding HasIconVisibility}" />
+                            </Grid>
+
+                            <TextBlock x:Name="NameText" Grid.Column="2" Text="{Binding Name}"
+                                       Style="{StaticResource Grid.CellText}"
+                                       Foreground="{DynamicResource Brush.TextPrimary}"
+                                       ToolTip="{Binding Tooltip}" />
+
+                            <!-- 「附加菜单」勾选：平表里那一列不能因为换成树就没了 ——
+                                 固定项唯一能"进附加菜单"的入口就在这里。 -->
+                            <CheckBox x:Name="PinCheck" Grid.Column="3" Margin="10,0,0,0"
+                                      VerticalAlignment="Center" Visibility="Collapsed"
+                                      Style="{StaticResource CheckBox.Text}"
+                                      IsChecked="{Binding ShowInMiddleMenu, Mode=TwoWay}"
+                                      ToolTip="{loc:T '勾上后这一条会出现在附加菜单里。'}" />
+
+                            <TextBlock x:Name="NoteText" Grid.Column="4" Text="{Binding Note}"
+                                       Style="{StaticResource Text.Tertiary}" FontSize="11"
+                                       VerticalAlignment="Center" MaxWidth="240"
+                                       Margin="10,0,0,0" TextTrimming="CharacterEllipsis"
+                                       TextWrapping="NoWrap" ToolTip="{Binding Note}" />
+
+                            <!-- 拖放落点：上/下 = 插到这一行前面/后面；描边 = 整行接住（组 / 目录）。
+                                 全是 IsHitTestVisible=False —— 提示层不能把鼠标从底下的行上抢走。 -->
+                            <Border x:Name="DropTop" Grid.ColumnSpan="5" Height="2" VerticalAlignment="Top"
+                                    Margin="0,-3,0,0" Background="{DynamicResource Brush.Accent}"
+                                    Visibility="Collapsed" IsHitTestVisible="False" />
+                            <Border x:Name="DropBottom" Grid.ColumnSpan="5" Height="2" VerticalAlignment="Bottom"
+                                    Margin="0,0,0,-3" Background="{DynamicResource Brush.Accent}"
+                                    Visibility="Collapsed" IsHitTestVisible="False" />
+                            <Border x:Name="DropRing" Grid.ColumnSpan="5" BorderThickness="1.5"
+                                    CornerRadius="{DynamicResource Radius.All}"
+                                    BorderBrush="{DynamicResource Brush.Accent}"
+                                    Visibility="Collapsed" IsHitTestVisible="False" />
+                        </Grid>
+                        <HierarchicalDataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding Kind}" Value="group">
+                                <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="NameText" Property="FontWeight" Value="SemiBold" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Kind}" Value="dir">
+                                <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="Dot" Property="Fill" Value="Transparent" />
+                                <Setter TargetName="Dot" Property="Stroke" Value="{DynamicResource Brush.TextTertiary}" />
+                                <Setter TargetName="Dot" Property="StrokeThickness" Value="1" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Kind}" Value="entry">
+                                <Setter TargetName="IconBox" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="NameText" Property="FontWeight" Value="Normal" />
+                                <Setter TargetName="PinCheck" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <!-- 内容缺失（图片/富文本文件被手删）：整行偏淡 + 备注变红，
+                                 但**照样留着** —— 用户要能右键/删除它，而不是让它静默消失。 -->
+                            <DataTrigger Binding="{Binding Missing}" Value="True">
+                                <Setter TargetName="NameText" Property="Opacity" Value="0.55" />
+                                <Setter TargetName="NoteText" Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding DropBefore}" Value="True">
+                                <Setter TargetName="DropTop" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding DropAfter}" Value="True">
+                                <Setter TargetName="DropBottom" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding DropInto}" Value="True">
+                                <Setter TargetName="DropRing" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </HierarchicalDataTemplate.Triggers>
+                    </HierarchicalDataTemplate>
+                </TreeView.ItemTemplate>
+            </TreeView>
+        </Border>
+    </Grid>
+</UserControl>

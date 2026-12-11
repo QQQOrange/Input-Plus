@@ -460,6 +460,62 @@ public sealed class QEntry
     /// </summary>
     public bool ShowInMiddleMenu { get; set; }
 
+    /* ── 收藏夹扩容（T05）────────────────────────────────────────────────
+     *
+     * 六个字段全部有默认值，**不抬 SchemaVersion**：老配置里这些键根本不存在，
+     * 反序列化出来就是 "" / 0 —— 与"用户没设过"是同一种语义，不需要迁移代码。
+     *
+     * ⚠ QEntry 是四张表共用的（Search / Run / Web / Pinned + HotStrings）。
+     * 加字段本身不会改任何读点的行为（都是纯加法），但新字段**必须**同步进
+     * <see cref="Clone"/>：那边的注释写着"加字段时先数一遍"。
+     */
+
+    /// <summary>
+    /// 二级目录（T05）。<see cref="Group"/> 是一级，这里是它下面那一层。
+    ///
+    /// 空 = 直接挂在一级下（老数据全是空，于是老数据的树只有一级）。
+    /// 与 <see cref="Group"/> 的关系是**纯追加的一棵树**，不是"路径字符串"：
+    /// 二级名在一级之间可以重名（"工作/2024" 和 "生活/2024" 是两个目录）。
+    /// </summary>
+    public string Dir2 { get; set; } = "";
+
+    /// <summary>
+    /// 内容类型：<c>text</c>（默认）/ <c>image</c> / <c>rich</c>。见 <see cref="Qbar.FavoriteKinds"/>。
+    ///
+    /// 空串（老配置）折成 <c>text</c>，行为与今天逐字节相同。
+    /// </summary>
+    public string Kind { get; set; } = "";
+
+    /// <summary>
+    /// 图片文件名（<c>&lt;数据目录&gt;\qbar\favorites\</c> 下，**只是文件名**）。
+    ///
+    /// 为什么不存绝对路径：数据目录跟着软件走（便携版换个盘、或者把整个目录搬走），
+    /// 存绝对路径等于把这些收藏全部打断。文件名是内容哈希，搬家之后仍然对得上。
+    /// </summary>
+    public string ImageRef { get; set; } = "";
+
+    /// <summary>富文本文件名（原始 RTF 字节，同样只是文件名）。</summary>
+    public string RichRef { get; set; } = "";
+
+    /// <summary>
+    /// 手动顺序（T05）。0 = 还没排到它；>0 = 在所属桶里的位置（1 起）。
+    ///
+    /// 桶 =（<see cref="Group"/>, <see cref="Dir2"/>）。这个字段只在
+    /// <see cref="SortStamp"/> 也给同一个桶写过之后才有意义 —— 见
+    /// <see cref="Qbar.FavoriteOrder"/>。
+    /// </summary>
+    public int SortIndex { get; set; }
+
+    /// <summary>
+    /// 手动排序的时间戳（UTC ticks）。>0 = 这个桶被用户手动排过。
+    ///
+    /// 为什么需要它而不是"SortIndex != 0 就算排过"：整桶恢复默认时
+    /// SortIndex 会被清零，但"用户排过又清掉"和"从来没排过"在行为上必须一样；
+    /// 反过来，一条新加进已排过的桶的条目 SortIndex 是 0，桶不能因为这一条
+    /// 就被判成"没排过"，否则插一条就把整桶顺序打回热度序。
+    /// </summary>
+    public long SortStamp { get; set; }
+
     /// <summary>
     /// 「来源」：把这一条收进固定项时，前台程序是谁（例如 <c>wpspdf</c>、<c>notepad</c>）。
     ///
@@ -514,6 +570,15 @@ public sealed class QEntry
          * 漏了就等于每次双击都把证据抹掉（设置页里那份是活对象，
          * 但备份/同步是走 Clone/序列化的，漏字段会在往返里丢）。 */
         Source = Source, UseCount = UseCount, LastUsed = LastUsed,
+        /* T05 新加的六个字段：二级目录 / 内容类型 / 两个 blob 文件名 / 手动顺序。
+         *
+         * 它们比 Group 更容易被漏掉：Group 至少还被老代码用到过，这六个是这一版才有的，
+         * 加字段时 Clone 那边一点提示都没有。症状同样是静默回退 ——
+         * "把图片收藏拖进二级目录、取消一次设置"之后，图片没了、目录也没了，
+         * 而用户以为是自己操作错。 */
+        Dir2 = Dir2, Kind = Kind,
+        ImageRef = ImageRef, RichRef = RichRef,
+        SortIndex = SortIndex, SortStamp = SortStamp,
     };
 }
 

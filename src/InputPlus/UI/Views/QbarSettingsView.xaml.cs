@@ -161,6 +161,14 @@ public partial class QbarSettingsView : UserControl
         if (IntroCard != null)
             IntroCard.Margin = new Thickness(0, 0, ThemeMetrics.ScrollBarWidth, 14);
         ApplyEntryColumnWidths();   // 用户拖过的列宽先摆回去，再灌数据
+        if (!_treeHookInstalled)
+        {
+            _treeHookInstalled = true;
+            PinnedTree.EntrySelected += entry => BindEditor(entry);
+            /* 树上动了（拖放 / 新建分组 / 恢复排序 / 勾附加菜单）→ 立刻落盘。
+               树自己已经把条目对象改好了，这里只需要保存，不需要再建一次树。 */
+            PinnedTree.Changed += () => _host?.SaveSettings();
+        }
         Refresh();
     }
 
@@ -335,6 +343,27 @@ public partial class QbarSettingsView : UserControl
             .ToList();
         EntryGrid.ItemsSource = items;
         _entryItems = items;
+
+        /* 固定项走两级树（T05）：平表里只有 Group 这一个字符串，没有"组"这一维，
+           用户既没法把条目拖进去、也没法在组下面分第二层。其余三个标签照旧用平表 ——
+           它们的 Group 是"引擎分类"，不是用户目录。 */
+        bool pinnedTab = _tab == "pinned";
+        if (EntryGridHost != null)
+            EntryGridHost.Visibility = pinnedTab ? Visibility.Collapsed : Visibility.Visible;
+        if (PinnedTree != null)
+            PinnedTree.Visibility = pinnedTab ? Visibility.Visible : Visibility.Collapsed;
+        if (pinnedTab)
+        {
+            /* 图标 / 首字 / 底色复用平表那份 EntryVm —— 树上再算一遍就会出现
+               "表里有图标、树上只有首字"。字典按引用匹配（QEntry 没重写 Equals）。 */
+            var visuals = new Dictionary<QEntry, EntryVm>(items.Count);
+            foreach (EntryVm vm in items) visuals[vm.Entry] = vm;
+            PinnedTree?.Load(all, e => MatchesEntry(e, filter, FilterSearch?.SelectedTag), e =>
+                visuals.TryGetValue(e, out EntryVm? vm)
+                    ? new FavoriteNodeVisual(vm.Icon, vm.Initial, vm.LetterBrush)
+                    : null);
+        }
+
         /* 数据换了 → 显示顺序已经回到原始顺序，列头的排序箭头也要跟着灭掉，
            否则箭头还指着"按备注降序"，底下却是原顺序。 */
         ResetEntrySortState();
@@ -420,6 +449,8 @@ public partial class QbarSettingsView : UserControl
                         if (!string.IsNullOrWhiteSpace(entry.Comment)) return;
                         entry.Comment = title!.Trim();
                         vm.RaiseCommentChanged();
+                        /* 树是另一套显示对象，得单独喊一声；不然要等到切标签才看见标题。 */
+                        if (_tab == "pinned") PinnedTree?.RefreshEntry(entry);
                         _host?.SaveSettings();
                     }));
                 });
@@ -796,6 +827,10 @@ public partial class QbarSettingsView : UserControl
     private System.Windows.Threading.DispatcherTimer? _widthSaveTimer;
     private bool _applyingColumnWidths;
     private bool _widthHookInstalled;
+
+    /* 固定项的两级树（T05）。Initialize 会随页面切换反复调用，
+       事件只挂一次 —— 挂两遍会让"拖一下"保存两次、重建两次。 */
+    private bool _treeHookInstalled;
 
     /// <summary>
     /// 列宽拖动结束 → 记一笔。
@@ -1340,6 +1375,21 @@ public partial class QbarSettingsView : UserControl
     {
         if (_host == null) return;
         var entry = new QEntry { Key = "new", Comment = "" };
+        if (_tab == "pinned")
+        {
+            /* 新建的固定项落进"树上当前选中的组 / 目录"：用户在某个目录上点了新增，
+               期待的是"加到这儿"，而不是永远掉进未分组、再自己拖一次。 */
+            entry.Group = PinnedTree?.TargetGroup ?? "";
+            entry.Dir2 = PinnedTree?.TargetDir ?? "";
+            CurrentList().Add(entry);
+            _host.SaveSettings();
+            LoadEntries();
+            PinnedTree?.SelectEntry(entry);
+            BindEditor(entry);
+            KeyBox.Focus();
+            KeyBox.SelectAll();
+            return;
+        }
         CurrentList().Add(entry);
         _host.SaveSettings();
         _suppress = true;
@@ -1355,13 +1405,18 @@ public partial class QbarSettingsView : UserControl
 
     private void OnDeleteClick(object sender, RoutedEventArgs e)
     {
-        if (_host == null || EntryGrid.SelectedItem is not EntryVm vm) return;
-        if (vm.Entry.Key == "default")
+        if (_host == null) return;
+        /* 固定项在树里选中，其余三页在平表里选中 —— 两条路都要能删。 */
+        QEntry? target = _tab == "pinned"
+            ? PinnedTree?.SelectedEntry
+            : (EntryGrid.SelectedItem as EntryVm)?.Entry;
+        if (target == null) return;
+        if (target.Key == "default")
         {
             _host.Notify(Loc.T("默认搜索不能删除，只能修改"));
             return;
         }
-        CurrentList().Remove(vm.Entry);
+        CurrentList().Remove(target);
         _host.SaveSettings();
         LoadEntries();
         _host.Notify(Loc.T("已删除"));
@@ -1378,7 +1433,8 @@ public partial class QbarSettingsView : UserControl
         _editing.RunAsAdmin = AdminBox.IsChecked == true;
         _host.SaveSettings();
         // 同步刷新左侧列表的显示（保持当前选择与编辑焦点）
-        EntryGrid.Items.Refresh();
+        if (_tab == "pinned") PinnedTree?.RefreshEntry(_editing);
+        else EntryGrid.Items.Refresh();
         UpdateIconPreview(_editing);
 
         /* 新建网址：用户往往只粘贴链接，不想再手动写标题。
