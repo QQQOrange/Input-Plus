@@ -99,33 +99,60 @@ internal static class QbarProviders
     }
 
     /// <summary>固定项：用户主动放进 Qbar 的文件、文件夹、网址或程序。</summary>
+    /// <remarks>
+    /// 这里的每一个判据都必须用 <see cref="QEntry.Target"/>，不能再用 <c>entry.Value</c>。
+    /// <para>
+    /// 为什么"六处必须一起换"：<c>Value</c> 只是**文本**收藏的目标。图片 / 富文本收藏
+    /// 的 <c>Value</c> 是空串（配置里只存文件名），真正的目标要经 <c>Target</c>
+    /// 解析成内容目录里的 blob 路径。之前混用 <c>entry.Value</c> 的结果是：
+    /// 匹配能命中（靠 <c>Key</c>/<c>Comment</c>），但 <c>Uri.TryCreate("")</c> 假、
+    /// <c>File.Exists("")</c> 假，于是最后从兜底那条产出一个**目标为空**的 Run 结果 ——
+    /// 用户看得见这条收藏，点下去什么也不发生，日志里一个字都没有。
+    /// </para>
+    /// <para>
+    /// 只换一部分会更糟：匹配用 <c>Value</c> 而执行用 <c>Target</c>，症状是"搜不到但能执行"；
+    /// 执行用 <c>Value</c> 而判网址/文件用 <c>Target</c>，症状是"能搜到、点了打开空路径"。
+    /// 所以匹配、判类型、交出执行，用的必须是同一个值 —— 也就是"这一条到底指什么"。
+    /// </para>
+    /// </remarks>
     public static IEnumerable<QbarResult> MatchPinned(IEnumerable<QEntry>? pinned, string text)
     {
         if (pinned == null) yield break;
         foreach (var entry in pinned)
         {
             if (!entry.Enabled) continue;
+
+            /* 文本收藏：Target 就是 Value（原样，不 Trim —— 这一层多削一个字符
+             * 都会让"文本条目行为逐字节不变"这条约束失效，带引号的路径另有下面的 Trim('"')）。
+             * 图片 / 富文本收藏：Target 是解析出来的 blob 绝对路径；文件被手删时是空串。 */
+            string target = entry.Target ?? "";
+
+            /* 目标解析不出来的**存储型**条目直接不产出结果：让用户看着一条点不动的收藏，
+             * 比不显示更难受，而且它会被当成"软件坏了"。文本条目不受此影响 ——
+             * Value 本来就允许为空（那是历史行为，本包不动）。 */
+            if (target.Length == 0 && FavoriteKinds.IsStored(entry.Kind)) continue;
+
             if (!QbarTextMatch.Matches(entry.Key, text) &&
                 !QbarTextMatch.Matches(entry.Comment, text) &&
-                !QbarTextMatch.Matches(entry.Value, text)) continue;
+                !QbarTextMatch.Matches(target, text)) continue;
 
             string title = string.IsNullOrWhiteSpace(entry.Comment) ? entry.Key : entry.Comment;
-            if (Uri.TryCreate(entry.Value, UriKind.Absolute, out var uri) &&
+            if (Uri.TryCreate(target, UriKind.Absolute, out var uri) &&
                 (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
             {
-                yield return new QbarResult(QbarKind.Web, title, entry.Value, "固定", entry.Value)
+                yield return new QbarResult(QbarKind.Web, title, target, "固定", target)
                 { Score = -2, IconPath = entry.IconPath };
                 continue;
             }
 
-            if (Directory.Exists(entry.Value) || File.Exists(entry.Value))
+            if (Directory.Exists(target) || File.Exists(target))
             {
-                yield return new QbarResult(QbarKind.File, title, entry.Value, "固定", entry.Value)
+                yield return new QbarResult(QbarKind.File, title, target, "固定", target)
                 { Score = -2, IconPath = entry.IconPath };
                 continue;
             }
 
-            yield return new QbarResult(QbarKind.Run, title, entry.Value, "固定", entry.Value.Trim('"'),
+            yield return new QbarResult(QbarKind.Run, title, target, "固定", target.Trim('"'),
                 entry.IconPath, entry.RunAsAdmin, entry.Arguments)
             { Score = -2 };
         }

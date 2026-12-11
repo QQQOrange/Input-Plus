@@ -691,6 +691,7 @@ public static partial class SelfTest
         T(nameof(TestFavoriteStoreDedupeAndCleanup), TestFavoriteStoreDedupeAndCleanup);
         T(nameof(TestFavoriteStoredEntryJson), TestFavoriteStoredEntryJson);
         T(nameof(TestFavoriteToEntryKeepsTextPath), TestFavoriteToEntryKeepsTextPath);
+        T(nameof(TestFavoriteMatchPinned), TestFavoriteMatchPinned);
 
         Section("内存与回收");
         T(nameof(TestIdleReclaimer), TestIdleReclaimer);

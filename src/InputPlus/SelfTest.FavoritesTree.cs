@@ -547,4 +547,138 @@ public static partial class SelfTest
         CheckEqual("图片草稿：Kind 写进去", imageEntry.Kind, FavoriteKinds.Image);
         CheckEqual("图片草稿：RichRef 不写", imageEntry.RichRef, "");
     }
+
+    /// <summary>
+    /// Qbar 搜索结果里的固定项：图片 / 富文本收藏必须<b>点得动</b>，文本收藏必须<b>一点不变</b>。
+    ///
+    /// <para>
+    /// 这条防的是一个特别容易漏掉的坏形状：<c>MatchPinned</c> 里六处判据原来都用
+    /// <c>entry.Value</c>。图片收藏的 <c>Value</c> 是空串，于是"能搜到、点下去没反应" ——
+    /// 不是崩溃、不是报错，是<b>安静地什么都不做</b>。这种缺陷人工验收最容易放过
+    /// （"能出现在列表里啊，看着是好的"），所以必须由断言钉住。
+    /// </para>
+    /// <para>
+    /// 三条断言对应三种失效方式：
+    /// <list type="number">
+    ///   <item>图片收藏命中后，目标 = 解析出的 blob 绝对路径（不是空串）；</item>
+    ///   <item>文本收藏的类型 / 标题 / 目标与改动前逐项相同（<c>Target</c> 对文本就等于 <c>Value</c>）；</item>
+    ///   <item>blob 被手删之后<b>不许产出"目标为空"的结果</b> —— 要么不显示，要么显示成能执行的东西。</item>
+    /// </list>
+    /// </para>
+    /// </summary>
+    private static void TestFavoriteMatchPinned()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "ip-favmatch-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            FavoriteStore.DirOverride = dir;
+
+            string imageName = FavoriteStore.SaveImage(FakePng(31));
+            string blob = Path.Combine(dir, imageName);
+
+            /* ── ① 图片收藏：Value 空、ImageRef 有值、blob 在盘上。 ── */
+            var image = new QEntry
+            {
+                Key = "截图",
+                Value = "",
+                Comment = "桌面截图",
+                Kind = FavoriteKinds.Image,
+                ImageRef = imageName,
+                Enabled = true,
+            };
+
+            List<QbarResult> byKey = QbarProviders.MatchPinned(new[] { image }, "截图").ToList();
+            CheckEqual("固定项匹配：图片收藏按关键字能命中", byKey.Count, 1);
+            QbarResult? imageHit = byKey.FirstOrDefault();
+            Check("固定项匹配：图片收藏的目标是解析出的绝对路径（不是空串）",
+                imageHit != null && imageHit.Payload.Length > 0 &&
+                string.Equals(imageHit.Payload, blob, StringComparison.OrdinalIgnoreCase),
+                imageHit?.Payload ?? "(没有结果)");
+            CheckEqual("固定项匹配：图片收藏按解析出的 blob 判成文件（能交给默认程序打开）",
+                imageHit?.Kind, QbarKind.File);
+            CheckEqual("固定项匹配：图片收藏的标题仍是备注", imageHit?.Title, "桌面截图");
+
+            /* 备注命中也算命中 —— 用户记得的往往是"桌面截图"，不是关键字。 */
+            CheckEqual("固定项匹配：图片收藏按备注也能命中",
+                QbarProviders.MatchPinned(new[] { image }, "桌面").Count(), 1);
+
+            /* ── ② 文本收藏：类型 / 标题 / 目标一个都不许变。 ── */
+            var url = new QEntry
+            {
+                Key = "wp",
+                Value = "https://example.com/a",
+                Comment = "官网",
+                Enabled = true,
+            };
+            QbarResult? urlHit = QbarProviders.MatchPinned(new[] { url }, "wp").FirstOrDefault();
+            CheckEqual("固定项匹配：文本收藏·网址类型不变", urlHit?.Kind, QbarKind.Web);
+            CheckEqual("固定项匹配：文本收藏·网址标题不变", urlHit?.Title, "官网");
+            CheckEqual("固定项匹配：文本收藏·网址目标不变", urlHit?.Payload, "https://example.com/a");
+            CheckEqual("固定项匹配：文本收藏·网址副标题不变", urlHit?.Subtitle, "https://example.com/a");
+
+            string realFile = Path.Combine(dir, "note.txt");
+            File.WriteAllText(realFile, "selftest");
+            var file = new QEntry
+            {
+                Key = "note",
+                Value = realFile,
+                Comment = "",
+                Enabled = true,
+            };
+            QbarResult? fileHit = QbarProviders.MatchPinned(new[] { file }, "note").FirstOrDefault();
+            CheckEqual("固定项匹配：文本收藏·文件类型不变", fileHit?.Kind, QbarKind.File);
+            CheckEqual("固定项匹配：文本收藏·文件标题退化为关键字", fileHit?.Title, "note");
+            CheckEqual("固定项匹配：文本收藏·文件目标不变", fileHit?.Payload, realFile);
+
+            /* 带引号的路径：兜底那条的 Trim('"') 必须保留（换成 Target 之后也不许丢）。 */
+            var quoted = new QEntry
+            {
+                Key = "app",
+                Value = "\"D:\\不存在的目录\\app.exe\"",
+                Comment = "",
+                Enabled = true,
+            };
+            QbarResult? quotedHit = QbarProviders.MatchPinned(new[] { quoted }, "app").FirstOrDefault();
+            CheckEqual("固定项匹配：文本收藏·兜底走 Run", quotedHit?.Kind, QbarKind.Run);
+            CheckEqual("固定项匹配：带引号的路径去掉引号后交出去",
+                quotedHit?.Payload, "D:\\不存在的目录\\app.exe");
+            CheckEqual("固定项匹配：副标题保留原样（含引号）",
+                quotedHit?.Subtitle, "\"D:\\不存在的目录\\app.exe\"");
+
+            /* 停用的条目不产出结果（既有行为，顺手钉住）。 */
+            var disabled = new QEntry { Key = "off", Value = "https://example.com/off", Enabled = false };
+            CheckEqual("固定项匹配：停止显示的条目不产出结果",
+                QbarProviders.MatchPinned(new[] { disabled }, "off").Count(), 0);
+
+            /* ── ③ blob 被手删：不许产出"目标为空"的结果。 ── */
+            File.Delete(blob);
+            List<QbarResult> gone = QbarProviders.MatchPinned(new[] { image }, "截图").ToList();
+            Check("固定项匹配：图片文件被删后不产出空目标结果",
+                gone.All(r => r.Payload.Length > 0),
+                gone.Count == 0 ? "(没有结果)" : gone[0].Payload);
+
+            /* 富文本走同一条路：落盘 → 命中 → 目标是 blob。 */
+            string rtfName = FavoriteStore.SaveRichText(@"{\rtf1\ansi selftest}");
+            var rich = new QEntry
+            {
+                Key = "模板",
+                Value = "",
+                Comment = "",
+                Kind = FavoriteKinds.Rich,
+                RichRef = rtfName,
+                Enabled = true,
+            };
+            QbarResult? richHit = QbarProviders.MatchPinned(new[] { rich }, "模板").FirstOrDefault();
+            Check("固定项匹配：富文本收藏的目标是解析出的绝对路径",
+                richHit != null && string.Equals(richHit.Payload,
+                    Path.Combine(dir, rtfName), StringComparison.OrdinalIgnoreCase),
+                richHit?.Payload ?? "(没有结果)");
+        }
+        finally
+        {
+            FavoriteStore.DirOverride = null;
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
 }
