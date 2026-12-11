@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using InputPlus.Core;
 using InputPlus.Core.Bar;
 using InputPlus.Core.Settings;
@@ -25,6 +26,16 @@ public partial class GridPagesWindow : Window
 
     /// <summary>填充列表期间挡掉 <c>SelectionChanged</c>（否则每次重建都会触发一次"选页"）。</summary>
     private bool _filling;
+
+    /// <summary>
+    /// 正在把配置里的布局值填进五个数字框。
+    ///
+    /// 必须挡住"填充"触发的提交：<see cref="TextBox.LostFocus"/> 会在焦点转移时
+    /// 无条件触发，填值那一刻光标还没进来 —— 不挡的话，打开窗口选一页就等于
+    /// 把那一页的布局重写一遍（值虽然相同，但会多一次落盘 + 一次 RefreshBar，
+    /// 用户看到的是"刚打开设置，横条闪了一下"）。
+    /// </summary>
+    private bool _fillingLayout;
 
     public GridPagesWindow(AppHost host) : this(host, null)
     {
@@ -110,6 +121,7 @@ public partial class GridPagesWindow : Window
         /* 绑定那边的页下拉跟着页列表走：删掉一页之后，下拉里不能还留着一个
          * 已经不存在的页名 —— 选中它再点"添加"会造出一条永远命中不了的规则。 */
         ReloadBindPages();
+        LoadLayout();
     }
 
     private string? SelectedPageName()
@@ -126,6 +138,140 @@ public partial class GridPagesWindow : Window
          * 比"点重命名之后弹一个输入框"少一步，也不会出现两个输入框
          * （用户不知道该改哪个）—— 主窗口里改热键名用的是同一套做法。 */
         NameBox.Text = name;
+        LoadLayout();
+    }
+
+    // ── 布局（T03）──
+
+    /// <summary>
+    /// 把当前页的五个布局字段填进数字框。没有选中页时清空并禁用 ——
+    /// 留着上一页的数字会让人以为"改的是这一页"。
+    /// </summary>
+    private void LoadLayout()
+    {
+        GridPage? page = GridPageResolver.Find(_bar, SelectedPageName());
+
+        _fillingLayout = true;
+        try
+        {
+            ColsBox.Text = Text(page?.Cols);
+            RowsBox.Text = Text(page?.Rows);
+            CellSizeBox.Text = Text(page?.CellSize);
+            GapBox.Text = Text(page?.Gap);
+            CornerBox.Text = Text(page?.Corner);
+
+            bool enabled = page != null;
+            ColsBox.IsEnabled = enabled;
+            RowsBox.IsEnabled = enabled;
+            CellSizeBox.IsEnabled = enabled;
+            GapBox.IsEnabled = enabled;
+            CornerBox.IsEnabled = enabled;
+            PreviewButton.IsEnabled = enabled;
+        }
+        finally
+        {
+            _fillingLayout = false;
+        }
+
+        LayoutMessage.Text = page == null
+            ? BarStrings.GridPagesNoSelection
+            : string.Format(BarStrings.GridLayoutCurrentFormat, page.Name);
+    }
+
+    /// <summary>0 显示成空串：让"没设过"看起来就是没设过，而不是一个 0 要用户去猜。</summary>
+    private static string Text(int? value)
+        => value is > 0 ? value.Value.ToString() : "";
+
+    /// <summary>空串 / 0 / 非法 → 0（= 今天的行为）。负数按 0。</summary>
+    private static int Parse(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return 0;
+        return int.TryParse(text.Trim(), out int value) && value > 0 ? value : 0;
+    }
+
+    private void OnLayoutLostFocus(object sender, RoutedEventArgs e) => CommitLayout();
+
+    /// <summary>回车等于"这一格改完了"（不然要先去点别的控件才落盘，很像没生效）。</summary>
+    private void OnLayoutKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        CommitLayout();
+    }
+
+    /// <summary>
+    /// 把五个数字框写回当前页。
+    ///
+    /// ## 为什么是 LostFocus / 回车，而不是 <c>ValueChanged</c>
+    ///
+    /// 这个窗口保存走**活配置**（<see cref="Persist"/> → <c>SettingsStore.RequestSave</c>，
+    /// 没有 <c>_draft</c>、没有取消回滚）。数字框如果每敲一个字符就写一次，
+    /// 用户输 "12" 的过程中会先落一次 "1" —— 防抖只能把磁盘写合并，配置本身
+    /// 已经被改过两次了（预览跟着闪两次）。
+    ///
+    /// 所以这里只在"这一格编辑结束"（失焦 / 回车）时提交一次。
+    /// 整个窗口改成 <c>_draft</c> 是另一件事（那要把页/绑定/默认页三块一起改），
+    /// 本包不做。
+    /// </summary>
+    private void CommitLayout()
+    {
+        if (_fillingLayout) return;
+
+        GridPage? page = GridPageResolver.Find(_bar, SelectedPageName());
+        if (page == null) return;
+
+        int cols = Parse(ColsBox.Text);
+        int rows = Parse(RowsBox.Text);
+        int cell = Parse(CellSizeBox.Text);
+        int gap = Parse(GapBox.Text);
+        int corner = Parse(CornerBox.Text);
+
+        if (page.Cols == cols && page.Rows == rows && page.CellSize == cell
+            && page.Gap == gap && page.Corner == corner)
+        {
+            return;
+        }
+
+        page.Cols = cols;
+        page.Rows = rows;
+        page.CellSize = cell;
+        page.Gap = gap;
+        page.Corner = corner;
+
+        /* 夹一次再回填：用户填 99 列时输入框要当场变成 12，而不是"存了 99，
+         * 预览却是 12" —— 那种不一致只能靠肉眼发现。 */
+        page.SanitizeLayout();
+
+        _fillingLayout = true;
+        try
+        {
+            ColsBox.Text = Text(page.Cols);
+            RowsBox.Text = Text(page.Rows);
+            CellSizeBox.Text = Text(page.CellSize);
+            GapBox.Text = Text(page.Gap);
+            CornerBox.Text = Text(page.Corner);
+        }
+        finally
+        {
+            _fillingLayout = false;
+        }
+
+        Persist();
+        LayoutMessage.Text = string.Format(BarStrings.GridLayoutSavedFormat, page.Name);
+    }
+
+    /// <summary>
+    /// 「预览」：先提交（不然预览的是上一次的值），再开**同一扇网格页**。
+    /// 不另画一遍 —— 理由见 <c>AppHost.ShowGridPagePreview</c> 的注释。
+    /// </summary>
+    private void OnPreview(object sender, RoutedEventArgs e)
+    {
+        CommitLayout();
+
+        GridPage? page = GridPageResolver.Find(_bar, SelectedPageName());
+        if (page == null) { LayoutMessage.Text = BarStrings.GridPagesNoSelection; return; }
+
+        _host.ShowGridPagePreview(page.Name);
     }
 
     private void OnAddPage(object sender, RoutedEventArgs e)
@@ -322,7 +468,15 @@ public partial class GridPagesWindow : Window
         int pages = PageList.Items.Count;
         int rules = RuleList.Items.Count;
         string first = PageList.Items.Count > 0 && PageList.Items[0] is PageRow row ? row.Label : "(无)";
+
+        GridPage? page = GridPageResolver.Find(_bar, SelectedPageName());
+        string layout = page == null
+            ? "布局=(没选页)"
+            : "布局=列" + page.Cols + " 行" + page.Rows + " 格高" + page.CellSize
+              + " 间距" + page.Gap + " 圆角" + page.Corner
+              + "（0 = 跟今天一样）";
+
         return "页=" + pages + " 条（首行「" + first + "」）/ 绑定=" + rules + " 条"
-               + " / 默认「" + (_bar.GridDefault ?? "") + "」";
+               + " / 默认「" + (_bar.GridDefault ?? "") + "」 / " + layout;
     }
 }

@@ -55,6 +55,12 @@ public partial class BarGridWindow : Window
     /// <summary>抑制位是否已 acquire。<c>Show()</c> 抛异常时靠它判断"要不要释放"（设计 §3.7 第 3 条）。</summary>
     private bool _holdTaken;
 
+    /// <summary>
+    /// 这一次是**怎么被打开的**。决定三件事：要不要 acquire 横条抑制位、
+    /// 定位贴横条还是贴鼠标、默认落在哪一屏（见 <see cref="GridLaunch"/>）。
+    /// </summary>
+    private readonly GridLaunch _launch;
+
     /// <summary>当前页签。<c>PanelTab</c> 定义在 Panel partial 里（它才是主体）。</summary>
     private PanelTab _tab = PanelTab.All;
 
@@ -74,10 +80,21 @@ public partial class BarGridWindow : Window
     private double _gripHeight;
 
     public BarGridWindow(AppHost host, string text, BarSettings? displayBar = null)
+        : this(host, text, displayBar, GridLaunch.FromBar)
+    {
+    }
+
+    /// <param name="launch">
+    /// 这一次怎么被打开的。**默认是从横条**（<c>≡</c>）—— 老调用点一个字都不用改，
+    /// 行为逐字节不变；独立弹层与设置页的预览显式传 <see cref="GridLaunch.AtCursor"/> /
+    /// <see cref="GridLaunch.ForPage"/>。
+    /// </param>
+    internal BarGridWindow(AppHost host, string text, BarSettings? displayBar, GridLaunch launch)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _text = text ?? "";
         _bar = displayBar ?? host.Settings.Bar ?? new BarSettings();
+        _launch = launch ?? GridLaunch.FromBar;
 
         InitializeComponent();
 
@@ -90,6 +107,9 @@ public partial class BarGridWindow : Window
 
         BuildPanel();
         InitPages();
+        /* 列数要在建源之后重算一次：按行数反推列数（<see cref="GridPage.Rows"/>）
+         * 要读这一页到底有几条，而 ApplyPanelSize 跑的时候 _source 还是空的。 */
+        RecalculateMetrics();
         BuildRows();
         ResolveInitialTab();
         ApplyFilter();
@@ -100,7 +120,11 @@ public partial class BarGridWindow : Window
          * 一消失用户就会觉得这个窗是凭空冒出来的。
          *
          * 只在**窗口这一侧** acquire 一次（设计 §3.7）：BarService.OnGridRequested 里那一对
-         * HoldOpen 已经删掉。计数式抑制位让"多 acquire 一次"从"看不出来"变成"看得见"。 */
+         * HoldOpen 已经删掉。计数式抑制位让"多 acquire 一次"从"看不出来"变成"看得见"。
+         *
+         * ⚠ T03：**独立弹层不 acquire**。横条根本没开的时候去 acquire，计数会停在 1，
+         * 用户下一次弹出横条它就再也不收起了（而且现场没有任何异常可看）。 */
+        if (_launch.Standalone) return;
         _host.Bar?.HoldBarOpen(true);
         _holdTaken = true;
     }
@@ -143,47 +167,104 @@ public partial class BarGridWindow : Window
         Width = width;
         Height = height;
 
-        _columns = Math.Max(1, ColumnsForWidth(width));
+        /* 列数统一由 <see cref="RecalculateMetrics"/> 结算（T03）。
+         * 此刻 Body 还没量过、_source 还是空的，所以这一步只给出"按宽度算"的初值；
+         * 构造流程里建完源之后还会再算一次。 */
+        RecalculateMetrics();
     }
 
-    /// <summary>定位：默认贴横条下方；下方放不下翻到上方；夹进当前显示器工作区（P1-2）。</summary>
+    /// <summary>定位：从横条打开就贴横条下方；独立弹层贴鼠标；都取不到就居中（**绝不留 NaN**）。</summary>
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        TryPositionUnderBar();
+        PlaceWindow();
     }
 
-    private void TryPositionUnderBar()
+    /// <summary>
+    /// 决定窗口出现在哪儿。三条路，优先级从硬到软：
+    ///
+    /// <list type="number">
+    ///   <item>调用方已经给了 Left/Top（出图取证把窗口摆到屏幕外）→ 一个字都不改；</item>
+    ///   <item>从横条打开且拿得到横条矩形 → 贴它下方，下方放不下翻到上方；</item>
+    ///   <item>否则（独立弹层 / 横条还没建出来）→ **贴鼠标**，夹进工作区。</item>
+    /// </list>
+    ///
+    /// ⚠ 第 ③ 条以前是 <c>return</c>：横条没弹过时 <c>SurfaceHandle</c> 是 Zero，
+    /// 于是窗口停在 <c>Left/Top = NaN</c>，由系统"随便找个地方"摆 ——
+    /// 用户看到的是"网格页弹在了另一块屏的角落"。T03 把它补成贴鼠标。
+    /// </summary>
+    private void PlaceWindow()
     {
         try
         {
             /* 调用方指定了位置（出图取证把窗口摆到屏幕外）就别改 ——
              * Left/Top 没设过时是 NaN，那才是"请你自己找地方"的信号。 */
             if (!double.IsNaN(Left) && !double.IsNaN(Top)) return;
-            if (!_host.Bar.TryGetSurfaceRect(out NativeMethods.RECT rect)) return;
 
             double dpi = 1.0;
             PresentationSource? source = PresentationSource.FromVisual(this);
             if (source?.CompositionTarget != null) dpi = source.CompositionTarget.TransformFromDevice.M11;
             if (dpi <= 0) dpi = 1.0;
 
-            double barLeft = rect.Left / dpi;
-            double barTop = rect.Top / dpi;
-            double barBottom = rect.Bottom / dpi;
-
             Rect area = SystemParameters.WorkArea;
-            double x = Math.Clamp(barLeft, area.Left + 8, Math.Max(area.Left + 8, area.Right - Width - 8));
-            double y = barBottom + 6;
-            if (y + Height > area.Bottom - 8) y = barTop - Height - 6;
-            if (y < area.Top + 8) y = Math.Max(area.Top + 8, area.Bottom - Height - 8);
 
-            Left = x;
-            Top = y;
+            if (!_launch.Standalone && _host.Bar.TryGetSurfaceRect(out NativeMethods.RECT rect))
+            {
+                double barLeft = rect.Left / dpi;
+                double barTop = rect.Top / dpi;
+                double barBottom = rect.Bottom / dpi;
+
+                double x = Math.Clamp(barLeft, area.Left + 8, Math.Max(area.Left + 8, area.Right - Width - 8));
+                double y = barBottom + 6;
+                if (y + Height > area.Bottom - 8) y = barTop - Height - 6;
+                if (y < area.Top + 8) y = Math.Max(area.Top + 8, area.Bottom - Height - 8);
+
+                Left = x;
+                Top = y;
+                return;
+            }
+
+            PlaceAtCursor(area, dpi);
         }
         catch (Exception ex)
         {
             CoreLog.Swallow(ex, "面板定位");
         }
+    }
+
+    /// <summary>
+    /// 贴鼠标：把窗口的左上角放在指针右下方一点点，然后夹进工作区。
+    ///
+    /// 为什么不是"以指针为中心"：网格页是**要接着操作**的东西（点格子），
+    /// 居中的话指针正好压在一颗格子上，用户松手就可能误触发。放右下角则
+    /// 指针停在标题/空白处，第一下点击是"我要选那一格"。
+    /// </summary>
+    private void PlaceAtCursor(Rect area, double dpi)
+    {
+        int x = 0, y = 0;
+        bool got = false;
+        try { got = NativeMethods.GetCursorPos(out NativeMethods.POINT pt); x = pt.X; y = pt.Y; }
+        catch (Exception ex) { CoreLog.Swallow(ex, "读鼠标位置"); }
+
+        if (!got)
+        {
+            /* 连鼠标位置都读不到（会话切换 / 安全桌面）：摆在工作区正中。
+             * 这一档存在的唯一理由是"绝不把 Left/Top 留在 NaN"。 */
+            Left = area.Left + Math.Max(8, (area.Width - Width) / 2);
+            Top = area.Top + Math.Max(8, (area.Height - Height) / 2);
+            return;
+        }
+
+        double px = x / dpi;
+        double py = y / dpi;
+
+        double left = px + 12;
+        double top = py + 12;
+        if (left + Width > area.Right - 8) left = px - Width - 12;
+        if (top + Height > area.Bottom - 8) top = py - Height - 12;
+
+        Left = Math.Clamp(left, area.Left + 8, Math.Max(area.Left + 8, area.Right - Width - 8));
+        Top = Math.Clamp(top, area.Top + 8, Math.Max(area.Top + 8, area.Bottom - Height - 8));
     }
 
     /// <summary>窗口宽度的第一次落地（构造期 Body 还没量过，按窗口宽反推）。</summary>
@@ -195,14 +276,18 @@ public partial class BarGridWindow : Window
 
     private void UpdateColumns()
     {
-        double width = Body.ActualWidth > 0
-            ? Body.ActualWidth - BarTokens.Panel.ScrollGutter
-            : Width - BarTokens.Panel.Padding * 2 - 2 - BarTokens.Panel.ScrollGutter;
+        GridPageMetrics before = _metrics;
+        RecalculateMetrics();
 
-        int columns = Math.Max(1, PanelChunker.ColumnsFor(width));
-        if (columns == _columns) return;
+        /* 只有列数变了才重切行 —— 但格高 / 间距变了也得重建行对象，
+         * 因为它们被写进了 <see cref="PanelRowBlock"/>（模板绑的是行上的值）。
+         * 三样一起比，比"只比列数"安全：少比一个就是"拖一下格子高没反应"。 */
+        bool changed = before.Columns != _metrics.Columns
+                       || before.CellHeight != _metrics.CellHeight
+                       || before.Gap != _metrics.Gap
+                       || before.Corner != _metrics.Corner;
+        if (!changed) return;
 
-        _columns = columns;
         Rechunk();
     }
 
@@ -221,6 +306,10 @@ public partial class BarGridWindow : Window
         PanelTab tab;
         if (string.Equals(forced, "grid", StringComparison.OrdinalIgnoreCase)) tab = PanelTab.All;
         else if (string.Equals(forced, "pages", StringComparison.OrdinalIgnoreCase)) tab = PanelTab.Pages;
+        /* 独立弹层（动作 / 预览）默认落在**格子**那一屏：它是"一屏格子按页摆"的
+         * 那个功能本身，落到竖列表上会让人以为"网格页就是一张清单"。
+         * 老路径（从横条打开）保持"建过页就先看我的页"。 */
+        else if (_launch.Standalone) tab = PanelTab.All;
         else tab = _hasPages ? PanelTab.Pages : PanelTab.All;
 
         _panelReady = true;
@@ -238,7 +327,7 @@ public partial class BarGridWindow : Window
          * 不会多出一个只有一个选项的控件（PRD §5.2）。 */
         TabStrip.Visibility = _hasPages ? Visibility.Visible : Visibility.Collapsed;
 
-        PillHost.Visibility = pages ? Visibility.Collapsed : Visibility.Visible;
+        PillHost.Visibility = pages || _launch.Standalone ? Visibility.Collapsed : Visibility.Visible;
         PageBar.Visibility = pages ? Visibility.Visible : Visibility.Collapsed;
         BlockList.Visibility = pages ? Visibility.Collapsed : Visibility.Visible;
         ItemList.Visibility = pages ? Visibility.Visible : Visibility.Collapsed;

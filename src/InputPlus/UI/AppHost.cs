@@ -494,6 +494,9 @@ public sealed partial class AppHost : IDisposable
         Context.QbarDictionaryRequested += word =>
             _dispatcher.BeginInvoke(() => ShowQbarDictionary(word));
         Context.MathBoardRequested += () => _dispatcher.BeginInvoke(() => ShowMathBoard());
+        /* 「网格页」动作（T03）：**不经过横条**直接开窗。这一条是"网格页能脱离横条
+         * 存在"的全部实现 —— 入口、定位、hold 计数三件事都在 ShowGridPage 里。 */
+        Context.ShowGridPageRequested += () => _dispatcher.BeginInvoke(() => ShowGridPage());
         Context.SettingsRequested += () => _dispatcher.BeginInvoke(() => ShowMainWindow());
         Context.HelpRequested += () => _dispatcher.BeginInvoke(() => ShowMainWindow("help"));
         Context.ClipboardHistoryRequested += () => _dispatcher.BeginInvoke(() => ShowClipboardHistory());

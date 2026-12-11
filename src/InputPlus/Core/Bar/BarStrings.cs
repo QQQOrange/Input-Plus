@@ -492,6 +492,57 @@ public static class BarStrings
     /// <summary>管理器：绑定失败（应用名为空 / 没选页）的提示。</summary>
     public const string GridPagesAppNeedApp = "先写一个进程名";
 
+    // ── 网格页的布局（T03）──
+
+    /// <summary>布局分组的标题。</summary>
+    public const string GridLayoutTitle = "布局";
+
+    /// <summary>布局分组的说明（把"0 是什么意思"一次说清，省得五个框各解释一遍）。</summary>
+    public const string GridLayoutTip =
+        "全填 0 = 跟今天一样：每行几格按窗口宽度自己算、格子 32 高、间距 4、圆角跟主题。想固定成几行几列再填数字。";
+
+    /// <summary>每行格数。</summary>
+    public const string GridLayoutCols = "每行格数";
+
+    /// <summary>每行格数的说明。</summary>
+    public const string GridLayoutColsHint = "一行摆几颗（1~12）。0 = 按窗口宽度自己算。";
+
+    /// <summary>行数。</summary>
+    public const string GridLayoutRows = "行数";
+
+    /// <summary>行数的说明。</summary>
+    public const string GridLayoutRowsHint = "我要几行，每行几颗你自己算（1~12）。只在「每行格数」是 0 时生效。";
+
+    /// <summary>格子高。</summary>
+    public const string GridLayoutCell = "格子高";
+
+    /// <summary>格子高的说明。</summary>
+    public const string GridLayoutCellHint = "格子的高度（也算「一格至少多宽」）。0 = 32。";
+
+    /// <summary>间距。</summary>
+    public const string GridLayoutGap = "间距";
+
+    /// <summary>间距的说明。</summary>
+    public const string GridLayoutGapHint = "格子之间的距离（横竖同值）。0 = 4。";
+
+    /// <summary>圆角。</summary>
+    public const string GridLayoutCorner = "圆角";
+
+    /// <summary>圆角的说明。</summary>
+    public const string GridLayoutCornerHint = "格子的圆角半径。0 = 跟主题走。";
+
+    /// <summary>预览按钮。</summary>
+    public const string GridLayoutPreview = "预览";
+
+    /// <summary>预览按钮的说明（强调"就是真窗口"，不是画一张图）。</summary>
+    public const string GridLayoutPreviewTip = "按现在的数字弹一次真窗口 —— 看到的就是以后弹出来的样子。";
+
+    /// <summary>布局正在编辑哪一页。</summary>
+    public const string GridLayoutCurrentFormat = "正在改「{0}」的布局。改完点一下别处（或按回车）就生效。";
+
+    /// <summary>布局已保存。</summary>
+    public const string GridLayoutSavedFormat = "「{0}」的布局已保存";
+
     // ── 「更多引擎」面板（v1.8.16，Quick Achieve 式图标平铺）──
 
     /* 这一组是面板重做之后**新增的全部可见文案**。写法照本文件的老规矩：

@@ -497,6 +497,11 @@ public sealed class BarSettings
             page.Items ??= new List<string>();
             if (page.Name.Length == 0) { GridPages.RemoveAt(i); continue; }
 
+            /* 布局五字段（T03）：手改 json 能塞进负数 / int.MaxValue。
+             * 夹而不是丢 —— 用户可能只是某一次编辑被写坏了，留一个能用的值
+             * 比"整页布局突然回到默认"好查。0 一律保持 0（= 今天的行为）。 */
+            page.SanitizeLayout();
+
             bool duplicate = false;
             for (int j = 0; j < i; j++)
             {

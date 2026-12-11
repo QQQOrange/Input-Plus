@@ -127,8 +127,17 @@
              格子与筛选结果无关，就该复用 —— CellRowHost 自带进程级格子池，
              稳态下新建 0 颗，只换 Cell 属性。行高也改由令牌固定
              （BarTokens.Row.Height），不必量内容。 -->
+        <!-- 一行格子。列数由列宽算出来（PanelChunker.ColumnsFor / GridPageLayout），
+             绑在 ColumnCount 上 —— 窗口被拖宽之后这一行会自动变 5 列。
+
+             格高 / 间距 / 圆角（T03）也绑在行上：0 = 令牌默认，与网格页那五个
+             布局字段的 0 是同一个意思（见 GridPage 的注释）。 -->
         <DataTemplate DataType="{x:Type local:PanelRowBlock}">
-            <controls:CellRowHost Cells="{Binding Cells}" Columns="{Binding ColumnCount}" />
+            <controls:CellRowHost Cells="{Binding Cells}"
+                                  Columns="{Binding ColumnCount}"
+                                  CellHeight="{Binding CellHeight}"
+                                  CellGap="{Binding CellGap}"
+                                  CellCorner="{Binding CellCorner}" />
         </DataTemplate>
 
         <!-- 0 命中占位（P0-3：不是空白板子）。 -->

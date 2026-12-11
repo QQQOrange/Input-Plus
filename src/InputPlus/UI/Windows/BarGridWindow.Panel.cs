@@ -57,6 +57,42 @@ public partial class BarGridWindow
     /// <summary>当前一行放几颗。由 body 宽算出，窗口变宽时重切行。</summary>
     private int _columns = 1;
 
+    /// <summary>
+    /// 这一屏的布局结算（列数 / 格高 / 间距 / 圆角）。**唯一来源**是
+    /// <see cref="GridPageLayout.Measure"/> —— 窗口里不许再算第二遍，
+    /// 否则"预览 4 列、真弹出来 3 列"这种偏差会永远存在。
+    /// </summary>
+    private GridPageMetrics _metrics;
+
+    /// <summary>
+    /// 独立弹层看的"这一页的清单"：有页就是那一页，没页就退回横条那份
+    /// （老用户没建过页，独立弹层至少该显示"我横条上有什么"）。
+    /// </summary>
+    private IReadOnlyList<string>? LauncherItems => _page != null ? _page.Items : Bar.Items;
+
+    /// <summary>布局参数只对独立弹层生效；从横条打开的那条路保持五字段全 0。</summary>
+    private GridPage? LayoutPage => _launch.Standalone ? _page : null;
+
+    /// <summary>重新结算列数 / 格高 / 间距（<see cref="GridPageLayout"/> 是唯一算式）。</summary>
+    private void RecalculateMetrics()
+    {
+        double width = Body.ActualWidth > 0
+            ? Body.ActualWidth - BarTokens.Panel.ScrollGutter
+            : Width - BarTokens.Panel.Padding * 2 - 2 - BarTokens.Panel.ScrollGutter;
+
+        GridPage? page = LayoutPage;
+        _metrics = GridPageLayout.Measure(
+            _source.Count,
+            width,
+            page?.Cols ?? 0,
+            page?.Rows ?? 0,
+            page?.CellSize ?? 0,
+            page?.Gap ?? 0,
+            page?.Corner ?? 0);
+
+        _columns = Math.Max(1, _metrics.Columns);
+    }
+
     /// <summary>780 条（3 个动作 + 777），开窗建一次。</summary>
     private readonly List<PanelCell> _source = new();
 
@@ -114,21 +150,53 @@ public partial class BarGridWindow
         _byName.Clear();
 
         bool hasText = HasText;
+
+        /* 独立弹层（T03）：这一屏画的是**这一页**，不是全部引擎 ——
+         * 它就是"网格页"这个功能本身。成员判定按 token（`c:` / `g:`），
+         * 与横条、设置页同一个口径（<see cref="BarEntries.TokenOf"/>）。 */
+        if (_launch.Standalone)
+        {
+            IReadOnlyList<string>? members = LauncherItems;
+            foreach (BarEngineItem item in BarEntries.Resolve(members, Bar))
+            {
+                if (BarCatalog.IsSeparator(item)) continue;
+                AddCell(item, hasText, members);
+            }
+            return;
+        }
+
         foreach (BarEngineItem item in BarEntries.VisibleEngines(Bar))
         {
             if (BarCatalog.IsSeparator(item)) continue;
-
-            BarEngineGroup group = BarGroups.Of(item);
-            /* 判"在不在横条里"必须用 **token**（<c>c:slug</c> / <c>g:xxxx</c>），
-             * 用显示名的话自建引擎永远是"不在"，右键加进去的是一个中文名 ——
-             * 下一次解析找不到它，症状是"我加了，但点上去没反应"。 */
-            var cell = new PanelCell(item, group, Bar.Items != null && Bar.Items.Contains(BarEntries.TokenOf(item)), hasText);
-            _source.Add(cell);
-
-            /* 同名条目在数据表里理论上不该有，但真出现了也不能抛 —— 保第一个，
-             * 「最近使用」按名字找格子时命中的就是最早那条，行为稳定。 */
-            if (!_byName.ContainsKey(cell.Name)) _byName[cell.Name] = cell;
+            AddCell(item, hasText, Bar.Items);
         }
+    }
+
+    /// <summary>建一颗格子并挂进 <see cref="_source"/>（两条建源路径共用的最后一步）。</summary>
+    private void AddCell(BarEngineItem item, bool hasText, IReadOnlyList<string>? members)
+    {
+        BarEngineGroup group = BarGroups.Of(item);
+        /* 判"在不在里面"必须用 **token**（<c>c:slug</c> / <c>g:xxxx</c>），
+         * 用显示名的话自建引擎永远是"不在"，右键加进去的是一个中文名 ——
+         * 下一次解析找不到它，症状是"我加了，但点上去没反应"。 */
+        string token = BarEntries.TokenOf(item);
+        var cell = new PanelCell(item, group, ContainsToken(members, token), hasText);
+        _source.Add(cell);
+
+        /* 同名条目在数据表里理论上不该有，但真出现了也不能抛 —— 保第一个，
+         * 「最近使用」按名字找格子时命中的就是最早那条，行为稳定。 */
+        if (!_byName.ContainsKey(cell.Name)) _byName[cell.Name] = cell;
+    }
+
+    /// <summary>清单里有没有这个 token（null / 空清单 = 没有）。</summary>
+    private static bool ContainsToken(IReadOnlyList<string>? tokens, string token)
+    {
+        if (tokens == null || token.Length == 0) return false;
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            if (string.Equals(tokens[i], token, StringComparison.Ordinal)) return true;
+        }
+        return false;
     }
 
     /// <summary>四颗大类胶囊。<b>动作不是胶囊</b> —— 它是「全部」视图里的一个分组标题（设计 §3.3.3）。</summary>
@@ -302,7 +370,13 @@ public partial class BarGridWindow
     {
         var blocks = new List<PanelBlock>();
 
-        if (query.Length > 0)
+        /* 独立弹层：**只有格子**，没有「最近使用」、没有分类标题 ——
+         * 用户配的是"这一页摆哪几颗"，插一行标题就把他摆的格子挤下去了。 */
+        if (_launch.Standalone)
+        {
+            AddRows(blocks, _view, _columns);
+        }
+        else if (query.Length > 0)
         {
             /* 搜索：平铺命中项，**不发分组标题**（跨类结果插标题会割裂视线）。 */
             AddRows(blocks, _view, _columns);
@@ -365,7 +439,10 @@ public partial class BarGridWindow
         int index = 0;
         foreach (IReadOnlyList<PanelCell> row in PanelChunker.Chunk(cells, columns))
         {
-            blocks.Add(new PanelRowBlock(index, row, columns));
+            /* 格高 / 间距 / 圆角**跟着行走**：模板绑的是行上的值，
+             * 而一格一格的视觉对象是 <see cref="CellRowHost"/> 按这三个数量的。 */
+            blocks.Add(new PanelRowBlock(index, row, columns,
+                                         _metrics.CellHeight, _metrics.Gap, _metrics.Corner));
             index++;
         }
     }
@@ -533,7 +610,10 @@ public partial class BarGridWindow
     {
         try
         {
-            List<string>? items = Bar.Items;
+            /* 改哪一份清单：独立弹层改的是**这一页**（它画的就是这一页），
+             * 从横条打开的那一屏改的是横条。两套内容互不影响 ——
+             * 在网格页里移掉一颗，横条不该跟着变。 */
+            List<string>? items = _launch.Standalone ? _page?.Items : Bar.Items;
             if (items == null) return;
 
             /* 加减的都是 **token**（内置 = 名字、自建 = c:slug、直达 = g:xxxx）。
@@ -554,6 +634,7 @@ public partial class BarGridWindow
             /* 只落盘、**不 RefreshBar**：RefreshBar 会把横条 Hide 掉，
              * 而面板开着的时候横条必须一直在。 */
             SettingsStore.RequestSave(_host.Settings);
+            RefreshPanelMembership();
             RefreshMembership();
         }
         catch (Exception ex)
@@ -563,13 +644,16 @@ public partial class BarGridWindow
         }
     }
 
-    /// <summary>面板的"在横条里"只看 <see cref="BarSettings.Items"/>（页签那份在 Pages partial 里管）。</summary>
+    /// <summary>
+    /// 面板的"在不在里面"：横条那一屏看 <see cref="BarSettings.Items"/>，
+    /// 独立弹层看**这一页**（页签那份由 Pages partial 管）。
+    /// </summary>
     private void RefreshPanelMembership()
     {
-        List<string>? items = Bar.Items;
+        IReadOnlyList<string>? items = _launch.Standalone ? LauncherItems : Bar.Items;
         foreach (PanelCell cell in _source)
         {
-            cell.InBar = items != null && items.Contains(cell.Token);
+            cell.InBar = ContainsToken(items, cell.Token);
         }
     }
 
@@ -669,6 +753,7 @@ public partial class BarGridWindow
         }
 
         return "页签=" + tab
+               + (_launch.Standalone ? " / 独立弹层" : "")
                + " / 大类=" + group
                + (query.Length > 0 ? " / 搜索「" + query + "」" : "")
                + " / 命中 " + _view.Count
@@ -676,6 +761,8 @@ public partial class BarGridWindow
                + " / 已建容器 " + RealizedContainers()
                + " / 视口 " + ViewportInfo()
                + " / 列 " + _columns
+               + " / 格 " + Math.Round(_metrics.CellWidth) + "×" + Math.Round(_metrics.CellHeight)
+               + " 间距 " + _metrics.Gap + " 圆角 " + _metrics.Corner
                + " / 图标待解 " + _pump.Pending
                + " / " + DescribePages();
     }
@@ -909,11 +996,20 @@ internal sealed class PanelRowBlock : PanelBlock
     internal static void ResetCreated() => Volatile.Write(ref _created, 0);
 
     internal PanelRowBlock(int index, IReadOnlyList<PanelCell> cells, int columns)
+        : this(index, cells, columns, 0, 0, 0)
+    {
+    }
+
+    internal PanelRowBlock(int index, IReadOnlyList<PanelCell> cells, int columns,
+                           double cellHeight, double cellGap, double cellCorner)
     {
         Interlocked.Increment(ref _created);
         Index = index;
         Cells = cells ?? Array.Empty<PanelCell>();
         ColumnCount = columns > 0 ? columns : 1;
+        CellHeight = cellHeight > 0 ? cellHeight : 0;
+        CellGap = cellGap > 0 ? cellGap : 0;
+        CellCorner = cellCorner > 0 ? cellCorner : 0;
     }
 
     /// <summary>行号（从 0 起，只用于排查问题与将来的键盘导航）。</summary>
@@ -923,6 +1019,15 @@ internal sealed class PanelRowBlock : PanelBlock
 
     /// <summary>这一行分几列。窗口拖宽之后同一批数据会重切成不同的列数。</summary>
     public int ColumnCount { get; }
+
+    /// <summary>格高；<c>0</c> = <see cref="BarTokens.Cell.Height"/>（模板那边按 0 判默认）。</summary>
+    public double CellHeight { get; }
+
+    /// <summary>格子间距；<c>0</c> = <see cref="BarTokens.Cell.Gap"/>。</summary>
+    public double CellGap { get; }
+
+    /// <summary>圆角；<c>0</c> = 主题的 <c>Radius.Cell</c>。</summary>
+    public double CellCorner { get; }
 }
 
 /// <summary>0 命中占位。两行字：找的是什么 + 下一步怎么办。</summary>

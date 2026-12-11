@@ -66,9 +66,13 @@ public partial class BarGridWindow
         }
 
         string app = BarAppRules.CurrentAppName();
-        _page = GridPageResolver.Resolve(Bar, app);
 
-        GridAppRule? rule = app.Length > 0 && Bar.GridPerApp is { Count: > 0 }
+        /* 调用方指定了页（设置页的「预览」）就**只认那一页**：
+         * 预览的是"我刚调好的这一页"，被按应用绑定顶掉就成了预览另一个东西。 */
+        GridPage? wanted = GridPageResolver.Find(Bar, _launch.Page);
+        _page = wanted ?? GridPageResolver.Resolve(Bar, app);
+
+        GridAppRule? rule = wanted == null && app.Length > 0 && Bar.GridPerApp is { Count: > 0 }
             ? AppPattern.Choose(Bar.GridPerApp, r => r.App, BarAppRules.NormalizeApp(app))
             : null;
 

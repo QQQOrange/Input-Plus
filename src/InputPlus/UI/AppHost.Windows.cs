@@ -384,6 +384,57 @@ public sealed partial class AppHost
     }
 
     /// <summary>
+    /// 独立弹出网格页（动作 <c>gridPage</c>）：**不经过横条、也不要求横条在屏上**。
+    ///
+    /// 与 <see cref="ShowBarGrid"/> 的三点差别，每一点都对应一条曾经卡死它的耦合：
+    /// <list type="number">
+    ///   <item>不传 <c>BarService</c> —— 没有横条就没有"当前那段文字"，用空串；</item>
+    ///   <item>不登记 extra window —— 横条没开着，就没有"点横条外面收起"这回事；</item>
+    ///   <item>窗口自己不 acquire 抑制位（见 <c>BarGridWindow</c> 的构造末尾）——
+    ///         横条没开的时候 acquire 一次，计数会永久停在 1，横条再也不收起。</item>
+    /// </list>
+    /// 定位由窗口自己决定（贴鼠标），见 <c>BarGridWindow.PlaceWindow</c>。
+    /// </summary>
+    public void ShowGridPage()
+    {
+        try
+        {
+            var win = new Windows.BarGridWindow(this, "", null, Windows.GridLaunch.AtCursor);
+            win.Show();
+            win.Activate();
+            CoreLog.Info("网格页（独立）已打开：" + win.DescribePanel());
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("打开网格页失败", ex);
+            Notify(Loc.T("网格页打不开，详情见日志"));
+        }
+    }
+
+    /// <summary>
+    /// 设置页的「预览」：打开同一扇窗，但**只认指定的那一页**。
+    ///
+    /// 为什么复用这扇窗而不是另做一个预览控件：预览要回答的是"真弹出来长什么样"，
+    /// 另画一遍就等于有了第二套渲染路径 —— 两边迟早不一样，而那时候用户看到的是
+    /// "预览里是 4 列，弹出来是 3 列"。
+    /// </summary>
+    /// <param name="page">要看的那一页；null / 空 = 走正常的取值链。</param>
+    internal void ShowGridPagePreview(string? page)
+    {
+        try
+        {
+            var win = new Windows.BarGridWindow(this, "", null, Windows.GridLaunch.ForPage(page));
+            win.Show();
+            win.Activate();
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("预览网格页失败", ex);
+            Notify(Loc.T("预览打不开，详情见日志"));
+        }
+    }
+
+    /// <summary>
     /// 设置改完之后让横条立刻反映出来：关掉就在隐藏；开着但正在显示的话，
     /// 图标尺寸/透明度已经变了，继续显示旧的只会让用户以为没保存。
     /// </summary>

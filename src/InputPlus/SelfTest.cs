@@ -579,6 +579,18 @@ public static partial class SelfTest
         T(nameof(TestBarEngineIconKey), TestBarEngineIconKey);
         T(nameof(TestBarEngineEditorBuilds), TestBarEngineEditorBuilds);
 
+        /* 网格页独立弹层 + 行列/尺寸可配（T03）：
+           ① 五字段全 0 时必须与今天**同一条代码路径**（不传参数调 ColumnsFor，
+              且 1 参 == 3 参逐位比令牌值）；② 10 条 4 列 → 3 行、末行 2 格、
+              不留空洞；③ `Clone()` 把五个新字段一起带过去（兜底路径靠它）；
+              ④ 网格页里能放 c:/g: 且成员判定按 token 而不是显示名；
+              ⑤ 独立弹层不 acquire 横条抑制位 + `gridPage` 动作真在注册表里。 */
+        T(nameof(TestGridPageLayoutClassic), TestGridPageLayoutClassic);
+        T(nameof(TestGridPageLayoutGrid), TestGridPageLayoutGrid);
+        T(nameof(TestGridPageClone), TestGridPageClone);
+        T(nameof(TestGridPageTokens), TestGridPageTokens);
+        T(nameof(TestGridPageLaunch), TestGridPageLaunch);
+
         /* 网格页（v1.8.12）：通配匹配与"按应用选页"的取值链。 */
         T(nameof(TestAppPattern), TestAppPattern);
         T(nameof(TestGridPages), TestGridPages);

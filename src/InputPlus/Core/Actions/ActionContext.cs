@@ -30,6 +30,18 @@ public sealed partial class ActionContext
      * 而"查词"要求把 ol 变成 chip（chip 才能把后面的输入当单词而不是文件名）。 */
     public event Action<string?>? QbarDictionaryRequested;
     public event Action? MathBoardRequested;
+
+    /// <summary>
+    /// 请求弹出「网格页」（独立弹层，不依赖横条）。
+    ///
+    /// 为什么单独一条事件：网格页原来只有一个入口 —— 横条右端那颗 <c>≡</c>
+    /// （<c>SelectionBarWindow.GridRequested</c>）。于是它**没法脱离横条存在**：
+    /// 横条没弹过就没有入口，弹过了又绑着"点外面就收起"的生命周期。
+    /// 现在它同时是一个动作（<c>gridPage</c>），用户能绑到任意按键/手势/层，
+    /// 而"打开它"这件事仍然只由宿主实现（<c>AppHost.ShowGridPage</c>）。
+    /// </summary>
+    public event Action? ShowGridPageRequested;
+
     public event Action? SettingsRequested;
     public event Action? HelpRequested;
     public event Action? ClipboardHistoryRequested;
@@ -64,6 +76,9 @@ public sealed partial class ActionContext
     public void RequestQbarDictionary(string? word = null)
         => QbarDictionaryRequested?.Invoke(word);
     public void RequestMathBoard() => MathBoardRequested?.Invoke();
+
+    /// <summary>请求弹出「网格页」独立弹层（见 <see cref="ShowGridPageRequested"/>）。</summary>
+    public void RequestShowGridPage() => ShowGridPageRequested?.Invoke();
     public void RequestOpenSettings() => SettingsRequested?.Invoke();
 
     /// <summary>请求弹出附加菜单（键位绑定「附加菜单」动作时走这里）。</summary>

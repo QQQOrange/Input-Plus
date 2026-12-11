@@ -170,4 +170,76 @@ public partial class BarCellTile : UserControl
     }
 
     private void OnPressCancel(object sender, MouseEventArgs e) => ClearFeedback();
+
+    /* ── 几何（T03）───────────────────────────────────────────────────────
+     *
+     * 「这一格现在是按哪个几何画的」记在这里，因为 GridPageLayout 的间距 / 格高 /
+     * 圆角是**每颗格子各不相同地复用**的（格子来自进程级池子），而
+     * <c>CellRowHost.ApplyGeometry</c> 每轮量都会把这些值刷一遍。
+     *
+     * 为什么要记：刷值这条路上有两个"设一次就够"的动作 ——
+     * <c>SetResourceReference</c> 和 <c>Height=</c>。每帧无条件重设会不断换掉
+     * 依赖属性的表达式 / 值，量布局期间反复失效是那种"CPU 25%、界面不卡但一直重排"
+     * 的隐性毛病。记下来比"只在 Rent 时设"安全：同一颗格子换数据（同一行复用、
+     * 或者从池子借给另一页）时值会不同，比较一下就重设。
+     */
+
+    /// <summary>已经画上去的格高；<c>-1</c> = 从没动过（还是 XAML 的令牌默认值）。</summary>
+    private double _appliedHeight = -1;
+
+    /// <summary>已经画上去的圆角；<c>-1</c> = 从没动过。</summary>
+    private double _appliedCorner = -1;
+
+    /// <summary>
+    /// 改这一格的圆角；<c>0</c> = **恢复主题里的 <c>Radius.Cell</c>**。
+    ///
+    /// 为什么 0 不能走 <c>ClearValue</c>：XAML 里那个 <c>CornerRadius="{DynamicResource Radius.Cell}"</c>
+    /// 是一个本地值，<c>ClearValue</c> 会把整条抹掉 —— 圆角变成 0（直角），
+    /// 而用户填 0 的本意是"跟今天一样"。所以恢复走 <c>SetResourceReference</c>，
+    /// 与 <see cref="ApplyHover"/> / <see cref="ClearFeedback"/> 是同一套做法。
+    /// </summary>
+    internal void SetCorner(double radius)
+    {
+        double want = radius > 0 ? radius : 0;
+        if (Math.Abs(_appliedCorner - want) < 0.001) return;
+
+        try
+        {
+            if (want <= 0) Hit.SetResourceReference(Border.CornerRadiusProperty, BarTokens.Keys.RadiusCell);
+            else Hit.CornerRadius = new CornerRadius(want);
+            _appliedCorner = want;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "面板格子圆角");
+        }
+    }
+
+    /// <summary>
+    /// 改这一格的高度；<c>0</c> = **恢复主题里的 <c>Bar.Cell.Height</c>**。
+    ///
+    /// 光让 <see cref="Core.Bar.GridPageLayout"/> 把行高算大是不够的：这颗格子的
+    /// <c>Height</c> 在 XAML 里是本地值（<c>{DynamicResource Bar.Cell.Height}</c>），
+    /// 本地值会盖住排布给的高度 —— 症状是"把格高调到 60，行变高了、格子还是 32 高，
+    /// 中间留一道 28px 的空白"。所以高度必须一起改。
+    ///
+    /// 恢复默认同样不能走 <c>ClearValue</c>（会抹成"没有高度"，整行塌成 0），
+    /// 走 <c>SetResourceReference</c>，与 <see cref="SetCorner"/> 同一个理由。
+    /// </summary>
+    internal void SetHeight(double height)
+    {
+        double want = height > 0 ? height : 0;
+        if (Math.Abs(_appliedHeight - want) < 0.001) return;
+
+        try
+        {
+            if (want <= 0) SetResourceReference(FrameworkElement.HeightProperty, BarTokens.Keys.CellHeight);
+            else Height = want;
+            _appliedHeight = want;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "面板格子高度");
+        }
+    }
 }

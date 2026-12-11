@@ -69,6 +69,36 @@ public sealed class CellRowHost : Panel
             typeof(CellRowHost),
             new FrameworkPropertyMetadata(1, FrameworkPropertyMetadataOptions.AffectsMeasure, OnColumnsChanged));
 
+    /// <summary>
+    /// 格高；<c>0</c> = <see cref="BarTokens.Cell.Height"/>。
+    ///
+    /// 为什么默认值也要走"0 = 令牌"这一套而不是直接把 32 写进元数据：
+    /// 网格页的五个布局字段全部以 0 表示"跟今天一样"（见 <see cref="GridPage"/>），
+    /// 这里跟着用同一个哨兵，两边的 0 才指向同一个数。
+    /// </summary>
+    public static readonly DependencyProperty CellHeightProperty =
+        DependencyProperty.Register(
+            nameof(CellHeight),
+            typeof(double),
+            typeof(CellRowHost),
+            new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    /// <summary>格子间距；<c>0</c> = <see cref="BarTokens.Cell.Gap"/>。</summary>
+    public static readonly DependencyProperty CellGapProperty =
+        DependencyProperty.Register(
+            nameof(CellGap),
+            typeof(double),
+            typeof(CellRowHost),
+            new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    /// <summary>圆角；<c>0</c> = 主题里的 <c>Radius.Cell</c>。</summary>
+    public static readonly DependencyProperty CellCornerProperty =
+        DependencyProperty.Register(
+            nameof(CellCorner),
+            typeof(double),
+            typeof(CellRowHost),
+            new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsMeasure));
+
     /// <summary>从 <see cref="Cells"/> 取出来的对象，按位置摊平（避免每次都重新枚举）。</summary>
     private readonly List<object> _items = new();
 
@@ -106,6 +136,27 @@ public sealed class CellRowHost : Panel
         set => SetValue(ColumnsProperty, value);
     }
 
+    /// <summary>见 <see cref="CellHeightProperty"/>。</summary>
+    public double CellHeight
+    {
+        get => (double)GetValue(CellHeightProperty);
+        set => SetValue(CellHeightProperty, value);
+    }
+
+    /// <summary>见 <see cref="CellGapProperty"/>。</summary>
+    public double CellGap
+    {
+        get => (double)GetValue(CellGapProperty);
+        set => SetValue(CellGapProperty, value);
+    }
+
+    /// <summary>见 <see cref="CellCornerProperty"/>。</summary>
+    public double CellCorner
+    {
+        get => (double)GetValue(CellCornerProperty);
+        set => SetValue(CellCornerProperty, value);
+    }
+
     private static void OnCellsChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         if (d is not CellRowHost host) return;
@@ -122,6 +173,15 @@ public sealed class CellRowHost : Panel
 
     /// <summary>列数（下限 1）。</summary>
     private int ColumnCount => Columns > 0 ? Columns : 1;
+
+    /// <summary>格高：0 走令牌。</summary>
+    private double CellHeightValue => CellHeight > 0 ? CellHeight : BarTokens.Cell.Height;
+
+    /// <summary>间距：0 走令牌。</summary>
+    private double CellGapValue => CellGap > 0 ? CellGap : BarTokens.Cell.Gap;
+
+    /// <summary>行高 = 格高 + 间距。<b>只在这一处算</b>（量、排、格子外边距三处共用）。</summary>
+    private double RowHeightValue => CellHeightValue + CellGapValue;
 
     // ── 布局 ──
 
@@ -149,7 +209,7 @@ public sealed class CellRowHost : Panel
         }
 
         double slot = width / columns;
-        double rowHeight = BarTokens.Row.Height;
+        double rowHeight = RowHeightValue;
         foreach (UIElement child in InternalChildren)
         {
             child.Measure(new Size(slot, rowHeight));
@@ -164,7 +224,7 @@ public sealed class CellRowHost : Panel
     {
         int columns = ColumnCount;
         double slot = finalSize.Width / columns;
-        double rowHeight = BarTokens.Row.Height;
+        double rowHeight = RowHeightValue;
 
         for (int i = 0; i < InternalChildren.Count; i++)
         {
@@ -202,6 +262,29 @@ public sealed class CellRowHost : Panel
         while (InternalChildren.Count < count)
         {
             InternalChildren.Add(BarCellPool.Rent());
+        }
+
+        /* 间距 / 圆角**每一轮都刷**，不是只在租的时候设一次：
+         * 格子是从池子里复用的，同一个行元素也可能换一批数据（间距从 4 变 10）。
+         * 只在 Rent 时设的话，症状是"拖了间距滑块，已经显示着的那几行没变"。 */
+        ApplyGeometry();
+    }
+
+    /// <summary>把当前这一行的间距与圆角刷到每颗格子上。</summary>
+    private void ApplyGeometry()
+    {
+        double gap = CellGapValue;
+        double corner = CellCorner;
+        var margin = new Thickness(0, 0, gap, gap);
+
+        foreach (UIElement child in InternalChildren)
+        {
+            if (child is not BarCellTile tile) continue;
+            tile.Margin = margin;
+            /* 高度也要一起改：格子的 Height 是 XAML 里的本地值，本地值会盖住排布
+             * 给出的高度 —— 不设的话"格高 60"只会把行拉高，格子还是 32（见 SetHeight）。 */
+            tile.SetHeight(CellHeight);
+            tile.SetCorner(corner);
         }
     }
 
