@@ -52,6 +52,7 @@ public partial class SelectionView : UserControl
          *   · Changed —— 勾/取消勾一个引擎。**必须接**，否则勾完不落盘：
          *     页面没有"保存"按钮，用户勾了之后切走就全丢了，而且还看不出来。 */
         Engines.IconEditRequested += OnEditIcons;
+        Engines.AddGoRequested += OnAddGo;
         Engines.Changed += OnEnginesChanged;
 
         Loaded += (_, _) =>
@@ -731,6 +732,52 @@ public partial class SelectionView : UserControl
         catch (Exception ex)
         {
             CoreLog.Error("打开图标编辑器失败", ex);
+        }
+    }
+
+    /// <summary>
+    /// 「＋ 添加直达…」：收一条智能直达，写进活配置并立刻生效。
+    ///
+    /// 用**模态**：它只产出一条数据，点「确定」才有结果，没有"边改边看"的必要
+    /// （对比 <see cref="OnEditIcons"/> 那个非模态的图标编辑器）。
+    /// 取消时返回 null，控件据此不动勾选集。
+    /// </summary>
+    private GoEntry? OnAddGo()
+    {
+        if (_host == null) return null;
+
+        try
+        {
+            BarSettings bar = Bar;
+
+            var win = new InputPlus.UI.Windows.GoEntryEditorWindow(bar)
+            {
+                Owner = Window.GetWindow(this),
+            };
+            if (win.ShowDialog() != true || win.Result == null) return null;
+
+            GoEntry go = win.Result;
+
+            /* 同 id 的旧条目先删掉再放新的：正常路径下不会撞（NewGoId 避重），
+             * 但手改过 json 的人可能留下两条同 id —— 那样解析时后一条胜出，
+             * 前一条的图标/名字会莫名其妙地"变"，症状很难查。 */
+            bar.GoEntries.RemoveAll(g => g != null &&
+                string.Equals(g.Id, go.Id, StringComparison.OrdinalIgnoreCase));
+            bar.GoEntries.Add(go);
+
+            /* ★ token 必须同时进 Items：只在勾选集合里有它、Items 里没有，横条上就不会多出这一格。
+             * 加在末尾 —— 用户刚加的东西接在最后，比插到中间好找。 */
+            if (!bar.Items.Contains(go.Id, StringComparer.Ordinal)) bar.Items.Add(go.Id);
+
+            /* Apply 里有 MergeKeepingSeparators：`g:` 是结构 token，会从保存前的清单里保住；
+             * 而且它同时会落盘 + 刷横条，所以新格子当场就能在横条上看到。 */
+            Apply();
+            return go;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("添加直达失败", ex);
+            return null;
         }
     }
 

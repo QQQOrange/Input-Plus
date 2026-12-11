@@ -1,0 +1,184 @@
+<Window x:Class="InputPlus.UI.Windows.GoEntryEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:bar="clr-namespace:InputPlus.Core.Bar"
+        xmlns:loc="clr-namespace:InputPlus.UI.Markup;assembly=InputPlus.Localization"
+        Title="{x:Static bar:BarStrings.GoEditorTitleNew}"
+        Width="540"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        Background="{DynamicResource Brush.Surface}"
+        Foreground="{DynamicResource Brush.TextPrimary}"
+        FontFamily="{DynamicResource Font.Ui}"
+        UseLayoutRounding="True">
+
+    <!--
+        智能直达的编辑窗（P0-4）。
+
+        为什么三张表单只显示一张，而不是三个平铺的输入框：
+        「程序」要的是 exe 全路径、「网址」要的是绝对地址、「文件」可以是文件夹 ——
+        三条目标的合法形状完全不同。平铺三格会让用户不知道该填哪个（而且填错的
+        那一格也会被保存下来），所以按类型切换，屏幕上永远只有当前该填的那一格。
+
+        Name 留空**不是错误**：走 GoEntry.FallbackName（网址取域名、路径取末级名）。
+        只有"名字和目标都推不出一个字"时才拦下来 —— 那是键帽上一个字都没有的一格，
+        存下去只会变成横条上的空白按钮。
+    -->
+    <StackPanel Margin="22">
+
+        <TextBlock x:Name="HeaderText"
+                   Text="{x:Static bar:BarStrings.GoEditorTitleNew}"
+                   FontSize="15" FontWeight="SemiBold" />
+
+        <TextBlock Text="{x:Static bar:BarStrings.GoEditorHint}"
+                   FontSize="12" TextWrapping="Wrap" Margin="0,6,0,14"
+                   Foreground="{DynamicResource Brush.TextSecondary}" />
+
+        <!-- 类型 -->
+        <TextBlock Text="{x:Static bar:BarStrings.GoType}"
+                   FontSize="12" Margin="0,0,0,4"
+                   Foreground="{DynamicResource Brush.TextSecondary}" />
+        <WrapPanel Margin="0,0,0,10">
+            <RadioButton x:Name="TypeApp" GroupName="GoType"
+                         Content="{x:Static bar:BarStrings.GoTypeApp}"
+                         Margin="0,0,18,4" Checked="OnTypeChanged" />
+            <RadioButton x:Name="TypeUrl" GroupName="GoType"
+                         Content="{x:Static bar:BarStrings.GoTypeUrl}"
+                         Margin="0,0,18,4" Checked="OnTypeChanged" />
+            <RadioButton x:Name="TypeFile" GroupName="GoType"
+                         Content="{x:Static bar:BarStrings.GoTypeFile}"
+                         Checked="OnTypeChanged" />
+        </WrapPanel>
+
+        <!-- 表单 1：应用 -->
+        <StackPanel x:Name="AppPanel" Visibility="Collapsed">
+            <TextBlock Text="{x:Static bar:BarStrings.GoTargetApp}"
+                       FontSize="12" Margin="0,0,0,5"
+                       Foreground="{DynamicResource Brush.TextSecondary}" />
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="AppBox" Grid.Column="0"
+                         Style="{StaticResource TextBox.Base}"
+                         MinHeight="34" VerticalContentAlignment="Center" Padding="9,0"
+                         TextChanged="OnTargetTextChanged" />
+                <Button Grid.Column="1" Content="{x:Static bar:BarStrings.GoBrowseApp}"
+                        Style="{StaticResource Button.Ghost}" Padding="12,6"
+                        Margin="8,0,0,0" Click="OnBrowseApp" />
+            </Grid>
+            <TextBlock Text="{x:Static bar:BarStrings.GoAppHint}"
+                       FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"
+                       Foreground="{DynamicResource Brush.TextTertiary}" />
+        </StackPanel>
+
+        <!-- 表单 2：网址 -->
+        <StackPanel x:Name="UrlPanel" Visibility="Collapsed">
+            <TextBlock Text="{x:Static bar:BarStrings.GoTargetUrl}"
+                       FontSize="12" Margin="0,0,0,5"
+                       Foreground="{DynamicResource Brush.TextSecondary}" />
+            <TextBox x:Name="UrlBox"
+                     Style="{StaticResource TextBox.Base}"
+                     MinHeight="34" VerticalContentAlignment="Center" Padding="9,0"
+                     TextChanged="OnTargetTextChanged" />
+            <TextBlock Text="{x:Static bar:BarStrings.GoUrlHint}"
+                       FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"
+                       Foreground="{DynamicResource Brush.TextTertiary}" />
+        </StackPanel>
+
+        <!-- 表单 3：文件 / 文件夹 -->
+        <StackPanel x:Name="FilePanel" Visibility="Collapsed">
+            <TextBlock Text="{x:Static bar:BarStrings.GoTargetFile}"
+                       FontSize="12" Margin="0,0,0,5"
+                       Foreground="{DynamicResource Brush.TextSecondary}" />
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="FileBox" Grid.Column="0"
+                         Style="{StaticResource TextBox.Base}"
+                         MinHeight="34" VerticalContentAlignment="Center" Padding="9,0"
+                         TextChanged="OnTargetTextChanged" />
+                <Button Grid.Column="1" Content="{x:Static bar:BarStrings.GoBrowseFile}"
+                        Style="{StaticResource Button.Ghost}" Padding="12,6"
+                        Margin="8,0,0,0" Click="OnBrowseFile" />
+                <Button Grid.Column="2" Content="{x:Static bar:BarStrings.GoBrowseFolder}"
+                        Style="{StaticResource Button.Ghost}" Padding="12,6"
+                        Margin="6,0,0,0" Click="OnBrowseFolder" />
+            </Grid>
+            <TextBlock Text="{x:Static bar:BarStrings.GoFileHint}"
+                       FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"
+                       Foreground="{DynamicResource Brush.TextTertiary}" />
+        </StackPanel>
+
+        <!-- 名字 -->
+        <TextBlock Text="{x:Static bar:BarStrings.GoName}"
+                   FontSize="12" Margin="0,14,0,5"
+                   Foreground="{DynamicResource Brush.TextSecondary}" />
+        <TextBox x:Name="NameBox"
+                 Style="{StaticResource TextBox.Base}"
+                 MinHeight="34" VerticalContentAlignment="Center" Padding="9,0"
+                 MaxLength="24" />
+        <TextBlock x:Name="NameHintText"
+                   FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0"
+                   Foreground="{DynamicResource Brush.TextTertiary}" />
+
+        <!-- 备注 -->
+        <TextBlock Text="{x:Static bar:BarStrings.GoNote}"
+                   FontSize="12" Margin="0,12,0,5"
+                   Foreground="{DynamicResource Brush.TextSecondary}" />
+        <TextBox x:Name="NoteBox"
+                 Style="{StaticResource TextBox.Base}"
+                 MinHeight="32" VerticalContentAlignment="Center" Padding="9,0" />
+
+        <!-- 关键字 -->
+        <TextBlock Text="{x:Static bar:BarStrings.GoKeywords}"
+                   FontSize="12" Margin="0,12,0,5"
+                   Foreground="{DynamicResource Brush.TextSecondary}" />
+        <TextBox x:Name="KeywordsBox"
+                 Style="{StaticResource TextBox.Base}"
+                 MinHeight="32" VerticalContentAlignment="Center" Padding="9,0" />
+        <TextBlock Text="{x:Static bar:BarStrings.GoKeywordsTip}"
+                   FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0"
+                   Foreground="{DynamicResource Brush.TextTertiary}" />
+
+        <!-- 探测结论（观测，不是判据：见 BarStrings.GoProbeTip） -->
+        <Grid Margin="0,14,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="{x:Static bar:BarStrings.GoProbe}"
+                       FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0"
+                       Foreground="{DynamicResource Brush.TextSecondary}" />
+            <TextBlock Grid.Column="1" x:Name="ProbeText"
+                       FontSize="12" VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.TextTertiary}" />
+            <Button Grid.Column="2" x:Name="ProbeButton"
+                    Content="{x:Static bar:BarStrings.GoProbeRefresh}"
+                    Style="{StaticResource Button.Ghost}" Padding="10,4"
+                    Click="OnProbe" />
+        </Grid>
+        <TextBlock Text="{x:Static bar:BarStrings.GoProbeTip}"
+                   FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"
+                   Foreground="{DynamicResource Brush.TextTertiary}" />
+
+        <TextBlock x:Name="ErrorText"
+                   Foreground="{DynamicResource Brush.Danger}"
+                   FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0"
+                   Visibility="Collapsed" />
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+            <Button Content="{loc:T '取消'}" Style="{StaticResource Button.Ghost}"
+                    Padding="16,7" Margin="0,0,8,0" Click="OnCancel" IsCancel="True" />
+            <Button Content="{loc:T '确定'}" Style="{StaticResource Button.Primary}"
+                    Padding="22,7" Click="OnOk" IsDefault="True" />
+        </StackPanel>
+    </StackPanel>
+</Window>

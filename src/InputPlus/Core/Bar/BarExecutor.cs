@@ -94,6 +94,23 @@ internal static class BarExecutor
                 return OpenUrl(item.Url);
             }
 
+            if (item.IsGo)
+            {
+                /* v1.9.0（T04a）：智能直达。
+                 *
+                 * 这一条**必须在 IsHotkey 之前**：goto 的 kind 是 "goto"，
+                 * 落到下面会走到"kind 不认识"那条 warn —— 那会让"点了没反应"
+                 * 看起来像数据坏了，而不是像一条能修的东西。
+                 *
+                 * 失败要说两句：日志（给排查）+ 右下角提示（给用户）。
+                 * <see cref="BarGo.TryRun"/> 的 reason 已经写成一句人话，
+                 * 这里只负责把它抬出去 —— 别在这层再拼一遍。 */
+                if (BarGo.TryRun(item, out string goWhy)) return true;
+                CoreLog.Warn($"横条：{item.Name} 的直达没有打开 —— {goWhy}");
+                NotifyFailure(goWhy);
+                return false;
+            }
+
             if (item.IsHotkey)
             {
                 /* v1.9.0（T02b）：这一档从"点了没反应 + 日志说清楚"变成**真的按一次**。
@@ -161,6 +178,38 @@ internal static class BarExecutor
 
         CoreLog.Warn($"横条：{item.Name} 的 kind=\"{item.Kind}\" 不认识，跳过");
         return false;
+    }
+
+    /// <summary>
+    /// "没做成"的提示：右下角那条 <c>打开失败：…</c>。
+    ///
+    /// 三层判断，缺一层都会出问题：
+    ///   ① 宿主在不在（自检里没有宿主是正常情况）——不在就只留日志；
+    ///   ② 去重（<see cref="FeatureNotifier.ShouldShow"/>）——同一句话 60 秒只喊一次，
+    ///      否则用户连点五次会看到五条一样的提示，反而以为是别的毛病；
+    ///   ③ 拼句（<see cref="FeatureNotifier.ComposeFailure"/>）——"打开失败：…"。
+    ///
+    /// **顺序是有意的**：宿主判空必须排在记录去重时刻**之前**，
+    /// 否则自检/无宿主环境下会把去重表写脏，真机上第一次失败反而被省掉。
+    /// </summary>
+    private static void NotifyFailure(string reason)
+    {
+        try
+        {
+            IQaActionHost? host = Host;
+            if (host == null) return;
+
+            string message = FeatureNotifier.ComposeFailure(reason);
+            if (message.Length == 0) return;
+            if (!FeatureNotifier.ShouldShow(message, DateTime.UtcNow)) return;
+
+            host.NotifyFailure(message);
+        }
+        catch (Exception ex)
+        {
+            /* 提示本身失败（去重表、宿主已退出）绝不能把"这次没打开"变成一次异常冒泡。 */
+            CoreLog.Swallow(ex, "提示直达打开失败");
+        }
     }
 
     /// <summary>

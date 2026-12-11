@@ -60,6 +60,7 @@ public partial class BarSettingsWindow : Window
          * 列表本身由 <see cref="BarEnginePicker"/> 负责：主窗口的「划词搜索」页
          * 用的是同一个控件，两边不可能再出现"一边有动作、一边没有"的漏项。 */
         Engines.IconEditRequested += OnEditIcons;
+        Engines.AddGoRequested += OnAddGo;
         Dispatcher.BeginInvoke(
             new Action(Engines.EnsureBuilt),
             DispatcherPriority.Background);
@@ -232,6 +233,41 @@ public partial class BarSettingsWindow : Window
     /// </summary>
     private List<string> BuildSelectedNames(IReadOnlyList<string>? before = null)
         => Core.Bar.BarCatalog.MergeKeepingSeparators(Engines.SelectedNames(), before);
+
+    /// <summary>
+    /// 「＋ 添加直达…」：收一条智能直达。
+    ///
+    /// 写的是**副本** —— 这一页承诺了「取消」能真的取消，所以新增的条目也只在
+    /// 点「保存」之后才随整对象替换进活配置（见 <see cref="SaveDraftToLive"/>）。
+    /// 返回 null = 用户取消（控件据此不动勾选集）。
+    /// </summary>
+    private GoEntry? OnAddGo()
+    {
+        try
+        {
+            var win = new GoEntryEditorWindow(_draft) { Owner = this };
+            if (win.ShowDialog() != true || win.Result == null) return null;
+
+            GoEntry go = win.Result;
+
+            /* 同 id 的旧条目先删（手改过 json 才可能撞）：留着两条同 id，
+             * 解析时后一条胜出，前一条的名字/图标会莫名其妙地"变"。 */
+            _draft.GoEntries.RemoveAll(g => g != null &&
+                string.Equals(g.Id, go.Id, StringComparison.OrdinalIgnoreCase));
+            _draft.GoEntries.Add(go);
+
+            /* token 同时进 Items（放在末尾）：只在勾选集合里、Items 里没有，横条上不会多出这一格。
+             * 这里不用再 ManualMerge —— 保存时 BuildSelectedNames 会把 `g:` 从 before 里保住。 */
+            if (!_draft.Items.Contains(go.Id, StringComparer.Ordinal)) _draft.Items.Add(go.Id);
+
+            return go;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("添加直达失败", ex);
+            return null;
+        }
+    }
 
     /// <summary>取主题画刷；取不到就退回一个硬编码色（窗口可能在资源字典还没装上时构造）。</summary>
     private Brush ResBrush(string key, Color fallback)

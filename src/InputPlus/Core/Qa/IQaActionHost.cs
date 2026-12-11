@@ -38,4 +38,18 @@ public interface IQaActionHost
     /// 拼句与去重放在 <see cref="Bar.FeatureNotifier"/> 里，那里能被自检直接验。
     /// </summary>
     void NotifyFeature(string feature);
+
+    /// <summary>
+    /// "没做成"的那条提示（<c>打开失败：目标不存在：D:\x\y.exe</c>）。
+    ///
+    /// 与 <see cref="NotifyFeature"/> 分开的两个理由：
+    ///   ① 传进来的是**拼好的整句**（原因已经在里面了），宿主不该再往里塞功能名 ——
+    ///      这条讲的是"哪一步没成、为什么"，主语不是"哪个功能被用了"；
+    ///   ② 它不受「已使用提示」那个开关管：用户关掉"已使用"是因为嫌吵，
+    ///      而"我点了没反应"这件事必须说出来，否则整条链路上没有任何提示。
+    ///
+    /// 仍然尊重全局「显示提示」总开关（那是"我一条提示都不想看"）。
+    /// 宿主自己去重（同一句话 60 秒一次），去重表在 <see cref="Bar.FeatureNotifier"/> 里。
+    /// </summary>
+    void NotifyFailure(string message);
 }

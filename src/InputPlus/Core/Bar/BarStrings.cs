@@ -629,4 +629,113 @@ public static class BarStrings
         "按图标**看得见的那块**统一大小：有些图四周留着一圈透明边，不裁的话它在横条上会显得比别人小。"
         + "关掉就按原图等比缩放，留白多的一排看过去会高高低低。";
 
+    /* ── 智能直达（GoEntry / GoEntryEditorWindow）──
+     *
+     * 这一组是 P0-4 的界面文案。和上面几段一样：**先一句人话，再括号里的边界**，
+     * 而且凡是有"填错了会怎样"的地方都要写出来 —— 直达的载荷是用户自己手填的
+     * 路径/网址，这里最容易出的是"点了没反应"（见 BarGo 的类注释）。
+     */
+
+    /// <summary>引擎勾选区头部的「＋ 添加直达…」按钮。</summary>
+    public const string GoAdd = "＋ 添加直达…";
+
+    /// <summary>新建直达时的窗口标题。</summary>
+    public const string GoEditorTitleNew = "添加直达";
+
+    /// <summary>编辑已有直达时的窗口标题。</summary>
+    public const string GoEditorTitleEdit = "编辑直达";
+
+    /// <summary>窗口顶部那句说明：这是什么、点了会怎样。</summary>
+    public const string GoEditorHint =
+        "横条上的一格，点了就打开一个程序、一个网址，或一个文件/文件夹。名字不填就按目标自动取。";
+
+    /// <summary>「类型」那一行的标签。</summary>
+    public const string GoType = "类型";
+
+    /// <summary>类型：启动程序。</summary>
+    public const string GoTypeApp = "应用";
+
+    /// <summary>类型：打开网址。</summary>
+    public const string GoTypeUrl = "网址";
+
+    /// <summary>类型：打开文件或文件夹。</summary>
+    public const string GoTypeFile = "文件/文件夹";
+
+    /// <summary>「应用」表单里目标输入框的标签。</summary>
+    public const string GoTargetApp = "程序";
+
+    /// <summary>「网址」表单里目标输入框的标签。</summary>
+    public const string GoTargetUrl = "网址";
+
+    /// <summary>「文件/文件夹」表单里目标输入框的标签。</summary>
+    public const string GoTargetFile = "路径";
+
+    /// <summary>选程序按钮。</summary>
+    public const string GoBrowseApp = "选择程序…";
+
+    /// <summary>选文件按钮。</summary>
+    public const string GoBrowseFile = "选择文件…";
+
+    /// <summary>选文件夹按钮。</summary>
+    public const string GoBrowseFolder = "选择文件夹…";
+
+    /// <summary>
+    /// 应用表单的补充说明。
+    /// 为什么要把"裸名字也行"写出来：用户填 <c>notepad.exe</c> 是合理的（走 PATH），
+    /// 但界面上看起来像"没选全路径"，不解释一句他会以为必须选到 exe 才算数。
+    /// </summary>
+    public const string GoAppHint =
+        "建议点「选择程序…」选到 exe。也可以只写程序名（如 notepad.exe），那样按系统 PATH 找。";
+
+    /// <summary>网址表单的补充说明。</summary>
+    public const string GoUrlHint = "要写完整地址，http:// 或 https:// 开头。没写协议时保存会补上 https://。";
+
+    /// <summary>文件表单的补充说明。</summary>
+    public const string GoFileHint = "文件和文件夹都行。文件夹用的是资源管理器打开。";
+
+    /// <summary>「名字」标签（键帽上显示的那个字）。</summary>
+    public const string GoName = "名字";
+
+    /// <summary>「备注」标签（悬停提示第二行）。</summary>
+    public const string GoNote = "备注";
+
+    /// <summary>「关键字」标签。</summary>
+    public const string GoKeywords = "关键字";
+
+    /// <summary>关键字说明。</summary>
+    public const string GoKeywordsTip = "空格或逗号分隔，给搜索面板用。可以留空。";
+
+    /// <summary>「上次探测」标签。</summary>
+    public const string GoProbe = "目标";
+
+    /// <summary>还没探测过。</summary>
+    public const string GoProbeNone = "还没检查过";
+
+    /// <summary>探测结论：在。</summary>
+    public const string GoProbeOk = "能找到";
+
+    /// <summary>探测结论：不在。</summary>
+    public const string GoProbeMissing = "找不到";
+
+    /// <summary>「重新检查」按钮。</summary>
+    public const string GoProbeRefresh = "重新检查";
+
+    /// <summary>
+    /// 探测结论只用于设置页提示，不影响执行（执行时现场重判）——
+    /// 这句是给"为什么这里写着找不到、点了还能开"那种疑问的答案。
+    /// </summary>
+    public const string GoProbeTip = "只用于在这里提示，实际点击时会再判一次。";
+
+    /// <summary>目标为空时的报错。</summary>
+    public const string GoTargetRequired = "请先选择或填写目标";
+
+    /// <summary>名字与自动取名都为空时的报错。</summary>
+    public const string GoNameRequired = "请给它起个名字（键帽上要显示）";
+
+    /// <summary>网址写法不完整时的报错（补了 https:// 也还是不成）。</summary>
+    public const string GoUrlInvalid = "这个网址看不懂，请检查一下（要 http:// 或 https:// 开头）";
+
+    /// <summary>新建失败（磁盘/序列化异常）时的报错前缀。</summary>
+    public const string GoAddFailed = "添加直达失败：";
+
 }

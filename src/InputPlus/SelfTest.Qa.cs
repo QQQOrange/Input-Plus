@@ -822,8 +822,10 @@ public static partial class SelfTest
         internal int ImgCalls;
         internal int TranslateCalls;
         internal int NotifyCalls;
+        internal int NotifyFailureCalls;
         internal string LastText = "";
         internal string LastFeature = "";
+        internal string LastFailure = "";
 
         internal void Reset()
         {
@@ -831,8 +833,10 @@ public static partial class SelfTest
             ImgCalls = 0;
             TranslateCalls = 0;
             NotifyCalls = 0;
+            NotifyFailureCalls = 0;
             LastText = "";
             LastFeature = "";
+            LastFailure = "";
         }
 
         public bool RunOcr() { OcrCalls++; return true; }
@@ -842,6 +846,8 @@ public static partial class SelfTest
         public bool RunTranslate(string text) { TranslateCalls++; LastText = text ?? ""; return true; }
 
         public void NotifyFeature(string feature) { NotifyCalls++; LastFeature = feature ?? ""; }
+
+        public void NotifyFailure(string message) { NotifyFailureCalls++; LastFailure = message ?? ""; }
     }
 
     // ── 自举一张写着字的小图（⑤ 的输入） ──

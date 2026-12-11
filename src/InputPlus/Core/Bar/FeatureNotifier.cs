@@ -72,4 +72,19 @@ internal static class FeatureNotifier
         string who = (app ?? "").Trim();
         return who.Length == 0 ? "已使用：" + name : "已使用：" + name + " · " + who;
     }
+
+    /// <summary>
+    /// 拼出"没做成"的那句话：<c>打开失败：目标不存在：D:\x\y.exe</c>。
+    ///
+    /// 为什么和 <see cref="Compose"/> 分开而不是加个前缀参数：这两句话的**主语不同**。
+    /// 上面那句讲的是"哪个功能被用了、在哪个软件里"，而这句话讲的是"哪一步没成、为什么"——
+    /// 原因（<paramref name="reason"/>）本身已经带了条目名和目标，再补一个"功能名"
+    /// 只会让这句话变长两倍而信息量不变。
+    /// </summary>
+    /// <param name="reason">执行侧给出的原因（<c>BarGo</c>/<c>HotkeyActions</c> 的 <c>reason</c>）。</param>
+    internal static string ComposeFailure(string? reason)
+    {
+        string why = (reason ?? "").Trim();
+        return why.Length == 0 ? "打开失败" : "打开失败：" + why;
+    }
 }

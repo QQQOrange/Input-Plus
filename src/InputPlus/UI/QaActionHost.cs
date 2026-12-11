@@ -367,6 +367,24 @@ internal sealed class QaActionHost : IQaActionHost
             Math.Clamp(bar.NotifySeconds, 1, 15));
     }
 
+    /// <summary>
+    /// "没做成"的那条提示（直达打不开、快捷键没执行……）。
+    ///
+    /// 三条与 <see cref="NotifyFeature"/> 不同的地方：
+    ///   · **不看** <see cref="BarSettings.NotifyFeature"/> —— 那个开关是"别告诉我用了什么"，
+    ///     不是"别告诉我失败了"。用户点了没反应却没有任何提示，是最坏的一种。
+    ///   · 去重键是**整句话**（含目标的路径），所以同一个坏目标 60 秒只喊一次，
+    ///     而换一个坏目标会各自喊一次。
+    ///   · 时长沿用「提示显示时长」，但不读前台进程名（这句话里不需要它）。
+    /// </summary>
+    public void NotifyFailure(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        if (!FeatureNotifier.ShouldShow(message, DateTime.UtcNow)) return;
+
+        _host.NotifyFeatureUsed(message, Math.Clamp(_host.Settings.Bar.NotifySeconds, 1, 15));
+    }
+
     /// <summary>在注册表里找一个引擎（大小写不敏感）。找不到返回 null（不是错误）。</summary>
     private static QaEngineInfo? FindEngine(List<QaEngineInfo> registry, string id)
     {

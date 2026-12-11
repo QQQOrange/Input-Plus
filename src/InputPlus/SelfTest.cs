@@ -553,6 +553,15 @@ public static partial class SelfTest
         T(nameof(TestBarHotkeyExecutorWiring), TestBarHotkeyExecutorWiring);
         T(nameof(TestBarHotkeySettings), TestBarHotkeySettings);
         T(nameof(TestFeatureNotifier), TestFeatureNotifier);
+
+        /* 智能直达（P0-4 / T04a）：三类目标的分派、目标不存在必须说出来、
+           启动失败的错误码、执行器里 goto 不走 hotkey 分支、探测口径。
+           启动与打开都换成替身 —— 自检不会真的拉程序或开浏览器。 */
+        T(nameof(TestBarGoTargets), TestBarGoTargets);
+        T(nameof(TestBarGoMissingTarget), TestBarGoMissingTarget);
+        T(nameof(TestBarGoLaunchFailure), TestBarGoLaunchFailure);
+        T(nameof(TestBarGoExecutorWiring), TestBarGoExecutorWiring);
+        T(nameof(TestBarGoProbe), TestBarGoProbe);
         T(nameof(TestBarIconCrop), TestBarIconCrop);
 
         /* 网格页（v1.8.12）：通配匹配与"按应用选页"的取值链。 */

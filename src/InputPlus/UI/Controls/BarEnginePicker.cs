@@ -45,6 +45,22 @@ public sealed class BarEnginePicker : UserControl
     /// <summary>点了「自定义图标…」。宿主自己开编辑器 —— 控件不认识 AppHost。</summary>
     public event Action? IconEditRequested;
 
+    /// <summary>
+    /// 点了「＋ 添加直达…」。
+    ///
+    /// 宿主要做三件事并把**已经存进自己那份 <see cref="BarSettings"/>** 的条目返回：
+    /// <list type="number">
+    ///   <item>开 <c>GoEntryEditorWindow</c> 收一条 <see cref="GoEntry"/>（用户取消就返回 null）；</item>
+    ///   <item>把它加进 <c>BarSettings.GoEntries</c>，并把 <c>g:</c> token 追加进 <c>BarSettings.Items</c>；</item>
+    ///   <item>返回这条 <see cref="GoEntry"/>。</item>
+    /// </list>
+    ///
+    /// 为什么"追加 token 进勾选集"这一步留在控件里（见 <see cref="AddChecked"/>）：
+    /// 两个宿主各写一遍，迟早有一边忘了 —— 那一边的表现是"新建成功了，横条上没有"。
+    /// 而"往哪份配置里写、什么时候落盘"两边本来就不同（活配置 vs 草稿），所以那部分必须由宿主做。
+    /// </summary>
+    public event Func<GoEntry?>? AddGoRequested;
+
     public BarEnginePicker()
     {
         var dock = new DockPanel();
@@ -138,6 +154,17 @@ public sealed class BarEnginePicker : UserControl
         {
             _list.Children.Clear();
 
+            /* ★ 列表第一行是「＋ 添加直达…」，排在三个动作之前。
+             *
+             * 为什么不放在头部那排按钮里：头部已经有摘要 + 自定义图标 + 全选 + 全不选，
+             * 再塞一个就挤成一行看不懂的小按钮（而这一页在窄窗口下还是可缩的）。
+             * 更重要的是它属于"往清单里加一格"，跟它下面那一整片勾选框是一件事 ——
+             * 放在清单顶上，用户扫到第一行就知道"这里能加东西"。
+             *
+             * 代价：清单滚下去之后它会被滚走。加条目是低频动作，用户回到顶部才做，
+             * 可以接受；而把它做成吸顶行要另加一层 DockPanel + 分隔线，不值得。 */
+            _list.Children.Add(BuildAddRow());
+
             /* ★ 先摆三个"动作"（文字识别 / 翻译 / 识图），再摆 27 类 777 条引擎。
              *
              * 动作**不在** <c>BarCatalog.All</c> 里（那是脚本转出来的 777 条数据，
@@ -170,6 +197,27 @@ public sealed class BarEnginePicker : UserControl
 
         foreach (UIElement child in _list.Children) SyncIn(child);
         RefreshSummary();
+    }
+
+    /// <summary>
+    /// 把一条 token 并进勾选集合（新建直达之后调，见 <see cref="AddGoRequested"/>）。
+    ///
+    /// 为什么"并进集合"就够：<see cref="SelectedNames"/> 只认目录里的名字，而
+    /// <c>g:</c> token 是结构 token（<see cref="BarEntries.IsStructural"/>），
+    /// 保存时由 <see cref="BarCatalog.MergeKeepingSeparators"/> 从保存前的清单里保住，
+    /// 不需要在这里再发明一条"直达也算勾选"的规则。
+    ///
+    /// 已知边界：清单里没有对应的勾选框，所以「全不选」清不掉它 —— 那是 T04c
+    /// （<c>SelectedIds()</c> + 清单里给出直达分组）的活，这里只保证"新建完就勾上、不会被下一次保存丢掉"。
+    /// </summary>
+    public void AddChecked(string token)
+    {
+        string t = (token ?? "").Trim();
+        if (t.Length == 0) return;
+
+        bool added = _checked.Add(t);
+        RefreshSummary();
+        if (added) Changed?.Invoke();   // 没新增就不用再让宿主存一遍
     }
 
     /// <summary>
@@ -228,6 +276,46 @@ public sealed class BarEnginePicker : UserControl
         _summary.Text = BarStrings.SummaryPrefix + _checked.Count + " / " +
                         DistinctCount + " 个（其中前 " +
                         BarCatalog.Actions.Count + " 个是动作）";
+    }
+
+    /// <summary>
+    /// 清单第一行的「＋ 添加直达…」。
+    ///
+    /// 宿主没接线时**灰着**而不是藏起来：藏起来会让两个宿主看起来不一样（一个能加、一个不能），
+    /// 而"灰着 + 没有提示"是自检里裸控件的正常状态。两个宿主都在构造函数里接线，
+    /// 而列表是延后到空闲那一轮才建的，所以接线一定早于这里读 <see cref="AddGoRequested"/>。
+    /// </summary>
+    private Button BuildAddRow()
+    {
+        var add = new Button
+        {
+            Content = BarStrings.GoAdd,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(6, 2, 6, 2),
+            Padding = new Thickness(10, 3, 10, 3),
+            FontSize = 12,
+            IsEnabled = AddGoRequested != null,
+            ToolTip = BarStrings.GoEditorHint,
+        };
+
+        add.Click += (_, _) =>
+        {
+            try
+            {
+                GoEntry? go = AddGoRequested?.Invoke();
+                if (go == null) return;             // 用户取消
+
+                /* token 追加进勾选集放这里，不交给宿主 —— 两个宿主各写一遍就会有一边忘。
+                 * 宿主那边负责的是"把它写进哪份 BarSettings、什么时候落盘"。 */
+                AddChecked(go.Id);
+            }
+            catch (Exception ex)
+            {
+                CoreLog.Error("添加直达失败", ex);
+            }
+        };
+
+        return add;
     }
 
     /// <summary>一个分类标题 + 它的勾选框（WrapPanel 横着铺，扫一眼就能找到）。</summary>
