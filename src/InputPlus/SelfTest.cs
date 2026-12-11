@@ -693,6 +693,12 @@ public static partial class SelfTest
         T(nameof(TestFavoriteToEntryKeepsTextPath), TestFavoriteToEntryKeepsTextPath);
         T(nameof(TestFavoriteMatchPinned), TestFavoriteMatchPinned);
 
+        /* 收藏的两级目录要在附加菜单里看得见：分层、默认分组不动、组内按手排顺序。 */
+        Section("收藏在附加菜单里的出口");
+        T(nameof(TestMiddleMenuPinnedGroups), TestMiddleMenuPinnedGroups);
+        T(nameof(TestMiddleMenuPinnedHeatOrder), TestMiddleMenuPinnedHeatOrder);
+        T(nameof(TestMiddleMenuPinnedGroupOrder), TestMiddleMenuPinnedGroupOrder);
+
         Section("内存与回收");
         T(nameof(TestIdleReclaimer), TestIdleReclaimer);
         T(nameof(TestLruCache), TestLruCache);

@@ -176,11 +176,11 @@ internal static class MiddleMenuPolicy
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        void AddTop(GestureMenuItem item)
+        void AddTop(GestureMenuItem item, string? dedupeKey = null)
         {
             if (def.Items.Count >= MaxTopLevel) return;
             if (string.IsNullOrWhiteSpace(item.Title)) return;
-            if (!seen.Add(item.Action + "\u0000" + item.Arg + "\u0000" + item.Title)) return;
+            if (!seen.Add(dedupeKey ?? (item.Action + "\u0000" + item.Arg + "\u0000" + item.Title))) return;
             def.Items.Add(item);
         }
 
@@ -235,17 +235,19 @@ internal static class MiddleMenuPolicy
          * 一个手动组都没有时，这里走的就是原来那一次 OrderByHeat（同一个调用、
          * 同一份入参顺序），所以"没排过的菜单顺序与今天完全一致"是结构上成立的，
          * 详见 <see cref="FavoriteOrder.ArrangeForMenu"/>。 */
-        foreach (var pinned in FavoriteOrder.ArrangeForMenu(
-                     (settings.Qbar?.Pinned ?? new List<QEntry>()).Where(p => p != null && p.ShowInMiddleMenu),
-                     p => p.Target))
+        List<QEntry> orderedPinned = FavoriteOrder.ArrangeForMenu(
+            (settings.Qbar?.Pinned ?? new List<QEntry>()).Where(p => p != null && p.ShowInMiddleMenu),
+            p => p.Target);
+
+        /* 造一条固定项。<c>null</c> = 这一条的目标现在解析不出来（图片 / 富文本的 blob
+         * 被手删了），摆进菜单只会得到一条点了没反应的条目，宁可不摆。 */
+        GestureMenuItem? MakePin(QEntry pinned, string dir2)
         {
-            if (pinnedCount >= pinnedCeiling) break;
             /* 用 Target 而不是 Value：图片 / 富文本收藏的 Value 是空的（内容在
              * qbar\favorites 里，配置只记文件名），Target 会在运行时把它解析成绝对路径。
              * 文本条目的 Target 就是 Value，所以老数据行为不变。 */
             string target = (pinned.Target ?? "").Trim();
-            if (target.Length == 0) continue;
-            pinnedCount++;
+            if (target.Length == 0) return null;
 
             bool isUrl = IsUrl(target);
             /* 只显示**备注**：这是用户在 Qbar 里给这一条起的名字。
@@ -261,14 +263,84 @@ internal static class MiddleMenuPolicy
                 ? (urlTitles != null && urlTitles.TryGetValue(target, out string? t) ? t : "")
                 : "";   // 文件/文件夹不写第二行：菜单里只留备注（用户明确要求）
 
-            AddTop(new GestureMenuItem
+            /* 二级目录**不新开第三层菜单**（悬停链路三层的误点率太高）：把它写进这一条的
+             * 备注行，用户展开一级组之后就看得出这几条分属哪个子目录。
+             * 有网页标题时也不覆盖它 —— 目录是结构信息，排在前面。 */
+            if (dir2.Length > 0) note = note.Length == 0 ? dir2 : dir2 + " · " + note;
+
+            return new GestureMenuItem
             {
                 Title = title,
                 Note = note,
                 IconPath = isUrl ? target : (ShellIcons.ResolveFilesystemPath(target) ?? target),
                 Action = isUrl ? "webPage" : "openFile",
                 Arg = target,
-            });
+            };
+        }
+
+        /* ①-a 默认分组（Group 为空 / 只有空白）的条目：**仍然一条一条平铺在固定项区最前**。
+         *
+         * 老配置里根本没有"组"这一维（T05 才加），所以对这些用户来说菜单必须看不出任何
+         * 变化：位置不变、顺序还是上面那一次 ArrangeForMenu 给的顺序。
+         * 这条是硬约束，改成分组会把所有人的菜单重排一遍。 */
+        foreach (QEntry pinned in orderedPinned)
+        {
+            if (!IsDefaultGroup(pinned)) continue;
+            if (pinnedCount >= pinnedCeiling) break;
+
+            GestureMenuItem? item = MakePin(pinned, "");
+            if (item == null) continue;
+            pinnedCount++;
+            AddTop(item);
+        }
+
+        /* ①-b 有组名的条目：**一个组 = 一个二级菜单父项**（Children 非空即悬停展开，
+         * 父项自己不带动作，见 GestureMenuItem.Children 的注释）。
+         *
+         * 按组名分组而不是按 FavoriteGroups.BucketKey：BucketKey 带着 <Dir2>，
+         * 同一个组的三个二级目录会变成三个**同名**父项，而 AddTop 的去重键里含 Title ——
+         * 第二、第三个同名父项会被静默丢掉，连带整个目录的子项一起从菜单里消失。
+         * 组内顺序沿用 ArrangeForMenu 给的顺序（同组内仍按桶切开，桶序 = 手动序或热度序），
+         * 不再另排一次。 */
+        var groupOrder = new List<string>();
+        var groupPins = new Dictionary<string, List<QEntry>>(StringComparer.OrdinalIgnoreCase);
+        foreach (QEntry pinned in orderedPinned)
+        {
+            if (IsDefaultGroup(pinned)) continue;
+            string groupName = FavoriteGroups.GroupOf(pinned);
+            if (!groupPins.TryGetValue(groupName, out List<QEntry>? bucket))
+            {
+                bucket = new List<QEntry>();
+                groupPins[groupName] = bucket;
+                groupOrder.Add(groupName);
+            }
+            bucket.Add(pinned);
+        }
+
+        foreach (string groupName in groupOrder)
+        {
+            /* 父项占一格，展开后的子项**不占**顶层格 —— 否则建两个组就能把
+             * "打开设置"挤掉。宁可少摆一组：pinnedCeiling 用完就停。 */
+            if (pinnedCount >= pinnedCeiling) break;
+
+            var children = new List<GestureMenuItem>();
+            foreach (QEntry pinned in groupPins[groupName])
+            {
+                GestureMenuItem? child = MakePin(pinned, FavoriteGroups.DirOf(pinned));
+                if (child != null) children.Add(child);
+            }
+
+            /* 组里一条都解析不出来：不摆一个点开是空的文件夹。 */
+            if (children.Count == 0) continue;
+
+            pinnedCount++;
+            AddTop(new GestureMenuItem
+            {
+                Title = groupName,
+                Glyph = "\uE8B7",                       // MDL2：Folder
+                Action = "",
+                Children = children,
+            }, "\u0001group\u0000" + groupName);        // 和"命令"/"历史记录"这类同名父项区分开
         }
 
         /* 启动程序 / 常用网址：和固定项一样，勾了「附加菜单」就进菜单。
@@ -379,6 +451,16 @@ internal static class MiddleMenuPolicy
         value != null &&
         (value.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
          || value.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// 条目是不是"默认分组"（<c>Group</c> 空 / 只有空白）。
+    ///
+    /// 判据走 <see cref="FavoriteGroups.GroupOf"/> 而不是直接看 <c>Group</c>：
+    /// 手改过配置、把 <c>Group</c> 写成"未分组"的条目，语义上就是没分组 ——
+    /// 让它变成一个新的一级组会和老用户菜单里平铺的那批同样内容割成两块。
+    /// </summary>
+    private static bool IsDefaultGroup(QEntry entry)
+        => FavoriteGroups.GroupOf(entry) == FavoriteGroups.DefaultGroup;
 
     /// <summary>路径的最后一段，用来给没写备注的固定项当标题。</summary>
     private static string LeafOf(string path)
