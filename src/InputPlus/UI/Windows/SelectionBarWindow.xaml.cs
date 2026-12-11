@@ -1080,8 +1080,12 @@ public partial class SelectionBarWindow : Window, IBarSurface
             return;
         }
 
+        /* 用 TokenOf 而不是 Item.Name 拼列表：Item.Name 是**给人看的中文名**，
+         * 一旦拿它写回 Items，用户自建的 c:xxx / 内置的 g:<id> 就会被替换成名字，
+         * 下次 Resolve 找不到同名引擎 → "拖一次顺序，自建引擎就消失了"。
+         * 这和 T01 修掉的"改一次透明度集体消失"是同一类问题：写回时丢掉了身份信息。 */
         var names = new List<string>(_items.Count);
-        foreach (BarCell c in _cells) names.Add(c.Item.Name);
+        foreach (BarCell c in _cells) names.Add(BarEntries.TokenOf(c.Item));
 
         List<string> next = BarDrag.Move(names, from, to);
         ResetDragState();
@@ -1096,7 +1100,7 @@ public partial class SelectionBarWindow : Window, IBarSurface
         /* 先更新自己手里的配置对象（下一轮拖拽要按新顺序算 from/to），
          * 再报给宿主落盘 —— 窗口不碰 SettingsStore。 */
         _settings.Items = new List<string>(next);
-        _items = BarCatalog.Resolve(next);
+        _items = BarEntries.Resolve(next, _settings);
         RebuildItems();
         Reordered?.Invoke(next);
         CoreLog.Info($"横条：拖动排序 {from}→{to}，新顺序 {string.Join(" / ", next)}");

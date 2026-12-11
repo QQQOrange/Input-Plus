@@ -1300,6 +1300,15 @@ public static partial class SelfTest
                 view.FindName("EnabledBox") is System.Windows.Controls.CheckBox,
                 view.FindName("EnabledBox")?.GetType().Name ?? "null");
 
+            /* 「只认热键」那一档的热键行：显示框 + 失败提示位。
+             * 这两个是 T02c 加的，缺了就是"能选只认热键、但改不了键、也看不到为什么没注册上"。 */
+            Check("页面里有弹出快捷键的显示框",
+                view.FindName("HotkeyText") is System.Windows.Controls.TextBlock,
+                view.FindName("HotkeyText")?.GetType().Name ?? "null");
+            Check("页面里有快捷键注册失败的提示位",
+                view.FindName("HotkeyWarnText") is System.Windows.Controls.TextBlock,
+                view.FindName("HotkeyWarnText")?.GetType().Name ?? "null");
+
             var picker = view.FindName("Engines") as UI.Controls.BarEnginePicker;
             if (picker == null) return;
             picker.EnsureBuilt();
@@ -1309,17 +1318,19 @@ public static partial class SelfTest
                 $"界面 {total} 条 / 目录 {Core.Bar.BarCatalog.Everything.Count} 条");
 
             int hotkeys = Core.Bar.BarCatalog.Everything.Count(i => i.IsHotkey);
-            Check("灰掉的（hotkey 类）条数与目录一致", disabled == hotkeys,
-                $"灰掉 {disabled} 条 / 目录里 {hotkeys} 条");
+            /* 26 条 hotkey 现在**会真的按键**（见 Core/Bar/HotkeyActions），所以不再灰掉。
+             * 这条断言反着盯：谁把 IsEnabled=false 加回来就会红 ——
+             * 灰掉等于"用户永远选不到本来能用的格子"。 */
+            Check("没有灰掉的条目（hotkey 类现在能执行）", disabled == 0,
+                $"灰掉 {disabled} 条 / 目录里 hotkey 类 {hotkeys} 条");
 
-            /* 全选：灰掉的那些**不能**被选中（否则落盘后横条上多出点不动的图标）。 */
+            /* 全选：**连 hotkey 类一起**（它们不再是"点不动"的装饰）。 */
             picker.SetAll(true);
 
             /* 期望值按**名字去重**算：目录里有 9 行是同名同 URL 的重复（知乎在三个分类
              * 各一条…），勾选状态按名字记，所以那几行永远同进同出，
              * 分子分母都得按唯一名字算。 */
             var expected = Core.Bar.BarCatalog.Everything
-                .Where(i => !i.IsHotkey)
                 .Select(i => i.Name)
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
@@ -1337,6 +1348,12 @@ public static partial class SelfTest
             Check("清单里没有同名重复（否则横条会画出好几个一样的图标）",
                 names.Count == names.Distinct(StringComparer.Ordinal).Count(),
                 $"{names.Count} 条 / 去重 {names.Distinct().Count()} 条");
+
+            /* hotkey 类也必须进得来：它们从"点了没反应"变成"真的按键"之后，
+             * 被排除在全选之外就成了另一个 bug（用户勾不到「截图」）。
+             * 用「截图」当哨兵 —— 它在 26 条里排第一，最容易被漏。 */
+            Check("全选之后 hotkey 类也在清单里", names.Contains("截图"),
+                names.Contains("截图") ? null : string.Join(",", names.Take(5)) + "…");
 
             Check("动作也在清单里（不在 All 里，最容易被漏掉）",
                 names.Take(Core.Bar.BarCatalog.Actions.Count)

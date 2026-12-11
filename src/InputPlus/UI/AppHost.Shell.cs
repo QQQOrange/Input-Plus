@@ -107,6 +107,9 @@ public sealed partial class AppHost
         _clipboard.Dispose();
         try { Scroll.Dispose(); } catch { }
         try { FileDialogBar.Dispose(); } catch { }
+        /* 热键必须先注销再退出：不注销的话这个组合键的占用会挂到进程句柄释放为止，
+         * 用户重启本程序的那几百毫秒里按它不会有任何反应。 */
+        try { BarHotkey.Dispose(); } catch { }
         try { HoldDrag.Dispose(); } catch { }
         try { Gestures.Dispose(); } catch { }
         Engine.Dispose();

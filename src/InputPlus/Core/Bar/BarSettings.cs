@@ -64,6 +64,31 @@ public sealed class BarSettings
     public bool ActiveCapture { get; set; } = true;
 
     /// <summary>
+    /// 出厂热键。写成常量而不是散落的字面量：<see cref="EnsureDefaults"/> 的回落、
+    /// 设置页的提示、自检的断言三处都要引用**同一个值**。
+    ///
+    /// 为什么是 Ctrl+Alt+Q：① 三个键、不至于误触；② 不是任何 Windows 系统键
+    /// （Win+X 系列全被占了）；③ 本程序其它默认热键（文件对话框浮层、建议隐藏）
+    /// 都没有用这一组 —— 同一个进程里两条 RegisterHotKey 注册同一个组合，
+    /// 后注册的那条会直接失败（1409）。
+    /// </summary>
+    public const string DefaultHotkey = "ctrl+alt+q";
+
+    /// <summary>
+    /// <see cref="TriggerMode"/> == <c>hotkey</c> 时，按哪个组合键弹横条。
+    ///
+    /// 语法与其它全局热键完全一致（<c>HotkeyCombo</c> 那份解析器）：
+    /// <c>ctrl+alt+q</c>、<c>Ctrl+Shift+F13</c>、<c>win+.</c>（符号别名见
+    /// <see cref="Input.KeyName.VkOf"/> 的注释）。
+    ///
+    /// <b>解析不出来时由 <see cref="EnsureDefaults"/> 回落到出厂值，而不是清空</b> ——
+    /// 清空等于"这一档永远弹不出来，而且注册侧连一条失败日志都没有"，
+    /// 用户会以为设好了。空串与"手改 json 写坏"在行为上不该有区别，
+    /// 它们都只有一种合理归宿：回到出厂值。
+    /// </summary>
+    public string Hotkey { get; set; } = DefaultHotkey;
+
+    /// <summary>
     /// 已经做过「老配置 select → active」的一次性升级（v1.8.15）。
     ///
     /// 为什么需要这个标记：v1.8.7 以及更早的出厂值是
@@ -564,6 +589,13 @@ public sealed class BarSettings
          * 不改的话"清空配置"与"从没配过"会得到两种不同行为。 */
         if (TriggerMode is not ("select" or "ctrl" or "active" or "hotkey")) TriggerMode = "active";
 
+        /* 全局热键的合法性清洗。**回落而不是清空**（见 Hotkey 字段的注释）：
+         * 判据直接用全局热键那唯一一份解析器，避免"设置页说能用、注册时解析失败"。
+         * 只 Trim + 判合法，**不改写用户写法的大小写/顺序** —— 用户写 Ctrl+Alt+Q
+         * 就让它保持那个样子回显，除非它根本解析不出来。 */
+        Hotkey = (Hotkey ?? "").Trim();
+        if (HotkeyCombo.Parse(Hotkey) == null) Hotkey = DefaultHotkey;
+
         /* 图标覆盖表：手改 settings.json 能塞进任意字符串，而它最终会被
          * 拼成 `<数据目录>\qa\icons\<文件名>` 去读 —— 键或值里带 `..\` 就是路径穿越。
          * 所以**读的时候**也过一遍 sanitize（写的时候也过，两道闸）。
@@ -652,6 +684,9 @@ public sealed class BarSettings
         {
             Enabled = Enabled,
             TriggerMode = TriggerMode,
+            /* v1.9.0（T02c）：漏了它的症状是"点一次取消，热键回到出厂值"——
+             * 而这条兜底路径只在 JSON 往返失败时才走，极难复现。 */
+            Hotkey = Hotkey,
             Items = new List<string>(Items ?? new List<string>()),
             Recent = new List<string>(Recent ?? new List<string>()),
             PerApp = new List<BarAppRule>(),

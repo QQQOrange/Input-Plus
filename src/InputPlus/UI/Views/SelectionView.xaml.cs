@@ -77,8 +77,8 @@ public partial class SelectionView : UserControl
     /// 触发方式四项。
     ///
     /// 顺序就是"推荐程度"：主动取词（松手即弹，与 Quick Achieve 同款）排第一，
-    /// 也是出厂值；「只认热键」放最后并写明"暂未接"——按它选完之后横条不会弹，
-    /// 用户必须能在选之前看见这句，而不是选完再猜。
+    /// 也是出厂值；「只认热键」放最后 —— 它需要用户先去下面指定一颗键，
+    /// 得让他在**选之前**就看见有这么一行，而不是选完发现横条再也不弹了再回来找。
     /// </summary>
     private void FillTriggerMode()
     {
@@ -157,6 +157,7 @@ public partial class SelectionView : UserControl
 
         RefreshRecent();
         RefreshActiveCaptureLast();
+        RefreshHotkeyState();
         RefreshStatus();
         BuildPerApp();
     }
@@ -215,6 +216,10 @@ public partial class SelectionView : UserControl
             /* 图标大小变了，缓存里的位图尺寸就不对了；横条本身也要按新参数重画。 */
             BarCatalog.ClearIconCache();
             _host.RefreshBar();
+            /* 热键注册状态同步跟一次：触发方式/总开关都在这条路上改，
+             * 而注册失败的后果（按了没反应）用户必须当场看见。
+             * 服务内部对"组合没变"会直接返回，所以拖滑块不会反复注销/注册。 */
+            ApplyHotkeyNow();
             RefreshStatus();
         }
         catch (Exception ex)
@@ -339,7 +344,7 @@ public partial class SelectionView : UserControl
             else if (bar.TriggerMode == "ctrl")
                 how = "按住 Ctrl 点左键才弹（要先复制过文字）";
             else if (bar.TriggerMode == "hotkey")
-                how = "只认热键 —— v1 还没接热键表，所以鼠标不会弹";
+                how = string.Format(BarStrings.HotkeyStatusFormat, HotkeyOf(bar));
             else
                 how = "复制过文字后，点左键就弹";
 
@@ -347,9 +352,12 @@ public partial class SelectionView : UserControl
                              + string.Format(BarStrings.StatusEngineFormat, engines);
 
             /* 两种"开了但不会按预期弹"的组合单独标黄：
-             *   · hotkey     —— 这一档在本版根本没有实现（见 BarExecutor 的注释）；
-             *   · 主动取词但通道没开 —— 与 hotkey 不同，这个是有意的降级。 */
-            bool looksDead = bar.TriggerMode == "hotkey"
+             *   · 只认热键 + 热键没注册上 —— 这一档现在真的会注册（BarHotkeyService），
+             *     所以只有注册失败才算"点了没反应"；
+             *   · 主动取词但通道没开 —— 与上一档不同，这个是有意的降级。 */
+            bool hotkeyBroken = bar.TriggerMode == "hotkey"
+                                && (_host.BarHotkey?.LastError ?? "").Length > 0;
+            bool looksDead = hotkeyBroken
                           || (bar.TriggerMode == "active" && !bar.ActiveCapture);
             PaintStatus(warning: looksDead);
         }
@@ -409,6 +417,126 @@ public partial class SelectionView : UserControl
         {
             CoreLog.Swallow(ex, "刷新主动取词状态");
         }
+    }
+
+    // ── 弹出快捷键（只认热键） ──
+
+    /// <summary>热键的显示写法（规范化的 "Ctrl+Alt+Q"；解析不出来就退回原文）。</summary>
+    private static string HotkeyOf(BarSettings bar)
+    {
+        string normalized = HotkeyCombo.Normalize(bar.Hotkey);
+        return normalized.Length > 0 ? normalized : bar.Hotkey;
+    }
+
+    /// <summary>
+    /// 把当前热键与它的**注册状态**摊到界面上。
+    ///
+    /// 为什么不只是把键名写出来：这一档最常见的故障是"注册失败"（1409：组合键被别的
+    /// 软件占着）。只显示键名的话，用户按下去没反应，界面上却一切正常 ——
+    /// 那是最难自查的一种状态。所以失败原因必须落在这里的红字上。
+    /// </summary>
+    private void RefreshHotkeyState()
+    {
+        if (_host == null || HotkeyText == null) return;
+
+        try
+        {
+            BarSettings bar = Bar;
+            HotkeyText.Text = HotkeyOf(bar);
+
+            /* 只有"真的想用热键"的时候才报失败：别的档位下这颗键本来就不该被占着，
+             * 拿一条"被别的程序占用"去吓用另外三档的用户是错的（BarHotkeyService
+             * 切走时会把 LastError 清空，这里再兜一道）。 */
+            bool wantsHotkey = bar.Enabled &&
+                string.Equals(bar.TriggerMode, "hotkey", StringComparison.OrdinalIgnoreCase);
+
+            string warn = "";
+            if (wantsHotkey)
+            {
+                warn = _host.BarHotkey?.LastError ?? "";
+                /* 干跑环境（自检）里服务故意不注册，那不是故障，不能报红。 */
+                if (warn.Length == 0 && _host.BarHotkey is { Active: false } && !Core.Input.InputSender.DryRun)
+                    warn = BarStrings.HotkeyNotRegistered;
+            }
+
+            if (HotkeyWarnText != null)
+            {
+                HotkeyWarnText.Text = warn;
+                HotkeyWarnText.Visibility = warn.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "刷新弹出快捷键状态");
+        }
+    }
+
+    /// <summary>
+    /// 把热键配置**同步**应用到注册器，再回显结果。
+    ///
+    /// 为什么不只靠 <c>SettingsChanged</c>：那条是延迟的（后台优先级排队）。
+    /// 用户刚录完一颗键，界面上必须立刻看到"注册上了"还是"被别的程序占着" ——
+    /// 等下一轮消息循环才更新，中间那几百毫秒里他按下去是没反应的，
+    /// 而人判断"这个键好不好用"只按一次。
+    /// </summary>
+    private void ApplyHotkeyNow()
+    {
+        if (_host == null) return;
+        try { _host.BarHotkey.Apply(); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "应用横条热键设置"); }
+        RefreshHotkeyState();
+    }
+
+    /// <summary>
+    /// 录一颗新键。
+    ///
+    /// 复用 <see cref="UI.Windows.KeyCaptureWindow"/>：录键在这个程序里已有三处
+    /// （手势总开关、自定义按键、手势步骤），都走同一个窗口。自己写一套的结果是
+    /// "Esc 能不能退"、"只按住 Ctrl 算什么"这些细节各写一遍、各不一样。
+    /// </summary>
+    private void OnRecordHotkey(object sender, RoutedEventArgs e)
+    {
+        if (_host == null) return;
+        AppHost host = _host;   // 局部持有：回调是异步的，字段那时可能已经变了
+
+        UI.Windows.KeyCaptureWindow.Capture(result =>
+        {
+            if (string.IsNullOrWhiteSpace(result.Combo)) return;
+
+            string combo = HotkeyCombo.Normalize(result.Combo);
+            if (combo.Length == 0)
+            {
+                /* 只有修饰键（Ctrl+Shift 之类）：RegisterHotKey 会**注册成功但永远不触发**，
+                 * 用户以为设好了，其实是一颗死键。所以不落盘。 */
+                CoreLog.Info($"横条热键：录到的 [{result.Combo}] 里没有主键，不采纳");
+                host.Notify(BarStrings.HotkeyInvalid);
+                return;
+            }
+
+            host.Settings.Bar.Hotkey = combo;
+            host.SaveSettings();
+            /* 立刻注册一次再回显：录完这颗键到底能不能用，要当场知道。 */
+            ApplyHotkeyNow();
+            host.Notify(string.Format(BarStrings.HotkeySetFormat, combo));
+        }, title: BarStrings.HotkeyLabel);
+    }
+
+    /// <summary>
+    /// 恢复出厂热键。
+    ///
+    /// 这一档**没有"清除"**：清空之后这一档永远弹不出来，而注册侧也不会报任何错
+    /// （没键可注册 ≠ 注册失败），用户只会看到"选了只认热键、按什么都没用"。
+    /// 所以退路是"恢复默认"，不是"留空"。
+    /// </summary>
+    private void OnResetHotkey(object sender, RoutedEventArgs e)
+    {
+        if (_host == null) return;
+        AppHost host = _host;
+
+        host.Settings.Bar.Hotkey = BarSettings.DefaultHotkey;
+        host.SaveSettings();
+        ApplyHotkeyNow();
+        host.Notify(string.Format(BarStrings.HotkeySetFormat, HotkeyCombo.Normalize(BarSettings.DefaultHotkey)));
     }
 
     // ── 最近用过 ──

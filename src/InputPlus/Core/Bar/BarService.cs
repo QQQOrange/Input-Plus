@@ -443,6 +443,49 @@ public sealed class BarService : IDisposable
         else _dispatcher.BeginInvoke(new Action(DoHide), DispatcherPriority.Normal);
     }
 
+    /// <summary>
+    /// 「只认热键」那一档被按下时走这一条（由 <see cref="BarHotkeyService"/> 调）。
+    ///
+    /// 取一次词，然后走**与"松手弹出"完全同一条**显示路径（<see cref="ShowText"/>：
+    /// 长度裁剪、同文去重、出现延迟、<see cref="BarSettings.NeedsText"/> 判空全在里面）。
+    /// 为什么不另写一套：去重与裁剪在两处各写一遍，迟早一条限 2000 字、另一条不限 ——
+    /// 那正是"换个触发方式就好了"这种最难查的怪现象的来源。
+    ///
+    /// 为什么整个取词必须离开调用线程：<c>WM_HOTKEY</c> 在界面线程上投递，
+    /// 而 <see cref="SelectionCapture.TryCapture"/> 要跑 STA 线程再等 settle，
+    /// 在界面线程上同步等就是一次可感知的卡顿 —— 热键唯一的体验指标就是"按下去就有反应"。
+    /// 这与 <see cref="OnMouseSeen"/> 里"40ms 等待必须放到后台线程"是同一条纪律。
+    /// </summary>
+    public void TriggerFromHotkey()
+    {
+        BarSettings bar;
+        try { bar = _settings().Bar; } catch { return; }
+        if (!bar.Enabled) return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                /* 主动通道自带 40ms settle（见 SelectionCapture 的类注释），这里不再多等。 */
+                string? captured = SelectionCapture.TryCapture();
+
+                /* 热键是**用户明确按下**的，所以"没取到文字"这一档同样归 NeedsText 管：
+                 * 关掉它的人要的正是"按一下弹一条空条"，可以拿它点识图 / 文字识别。 */
+                if (captured == null && bar.NeedsText)
+                {
+                    CoreLog.Info("[横条] 热键：没取到文字，按「没取到文字就不弹」跳过");
+                    return;
+                }
+
+                /* 先让被动观察者也知道这段文字（右键"最近用过"、二次弹出时读的 LastSelection
+                 * 都靠它）。NoteCapture 刻意**不触发** Captured 事件 —— 触发了就是一次按两下。 */
+                _selection()?.NoteCapture(captured ?? "");
+                ShowText(captured ?? "");
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "横条热键取词"); }
+        });
+    }
+
     private void DoShow(string text, NativeMethods.POINT anchor)
     {
         try
@@ -461,7 +504,15 @@ public sealed class BarService : IDisposable
                 return;
             }
 
-            List<BarEngineItem> items = BarCatalog.Resolve(names);
+            /* v1.9.0（T02d）：换到 <see cref="BarEntries.Resolve"/> —— 它认得
+             * <c>c:</c>（自定义引擎）/ <c>g:</c>（智能直达）/ <c>|</c>，
+             * 对纯引擎名的行为与旧出口 <c>BarCatalog.Resolve</c> 逐字节相同
+             * （内部仍走 <c>BarCatalog.Find</c>），未知 token 跳过 + 记一次日志。
+             *
+             * 为什么不用 <c>ResolveFromSettings(bar)</c>：那一条忽略「按应用」规则，
+             * 而这里刚取到的 <c>names</c> 可能正是某条规则的那份列表 ——
+             * 换成它会让"按应用"的用户横条内容全部退回默认列表（静默的功能退化）。 */
+            List<BarEngineItem> items = BarEntries.Resolve(names, bar);
             if (items.Count == 0)
             {
                 /* 一个引擎都没有时不弹：弹一块"这里什么都没有"的板子比不弹更糟。 */

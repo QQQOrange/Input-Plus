@@ -260,12 +260,19 @@ public sealed class BarEnginePicker : UserControl
             VerticalContentAlignment = VerticalAlignment.Center,
         };
 
-        /* hotkey 类 v1 点了没反应（没有快捷键登记表）。灰掉而不是藏起来 ——
-         * 用户从 QA 迁过来的习惯里那 26 条是存在的，藏掉只会让人以为丢数据。 */
-        if (item.IsHotkey)
+        /* hotkey 类（26 条）现在**真的会按键**（<c>HotkeyActions</c>），所以不再灰掉。
+         * 上一版把 IsEnabled 设成 false 是因为"没有快捷键登记表，点了没反应" ——
+         * 那个理由现在不成立了，继续灰着只会让用户永远选不到本来能用的格子。
+         *
+         * 但提示必须留着：这是唯一一组会往**用户当前窗口**发键盘的引擎，
+         * 和"打开一个网页"完全不是一个量级的副作用。 */
+        if (item.IsHotkey && !string.IsNullOrWhiteSpace(item.Hotkey))
         {
-            box.IsEnabled = false;
-            box.ToolTip = BarStrings.HotkeyDisabled;
+            /* 用规范化写法（Win+Shift+S）而不是数据里的原文（win+shift+s）：
+             * 提示里要显示的是"你键盘上那三个键"，大小写是给人看的。 */
+            string combo = HotkeyCombo.Normalize(item.Hotkey);
+            box.ToolTip = string.Format(BarStrings.HotkeyTipFormat,
+                combo.Length > 0 ? combo : item.Hotkey);
         }
 
         box.Checked += (_, _) =>

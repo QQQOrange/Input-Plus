@@ -80,8 +80,14 @@ public static class BarStrings
     /// <summary>触发方式二：只有按住 Ctrl 才弹（仍走被动通道，同样要先复制过）。</summary>
     public const string ModeCtrl = "按住 Ctrl 点左键才弹（也要先复制）";
 
-    /// <summary>触发方式三：只认热键（暂未接）。</summary>
-    public const string ModeHotkey = "只认热键（暂未接）";
+    /// <summary>
+    /// 触发方式三：只认热键。
+    ///
+    /// ⚠ 上一版这句写的是"只认热键（暂未接）"。现在接上了（<see cref="BarHotkeyService"/>
+    /// 真注册 <c>RegisterHotKey</c>），所以必须把那半句去掉 —— 留着等于劝用户别选它，
+    /// 而这一档是本程序唯一"不塞 Ctrl+C、也不监听鼠标"的干净触发方式。
+    /// </summary>
+    public const string ModeHotkey = "只认热键（按快捷键才弹）";
 
     /// <summary>触发方式四：主动取词（松手就由我们模拟一次 Ctrl+C）。</summary>
     public const string ModeActive = "主动取词（松手即弹）";
@@ -100,6 +106,41 @@ public static class BarStrings
 
     /// <summary>还没试过一次主动取词时显示的占位。</summary>
     public const string ActiveCaptureNoLast = "上次：还没试过";
+
+    /// <summary>「只认热键」那一档旁边的标签。</summary>
+    public const string HotkeyLabel = "弹出快捷键";
+
+    /// <summary>
+    /// 热键行的常显说明。
+    ///
+    /// 必须讲清"这是全局键、会跟别的软件抢"：注册失败最常见的原因就是这个，
+    /// 而用户界面上如果不提前说，他只会看到一句红字却不知道该怎么办。
+    /// </summary>
+    public const string HotkeyHint =
+        "全局生效，别的软件占着同一个组合时本程序会注册失败（下面会提示）。";
+
+    /// <summary>「录键…」按钮（打开 <c>KeyCaptureWindow</c>）。</summary>
+    public const string HotkeyRecord = "录键…";
+
+    /// <summary>把热键恢复成出厂值。</summary>
+    public const string HotkeyReset = "恢复默认";
+
+    /// <summary>当前没注册上时的兜底提示（没有更具体的原因时才用）。</summary>
+    public const string HotkeyNotRegistered = "当前没有注册上，按这个键不会有反应";
+
+    /// <summary>录键结果非法（只有修饰键）时的提示。</summary>
+    public const string HotkeyInvalid = "这个组合不行：要有一个修饰键 + 一个普通键";
+
+    /// <summary>录键成功后的一行提示。<c>{0}</c> = 规范化组合。</summary>
+    public const string HotkeySetFormat = "弹出快捷键已设为 {0}";
+
+    /// <summary>
+    /// 状态行里"只认热键"那一档的说明。<c>{0}</c> = 规范化组合。
+    ///
+    /// 必须把这颗键**写出来**：这一档下鼠标完全不会弹，
+    /// 状态行是用户唯一能确认"到底按哪个键"的地方。
+    /// </summary>
+    public const string HotkeyStatusFormat = "按 {0} 才弹（鼠标不会弹）";
 
     /// <summary>悬停提示开关。</summary>
     public const string ShowTooltip = "悬停显示引擎名";
@@ -250,8 +291,15 @@ public static class BarStrings
     /// <summary>动作分组的标题前缀。</summary>
     public const string ActionsGroup = "动作";
 
-    /// <summary>hotkey 类引擎的灰化说明。</summary>
-    public const string HotkeyDisabled = "v1 还没有快捷键登记表，这一条点了不会执行";
+    /// <summary>
+    /// hotkey 类引擎的悬停提示：这一格会**真的替你按键**，按的是什么。
+    /// <c>{0}</c> = 组合键（如 <c>Win+Shift+S</c>）。
+    ///
+    /// ⚠ 上一版这里写的是"这一条点了不会执行"并把勾选框灰掉。26 条现在都接上了
+    /// （见 <c>HotkeyActions</c>），灰掉等于"用户永远选不到本来能用的格子"。
+    /// 但副作用必须写出来：它是唯一一组会往用户当前窗口发键盘的引擎。
+    /// </summary>
+    public const string HotkeyTipFormat = "点一下会替你按下 {0}";
 
     /// <summary>"清空最近用过"按钮。</summary>
     public const string ClearRecent = "清空「最近用过」";

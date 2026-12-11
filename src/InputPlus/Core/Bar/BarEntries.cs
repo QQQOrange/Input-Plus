@@ -318,6 +318,29 @@ public static class BarEntries
     }
 
     /// <summary>
+    /// 一个已解析条目对应的**token**（写回 <see cref="BarSettings.Items"/> 用）。
+    ///
+    /// 规则只有一条：有 <see cref="BarEngineItem.Id"/> 用 Id（<c>c:</c> / <c>g:</c>），
+    /// 否则用 <see cref="BarEngineItem.Name"/>（内置引擎、动作、分隔线 <c>|</c>）。
+    /// 也就是 <see cref="BarEngineItem.Key"/> —— 这不是巧合：Key 本来就是
+    /// "这一格在配置里的身份"，而 token 是它的存储形态。
+    ///
+    /// 为什么必须有这一条：横条拖动排序原来是拿 <see cref="BarEngineItem.Name"/> 拼列表
+    /// 再写回 <c>Items</c> 的。自定义引擎与直达条目的 Name **不是**它们存下去的形态，
+    /// 于是"拖一下顺序"会把 <c>c:xxx</c> 变成中文名 —— 下一次解析就找不到那条引擎，
+    /// 表现为"拖完顺序，自建引擎变灰/消失"，和 T01 修的「改一次透明度集体消失」是同类。
+    ///
+    /// 重名不是问题：<see cref="BarEngineItem.Key"/> 只用来**按位置**重建同一串 token
+    /// （拖动只改顺序、不改内容），两个同名的内置条目互换位置本来就等于没变。
+    /// </summary>
+    public static string TokenOf(BarEngineItem? item)
+    {
+        if (item == null) return "";
+        if (!string.IsNullOrEmpty(item.Id)) return item.Id;
+        return item.Name ?? "";
+    }
+
+    /// <summary>
     /// 给新建的自定义引擎生成一个稳定 id（<c>c:&lt;slug&gt;</c>，全仓唯一）。
     ///
     /// 重名不是问题（唯一性由 id 保证），所以 slug 相同就加 <c>-2</c> / <c>-3</c>。

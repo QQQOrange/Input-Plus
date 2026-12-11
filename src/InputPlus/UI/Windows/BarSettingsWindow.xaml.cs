@@ -104,6 +104,7 @@ public partial class BarSettingsWindow : Window
         if (bar.TriggerMode == "active" && !bar.ActiveCapture) bar.ActiveCapture = true;
 
         RefreshActiveCaptureLast();
+        RefreshHotkeyState();
 
         IconSizeSlider.Value = Math.Clamp(bar.IconSize, 16, 64);
         AlphaSlider.Value = Math.Clamp(bar.Alpha, 30, 100);
@@ -135,6 +136,88 @@ public partial class BarSettingsWindow : Window
 
         SubtitleText.Text = BarStrings.SettingsSubtitle;
         RebuildPerApp();
+    }
+
+    // ── 弹出快捷键 ──
+
+    /// <summary>
+    /// 把副本里的热键与**活配置的注册状态**写出来。
+    ///
+    /// 为什么注册状态读的是活配置的 <see cref="AppHost.BarHotkey"/> 而不是副本：
+    /// 注册动作发生在**保存之后**（这条对话框承诺了"取消"，编辑期间就去 RegisterHotKey
+    /// 会在取消之后仍然占着那颗键）。所以这里显示的是"上一次保存后注册得怎么样"，
+    /// 失败原因（1409 = 被别的程序占用）必须留在这里 —— 否则用户按保存、窗口关掉、
+    /// 键是坏的，整条链路上没有一点提示。
+    /// </summary>
+    private void RefreshHotkeyState()
+    {
+        if (HotkeyText == null) return;
+
+        try
+        {
+            string normalized = HotkeyCombo.Normalize(Settings.Hotkey);
+            HotkeyText.Text = normalized.Length > 0 ? normalized : Settings.Hotkey;
+
+            /* 只有"这一屏真的要用热键"时才报失败：否则拿一条"被别的程序占用"
+             * 去吓用另外三档的用户是错的。 */
+            string warn = "";
+            if (EnabledCheck.IsChecked == true && ModeHotkey.IsChecked == true)
+                warn = _host.BarHotkey?.LastError ?? "";
+
+            if (HotkeyWarnText != null)
+            {
+                HotkeyWarnText.Text = warn;
+                HotkeyWarnText.Visibility = warn.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "刷新弹出快捷键状态");
+        }
+    }
+
+    /// <summary>换到「只认热键」时把热键行刷一遍（红字只在那一档才该出现）。</summary>
+    private void OnHotkeyModeChecked(object sender, RoutedEventArgs e) => RefreshHotkeyState();
+
+    /// <summary>
+    /// 录一颗新键。
+    ///
+    /// 只改**副本**：这个窗口承诺了"取消"，编辑期间去注册会在取消之后还占着那颗键。
+    /// 真正的注册统一发生在保存之后（<see cref="SaveDraftToLive"/> →
+    /// <c>SettingsChanged</c> → <c>BarHotkey.Apply()</c>）。
+    /// </summary>
+    private void OnRecordHotkey(object sender, RoutedEventArgs e)
+    {
+        /* 复用 KeyCaptureWindow：录键在这个程序里已有三处，细节（Esc 退出、
+         * 只按修饰键算什么）必须只有一份实现。 */
+        KeyCaptureWindow.Capture(result =>
+        {
+            if (string.IsNullOrWhiteSpace(result.Combo)) return;
+
+            string combo = HotkeyCombo.Normalize(result.Combo);
+            if (combo.Length == 0)
+            {
+                /* 只有修饰键：RegisterHotKey 会注册成功但永远不触发 —— 一颗死键。 */
+                CoreLog.Info($"横条热键：录到的 [{result.Combo}] 里没有主键，不采纳");
+                _host.Notify(BarStrings.HotkeyInvalid);
+                return;
+            }
+
+            Settings.Hotkey = combo;
+            RefreshHotkeyState();
+        }, title: BarStrings.HotkeyLabel);
+    }
+
+    /// <summary>
+    /// 恢复出厂热键。
+    ///
+    /// 这一档没有"清除"：留空之后"只认热键"永远弹不出来，而注册侧也不会报错
+    /// （没键可注册 ≠ 注册失败），用户只会看到"选了它、按什么都没用"。
+    /// </summary>
+    private void OnResetHotkey(object sender, RoutedEventArgs e)
+    {
+        Settings.Hotkey = BarSettings.DefaultHotkey;
+        RefreshHotkeyState();
     }
 
     // ── 引擎列表 ──
@@ -537,11 +620,24 @@ public partial class BarSettingsWindow : Window
              * 就是"设了不生效"（和 SettingsStore.CopyInto 是同一类坑，
              * 那边已经用 JSON 往返解决，这里用整对象替换更直接）。
              * 之后要改横条配置的人拿到的是 <c>Settings.Bar</c> 读出来的新对象。 */
+            /* 弹出快捷键也在这份副本上（「录键…」直接改 <c>_draft.Hotkey</c>），
+             * 所以整对象替换就把它一起带过去，不需要单独再抄一遍。 */
             _host.Settings.Bar = bar;
 
             SettingsStore.RequestSave(_host.Settings);
             BarCatalog.ClearIconCache();     /* 图标大小变了，缓存里的位图尺寸不对了 */
             _host.RefreshBar();
+
+            /* 热键必须在这里重注册一次。
+             * 为什么不能像页面那样靠 SettingsChanged：这条对话框走的是
+             * SettingsStore.RequestSave（不是 AppHost.SaveSettings），
+             * 不会发 SettingsChanged，所以"保存后热键生效"要在这里显式接一句。 */
+            try { _host.BarHotkey.Apply(); } catch (Exception ex) { CoreLog.Swallow(ex, "应用横条热键设置"); }
+
+            /* 注册失败（1409：被别的程序占用）必须让用户看见，而保存之后这个窗口就关了 ——
+             * 红字跟着窗口一起没了，用户只会得到"设好了、按下去没反应"。 */
+            string hotkeyError = _host.BarHotkey?.LastError ?? "";
+            if (hotkeyError.Length > 0) _host.Notify(hotkeyError);
             return true;
         }
         catch (Exception ex)

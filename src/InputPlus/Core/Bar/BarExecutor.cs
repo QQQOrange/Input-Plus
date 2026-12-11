@@ -96,11 +96,14 @@ internal static class BarExecutor
 
             if (item.IsHotkey)
             {
-                /* v1 **故意**不做：这里没有快捷键登记表，凭 `win+shift+s` 这种字符串
-                 * 去合成按键，等于替用户按下他自己也没在按的键（截图、显桌面这类
-                 * 动作副作用很大）。宁可让它"点了没反应 + 日志说清楚"，
-                 * 也不要假装成功。下一包接"动作注册表"时再处理。 */
-                CoreLog.Info($"横条：{item.Name} 是快捷键类引擎（{item.Hotkey}），v1 还没有快捷键登记表，跳过");
+                /* v1.9.0（T02b）：这一档从"点了没反应 + 日志说清楚"变成**真的按一次**。
+                 *
+                 * 白名单（内置 26 条）与语法校验都在 <see cref="HotkeyActions"/> 里，
+                 * 这里只负责把失败原因抬进日志 —— 失败必须是**可见**的：
+                 * 用户点「截图」什么都没发生，唯一能指望的就是这一行。
+                 * 返回值语义不变：真按下去了才 true（横条会因此收起并记"最近用过"）。 */
+                if (HotkeyActions.TryRun(item, out string why)) return true;
+                CoreLog.Warn($"横条：{item.Name} 的快捷键没有执行 —— {why}");
                 return false;
             }
 

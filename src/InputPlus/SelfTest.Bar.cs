@@ -647,8 +647,13 @@ public static partial class SelfTest
         var noUrl = new BarEngineItem { Name = "无网址", Kind = "open", Url = "" };
         Check("open 类没有网址不执行", !BarExecutor.Execute(noUrl, "x"));
 
-        var hotkey = new BarEngineItem { Name = "截图", Kind = "hotkey", Hotkey = "win+shift+s" };
-        Check("hotkey 类 v1 不执行（返回 false 而不是假装成功）", !BarExecutor.Execute(hotkey, "x"));
+        /* hotkey 类**现在会执行**（T02b：HotkeyActions 真的替你按下那颗键），
+         * 所以这条的判据从"整类不跑"改成"白名单外的不跑"——
+         * 守的是同一件事：数据里多出来的条目不会自动获得"可以替用户按键"的权限。
+         *
+         * 真正该跑的那 26 条在 SelfTest.BarHotkey.cs 里验（用替身发键，不碰真输入）。 */
+        var hotkey = new BarEngineItem { Name = "来路不明", Kind = "hotkey", Hotkey = "ctrl+shift+delete" };
+        Check("hotkey 类：白名单外的不执行（不替用户按键）", !BarExecutor.Execute(hotkey, "x"));
 
         var unknown = new BarEngineItem { Name = "怪东西", Kind = "wat", Url = "https://example.invalid/" };
         Check("未知 kind 不执行", !BarExecutor.Execute(unknown, "x"));

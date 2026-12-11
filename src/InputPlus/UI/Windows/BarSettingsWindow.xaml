@@ -92,8 +92,48 @@
                         <RadioButton x:Name="ModeHotkey"
                                      GroupName="BarTrigger"
                                      Content="{x:Static bar:BarStrings.ModeHotkey}"
+                                     Checked="OnHotkeyModeChecked"
                                      Foreground="{DynamicResource Brush.OverlayText}" />
                     </WrapPanel>
+
+                    <!-- 弹出快捷键：与主窗口「划词搜索」页那一行同一套语义（两处都能改）。
+                         对话框改的是**副本**，所以这里写着"保存后生效"——
+                         热键真正的注册发生在保存 → SettingsChanged → BarHotkey.Apply()。 -->
+                    <Grid Margin="0,6,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,4,12,4">
+                            <TextBlock Text="{x:Static bar:BarStrings.HotkeyLabel}"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource Brush.OverlayText}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.HotkeyHint}"
+                                       FontSize="11"
+                                       Margin="0,3,0,0"
+                                       TextWrapping="Wrap"
+                                       Foreground="{DynamicResource Brush.OverlayTextSecondary}" />
+                            <TextBlock x:Name="HotkeyWarnText"
+                                       FontSize="11"
+                                       Margin="0,3,0,0"
+                                       TextWrapping="Wrap"
+                                       Visibility="Collapsed"
+                                       Foreground="{DynamicResource Brush.Warning}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Padding="8,4" Margin="0,0,6,0" CornerRadius="6" BorderThickness="1"
+                                    Background="{DynamicResource Brush.OverlayCardAlt}"
+                                    BorderBrush="{DynamicResource Brush.OverlayBorder}">
+                                <TextBlock x:Name="HotkeyText" MinWidth="86" FontSize="12"
+                                           HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource Brush.OverlayText}" />
+                            </Border>
+                            <Button Content="{x:Static bar:BarStrings.HotkeyRecord}" Padding="8,3"
+                                    Click="OnRecordHotkey" />
+                            <Button Content="{x:Static bar:BarStrings.HotkeyReset}" Padding="8,3" Margin="6,0,0,0"
+                                    Click="OnResetHotkey" />
+                        </StackPanel>
+                    </Grid>
 
                     <!-- 主动取词的说明 + 上一次通道/耗时。
                          那句灰字必须常显（不是只在悬停时），因为它讲的是"我们会往你正在

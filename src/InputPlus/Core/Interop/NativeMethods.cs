@@ -196,6 +196,18 @@ public static class NativeMethods
     [DllImport("user32.dll")]
     public static extern IntPtr SetFocus(IntPtr hWnd);
 
+    /// <summary>
+    /// 锁定工作站（横条上那条「锁定屏幕」快捷键真正要干的事）。
+    ///
+    /// 为什么不合成 <c>Win+L</c>：Win+L 是 Windows 的**保留**组合键，外壳只认真实键盘
+    /// 产生的那个序列，<c>SendInput</c> 注入的 Win+L 会被静默忽略 ——
+    /// 用户看到的是"点了没反应"，而且没有任何错误码可报（连日志都写不出原因）。
+    /// 直接调这个 API 才真的会锁屏，代价是它**有真实副作用**，所以自检里必须换掉实现
+    /// （见 <c>HotkeyActions.LockScreen</c> 的注入点）。
+    /// </summary>
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool LockWorkStation();
+
     /* 「输入文本」用真实按键敲字时，必须按**前台窗口所在线程的键盘布局**
      * 把字符映射成虚拟键 —— 否则德语键盘上打 @ 会变成别的字符。 */
     [DllImport("user32.dll")]

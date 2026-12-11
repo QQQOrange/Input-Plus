@@ -54,6 +54,15 @@ public sealed partial class AppHost : IDisposable
     /// </summary>
     public Core.Bar.BarService Bar { get; }
 
+    /// <summary>
+    /// 「只认热键」那一档的全局热键注册器（零尺寸消息窗 + <c>RegisterHotKey</c>）。
+    ///
+    /// 为什么不挂在 <see cref="Bar"/> 里：横条服务要能在自检/诊断环境里被构造，
+    /// 而注册全局热键有**进程外的副作用**（占住用户的组合键），两者的生命周期不重合。
+    /// 设置页读 <see cref="Core.Bar.BarHotkeyService.LastError"/> 把失败原因显示成红字。
+    /// </summary>
+    public Core.Bar.BarHotkeyService BarHotkey { get; }
+
     /// <summary>搜索前建议：Qbar 空态的那一组"最近文件/文件夹/应用"。</summary>
     public Core.Suggestions.SuggestionsService? Suggestions { get; }
 
@@ -186,6 +195,14 @@ public sealed partial class AppHost : IDisposable
              * 又要把自己的 HWND 交回去（否则点网格页会被当成"点横条外面"）。 */
             ShowBarGrid);
 
+        /* 触发方式 = 「只认热键」时的那颗全局键。
+         * 只构造不注册：注册时机由启动流程决定（诊断模式一律不注册，
+         * 见 Start() 里 IsDiagnostic 那一段），配置一变再 Apply()。 */
+        BarHotkey = new Core.Bar.BarHotkeyService(
+            () => Settings,
+            () => Bar.TriggerFromHotkey(),
+            _dispatcher);
+
         /* 图标来源接到**活配置**上（读的是 Settings.Bar，不是某一时刻的快照）：
          * 图标编辑器保存之后不需要重新接线，横条下一次取图标就能看到新值。
          * 内缩同理 —— 拖完滑块立刻生效，用户不用重启。 */
@@ -229,6 +246,14 @@ public sealed partial class AppHost : IDisposable
         SettingsChanged += () =>
         {
             try { FileDialogBar.Apply(); } catch (Exception ex) { CoreLog.Swallow(ex, "应用文件对话框浮层设置"); }
+        };
+
+        /* 横条热键：改一次配置就重注册一次（Apply 幂等：先注销再按新配置决定）。
+         * 不接这条的话，用户改完热键必须重启程序才生效 —— 而设置页上没有任何
+         * 地方会告诉他"要重启"，他会得到"这个键没用"的结论。 */
+        SettingsChanged += () =>
+        {
+            try { BarHotkey.Apply(); } catch (Exception ex) { CoreLog.Swallow(ex, "应用横条热键设置"); }
         };
 
         /* 按住拖拽：独立的一套键盘/鼠标钩子（引擎是 HoldDrag 原样搬过来的），
@@ -619,6 +644,13 @@ public sealed partial class AppHost : IDisposable
          * 一律不装 —— 它们没有真实桌面，装了只会和自检互相干扰。 */
         if (!Core.CliFlags.IsDiagnostic(Environment.GetCommandLineArgs().Skip(1)))
         {
+            /* 横条热键：诊断模式下**绝不注册** —— 自检跑在真桌面上，
+             * 注册了会把用户正在用的 Ctrl+Alt+Q 抢走一整个自检周期。
+             * （服务内部另有一道 InputSender.DryRun 兜底，两道都要，
+             * 因为诊断模式不一定开 DryRun。） */
+            try { BarHotkey.Apply(); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "启动横条热键"); }
+
             try { FileDialogBar.Start(); }
             catch (Exception ex) { CoreLog.Swallow(ex, "启动文件对话框浮层"); }
 

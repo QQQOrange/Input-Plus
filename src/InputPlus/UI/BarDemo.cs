@@ -87,7 +87,7 @@ internal static class BarDemo
                 settings.Items.Insert(4, BarCatalog.SeparatorName);
             }
 
-            var items = BarCatalog.Resolve(settings.Items);
+            var items = BarEntries.Resolve(settings.Items, settings);
             CoreLog.Info($"bar-demo: 目录 {BarCatalog.All.Count} 条 / 分类 {BarCatalog.Categories.Count} / " +
                          $"本次 {items.Count} 个引擎 / ipqa={QaNative.StatusText}");
 

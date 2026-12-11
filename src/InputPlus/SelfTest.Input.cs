@@ -580,6 +580,35 @@ public static partial class SelfTest
         CheckEqual("单键没有修饰键", noMods.Length, 0);
         Check("F13 能解析出虚拟键码", f13Vk != 0, $"vk={f13Vk}");
 
+        /* ---------- 符号别名（T02a） ----------
+         *
+         * 现场的两个 bug：win+. （表情面板）与 win+plus（放大镜）。
+         * 根因：KeyName.ToName 对 Oem 系列登记的是**键名字形**（equal / dot / period…），
+         * 而用户（和迁移过来的数据）写的是**键帽上印的符号**，于是 VkOf 返回 null，
+         * 下游 `if (vk == 0) return;` 静默什么都不做 —— 没有报错、没有日志。
+         * 修在 VkOf 这唯一出口（一张 SymbolAliases 表），所以这里验的是出口本身。 */
+        var (dotMods, dotVk) = CustomKeyRunner.ResolveCombo("win+.");
+        CheckEqual("符号别名：win+. 解析出句点键", dotVk, VK.OemPeriod);
+        Check("符号别名：win+. 带上了 Win 修饰键", dotMods.Contains(VK.LWin),
+            string.Join(",", dotMods.Select(m => "0x" + m.ToString("X2"))));
+
+        var (plusMods, plusVk) = CustomKeyRunner.ResolveCombo("win+plus");
+        CheckEqual("符号别名：win+plus 解析出等号/加号键", plusVk, VK.OemPlus);
+        Check("符号别名：win+plus 带上了 Win 修饰键", plusMods.Contains(VK.LWin),
+            string.Join(",", plusMods.Select(m => "0x" + m.ToString("X2"))));
+
+        var (minusMods, minusVk) = CustomKeyRunner.ResolveCombo("ctrl+-");
+        CheckEqual("符号别名：ctrl+- 解析出减号键", minusVk, VK.OemMinus);
+        Check("符号别名：ctrl+- 带上了 Ctrl", minusMods.Contains(VK.Control),
+            string.Join(",", minusMods.Select(m => "0x" + m.ToString("X2"))));
+
+        CheckEqual("符号别名：单独的 = 也是加号键", KeyName.VkOf("="), (int?)VK.OemPlus);
+        CheckEqual("符号别名：字面名 dot 仍然认（老写法不能坏）",
+            KeyName.VkOf("dot"), (int?)VK.OemPeriod);
+        CheckEqual("符号别名：plus 字面名认（split('+') 会把单独的 + 吃掉）",
+            KeyName.VkOf("plus"), (int?)VK.OemPlus);
+        CheckEqual("符号别名：认不出的符号不会被猜成别的键", KeyName.VkOf("%"), (int?)null);
+
         // ---------- 执行 ----------
         var empty = CustomKeyRunner.Run(new CustomKeySpec());
         Check("没设键 → 明确报错而不是静默", !empty.Ok && empty.Message.Contains("键"),

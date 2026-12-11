@@ -112,6 +112,42 @@
                                   SelectionChanged="OnTriggerModeChanged" />
                     </Grid>
 
+                    <!-- ══ 弹出快捷键 ══
+                         只有「只认热键」这一档用得上，但**常显**：
+                           · 藏起来的话，用户切成别的档再切回来会找不到它改在哪；
+                           · 更重要的是这一行还负责把"注册失败"摊出来 ——
+                             如果它只在 hotkey 档出现，用户改完热键切走、红字也跟着消失，
+                             而那个组合键其实还是坏的（别的程序占着）。 -->
+                    <Grid Margin="0,0,0,2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{x:Static bar:BarStrings.HotkeyLabel}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{x:Static bar:BarStrings.HotkeyHint}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            <!-- 注册失败（1409 = 被别的程序占用）必须让用户看见：
+                                 只写日志的话，用户看到的是"选了只认热键、按了没反应"。 -->
+                            <TextBlock x:Name="HotkeyWarnText" TextWrapping="Wrap" Margin="0,3,0,0"
+                                       FontSize="12" Visibility="Collapsed"
+                                       Foreground="{DynamicResource Brush.Warning}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Padding="10,5" Margin="0,0,8,0" CornerRadius="6" BorderThickness="1"
+                                    Background="{DynamicResource Brush.SurfaceAlt}"
+                                    BorderBrush="{DynamicResource Brush.Border}">
+                                <TextBlock x:Name="HotkeyText" MinWidth="96" FontSize="13"
+                                           HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource Brush.TextPrimary}" />
+                            </Border>
+                            <Button Content="{x:Static bar:BarStrings.HotkeyRecord}" Padding="10,3"
+                                    Click="OnRecordHotkey" />
+                            <Button Content="{x:Static bar:BarStrings.HotkeyReset}" Padding="10,3" Margin="6,0,0,0"
+                                    Click="OnResetHotkey" />
+                        </StackPanel>
+                    </Grid>
+
                     <Border Style="{StaticResource Divider}" />
 
                     <Grid>

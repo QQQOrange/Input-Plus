@@ -543,6 +543,15 @@ public static partial class SelfTest
         T(nameof(TestBarEntriesTables), TestBarEntriesTables);
         T(nameof(TestBarEntriesSurvivePickerSave), TestBarEntriesSurvivePickerSave);
         T(nameof(TestBarEntriesClone), TestBarEntriesClone);
+        /* 快捷键类引擎 + 「只认热键」那一档（P0-2 / T02b / T02c）：
+         * 26 条内置的键位与白名单、拒跑路径、锁屏走 API 而不是合成按键、
+         * 自建 hotkey 的 AppPath、配置层回落。全部离线，不会真发键/真锁屏。 */
+        T(nameof(TestBarHotkeyBuiltins), TestBarHotkeyBuiltins);
+        T(nameof(TestBarHotkeyRejects), TestBarHotkeyRejects);
+        T(nameof(TestHotkeyActionLockScreen), TestHotkeyActionLockScreen);
+        T(nameof(TestHotkeyActionCustomAppPath), TestHotkeyActionCustomAppPath);
+        T(nameof(TestBarHotkeyExecutorWiring), TestBarHotkeyExecutorWiring);
+        T(nameof(TestBarHotkeySettings), TestBarHotkeySettings);
         T(nameof(TestFeatureNotifier), TestFeatureNotifier);
         T(nameof(TestBarIconCrop), TestBarIconCrop);
 

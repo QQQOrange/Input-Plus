@@ -225,6 +225,45 @@ public static class KeyName
     private static readonly Dictionary<string, int> ToVk =
         ToName.ToDictionary(kv => kv.Value, kv => kv.Key, StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// **符号别名表**：用户（以及迁移数据）写的"符号"形式 → 虚拟键码。
+    ///
+    /// 为什么需要单独一张表：<see cref="ToName"/> 里 Oem 系列登记的是**键名字形**
+    /// （<c>equal</c> / <c>dot</c> / <c>comma</c> …），那是上游 CapsLock+ 的写法；
+    /// 但用户真正会写的是符号本身 —— <c>win+.</c>、<c>win+plus</c>、<c>ctrl+-</c>。
+    /// 这些写法以前一律解析成 <c>null</c>，而 <see cref="VkOf"/> 的 null 在下游多半
+    /// 变成 `if (vk == 0) return;`（见 <c>CustomKeyRunner.SendCombo</c>）——
+    /// 症状是"设置页能填、真按下去什么都不发生"，日志里还干干净净。
+    ///
+    /// 为什么加在 <see cref="VkOf"/> 而不是各自下游的 <c>VkForKeyName</c>：
+    /// <see cref="VkOf"/> 是**所有消费者**的公共出口（自定义按键、全局热键、
+    /// 文件对话框热键、宏回放、横条快捷键）。加在下游就得加四五份，
+    /// 迟早分叉成"同一个写法在 A 页能用、B 页不能用"。
+    ///
+    /// 只做**精确匹配**（整串等于表里的键），不做"含符号就猜"那种模糊匹配 ——
+    /// 猜错就是替用户按下他没按的键。表里同时收了符号与字面名两种写法，
+    /// 字面名那几条与 <see cref="ToVk"/> 重叠（不会走到），写在这里是为了
+    /// "有哪些写法是认的"能在一处看全。
+    ///
+    /// 单独的 <c>"+"</c> 在组合串里拆不出来（<c>split('+')</c> 会把它吃掉），
+    /// 所以 <c>win+plus</c> 必须同时有 <c>plus</c> 这个字面名。
+    /// </summary>
+    private static readonly Dictionary<string, int> SymbolAliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["+"] = VK.OemPlus, ["plus"] = VK.OemPlus,                 // Shift+= 那个键
+        ["-"] = VK.OemMinus, ["minus"] = VK.OemMinus,
+        ["="] = VK.OemPlus, ["equal"] = VK.OemPlus,
+        ["."] = VK.OemPeriod, ["period"] = VK.OemPeriod, ["dot"] = VK.OemPeriod,
+        [","] = VK.OemComma, ["comma"] = VK.OemComma,
+        [";"] = VK.Oem1, ["semicolon"] = VK.Oem1,
+        ["'"] = VK.Oem7, ["quote"] = VK.Oem7,
+        ["/"] = VK.Oem2, ["slash"] = VK.Oem2,
+        ["\\"] = VK.Oem5, ["backslash"] = VK.Oem5,
+        ["["] = VK.Oem4, ["leftsquarebracket"] = VK.Oem4,
+        ["]"] = VK.Oem6, ["rightsquarebracket"] = VK.Oem6,
+        ["`"] = VK.Oem3, ["backquote"] = VK.Oem3,
+    };
+
     /// <summary>该键是否可以作为 Caps 组合键的一部分（可绑定的按键）。</summary>
     public static bool IsBindable(int vk) => ToName.ContainsKey(vk);
 
@@ -253,6 +292,11 @@ public static class KeyName
         if (string.IsNullOrWhiteSpace(name)) return null;
         name = name.Trim();
         if (ToVk.TryGetValue(name, out var vk)) return vk;
+
+        /* 符号别名（`+` / `.` / `plus` …）。放在 ToVk 之后、`vk0x??` 兜底之前：
+         * 标准名优先（两边其实不重叠），而 `vk0x??` 是**兜底**语义，
+         * 不该抢在"能认得的符号"前面。见 SymbolAliases 的注释。 */
+        if (SymbolAliases.TryGetValue(name, out var symbol)) return symbol;
 
         /* 兜底：识别 `vk0x??` 形式。
          *
