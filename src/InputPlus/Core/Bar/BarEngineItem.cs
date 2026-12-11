@@ -83,7 +83,10 @@ public sealed class BarEngineItem
     /// 这一格要并行跑哪几家 OCR 引擎（按格多模型 P0-5 的载荷）。
     /// <b>空 = 用全局</b> <c>QaSettings.OcrPeers</c> —— 见 <see cref="BarEntries.PeersFor"/>。
     ///
-    /// 本次只搬数据，不接线执行侧（T04b 做）。
+    /// 填充点有三处：自定义引擎 / 直达条目（<see cref="BarEntries"/> 里合成时挂上），
+    /// 以及**内置动作**（<c>ResolveOne</c> 走 <c>WithPeers</c> —— 内置表是共享单例，
+    /// 只能复制一份再挂）。消费点只有 <see cref="BarExecutor"/> 的 OCR 那一路，
+    /// 它把这份原样交给宿主，回落全局在 <c>QaActionHost</c> 里做。
     /// </summary>
     public List<string> Peers { get; set; } = new();
 

@@ -18,10 +18,12 @@ namespace InputPlus.UI.Windows;
 ///
 /// ## 多引擎并行
 ///
-/// <see cref="QaSettings.OcrPeers"/> 非空时，每个引擎一格状态条，
+/// <see cref="_peers"/> 非空时，每个引擎一格状态条，
 /// **并行**跑（<c>Task.WhenAll</c>）而不是串行 —— 串行的话总耗时是所有引擎之和，
 /// 而用户等的是"最快那家出结果"。单个引擎失败**不许拖垮整轮**：
 /// 一个 <c>try/catch</c> 只包它自己那一格。
+/// （`_peers` 是**调用方回落过**的那份：横条上哪一格点的、就用哪一格的配置，
+/// 没配的格子由宿主回落到全局 <see cref="QaSettings.OcrPeers"/>。）
 ///
 /// ## 为什么不许 async void
 ///
@@ -45,10 +47,21 @@ public partial class OcrResultWindow : Window
     /// <summary>已注册过的引擎（<see cref="EngineCombo"/> 的项）。</summary>
     private readonly List<QaEngineInfo> _engines = new();
 
-    public OcrResultWindow(AppHost host, byte[] png)
+    /// <summary>
+    /// 这一轮要并行跑的**其它**引擎（<b>已经回落过</b>：调用方给的就是最终那份）。
+    ///
+    /// 为什么窗口不再读 <see cref="QaSettings.OcrPeers"/>：按格多模型（P0-5）之后，
+    /// "用哪份 peers"取决于**用户点的是横条上哪一格**，窗口只知道自己被叫来干活，
+    /// 不知道是谁叫的。回落只在 <c>QaActionHost.OpenOcrWindow</c> 里做一次
+    /// （见 <see cref="QaOcrPeers.Effective"/>），两处各判一次迟早对不上。
+    /// </summary>
+    private readonly List<string> _peers;
+
+    public OcrResultWindow(AppHost host, byte[] png, IReadOnlyList<string>? peers)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _png = png ?? Array.Empty<byte>();
+        _peers = peers == null ? new List<string>() : new List<string>(peers);
         InitializeComponent();
 
         PreviewKeyDown += OnPreviewKeyDown;
@@ -67,16 +80,11 @@ public partial class OcrResultWindow : Window
             _engines.AddRange(QaNative.GetOcrEngines());
             FillCombo();
 
-            var ids = new List<string>();
+            /* 首轮清单：主引擎 + 这一格配的 peers（去重、一家都没有时兜底）。
+             * 拼法搬到了 QaOcrPeers.Compose —— 这段逻辑原来内联在这里，
+             * 搬出去只为让"老用户看到的行为没变"能被自检逐字节钉住。 */
             string primary = Settings.OcrEngine;
-            if (primary.Length > 0) ids.Add(primary);
-            foreach (string peer in Settings.OcrPeers)
-            {
-                if (peer.Length == 0) continue;
-                if (ids.Exists(x => string.Equals(x, peer, StringComparison.OrdinalIgnoreCase))) continue;
-                ids.Add(peer);
-            }
-            if (ids.Count == 0) ids.Add("windows");
+            List<string> ids = QaOcrPeers.Compose(primary, _peers);
 
             await RunRoundAsync(ids, primary);
         }

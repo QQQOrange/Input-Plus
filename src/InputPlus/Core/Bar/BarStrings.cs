@@ -738,4 +738,40 @@ public static class BarStrings
     /// <summary>新建失败（磁盘/序列化异常）时的报错前缀。</summary>
     public const string GoAddFailed = "添加直达失败：";
 
+    /* ── 按格多模型（EntryPeersWindow，P0-5 / T04b）──
+     *
+     * 这一组的关键是**把"不勾 = 用全局"说清楚**：用户看到一列没勾的框，
+     * 很容易以为"这一格什么引擎都不跑"。事实上不勾就是"跟全局一样"。
+     */
+
+    /// <summary>引擎勾选区里每个识别格旁边的按钮。</summary>
+    public const string PeersCell = "模型…";
+
+    /// <summary>那个按钮的悬停提示（<c>{0}</c> = 引擎名）。</summary>
+    public const string PeersCellTip = "给「{0}」单独选识别引擎（不选 = 跟全局一样）";
+
+    /// <summary>设置窗标题（<c>{0}</c> = 引擎名）。</summary>
+    public const string PeersTitleFormat = "「{0}」用哪几家识别";
+
+    /// <summary>窗口顶部说明。</summary>
+    public const string PeersHint =
+        "勾上的会在识别时**并行**跑（谁先出结果先显示）。"
+        + "一家都不勾 = 用全局设置里那几家，行为与以前完全一样。";
+
+    /// <summary>列不出引擎时的占位（ipqa 内核不可用）。</summary>
+    public const string PeersNoEngine =
+        "拿不到识别引擎清单（识别内核不可用）。可以是精简发布没带 ipqa.dll，或它被杀软隔离了。";
+
+    /// <summary>「主引擎」角标：不论勾不勾都会跑。</summary>
+    public const string PeersPrimaryBadge = "主引擎（总会跑）";
+
+    /// <summary>「全部不勾（= 用全局）」按钮。</summary>
+    public const string PeersUseGlobal = "用全局";
+
+    /// <summary>「用全局」的悬停说明。</summary>
+    public const string PeersUseGlobalTip = "清掉这一格的单独设置，回到全局那几家";
+
+    /// <summary>那几家需要 Key 但没配时的角标（勾上去也会失败，先说清楚）。</summary>
+    public const string PeersNeedKeyBadge = "需要 Key";
+
 }

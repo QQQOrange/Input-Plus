@@ -169,7 +169,7 @@ public static class BarEntries
         if (!IsStructural(t))
         {
             BarEngineItem? hit = FindBuiltin(t, builtin);
-            if (hit != null) return hit;
+            if (hit != null) return WithPeers(hit, bar);
             WarnOnce(t, "内置引擎表里没有这一条");
             return null;
         }
@@ -299,6 +299,98 @@ public static class BarEntries
             result.Add(peer.Trim());
         }
         return result;
+    }
+
+    /// <summary>
+    /// 设置某一格的 peers（<b>空 / null = 删掉这个键</b>，回到"用全局"）。
+    ///
+    /// 为什么"清空"必须落成"删键"而不是留一个空列表：T01 定的语义是
+    /// **键不存在 = 用全局**，空列表在数据里还能被解析成"这一格一家都不要"，
+    /// 那是一种没有任何界面对应的死状态。所以写入这一侧就把这条规矩钉死，
+    /// 免得每个调用点各判一次（漏一个就会在配置里留一堆 `"key": []`）。
+    /// </summary>
+    /// <returns>真的改了配置返回 true（调用方据此决定要不要落盘）。</returns>
+    public static bool SetPeers(BarSettings? bar, string? key, IReadOnlyList<string>? peers)
+    {
+        if (bar == null) return false;
+        bar.EntryPeers ??= new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        string k = (key ?? "").Trim();
+        if (k.Length == 0) return false;
+
+        var clean = new List<string>();
+        if (peers != null)
+        {
+            foreach (string? peer in peers)
+            {
+                if (string.IsNullOrWhiteSpace(peer)) continue;
+                string id = peer.Trim();
+                /* 去重（忽略大小写）：同一个引擎勾两次只该跑一次，
+                 * 而结果窗是按 id 建状态条的 —— 两条同 id 会画出一格覆盖一格。 */
+                if (clean.Exists(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase))) continue;
+                clean.Add(id);
+            }
+        }
+
+        if (clean.Count == 0) return bar.EntryPeers.Remove(k);
+
+        if (bar.EntryPeers.TryGetValue(k, out List<string>? old) && old != null && SamePeers(old, clean))
+        {
+            return false;   // 没变：不制造一次无意义的落盘
+        }
+
+        bar.EntryPeers[k] = clean;
+        return true;
+    }
+
+    private static bool SamePeers(List<string> a, List<string> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (!string.Equals(a[i], b[i], StringComparison.Ordinal)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 给内置条目挂上"这一格的 OCR 多模型"（<see cref="BarSettings.EntryPeers"/> 按
+    /// <see cref="BarEngineItem.Key"/> 取，内置条目 Key == Name）。
+    ///
+    /// <para>
+    /// 为什么必须复制一份而不是直接在内置条目上写 <c>Peers</c>：内置表是**共享单例**
+    /// （<see cref="BarCatalog.Everything"/> 里的那批对象），在它身上写会让"这一格"
+    /// 的选择泄漏到所有同名格，而且配置改回去之后**不会**还原（对象还在内存里）。
+    /// </para>
+    ///
+    /// <para>
+    /// 没配 peers 时**原样返回同一个实例**：780 条绝大多数都没配，
+    /// 每次弹横条都多分配 780 个对象不值。
+    /// </para>
+    /// </summary>
+    private static BarEngineItem WithPeers(BarEngineItem item, BarSettings? bar)
+    {
+        List<string> peers = PeersFor(bar, item.Key);
+        if (peers.Count == 0) return item;
+
+        BarEngineItem copy = new()
+        {
+            Name = item.Name,
+            Url = item.Url,
+            Kind = item.Kind,
+            IconFile = item.IconFile,
+            Inset = item.Inset,
+            Category = item.Category,
+            RawIconUrl = item.RawIconUrl,
+            Hotkey = item.Hotkey,
+            Alias = new List<string>(item.Alias),
+            Id = item.Id,
+            Source = item.Source,
+            AppPath = item.AppPath,
+            Go = item.Go,
+            Peers = peers,
+        };
+        return copy;
     }
 
     /// <summary>

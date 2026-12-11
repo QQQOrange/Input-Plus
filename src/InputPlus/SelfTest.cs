@@ -562,6 +562,12 @@ public static partial class SelfTest
         T(nameof(TestBarGoLaunchFailure), TestBarGoLaunchFailure);
         T(nameof(TestBarGoExecutorWiring), TestBarGoExecutorWiring);
         T(nameof(TestBarGoProbe), TestBarGoProbe);
+
+        /* 按格多模型（P0-5 / T04b）：回落规则、首轮清单拼法（必须与旧实现逐字节一致）、
+           EntryPeers 的写入口径（空 = 删键）、以及"配置 → 解析 → 执行 → 宿主"整条链。 */
+        T(nameof(TestQaOcrPeers), TestQaOcrPeers);
+        T(nameof(TestBarEntryPeers), TestBarEntryPeers);
+        T(nameof(TestBarOcrPeersWiring), TestBarOcrPeersWiring);
         T(nameof(TestBarIconCrop), TestBarIconCrop);
 
         /* 网格页（v1.8.12）：通配匹配与"按应用选页"的取值链。 */

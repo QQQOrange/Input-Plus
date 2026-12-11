@@ -18,7 +18,16 @@ public interface IQaActionHost
     /// **不需要文字**（文字已经在剪贴板里了，"识别选中的文字"没有意义）。
     /// 返回 true 表示"动作启动了"（不是"识别成功了"——识别是异步的）。
     /// </summary>
-    bool RunOcr();
+    /// <param name="peers">
+    /// 这一格要并行跑哪几家（按格多模型 P0-5）。<b>null 或空表一律回落全局</b>
+    /// <see cref="QaSettings.OcrPeers"/> —— 老配置（没有 <c>EntryPeers</c>）走的还是
+    /// 原来那条路，行为一个字都不变，见 <see cref="QaOcrPeers.Effective"/>。
+    ///
+    /// 参数带默认值是有意的：<b>这是本接口唯一的兼容手段</b>。除横条以外的调用点
+    /// （手势、快捷键、托盘菜单）都还是 <c>RunOcr()</c> 的老写法，它们拿不到"某一格"，
+    /// 也就该用全局。
+    /// </param>
+    bool RunOcr(IReadOnlyList<string>? peers = null);
 
     /// <summary>识图：弹框选截图 → <c>ipqa_imgsearch</c> → 默认浏览器打开结果地址。不需要文字。</summary>
     bool RunImgSearch();

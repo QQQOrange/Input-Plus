@@ -163,8 +163,12 @@ internal static class BarExecutor
         if (item.IsOcr)
         {
             /* 文字在这里**无用**：OCR 的输入是图片，而"把选中的文字再识别一遍"没有意义。
-             * 所以哪怕 text 有内容也照样弹截图框 —— 这跟 search 的处理正好相反。 */
-            if (!host.RunOcr()) return false;
+             * 所以哪怕 text 有内容也照样弹截图框 —— 这跟 search 的处理正好相反。
+             *
+             * 这一格的 peers 原样交出去（**空表就是空表**，不在这里回落全局）：
+             * 回落是宿主的事（<c>QaActionHost.OpenOcrWindow</c> → <c>QaOcrPeers.Effective</c>），
+             * 两处各判一次就会出现"执行侧以为给了、结果窗以为该回落"这种谁也不怪的错。 */
+            if (!host.RunOcr(item.Peers)) return false;
             NoteFeatureUsed(host, item);
             return true;
         }

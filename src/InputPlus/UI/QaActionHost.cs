@@ -50,7 +50,11 @@ internal sealed class QaActionHost : IQaActionHost
     /// **不看文字**：OCR 的输入是图片，"把已经选中的文字再识别一遍"没有任何意义。
     /// 结果窗自己负责并行跑多引擎、负责把文字填进可编辑框。
     /// </summary>
-    public bool RunOcr()
+    /// <param name="peers">
+    /// 这一格的按格多模型（<see cref="BarEngineItem.Peers"/>）。null / 空 = 用全局
+    /// <see cref="QaSettings.OcrPeers"/>，回落只在 <see cref="OpenOcrWindow"/> 里做一次。
+    /// </param>
+    public bool RunOcr(IReadOnlyList<string>? peers = null)
     {
         try
         {
@@ -72,7 +76,7 @@ internal sealed class QaActionHost : IQaActionHost
                 return false;
             }
 
-            return Dispatch(shot);
+            return Dispatch(shot, peers);
         }
         catch (Exception ex)
         {
@@ -91,7 +95,7 @@ internal sealed class QaActionHost : IQaActionHost
     /// 同一个框可能被用户临时改成别的用途，所以分流必须收在一处 ——
     /// 分成两段迟早出现"从识图进来、换成了识别，却仍然去搜图"。
     /// </summary>
-    private bool Dispatch(RegionCaptureResult shot)
+    private bool Dispatch(RegionCaptureResult shot, IReadOnlyList<string>? peers = null)
     {
         CoreLog.Info($"框选：{shot.Width}×{shot.Height} / {RegionActions.Describe(shot.Action)}"
                      + $" / PNG {shot.Png.Length} 字节");
@@ -111,19 +115,31 @@ internal sealed class QaActionHost : IQaActionHost
                 return true;
 
             default:
-                return OpenOcrWindow(shot);
+                return OpenOcrWindow(shot, peers);
         }
     }
 
-    private bool OpenOcrWindow(RegionCaptureResult shot)
+    /// <param name="peers">
+    /// 用户在框选窗里可能把动作改成别的（那两条分派不看 peers），只有走识别时才用到它。
+    /// </param>
+    private bool OpenOcrWindow(RegionCaptureResult shot, IReadOnlyList<string>? peers)
     {
-        var win = new OcrResultWindow(_host, shot.Png);
+        /* 回落**只在这一处**做：结果窗自己不读 QaSettings.OcrPeers，
+         * 否则"这一格配了 peers"和"没配"会有两份判断，迟早对不上。
+         * 这一份是浅拷贝 —— 结果窗是异步跑的，全局列表随时可能被设置页改掉。 */
+        List<string> effective = QaOcrPeers.Effective(peers, _host.Settings.Qa.OcrPeers);
+
+        var win = new OcrResultWindow(_host, shot.Png, effective);
         /* 非模态 Show：用户可能想一边看识别结果一边回原程序复制别的东西。
          * 但必须 Activate —— 它要能接键盘（Esc 关闭、Ctrl+Enter 复制），
          * 和横条那种"绝不抢焦点"的窗口正好相反。 */
         win.Show();
         win.Activate();
         CoreLog.Info("识别：结果窗已打开");
+        /* 单独一行说明用的是哪份 peers：排查"这一格怎么没跑我配的那几家"时，
+         * 一眼就能看出是配置没读到（这里显示全局）还是结果窗没按它跑。 */
+        CoreLog.Info($"识别：这一轮用 {(peers != null && peers.Count > 0 ? "这一格的" : "全局的")} peers"
+                     + $"（{effective.Count} 家：{(effective.Count == 0 ? "无" : string.Join(",", effective))}）");
         return true;
     }
 

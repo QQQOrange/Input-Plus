@@ -827,6 +827,9 @@ public static partial class SelfTest
         internal string LastFeature = "";
         internal string LastFailure = "";
 
+        /// <summary>上一次 <see cref="RunOcr"/> 拿到的 peers（<c>null</c> = 没传，等价于"用全局"）。</summary>
+        internal System.Collections.Generic.List<string>? LastPeers;
+
         internal void Reset()
         {
             OcrCalls = 0;
@@ -837,9 +840,17 @@ public static partial class SelfTest
             LastText = "";
             LastFeature = "";
             LastFailure = "";
+            LastPeers = null;
         }
 
-        public bool RunOcr() { OcrCalls++; return true; }
+        public bool RunOcr(System.Collections.Generic.IReadOnlyList<string>? peers = null)
+        {
+            OcrCalls++;
+            LastPeers = peers == null
+                ? null
+                : new System.Collections.Generic.List<string>(peers);
+            return true;
+        }
 
         public bool RunImgSearch() { ImgCalls++; return true; }
 

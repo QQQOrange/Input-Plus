@@ -61,6 +61,7 @@ public partial class BarSettingsWindow : Window
          * 用的是同一个控件，两边不可能再出现"一边有动作、一边没有"的漏项。 */
         Engines.IconEditRequested += OnEditIcons;
         Engines.AddGoRequested += OnAddGo;
+        Engines.PeersRequested += OnEditPeers;
         Dispatcher.BeginInvoke(
             new Action(Engines.EnsureBuilt),
             DispatcherPriority.Background);
@@ -233,6 +234,37 @@ public partial class BarSettingsWindow : Window
     /// </summary>
     private List<string> BuildSelectedNames(IReadOnlyList<string>? before = null)
         => Core.Bar.BarCatalog.MergeKeepingSeparators(Engines.SelectedNames(), before);
+
+    /// <summary>
+    /// 「模型…」：给这一格单独选并行识别的引擎（按格多模型 P0-5）。
+    ///
+    /// 与 <see cref="UI.Views.SelectionView"/> 那一页的同一件事：那一页写活配置，
+    /// 这里写**副本**（点保存才生效）。两边都接，是为了不让"这个按钮在这一页能点、
+    /// 那一页是灰的"这种差异出现 —— 用户看不出为什么，只会觉得坏了。
+    /// </summary>
+    private void OnEditPeers(BarEngineItem item)
+    {
+        if (item == null) return;
+
+        try
+        {
+            string key = item.Key;
+            if (key.Length == 0) return;
+
+            var win = new EntryPeersWindow(item.Name, _host.Settings.Qa.OcrEngine,
+                BarEntries.PeersFor(_draft, key))
+            {
+                Owner = this,
+            };
+            if (win.ShowDialog() != true || win.Selected == null) return;
+
+            BarEntries.SetPeers(_draft, key, win.Selected);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("保存按格多模型设置失败", ex);
+        }
+    }
 
     /// <summary>
     /// 「＋ 添加直达…」：收一条智能直达。

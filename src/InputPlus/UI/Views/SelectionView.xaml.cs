@@ -53,6 +53,7 @@ public partial class SelectionView : UserControl
          *     页面没有"保存"按钮，用户勾了之后切走就全丢了，而且还看不出来。 */
         Engines.IconEditRequested += OnEditIcons;
         Engines.AddGoRequested += OnAddGo;
+        Engines.PeersRequested += OnEditPeers;
         Engines.Changed += OnEnginesChanged;
 
         Loaded += (_, _) =>
@@ -708,6 +709,45 @@ public partial class SelectionView : UserControl
     }
 
     // ── 图标编辑器 / 迁移 ──
+
+    /// <summary>
+    /// 「模型…」：给**这一格**单独选并行识别的引擎（按格多模型 P0-5）。
+    ///
+    /// 写的是 <see cref="BarSettings.EntryPeers"/>，键是 <see cref="BarEngineItem.Key"/>
+    /// （内置格子 Key == Name，自建引擎是 <c>c:slug</c>）。
+    /// <b>空选择 = 删键</b>，回到"用全局" —— 这条规矩收在
+    /// <see cref="BarEntries.SetPeers"/> 里，页面不再判第二遍。
+    /// </summary>
+    private void OnEditPeers(BarEngineItem item)
+    {
+        if (_host == null || item == null) return;
+
+        try
+        {
+            BarSettings bar = Bar;
+            string key = item.Key;
+            if (key.Length == 0) return;
+
+            var win = new InputPlus.UI.Windows.EntryPeersWindow(
+                item.Name, _host.Settings.Qa.OcrEngine, BarEntries.PeersFor(bar, key))
+            {
+                Owner = Window.GetWindow(this),
+            };
+            if (win.ShowDialog() != true || win.Selected == null) return;
+
+            /* SetPeers 返回 false = 没变（含"原本就没配、现在还是没配"）：
+             * 别为一次无改动多写一次盘。 */
+            if (!BarEntries.SetPeers(bar, key, win.Selected)) return;
+
+            _host.SaveSettings();
+            CoreLog.Info($"按格多模型：「{item.Name}」（{key}）现在有 {win.Selected.Count} 家"
+                         + (win.Selected.Count == 0 ? "，回到全局" : ""));
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("保存按格多模型设置失败", ex);
+        }
+    }
 
     /// <summary>
     /// 打开图标编辑器。

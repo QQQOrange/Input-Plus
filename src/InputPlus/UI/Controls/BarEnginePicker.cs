@@ -61,6 +61,16 @@ public sealed class BarEnginePicker : UserControl
     /// </summary>
     public event Func<GoEntry?>? AddGoRequested;
 
+    /// <summary>
+    /// 点了某一格的「模型…」（按格多模型 P0-5）。
+    ///
+    /// 传出去的是**这一格**（<see cref="BarEngineItem.Key"/> 是它在 <c>EntryPeers</c> 里的键），
+    /// 宿主管两件事：用当前配置开 <c>EntryPeersWindow</c>；把结果经
+    /// <see cref="Core.Bar.BarEntries.SetPeers"/> 写进自己那份配置并落盘。
+    /// 控件这边不碰配置 —— 两个宿主一份活配置一份副本，"写哪份"只有宿主知道。
+    /// </summary>
+    public event Action<BarEngineItem>? PeersRequested;
+
     public BarEnginePicker()
     {
         var dock = new DockPanel();
@@ -335,7 +345,7 @@ public sealed class BarEnginePicker : UserControl
         _list.Children.Add(wrap);
     }
 
-    private CheckBox BuildCheck(BarEngineItem item)
+    private UIElement BuildCheck(BarEngineItem item)
     {
         var box = new CheckBox
         {
@@ -377,7 +387,45 @@ public sealed class BarEnginePicker : UserControl
             RefreshSummary();
             Changed?.Invoke();
         };
-        return box;
+
+        /* 识别类格子多一个「模型…」：这一格并行跑哪几家，跟着**格子**走而不是跟着全局走。
+         *
+         * 为什么只给识别类加：其余引擎要么打开网址、要么按键，都没有"跑哪几家"这回事；
+         * 给 780 条每条都挂一个按钮会把这个 WrapPanel 撑成一行行按钮墙（这一片是横着铺的，
+         * 每个控件多 40px，可见条目数会掉一半）。
+         *
+         * 为什么按钮在勾选框**右边**、同一个 StackPanel 里：`SelectIn` / `SyncIn` 都会递归
+         * 进 Panel，所以"全选"和回填仍然找得到里面那个 CheckBox —— 换成一个 Grid 或
+         * 平级塞进 WrapPanel 就得同步改那两处的遍历，漏一处就是"全选漏掉识别"。 */
+        if (!item.IsOcr) return box;
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        row.Children.Add(box);
+
+        var peers = new Button
+        {
+            Content = BarStrings.PeersCell,
+            FontSize = 11,
+            Padding = new Thickness(6, 0, 6, 0),
+            Margin = new Thickness(0, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = string.Format(BarStrings.PeersCellTip, item.Name),
+            IsEnabled = PeersRequested != null,
+        };
+        peers.Click += (_, _) =>
+        {
+            try
+            {
+                PeersRequested?.Invoke(item);
+            }
+            catch (Exception ex)
+            {
+                CoreLog.Error("打开按格多模型设置失败", ex);
+            }
+        };
+        row.Children.Add(peers);
+
+        return row;
     }
 
     /// <summary>回填时把集合状态刷到已有的勾选框上（不触发 Changed）。</summary>
