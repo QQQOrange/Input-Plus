@@ -332,6 +332,72 @@ public static class BarIcons
     }
 
     /// <summary>
+    /// 把一张图片拷进图标目录，返回它的**文件名**（供 <see cref="EngineDef.IconFile"/> 用）。
+    ///
+    /// <para>
+    /// 与 <see cref="SaveIcon(BarSettings, string?, string?, out string)"/> 的区别：
+    /// 那条写的是 <see cref="BarSettings.IconOverrides"/>（"我给某个已有引擎换了个图标"），
+    /// 这条写的是 <see cref="EngineDef.IconFile"/>（"这条自建引擎自带图标"）。
+    /// 两张表语义不同，不能复用同一个写入点 —— 复用会让一条自建引擎在覆盖表里
+    /// 也多出一条键，之后用户在图标编辑器里"恢复默认"就会把它的图标抹掉。
+    /// </para>
+    ///
+    /// <para>
+    /// 文件名用 <c>SavePrefix + 引擎名</c>：与图标编辑器同一条命名规则，
+    /// 于是"两条自建引擎重名"的后果和"两个内置引擎重名"完全一致（后保存的覆盖前一个，
+    /// 它们本来就是同一个图标位）。消毒只走 <see cref="SanitizeStem"/>，不自己判后缀 ——
+    /// "这个后缀到底是不是真图片"只有真的解一次才知道。
+    /// </para>
+    /// </summary>
+    /// <param name="sourcePath">用户选的那张图（png / jpg / webp / svg）。</param>
+    /// <param name="stem">文件名主干（一般传引擎名）。</param>
+    public static bool ImportIconFile(string? sourcePath, string? stem,
+                                      out string fileName, out string error)
+    {
+        fileName = "";
+        error = "";
+
+        if (string.IsNullOrWhiteSpace(sourcePath)) { error = "没有选择图片文件"; return false; }
+
+        try
+        {
+            BitmapSource? image = BarCatalog.LoadImageFile(sourcePath!, 256);
+            if (image == null) { error = "这张图解不开（支持 png / jpg / webp / svg）"; return false; }
+
+            Directory.CreateDirectory(IconsDir);
+            string name = SavePrefix + SanitizeStem(stem) + ".png";
+            string target = Path.Combine(IconsDir, name);
+
+            /* 先写 .tmp 再 Move：横条那边此刻可能正在解码同一个文件，
+             * 直接写会读到半张图（PNG 解码器报错或画出上半截）。 */
+            string tmp = target + ".tmp";
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(image));
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                encoder.Save(fs);
+            }
+            File.Move(tmp, target, overwrite: true);
+
+            /* 同名文件被覆盖时缓存里那一项还是旧图 —— 不清的话用户看到的是
+             * "换了图标没反应"。**这里清整表**而不是按引擎清：本方法只知道
+             * 文件名主干，不知道这条引擎的 Key（<c>c:slug</c>），
+             * 而按一个错的东西去清比不清更坏（会漏掉真正那一项）。
+             * 这是低频动作（新建/编辑一条引擎），清整表多解十来张图可以接受。 */
+            BarCatalog.ClearIconCache();
+
+            fileName = name;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("[引擎编辑器] 拷图标失败：" + ex.Message);
+            error = "写文件失败：" + ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 把一张内存里的图编码成 PNG 字节（编辑器里"抠图"这一步要的是字节，
     /// 因为 <c>ipqa_matte</c> 的入参就是 PNG 字节）。
     ///
@@ -428,7 +494,13 @@ public static class BarIcons
     public static double DefaultInsetOf(BarEngineItem? item)
         => item != null && item.Inset > 0 && item.Inset < 1 ? item.Inset : 1.0;
 
-    /// <summary>某个引擎当前的图标内缩比例（覆盖表里有就用它，否则用引擎数据自带的）。</summary>
+    /// <summary>
+    /// 某个引擎当前的图标内缩比例（覆盖表里有就用它，否则用引擎数据自带的）。
+    ///
+    /// 表键用 <see cref="BarEngineItem.Key"/>（内置 = 名字、自建 = <c>c:slug</c>）——
+    /// 与 <see cref="BarCatalog.InsetFor"/> 同一口径。用显示名取的话，
+    /// 自建引擎拖过的内缩永远读不回来（症状是"拖一下，重启又变回默认"）。
+    /// </summary>
     public static double InsetOf(BarSettings? bar, BarEngineItem? item)
     {
         double fallback = DefaultInsetOf(item);
@@ -436,7 +508,8 @@ public static class BarIcons
 
         System.Collections.Generic.IReadOnlyDictionary<string, double>? map = bar?.IconInsets;
         if (map == null) return fallback;
-        return map.TryGetValue(item.Name, out double value) && value > 0
+        string key = item.Key;
+        return key.Length > 0 && map.TryGetValue(key, out double value) && value > 0
             ? Math.Clamp(value, MinInset, 1.0)
             : fallback;
     }
@@ -444,14 +517,19 @@ public static class BarIcons
     /// <summary>
     /// 写一条内缩比例。**与默认值相同就删键** —— 否则用户拖一下又拖回来，
     /// settings.json 里会永久多一条"和原值一样"的记录，以后想判断"这个引擎被改过吗"就没法判。
+    ///
+    /// <paramref name="key"/> 是 <see cref="BarEngineItem.Key"/>（不是显示名）。
+    /// "默认值"那一步走 <see cref="BarEntries.ResolveOne"/> 解析，于是自建引擎的
+    /// 数据文件默认内缩（<see cref="EngineDef.Inset"/>）也能算进来 ——
+    /// 用 <see cref="BarCatalog.Find"/> 的话它只认名字，自建引擎会一律落到 1.0。
     /// </summary>
-    public static void SetInset(BarSettings? bar, string? engineName, double value)
+    public static void SetInset(BarSettings? bar, string? key, double value)
     {
-        string name = (engineName ?? "").Trim();
+        string name = (key ?? "").Trim();
         if (bar == null || name.Length == 0) return;
 
         bar.IconInsets ??= new System.Collections.Generic.Dictionary<string, double>(StringComparer.Ordinal);
-        double fallback = DefaultInsetOf(BarCatalog.Find(name));
+        double fallback = DefaultInsetOf(BarEntries.ResolveOne(name, bar, null));
         double clamped = Math.Clamp(value, MinInset, 1.0);
 
         if (Math.Abs(clamped - fallback) < 0.001) bar.IconInsets.Remove(name);

@@ -9,28 +9,37 @@ using InputPlus.Core.Bar;
 namespace InputPlus.UI.Controls;
 
 /// <summary>
-/// 引擎勾选列表：3 个「动作」+ 27 类 777 条引擎，带摘要行和全选 / 全不选。
+/// 引擎勾选列表：3 个「动作」+ 27 类 777 条内置引擎 + 用户自建引擎 + 智能直达，
+/// 带摘要行和全选 / 全不选。
 ///
 /// ## 为什么抽成控件
 ///
 /// 它有两个宿主：托盘「划词横条…」打开的独立窗口，和主窗口左侧新增的
-/// 「划词搜索」页。同一份 780 行列表写两遍，迟早一边加了动作、另一边没加 ——
+/// 「划词搜索」页。同一份列表写两遍，迟早一边加了动作、另一边没加 ——
 /// 而这类漏项在界面上看不出来（只是少几行），只在用户把横条清空再全选一遍时才炸：
 /// 那三个动作不是数据里的条目，漏掉就永久消失。
 ///
-/// 所以"列表长什么样、勾选怎么算"只有这一份实现，两个宿主只负责给一份初值和
-/// 决定要不要显示「自定义图标…」按钮。
+/// 所以"列表长什么样、勾选怎么算"只有这一份实现，两个宿主只负责给一份初值、
+/// 给一份配置（<see cref="Bar"/>）和决定要不要显示「自定义图标…」按钮。
 ///
 /// ## 一条不能省的判定
 ///
-/// <see cref="SelectIn"/> 里的 <c>when box.IsEnabled</c>：灰掉的那些是 hotkey 类引擎
-/// （v1 没有快捷键登记表，点了不执行）。程序化改 <c>IsChecked</c> 照样会触发
-/// <c>Checked</c> 事件，所以"全选"会把它们一并塞进勾选集合 → 落盘 → 横条上多出
-/// 26 个点了毫无反应的图标。用户点"全选"是最顺手的动作，这个坑必踩。
+/// <see cref="SelectIn"/> 里的 <c>when box.IsEnabled</c>：灰掉的那些条目程序化改
+/// <c>IsChecked</c> 照样会触发 <c>Checked</c> 事件，所以"全选"会把它们一并塞进勾选集合
+/// → 落盘 → 横条上多出点了毫无反应的图标。用户点"全选"是最顺手的动作，这个坑必踩。
+/// （26 条 hotkey 从 T02 起**真的会按键**，已经不再灰掉；这条判定为将来任何"灰掉"
+/// 的条目继续留着。）
+///
+/// ## 勾选状态按 **token** 记，不按名字
+///
+/// 自建引擎与直达条目在 <see cref="BarSettings.Items"/> 里是 <c>c:xxx</c> / <c>g:xxx</c>，
+/// 而内置条目"名字就是 token"。统一走 <see cref="BarEntries.TokenOf"/> 之后，
+/// <see cref="SelectedIds"/> 交出去的那串东西**可以直接写回配置**，
+/// 不需要任何一处再把 id 与名字映射回去。
 /// </summary>
 public sealed class BarEnginePicker : UserControl
 {
-    /// <summary>当前勾选的引擎名。用集合而不是遍历 780 个 CheckBox 判断。</summary>
+    /// <summary>当前勾选的 token。用集合而不是遍历 780 个 CheckBox 判断。</summary>
     private readonly HashSet<string> _checked = new(StringComparer.Ordinal);
 
     private readonly StackPanel _list = new();
@@ -70,6 +79,31 @@ public sealed class BarEnginePicker : UserControl
     /// 控件这边不碰配置 —— 两个宿主一份活配置一份副本，"写哪份"只有宿主知道。
     /// </summary>
     public event Action<BarEngineItem>? PeersRequested;
+
+    /// <summary>
+    /// 点了「＋ 新建引擎…」（自建引擎 P0-6）。
+    ///
+    /// 宿主开 <c>EngineEditorWindow</c>，把结果写进**自己那份** <see cref="BarSettings"/>：
+    /// 活配置（<c>SelectionView</c>）写 <c>CustomEngines</c> + <c>Items</c> 并落盘；
+    /// 副本（<c>BarSettingsWindow</c>）只写 <c>_draft</c>，点保存才生效。
+    /// 返回新建的那条（取消 = null）；控件负责把它并进勾选集（见 <see cref="AddChecked"/>）。
+    /// </summary>
+    public event Func<EngineDef?>? AddEngineRequested;
+
+    /// <summary>
+    /// 当前横条配置，**只读**用（两件事）：
+    /// <list type="number">
+    ///   <item>清单的来源（<see cref="BarEntries.VisibleEngines"/> 要它才能列出 c:/g:）；</item>
+    ///   <item><see cref="SelectedIds"/> 里"保存前的顺序"（用户摆好的那一排）。</item>
+    /// </list>
+    ///
+    /// <para>
+    /// ⚠ 必须在 <see cref="EnsureBuilt"/> **之前**设好：清单是一次性建成的
+    /// （780 行 CheckBox 要几百毫秒），之后再换配置不会重建 ——
+    /// 新建的条目走 <see cref="AddChecked"/> 直接进勾选集合，不依赖清单里有没有那一行。
+    /// </para>
+    /// </summary>
+    public BarSettings? Bar { get; set; }
 
     public BarEnginePicker()
     {
@@ -142,8 +176,15 @@ public sealed class BarEnginePicker : UserControl
     }
 
     /// <summary>
-    /// 用户最近勾/取消勾的那个引擎。图标编辑器默认打开它 ——
+    /// 用户最近勾/取消勾的那一格，**值是 token**（内置 = 名字、自建 = <c>c:slug</c>、
+    /// 直达 = <c>g:xxxx</c>）。图标编辑器默认打开它 ——
     /// 780 个复选框里找一个引擎很费劲，用户刚点过的那一格就是他正在看的那个。
+    ///
+    /// <para>
+    /// 为什么必须是 token 而不是显示名：图标覆盖表 / 内缩表从 T04c 起按
+    /// <see cref="BarEngineItem.Key"/> 取键。传名字的话自建引擎换的图标
+    /// 会写到一个谁也读不到的表项上，症状是"换了图标一重启又回去"。
+    /// </para>
     /// </summary>
     public string LastTouched { get; private set; } = "";
 
@@ -164,29 +205,46 @@ public sealed class BarEnginePicker : UserControl
         {
             _list.Children.Clear();
 
-            /* ★ 列表第一行是「＋ 添加直达…」，排在三个动作之前。
+            /* ★ 列表第一行是「＋ 添加直达…」「＋ 新建引擎…」，排在三个动作之前。
              *
              * 为什么不放在头部那排按钮里：头部已经有摘要 + 自定义图标 + 全选 + 全不选，
-             * 再塞一个就挤成一行看不懂的小按钮（而这一页在窄窗口下还是可缩的）。
-             * 更重要的是它属于"往清单里加一格"，跟它下面那一整片勾选框是一件事 ——
+             * 再塞两个就挤成一行看不懂的小按钮（而这一页在窄窗口下还是可缩的）。
+             * 更重要的是它们属于"往清单里加一格"，跟下面那一整片勾选框是一件事 ——
              * 放在清单顶上，用户扫到第一行就知道"这里能加东西"。
              *
              * 代价：清单滚下去之后它会被滚走。加条目是低频动作，用户回到顶部才做，
              * 可以接受；而把它做成吸顶行要另加一层 DockPanel + 分隔线，不值得。 */
             _list.Children.Add(BuildAddRow());
 
-            /* ★ 先摆三个"动作"（文字识别 / 翻译 / 识图），再摆 27 类 777 条引擎。
+            /* ★ 清单的来源只有一处：<see cref="BarEntries.VisibleEngines"/>。
              *
-             * 动作**不在** <c>BarCatalog.All</c> 里（那是脚本转出来的 777 条数据，
-             * 塞人工条目进去会让"数据到底转对没转对"再也测不出来），
-             * 但用户在设置页必须能勾到它们 —— 所以这里遍历的是
-             * <see cref="BarCatalog.Everything"/> 的同一条信息源：Actions + All。 */
-            AddGroup(BarStrings.ActionsGroup + "（" + BarCatalog.Actions.Count + "）", BarCatalog.Actions);
+             * 它 = 三个动作 + 27 类 777 条内置（目录顺序）+ 自建引擎 + 智能直达。
+             * 以前这里自己拼"Actions + Categories"，于是 c:/g: **根本不在清单里** ——
+             * 用户建完了也看不到、勾不上、取消不掉（取消之后还会被 merge 补回来）。
+             *
+             * 分组仍按 <see cref="BarEngineItem.Category"/> 走（内置条目的 Category 是转换时
+             * 补进去的，动作那三条是「动作」），自建/直达按 <see cref="BarEntries.SourceOf"/>
+             * 各归一组。分组顺序 = 首次出现的顺序 = 目录顺序，用户看到的那一排没变。 */
+            var order = new List<string>();
+            var buckets = new Dictionary<string, List<BarEngineItem>>(StringComparer.Ordinal);
 
-            foreach (BarCategory cat in BarCatalog.Categories)
+            foreach (BarEngineItem item in BarEntries.VisibleEngines(Bar))
             {
-                if (cat.Items.Count == 0) continue;
-                AddGroup(cat.Title + "（" + cat.Items.Count + "）", cat.Items);
+                string title = GroupTitleOf(item);
+                if (!buckets.TryGetValue(title, out List<BarEngineItem>? bucket))
+                {
+                    bucket = new List<BarEngineItem>();
+                    buckets[title] = bucket;
+                    order.Add(title);
+                }
+                bucket.Add(item);
+            }
+
+            foreach (string title in order)
+            {
+                List<BarEngineItem> items = buckets[title];
+                if (items.Count == 0) continue;
+                AddGroup(title + "（" + items.Count + "）", items);
             }
 
             RefreshSummary();
@@ -197,11 +255,33 @@ public sealed class BarEnginePicker : UserControl
         }
     }
 
-    /// <summary>回填勾选（宿主读配置之后调）。列表还没建也能调，建的时候按集合勾上。</summary>
-    public void SetChecked(IEnumerable<string> names)
+    /// <summary>
+    /// 一条条目归到哪一组。判来源用 <see cref="BarEntries.SourceOf"/>（纯语法判定），
+    /// 内置条目退回它自己的 <see cref="BarEngineItem.Category"/>。
+    /// </summary>
+    private static string GroupTitleOf(BarEngineItem item)
+    {
+        string source = BarEntries.SourceOf(BarEntries.TokenOf(item));
+        if (source == "custom") return BarStrings.CustomGroup;
+        if (source == "go") return BarStrings.GoGroup;
+
+        string category = (item.Category ?? "").Trim();
+        return category.Length > 0 ? category : BarStrings.MiscGroup;
+    }
+
+    /// <summary>
+    /// 回填勾选（宿主读配置之后调，**传 <see cref="BarSettings.Items"/> 原样**）。
+    /// 列表还没建也能调，建的时候按集合勾上。
+    ///
+    /// 参数是 token 而不是"引擎名"：<c>c:xxx</c> / <c>g:xxx</c> 也在里面，
+    /// 而 <c>|</c>（分隔线）与各种脏 token 也在里面 —— 它们没有勾选框，
+    /// 于是既不显示也点不动，但会原样留在集合里、被 <see cref="SelectedIds"/>
+    /// 的第一遍原样带回去（这正是"保存一次不该动横条"的前提）。
+    /// </summary>
+    public void SetChecked(IEnumerable<string> tokens)
     {
         _checked.Clear();
-        foreach (string name in names) _checked.Add(name);
+        foreach (string token in tokens) _checked.Add(token);
 
         if (!_built) { RefreshSummary(); return; }
 
@@ -210,15 +290,16 @@ public sealed class BarEnginePicker : UserControl
     }
 
     /// <summary>
-    /// 把一条 token 并进勾选集合（新建直达之后调，见 <see cref="AddGoRequested"/>）。
+    /// 把一条 token 并进勾选集合（新建直达 / 新建引擎之后调，
+    /// 见 <see cref="AddGoRequested"/> 与 <see cref="AddEngineRequested"/>）。
     ///
-    /// 为什么"并进集合"就够：<see cref="SelectedNames"/> 只认目录里的名字，而
-    /// <c>g:</c> token 是结构 token（<see cref="BarEntries.IsStructural"/>），
-    /// 保存时由 <see cref="BarCatalog.MergeKeepingSeparators"/> 从保存前的清单里保住，
-    /// 不需要在这里再发明一条"直达也算勾选"的规则。
+    /// 为什么"并进集合"就够：<see cref="SelectedIds"/> 会把它写回配置，
+    /// 宿主那边负责"把它加进哪份 <see cref="BarSettings"/>、什么时候落盘"。
     ///
-    /// 已知边界：清单里没有对应的勾选框，所以「全不选」清不掉它 —— 那是 T04c
-    /// （<c>SelectedIds()</c> + 清单里给出直达分组）的活，这里只保证"新建完就勾上、不会被下一次保存丢掉"。
+    /// 已知边界：清单里**没有**对应的勾选框（清单是一次性建成的），
+    /// 所以「全不选」清不掉它 —— 那一格要重启设置页才会出现在清单里。
+    /// 这是有意的取舍：为了"新建完立刻能在清单里看到"而重建 780 行 CheckBox
+    /// （几百毫秒的白屏）不值得，而新建完的条目在横条上是立刻可见的。
     /// </summary>
     public void AddChecked(string token)
     {
@@ -231,18 +312,24 @@ public sealed class BarEnginePicker : UserControl
     }
 
     /// <summary>
-    /// 按勾选状态算出条目清单。
+    /// 按勾选状态算出条目清单。<b>只认内置条目</b>（名字即 token）。
     ///
-    /// 顺序按**目录顺序**（HashSet 无序，所以用 <see cref="BarCatalog.Everything"/> 筛一遍）：
-    /// 用户看到的那一排就是存下去的那一排，不会出现"设完重开顺序变了"。
+    /// 顺序按**目录顺序**（HashSet 无序，所以用 <see cref="BarCatalog.Everything"/> 筛一遍）。
     /// ★ 必须遍历 Everything 而不是 All：三个动作不在 All 里，只走 All 的话
     /// **每次保存都会静默丢掉它们**。
     ///
     /// ★ 必须去重：内嵌的 <c>bar-engines.json</c> 里有 9 行是**同名同 URL 的重复**
     /// （知乎、微博、Twitter、StackOverflow…在多个分类里各列一条 —— Quick Achieve
-    /// 原数据就是这么写的，删掉任何一条都等于改人家的数据）。勾选状态按名字记，
+    /// 原数据就是这么写的，删掉任何一条都等于改人家的数据）。勾选状态按 token 记，
     /// 所以三条「知乎」永远同进同出；不过滤的话 <c>Items</c> 里会存进三条一样的名字，
     /// 横条上就真的画出三个一模一样的图标。
+    ///
+    /// <para>
+    /// ⚠ <b>它不返回 <c>c:</c> / <c>g:</c></b>：自建引擎与直达条目不在
+    /// <see cref="BarCatalog.Everything"/> 里，按名字筛永远筛不到。
+    /// "保存横条"这条路径必须用 <see cref="SelectedIds"/>；本方法只留给
+    /// 「按应用规则」那几处（那份列表本来就是引擎名，语义不同）。
+    /// </para>
     /// </summary>
     public List<string> SelectedNames()
     {
@@ -258,18 +345,81 @@ public sealed class BarEnginePicker : UserControl
     }
 
     /// <summary>
-    /// 摘要的分母：**按名字去重**之后的条目数。
+    /// 按勾选状态算出 **token 清单**（可以直接写回 <see cref="BarSettings.Items"/>）。
     ///
-    /// 用行数（Everything.Count = 780）当下分母会得到"748 / 780"这种读不懂的数 ——
-    /// 分子是唯一名字，分母是行数，差的 9 个是重名行。两侧口径必须一致。
+    /// <para>
+    /// 与 <see cref="SelectedNames"/> 的唯一区别：这条会带上 <c>c:</c> / <c>g:</c>。
+    /// 不换的话自建引擎与直达条目在设置页里"永远勾不上，也永远取消不掉"——
+    /// 取消之后还会被 <see cref="BarCatalog.MergeKeepingSeparators"/> 当悬空 token 补回来。
+    /// </para>
+    ///
+    /// <para>
+    /// <b>顺序不是目录顺序，而是"保存前清单的顺序"</b>，这一点很关键：
+    /// 旧实现每次保存都把内置条目重排成目录顺序，于是用户把「百度」拖到第二个位置、
+    /// 改一次透明度之后它又跳回去了（分隔线的锚点还在原处，看起来像"顺序自己变了"）。
+    /// 现在 ① 先按 <see cref="BarSettings.Items"/> 走一遍（勾着的原样留下，分隔线的位置、
+    /// 用户摆的先后、合法的重复条目全都保住），② 再把"勾了但清单里还没有"的按目录顺序
+    /// 追加到末尾 —— 新勾的东西落在最后，与旧行为一致。
+    /// </para>
     /// </summary>
-    private static readonly int DistinctCount = CountDistinct();
-
-    private static int CountDistinct()
+    public List<string> SelectedIds()
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (BarEngineItem item in BarCatalog.Everything) seen.Add(item.Name);
-        return seen.Count;
+        var items = new List<string>();
+        var emitted = new HashSet<string>(StringComparer.Ordinal);
+
+        /* ① 保存前的顺序。注意这里**不判重复**：`["百度","百度"]` 是合法布局
+         * （用户就想要两个百度分属两组），去重会让他的横条少一格。 */
+        if (Bar?.Items != null)
+        {
+            foreach (string? raw in Bar.Items)
+            {
+                string token = (raw ?? "").Trim();
+                if (token.Length == 0) continue;
+                if (!_checked.Contains(token)) continue;   // 用户取消了勾选
+                emitted.Add(token);
+                items.Add(token);
+            }
+        }
+
+        /* ② 勾了但清单里还没有的（新勾的内置引擎、刚建的自建引擎/直达）。 */
+        foreach (BarEngineItem item in BarEntries.VisibleEngines(Bar))
+        {
+            string token = BarEntries.TokenOf(item);
+            if (token.Length == 0) continue;
+            if (!_checked.Contains(token)) continue;
+            if (emitted.Contains(token)) continue;
+            emitted.Add(token);
+            items.Add(token);
+        }
+        return items;
+    }
+
+    /// <summary>
+    /// 摘要的两个数字：**当前清单里**勾了几个 / 一共几个（都按 token 去重）。
+    ///
+    /// 为什么分母不能是常量：清单从 T04c 起包含自建引擎与直达条目，
+    /// 用户加一条分母就该 +1。旧实现把它算成 <c>static readonly</c> 的
+    /// <c>DistinctCount</c>（780 行去重后的 771）—— 换源之后那个数字直接说错话。
+    ///
+    /// 为什么分子也要筛一遍：<c>_checked</c> 里装着 <see cref="BarSettings.Items"/>
+    /// 的**全部** token，包括分隔线 <c>|</c>、已删掉定义的自建引擎、
+    /// 手改 json 写坏的名字。那些都不是清单里的一行，算进分子会得到 "772 / 771"。
+    /// </summary>
+    private (int Checked, int Total) SummaryCounts()
+    {
+        var tokens = new HashSet<string>(StringComparer.Ordinal);
+        foreach (BarEngineItem item in BarEntries.VisibleEngines(Bar))
+        {
+            string token = BarEntries.TokenOf(item);
+            if (token.Length > 0) tokens.Add(token);
+        }
+
+        int checkedCount = 0;
+        foreach (string token in _checked)
+        {
+            if (tokens.Contains(token)) checkedCount++;
+        }
+        return (checkedCount, tokens.Count);
     }
 
     public void SetAll(bool on)
@@ -281,34 +431,36 @@ public sealed class BarEnginePicker : UserControl
 
     public void RefreshSummary()
     {
-        /* 分母用 Everything（3 动作 + 777 引擎）。用 All.Count 的话，勾满全选时
-         * 界面会显示 "已勾选 780 / 777"，一眼就知道分母错了。 */
-        _summary.Text = BarStrings.SummaryPrefix + _checked.Count + " / " +
-                        DistinctCount + " 个（其中前 " +
+        (int checkedCount, int total) = SummaryCounts();
+        _summary.Text = BarStrings.SummaryPrefix + checkedCount + " / " +
+                        total + " 个（其中前 " +
                         BarCatalog.Actions.Count + " 个是动作）";
     }
 
     /// <summary>
-    /// 清单第一行的「＋ 添加直达…」。
+    /// 清单第一行的两个入口：「＋ 添加直达…」「＋ 新建引擎…」。
     ///
     /// 宿主没接线时**灰着**而不是藏起来：藏起来会让两个宿主看起来不一样（一个能加、一个不能），
     /// 而"灰着 + 没有提示"是自检里裸控件的正常状态。两个宿主都在构造函数里接线，
-    /// 而列表是延后到空闲那一轮才建的，所以接线一定早于这里读 <see cref="AddGoRequested"/>。
+    /// 而列表是延后到空闲那一轮才建的，所以接线一定早于这里读那两个事件。
+    ///
+    /// 返回的是一个横排容器（不再是单个 Button）：两个入口并排，语义上属于同一行
+    /// "往清单里加一格"，分成两行会把下面三个动作顶得更远。
     /// </summary>
-    private Button BuildAddRow()
+    private UIElement BuildAddRow()
     {
-        var add = new Button
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 2, 6, 2) };
+
+        var addGo = new Button
         {
             Content = BarStrings.GoAdd,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(6, 2, 6, 2),
+            Margin = new Thickness(0, 0, 6, 0),
             Padding = new Thickness(10, 3, 10, 3),
             FontSize = 12,
             IsEnabled = AddGoRequested != null,
             ToolTip = BarStrings.GoEditorHint,
         };
-
-        add.Click += (_, _) =>
+        addGo.Click += (_, _) =>
         {
             try
             {
@@ -324,8 +476,32 @@ public sealed class BarEnginePicker : UserControl
                 CoreLog.Error("添加直达失败", ex);
             }
         };
+        row.Children.Add(addGo);
 
-        return add;
+        var addEngine = new Button
+        {
+            Content = BarStrings.EngineAdd,
+            Padding = new Thickness(10, 3, 10, 3),
+            FontSize = 12,
+            IsEnabled = AddEngineRequested != null,
+            ToolTip = BarStrings.EngineAddTip,
+        };
+        addEngine.Click += (_, _) =>
+        {
+            try
+            {
+                EngineDef? def = AddEngineRequested?.Invoke();
+                if (def == null || def.Id.Length == 0) return;
+                AddChecked(def.Id);
+            }
+            catch (Exception ex)
+            {
+                CoreLog.Error("新建引擎失败", ex);
+            }
+        };
+        row.Children.Add(addEngine);
+
+        return row;
     }
 
     /// <summary>一个分类标题 + 它的勾选框（WrapPanel 横着铺，扫一眼就能找到）。</summary>
@@ -347,13 +523,19 @@ public sealed class BarEnginePicker : UserControl
 
     private UIElement BuildCheck(BarEngineItem item)
     {
+        /* 一条条目的身份是 **token**（内置 = 名字，自建 = c:slug，直达 = g:xxxx）。
+         * Tag 用它，勾选集合也用它 —— 这样"清单里勾的"和"写回 Items 的"
+         * 是同一个字符串，不需要任何一处再做 id↔名字 的映射。 */
+        string token = BarEntries.TokenOf(item);
+        if (token.Length == 0) token = item.Name;
+
         var box = new CheckBox
         {
             Content = item.Name,
             FontSize = 12,
             Margin = new Thickness(0, 2, 14, 2),
-            Tag = item.Name,
-            IsChecked = _checked.Contains(item.Name),
+            Tag = token,
+            IsChecked = _checked.Contains(token),
             Foreground = Res("Brush.TextPrimary", Colors.Black),
             VerticalContentAlignment = VerticalAlignment.Center,
         };
@@ -372,18 +554,27 @@ public sealed class BarEnginePicker : UserControl
             box.ToolTip = string.Format(BarStrings.HotkeyTipFormat,
                 combo.Length > 0 ? combo : item.Hotkey);
         }
+        else if (item.IsGo)
+        {
+            /* 直达条目点下去是**启动一个外部东西**（程序/文件夹/网址）——
+             * 与"打开一个网页"不是一回事，提示里说清楚目标是什么。 */
+            box.ToolTip = string.Format(BarStrings.GoCheckedTipFormat, item.Name);
+        }
 
         box.Checked += (_, _) =>
         {
-            LastTouched = item.Name;
-            _checked.Add(item.Name);
+            /* LastTouched 传的是 token 而不是显示名：图标编辑器的覆盖表/内缩表
+             * 从 T04c 起按 item.Key 取键（内置 Key == Name，老数据一字不变），
+             * 而自建引擎的 Key 是 c:slug —— 传名字会让它"换了图标一重启又回去"。 */
+            LastTouched = token;
+            _checked.Add(token);
             RefreshSummary();
             Changed?.Invoke();
         };
         box.Unchecked += (_, _) =>
         {
-            LastTouched = item.Name;
-            _checked.Remove(item.Name);
+            LastTouched = token;
+            _checked.Remove(token);
             RefreshSummary();
             Changed?.Invoke();
         };
@@ -433,8 +624,10 @@ public sealed class BarEnginePicker : UserControl
     {
         switch (element)
         {
-            case CheckBox box when box.Tag is string name:
-                box.IsChecked = _checked.Contains(name);
+            /* Tag 是 token（见 BuildCheck）：内置条目 token == 名字，所以
+             * 旧配置（Items 里全是名字）回填的结果逐字不变。 */
+            case CheckBox box when box.Tag is string token:
+                box.IsChecked = _checked.Contains(token);
                 break;
             case Panel panel:
                 foreach (UIElement child in panel.Children) SyncIn(child);

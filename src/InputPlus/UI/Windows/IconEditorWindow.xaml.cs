@@ -40,7 +40,12 @@ public partial class IconEditorWindow : Window
     private readonly BarSettings _draft;
     private readonly BarSettings _live;
 
-    /// <summary>当前编辑的引擎名（空 = 还没选，保存按钮灰着）。</summary>
+    /// <summary>
+    /// 当前编辑的那一格，**值是 token**（<see cref="BarSettings.Items"/> 里的原样：
+    /// 内置 = 名字、自建 = <c>c:slug</c>、直达 = <c>g:xxxx</c>）。
+    /// 空 = 还没选，保存按钮灰着。覆盖表 / 内缩表 / 图标缓存都按它取键
+    /// （见 <see cref="BarEngineItem.Key"/>）。
+    /// </summary>
     private string _engineName = "";
 
     /// <summary>未加工的原图（只受"去背景"影响，不受内缩/圆角影响）。</summary>
@@ -121,8 +126,13 @@ public partial class IconEditorWindow : Window
 
         try
         {
-            /* 内缩滑块读的是"这个引擎现在实际用的值"（覆盖表优先，否则数据文件默认）。 */
-            BarEngineItem? item = BarCatalog.Find(_engineName);
+            /* 内缩滑块读的是"这个引擎现在实际用的值"（覆盖表优先，否则数据文件默认）。
+             *
+             * ★ 用 BarEntries.ResolveOne 而不是 BarCatalog.Find：下拉里装的是
+             * <see cref="BarSettings.Items"/> 的**原样 token**，自建引擎与直达条目是
+             * c:/g: 前缀，Find 只认名字 —— 那样这两类会解析成 null，
+             * 内缩永远显示 100%、预览里也没有"当前图标"可参照。 */
+            BarEngineItem? item = BarEntries.ResolveOne(_engineName, _draft, null);
             double inset = BarIcons.InsetOf(_draft, item);
             InsetSlider.Value = Math.Clamp(inset * 100.0, InsetSlider.Minimum, InsetSlider.Maximum);
 

@@ -774,4 +774,140 @@ public static class BarStrings
     /// <summary>那几家需要 Key 但没配时的角标（勾上去也会失败，先说清楚）。</summary>
     public const string PeersNeedKeyBadge = "需要 Key";
 
+    /* ── 自建引擎（EngineEditorWindow / 勾选清单的两个分组，P0-6 / T04c）──
+     *
+     * 这一组的文案有一个共同要求：**不能出现"引擎"以外的术语**。
+     * 用户不知道 search/open/hotkey 是什么，界面上写「搜索 / 打开网址 / 快捷键」，
+     * 落盘时才折成那三个词（见 EngineDef.NormalizeKind 与 FromEngine）。
+     */
+
+    /// <summary>勾选清单里"自建引擎"分组的标题（分母按实际条数另算）。</summary>
+    public const string CustomGroup = "自建引擎";
+
+    /// <summary>勾选清单里"智能直达"分组的标题。</summary>
+    public const string GoGroup = "智能直达";
+
+    /// <summary>
+    /// 归不进任何分类的条目用的分组标题。
+    /// 只在内置条目的 <see cref="BarEngineItem.Category"/> 是空串时出现 ——
+    /// 数据表保证非空（<c>SelfTest.BarCatalog</c> 钉着 0 条），所以这是兜底而不是常态。
+    /// </summary>
+    public const string MiscGroup = "其它";
+
+    /// <summary>勾选清单第二行（与「＋ 添加直达…」并排）的按钮。</summary>
+    public const string EngineAdd = "＋ 新建引擎…";
+
+    /// <summary>「＋ 新建引擎…」的悬停说明。</summary>
+    public const string EngineAddTip = "自己加一条：搜索 / 打开网址 / 按快捷键";
+
+    /// <summary>
+    /// 直达条目的悬停提示：点下去是**启动一个外部东西**，说清楚是什么。
+    /// <c>{0}</c> = 这一格的名字。
+    /// </summary>
+    public const string GoCheckedTipFormat = "点一下会打开「{0}」";
+
+    /// <summary>引擎编辑窗的标题（新建）。</summary>
+    public const string EngineEditorTitleNew = "新建引擎";
+
+    /// <summary>引擎编辑窗的标题（编辑）。</summary>
+    public const string EngineEditorTitleEdit = "编辑引擎";
+
+    /// <summary>引擎编辑窗顶部那句说明。</summary>
+    public const string EngineEditorHint =
+        "建好之后它会出现在「自建引擎」那一组里，勾上就进横条。";
+
+    /// <summary>类型标签。</summary>
+    public const string EngineKind = "这一格做什么";
+
+    /// <summary>类型 1：拿选中文字去搜。</summary>
+    public const string EngineKindSearch = "搜索";
+
+    /// <summary>类型 2：直接打开一个网址。</summary>
+    public const string EngineKindOpen = "打开网址";
+
+    /// <summary>类型 3：替你按一串键。</summary>
+    public const string EngineKindHotkey = "快捷键";
+
+    /// <summary>搜索地址输入框的标题。</summary>
+    public const string EngineSearchUrl = "搜索地址";
+
+    /// <summary>搜索地址的填法说明（<c>%s</c> 是唯一约定，必须写出来）。</summary>
+    public const string EngineSearchUrlHint =
+        "用 %s 表示选中文字的位置，例如 https://www.bing.com/search?q=%s";
+
+    /// <summary>打开网址输入框的标题。</summary>
+    public const string EngineOpenUrl = "网址";
+
+    /// <summary>打开网址的说明。</summary>
+    public const string EngineOpenUrlHint =
+        "完整地址，http:// 或 https:// 开头。没写协议时保存会补上 https://。";
+
+    /// <summary>键位输入框的标题。</summary>
+    public const string EngineKeys = "键位";
+
+    /// <summary>键位写法说明（与 CustomKeyRunner 的规范一致）。</summary>
+    public const string EngineKeysHint =
+        "用 + 连接，例如 ctrl+shift+k。点一下会真的替你按下去。";
+
+    /// <summary>「先启动这个程序」输入框的标题。</summary>
+    public const string EnginePath = "先启动（可留空）";
+
+    /// <summary>「先启动」的说明。</summary>
+    public const string EnginePathHint =
+        "留空就直接按键给当前窗口。填了就先把这个程序拉起来，再发键。";
+
+    /// <summary>名字输入框的标题。</summary>
+    public const string EngineName = "名字";
+
+    /// <summary>名字的说明（留空会退回什么）。</summary>
+    public const string EngineNameHint = "键帽上显示的字。留空就用搜索地址/键位本身。";
+
+    /// <summary>别名输入框的标题。</summary>
+    public const string EngineAlias = "别名";
+
+    /// <summary>别名的说明。</summary>
+    public const string EngineAliasHint = "空格或逗号分隔，搜索面板也能用这个词找到它。可以留空。";
+
+    /// <summary>分类输入框的标题。</summary>
+    public const string EngineCategory = "分组";
+
+    /// <summary>分组的说明。</summary>
+    public const string EngineCategoryHint = "设置页里它归到哪一组。留空就是「自定义」。";
+
+    /// <summary>图标文件名那一行的标题。</summary>
+    public const string EngineIcon = "图标";
+
+    /// <summary>还没选图标时显示的字。</summary>
+    public const string EngineIconNone = "（没有图标，画首字）";
+
+    /// <summary>「换个图标…」按钮。</summary>
+    public const string EngineIconBrowse = "换个图标…";
+
+    /// <summary>图标说明（为什么只存文件名）。</summary>
+    public const string EngineIconHint = "选一张图片，会拷进数据目录。只记文件名，换电脑也不会丢。";
+
+    /// <summary>内缩那一行的标题。</summary>
+    public const string EngineInset = "图标大小";
+
+    /// <summary>内缩说明。</summary>
+    public const string EngineInsetHint = "图标自带宽白边时往里缩一点，看起来才和其他格子一样大。";
+
+    /// <summary>名字必填（校验）。</summary>
+    public const string EngineNameRequired = "请给它起个名字（键帽上要显示）";
+
+    /// <summary>搜索地址必填。</summary>
+    public const string EngineUrlRequired = "请先填搜索地址";
+
+    /// <summary>搜索地址必须含 <c>%s</c>。</summary>
+    public const string EngineUrlNeedsPlaceholder = "搜索地址里要用 %s 标出选中文字的位置，不然搜出来的永远是同一个词";
+
+    /// <summary>打开网址必须是完整地址。</summary>
+    public const string EngineUrlInvalid = "这个网址看不懂，请检查一下（要 http:// 或 https:// 开头）";
+
+    /// <summary>键位必填。</summary>
+    public const string EngineKeysRequired = "请先填键位，例如 ctrl+shift+k";
+
+    /// <summary>选图标失败（读写文件）。</summary>
+    public const string EngineIconFailed = "换图标失败：";
+
 }

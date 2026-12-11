@@ -225,20 +225,20 @@ public static partial class SelfTest
 
         /* ⑤ 保存时保住位置 —— 设置页只勾了引擎，分隔线要从旧列表搬回来。 */
         var before = new List<string> { "A", "B", "|", "C", "D" };
-        List<string> merged = BarCatalog.MergeKeepingSeparators(new[] { "A", "B", "C", "D" }, before);
+        List<string> merged = BarCatalog.MergeKeepingSeparators(new[] { "A", "B", "C", "D" }, before, null);
         CheckEqual("分隔线：全选时位置不变", string.Join(",", merged), "A,B,|,C,D");
 
         /* 用户取消勾选 A：分隔线仍应紧跟在 B 后面（它原本的邻居），
          * 而不是因为"少了一个"就漂到最前面 —— 这是按"已落位条目数"定位的意义。 */
-        merged = BarCatalog.MergeKeepingSeparators(new[] { "B", "C", "D" }, before);
+        merged = BarCatalog.MergeKeepingSeparators(new[] { "B", "C", "D" }, before, null);
         CheckEqual("分隔线：取消前一项勾选后仍跟着原邻居", string.Join(",", merged), "B,|,C,D");
 
         /* 首位的分隔线（用户就想让横条以一个分组起点开头） */
-        merged = BarCatalog.MergeKeepingSeparators(new[] { "A", "B" }, new List<string> { "|", "A", "B" });
+        merged = BarCatalog.MergeKeepingSeparators(new[] { "A", "B" }, new List<string> { "|", "A", "B" }, null);
         CheckEqual("分隔线：在首位时也保住", string.Join(",", merged), "|,A,B");
 
         /* 没有旧列表（第一次保存）→ 原样返回，不许凭空塞一根线进去 */
-        merged = BarCatalog.MergeKeepingSeparators(new[] { "A", "B" }, null);
+        merged = BarCatalog.MergeKeepingSeparators(new[] { "A", "B" }, null, null);
         CheckEqual("分隔线：没有旧列表时不无中生有", string.Join(",", merged), "A,B");
     }
 

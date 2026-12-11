@@ -99,19 +99,30 @@ public partial class BarGridWindow
         BuildPills();
     }
 
-    /// <summary>把 <see cref="BarCatalog.Everything"/> 变成格子。0 次读盘、0 次正则（性能预算 ① ≤5ms）。</summary>
+    /// <summary>
+    /// 把 <see cref="BarEntries.VisibleEngines"/> 变成格子。0 次读盘、0 次正则（性能预算 ① ≤5ms）。
+    ///
+    /// <para>
+    /// 源从 <see cref="BarCatalog.Everything"/> 换成 <c>VisibleEngines</c>（T04c）：
+    /// 面板是"右键把这一格加进横条"的唯一入口，而自建引擎与直达条目**不在**目录里 ——
+    /// 不换源的话用户新建完了，在这里永远找不到它，只能在设置页里勾。
+    /// </para>
+    /// </summary>
     private void BuildPanelSource()
     {
         _source.Clear();
         _byName.Clear();
 
         bool hasText = HasText;
-        foreach (BarEngineItem item in BarCatalog.Everything)
+        foreach (BarEngineItem item in BarEntries.VisibleEngines(Bar))
         {
             if (BarCatalog.IsSeparator(item)) continue;
 
             BarEngineGroup group = BarGroups.Of(item);
-            var cell = new PanelCell(item, group, Bar.Items != null && Bar.Items.Contains(item.Name), hasText);
+            /* 判"在不在横条里"必须用 **token**（<c>c:slug</c> / <c>g:xxxx</c>），
+             * 用显示名的话自建引擎永远是"不在"，右键加进去的是一个中文名 ——
+             * 下一次解析找不到它，症状是"我加了，但点上去没反应"。 */
+            var cell = new PanelCell(item, group, Bar.Items != null && Bar.Items.Contains(BarEntries.TokenOf(item)), hasText);
             _source.Add(cell);
 
             /* 同名条目在数据表里理论上不该有，但真出现了也不能抛 —— 保第一个，
@@ -525,15 +536,17 @@ public partial class BarGridWindow
             List<string>? items = Bar.Items;
             if (items == null) return;
 
-            if (items.Contains(cell.Name))
+            /* 加减的都是 **token**（内置 = 名字、自建 = c:slug、直达 = g:xxxx）。
+             * 显示名只用在状态栏那一行 —— 它给用户看，不写进配置。 */
+            if (items.Contains(cell.Token))
             {
-                items.Remove(cell.Name);
+                items.Remove(cell.Token);
                 cell.InBar = false;
                 StatusText.Text = BarStrings.GridRemove + "：" + cell.Name;
             }
             else
             {
-                items.Add(cell.Name);
+                items.Add(cell.Token);
                 cell.InBar = true;
                 StatusText.Text = BarStrings.GridAdd + "：" + cell.Name;
             }
@@ -556,7 +569,7 @@ public partial class BarGridWindow
         List<string>? items = Bar.Items;
         foreach (PanelCell cell in _source)
         {
-            cell.InBar = items != null && items.Contains(cell.Name);
+            cell.InBar = items != null && items.Contains(cell.Token);
         }
     }
 
@@ -741,6 +754,13 @@ internal sealed class PanelCell : INotifyPropertyChanged, IBarCellModel
     internal BarEngineGroup Group { get; }
 
     public string Name => _item.Name;
+
+    /// <summary>
+    /// 这一格在配置里的身份（<see cref="BarEntries.TokenOf"/>）：内置 = 名字、
+    /// 自建 = <c>c:slug</c>、直达 = <c>g:xxxx</c>。"在不在横条里"与右键加减都按它判 ——
+    /// 按显示名判的话，自建引擎永远显示"不在"，加进去的又是一个中文名。
+    /// </summary>
+    internal string Token => BarEntries.TokenOf(_item);
 
     /// <summary>字母徽标用的首字。</summary>
     public string Initial => _item.Initial;

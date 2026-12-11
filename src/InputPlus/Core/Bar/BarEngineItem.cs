@@ -118,8 +118,15 @@ public sealed class BarEngineItem
     ///
     /// 内置条目 Id 为空 → 键就是 Name，与既有三张表**逐字兼容**；
     /// 自定义条目用 <c>c:slug</c>，与任何引擎名天然不撞。
+    ///
+    /// <para>
+    /// 判空走 <see cref="string.IsNullOrEmpty"/> 而不是 <c>Id.Length &gt; 0</c>：
+    /// 手改过的 json 里出现 <c>"Id": null</c> 时属性会是 null（字段初始化器在反序列化时
+    /// 不生效），而这条属性在"建横条"那一路上每条都要问一次 —— 一条 null 就会把整屏打掉。
+    /// <see cref="BarCatalog.CacheKeyFor"/> 里对 IconFile / Name 做同样的兜底，同一个理由。
+    /// </para>
     /// </summary>
-    public string Key => Id.Length > 0 ? Id : Name;
+    public string Key => !string.IsNullOrEmpty(Id) ? Id : (Name ?? "");
 
     /// <summary>是不是"拿选中文字去搜"这一类。</summary>
     public bool IsSearch => string.Equals(Kind, "search", StringComparison.OrdinalIgnoreCase);

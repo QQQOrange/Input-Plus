@@ -182,9 +182,26 @@ public static class BarCatalog
     /// 定位规则：按**原来列表里它前面已出现在新结果中的条目数**插入。
     /// 于是"用户取消了某一项勾选"不会让结构 token 漂到别的位置 ——
     /// 它仍然紧跟在原来那个邻居后面。
+    ///
+    /// <para>
+    /// ⚠ <b>v1.9.0（T04c）起 <c>c:</c>/<c>g:</c> 的"保住"要看定义还在不在</b>：
+    /// 这两种 token 虽然仍是结构 token（不在 <see cref="Everything"/> 里，选不中也选不掉），
+    /// 但定义一个自建引擎/直达条目**本来就可以被取消勾选**。旧实现无条件保住，
+    /// 症状是"我在设置页取消了自建引擎，保存之后它又回来了"——
+    /// 关不掉的东西最终会被当成 bug 报上来。
+    ///
+    /// 现在的判据只有一条 <see cref="BarEntries.IsDefined"/>：
+    /// · 定义还在 + 没出现在 <paramref name="selected"/> 里 → 用户主动取消，**不补**
+    /// · 定义已经没了（悬空 token）→ 照旧保住，老配置原样加载
+    /// · 分隔线 <c>"|"</c> → <see cref="BarEntries.IsDefined"/> 恒为 false，永远保住
+    /// </para>
     /// </summary>
+    /// <param name="bar">
+    /// 当前横条配置。<c>c:</c>/<c>g:</c> 的定义表就在这里；传 null（自检、还没接线）
+    /// 等于"所有定义都查不到"，于是退化成旧行为（结构 token 全部保住）。
+    /// </param>
     public static List<string> MergeKeepingSeparators(
-        IReadOnlyList<string>? selected, IReadOnlyList<string>? before)
+        IReadOnlyList<string>? selected, IReadOnlyList<string>? before, BarSettings? bar)
     {
         var result = new List<string>(selected ?? Array.Empty<string>());
         if (before == null || before.Count == 0 || result.Count == 0) return result;
@@ -206,8 +223,17 @@ public static class BarCatalog
 
         foreach (string token in before)
         {
+            if (string.IsNullOrEmpty(token)) continue;
+
             if (BarEntries.IsStructural(token))
             {
+                /* 定义还在的 c:/g: 不是"要保住的结构"，而是"用户摆上去的可勾选条目"：
+                 * 勾了 —— 它已经在 selected 里（result 一开始就是 selected 的拷贝），
+                 * 不需要这里做任何事；没勾 —— 那是主动取消，补回去就是关不掉。
+                 * 只有"定义已经没了"的悬空 token 才落到下面的保住逻辑里，
+                 * 于是老配置（T01 之前写的、或者用户手改 json 写坏的）加载行为逐字节不变。 */
+                if (BarEntries.IsDefined(bar, token)) continue;
+
                 /* 同一种结构 token 在 before 里可能出现多次（两条分隔线是合法布局），
                  * 所以按"这是第 k 次出现"决定要不要补：新结果里已经有 k 个了就不补。
                  *
@@ -318,10 +344,16 @@ public static class BarCatalog
          * （现场是 NullReferenceException，栈顶在 item.IconFile.Length）。这里统一洗成空串，
          * 与"没有图标文件"的语义一致。 */
         string iconFile = item.IconFile ?? "";
-        string name = item.Name ?? "";
+
+        /* 键里用 <see cref="BarEngineItem.Key"/>（= Id 或 Name）而不是 Name：
+         * 自建引擎与直达条目的 Name 只是显示名（允许重名、也可以随手改），
+         * 而 Id 才是它在配置里的身份。用 Name 拼键 → 改一次名字就等于换了一张缓存，
+         * 更糟的是两条同名自建引擎会共用同一张图。内置条目 Id 为空、Key == Name，
+         * 所以对既有的 777 条**逐字不变**。 */
+        string key = item.Key ?? "";
 
         return overrideFile != null
-            ? "\u0000ovr|" + name + "|" + px
+            ? "\u0000ovr|" + key + "|" + px
             : iconFile.Length == 0
                 /* 动作条目（ocr / translate / imgsearch）走几何绘制，键里必须带 kind：
                  * 用 Initial 当键的话三种 action 各自的首字不同倒也罢了，但万一以后
@@ -350,7 +382,7 @@ public static class BarCatalog
         if (IsSeparator(item)) return false;
 
         int px = Math.Clamp(size, 12, 96);
-        string key = CacheKeyFor(item, px, OverrideFor(item.Name));
+        string key = CacheKeyFor(item, px, OverrideFor(item.Key));
 
         lock (IconCache)
         {
@@ -381,8 +413,9 @@ public static class BarCatalog
 
         /* 覆盖表（用户自己换过的图标）排在最前，且**参与缓存键** ——
          * 换了图标文件之后必须能从键上区分开，否则 ForgetIcon 只能清整表。
-         * 键里用引擎名（而不是文件名）：文件名会随每次保存变化，名字不会。 */
-        string? overrideFile = OverrideFor(item.Name);
+         * 键里用 <see cref="BarEngineItem.Key"/>（而不是文件名、也不是显示名）：
+         * 文件名会随每次保存变化，显示名会被用户随手改，而 Key 是这一格在配置里的身份。 */
+        string? overrideFile = OverrideFor(item.Key);
         string key = CacheKeyFor(item, px, overrideFile);
 
         lock (IconCache)
@@ -468,7 +501,7 @@ public static class BarCatalog
         try
         {
             IReadOnlyDictionary<string, double>? map = _insetSource?.Invoke();
-            if (map != null && item.Name.Length > 0 && map.TryGetValue(item.Name, out double value) && value > 0)
+            if (map != null && item.Key.Length > 0 && map.TryGetValue(item.Key, out double value) && value > 0)
             {
                 return Math.Clamp(value, BarIcons.MinInset, 1.0);
             }
@@ -490,50 +523,56 @@ public static class BarCatalog
     /// <summary>
     /// 某个引擎的覆盖文件名（已消毒）；没有覆盖时返回 null。
     ///
+    /// <paramref name="key"/> 是 <see cref="BarEngineItem.Key"/>（内置 = 名字、
+    /// 自建 = <c>c:slug</c>、直达 = <c>g:xxxx</c>）—— **不是**显示名。
+    /// 覆盖表 <see cref="BarSettings.IconOverrides"/> 的键与它同一口径，
+    /// 于是自建引擎换的图标才真的会被读到（用显示名取的话，用户改一次名字图标就没了）。
+    ///
     /// 值来自 settings.json，手改过的内容也能进来 —— 所以**这里再过一次消毒**
     /// （<see cref="BarIcons.SanitizeFileName"/>），不只依赖"写的时候消毒过"。
     /// </summary>
-    private static string? OverrideFor(string? engineName)
+    private static string? OverrideFor(string? key)
     {
-        if (string.IsNullOrEmpty(engineName)) return null;
+        if (string.IsNullOrEmpty(key)) return null;
         Func<IReadOnlyDictionary<string, string>?>? source = _overrideSource;
         if (source == null) return null;
         try
         {
             IReadOnlyDictionary<string, string>? map = source();
-            if (map == null || !map.TryGetValue(engineName, out string? file)) return null;
+            if (map == null || !map.TryGetValue(key!, out string? file)) return null;
             if (string.IsNullOrWhiteSpace(file)) return null;
             return BarIcons.SanitizeFileName(file);
         }
         catch (Exception ex)
         {
-            CoreLog.Swallow(ex, "读图标覆盖表 " + engineName);
+            CoreLog.Swallow(ex, "读图标覆盖表 " + key);
             return null;
         }
     }
 
     /// <summary>
-    /// 只清**这一个引擎**的图标缓存。
+    /// 只清**这一格**的图标缓存。
     ///
     /// 图标编辑器保存/恢复之后调它。为什么不清整表：横条一次摆十来个图标，
     /// 清整表会让下一次弹出把十来张图全部重新解码（多几十毫秒），
     /// 而"弹出要快"是这个功能唯一的体验指标。
     ///
-    /// 覆盖项用的缓存键是 <c>"\0ovr|引擎名|px"</c>，所以按名字前缀一把清掉
+    /// 覆盖项用的缓存键是 <c>"\0ovr|Key|px"</c>，所以按 Key 前缀一把清掉
     /// 全部尺寸变体（28 / 40 / 96 各有一个键）。
+    /// <paramref name="key"/> 与 <see cref="OverrideFor"/> 同一口径（<see cref="BarEngineItem.Key"/>）。
     /// </summary>
-    internal static void ForgetIcon(string? engineName)
+    internal static void ForgetIcon(string? key)
     {
-        if (string.IsNullOrEmpty(engineName)) return;
-        string prefix = "\u0000ovr|" + engineName + "|";
+        if (string.IsNullOrEmpty(key)) return;
+        string prefix = "\u0000ovr|" + key + "|";
         lock (IconCache)
         {
             var doomed = new List<string>();
-            foreach (string key in IconCache.Keys)
+            foreach (string cacheKey in IconCache.Keys)
             {
-                if (key.StartsWith(prefix, StringComparison.Ordinal)) doomed.Add(key);
+                if (cacheKey.StartsWith(prefix, StringComparison.Ordinal)) doomed.Add(cacheKey);
             }
-            foreach (string key in doomed) IconCache.Remove(key);
+            foreach (string cacheKey in doomed) IconCache.Remove(cacheKey);
         }
     }
 

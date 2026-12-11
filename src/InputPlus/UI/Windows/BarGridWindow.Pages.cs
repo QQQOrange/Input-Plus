@@ -135,23 +135,25 @@ public partial class BarGridWindow
                + " / 窗口里有 " + _rows.Count + " 行";
     }
 
-    /// <summary>按当前页刷新每一行的"在不在里面"。</summary>
+    /// <summary>按当前页刷新每一行的"在不在里面"（判 token，见 <see cref="BarGridRow.Token"/>）。</summary>
     private void RefreshMembership()
     {
         List<string>? names = _page?.Items ?? Bar.Items;
         foreach (BarGridRow row in _rows)
         {
-            row.InBar = names != null && names.Contains(row.Name);
+            row.InBar = names != null && names.Contains(row.Token);
         }
     }
 
     private void BuildRows()
     {
         List<string>? names = _page?.Items ?? Bar.Items;
-        foreach (BarEngineItem item in BarCatalog.Everything)
+        /* 源换成 VisibleEngines（T04c）：自建引擎与直达条目不在引擎目录里，
+         * 不换的话"我的页"里永远加不进用户自己建的格子。 */
+        foreach (BarEngineItem item in BarEntries.VisibleEngines(Bar))
         {
             if (BarCatalog.IsSeparator(item)) continue;
-            _rows.Add(new BarGridRow(item, names != null && names.Contains(item.Name), HasText, Bar.UnifyIcons));
+            _rows.Add(new BarGridRow(item, names != null && names.Contains(BarEntries.TokenOf(item)), HasText, Bar.UnifyIcons));
         }
     }
 
@@ -236,15 +238,15 @@ public partial class BarGridWindow
             if (items == null) return;
 
             bool inPage = _page != null;
-            if (items.Contains(row.Name))
+            if (items.Contains(row.Token))
             {
-                items.Remove(row.Name);
+                items.Remove(row.Token);
                 row.InBar = false;
                 StatusText.Text = (inPage ? BarStrings.GridRemoveFromPage : BarStrings.GridRemove) + "：" + row.Name;
             }
             else
             {
-                items.Add(row.Name);
+                items.Add(row.Token);
                 row.InBar = true;
                 StatusText.Text = (inPage ? BarStrings.GridAddToPage : BarStrings.GridAdd) + "：" + row.Name;
             }
@@ -308,6 +310,9 @@ public partial class BarGridWindow
         internal BarEngineItem Item => _item;
 
         public string Name => _item.Name;
+
+        /// <summary>这一格在配置里的身份（内置 = 名字、自建 = <c>c:slug</c>、直达 = <c>g:xxxx</c>）。</summary>
+        internal string Token => BarEntries.TokenOf(_item);
 
         /// <summary>副标题：分类 + 需要文字时的提示。灰着的时候用户要知道"为什么点不动"。</summary>
         public string Subtitle

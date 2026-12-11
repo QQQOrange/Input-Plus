@@ -61,7 +61,14 @@ public partial class BarSettingsWindow : Window
          * 用的是同一个控件，两边不可能再出现"一边有动作、一边没有"的漏项。 */
         Engines.IconEditRequested += OnEditIcons;
         Engines.AddGoRequested += OnAddGo;
+        Engines.AddEngineRequested += OnAddEngine;
         Engines.PeersRequested += OnEditPeers;
+
+        /* 清单的来源是**副本**：这一页里新建的自建引擎/直达只进 _draft，
+         * 点「保存」才随整对象替换进活配置。顺带让 SelectedIds 能按
+         * 副本里那份 Items 的顺序回写（用户摆好的那一排不许被重排）。 */
+        Engines.Bar = _draft;
+
         Dispatcher.BeginInvoke(
             new Action(Engines.EnsureBuilt),
             DispatcherPriority.Background);
@@ -229,11 +236,20 @@ public partial class BarSettingsWindow : Window
     /// 按勾选算出条目清单；给了 <paramref name="before"/> 时**保住分隔线**。
     ///
     /// 必须传原来的那份：分隔线（<c>|</c>）不是引擎，不在
-    /// <c>Engines.SelectedNames()</c> 遍历的目录里 —— 不合并的话，
+    /// <c>Engines.SelectedIds()</c> 遍历的目录里 —— 不合并的话，
     /// 用户摆好的分组线会在"改一次透明度"之后整体消失。
+    ///
+    /// <para>
+    /// 用的是 <see cref="BarEnginePicker.SelectedIds"/> 而不是旧的那个按名字取的版本：
+    /// 自建引擎与直达条目**不在**引擎目录里，按名字取永远取不到它们，
+    /// 于是它们在设置页里既勾不上也取消不掉（取消之后还会被
+    /// <c>MergeKeepingSeparators</c> 当"悬空 token"补回来）。
+    /// 第三个参数 <c>_draft</c> 让 merge 能分辨"取消勾选"和"悬空 token"：
+    /// 定义还在却没勾 = 用户主动取消，不许补。
+    /// </para>
     /// </summary>
     private List<string> BuildSelectedNames(IReadOnlyList<string>? before = null)
-        => Core.Bar.BarCatalog.MergeKeepingSeparators(Engines.SelectedNames(), before);
+        => Core.Bar.BarCatalog.MergeKeepingSeparators(Engines.SelectedIds(), before, _draft);
 
     /// <summary>
     /// 「模型…」：给这一格单独选并行识别的引擎（按格多模型 P0-5）。
@@ -297,6 +313,41 @@ public partial class BarSettingsWindow : Window
         catch (Exception ex)
         {
             CoreLog.Error("添加直达失败", ex);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 「＋ 新建引擎…」：收一条自建引擎（P0-6）。
+    ///
+    /// 与 <see cref="OnAddGo"/> 完全同构：写**副本**、token 追加进副本的 Items，
+    /// 点「保存」之后才随整对象替换进活配置。返回 null = 用户取消。
+    /// </summary>
+    private EngineDef? OnAddEngine()
+    {
+        try
+        {
+            var win = new EngineEditorWindow(_draft) { Owner = this };
+            if (win.ShowDialog() != true || win.Result == null) return null;
+
+            EngineDef def = win.Result;
+
+            /* 同 id 先删（手改过 json 才可能撞）：两条同 id 时后一条胜出，
+             * 前一条的名字/图标会莫名其妙地"变"。 */
+            _draft.CustomEngines.RemoveAll(e => e != null &&
+                string.Equals(e.Id, def.Id, StringComparison.OrdinalIgnoreCase));
+            _draft.CustomEngines.Add(def);
+
+            /* token 同时进 Items（放末尾）。这里不用再 ManualMerge ——
+             * 保存时 BuildSelectedNames 会按定义是否还在决定要不要保住它。 */
+            if (!_draft.Items.Contains(def.Id, StringComparer.Ordinal)) _draft.Items.Add(def.Id);
+
+            CoreLog.Info($"新建自建引擎（草稿）：「{def.Name}」（{def.Id}，{def.Kind}）");
+            return def;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("新建引擎失败", ex);
             return null;
         }
     }

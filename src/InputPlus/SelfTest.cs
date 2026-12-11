@@ -570,6 +570,15 @@ public static partial class SelfTest
         T(nameof(TestBarOcrPeersWiring), TestBarOcrPeersWiring);
         T(nameof(TestBarIconCrop), TestBarIconCrop);
 
+        /* 自建引擎（P0-6 / T04c）：清单的来源（内置 + 自建 + 直达）、
+           "取消勾选 ≠ 删除定义"的两条守门断言、以及 T01 欠的图标键迁移
+           （CacheKeyFor / OverrideFor / ForgetIcon / InsetFor 从 Name 改 Key）。 */
+        T(nameof(TestBarEntriesVisibleEngines), TestBarEntriesVisibleEngines);
+        T(nameof(TestBarEntriesIsDefined), TestBarEntriesIsDefined);
+        T(nameof(TestBarEnginePickerIds), TestBarEnginePickerIds);
+        T(nameof(TestBarEngineIconKey), TestBarEngineIconKey);
+        T(nameof(TestBarEngineEditorBuilds), TestBarEngineEditorBuilds);
+
         /* 网格页（v1.8.12）：通配匹配与"按应用选页"的取值链。 */
         T(nameof(TestAppPattern), TestAppPattern);
         T(nameof(TestGridPages), TestGridPages);

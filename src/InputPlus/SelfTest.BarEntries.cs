@@ -320,26 +320,36 @@ public static partial class SelfTest
     /// <c>c:</c>/<c>g:</c> 根本不在那份目录里，于是用户改一次透明度就会
     /// "自建引擎和直达条目集体消失、日志零字"。本次把判据收进
     /// <see cref="BarEntries.IsStructural"/>，这条用例就是它的守门人。
+    ///
+    /// <para>
+    /// ⚠ <b>T04c 之后这条用例有两副面孔</b>，必须分开断言：
+    /// · 传 <c>bar = null</c>（定义查不到）→ 悬空 token **照旧保住**，这是老配置的兼容面；
+    /// · 传真实的 <c>bar</c> 且定义还在、但没进 selected → **不许补回来**，
+    ///   那正是"用户在设置页取消了自建引擎"这一动作的全部意思。
+    /// 两者混为一谈就会写出"取消勾选无效"或者"取消勾选等于删除配置"两种反向 bug。
+    /// </para>
     /// </summary>
     private static void TestBarEntriesSurvivePickerSave()
     {
         var before = new List<string> { "|", "百度", "c:my1", "必应", "g:go1" };
-        List<string> merged = BarCatalog.MergeKeepingSeparators(new[] { "百度", "必应" }, before);
+        List<string> merged = BarCatalog.MergeKeepingSeparators(new[] { "百度", "必应" }, before, null);
 
         Check("保存不丢分隔线", merged.Contains("|"), string.Join(",", merged));
-        Check("保存不丢自定义引擎", merged.Contains("c:my1"), string.Join(",", merged));
-        Check("保存不丢智能直达", merged.Contains("g:go1"), string.Join(",", merged));
+        Check("保存不丢自定义引擎（定义查不到 = 悬空 token，仍保住）",
+            merged.Contains("c:my1"), string.Join(",", merged));
+        Check("保存不丢智能直达（定义查不到 = 悬空 token，仍保住）",
+            merged.Contains("g:go1"), string.Join(",", merged));
         CheckEqual("保存后结构 token 的位置仍在原邻居后面",
             string.Join(",", merged), "|,百度,c:my1,必应,g:go1");
 
         /* 用户取消勾选一项：结构 token 仍跟着它原来的邻居，不许漂到最前面。 */
-        merged = BarCatalog.MergeKeepingSeparators(new[] { "必应" }, before);
+        merged = BarCatalog.MergeKeepingSeparators(new[] { "必应" }, before, null);
         CheckEqual("取消前一项勾选：结构 token 不漂移",
             string.Join(",", merged), "|,c:my1,必应,g:go1");
 
         /* 两条分隔线是合法布局，merge 之后仍是两条（不许被压成一条）。 */
         merged = BarCatalog.MergeKeepingSeparators(new[] { "百度", "必应" },
-            new List<string> { "|", "百度", "|", "必应" });
+            new List<string> { "|", "百度", "|", "必应" }, null);
         int seps = 0;
         foreach (string token in merged) if (BarCatalog.IsSeparatorName(token)) seps++;
         CheckEqual("两条分隔线都保住", seps, 2);
@@ -347,14 +357,49 @@ public static partial class SelfTest
 
         /* 反向：selected 里**已经带着** c:/g:（T04 的 SelectedIds 回来时就是那样），
          * 不许补成两条。 */
-        merged = BarCatalog.MergeKeepingSeparators(new[] { "百度", "c:my1", "必应" }, before);
+        merged = BarCatalog.MergeKeepingSeparators(new[] { "百度", "c:my1", "必应" }, before, null);
         CheckEqual("selected 已含 c: 时不重复插入", CountOf(merged, "c:my1"), 1);
         CheckEqual("selected 已含 c: 时整体顺序不变",
             string.Join(",", merged), "|,百度,c:my1,必应,g:go1");
 
         /* 没有旧列表（第一次保存）→ 原样返回，不许凭空塞结构 token。 */
         CheckEqual("没有旧列表时不无中生有",
-            string.Join(",", BarCatalog.MergeKeepingSeparators(new[] { "百度" }, null)), "百度");
+            string.Join(",", BarCatalog.MergeKeepingSeparators(new[] { "百度" }, null, null)), "百度");
+
+        /* ── 守门断言 ②：取消勾选一个自建引擎 ──
+         * 定义还在（bar.CustomEngines 里那条原封不动）、但用户没勾它：
+         * 它必须从 Items 里消失，而定义本身**还在表里**（下次还能勾回来）。
+         * 这两个断言缺一不可：只断言前半句会漏掉"顺手把定义删了"的实现，
+         * 只断言后半句会漏掉"取消无效"的实现。 */
+        var bar = new BarSettings { Items = new List<string>(before) };
+        bar.CustomEngines.Add(new EngineDef
+        {
+            Id = "c:my1", Name = "我的搜索", Kind = "search", Url = "https://e.com/?q=%s",
+        });
+        bar.GoEntries.Add(new GoEntry
+        {
+            Id = "g:go1", Type = "url", Target = "https://e.com/", Name = "示例",
+        });
+
+        merged = BarCatalog.MergeKeepingSeparators(new[] { "百度", "必应" }, before, bar);
+        CheckEqual("取消勾选：自建引擎从 Items 里消失", CountOf(merged, "c:my1"), 0);
+        CheckEqual("取消勾选：直达条目从 Items 里消失", CountOf(merged, "g:go1"), 0);
+        Check("取消勾选：分隔线仍在", merged.Contains("|"), string.Join(",", merged));
+        CheckEqual("取消勾选：定义仍在 CustomEngines 里（不许顺手删）",
+            bar.CustomEngines.Count, 1);
+        CheckEqual("取消勾选：定义仍在 GoEntries 里（不许顺手删）",
+            bar.GoEntries.Count, 1);
+        CheckEqual("取消勾选：定义 id 未被改写", bar.CustomEngines[0].Id ?? "", "c:my1");
+        Check("取消勾选：定义仍能解析回来（IsDefined 为真）",
+            BarEntries.IsDefined(bar, "c:my1"), "c:my1");
+
+        /* 勾着的自建引擎必须还在，且只出现一次 —— 与"取消"那一半形成对照，
+         * 避免实现干脆把 c: 全丢掉（那样这半句会绿、上一条会红，但只有两条都在才叫对）。 */
+        merged = BarCatalog.MergeKeepingSeparators(new[] { "百度", "c:my1", "g:go1" }, before, bar);
+        CheckEqual("勾上的自建引擎仍在", CountOf(merged, "c:my1"), 1);
+        CheckEqual("勾上的直达条目仍在", CountOf(merged, "g:go1"), 1);
+        Check("勾上的自建引擎位置没漂", merged.IndexOf("c:my1") < merged.IndexOf("g:go1"),
+            string.Join(",", merged));
     }
 
     /// <summary>

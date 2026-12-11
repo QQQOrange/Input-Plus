@@ -1,0 +1,208 @@
+<Window x:Class="InputPlus.UI.Windows.EngineEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:bar="clr-namespace:InputPlus.Core.Bar"
+        xmlns:loc="clr-namespace:InputPlus.UI.Markup;assembly=InputPlus.Localization"
+        Title="{x:Static bar:BarStrings.EngineEditorTitleNew}"
+        Width="560"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        Background="{DynamicResource Brush.Surface}"
+        Foreground="{DynamicResource Brush.TextPrimary}"
+        FontFamily="{DynamicResource Font.Ui}"
+        UseLayoutRounding="True">
+
+    <!--
+        自建引擎的编辑窗（P0-6 / T04c）。
+
+        三种 Kind 各有一张表单，屏幕上永远只显示当前那一张：
+        「搜索」要的是含 %s 的地址、「打开网址」要的是完整地址、「快捷键」要的是键位，
+        三者的合法形状完全不同。平铺三格会让人不知道填哪个，而填错的那一格
+        也会被一起存下去（一条 search 引擎的 Url 里没有 %s，点了就是"永远搜同一个词"）。
+
+        Id **没有输入框**：走 BarEntries.NewId（c:slug），用户看不到它，
+        手填只会撞号或写错前缀，而写错前缀的症状是"横条上那一格消失"。
+    -->
+    <StackPanel Margin="22">
+
+        <TextBlock x:Name="HeaderText"
+                   Text="{x:Static bar:BarStrings.EngineEditorTitleNew}"
+                   FontSize="15" FontWeight="SemiBold" />
+
+        <TextBlock Text="{x:Static bar:BarStrings.EngineEditorHint}"
+                   FontSize="12" TextWrapping="Wrap" Margin="0,6,0,14"
+                   Foreground="{DynamicResource Brush.TextSecondary}" />
+
+        <!-- 类型 -->
+        <TextBlock Text="{x:Static bar:BarStrings.EngineKind}"
+                   FontSize="12" Margin="0,0,0,4"
+                   Foreground="{DynamicResource Brush.TextSecondary}" />
+        <WrapPanel Margin="0,0,0,10">
+            <RadioButton x:Name="KindSearch" GroupName="EngineKind"
+                         Content="{x:Static bar:BarStrings.EngineKindSearch}"
+                         Margin="0,0,18,4" Checked="OnKindChanged" />
+            <RadioButton x:Name="KindOpen" GroupName="EngineKind"
+                         Content="{x:Static bar:BarStrings.EngineKindOpen}"
+                         Margin="0,0,18,4" Checked="OnKindChanged" />
+            <RadioButton x:Name="KindHotkey" GroupName="EngineKind"
+                         Content="{x:Static bar:BarStrings.EngineKindHotkey}"
+                         Checked="OnKindChanged" />
+        </WrapPanel>
+
+        <!-- 表单 1：搜索（地址必须含 %s） -->
+        <StackPanel x:Name="SearchPanel" Visibility="Collapsed">
+            <TextBlock Text="{x:Static bar:BarStrings.EngineSearchUrl}"
+                       FontSize="12" Margin="0,0,0,5"
+                       Foreground="{DynamicResource Brush.TextSecondary}" />
+            <TextBox x:Name="SearchUrlBox"
+                     Style="{StaticResource TextBox.Base}"
+                     MinHeight="34" VerticalContentAlignment="Center" Padding="9,0" />
+            <TextBlock Text="{x:Static bar:BarStrings.EngineSearchUrlHint}"
+                       FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"
+                       Foreground="{DynamicResource Brush.TextTertiary}" />
+        </StackPanel>
+
+        <!-- 表单 2：打开网址 -->
+        <StackPanel x:Name="OpenPanel" Visibility="Collapsed">
+            <TextBlock Text="{x:Static bar:BarStrings.EngineOpenUrl}"
+                       FontSize="12" Margin="0,0,0,5"
+                       Foreground="{DynamicResource Brush.TextSecondary}" />
+            <TextBox x:Name="OpenUrlBox"
+                     Style="{StaticResource TextBox.Base}"
+                     MinHeight="34" VerticalContentAlignment="Center" Padding="9,0" />
+            <TextBlock Text="{x:Static bar:BarStrings.EngineOpenUrlHint}"
+                       FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"
+                       Foreground="{DynamicResource Brush.TextTertiary}" />
+        </StackPanel>
+
+        <!-- 表单 3：快捷键（键位 + 可选先启动程序） -->
+        <StackPanel x:Name="HotkeyPanel" Visibility="Collapsed">
+            <TextBlock Text="{x:Static bar:BarStrings.EngineKeys}"
+                       FontSize="12" Margin="0,0,0,5"
+                       Foreground="{DynamicResource Brush.TextSecondary}" />
+            <TextBox x:Name="KeysBox"
+                     Style="{StaticResource TextBox.Base}"
+                     MinHeight="34" VerticalContentAlignment="Center" Padding="9,0" />
+            <TextBlock Text="{x:Static bar:BarStrings.EngineKeysHint}"
+                       FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"
+                       Foreground="{DynamicResource Brush.TextTertiary}" />
+
+            <TextBlock Text="{x:Static bar:BarStrings.EnginePath}"
+                       FontSize="12" Margin="0,12,0,5"
+                       Foreground="{DynamicResource Brush.TextSecondary}" />
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="PathBox" Grid.Column="0"
+                         Style="{StaticResource TextBox.Base}"
+                         MinHeight="34" VerticalContentAlignment="Center" Padding="9,0" />
+                <Button Grid.Column="1" Content="{x:Static bar:BarStrings.GoBrowseApp}"
+                        Style="{StaticResource Button.Ghost}" Padding="12,6"
+                        Margin="8,0,0,0" Click="OnBrowseApp" />
+            </Grid>
+            <TextBlock Text="{x:Static bar:BarStrings.EnginePathHint}"
+                       FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"
+                       Foreground="{DynamicResource Brush.TextTertiary}" />
+        </StackPanel>
+
+        <!-- 名字 -->
+        <TextBlock Text="{x:Static bar:BarStrings.EngineName}"
+                   FontSize="12" Margin="0,14,0,5"
+                   Foreground="{DynamicResource Brush.TextSecondary}" />
+        <TextBox x:Name="NameBox"
+                 Style="{StaticResource TextBox.Base}"
+                 MinHeight="34" VerticalContentAlignment="Center" Padding="9,0"
+                 MaxLength="24" />
+        <TextBlock Text="{x:Static bar:BarStrings.EngineNameHint}"
+                   FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0"
+                   Foreground="{DynamicResource Brush.TextTertiary}" />
+
+        <!-- 分组 -->
+        <TextBlock Text="{x:Static bar:BarStrings.EngineCategory}"
+                   FontSize="12" Margin="0,12,0,5"
+                   Foreground="{DynamicResource Brush.TextSecondary}" />
+        <TextBox x:Name="CategoryBox"
+                 Style="{StaticResource TextBox.Base}"
+                 MinHeight="32" VerticalContentAlignment="Center" Padding="9,0"
+                 MaxLength="24" />
+        <TextBlock Text="{x:Static bar:BarStrings.EngineCategoryHint}"
+                   FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0"
+                   Foreground="{DynamicResource Brush.TextTertiary}" />
+
+        <!-- 别名 -->
+        <TextBlock Text="{x:Static bar:BarStrings.EngineAlias}"
+                   FontSize="12" Margin="0,12,0,5"
+                   Foreground="{DynamicResource Brush.TextSecondary}" />
+        <TextBox x:Name="AliasBox"
+                 Style="{StaticResource TextBox.Base}"
+                 MinHeight="32" VerticalContentAlignment="Center" Padding="9,0" />
+        <TextBlock Text="{x:Static bar:BarStrings.EngineAliasHint}"
+                   FontSize="11" TextWrapping="Wrap" Margin="0,5,0,0"
+                   Foreground="{DynamicResource Brush.TextTertiary}" />
+
+        <!-- 图标 -->
+        <TextBlock Text="{x:Static bar:BarStrings.EngineIcon}"
+                   FontSize="12" Margin="0,12,0,5"
+                   Foreground="{DynamicResource Brush.TextSecondary}" />
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="IconFileText" Grid.Column="0"
+                       FontSize="12" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis"
+                       Foreground="{DynamicResource Brush.TextTertiary}" />
+            <Button Grid.Column="1" Content="{x:Static bar:BarStrings.EngineIconBrowse}"
+                    Style="{StaticResource Button.Ghost}" Padding="12,6"
+                    Margin="8,0,0,0" Click="OnBrowseIcon" />
+            <Button x:Name="IconClearButton" Grid.Column="2"
+                    Content="{loc:T '清除'}"
+                    Style="{StaticResource Button.Ghost}" Padding="10,6"
+                    Margin="6,0,0,0" Click="OnClearIcon" />
+        </Grid>
+        <TextBlock Text="{x:Static bar:BarStrings.EngineIconHint}"
+                   FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"
+                   Foreground="{DynamicResource Brush.TextTertiary}" />
+
+        <!-- 内缩 -->
+        <Grid Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="{x:Static bar:BarStrings.EngineInset}"
+                       FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0"
+                       Foreground="{DynamicResource Brush.TextSecondary}" />
+            <Slider x:Name="InsetSlider" Grid.Column="1"
+                    Minimum="0.6" Maximum="1" SmallChange="0.01" LargeChange="0.05"
+                    VerticalAlignment="Center"
+                    ValueChanged="OnInsetChanged" />
+            <TextBlock x:Name="InsetText" Grid.Column="2"
+                       FontSize="12" VerticalAlignment="Center" Width="42"
+                       TextAlignment="Right"
+                       Foreground="{DynamicResource Brush.TextSecondary}" />
+        </Grid>
+        <TextBlock Text="{x:Static bar:BarStrings.EngineInsetHint}"
+                   FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"
+                   Foreground="{DynamicResource Brush.TextTertiary}" />
+
+        <TextBlock x:Name="ErrorText"
+                   Foreground="{DynamicResource Brush.Danger}"
+                   FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0"
+                   Visibility="Collapsed" />
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+            <Button Content="{loc:T '取消'}" Style="{StaticResource Button.Ghost}"
+                    Padding="16,7" Margin="0,0,8,0" Click="OnCancel" IsCancel="True" />
+            <Button Content="{loc:T '确定'}" Style="{StaticResource Button.Primary}"
+                    Padding="22,7" Click="OnOk" IsDefault="True" />
+        </StackPanel>
+    </StackPanel>
+</Window>

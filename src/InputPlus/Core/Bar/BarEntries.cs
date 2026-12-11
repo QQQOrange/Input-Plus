@@ -394,6 +394,82 @@ public static class BarEntries
     }
 
     /// <summary>
+    /// 「清单里能出现什么」的**唯一来源**：内置目录（<see cref="BarCatalog.Everything"/>，
+    /// 顺序照旧）+ 自建引擎 + 智能直达。
+    ///
+    /// <para>
+    /// 为什么要这条：设置页那张勾选清单原来是"只遍历目录"，而自建引擎/直达条目
+    /// **都不在目录里**。症状有两个，都很难自查：
+    /// ① 勾选框根本不出现 → 用户以为自己没建成功；
+    /// ② 出现了但勾不上/取消不掉 → 因为勾选状态按 <c>item.Name</c> 记，而它们在
+    ///    <see cref="BarSettings.Items"/> 里是 <c>c:xxx</c> / <c>g:xxx</c>。
+    /// </para>
+    ///
+    /// <para>
+    /// 顺序：内置保持目录顺序（用户熟悉的那个顺序），自建与直达排在**后面**
+    /// （它们是用户自己加的，接在末尾比插进 27 个分类中间好找）。
+    /// <see cref="BarEngineItem.Source"/> 在这里被标对：内置留空、自建 <c>custom</c>、
+    /// 直达 <c>go</c>（前两者由 <see cref="FromEngine"/> / <see cref="FromGo"/> 保证）。
+    /// </para>
+    /// </summary>
+    /// <param name="bar">当前横条配置；null = 只有内置目录（自检/无配置时）。</param>
+    public static List<BarEngineItem> VisibleEngines(BarSettings? bar)
+    {
+        var result = new List<BarEngineItem>(BarCatalog.Everything.Count + 8);
+
+        foreach (BarEngineItem item in BarCatalog.Everything)
+        {
+            /* 已经挂在这一格上的 peers 也要带上：清单里那一行既用来勾选，
+             * 也可能被图标编辑器之类的地方拿去渲染（见 WithPeers 的注释）。 */
+            result.Add(WithPeers(item, bar));
+        }
+
+        if (bar?.CustomEngines != null)
+        {
+            foreach (EngineDef def in bar.CustomEngines)
+            {
+                if (def == null) continue;
+                if ((def.Id ?? "").Trim().Length == 0) continue;   // 无 id 的脏数据跳过：它没有 token
+                result.Add(FromEngine(def, bar));
+            }
+        }
+
+        if (bar?.GoEntries != null)
+        {
+            foreach (GoEntry go in bar.GoEntries)
+            {
+                if (go == null) continue;
+                if ((go.Id ?? "").Trim().Length == 0) continue;
+                result.Add(FromGo(go, bar));
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// 这条 token 指向的条目**定义还在不在**（自建引擎 / 直达条目）。
+    ///
+    /// 用途只有一个：<see cref="BarCatalog.MergeKeepingSeparators"/> 判"该不该补回来"。
+    /// <list type="bullet">
+    ///   <item>返回 <c>true</c>（定义还在、用户却没勾）→ 这是**取消勾选**，不许补回来；</item>
+    ///   <item>返回 <c>false</c>（定义没了）→ token 是**悬空**的，仍然补回来 ——
+    ///         这是 T01 定下的"表恢复后可复活"（手改 json 删掉定义、之后又加回去，
+    ///         用户摆好的格子不该在这中间被悄悄清掉）。</item>
+    /// </list>
+    /// 分隔线与内置名字一律 <c>false</c>（它们的"定义"不在这两张表里，
+    /// 而分隔线必须永远保住 —— 见 <see cref="IsStructural"/>）。
+    /// </summary>
+    public static bool IsDefined(BarSettings? bar, string? token)
+    {
+        string t = (token ?? "").Trim();
+        if (t.Length == 0 || bar == null) return false;
+        if (t.StartsWith(CustomPrefix, StringComparison.Ordinal)) return FindEngine(bar, t) != null;
+        if (t.StartsWith(GoPrefix, StringComparison.Ordinal)) return FindGo(bar, t) != null;
+        return false;
+    }
+
+    /// <summary>
     /// 这条 token 的来源：<c>builtin</c> / <c>custom</c> / <c>go</c> / <c>sep</c> / <c>""</c>（未知）。
     ///
     /// 只按**语法**判断，不查表 —— 用来给日志/设置页分类，判"能不能用"要走

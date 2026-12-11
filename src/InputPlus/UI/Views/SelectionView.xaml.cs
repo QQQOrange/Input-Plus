@@ -53,6 +53,7 @@ public partial class SelectionView : UserControl
          *     页面没有"保存"按钮，用户勾了之后切走就全丢了，而且还看不出来。 */
         Engines.IconEditRequested += OnEditIcons;
         Engines.AddGoRequested += OnAddGo;
+        Engines.AddEngineRequested += OnAddEngine;
         Engines.PeersRequested += OnEditPeers;
         Engines.Changed += OnEnginesChanged;
 
@@ -153,6 +154,10 @@ public partial class SelectionView : UserControl
             NotifySecondsSlider.Value = Math.Clamp(bar.NotifySeconds, 1, 15);
             UpdateSliderTexts();
 
+            /* 清单的来源（自建引擎/直达靠它才在清单里出现）必须早于 EnsureBuilt。
+             * Refresh 在 Initialize 里就被调，而清单是 Loaded 之后排到空闲那一轮才建的，
+             * 所以这里一定赶在前面。 */
+            Engines.Bar = bar;
             Engines.SetChecked(bar.Items);
         }
         finally { _sync = false; }
@@ -207,11 +212,14 @@ public partial class SelectionView : UserControl
             bar.AwayHidePx = (int)Math.Round(AwayHideSlider.Value);
             bar.DimAlpha = (int)Math.Round(DimAlphaSlider.Value);
             bar.DimDelayMs = (int)Math.Round(DimDelaySlider.Value);
-            /* 合并而不是覆盖：分隔线（`|`）不在引擎目录里，
-             * 单靠 SelectedNames() 重建会让用户摆好的分组线在每次改设置时消失。
+            /* 合并而不是覆盖：分隔线（`|`）与自建引擎/直达（`c:`/`g:`）都不在
+             * "全部引擎"那份目录里，单靠勾选结果重建会让用户摆好的分组线、
+             * 自建引擎、直达条目在每次改设置时消失。
+             * 第三个参数是**活配置**：merge 靠它分辨"用户取消了勾选"（定义还在，
+             * 不许补回来）与"悬空 token"（定义没了，照旧保住）。
              * 见 BarCatalog.MergeKeepingSeparators 的注释。 */
             bar.Items = Core.Bar.BarCatalog.MergeKeepingSeparators(
-                Engines.SelectedNames(), bar.Items);
+                Engines.SelectedIds(), bar.Items, bar);
 
             _host.SaveSettings();
 
@@ -820,6 +828,56 @@ public partial class SelectionView : UserControl
             return null;
         }
     }
+
+    /// <summary>
+    /// 「＋ 新建引擎…」：收一条自建引擎，写进活配置并立刻生效（P0-6）。
+    ///
+    /// 与 <see cref="OnAddGo"/> 完全同构：模态收数据 → 写 <c>CustomEngines</c> →
+    /// token 追加进 <c>Items</c> → <see cref="Apply"/>（里面有 merge、落盘、刷横条）。
+    ///
+    /// 为什么必须"同时"写两处：只写 <c>CustomEngines</c> 的话横条上不会多出这一格
+    /// （<c>Items</c> 才是布局），只写 <c>Items</c> 的话那一格解析不出来（定义不在表里），
+    /// 表现是"加成功了，但横条上是个空白"。
+    /// </summary>
+    private EngineDef? OnAddEngine()
+    {
+        if (_host == null) return null;
+
+        try
+        {
+            BarSettings bar = Bar;
+
+            var win = new InputPlus.UI.Windows.EngineEditorWindow(bar)
+            {
+                Owner = Window.GetWindow(this),
+            };
+            if (win.ShowDialog() != true || win.Result == null) return null;
+
+            EngineDef def = win.Result;
+
+            /* 同 id 先删再放：正常路径不撞（NewId 避重），但手改过 json 的人
+             * 可能留下两条同 id —— 那样解析时后一条胜出，前一条的图标/名字会
+             * 莫名其妙地"变"（与 OnAddGo 同一条理由）。 */
+            bar.CustomEngines.RemoveAll(e => e != null &&
+                string.Equals(e.Id, def.Id, StringComparison.OrdinalIgnoreCase));
+            bar.CustomEngines.Add(def);
+
+            if (!bar.Items.Contains(def.Id, StringComparer.Ordinal)) bar.Items.Add(def.Id);
+
+            /* Apply 里有 MergeKeepingSeparators + 落盘 + 刷横条：
+             * 新格子当场就能在横条上看到，不需要用户再保存一次。 */
+            Apply();
+
+            CoreLog.Info($"新建自建引擎：「{def.Name}」（{def.Id}，{def.Kind}）");
+            return def;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("新建引擎失败", ex);
+            return null;
+        }
+    }
+
 
     /// <summary>
     /// 打开 Quick Achieve 迁移窗（先预览、再执行）。
