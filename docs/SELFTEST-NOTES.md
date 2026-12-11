@@ -51,3 +51,34 @@ src/InputPlus/bin/Debug/.../InputPlus.exe --selftest --only=QbarIndex
 而且一条失败会级联出一片（索引不可用之后每条断言都跟着红）。
 
 **别拿"全量跑偶发 1~2 项索引失败"去改索引逻辑。** 先按这条比一遍基线。
+
+---
+
+## 5. 夹具索引目录会自己清理了（v1.9.2）
+
+以前 `PublishForTest` 每建一个夹具索引就开一个 `%TEMP%\inputplus-qbar-idx-<guid>` 目录，
+**从不删除** —— 2026-12-11 清出 **2,484 个 / 309 MB**。
+
+现在两件事：`PublishForTest` 把目录记进进程内名单（`_fixtureDirs`），
+`SelfTest.Run` 写报告前调 `CleanupFixtureDirsForTest()` 先 `Close()` 再递归删；
+纯函数 `IsFixtureDir` 钉了 6 条断言判"这目录能不能删"。
+
+判据刻意窄：**只看最后一段目录名以 `inputplus-qbar-idx-` 开头、且前缀后面还有内容**，
+并且**只删本进程记过账的路径**，不去 `%TEMP%` 按前缀扫 —— 扫前缀会把另一个正在跑的
+自检进程的目录一起删掉，那时对方正拿着 writer 在写。
+
+看到 `[观测] 已清理本轮夹具索引临时目录 N 个` 是正常的，N 通常是 2–4。
+**`%TEMP%` 里剩的老目录不会自己消失**（那是修复之前留下的），要清得手动删。
+
+## 6. 钉子数会变，别按老数字对账
+
+`--only=LogThrottle` 里放的是纯函数钉子（节流 / 退避 / 判据 / 记账口径），**只增不减**：
+
+| 版本 | 条数 | 本轮加的是 |
+|---|---|---|
+| 1.9.1 | 24 → 51 | `RoundIncomplete` 七例、`IsFixtureDir` 六例 |
+| 1.9.1 收尾 | 58 | `BackoffDelayMs` / `IsWriterKilledError` / `ReplayBudgetExceeded` / `ReplayTailStart` / `HealLogDue` / `ShouldTryReopen` / `ShouldHealOnAddFailure` |
+| 1.9.2 | **65** | `ReplayShortfall` 六例 + 一格防御 |
+
+`--only=QbarIndex` 是 **171 条**（不是更老的 116），失败时先看是不是 `.idx/.pos/.term/.fast`
+的 `PermissionDenied`，按第 4 条做 A/B 归因。
