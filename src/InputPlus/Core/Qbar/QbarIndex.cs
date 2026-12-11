@@ -552,6 +552,41 @@ internal static class QbarIndex
     }
 
     /// <summary>
+    /// 重放成功分支**该记多少丢条**（纯函数，自检钉住八个边界）。QA 2026-12-12 第四轮 ④.
+    ///
+    /// ## 为什么这一格升级成"`Done` 的唯一信号源"
+    ///
+    /// 只要这里回了 &gt; 0，调用方就会走 <see cref="CountDroppedLocked"/>，
+    /// 而 `RoundIncomplete` 的第一条判据就是 `droppedDocs &gt; 0` —— 于是 `Done=true`
+    /// 不会被写出去，下一轮还会重扫。反过来：**这一格回 0，就再也没有第二个人去核对
+    /// "重放报成功的那些是不是真落盘了"**。
+    ///
+    /// 所以它必须覆盖两条来源，且不双计：
+    ///   · <paramref name="shortfall"/>：writer **接收**的缺口（`submitted − accepted`）；
+    ///   · `landedShort`：盘上**落盘**的缺口（`planned − landed`）；
+    ///   · 接收缺口是落盘缺口的子集 ⇒ 取 `max`；
+    ///   · 上限 `planned`：超过提交数会让 `盘上 + 丢条 &lt;= 计划` 撑破。
+    ///
+    /// <paramref name="measurable"/> = false（`Stats()` 读不到、测不出落盘数）时**只记接收缺口**：
+    /// 测不出还硬按"盘上一动不动"记，会凭空记出"丢了 N 条"把另一本账顶破；
+    /// 而接收缺口是客观已知的，照记。
+    ///
+    /// 边界：全落全收（0）；短收（接收缺口）；一条没落（等于计划数）；
+    /// 没有计划（0）；盘上多于计划（0，绝不回负数去抵别的账）；
+    /// 测不出落盘（只记接收缺口，不猜）；负的 `landedAfterNet` 当 0；
+    /// 缺口大于计划数时截到计划数。
+    /// </summary>
+    internal static int ReplayBooked(int planned, int shortfall, long landedAfterNet, bool measurable)
+    {
+        if (planned <= 0) return 0;
+        int byReceive = shortfall > 0 ? Math.Min(shortfall, planned) : 0;
+        if (!measurable) return byReceive;
+        if (landedAfterNet < 0) landedAfterNet = 0;
+        int byLanded = ReplayLandedShort(planned, landedAfterNet);
+        return Math.Min(planned, Math.Max(byReceive, byLanded));
+    }
+
+    /// <summary>
     /// 重放**允许跳过多少条 add**（纯函数，自检钉住五个边界）。QA 2026-12-12 第四轮 ②.
     ///
     /// ## 为什么"跳一部分"这个动作本身就是错的
@@ -2937,18 +2972,19 @@ internal static class QbarIndex
              * 取**下界**而不是精确值，是因为这一格的唯一目的是抓"少了一大截"（r8 的 199 条），
              * 精确对账要读段元数据、代价远超收益。 */
             int shortfall = ReplayShortfall(plannedAdds, acceptedAdds);
-            long landedOnHeal = LandedSince(landedBase);
+            long docsNow = DocsIfKnown();
+            /* 测不出（`Stats()` 失败）时 `measurable = false`：这时候既不能验证落盘、
+             * 也不能按"盘上一动不动"去记丢条 —— 只记客观已知的接收缺口。 */
+            bool measurable = docsNow >= 0;
+            long landedOnHeal = measurable && docsNow > landedBase ? docsNow - landedBase : 0;
             long expected = Math.Max(0, (long)totalAdds - shortfall - deleteOps);
 
-            /* 没有可信基线（`_docsAtRoundStart` 也是 0）时这个验证无法成立：
-             * 盘上任何条数都不能归因到"这一批落了没有"。此时不做判断 ——
-             * `skip` 已经是 0（见 ReplaySkipAdds），该放的都放了。 */
-            if (landedBase > 0 && landedOnHeal < expected && !forcedFullReplay)
+            /* ★ QA 第四轮 ③：**不认这次成功**。这些条还在留底清单里 ——
+             * 重放一次就真救得回来。"能救回来却选择记丢了"和"救不回来如实记丢"
+             * 是两种性质，前者是 bug，后者才是诚实。
+             * `skip` 强制归零，整份再放一遍（幂等，删了再加不会重）。 */
+            if (measurable && landedOnHeal < expected && !forcedFullReplay)
             {
-                /* ★ QA 第四轮 ③：**不认这次成功**。这 199 条还在留底清单里 ——
-                 * 重放一次就真救得回来。"能救回来却选择记丢了"和"救不回来如实记丢"
-                 * 是两种性质，前者是 bug，后者才是诚实。
-                 * `skip` 强制归零，整份再放一遍（幂等，删了再加不会重）。 */
                 forcedFullReplay = true;
                 skipAdds = 0;
                 int plannedAgain = 0, acceptedAgain = 0;
@@ -2958,15 +2994,20 @@ internal static class QbarIndex
                     plannedAdds = plannedAgain;
                     acceptedAdds = acceptedAgain;
                     shortfall = ReplayShortfall(plannedAdds, acceptedAdds);
-                    landedOnHeal = LandedSince(landedBase);
+                    docsNow = DocsIfKnown();
+                    measurable = docsNow >= 0;
+                    landedOnHeal = measurable && docsNow > landedBase ? docsNow - landedBase : 0;
                     expected = Math.Max(0, (long)totalAdds - shortfall - deleteOps);
                 }
             }
-            if (landedBase > 0 && landedOnHeal < expected)
+            if (measurable && landedOnHeal < expected)
             {
                 /* 整份重放也落不全 —— 这时候**真的救不回来了**。不认这次成功，
                  * 把这批留在留底清单里，交给下面的失败分支按"实测差值"（`atRisk - landed`）
-                 * 如实记账。那条口径已经是对的，不要动它。 */
+                 * 如实记账。那条口径已经是对的，不要动它。
+                 * ★ 这一支**也必须落到 CountDroppedLocked**（失败分支里那一句）：
+                 * "账记对了、`Done` 照写"是比记账缺口更难查的洞 ——
+                 * 用户看到的每个字都是"正常"。 */
                 trace += $"第{attempt}次落盘不足(应落 {expected:N0}，实落 {landedOnHeal:N0}) ";
                 break;
             }
@@ -2982,13 +3023,12 @@ internal static class QbarIndex
              * `landedAfterNet` 扣掉 skip 掉的那部分 —— 它们本来就在基线之上，
              * 不能算成"这次重放救回来的"。 */
             long landedAfterNet = landedOnHeal - skipAdds;
-            if (landedAfterNet < 0) landedAfterNet = 0;
-            /* 没有可信基线时不拿"盘上往多了涨"去推缺口：那时 `landedAfterNet` 可能是
-             * 整个索引的条数，`plannedAdds - landedAfterNet` 反而会算成负数或凭空多记。
-             * 这种情况下只记**客观已知**的接收缺口（`shortfall`），不猜落盘缺口 ——
-             * 宁可少记一笔，也不能凭空记出"丢了 N 条"把 `盘上 + 丢条 <= 计划` 撑破。 */
-            int landedShort = landedBase > 0 ? ReplayLandedShort(plannedAdds, landedAfterNet) : 0;
-            int booked = Math.Min(plannedAdds, Math.Max(shortfall, landedShort));
+            /* ★ QA 第四轮 ④（升级版）：这一格是 **`Done` 的唯一信号源** ——
+             * 它是唯一在某条路径上报"重放成功"之后还去核对"落盘了没有"的地方。
+             * 回 0 就意味着 `droppedDocs` 不动、`RoundIncomplete` 为假、`Done=true` 照写；
+             * 所以它必须把"接收缺口"和"落盘缺口"都算进去（取 max，不双计），
+             * 且测不出落盘时（`measurable == false`）只记客观已知的接收缺口，绝不猜。 */
+            int booked = ReplayBooked(plannedAdds, shortfall, landedAfterNet, measurable);
             if (booked > 0)
             {
                 CountDroppedLocked(booked);
@@ -3129,18 +3169,22 @@ internal static class QbarIndex
     }
 
     /// <summary>
-    /// 自基线以来盘上**真正多出来**的条数（0 = 没多、或反而少了）。
+    /// 盘上到底有多少条 —— **测不出时回 -1**（<see cref="CurrentDocCount"/> 回 0，
+    /// 而 0 和"索引是空的"长得一模一样，不能用来做落盘验证）。
     ///
-    /// 与 <see cref="DurableAddsLocked"/> 同源（都是 `CurrentDocCount() - base`），
-    /// 但用途相反：那一个是"能不能跳过"，这一个是"到底落了没有"。
-    /// **同一个数字被当成了两件事**才是 QA 第四轮那个洞的根源 ——
+    /// 为什么非要这个区分：落盘验证的结论会直接变成丢条数，进而决定 `Done` 写不写。
+    /// 把"读不到"当成"一条都没有"，会凭空记出"丢了整批"；把它当成"都落了"，
+    /// 又会把真实的缺口咽下去。两条都不许，所以第三个状态必须存在。
+    ///
+    /// 与 <see cref="DurableAddsLocked"/> 同源（都是 `条数 - 基线`），但用途相反：
+    /// 那一个答"能不能跳过"，这一个答"到底落了没有"。
+    /// **同一个数字被当成两件事**才是 QA 第四轮那个洞的根源 ——
     /// "盘上多了 199 条"既不能证明"清单前 199 条在盘上"，也不能证明"后 201 条没落盘"。
-    /// 所以两处各写一个函数、各要一个结论，不许互相代用。
     /// </summary>
-    private static long LandedSince(long baseDocs)
+    private static long DocsIfKnown()
     {
-        long now = CurrentDocCount();
-        return now > baseDocs ? now - baseDocs : 0;
+        IndexStats stats = TantivyApi.Stats();
+        return stats.Ok ? stats.Docs : -1;
     }
 
     /// <summary>

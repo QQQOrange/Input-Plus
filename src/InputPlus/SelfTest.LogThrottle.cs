@@ -410,5 +410,33 @@ public static partial class SelfTest
             QbarIndex.ReplayLandedShort(planned: 400, landed: 999), 0);
         CheckEqual("落盘缺口：非法输入不抛异常、也不越界",
             QbarIndex.ReplayLandedShort(planned: -1, landed: -1), 0);
+
+        /* ── ⑯ 成功分支该记多少丢条（QA 第四轮，2026-12-12）──────────────
+         *
+         * 这一格是 **`Done` 的唯一信号源**：它回 > 0 → `CountDroppedLocked` →
+         * `droppedDocs > 0` → `RoundIncomplete` 为真 → **不写 `Done=true`**。
+         * 它回 0，就再也没有第二个人去核对"重放报成功的那些是不是真落盘了"
+         * —— 于是 `Done=true` + 永久缺一截，用户看到的每个字都是"正常"。
+         *
+         * 所以两条来源都要覆盖、且不双计：接收缺口（`submitted − accepted`）与
+         * 落盘缺口（`planned − landed`）取 `max`，上限截到 `planned`。
+         * 测不出落盘（`measurable == false`）时**只记接收缺口**，不许按"盘上一动不动"猜。
+         */
+        CheckEqual("重放记账：全接收且全落盘 → 记 0 条（这是绝大多数正常轮）",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedAfterNet: 400, measurable: true), 0);
+        CheckEqual("重放记账：短收 179 条 → 记 179",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 179, landedAfterNet: 221, measurable: true), 179);
+        CheckEqual("重放记账：全接收、一条没落 → 记满 400（r8 该记的那个数，以前是 0）",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedAfterNet: 0, measurable: true), 400);
+        CheckEqual("重放记账：没有计划 → 记 0",
+            QbarIndex.ReplayBooked(planned: 0, shortfall: 400, landedAfterNet: 0, measurable: true), 0);
+        CheckEqual("重放记账：盘上多于计划 → 记 0，不许回负数去抵别的账",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedAfterNet: 999, measurable: true), 0);
+        CheckEqual("重放记账：测不出落盘 → 只记接收缺口（不猜、也不吞）",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 179, landedAfterNet: 0, measurable: false), 179);
+        CheckEqual("重放记账：测不出落盘且接收没缺口 → 记 0（不许凭空记出「丢了一批」）",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedAfterNet: 0, measurable: false), 0);
+        CheckEqual("重放记账：落盘增量是负数（删得比加得多）→ 按 0 算，仍记满计划数",
+            QbarIndex.ReplayBooked(planned: 400, shortfall: 0, landedAfterNet: -5, measurable: true), 400);
     }
 }
