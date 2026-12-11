@@ -2474,39 +2474,30 @@ internal static class QbarIndex
     /// 没有短收时措辞**一个字都不改**（那是绝大多数正常轮的日志，不要动）；
     /// 有短收才补两句，且三个数自洽：`实际接收 + 记丢条 = 重放`。
     ///
-    /// ★ QA 第四轮（2026-12-12）：**`skip` 也必须打**。第三轮那句"实际接收"补上之后
-    /// r8 现场依然查不出来，因为吞掉 199 条的不是"接收"而是"跳过"——
-    /// 旧文案只报 `totalAdds`，`skip` 从头到尾没出现在任何一个数字里，
-    /// 于是"重放 400 条"到底是提交 400 还是 201，日志里没有答案。
-    /// 现在三个数自洽且互不重叠：`skip + 实际接收 + 记丢条 = 重放`。
+    /// ★ 1.9.3：`skipped` 这个参数已经删掉 —— 重放不再有"跳过"这个动作，
+    /// 所以"重放 N 条"现在就是**真的提交了 N 条**，不需要再用另一半数字去解释它。
     /// </summary>
     /// <param name="attempt">第几次重开尝试成的（1..3）。</param>
     /// <param name="replayed">这次提交的写操作条数（add + delete）。</param>
     /// <param name="accepted">
-    /// 真正进了索引的条数（= <paramref name="replayed"/> - <paramref name="shortfall"/> - <paramref name="skipped"/>）。
+    /// 真正进了索引的条数（= <paramref name="replayed"/> - <paramref name="shortfall"/>）。
     /// </param>
     /// <param name="shortfall">短收或落盘不足、已经记进丢条的条数（0 = 一条不少）。</param>
-    /// <param name="skipped">
-    /// 判为"已在盘上、无需重放"而跳过的条数（0 = 整份重放）。
-    /// ★ QA 第四轮：这一格以前被**彻底吞掉**，于是 r8 那句「重放 400 条」到底是提交了 400
-    /// 还是 201，日志里查不出来 —— 排查时只能靠猜。skip 是"这条自愈链唯一能悄悄吃掉 N 条"的地方，
-    /// 它必须出现在日志里，否则"重放条数"这个数字本身不可信。
-    /// </param>
     /// <param name="detail">
     /// 记了丢条时才带的五个数：`提交 / 接收 / 删除 / 期望净增 / 实测净增`（空串 = 一条没丢）。
     /// ★ QA 第五轮：上一轮那个"接收 == 提交却记了整批丢条"是靠**人肉比对日志形状**才发现的；
     /// 把这五个数打在一起，同类问题一眼就能看出来，不用再推理。
     /// </param>
-    private static void NoteHeal(int attempt, int replayed, int accepted, int shortfall, int skipped,
+    private static void NoteHeal(int attempt, int replayed, int accepted, int shortfall,
                                 string detail = "")
     {
         int count = Interlocked.Increment(ref _healCount);
-        /* 拼后缀而不是拼整句：无 skip、无 shortfall 时必须与旧文案**逐字一致**
-         * （那是绝大多数正常轮的日志，QA 还有一条 1:1 断言的钉子钉着它）。 */
+        /* 拼后缀而不是拼整句：`shortfall == 0` 时必须与旧文案**逐字一致**
+         * （那是绝大多数正常轮的日志，QA 还有一条 1:1 断言的钉子钉着它）。
+         * ★ 1.9.3：`跳过 N 条` 那一句随 `skip` 一起删掉 —— 它再也不会发生，
+         * 留着一条永远不会成立的分支只是让人以为"有时候会跳过"。 */
         string tail = "";
-        if (skipped > 0) tail += $"，跳过 {skipped:N0} 条";
-        if (shortfall > 0 || skipped > 0) tail += $"，实际接收 {accepted:N0} 条";
-        if (shortfall > 0) tail += $"，{shortfall:N0} 条记丢条";
+        if (shortfall > 0) tail += $"，实际接收 {accepted:N0} 条，{shortfall:N0} 条记丢条";
         if (detail.Length > 0) tail += detail;
         _lastHealText = $"第 {count} 次重开+重放成功（重放 {replayed:N0} 条{tail}）";
 
@@ -2872,8 +2863,15 @@ internal static class QbarIndex
         /* 删除操作在清单里占的条数：提交它们会让盘上条数**变少**，
          * 落盘验证的下界必须把这部分扣掉（见下面 `expectedGrow` 的推导）。 */
         long deleteOps = Math.Max(0, (long)total - totalAdds);
-        /* 每次尝试在 `Close()` 之前现场数一遍的基线（`-1` = 读不到）。失败分支也要用。 */
+        /* 每次尝试在 `Close()` 之前现场数一遍的基线（`-1` = 读不到）：只用来量**这一次尝试**的落盘增量。 */
         long landedBase = -1;
+        /* ★ QA 复核（1.9.3）：失败分支必须用**第一次尝试之前**的基线，不能用 `landedBase`。
+         * 后者是"最后一次尝试 Close 前"的数，已经把前几次 Close 落盘的条数算进去了；
+         * 而失败分支的 `atRisk` 是整份 `totalAdds`。两者一配，就会出现
+         * "第 1 次 Close 已落 200、后面几次 ReplayOps 失败而 OpenEx 仍成功" ⇒ `grew = 0` ⇒
+         * 把已经在盘上的 200 条记成丢条（`盘上 + 丢条 > 计划`，且误写 `Done=false`）。
+         * 只会记多不会丢文档，但那是 1.9.1 那个"假丢 ⇒ 整盘重扫"的病，反着犯也不行。 */
+        long firstBase = -1;
 
         for (int attempt = 1; attempt <= attempts; attempt++)
         {
@@ -2886,6 +2884,8 @@ internal static class QbarIndex
              * `Close()` 落盘的那个 200 会被算成"这批落盘的"。现场数没有这个时间差。
              * 读不到（`-1`）就不许当基线 —— 那样这一轮的落盘验证一律 `measurable = false`。 */
             landedBase = DocsIfKnown();
+            /* 只认第一次：即使那次读不到（-1）也不在后几次补，否则会把前一次 Close 的落盘算进去。 */
+            if (attempt == 1) firstBase = landedBase;
             TantivyApi.Close();
             int rc = TantivyApi.OpenEx(dir);
             if (rc != 0)
@@ -2949,6 +2949,8 @@ internal static class QbarIndex
              * 并且**不再**拿 `landedOnHeal − skipAdds` 当净增：被 skip 的文档在
              * `landedBase` 里就已经算进去了（它们本来就 durable），既不在 `submitted` 里
              * 也不在这次 growth 里 —— 减一次是双重惩罚。
+             * ★ 1.9.3：`skipAdds` 这个变量已经不存在（`skip` 整个取消，见上面的长注释），
+             * 上面两句留作历史；现在的净增口径就是 `landedOnHeal` 本身。
              *
              * 为什么必须数：`add_docs_common`（src/ipidx/src/lib.rs:1348-1376）只在空路径上
              * `continue`，写失败一律 `return -5`（整批失败），所以它**从不短收**；
@@ -3035,7 +3037,7 @@ internal static class QbarIndex
                       + $"{booked:N0} 条记丢条"
                     : $"索引重放短收：提交 {plannedAdds:N0} 条、只接收 {acceptedAdds:N0} 条，"
                       + $"{booked:N0} 条记丢条"
-                      + (measurable ? "" : "（盘上条数读不到，只记接收缺口）"));
+                      + (measurable ? "" : "（盘上条数基线读不到，只记接收缺口）"));
             }
             /* ★ QA ③（2026-12-12）：这些文档从来没进过丢条账（它们在 writer 里"没确认"时
              * 只挂在留底清单上），所以这里**不加** `_droppedDocs`，只把"救回来多少"
@@ -3081,7 +3083,7 @@ internal static class QbarIndex
                 ? $"，（提交 {plannedAdds:N0} · 接收 {acceptedAdds:N0} · 删除 {deleteOps:N0}"
                   + $" · 期望净增 {expectedGrow:N0} · 实测净增 {landedText}）"
                 : "";
-            NoteHeal(attempt, total - booked, total - booked, booked, 0, healDetail);
+            NoteHeal(attempt, total - booked, total - booked, booked, healDetail);
             return HealResult.Replayed;
         }
 
@@ -3142,7 +3144,7 @@ internal static class QbarIndex
          *   · 不记 → 收尾看到"丢条 0、最后一批也成功"，写 Done=true，索引永久缺这一截；
          *   · 不清 → 下一批失败时这批会被再算一次，条数越滚越大（重复计数）。
          * 两步都在 WriteGate 里，中间态不会被收尾读到。 */
-        long baseDocs = landedBase >= 0 ? landedBase : Interlocked.Read(ref _docsAtRoundStart);
+        long baseDocs = firstBase >= 0 ? firstBase : Interlocked.Read(ref _docsAtRoundStart);
         long nowDocs = CurrentDocCount();
         long grew = nowDocs > baseDocs ? nowDocs - baseDocs : 0;
         long staged = Interlocked.Exchange(ref _provisionalAdds, 0);
