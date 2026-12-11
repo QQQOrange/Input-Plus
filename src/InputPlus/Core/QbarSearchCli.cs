@@ -220,6 +220,13 @@ internal static class QbarSearchCli
                     ? "（另有 " + QbarIndex.ReplayedBackDocs.ToString("N0") + " 条重放进索引：整份幂等重放，含重放前已在盘上的）"
                     : "")
                 + (QbarIndex.WriteFaultNote.Length > 0 ? " · 首次失败：" + QbarIndex.WriteFaultNote : ""));
+        /* ★ 1.9.4：删除失败留下的是"多"，跟丢条**方向相反**，所以单列一行、也不并进丢条：
+         * 并进去会让 `Done` 与退出码在这条毛病上说谎（见 `StaleLeftDocs` 的注释）。
+         * 这一行同时也是"它会自己好"的承诺：排进队列的会在下一次写入前重试删掉。 */
+        if (QbarIndex.StaleLeftDocs > 0)
+            sb.AppendLine("可能残留: " + QbarIndex.StaleLeftDocs.ToString("N0")
+                + " 条旧条目删不掉（已删的文件可能仍搜得到，或同一路径留下两条）；"
+                + "下一次写入前会自动重试，也可 --index-status --rebuild 清");
         sb.AppendLine("正在建立: " + QbarIndex.Building);
         sb.AppendLine("就绪: " + QbarIndex.Ready);
         sb.AppendLine("文件 / 目录（托管计数）: " + QbarIndex.FileCount + " / " + QbarIndex.DirCount);
@@ -278,6 +285,13 @@ internal static class QbarSearchCli
                     ? "（另有 " + QbarIndex.ReplayedBackDocs.ToString("N0") + " 条重放进索引：整份幂等重放，含重放前已在盘上的）"
                     : "")
                 + (QbarIndex.WriteFaultNote.Length > 0 ? " · 首次失败：" + QbarIndex.WriteFaultNote : ""));
+        /* ★ 1.9.4：删除失败留下的是"多"，跟丢条**方向相反**，所以单列一行、也不并进丢条：
+         * 并进去会让 `Done` 与退出码在这条毛病上说谎（见 `StaleLeftDocs` 的注释）。
+         * 这一行同时也是"它会自己好"的承诺：排进队列的会在下一次写入前重试删掉。 */
+        if (QbarIndex.StaleLeftDocs > 0)
+            sb.AppendLine("可能残留: " + QbarIndex.StaleLeftDocs.ToString("N0")
+                + " 条旧条目删不掉（已删的文件可能仍搜得到，或同一路径留下两条）；"
+                + "下一次写入前会自动重试，也可 --index-status --rebuild 清");
         sb.AppendLine("正在建立: " + QbarIndex.Building);
         sb.AppendLine("根目录: " + (QbarIndex.Roots.Count == 0 ? "（还没算）" : string.Join(" ；", QbarIndex.Roots)));
         sb.AppendLine("等待索引: " + waited + " ms");

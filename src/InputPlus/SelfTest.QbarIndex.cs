@@ -545,6 +545,106 @@ public static partial class SelfTest
             int dupHits = dupOnce.Hits.Count(h => string.Equals(h.Path, dupPath, StringComparison.OrdinalIgnoreCase));
             Check("索引：同一批重复路径查出来只有一条", dupHits == 1, "命中 " + dupHits + " 条");
 
+            /* ---- ★ 1.9.4：删除失败 ⇒ 绝不写重 ----
+             *
+             * 这一组钉的是 1.9.3 交付说明里被写成"残留风险、未改行为"的那一条，用户原话
+             * "那这个问题为什么不修呢？一起修啊！"。原文：`ReplayOps` 与
+             * `ApplyAndCommitLocked` 对"删除失败"只 `WarnOnce` 一句就照 add ——
+             * append-only 的索引里同一路径**两条**，而账上全绿（`--index-status`
+             * 看不出来、`Done` 照样 true、搜索里两条一模一样的条目）。
+             *
+             * 六条断言，覆盖两个方向（不写重 / 能补上）与两本账（可能残留 / 丢条）：
+             *   ① 删除失败时这一批不写 —— 条数一动不动；
+             *   ② 这不算丢条（方向是"多"不是"少"）；
+             *   ③ 删除恢复后下一次写入补上，且**只有一条**；
+             *   ④ 纯删除失败时条目还在（这就是"幽灵"的样子）；
+             *   ⑤ 它进了"可能残留"那本账、不进丢条；
+             *   ⑥ 下一次写入前补删掉（自己好），条目消失。
+             *
+             * 没有这一步的话，"删除失败"在健康机器上一次都不发生 —— 只能等杀软偶然
+             * 捏一下，30 轮碰不到一次，等于没测。注入让每次自检都真的走一遍这条路。 */
+            string guardDir = Path.Combine(root, "删除失败");
+            Directory.CreateDirectory(guardDir);
+            string guardPath = Path.Combine(guardDir, "guard-probe.txt");
+            File.WriteAllText(guardPath, "guard", Encoding.UTF8);
+            long guardBefore = QbarIndex.DocCount;
+            QbarIndex.SetDeleteFaultForTest(2);                 // 原调用 + 立即重试，两次都失败
+            int guardWritten = QbarIndex.UpsertForTest(new[] { guardPath });
+            long guardAfter = QbarIndex.DocCount;
+            QbarIndex.SetDeleteFaultForTest(0);
+            Check("索引：删除失败时这一批不写（宁可少一条，不写重）",
+                guardWritten == 0 && guardAfter == guardBefore,
+                guardBefore + " → " + guardAfter + "（写入 " + guardWritten + " 条 · 问题 "
+                + QbarIndex.Problem + "）");
+            Check("索引：删除失败不记丢条（这是「多」不是「少」）",
+                QbarIndex.DroppedDocs == 0,
+                "丢条 " + QbarIndex.DroppedDocs + " · 可能残留 " + QbarIndex.StaleLeftDocs);
+
+            int guardRetry = QbarIndex.UpsertForTest(new[] { guardPath });
+            IndexSearchResult guardHits = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
+                Spec(new List<string> { "guard-probe" })), 20);
+            int guardCount = guardHits.Hits.Count(h => string.Equals(h.Path, guardPath, StringComparison.OrdinalIgnoreCase));
+            Check("索引：删除恢复后下一次写入补上，且同一路径只有一条",
+                guardRetry == 1 && guardCount == 1,
+                "写入 " + guardRetry + " 条 · 命中 " + guardCount + " 条 · 条数 "
+                + guardBefore + " → " + QbarIndex.DocCount);
+
+            /* 纯删除失败：条目删不掉 → 它还在索引里（用户看到"删掉的文件还能搜到"），
+             * 但账上不能记成丢条 —— 它记进"可能残留"，而且下一次写入前会自己好。 */
+            long staleBefore = QbarIndex.StaleLeftDocs;
+            QbarIndex.SetDeleteFaultForTest(2);
+            int guardDeleted = QbarIndex.DeleteForTest(new[] { guardPath });
+            QbarIndex.SetDeleteFaultForTest(0);
+            IndexSearchResult ghostProbe = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
+                Spec(new List<string> { "guard-probe" })), 20);
+            int ghostCount = ghostProbe.Hits.Count(h => string.Equals(h.Path, guardPath, StringComparison.OrdinalIgnoreCase));
+            Check("索引：删除失败时那一条还在（幽灵条目就是这样来的）",
+                guardDeleted == 0 && ghostCount == 1, "删除返回 " + guardDeleted + " · 命中 " + ghostCount + " 条");
+            Check("索引：删除失败记进「可能残留」而不是丢条",
+                QbarIndex.StaleLeftDocs == staleBefore + 1 && QbarIndex.DroppedDocs == 0,
+                "可能残留 " + staleBefore + " → " + QbarIndex.StaleLeftDocs
+                + " · 丢条 " + QbarIndex.DroppedDocs);
+
+            /* 任意一次写入都会先补删一次（见 DrainRetryDeletes）—— 这就是"自己好"的那一半。 */
+            QbarIndex.UpsertForTest(new[] { Path.Combine(root, "文档", "说明.txt") });
+            IndexSearchResult ghostGone = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
+                Spec(new List<string> { "guard-probe" })), 20);
+            int ghostLeft = ghostGone.Hits.Count(h => string.Equals(h.Path, guardPath, StringComparison.OrdinalIgnoreCase));
+            Check("索引：下一次写入前补删掉幽灵条目（可能残留归零、条目消失）",
+                QbarIndex.StaleLeftDocs == staleBefore && ghostLeft == 0,
+                "可能残留 " + QbarIndex.StaleLeftDocs + " · 仍命中 " + ghostLeft + " 条");
+
+            /* ---- 重放一侧：直喂清单给 `ReplayOps`（自愈那一步真正调用的就是它）----
+             * 为什么不用"真造一次 commit 失败"来触发：那要靠 icacls 卡住 .store，
+             * 时好时坏、还会被杀软顺手救活。清单是重放的全部输入，直接喂给它，
+             * 断言打的仍然是生产代码本身。 */
+            string[] replayPaths =
+            {
+                Path.Combine(root, "文档", "报告-2026.docx"),
+                Path.Combine(root, "文档", "说明.txt"),
+            };
+            long replayBefore = QbarIndex.DocCount;
+            /* 4 次 = 清单里那条 delete op 自己连试 2 次 + add 前的删除连试 2 次 ——
+             * 两个位置各试两遍是生产行为（TryDeletePaths 的 attempts 默认值）。 */
+            QbarIndex.SetDeleteFaultForTest(4);
+            bool replayOk = QbarIndex.ReplayForTest(replayPaths, replayPaths,
+                out int replayPlanned, out int replayAccepted, out string replayStop);
+            QbarIndex.SetDeleteFaultForTest(0);
+            Check("重放：add 前删除失败就不写（同一路径两条的唯一入口被堵上）",
+                !replayOk && replayPlanned == 0 && replayStop.Length > 0
+                && QbarIndex.DocCount == replayBefore,
+                "清单 " + replayPaths.Length + " 条 · 计划 " + replayPlanned + " · 接收 " + replayAccepted
+                + " · 条数 " + replayBefore + " → " + QbarIndex.DocCount + " · 停因 " + replayStop);
+            Check("重放：清单里还要 add 回来的路径不进重试队列（否则那个文件会彻底消失）",
+                QbarIndex.StaleLeftDocs == 0, "可能残留 " + QbarIndex.StaleLeftDocs);
+
+            bool replayOk2 = QbarIndex.ReplayForTest(replayPaths, replayPaths,
+                out int replayPlanned2, out int replayAccepted2, out string replayStop2);
+            Check("重放：删除正常时幂等（条数不变、不写重）",
+                replayOk2 && replayPlanned2 == replayPaths.Length && QbarIndex.DocCount == replayBefore,
+                "计划 " + replayPlanned2 + " · 接收 " + replayAccepted2 + " · 条数 "
+                + replayBefore + " → " + QbarIndex.DocCount + " · " + replayStop2);
+
             string ghostPath = Path.Combine(liveDir, "ghost.txt");
             File.WriteAllText(ghostPath, "ghost", Encoding.UTF8);
             /* 同一批里既增又删：以删为准。这正是改名与"删了又立刻建同名文件"交错时的样子。 */

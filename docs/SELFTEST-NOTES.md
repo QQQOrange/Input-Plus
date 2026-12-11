@@ -82,6 +82,13 @@ src/InputPlus/bin/Debug/.../InputPlus.exe --selftest --only=QbarIndex
 | 1.9.1 收尾 | 58 | `BackoffDelayMs` / `IsWriterKilledError` / `ReplayBudgetExceeded` / `ReplayTailStart` / `HealLogDue` / `ShouldTryReopen` / `ShouldHealOnAddFailure` |
 | 1.9.2 | 65 → **93** | `ReplayShortfall` 七例、`ReplayLandedShort` 六例、`ReplayBooked` 十二例、`ExpectedGrow` 三例、`ReplaySkipAdds` 六例 + r8 验收线 |
 | 1.9.3 | **82** | **删掉 11 条**：`ReplayTailStart` 四例、`ReplaySkipAdds` 六例、r8 验收线一条（三个函数一起被删，见第十章） |
+| 1.9.4 | **82** | 没删也没加纯函数（删除失败那条不变式**不是**纯函数能证的，它靠控制流，见下） |
 
-`--only=QbarIndex` 是 **171 条**（不是更老的 116），失败时先看是不是 `.idx/.pos/.term/.fast`
+`--only=QbarIndex` 是 **180 条**（1.9.3 是 171），失败时先看是不是 `.idx/.pos/.term/.fast`
 的 `PermissionDenied`，按第 4 条做 A/B 归因。
+
+**1.9.4 那 9 条钉子在哪**：不在 `LogThrottle`，在 `QbarIndex` —— 它们要证的是
+"删除失败时不写重"，那是一个**控制流**性质，纯函数证不了。靠
+`SetDeleteFaultForTest(n)` 注入删除失败，让每次自检都真的走一遍那条分支
+（健康机器上它 30 轮也不发生一次）。注入次数要算准：`TryDeletePaths` 每个位置连试
+2 次，重放路径要注入 4 次。

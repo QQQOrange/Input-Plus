@@ -197,6 +197,63 @@ internal static class QbarIndex
     private static long _droppedDocs;
 
     /// <summary>
+    /// "删除没删掉"留在索引里的条数 —— 方向与 <see cref="_droppedDocs"/> **相反**（多，不是少）。
+    ///
+    /// ## 为什么要单独一本账
+    ///
+    /// 删除失败的后果是盘上**还留着一条旧条目**：watcher 报过的删除没生效（已删的文件仍搜得到），
+    /// 而 upsert 里"先删后加"的删除失败更糟 —— tantivy 是 append-only，同一路径会变成**两条文档**
+    /// （搜索结果里两条一模一样的条目、`stats().docs` 虚高、索引体积一路涨）。
+    ///
+    /// 这两种都不是"丢条"。记进 `_droppedDocs` 会同时踩三个坑：恒等式
+    /// `盘上 + 丢条 <= 计划` 被撑破、`Done` 被写成 false、下次启动整盘重扫 ——
+    /// 而真正的毛病（重复条目）一条都没被说清。所以它单独记，
+    /// **不参与** <see cref="RoundIncomplete"/>，只影响 `--index-status` 的"可能残留"一行。
+    ///
+    /// ## 为什么要重试队列（只记账等于"知道脏了但什么都不做"）
+    ///
+    /// 杀软 / 同步盘的占用是**瞬时**的（本机现场：`PermissionDenied` 出现在一秒内，
+    /// 下一批就好了），所以删不掉的路径排进 <see cref="_retryDeletes"/>，
+    /// 下一次写入前**在 add 之前**再删一遍。位置是硬要求：`delete_term` 只吃它**之前**的 add
+    /// （src/ipidx/src/lib.rs 的 opstamp 语义），排到 add 之后就等于把刚写进去的一起删掉。
+    /// </summary>
+    private static int _staleQueued;
+
+    /// <summary>失删队列满了之后仍删不掉的条数（不再排队的那些）。见 <see cref="RetryDeleteMax"/>。</summary>
+    private static long _staleOverflow;
+
+    /// <summary>等待重试的删除路径（去重，Windows 路径不分大小写）。只在 <see cref="WriteGate"/> 里增删。</summary>
+    private static readonly HashSet<string> _retryDeletes = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 失删队列的上限。满了之后不再排队，只把条数记进 <see cref="_staleOverflow"/> ——
+    /// 队列必须有上界：删不掉如果是**系统性**的（索引目录被永久占住），
+    /// 一个能有内存上限的队列比"跟着删除次数一直长"好。
+    /// </summary>
+    internal const int RetryDeleteMax = 4096;
+
+    /// <summary>最后一次删除失败的原话（注入的那次也有话说，见 <see cref="SetDeleteFaultForTest"/>）。</summary>
+    private static string _deleteError = "";
+
+    /// <summary>
+    /// 自检注入：接下来还有几次删除会被强制失败（0 = 不注入）。生产路径从不写它。
+    ///
+    /// 为什么要有它：这一轮修的是"删除失败 ⇒ 同一路径两条"，而**删除失败本身**在健康机器上
+    /// 一次都不会发生 —— 没有注入就只能靠杀软偶然捏一下来碰，30 轮碰不到一次。
+    /// 有了它，那条不变式（删不掉就不许 add）每次跑自检都被真的走一遍。
+    /// </summary>
+    private static int _deleteFaultLeft;
+
+    /// <summary>
+    /// 当前"可能残留"了多少条旧条目（<see cref="_staleQueued"/> + <see cref="_staleOverflow"/>）。
+    ///
+    /// 两个都是 `Interlocked` 读，`--index-status` 的原生层卡死时也读得到（同 `DroppedDocs`）。
+    /// **故意不并进 `DroppedDocs`**：那会让 `Done` 与退出码在这条"方向相反"的毛病上说谎。
+    /// </summary>
+    internal static long StaleLeftDocs
+        => Volatile.Read(ref _staleQueued) + Interlocked.Read(ref _staleOverflow);
+
+    /// <summary>
     /// 本轮"一度没算准、后来确认已经落盘"的条数（QA 2026-12-12 ③）。
     ///
     /// ## 为什么需要这本账
@@ -2927,10 +2984,13 @@ internal static class QbarIndex
              * 而且没人会再重放它们。自愈本来就是稀有事件，这点 I/O 不值得为它冒一次静默丢失。 */
 
             /* 落盘验证的基线与"实测增量"都相对 `landedBase` 算（`-1` = 读不到）。 */
-            if (!ReplayOps(ops, jsonLegacy, out plannedAdds, out acceptedAdds)
+            if (!ReplayOps(ops, jsonLegacy, out plannedAdds, out acceptedAdds, out string stop)
                 || !TantivyApi.Commit())
             {
-                trace += $"第{attempt}次重放未成 ";
+                /* ★ 1.9.4：`stop` 是"删不掉所以没写"这类**带原因**的失败原话（见 ReplayOps）。
+                 * 没有原因时（走到这里只是因为 commit 失败）沿用原来的话 ——
+                 * 日志里必须能看出这一次到底是"写不进去"还是"删不掉所以不写"。 */
+                trace += stop.Length > 0 ? stop : $"第{attempt}次重放未成 ";
                 if (attempt < ReopenAttempts) Thread.Sleep(BackoffDelayMs(attempt));
                 continue;
             }
@@ -2974,7 +3034,7 @@ internal static class QbarIndex
             {
                 forcedFullReplay = true;
                 int plannedAgain = 0, acceptedAgain = 0;
-                if (ReplayOps(ops, jsonLegacy, out plannedAgain, out acceptedAgain)
+                if (ReplayOps(ops, jsonLegacy, out plannedAgain, out acceptedAgain, out string stopAgain)
                     && TantivyApi.Commit())
                 {
                     plannedAdds = plannedAgain;
@@ -2985,6 +3045,9 @@ internal static class QbarIndex
                     landedOnHeal = measurable && docsNow > landedBase ? docsNow - landedBase : 0;
                     expectedGrow = ExpectedGrow(plannedAdds, shortfall, deleteOps);
                 }
+                /* ★ 1.9.4：整份再放也没成时把原因带出来（删不掉 ⇒ 不写那条）。
+                 * 它和下面"落盘不足"是两种原因，日志里必须分得开。 */
+                else if (stopAgain.Length > 0) trace += stopAgain;
             }
             if (measurable && landedOnHeal < expectedGrow)
             {
@@ -3224,6 +3287,96 @@ internal static class QbarIndex
     }
 
     /// <summary>
+    /// 唯一的删除出口：删干净回 true，删不掉回 false（原话留在 <see cref="_deleteError"/>）。
+    ///
+    /// 为什么把"删不掉"做成一个**必须被处理**的返回值，而不是像 1.9.3 那样
+    /// `if (&lt; 0) WarnOnce(...)` 就继续：删除失败之后继续 add，append-only 的索引里就是
+    /// **同一路径两条** —— 搜索结果两条一模一样、`stats().docs` 虚高、索引体积一路涨，
+    /// 而那是**永久**的（没有哪一步会回头把它合掉）。这条风险在 1.9.3 的交付说明里
+    /// 只写成了文档待办，用户原话："那这个问题为什么不修呢？一起修啊！"
+    ///
+    /// 重试 <paramref name="attempts"/> 次是廉价的一半对策：杀软/同步盘的占用是瞬时的，
+    /// 同一批里再发一次往往就过了（本机现场 `PermissionDenied` 一秒内自愈）。
+    /// 剩下的一半由调用方决定（重放里"不写"、纯删除里"排进重试队列"）。
+    /// </summary>
+    private static bool TryDeletePaths(IReadOnlyList<string> paths, int attempts = 2)
+    {
+        if (paths == null || paths.Count == 0) return true;
+        int tries = attempts < 1 ? 1 : attempts;
+        for (int i = 0; i < tries; i++)
+        {
+            /* 自检注入：只影响自检进程，生产路径从不写 `_deleteFaultLeft`。
+             * 注入也算一次"尝试"—— 这样 `attempts = 2` 的语义（连试两次）不会被注入改写。 */
+            if (Volatile.Read(ref _deleteFaultLeft) > 0)
+            {
+                Interlocked.Decrement(ref _deleteFaultLeft);
+                _deleteError = "注入的删除失败（自检）";
+                continue;
+            }
+            if (TantivyApi.DeletePaths(paths) >= 0)
+            {
+                _deleteError = "";
+                return true;
+            }
+            _deleteError = TantivyApi.LastError;
+            if (_deleteError.Length == 0) _deleteError = "ipidx_delete 返回失败但没有原话";
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 把删不掉的路径排进重试队列（下一次写入前**在 add 之前**再删一遍）。
+    /// <b>调用方必须持有 <see cref="WriteGate"/>。</b>
+    ///
+    /// 只用于**纯删除**：upsert 里那条删除绝对不能排队 —— 排队意味着"以后把它删掉"，
+    /// 而 upsert 的 add 已经放弃了，删掉旧条目之后这个路径就**一条都不剩**（文档消失），
+    /// 那比留着旧版本糟得多。
+    /// </summary>
+    private static void QueueRetryDelete(IReadOnlyList<string> paths)
+    {
+        int added = 0;
+        foreach (string path in paths)
+        {
+            if (string.IsNullOrEmpty(path)) continue;
+            if (_retryDeletes.Contains(path)) continue;                  // 已经在队列里，不重复记
+            if (_retryDeletes.Count >= RetryDeleteMax)
+            {
+                Interlocked.Increment(ref _staleOverflow);
+                continue;
+            }
+            if (_retryDeletes.Add(path)) added++;
+        }
+        if (added > 0) Interlocked.Add(ref _staleQueued, added);
+    }
+
+    /// <summary>
+    /// 重试队列：把上一次删不掉的路径再删一遍。成功就清账，失败就原样留着。
+    /// <b>调用方必须持有 <see cref="WriteGate"/>，且必须排在本次写入的任何 add 之前。</b>
+    ///
+    /// "排在 add 之前"是 tantivy 的语义要求（`delete_term` 只吃它之前的 add）。
+    /// 一次只试一遍：这一段在写热路径上，不能为了几条幽灵条目把每批写入都拖成两倍。
+    ///
+    /// ## 为什么"删掉了就立刻清账"，而不是等提交成功再清
+    ///
+    /// 两个坏处都真实存在，只能选轻的那个：
+    ///   · 现在这样（删除**被 writer 接收**就清）：万一接下来那次提交失败，
+    ///     这条删除可能没落盘，幽灵再活一轮、账上却是 0。它最坏只是"多一条搜得到
+    ///     的旧条目"，而且下一次真正的 upsert / 重扫 / 重建都会再清一遍；
+    ///   · 留在队列里等下一次：队列会在**每次**写入前重发同一批删除，而一条
+    ///     迟到的 `delete_term` 会把它之后 add 进去的同路径文档一起删掉 ——
+    ///     那是**文档消失**，比幽灵重得多。
+    /// 所以清账宁可早、不可晚；没清干净的部分交给 `Close()`（它内部会 commit）与重扫。
+    /// </summary>
+    private static void DrainRetryDeletes()
+    {
+        if (_retryDeletes.Count == 0) return;
+        var paths = new List<string>(_retryDeletes);
+        if (!TryDeletePaths(paths, attempts: 1)) return;      // 还是删不掉：账不清零，下次再来
+        _retryDeletes.Clear();
+        Volatile.Write(ref _staleQueued, 0);
+    }
+
+    /// <summary>
     /// 按原顺序把一批写操作重放到**当前** writer 上。任一步失败就停（后面的顺序已经不可信）。
     ///
     /// 每个 add 之前都先按路径删一遍：这一步让重放**幂等**。没有它，重放就有了一个
@@ -3233,7 +3386,23 @@ internal static class QbarIndex
     /// 没落盘的删不到东西、照常加进去。这与 upsert 的"先删后加"是同一个道理
     /// （见 <see cref="ApplyUpsert"/>：那不是优化，是正确性）。
     ///
-    /// 删除失败不算致命：最多多出一条同路径的旧条目，比"整批没进去"轻得多。
+    /// ## ★ 1.9.4：那个"删除失败不算致命"的说法是**错的**，已删掉
+    ///
+    /// 1.9.3 这里写的是"删除失败不算致命：最多多出一条同路径的旧条目"，
+    /// 然后 `WarnOnce` 一句就照加。两件事都不成立：
+    ///   · "最多多出一条"里那个"多"是**永久**的 —— append-only，没有任何一步会合掉它；
+    ///   · 它不是"一条旧条目"那么无害：同一路径两条意味着每次搜索都看到重复项，
+    ///     而且**没有任何一本账**记录这件事（`--index-status` 全绿、`Done=true`）。
+    ///
+    /// 现在删不掉就**不 add**，本次尝试立刻失败（<paramref name="stop"/> 带回原话）。
+    /// 为什么选"少"而不是"多"：
+    ///   · "少"这一侧**有账** —— 调用方走失败分支，按 `atRisk - landed` 的实测差值记丢条
+    ///     （见 <see cref="ReopenAndReplayLocked"/>），恒等式 `盘上 + 丢条 <= 计划` 照样成立；
+    ///   · "少"这一侧**有修** —— `droppedDocs > 0` ⇒ `Done=false` ⇒ 下次启动重扫；
+    ///   · "多"那一侧两个都没有：账上是干净的，盘上是脏的，而且永远不会自己好。
+    ///
+    /// 单条 delete op 删不掉则**不中断**整份清单（后面没有 add 依赖它，中断只会让
+    /// 后面的文档也无谓地丢）：排进重试队列 + 记进"可能残留"那本账。
     ///
     /// ## ★ QA 2026-12-12（第三轮）：短收不是成功
     ///
@@ -3253,19 +3422,49 @@ internal static class QbarIndex
     /// <param name="jsonLegacy">true = 走 JSON 入口（`ipidx_add_docs`），只有夹具构建用得到。</param>
     /// <param name="plannedAdds">这次真正提交给 writer 的 add 条数。</param>
     /// <param name="acceptedAdds">writer 实际接收的 add 条数（短收时小于 <paramref name="plannedAdds"/>）。</param>
+    /// <param name="stop">没走完时的原话（进了 <c>trace</c>，最终落进日志与 `_writeFault`）。</param>
     private static bool ReplayOps(List<PendingWrite> ops, bool jsonLegacy,
-                                  out int plannedAdds, out int acceptedAdds)
+                                  out int plannedAdds, out int acceptedAdds, out string stop)
     {
         plannedAdds = 0;
         acceptedAdds = 0;
+        stop = "";
+        /* 上一次删不掉的旧条目先补删 —— 必须排在整个清单之前（见 DrainRetryDeletes）。 */
+        DrainRetryDeletes();
+
+        /* 这份清单里所有 add 的路径。删不掉时**这些路径不许进重试队列** ——
+         * 队列只删不加（见 QueueRetryDelete）：upsert 批次里 delete 与 add 是同一批路径，
+         * 排队等于"过一会儿把它们删掉、但没人再加回来"，那个文件就从索引里彻底消失，
+         * 比留着旧版本糟得多。它们由"整份重放"和失败分支的实测差值兜着。 */
+        HashSet<string>? addPaths = null;
+        foreach (PendingWrite op in ops)
+        {
+            if (op.IsDelete) continue;
+            addPaths ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (IndexDoc doc in op.Docs) addPaths.Add(doc.Path);
+        }
+
         foreach (PendingWrite op in ops)
         {
             if (op.Count == 0) continue;
             if (op.IsDelete)
             {
-                if (TantivyApi.DeletePaths(op.Paths) < 0)
+                /* 删不掉 = 这条旧条目还在索引里（方向是"多"，不是"少"）。
+                 * 后面没有 add 依赖它，所以不中断清单；能排队的排队，让下一次写入前再删。 */
+                if (!TryDeletePaths(op.Paths))
                 {
-                    CoreLog.WarnOnce("索引重放删除失败", "重放删除失败：" + TantivyApi.LastError);
+                    var toRetry = new List<string>(op.Paths.Count);
+                    foreach (string path in op.Paths)
+                        if (addPaths == null || !addPaths.Contains(path)) toRetry.Add(path);
+
+                    if (toRetry.Count > 0) QueueRetryDelete(toRetry);
+                    NoteWriteFault(toRetry.Count > 0
+                        ? $"重放删除失败（{_deleteError}）：{toRetry.Count:N0} 条旧条目还在索引里，"
+                          + "已排进重试队列（这几个路径可能仍搜得到）"
+                        : $"重放删除失败（{_deleteError}）：{op.Paths.Count:N0} 条旧条目还在索引里，"
+                          + "清单里还要 add 回来，不排队（由整份重放兜着）");
+                    CoreLog.WarnOnce("索引重放删除失败",
+                        "重放删除失败：" + _deleteError + "，下一次写入前再删一遍");
                 }
                 continue;
             }
@@ -3274,8 +3473,13 @@ internal static class QbarIndex
 
             var paths = new List<string>(docs.Count);
             foreach (IndexDoc doc in docs) paths.Add(doc.Path);
-            if (TantivyApi.DeletePaths(paths) < 0)
-                CoreLog.WarnOnce("索引重放删除失败", "重放前删除同路径旧条目失败：" + TantivyApi.LastError);
+
+            /* ★ 1.9.4：删不掉就**不许 add**（理由见方法头那段）。 */
+            if (!TryDeletePaths(paths))
+            {
+                stop = $"第{op.Count}条 add 前的删除失败（{_deleteError}）：宁可不写也不写重 ";
+                return false;
+            }
 
             int got = AddBatch(docs, jsonLegacy);
             if (got < 0) return false;
@@ -3539,10 +3743,30 @@ internal static class QbarIndex
          * 它每 1.5 秒就来一次，不补开的话用户改个文件名永远搜不到。 */
         EnsureOpenLocked("增量写入前");
 
-        if (stale.Count > 0 && TantivyApi.DeletePaths(stale) < 0)
+        /* ★ 1.9.4：上一次删不掉的旧条目先补删。必须排在下面所有 add 之前 ——
+         * tantivy 的 `delete_term` 只吃它之前的 add，排到后面会把这一批刚加的一起删掉。 */
+        DrainRetryDeletes();
+
+        if (stale.Count > 0 && !TryDeletePaths(stale))
         {
-            /* 删不掉旧条目最多是"同一路径两条"，写不进去才是"没有" —— 留痕后继续。 */
-            CoreLog.Warn("删除旧索引条目失败：" + TantivyApi.LastError);
+            /* ★ 1.9.4：删不掉旧条目就**不许 add**。
+             *
+             * 1.9.3 这里写的是"删不掉最多是同一路径两条，写不进去才是没有 —— 留痕后继续"。
+             * 前半句说反了主次：`add` 出去的那一条会和旧条目**永久**并存（append-only，
+             * 没有任何一步会回头合掉），用户看到"每个文件都出现两遍"，而账上全绿；
+             * 而"这一批没写进去"是有账（`_problem` → `--index-status` 退出码 1）、
+             * 也有下一次的（watcher 再报一次 / 校准 / 重扫都会重走这里，那时删除通常已经能过）。
+             *
+             * 纯删除（`docs` 为空）走另一条路：没有 add 要保护，"不写"保护不了什么，
+             * 该做的是**排进重试队列**，见 QueueRetryDelete 里那句"为什么 upsert 不能排队"。 */
+            NoteWriteFault(docs.Count == 0
+                ? $"删除索引条目失败（{_deleteError}）：{stale.Count:N0} 条旧条目还在索引里，已排进重试队列"
+                : $"删除旧索引条目失败（{_deleteError}）：这一批 {docs.Count:N0} 条没写"
+                  + "（写下去就会和旧条目同时存在、搜出两条），下一次写入再试");
+            CoreLog.WarnOnce("删除旧索引条目失败",
+                "删除旧索引条目失败：" + _deleteError + (docs.Count == 0 ? "，已排进重试队列" : "，这一批不写"));
+            if (docs.Count == 0) QueueRetryDelete(stale);
+            return false;
         }
         int added = 0;
         if (docs.Count > 0)
@@ -4566,6 +4790,55 @@ internal static class QbarIndex
     /// <summary>自检专用：走一次唯一写入口并返回真正写进去的条数。</summary>
     internal static int UpsertForTest(IReadOnlyList<string> paths) => ApplyUpsert(paths);
 
+    /// <summary>自检专用：走一次唯一的删除入口（不依赖 watcher，也不看空闲状态）。</summary>
+    internal static int DeleteForTest(IReadOnlyList<string> paths) => ApplyDelete(paths);
+
+    /// <summary>
+    /// 自检专用：接下来 <paramref name="count"/> 次删除强制失败（0 = 关掉）。
+    ///
+    /// "删除失败"在健康机器上一次都不发生，不注入就只能等杀软偶然捏一下 ——
+    /// 而这一轮要钉的不变式（**删不掉就不许 add**）必须每次跑自检都被真的走一遍。
+    /// </summary>
+    internal static void SetDeleteFaultForTest(int count)
+        => Interlocked.Exchange(ref _deleteFaultLeft, Math.Max(0, count));
+
+    /// <summary>
+    /// 自检专用：直接重放一份"先删后加"清单 —— 打的就是自愈那一步真正调用的
+    /// <see cref="ReplayOps"/>（含它里面的删除守卫与提交）。
+    ///
+    /// 为什么不从这里真造一次 commit 失败来触发：那要靠 `icacls` 卡住 `.store`，
+    /// 时好时坏、还会被杀软顺手救活，断言就成了"有时红有时绿"。清单是重放的**全部**输入，
+    /// 直接喂给它，测的仍然是生产代码本身。
+    /// </summary>
+    internal static bool ReplayForTest(IReadOnlyList<string> stale, IReadOnlyList<string> paths,
+                                       out int planned, out int accepted, out string stop)
+    {
+        var ops = new List<PendingWrite>();
+        if (stale.Count > 0)
+            ops.Add(new PendingWrite { IsDelete = true, Paths = new List<string>(stale) });
+
+        var docs = new List<IndexDoc>(paths.Count);
+        foreach (string path in paths)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists) continue;
+                docs.Add(MakeDoc(path, false, info.Length, QbarSyntaxValues.ToDay(info.LastWriteTime), 0));
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "自检重放取文档"); }
+        }
+        if (docs.Count > 0) ops.Add(new PendingWrite { Docs = docs });
+
+        lock (WriteGate)
+        {
+            bool ok = ReplayOps(ops, false, out planned, out accepted, out stop);
+            if (ok && !TantivyApi.Commit()) { ok = false; stop = "重放提交失败：" + TantivyApi.LastError; }
+            if (ok) RefreshCounters(commit: true);
+            return ok;
+        }
+    }
+
     /// <summary>自检专用：把当前索引从全局状态里摘掉（下一次再用要重新 Open）。</summary>
     internal static void ResetForTest()
     {
@@ -4619,6 +4892,14 @@ internal static class QbarIndex
             /* ★ 2026-12-12：自检之间不许通过留底清单串味 —— 一条用例把 writer 关掉之后
              * 留下的"待重放"如果被下一条用例偷偷重放进去，它的断言就会看到别人的文档。 */
             ForgetPendingReplayLocked();
+            /* ★ 1.9.4：失删队列与注入计数同理 —— 一条用例故意让删除失败之后，
+             * 下一条用例的第一次写入会顺手把它补删掉，于是那条"可能残留"的断言假红。
+             * 注入计数必须在这里归零：留在 1 会让**下一条用例**的第一次删除无辜失败。 */
+            _retryDeletes.Clear();
+            Volatile.Write(ref _staleQueued, 0);
+            Interlocked.Exchange(ref _staleOverflow, 0);
+            Interlocked.Exchange(ref _deleteFaultLeft, 0);
+            _deleteError = "";
             Interlocked.Exchange(ref _ready, 0);
             Interlocked.Exchange(ref _docs, 0);
             Interlocked.Exchange(ref _files, 0);
