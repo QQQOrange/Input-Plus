@@ -550,6 +550,26 @@ public sealed class QEntry
             ? Localization.Loc.T("默认搜索")
             : string.IsNullOrWhiteSpace(Comment) ? Key : Comment.Trim();
 
+    /// <summary>
+    /// 这一条真正指向哪里（T05）。
+    ///
+    /// <para>
+    /// 文本条目就是 <see cref="Value"/> 本身（和今天一样）。图片 / 富文本条目的内容
+    /// 存在 <c>qbar\favorites\</c> 里 —— <see cref="Value"/> 是空的，绝对路径也不许写进配置
+    /// （数据目录会搬家），所以"指向哪里"必须在**运行时**由文件名解析出来。
+    /// </para>
+    ///
+    /// <para>
+    /// 这个属性是给"要拿这条东西去执行 / 去显示"的调用方用的唯一出口。
+    /// 内容缺失（文件被手删）时返回空串 —— 调用方看到空串就该按"打不开"处理，
+    /// 而不是拿一个不存在的路径去 ShellExecute。
+    /// </para>
+    /// </summary>
+    [JsonIgnore]
+    public string Target => Qbar.FavoriteKinds.IsStored(Kind)
+        ? (Qbar.FavoriteStore.Resolve(Qbar.FavoriteStore.NameOf(this)) ?? "")
+        : Value;
+
     public QEntry Clone() => new()
     {
         Key = Key, Value = Value, Comment = Comment, IconPath = IconPath,

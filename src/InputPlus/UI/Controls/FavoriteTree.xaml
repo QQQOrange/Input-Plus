@@ -117,6 +117,7 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <Button x:Name="NewGroupButton" Grid.Column="0" Content="{loc:T '移到新分组…'}"
@@ -125,7 +126,12 @@
                     Style="{StaticResource Button.Ghost}" Margin="8,0,0,0" Click="OnNewDirClick" />
             <Button x:Name="ResetOrderButton" Grid.Column="2" Content="{loc:T '恢复常用排序'}"
                     Style="{StaticResource Button.Ghost}" Margin="8,0,0,0" Click="OnResetOrderClick" />
-            <TextBlock x:Name="HintText" Grid.Column="3" Style="{StaticResource Text.Tertiary}"
+            <!-- 清理只在**用户点它**的时候发生（见 FavoriteStore.CleanupOrphans 的注释）：
+                 自动清理的代价是一次误删让用户的图片永久消失，而清理本身没有时间压力。 -->
+            <Button x:Name="CleanupButton" Grid.Column="3" Content="{loc:T '清理无用内容'}"
+                    Style="{StaticResource Button.Ghost}" Margin="8,0,0,0" Click="OnCleanupClick"
+                    ToolTip="{loc:T '删掉 favorites 目录里已经没有任何收藏引用的文件。'}" />
+            <TextBlock x:Name="HintText" Grid.Column="4" Style="{StaticResource Text.Tertiary}"
                        VerticalAlignment="Center" Margin="10,0,0,0" TextWrapping="Wrap" />
         </Grid>
 

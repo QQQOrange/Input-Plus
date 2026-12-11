@@ -145,17 +145,32 @@ public sealed partial class AppHost
         if (draft == null) return;
 
         QEntry entry = draft.ToEntry(showInMiddleMenu);
-        if (string.IsNullOrWhiteSpace(entry.Value))
+
+        /* 图片 / 富文本（T05）：内容是数据目录里的 blob，Value 按设计是空的。
+           所以"目标路径为空就不收藏"这条守卫只对文本条目成立 —— 否则收藏一张图
+           会被这句挡掉，用户看到的是"选了图、点了收藏、什么都没发生"。 */
+        bool stored = FavoriteKinds.IsStored(entry.Kind);
+        if (!stored && string.IsNullOrWhiteSpace(entry.Value))
         {
             Notify(Loc.T("目标路径是空的，没有收藏"));
             return;
         }
+        if (stored && FavoriteStore.NameOf(entry).Length == 0)
+        {
+            Notify(Loc.T("收藏的内容没有存下来，请重新选一次文件"));
+            return;
+        }
 
-        /* 同一条（目标 + 关键字）已经在了就不重复加：用户连点两下星标只该有一条。 */
+        /* 同一条（目标 + 关键字）已经在了就不重复加：用户连点两下星标只该有一条。
+           图片 / 富文本没有路径，按"类型 + 文件名"比；文件名是内容哈希，
+           同一张图收藏两次算出来的名字相同，所以去重仍然成立。 */
         var existing = Settings.Qbar.Pinned.FirstOrDefault(p =>
             p != null
-            && string.Equals((p.Value ?? "").Trim(), entry.Value, StringComparison.OrdinalIgnoreCase)
-            && string.Equals((p.Key ?? "").Trim(), entry.Key, StringComparison.OrdinalIgnoreCase));
+            && string.Equals((p.Key ?? "").Trim(), entry.Key, StringComparison.OrdinalIgnoreCase)
+            && (stored
+                ? FavoriteKinds.Normalize(p.Kind) == entry.Kind
+                  && string.Equals(FavoriteStore.NameOf(p), FavoriteStore.NameOf(entry), StringComparison.OrdinalIgnoreCase)
+                : string.Equals((p.Value ?? "").Trim(), entry.Value, StringComparison.OrdinalIgnoreCase)));
 
         if (existing != null)
         {

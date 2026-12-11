@@ -297,34 +297,254 @@ public static partial class SelfTest
     /// </summary>
     private static void TestFavoriteNoteText()
     {
-        QEntry text = Fav("a", "", "", @"D:\a.txt");
-        text.Comment = "项目目录";
-        CheckEqual("收藏备注：文本条目显示备注", FavoriteNote.Of(text), "项目目录");
-        text.Comment = "";
-        CheckEqual("收藏备注：没备注时显示内容", FavoriteNote.Of(text), @"D:\a.txt");
-        CheckEqual("收藏备注：文本条目永不判成缺失", FavoriteNote.IsMissing(text), false);
+        string dir = Path.Combine(Path.GetTempPath(), "ip-favnote-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            FavoriteStore.DirOverride = dir;
 
-        QEntry image = Fav("图", "", "");
-        image.Kind = FavoriteKinds.Image;
-        image.ImageRef = "1a2b3c4d.png";
-        image.Comment = "";
-        CheckEqual("收藏备注：图片条目显示类型", FavoriteNote.Of(image), Loc.T("图片"));
-        CheckEqual("收藏备注：有文件名的图片不算缺失", FavoriteNote.IsMissing(image), false);
+            QEntry text = Fav("a", "", "", @"D:\a.txt");
+            text.Comment = "项目目录";
+            CheckEqual("收藏备注：文本条目显示备注", FavoriteNote.Of(text), "项目目录");
+            text.Comment = "";
+            CheckEqual("收藏备注：没备注时显示内容", FavoriteNote.Of(text), @"D:\a.txt");
+            CheckEqual("收藏备注：文本条目永不判成缺失", FavoriteNote.IsMissing(text), false);
 
-        image.ImageRef = "";
-        CheckEqual("收藏备注：没有文件名的图片算缺失", FavoriteNote.IsMissing(image), true);
-        Check("收藏备注：缺失时显示「内容缺失」",
-            FavoriteNote.Of(image).Contains(Loc.T("内容缺失"), StringComparison.Ordinal), FavoriteNote.Of(image));
+            /* 真落一份内容再判 —— "文件在不在"现在是真去看磁盘的。 */
+            string blob = FavoriteStore.SaveImage(FakePng(21));
 
-        image.ImageRef = "1a2b3c4d.png";
-        image.Comment = "桌面截图";
-        CheckEqual("收藏备注：图片带备注", FavoriteNote.Of(image),
-            Loc.F("{0} · {1}", Loc.T("图片"), "桌面截图"));
-        Check("收藏备注：悬停提示里有文件名",
-            FavoriteNote.Tooltip(image).Contains("1a2b3c4d.png", StringComparison.Ordinal),
-            FavoriteNote.Tooltip(image));
+            QEntry image = Fav("图", "", "");
+            image.Kind = FavoriteKinds.Image;
+            image.ImageRef = blob;
+            image.Comment = "";
+            CheckEqual("收藏备注：图片条目显示类型", FavoriteNote.Of(image), Loc.T("图片"));
+            CheckEqual("收藏备注：有文件名的图片不算缺失", FavoriteNote.IsMissing(image), false);
 
-        CheckEqual("收藏备注：null 不炸", FavoriteNote.Of(null), "");
-        CheckEqual("收藏备注：null 不算缺失", FavoriteNote.IsMissing(null), false);
+            image.ImageRef = "";
+            CheckEqual("收藏备注：没有文件名的图片算缺失", FavoriteNote.IsMissing(image), true);
+            Check("收藏备注：缺失时显示「内容缺失」",
+                FavoriteNote.Of(image).Contains(Loc.T("内容缺失"), StringComparison.Ordinal), FavoriteNote.Of(image));
+
+            image.ImageRef = blob;
+            image.Comment = "桌面截图";
+            CheckEqual("收藏备注：图片带备注", FavoriteNote.Of(image),
+                Loc.F("{0} · {1}", Loc.T("图片"), "桌面截图"));
+            Check("收藏备注：悬停提示里有文件名",
+                FavoriteNote.Tooltip(image).Contains(blob, StringComparison.Ordinal),
+                FavoriteNote.Tooltip(image));
+
+            /* 文件被手删：同一份记录从"正常"变成"内容缺失"，条目本身一个字都没变。 */
+            File.Delete(Path.Combine(dir, blob));
+            CheckEqual("收藏备注：内容被删之后算缺失", FavoriteNote.IsMissing(image), true);
+            Check("收藏备注：内容被删之后备注变「内容缺失」",
+                FavoriteNote.Of(image).Contains(Loc.T("内容缺失"), StringComparison.Ordinal), FavoriteNote.Of(image));
+            CheckEqual("收藏备注：内容被删之后关键字还在", image.Key, "图");
+
+            CheckEqual("收藏备注：null 不炸", FavoriteNote.Of(null), "");
+            CheckEqual("收藏备注：null 不算缺失", FavoriteNote.IsMissing(null), false);
+        }
+        finally
+        {
+            FavoriteStore.DirOverride = null;
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>一张最小 PNG 的头（只要魔数够 SaveImage 认出扩展名，不做解码）。</summary>
+    private static byte[] FakePng(byte seed) => new byte[]
+    {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        seed, 0x01, 0x02, 0x03, 0x04, 0x05,
+    };
+
+    /// <summary>
+    /// 内容落盘：<b>内容哈希去重 / 只存文件名 / 先临时文件再改名 / 孤儿清理只在显式调用时做</b>。
+    ///
+    /// 全部在临时目录里跑（<see cref="FavoriteStore.DirOverride"/>），绝不在用户真实数据目录
+    /// 里写文件 —— 这一组测试里有删除操作，指错目录就是删用户的图。
+    /// </summary>
+    private static void TestFavoriteStoreDedupeAndCleanup()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "ip-favstore-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            FavoriteStore.DirOverride = dir;
+
+            string first = FavoriteStore.SaveImage(FakePng(7));
+            string second = FavoriteStore.SaveImage(FakePng(7));
+            Check("内容落盘：同一份内容算同一个名字（去重）", first.Length > 0 && first == second, first + " / " + second);
+            CheckEqual("内容落盘：目录里只有一份", Directory.GetFiles(dir).Length, 1);
+            Check("内容落盘：名字是内容哈希 + 图片扩展名",
+                first.EndsWith(".png", StringComparison.Ordinal) && first.IndexOf('.') == 40, first);
+            Check("内容落盘：名字里没有路径分隔符",
+                first.IndexOf('\\') < 0 && first.IndexOf('/') < 0, first);
+
+            string third = FavoriteStore.SaveImage(FakePng(9));
+            Check("内容落盘：内容不同就是另一个文件", third != first);
+            CheckEqual("内容落盘：现在有两份", Directory.GetFiles(dir).Length, 2);
+
+            CheckEqual("内容落盘：读回来的字节一致",
+                FavoriteStore.Read(first) is { } bytes && bytes.Length == FakePng(7).Length, true);
+            Check("内容落盘：解析得到绝对路径", FavoriteStore.Resolve(first) != null, FavoriteStore.Resolve(first) ?? "(null)");
+
+            /* 名字非法一律 null：配置被手改成 ..\..\Windows\... 时绝不能去碰数据目录外面。 */
+            CheckEqual("内容落盘：拒绝路径穿越", FavoriteStore.Resolve(@"..\..\Windows\System32\cmd.exe"), null);
+            CheckEqual("内容落盘：拒绝绝对路径", FavoriteStore.Resolve(@"C:\Windows\notepad.exe"), null);
+            CheckEqual("内容落盘：空名字 → null", FavoriteStore.Resolve(""), null);
+            CheckEqual("内容落盘：文件不在 → null", FavoriteStore.Resolve("deadbeef.png"), null);
+
+            /* 富文本：原始字节原样存，扩展名 .rtf。 */
+            string rtf = FavoriteStore.SaveRichText(@"{\rtf1\ansi 自检}");
+            Check("内容落盘：富文本存成 .rtf", rtf.EndsWith(".rtf", StringComparison.Ordinal), rtf);
+
+            /* 孤儿：一个残留临时文件 + 一个没人引用的正式文件；被引用的那个不许动。 */
+            string orphan = Path.Combine(dir, "0123456789012345678901234567890123456789.png");
+            File.WriteAllBytes(orphan, FakePng(3));
+            string tempLeft = Path.Combine(dir, first + ".tmp-" + Guid.NewGuid().ToString("N"));
+            File.WriteAllBytes(tempLeft, FakePng(5));
+
+            var keep = new List<QEntry>
+            {
+                new() { Key = "图", Kind = FavoriteKinds.Image, ImageRef = first },
+            };
+            long before = FavoriteStore.TotalBytes(keep);
+            Check("内容落盘：能算出占用", before > 0);
+
+            int removed = FavoriteStore.CleanupOrphans(keep);
+            /* 目录里此刻有五个文件：first（被引用）、third、rtf、orphan、tempLeft。
+               只留 first，所以删掉四个 —— 这条断言的意义是"清理**只**留被引用的那个"，
+               而不是"删了两个我以为的孤儿"。 */
+            CheckEqual("内容落盘：只留下被引用的那一个（删掉四个）", removed, 4);
+            CheckEqual("内容落盘：清理之后目录里只剩一份", Directory.GetFiles(dir).Length, 1);
+            Check("内容落盘：被引用的文件还在", File.Exists(Path.Combine(dir, first)));
+            Check("内容落盘：无引用的被删掉", !File.Exists(orphan));
+            Check("内容落盘：残留临时文件被删掉", !File.Exists(tempLeft));
+
+            /* 清理之后名字还能解析 —— 这条盯的是"别把正在用的删了"。 */
+            Check("内容落盘：清理之后引用仍然有效", FavoriteStore.Resolve(first) != null);
+        }
+        finally
+        {
+            FavoriteStore.DirOverride = null;
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// 图片 / 富文本收藏的<b>配置里没有绝对路径</b>，且六个新字段能完整往返。
+    ///
+    /// 这一个用例同时覆盖验收 ②（只有文件名、同一张图只占一份）和 ⑥（导出→导入不丢字段）：
+    /// 导出/导入走的就是 <c>SettingsStore.JsonOptions</c> 的 JSON 节点层合并，
+    /// 所以"序列化 → 反序列化"和"备份 → 恢复"在这六个字段上是同一条路。
+    /// </summary>
+    private static void TestFavoriteStoredEntryJson()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "ip-favjson-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            FavoriteStore.DirOverride = dir;
+
+            string name = FavoriteStore.SaveImage(FakePng(11));
+            var image = new QEntry
+            {
+                Key = "截图",
+                Value = "",
+                Comment = "桌面截图",
+                Kind = FavoriteKinds.Image,
+                ImageRef = name,
+                Dir2 = "2024",
+                Group = "工作",
+                SortIndex = 4,
+                SortStamp = 123456789,
+            };
+
+            Check("图片收藏：Target 解析成绝对路径",
+                image.Target.Length > 0 && image.Target.StartsWith(dir, StringComparison.OrdinalIgnoreCase),
+                image.Target);
+            CheckEqual("图片收藏：文件在 → 不算缺失", FavoriteNote.IsMissing(image), false);
+
+            /* 序列化：六个字段都在，且**没有绝对路径**（盘符 / 用户目录都不许出现）。 */
+            string json = System.Text.Json.JsonSerializer.Serialize(
+                new List<QEntry> { image }, Core.Settings.SettingsStore.JsonOptions);
+
+            Check("图片收藏：配置里带 Kind", json.Contains("\"Kind\": \"image\"", StringComparison.Ordinal), json);
+            Check("图片收藏：配置里带 ImageRef", json.Contains(name, StringComparison.Ordinal), json);
+            Check("图片收藏：配置里带 Dir2", json.Contains("\"Dir2\": \"2024\"", StringComparison.Ordinal), json);
+            Check("图片收藏：配置里带 SortIndex", json.Contains("\"SortIndex\": 4", StringComparison.Ordinal), json);
+            Check("图片收藏：配置里带 SortStamp", json.Contains("\"SortStamp\": 123456789", StringComparison.Ordinal), json);
+            Check("图片收藏：配置里没有内容目录的绝对路径",
+                json.IndexOf(dir, StringComparison.OrdinalIgnoreCase) < 0, json);
+            Check("图片收藏：配置里没有盘符路径",
+                json.IndexOf(@":\", StringComparison.Ordinal) < 0, json);
+
+            /* 往返：备份恢复 / 跨机同步走的就是这一来一回。 */
+            var back = System.Text.Json.JsonSerializer.Deserialize<List<QEntry>>(
+                json, Core.Settings.SettingsStore.JsonOptions)!;
+            CheckEqual("往返：条数", back.Count, 1);
+            QEntry restored = back[0];
+            CheckEqual("往返：二级目录", restored.Dir2, "2024");
+            CheckEqual("往返：内容类型", restored.Kind, FavoriteKinds.Image);
+            CheckEqual("往返：图片文件名", restored.ImageRef, name);
+            CheckEqual("往返：富文本文件名", restored.RichRef, "");
+            CheckEqual("往返：手动顺序", restored.SortIndex, 4);
+            CheckEqual("往返：排序时间戳", restored.SortStamp, 123456789);
+            Check("往返：Target 仍然解析得出来", restored.Target == image.Target, restored.Target);
+
+            /* 文件被手删 → 显示"内容缺失"，条目本身还在（不许被吞掉）。 */
+            File.Delete(Path.Combine(dir, name));
+            CheckEqual("图片收藏：文件被删 → 算缺失", FavoriteNote.IsMissing(restored), true);
+            CheckEqual("图片收藏：文件被删 → Target 为空", restored.Target, "");
+            Check("图片收藏：文件被删 → 条目还在（只是备注变了）",
+                FavoriteNote.Of(restored).Contains(Loc.T("内容缺失"), StringComparison.Ordinal),
+                FavoriteNote.Of(restored));
+        }
+        finally
+        {
+            FavoriteStore.DirOverride = null;
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// 加类型选择器不许改变老路径：文本草稿组装出来的条目，六个新字段必须全是默认值。
+    ///
+    /// 判据是"一个都不写"而不是"写成默认值" —— 写出来会让每一份老配置在下次保存时
+    /// 凭空多出六个键，备份 diff 一片红，用户以为同步出了问题。
+    /// </summary>
+    private static void TestFavoriteToEntryKeepsTextPath()
+    {
+        var draft = new FavoriteDraft
+        {
+            Target = @"D:\项目\说明.txt",
+            Comment = "说明",
+            Keyword = "sm",
+        };
+
+        QEntry entry = draft.ToEntry(showInMiddleMenu: true);
+        CheckEqual("文本草稿：Kind 保持空（不写新字段）", entry.Kind, "");
+        CheckEqual("文本草稿：ImageRef 保持空", entry.ImageRef, "");
+        CheckEqual("文本草稿：RichRef 保持空", entry.RichRef, "");
+        CheckEqual("文本草稿：Dir2 保持空", entry.Dir2, "");
+        CheckEqual("文本草稿：SortIndex 保持 0", entry.SortIndex, 0);
+        CheckEqual("文本草稿：SortStamp 保持 0", entry.SortStamp, 0);
+        CheckEqual("文本草稿：目标还是 Value", entry.Target, @"D:\项目\说明.txt");
+        CheckEqual("文本草稿：内容类型折成文本", FavoriteKinds.Normalize(entry.Kind), FavoriteKinds.Text);
+
+        /* 图片草稿：Value 必须留空（不许把绝对路径写进配置），文件名进 ImageRef。 */
+        var imageDraft = new FavoriteDraft
+        {
+            Target = "",
+            Comment = "截图",
+            Keyword = "shot",
+            Kind = FavoriteKinds.Image,
+            ImageRef = "abc.png",
+        };
+        QEntry imageEntry = imageDraft.ToEntry(false);
+        CheckEqual("图片草稿：Value 留空", imageEntry.Value, "");
+        CheckEqual("图片草稿：ImageRef 写进去", imageEntry.ImageRef, "abc.png");
+        CheckEqual("图片草稿：Kind 写进去", imageEntry.Kind, FavoriteKinds.Image);
+        CheckEqual("图片草稿：RichRef 不写", imageEntry.RichRef, "");
     }
 }

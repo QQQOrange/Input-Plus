@@ -168,6 +168,7 @@ public partial class QbarSettingsView : UserControl
             /* 树上动了（拖放 / 新建分组 / 恢复排序 / 勾附加菜单）→ 立刻落盘。
                树自己已经把条目对象改好了，这里只需要保存，不需要再建一次树。 */
             PinnedTree.Changed += () => _host?.SaveSettings();
+            PinnedTree.Message += text => _host?.Notify(text);
         }
         Refresh();
     }

@@ -280,19 +280,54 @@ public sealed class FavoriteDraft
     /// <summary>给用户看的一句话（读不到网页地址 / 读不到目录时说明原因）。空串 = 不显示。</summary>
     public string Status { get; set; } = "";
 
+    /// <summary>
+    /// 内容类型（T05）：<c>text</c>（默认）/ <c>image</c> / <c>rich</c>。
+    ///
+    /// 默认值必须是空串而不是 <see cref="FavoriteKinds.Text"/>：老路径（收藏网页 / 文件夹 /
+    /// 程序）走 <see cref="ToEntry"/> 时一个字段都不该多写，空串就是"没设过"。
+    /// </summary>
+    public string Kind { get; set; } = "";
+
+    /// <summary>图片文件名（已经落到 <see cref="FavoriteStore"/> 里了）。</summary>
+    public string ImageRef { get; set; } = "";
+
+    /// <summary>富文本文件名（同上）。</summary>
+    public string RichRef { get; set; } = "";
+
     /// <summary>关键字的兜底候选（用户清空关键字时用它，不至于存成空）。</summary>
     public string FallbackKeyword { get; set; } = "fav";
 
-    /// <summary>组装成 Qbar 固定项。</summary>
-    public QEntry ToEntry(bool showInMiddleMenu) => new()
+    /// <summary>
+    /// 组装成 Qbar 固定项。
+    ///
+    /// <b>老路径零变化</b>：<see cref="Kind"/> 为空时走的分支与 T05 之前完全一样
+    /// （六个新字段一个都不写，保持默认值），所以文本收藏落盘的结果与今天逐字节一致。
+    /// </summary>
+    public QEntry ToEntry(bool showInMiddleMenu)
     {
-        Key = FavoriteKeywords.Sanitize(Keyword, FallbackKeyword),
-        Value = Target.Trim(),
-        Comment = Comment.Trim(),
-        IconPath = IconPath.Trim(),
-        ShowInMiddleMenu = showInMiddleMenu,
-        Enabled = true,
-    };
+        var entry = new QEntry
+        {
+            Key = FavoriteKeywords.Sanitize(Keyword, FallbackKeyword),
+            Value = Target.Trim(),
+            Comment = Comment.Trim(),
+            IconPath = IconPath.Trim(),
+            ShowInMiddleMenu = showInMiddleMenu,
+            Enabled = true,
+        };
+
+        string kind = FavoriteKinds.Normalize(Kind);
+        if (!FavoriteKinds.IsStored(kind)) return entry;
+
+        entry.Kind = kind;
+        if (kind == FavoriteKinds.Image) entry.ImageRef = (ImageRef ?? "").Trim();
+        else entry.RichRef = (RichRef ?? "").Trim();
+
+        /* 图片 / 富文本的"目标"是内容目录里的文件名，不是路径。
+         * Value 留空是硬要求：写进绝对路径，数据目录一搬家这些收藏就全断了
+         * （而且设置文件里会出现用户机器的盘符，备份给别人也没法用）。 */
+        entry.Value = "";
+        return entry;
+    }
 }
 
 /// <summary>

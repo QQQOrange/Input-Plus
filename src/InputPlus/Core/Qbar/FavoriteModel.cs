@@ -440,28 +440,24 @@ public static class FavoriteNote
     }
 
     /// <summary>
-    /// 内容是否缺失 —— 图片 / 富文本的 blob 文件名是空的（记录本身坏了）。
+    /// 内容是否缺失 —— 图片 / 富文本的 blob 文件不在了（用户手删、或者换了机器没带过来）。
     ///
     /// <para>
-    /// 判据是"这个条目的内容**应该在磁盘上**，但没有名字可用"。
+    /// 判据是"这个条目的内容**应该在磁盘上**，但拿不到"：文件名空、或者文件不在。
     /// 文本条目永远不缺失（它指向的是用户自己的路径，那个路径存不存在不归我们管 ——
     /// 一个网络盘拔了不该让固定项变成"内容缺失"）。
     /// </para>
     ///
     /// <para>
-    /// <b>文件被手删这一半在下一步接</b>：等 <c>FavoriteStore</c>（落盘/寻址）
-    /// 落地之后，这里换成"名字非空但文件不在"。现在先只判名字 ——
-    /// 判据放在这个函数里，界面（<c>FavoriteTree</c>）只读 <c>Missing</c> 这个布尔，
-    /// 所以补上文件检查时界面一行都不用改。
+    /// 界面（<c>FavoriteTree</c>）只读这个布尔：显示「内容缺失」+ 整行偏淡，
+    /// 但**条目照样留着**，用户能选中、能删、能重新收藏 —— 不能因为文件没了
+    /// 就让它从树里静默消失（那才是真的丢数据）。
     /// </para>
     /// </summary>
     public static bool IsMissing(QEntry? entry)
     {
         if (entry == null) return false;
-        string kind = FavoriteKinds.Normalize(entry.Kind);
-        if (!FavoriteKinds.IsStored(kind)) return false;
-
-        string name = kind == FavoriteKinds.Image ? (entry.ImageRef ?? "") : (entry.RichRef ?? "");
-        return name.Trim().Length == 0;
+        if (!FavoriteKinds.IsStored(entry.Kind)) return false;
+        return FavoriteStore.Resolve(FavoriteStore.NameOf(entry)) == null;
     }
 }

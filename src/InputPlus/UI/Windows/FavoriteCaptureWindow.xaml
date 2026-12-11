@@ -93,23 +93,53 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <TextBlock Grid.Row="0" Grid.Column="0" Text="{loc:T '目标路径'}"
+            <!-- 类型（T05）：文本是老路径的默认值，选它的时候下面几行和今天一模一样。
+                 图片 / 富文本的内容不在"目标路径"里 —— 它们落进 qbar\favorites\，
+                 条目只记文件名，所以选这两项时"目标路径"整行收起来，改出"内容文件"那行。 -->
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="{loc:T '类型'}"
                        Style="{StaticResource Text.Secondary}" VerticalAlignment="Center" Margin="0,0,0,10" />
-            <TextBox x:Name="TargetBox" Grid.Row="0" Grid.Column="1" Height="32"
+            <ComboBox x:Name="KindBox" Grid.Row="0" Grid.Column="1" Height="32" Margin="0,0,0,10"
+                      Style="{StaticResource ComboBox.Base}" VerticalContentAlignment="Center"
+                      SelectionChanged="OnKindChanged" />
+
+            <TextBlock x:Name="TargetLabel" Grid.Row="1" Grid.Column="0" Text="{loc:T '目标路径'}"
+                       Style="{StaticResource Text.Secondary}" VerticalAlignment="Center" Margin="0,0,0,10" />
+            <TextBox x:Name="TargetBox" Grid.Row="1" Grid.Column="1" Height="32"
                      Style="{StaticResource TextBox.Base}" VerticalContentAlignment="Center"
                      Margin="0,0,0,10" TextChanged="OnFieldChanged" />
 
-            <TextBlock Grid.Row="1" Grid.Column="0" Text="{loc:T '备注'}"
+            <!-- 内容文件（只有图片 / 富文本才出现）。只读框 + 选择按钮：
+                 路径由文件对话框填，用户不需要手打（手打绝对路径正好是我们要避免的）。 -->
+            <TextBlock x:Name="ContentLabel" Grid.Row="2" Grid.Column="0" Text="{loc:T '内容文件'}"
+                       Style="{StaticResource Text.Secondary}" VerticalAlignment="Center" Margin="0,0,0,10"
+                       Visibility="Collapsed" />
+            <Grid x:Name="ContentRow" Grid.Row="2" Grid.Column="1" Margin="0,0,0,10"
+                  Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="ContentBox" Grid.Column="0" Height="32" IsReadOnly="True"
+                         Style="{StaticResource TextBox.Base}" VerticalContentAlignment="Center"
+                         Foreground="{DynamicResource Brush.TextSecondary}" />
+                <Button x:Name="PickContentButton" Grid.Column="1" Content="{loc:T '选择…'}"
+                        Style="{StaticResource Button.Ghost}" Padding="12,5" Margin="8,0,0,0"
+                        Click="OnPickContent" />
+            </Grid>
+
+            <TextBlock Grid.Row="3" Grid.Column="0" Text="{loc:T '备注'}"
                        Style="{StaticResource Text.Secondary}" VerticalAlignment="Center" Margin="0,0,0,10" />
-            <TextBox x:Name="CommentBox" Grid.Row="1" Grid.Column="1" Height="32"
+            <TextBox x:Name="CommentBox" Grid.Row="3" Grid.Column="1" Height="32"
                      Style="{StaticResource TextBox.Base}" VerticalContentAlignment="Center"
                      Margin="0,0,0,10" TextChanged="OnFieldChanged" />
 
-            <TextBlock Grid.Row="2" Grid.Column="0" Text="{loc:T '关键字'}"
+            <TextBlock Grid.Row="4" Grid.Column="0" Text="{loc:T '关键字'}"
                        Style="{StaticResource Text.Secondary}" VerticalAlignment="Center" />
-            <Grid Grid.Row="2" Grid.Column="1">
+            <Grid Grid.Row="4" Grid.Column="1">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="120" />
                     <ColumnDefinition Width="*" />

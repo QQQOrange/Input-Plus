@@ -19,6 +19,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using InputPlus.Core.Caching;
+using InputPlus.Core.Qbar;
 using InputPlus.Core.Settings;
 using InputPlus.Core.Windows;
 using static InputPlus.Core.Interop.NativeMethods;
@@ -80,6 +81,20 @@ public static class IconCache
 
     public static ImageSource? ForEntry(QEntry entry)
     {
+        /* 图片 / 富文本收藏（T05）：内容是 qbar 目录里的 blob，图标就是那张图本身。
+         *
+         * 放在最前面：这两种条目本来就没有 EngineIcon / IconPath（配置里不许出现路径），
+         * 不走这一条的话，固定项里一张图只会显示成一个首字母色块。
+         * 富文本（.rtf）FromFile 解不出来 → 落到下面的首字兜底，正好。 */
+        if (FavoriteKinds.IsStored(entry.Kind))
+        {
+            string? blob = FavoriteStore.Resolve(FavoriteStore.NameOf(entry));
+            if (blob != null)
+            {
+                ImageSource? stored = FromFile(blob);
+                if (stored != null) return stored;
+            }
+        }
         if (!string.IsNullOrWhiteSpace(entry.EngineIcon))
         {
             ImageSource? imageSource = FromResource(entry.EngineIcon);

@@ -282,6 +282,9 @@ public partial class FavoriteTree : UserControl
     /// <summary>树改动落到了条目上（拖放 / 新建分组 / 恢复排序）。宿主保存设置。</summary>
     public event Action? Changed;
 
+    /// <summary>要给用户说一句话（清理结果）。宿主接到之后弹自己的提示条。</summary>
+    public event Action<string>? Message;
+
     /// <summary>当前选中的条目；选的是分组 / 目录节点时为 null。</summary>
     public QEntry? SelectedEntry { get; private set; }
 
@@ -678,5 +681,24 @@ public partial class FavoriteTree : UserControl
         QEntry keep = SelectedEntry;
         Rebuild(keep);
         Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// 清理内容目录里没人引用的文件。<b>只有用户点这个按钮才会发生。</b>
+    ///
+    /// 传的是**完整的固定项列表**（<see cref="_all" />）—— 传一半就等于把另一半的图片删了。
+    /// </summary>
+    private void OnCleanupClick(object sender, RoutedEventArgs e)
+    {
+        if (_all == null) return;
+        int removed = FavoriteStore.CleanupOrphans(_all);
+        string text = removed > 0
+            ? Loc.F("已清理 {0} 个没有被引用的内容文件。", removed)
+            : Loc.T("没有需要清理的内容文件。");
+        Message?.Invoke(text);
+
+        /* 清理可能把某几条变成"内容缺失"（如果配置里引用了一个本来就不存在的名字），
+           刷新一遍让树上的显示跟上。 */
+        Rebuild(SelectedEntry);
     }
 }

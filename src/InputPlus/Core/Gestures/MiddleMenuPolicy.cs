@@ -229,13 +229,21 @@ internal static class MiddleMenuPolicy
         int pinnedCount = 0;
         /* 顺序 = 使用热度（次数为主、最近用过加成），同分保持设置里的原始顺序。
          * 以前是"按设置里的顺序"，而新收藏又是插到最前 —— 三条之后最常用的那个
-         * 反而被挤到看不见。热度只影响展示顺序，不改 <see cref="QEntry"/> 本身。 */
-        foreach (var pinned in FavoriteUsage.OrderByHeat(
+         * 反而被挤到看不见。热度只影响展示顺序，不改 <see cref="QEntry"/> 本身。
+         *
+         * T05：用户手动排过的那一组（一级 + 二级目录）按他的手排顺序，**热度不插队**；
+         * 一个手动组都没有时，这里走的就是原来那一次 OrderByHeat（同一个调用、
+         * 同一份入参顺序），所以"没排过的菜单顺序与今天完全一致"是结构上成立的，
+         * 详见 <see cref="FavoriteOrder.ArrangeForMenu"/>。 */
+        foreach (var pinned in FavoriteOrder.ArrangeForMenu(
                      (settings.Qbar?.Pinned ?? new List<QEntry>()).Where(p => p != null && p.ShowInMiddleMenu),
-                     p => p.Value))
+                     p => p.Target))
         {
             if (pinnedCount >= pinnedCeiling) break;
-            string target = (pinned.Value ?? "").Trim();
+            /* 用 Target 而不是 Value：图片 / 富文本收藏的 Value 是空的（内容在
+             * qbar\favorites 里，配置只记文件名），Target 会在运行时把它解析成绝对路径。
+             * 文本条目的 Target 就是 Value，所以老数据行为不变。 */
+            string target = (pinned.Target ?? "").Trim();
             if (target.Length == 0) continue;
             pinnedCount++;
 

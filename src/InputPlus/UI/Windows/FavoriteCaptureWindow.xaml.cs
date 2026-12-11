@@ -50,6 +50,7 @@ public partial class FavoriteCaptureWindow : Window
             .ToList();
 
         ShowInMenuBox.IsChecked = showInMiddleMenu;
+        InitKindBox();
         SourceText.Text = target.SourceLabel;
         Title = Loc.T("收藏到 Qbar");
 
@@ -75,6 +76,17 @@ public partial class FavoriteCaptureWindow : Window
     private string? _openFile;
     private string _openFileOwner = "";
     private bool _openFileIsCache;
+
+    /* ── 内容类型（T05）───────────────────────────────────────────
+       默认 text：老路径（网页 / 文件夹 / 程序）的行为一个字节都不变，
+       类型下拉只是"多给一条路"，不是"换一套流程"。 */
+    private string _kind = FavoriteKinds.Text;
+    private bool _applyingKind;
+    private string _contentName = "";      // 已落盘的文件名（要写进配置的就是它）
+    private string _contentPath = "";      // 用户选的那个原文件，只用于显示与备注兜底
+
+    /// <summary>下拉项：值 + 显示名（显示名走本地化）。</summary>
+    private sealed record KindOption(string Kind, string Label);
 
     /// <summary>用户点的是「收藏这个文件」而不是「收藏」（此时 <see cref="Result"/> 为 null）。</summary>
     public bool FileRequested { get; private set; }
@@ -237,6 +249,15 @@ public partial class FavoriteCaptureWindow : Window
 
     private void FocusField()
     {
+        /* 图片 / 富文本：目标路径那一行是收起来的，焦点只能给"选内容"或备注。
+           否则 Focus() 一个 Collapsed 的控件，用户看到的是"光标哪都不在"。 */
+        if (FavoriteKinds.IsStored(_kind))
+        {
+            if (_contentName.Length == 0) { PickContentButton.Focus(); return; }
+            CommentBox.Focus();
+            CommentBox.SelectAll();
+            return;
+        }
         if (string.IsNullOrWhiteSpace(CommentBox.Text)) { CommentBox.Focus(); CommentBox.SelectAll(); return; }
         TargetBox.Focus();
         TargetBox.CaretIndex = TargetBox.Text.Length;
@@ -249,6 +270,135 @@ public partial class FavoriteCaptureWindow : Window
         else if (ReferenceEquals(sender, CommentBox)) _touched.Add("comment");
         else if (ReferenceEquals(sender, KeywordBox)) _touched.Add("keyword");
     }
+
+    // ── 内容类型：文本 / 图片 / 富文本（T05）─────────────────────
+
+    /// <summary>填类型下拉。顺序固定：文本在最前（默认项 = 老路径）。</summary>
+    private void InitKindBox()
+    {
+        var options = new List<KindOption>();
+        foreach (string kind in FavoriteKinds.All) options.Add(new KindOption(kind, FavoriteKinds.Label(kind)));
+
+        _applyingKind = true;
+        try
+        {
+            KindBox.ItemsSource = options;
+            KindBox.DisplayMemberPath = nameof(KindOption.Label);
+            KindBox.SelectedIndex = 0;
+        }
+        finally { _applyingKind = false; }
+
+        _kind = FavoriteKinds.Text;
+        ApplyKindVisibility();
+    }
+
+    private void OnKindChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (_applyingKind) return;
+        _kind = (KindBox.SelectedItem as KindOption)?.Kind ?? FavoriteKinds.Text;
+        ApplyKindVisibility();
+
+        if (FavoriteKinds.IsStored(_kind) && _contentName.Length == 0)
+        {
+            ShowStatus(_kind == FavoriteKinds.Image
+                ? Loc.T("选一张图片：内容会存进数据目录，配置里只记文件名。")
+                : Loc.T("选一个 .rtf 文件：原始内容会存进数据目录，配置里只记文件名。"));
+        }
+        else
+        {
+            HideStatus();
+        }
+        FocusField();
+    }
+
+    /// <summary>
+    /// 按类型收起 / 展开那两行。
+    ///
+    /// 「目标路径」在图片 / 富文本下**整行收起**（不是禁用）：那一行要填的是路径，
+    /// 而这两种收藏正是"不存路径"的 —— 留一个灰掉的空框只会让人以为哪里没填对。
+    /// </summary>
+    private void ApplyKindVisibility()
+    {
+        bool stored = FavoriteKinds.IsStored(_kind);
+        Visibility storedVis = stored ? Visibility.Visible : Visibility.Collapsed;
+        Visibility textVis = stored ? Visibility.Collapsed : Visibility.Visible;
+
+        TargetLabel.Visibility = textVis;
+        TargetBox.Visibility = textVis;
+        ContentLabel.Visibility = storedVis;
+        ContentRow.Visibility = storedVis;
+
+        if (PickContentButton != null)
+        {
+            PickContentButton.Content = _kind == FavoriteKinds.Image ? Loc.T("选择图片…") : Loc.T("选择文件…");
+        }
+    }
+
+    /// <summary>选内容文件 → 立刻落盘（去重由 <see cref="FavoriteStore"/> 做）。</summary>
+    private void OnPickContent(object sender, RoutedEventArgs e)
+    {
+        bool image = FavoriteKinds.Normalize(_kind) == FavoriteKinds.Image;
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = image ? Loc.T("选择图片") : Loc.T("选择富文本（.rtf）"),
+            Filter = image
+                ? Loc.T("图片|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.svg|所有文件|*.*")
+                : Loc.T("富文本|*.rtf|所有文件|*.*"),
+            CheckFileExists = true,
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        byte[] content;
+        try { content = File.ReadAllBytes(dlg.FileName); }
+        catch (Exception ex)
+        {
+            Core.CoreLog.Swallow(ex, "收藏：读内容文件");
+            ShowStatus(Loc.T("读不了这个文件，换一个试试。"));
+            return;
+        }
+
+        if (content.Length == 0)
+        {
+            ShowStatus(Loc.T("这个文件是空的。"));
+            return;
+        }
+        if (content.Length > FavoriteStore.MaxBytes)
+        {
+            ShowStatus(Loc.T("这个文件太大了（上限 32 MB）。"));
+            return;
+        }
+
+        string name = image ? FavoriteStore.SaveImage(content) : FavoriteStore.SaveRichText(content);
+        if (name.Length == 0)
+        {
+            ShowStatus(Loc.T("存不进去（可能是磁盘满了、或者没有写权限）。"));
+            return;
+        }
+
+        _contentName = name;
+        _contentPath = dlg.FileName;
+        ContentBox.Text = Loc.F("{0}（{1}）", Path.GetFileName(dlg.FileName), SizeText(content.Length));
+        ContentBox.ToolTip = dlg.FileName;
+
+        /* 备注 / 关键字空着就按文件名预填 —— 和收藏文件时"备注空着就用文件名"同一条规则。
+           用 Write 而不是直接赋值：用户已经动过的字段不许被覆盖。 */
+        string stem = Path.GetFileNameWithoutExtension(dlg.FileName);
+        Write(CommentBox, "comment", stem);
+        if (string.IsNullOrWhiteSpace(KeywordBox.Text))
+        {
+            Write(KeywordBox, "keyword", FavoriteKeywords.FromName(string.IsNullOrWhiteSpace(stem) ? "fav" : stem));
+        }
+
+        /* 预览用的图标走原文件（不写进 IconPath：配置里不许出现绝对路径）。 */
+        if (image) ApplyIcon(dlg.FileName);
+        HideStatus();
+    }
+
+    /// <summary>字节数给人看的一句话。</summary>
+    private static string SizeText(int bytes)
+        => bytes >= 1024 * 1024
+            ? Loc.F("{0} MB", Math.Round(bytes / 1048576.0, 1))
+            : Loc.F("{0} KB", Math.Max(1, bytes / 1024));
 
     // ── 图标预览 ───────────────────────────────────────────────────
 
@@ -309,6 +459,15 @@ public partial class FavoriteCaptureWindow : Window
 
     private void Accept()
     {
+        /* 图片 / 富文本走另一条路：没有"目标路径"，内容是已经落盘的文件名。
+           它和文本分支**互不干扰** —— 文本分支一个字都没改，所以老路径行为不变。 */
+        string kind = FavoriteKinds.Normalize(_kind);
+        if (FavoriteKinds.IsStored(kind))
+        {
+            AcceptStored(kind);
+            return;
+        }
+
         string target = (TargetBox.Text ?? "").Trim();
         if (target.Length == 0)
         {
@@ -339,6 +498,49 @@ public partial class FavoriteCaptureWindow : Window
              * 网址取 favicon、路径取 shell 图标，两条路 Qbar 都认。 */
             IconPath = string.IsNullOrWhiteSpace(_draft?.IconPath) ? target : _draft!.IconPath.Trim(),
             FallbackKeyword = fallbackKey,
+        };
+
+        DialogResult = true;
+    }
+
+    /// <summary>
+    /// 图片 / 富文本的「收藏」。
+    ///
+    /// 目标路径对它们没有意义（内容已经落进数据目录），所以只校验"选没选文件"。
+    /// 备注空着就用文件名 —— 用户在树上看那一行时，至少认得出是哪张图。
+    /// </summary>
+    private void AcceptStored(string kind)
+    {
+        if (_contentName.Length == 0)
+        {
+            ShowStatus(kind == FavoriteKinds.Image ? Loc.T("请先选一张图片。") : Loc.T("请先选一个 .rtf 文件。"));
+            PickContentButton.Focus();
+            return;
+        }
+
+        string comment = (CommentBox.Text ?? "").Trim();
+        if (comment.Length == 0) comment = Path.GetFileNameWithoutExtension(_contentPath);
+        if (comment.Length == 0) comment = FavoriteKinds.Label(kind);
+
+        string fallbackKey = _draft != null && !string.IsNullOrWhiteSpace(_draft.FallbackKeyword)
+            ? _draft.FallbackKeyword
+            : FavoriteKeywords.FromName(comment);
+        string keyword = FavoriteKeywords.Sanitize(KeywordBox.Text, fallbackKey);
+        if (!_touched.Contains("keyword")) keyword = FavoriteKeywords.Unique(keyword, _taken);
+
+        Result = new FavoriteDraft
+        {
+            Source = _target.Source,
+            Target = "",
+            Comment = comment,
+            Keyword = keyword,
+            /* 图标：图片由 blob 自己出（IconCache 直接读那张图），富文本没有图可出。
+               两条路都**不写路径** —— 配置里出现绝对路径是这一版明确要避免的。 */
+            IconPath = "",
+            FallbackKeyword = fallbackKey,
+            Kind = kind,
+            ImageRef = kind == FavoriteKinds.Image ? _contentName : "",
+            RichRef = kind == FavoriteKinds.Rich ? _contentName : "",
         };
 
         DialogResult = true;
