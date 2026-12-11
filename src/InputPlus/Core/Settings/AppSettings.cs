@@ -500,6 +500,16 @@ public sealed class QEntry
         EngineIcon = EngineIcon,
         RunAsAdmin = RunAsAdmin, Arguments = Arguments,
         ShowInMiddleMenu = ShowInMiddleMenu,
+        /* Group / Enabled 也要带上（T05）。
+         *
+         * 这一对漏了很久：字段在、注释也写了，偏偏 Clone 里没有。后果不是"少一个字段"，
+         * 是**任何走 Clone 的往返都会把它们抹回默认值** —— 备份/同步/设置页取消
+         * （BarSettings.Clone 同款坑，见那边的注释）。症状极难复现：用户把一条收藏
+         * 拖进分组、取消一次设置，分组就没了；把一条停用、再取消，它又活过来了。
+         *
+         * 判据很简单：QEntry 上有几个可写属性（除 DisplayName 这种计算属性），
+         * Clone 里就必须有几个赋值。加字段时先数一遍。 */
+        Group = Group, Enabled = Enabled,
         /* 这三个也要带上：收藏那条路靠它们做"已收藏过 → 次数 +1"，
          * 漏了就等于每次双击都把证据抹掉（设置页里那份是活对象，
          * 但备份/同步是走 Clone/序列化的，漏字段会在往返里丢）。 */
