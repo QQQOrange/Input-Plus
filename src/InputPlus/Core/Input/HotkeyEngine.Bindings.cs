@@ -911,8 +911,14 @@ public sealed partial class HotkeyEngine
     ///
     /// 不走 ToUnicodeEx：那个 API 会改变死键状态，可能干扰输入法。
     /// 这里只认最基本的 ASCII，认不出就让缓冲区断开 —— 安全优先。
+    ///
+    /// ★ 2026-12-13：`private` → `internal`。它是"VK → 字符"的**唯一** US 布局表，
+    /// Qbar 的按键流判据（`QbarWindow.FeedPhysicalKey`）必须复用它。
+    /// **禁止**在别处另写一份映射：另一份的下场是"同一个键在面板里和在记事本里产出不同字符"，
+    /// 于是同一串键在两条路上判出不同结论 —— 而那正是这一轮要消灭的那种不一致。
+    /// 函数体一个字都没有改。
     /// </summary>
-    private static char? AsciiCharOf(int vk, bool shift)
+    internal static char? AsciiCharOf(int vk, bool shift)
     {
         if (vk >= 0x41 && vk <= 0x5A) return (char)((shift ? 'A' : 'a') + (vk - 0x41));
         if (vk >= 0x30 && vk <= 0x39)

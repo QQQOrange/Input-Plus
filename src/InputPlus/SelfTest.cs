@@ -684,15 +684,17 @@ public static partial class SelfTest
         T(nameof(TestQbarSnippetScopeGate), TestQbarSnippetScopeGate);
         T(nameof(TestQbarSnippetInlineExpand), TestQbarSnippetInlineExpand);
         T(nameof(TestQbarSnippetEngineYield), TestQbarSnippetEngineYield);
-        T(nameof(TestQbarSnippetImeSeparator), TestQbarSnippetImeSeparator);
-        /* 2026-12-12：提交那一刻的四格判据 + "文本落定后补判"（全角触发符 + 输入法真正的病灶）。 */
-        T(nameof(TestQbarSnippetComposition), TestQbarSnippetComposition);
-        /* 2026-12-13：展开的**原因码**（`CLP_QBTEXT=1` 的 `原因=`）—— 只钉可观测性，不钉规则。 */
-        T(nameof(TestQbarSnippetExpandReason), TestQbarSnippetExpandReason);
-        /* 2026-12-13：按**物理键流**判触发（`--only=SnippetKeyTrigger`）。
-         * 还没接进 UI —— 先有一块可独立验证的地基，接线单独一刀。 */
+        /* 2026-12-13：按**物理键流**判触发（`--only=QbarPhysical`）。
+         * 键痕三件套（折叠键 / 按键前的屏幕长度快照 / 当时是否组字）+ 计划 + 落盘，
+         * 三个纯函数分开钉：`QbarKeyTrace` / `QbarPhysicalExpand.Plan` / `QbarPhysicalExpand.Commit`。 */
         Section("按键流触发别名");
-        T(nameof(TestSnippetKeyTrigger), TestSnippetKeyTrigger);
+        T(nameof(TestQbarPhysicalTrace), TestQbarPhysicalTrace);
+        T(nameof(TestQbarPhysicalPlan), TestQbarPhysicalPlan);
+        T(nameof(TestQbarPhysicalCommit), TestQbarPhysicalCommit);
+        T(nameof(TestQbarPhysicalTextUnchanged), TestQbarPhysicalTextUnchanged);
+        /* 2026-12-12：`CLP_QBTEXT` 文本流日志的**读取端**（`原因=` / `命中=` 口径的解析）。
+         * 只钉解析，不钉规则 —— 规则在上面三组。 */
+        T(nameof(TestQbarTextLogHelpers), TestQbarTextLogHelpers);
         /* 2026-12-11：钩子在宿主进程时，闸门要靠 SNIPSCOPE 命令递过去（真正的根因）。 */
         T(nameof(TestQbarSnippetHostScopeBridge), TestQbarSnippetHostScopeBridge);
 

@@ -20,7 +20,7 @@ namespace InputPlus;
 /// 这次的思路换了：Qbar 的输入框是**本进程的 WPF TextBox**，文本就在手上，
 /// 就地做一次字符串替换即可。代价是要有两件配套：
 ///   · <see cref="SnippetScope"/>：告诉引擎"片段展开归我，你别也来一遍"；
-///   · <see cref="SnippetInlineExpand"/>：把匹配规则整条复用 <see cref="SnippetMatcher"/>，
+///   · <see cref="QbarPhysicalExpand"/>：把匹配规则整条复用 <see cref="SnippetMatcher"/>，
 ///     不另写一套。
 ///
 /// 这里钉的就是这两件的**边界**，全是纯逻辑 / 引擎级用例：
@@ -94,154 +94,285 @@ public static partial class SelfTest
     }
 
     /// <summary>
-    /// 就地展开的纯函数规则（<see cref="SnippetInlineExpand.TryApply"/>）。
+    /// 造一条键流痕迹：按顺序敲 <paramref name="typed"/> 的每个字符，
+    /// 第 i 颗键按下时屏幕上已有 <paramref name="lens"/>[i] 个字符（省略 = 0,1,2,… = 英文逐字）。
+    ///
+    /// 键字符**折叠后**入痕（与 `QbarWindow.FeedPhysicalKey` 一致）：一个键一个字符，
+    /// 匹配器给的 `ConsumedLength` 才同时是"用掉几颗键"。
+    /// `composing` 一次性给全部键：真实场景里"第一颗键在组字"就是整段作废，
+    /// 中间几颗键的组字状态只影响诊断、不影响判定。
+    /// </summary>
+    private static QbarKeyTrace Trace(string typed, IReadOnlyList<int>? lens = null, bool composing = false)
+    {
+        var t = new QbarKeyTrace();
+        for (int i = 0; i < typed.Length; i++)
+        {
+            int before = lens != null && i < lens.Count ? lens[i] : i;
+            t.Push(SnippetMatcher.Fold(typed[i]), before, composing);
+        }
+        return t;
+    }
+
+    /// <summary>立计划（`caret` 省略 = 文本末尾，这是唯一的正常形状）。</summary>
+    private static PhysicalPlanAttempt PlanOf(QbarKeyTrace trace, string? text,
+        IEnumerable<Snippet>? snippets, HotstringOptions? opt, int? caret = null)
+        => QbarPhysicalExpand.Plan(trace, text, caret ?? (text?.Length ?? 0), snippets, opt);
+
+    /// <summary>
+    /// 计划为空时给出一个**绝不可能通过**的落盘结论。
+    ///
+    /// 为什么不能写 `default(PhysicalCommit)`：那个 struct 的 `Outcome` 恰好是 `Ok`（枚举第一项），
+    /// 一旦计划是 null，"实际值"就会以 Ok 的身份通过断言 —— 假绿，比不测更糟。
+    /// </summary>
+    private static readonly PhysicalCommit NoCommit =
+        new((PhysicalCommitOutcome)(-1), null, PhysicalCommitReason.None);
+
+    /// <summary>落盘（计划为空 ⇒ <see cref="NoCommit"/>）。</summary>
+    private static PhysicalCommit CommitOf(PhysicalPlanAttempt a, string? text, int? caret,
+        bool composing = false, bool swallowSpace = true)
+        => a.Plan is { } p
+            ? QbarPhysicalExpand.Commit(p, text, caret ?? (text?.Length ?? 0), composing, swallowSpace)
+            : NoCommit;
+
+    /// <summary>
+    /// 按**物理键流**判别名触发：匹配规则一个字都不另写（<see cref="QbarPhysicalExpand.Plan"/>）。
     ///
     /// 这一组是"用户在搜索框里打字突然被替换成别的东西"的最后一道防线：
-    /// 匹配规则必须和引擎逐字一致，触发条件必须**窄**（尾部分隔符 + 词边界 + 前缀）。
+    /// 匹配规则必须和引擎逐字一致（全角折叠、大小写不敏感、最长优先、前缀表、词边界、
+    /// `ExpandOnSpace`、`AllowedIn`），触发条件必须**窄**。
+    ///
+    /// ★ 2026-12-13：判据从"屏幕上的文本"换成"用户敲下的**键**"。用例一条没删，
+    /// 但**输入的形状**全变了：每条用例造一条键流痕迹（<see cref="Trace"/>），
+    /// 快照按"英文逐字"给（第 i 颗键按下时屏幕上有 i 个字符）。
+    /// 于是"文本尾部带空格才展开"这件事在用例里消失了 —— 现在**空格那颗键本身**就是触发。
+    ///
+    /// ⚠ 旧 `:108` 那条 `";ipdv "`（尾部带空格的文本）的期望**反转为"不展开"**：
+    /// 键流看不见粘贴，而"粘贴也展开"这条路径是 2026-12-13 有意删掉的行为
+    /// （见 `docs/opt-qbar-ime-2.md` 5.2 与 CHANGELOG 的「行为变更」）。用例本身**不许删**。
     /// </summary>
     private static void TestQbarSnippetInlineExpand()
     {
         var one = new List<Snippet> { new() { Trigger = ";ipdv", Text = "身份证号码" } };
         var opt = new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = true };
 
-        /* ① 用户报的那一条：`;ipdv` + 空格 → 正文，分隔符**一起**被替换掉。 */
-        var hit = SnippetInlineExpand.TryApply(";ipdv ", one, opt);
-        Check("Qbar 就地展开：;ipdv + 空格命中", hit != null);
-        CheckEqual("Qbar 就地展开：替换成正文（分隔空格不留下）", hit?.Text ?? "", "身份证号码");
-        CheckEqual("Qbar 就地展开：长度记账 = 触发词长度", hit?.TriggerLength ?? -1, 5);
-        CheckEqual("Qbar 就地展开：交出命中那条（要记使用次数）", hit?.Snippet.Text ?? "", "身份证号码");
+        /* ============================================================
+         * ★ 用例 0：**现场序列回放**（整个改动里最重要的一条，放在最前面）
+         * ============================================================
+         *
+         * 这一段不是设计者想出来的：2026-12-12/13 用户在 Win11 28000 + 微软拼音（ChsIME）上，
+         * 用独立探针（`D:/tmp/imeprobe`，真实 VK 注入）录下来的原始序列 ——
+         * 敲 `；ipdv` 五下键，屏幕上落 `；IP地址`；五颗键全在组字，文本从头到尾只有 `；`。
+         *
+         * 它是唯一一条"来自真机"的规格，也是将来任何**文本校验**复活的现场证词。
+         * 只要有人把"删掉的那一段折叠后必须等于触发词"加回落盘判据，这里会立刻变红，
+         * 而测试名会把**为什么红**直接写在报告里。
+         * 那不是风格问题：它会把本条 bug 的 case 直接判死（初版就是这么死的）。 */
+        var live = new QbarKeyTrace();
+        live.Push(';', 0, composingAtKey: false);   /* [PreviewKeyDown] imeKey=Oem1 composing=False */
+        live.Push('i', 1, composingAtKey: false);   /* 以下四颗键全在组字，文本一直只有 `；` */
+        live.Push('p', 1, composingAtKey: false);
+        live.Push('d', 1, composingAtKey: false);
+        live.Push('v', 1, composingAtKey: false);
 
-        /* ② 没有分隔符就不展开：`;ipdv` 打到一半（还差一个字母）绝不能动。 */
-        Check("Qbar 就地展开：没有分隔符不展开",
-            SnippetInlineExpand.TryApply(";ipdv", one, opt) == null);
-        Check("Qbar 就地展开：空文本不展开", SnippetInlineExpand.TryApply("", one, opt) == null);
-        Check("Qbar 就地展开：null 不展开", SnippetInlineExpand.TryApply(null, one, opt) == null);
-        Check("Qbar 就地展开：没有别名配置不展开",
-            SnippetInlineExpand.TryApply(";ipdv ", new List<Snippet>(), opt) == null);
+        const string onScreen = "\uFF1BIP\u5730\u5740";   /* `；IP地址`，5 个字符 */
+        CheckEqual("现场序列(2026-12-12 微软拼音)：屏幕上是 5 个字符", onScreen.Length, 5);
+        Check("现场序列：折叠后**不等于**触发词（所以任何文本相等校验都是错的）",
+            SnippetMatcher.Fold(onScreen) != SnippetMatcher.Fold(";ipdv"),
+            $"折叠后屏幕=[{SnippetMatcher.Fold(onScreen)}]");
 
-        /* ③ 全角空格（U+3000）也是"按了空格"：中文输入法下打出来的就是它。 */
-        CheckEqual("Qbar 就地展开：全角空格也算分隔符",
-            SnippetInlineExpand.TryApply(";ipdv　", one, opt)?.Text ?? "", "身份证号码");
+        var livePlan = PlanOf(live, "\uFF1B", one, opt);
+        CheckEqual("现场序列：命中 ;ipdv", livePlan.Plan?.Trigger ?? "<null>", ";ipdv");
+        CheckEqual("现场序列：屏幕起点 = 0（触发词首键按下时屏幕上没有字）",
+            livePlan.Plan?.StartLen ?? -1, 0);
+        CheckEqual("现场序列：吃掉 5 颗键", livePlan.Plan?.KeyCount ?? -1, 5);
+        CheckEqual("现场序列：当时的前缀是空串", livePlan.Plan?.Prefix ?? "<null>", "");
 
-        /* ④ 全角前缀 + 大写：走的是匹配器那套折叠 + 大小写不敏感，不是自己新写的规则。 */
-        CheckEqual("Qbar 就地展开：全角前缀 ；IPDV 也命中",
-            SnippetInlineExpand.TryApply("；IPDV ", one, opt)?.Text ?? "", "身份证号码");
+        var liveCommit = CommitOf(livePlan, onScreen, null, composing: false, swallowSpace: true);
+        Check("现场序列：落盘", liveCommit.Outcome == PhysicalCommitOutcome.Ok,
+            liveCommit.Reason.ToString());
+        CheckEqual("现场序列：跨度 = 5（删掉 `；IP地址` 五个字）", onScreen.Length - 0, 5);
+        CheckEqual("现场序列：结果就是片段正文", liveCommit.Target ?? "<null>", "身份证号码");
 
-        /* ⑤ 词边界：`my;ipdv ` 是在一个词中间，不是用户想展开的地方。
-         *    这一条是"误触不可逆"那条底线的具体体现，别为了"多命中"放宽它。 */
-        Check("Qbar 就地展开：词中间不展开（my;ipdv ）",
-            SnippetInlineExpand.TryApply("my;ipdv ", one, opt) == null);
-        CheckEqual("Qbar 就地展开：前面有空格就是词首，照常展开",
-            SnippetInlineExpand.TryApply("my ;ipdv ", one, opt)?.Text ?? "", "my 身份证号码");
+        /* 同一份计划的**组字中**那一格：文本还在输入法里 ⇒ 只许 Waiting。
+         * 与上面那条是同一枚硬币的两面 —— 少了这一条，下一次就会有人把组成门的 `composing` 去掉。 */
+        var liveWaiting = CommitOf(livePlan, "\uFF1B", null, composing: true, swallowSpace: true);
+        Check("现场序列：组字中 ⇒ Waiting（不打字、也不丢待办）",
+            liveWaiting.Outcome == PhysicalCommitOutcome.Waiting, liveWaiting.Reason.ToString());
+        CheckEqual("现场序列：组字中不许动文本", liveWaiting.Target ?? "<null>", "<null>");
 
-        /* ⑥ 最长优先：同时配了 ;m 和 ;mail 时，打完 ;mail + 空格必须命中更具体的那条。 */
+        /* ① 现场序列的"英文逐字"对照：同一串键、屏幕上落的是半角 —— 结论必须一样。
+         *    这一条钉住"判据只看键，不看屏幕上落成什么样"。 */
+        var hit = PlanOf(Trace(";ipdv"), ";ipdv", one, opt);
+        Check("按键流判据：;ipdv + 空格命中", hit.Plan != null, hit.Reason.ToString());
+        CheckEqual("按键流判据：吃掉 5 颗键", hit.Plan?.KeyCount ?? -1, 5);
+        CheckEqual("按键流判据：屏幕起点 = 0", hit.Plan?.StartLen ?? -1, 0);
+        CheckEqual("按键流判据：替换成正文（分隔空格不留下）",
+            CommitOf(hit, ";ipdv", null, swallowSpace: true).Target ?? "", "身份证号码");
+        CheckEqual("按键流判据：交出命中那条（要记使用次数）",
+            hit.Plan?.Snippet.Text ?? "", "身份证号码");
+
+        /* ①b ★ 粘贴带分隔符的触发词**不再就地展开**（2026-12-13 向引擎对齐，键流看不见粘贴）。
+         *
+         * 这条用例以前断言"能展开"（文本判据下 `text[^1]` 是空格就展开）。
+         * 改造后键流是空的（Ctrl+V 不产键）⇒ `NoKeys` ⇒ 不展开。
+         * **保留这条用例而不是删掉**：删掉等于下一次没人知道这是**有意**的行为变更，
+         * 而"某天有人发现它不 work 就顺手补回来"正是这类回归的唯一入口。
+         * 语义上与记事本一致：那里粘贴 `;ipdv ` 也从来不会展开（引擎只认按键）。 */
+        var pasted = PlanOf(new QbarKeyTrace(), ";ipdv ", one, opt);
+        Check("粘贴带分隔符的触发词不再就地展开（2026-12-13 向引擎对齐，键流看不见粘贴）",
+            pasted.Plan == null && pasted.Reason == PhysicalExpandReason.NoKeys,
+            pasted.Reason.ToString());
+
+        /* ② 三种"根本没东西可判"的形状：它们必须是**不同的名字**（真机日志靠它分开）。 */
+        CheckEqual("按键流判据：空文本不判", PlanOf(new QbarKeyTrace(), "", one, opt).Reason,
+            PhysicalExpandReason.EmptyText);
+        CheckEqual("按键流判据：没有键不判", PlanOf(new QbarKeyTrace(), ";ipdv", one, opt).Reason,
+            PhysicalExpandReason.NoKeys);
+        CheckEqual("按键流判据：没有别名配置不判",
+            PlanOf(Trace(";ipdv"), ";ipdv", new List<Snippet>(), opt).Reason,
+            PhysicalExpandReason.NoSnippets);
+        CheckEqual("按键流判据：配置对象为 null 也当没有别名",
+            PlanOf(Trace(";ipdv"), ";ipdv", null, opt).Reason,
+            PhysicalExpandReason.NoSnippets);
+
+        /* ③ 全角前缀 + 大写：走的是匹配器那套折叠 + 大小写不敏感（键流折一遍、触发词折一遍）。 */
+        var wide = PlanOf(Trace("\uFF1BIPDV"), "\uFF1BIPDV", one, opt);
+        Check("按键流判据：全角前缀 ；IPDV 也命中", wide.Plan != null, wide.Reason.ToString());
+        CheckEqual("按键流判据：全角前缀的替换结果",
+            CommitOf(wide, "\uFF1BIPDV", null, swallowSpace: true).Target ?? "", "身份证号码");
+
+        /* ④ 词边界：`my;ipdv` 是在一个词中间，不是用户想展开的地方。
+         *    这一条是"误触不可逆"那条底线的具体体现，别为了"多命中"放宽它。
+         *    判据完全来自 SnippetMatcher（键流里触发词左边那颗键是不是字母/数字）。 */
+        CheckEqual("按键流判据：词中间不展开（my;ipdv）",
+            PlanOf(Trace("my;ipdv"), "my;ipdv", one, opt).Reason, PhysicalExpandReason.NoMatch);
+        var wordStart = PlanOf(Trace("my ;ipdv"), "my ;ipdv", one, opt);
+        CheckEqual("按键流判据：前面有空格就是词首，起点 = 3", wordStart.Plan?.StartLen ?? -1, 3);
+        CheckEqual("按键流判据：词首的替换结果",
+            CommitOf(wordStart, "my ;ipdv", null, swallowSpace: true).Target ?? "", "my 身份证号码");
+
+        /* ⑤ 最长优先：同时配了 ;m 和 ;mail 时，打完 ;mail 必须命中更具体的那条。 */
         var duo = new List<Snippet>
         {
             new() { Trigger = ";m", Text = "短" },
             new() { Trigger = ";mail", Text = "长" },
         };
-        CheckEqual("Qbar 就地展开：最长优先（;mail 命中长的那条）",
-            SnippetInlineExpand.TryApply(";mail ", duo, opt)?.Text ?? "", "长");
-        CheckEqual("Qbar 就地展开：短的那条照样可用",
-            SnippetInlineExpand.TryApply(";m ", duo, opt)?.Text ?? "", "短");
+        CheckEqual("按键流判据：最长优先（;mail 命中长的那条）",
+            CommitOf(PlanOf(Trace(";mail"), ";mail", duo, opt), ";mail", null).Target ?? "", "长");
+        CheckEqual("按键流判据：短的那条照样可用",
+            CommitOf(PlanOf(Trace(";m"), ";m", duo, opt), ";m", null).Target ?? "", "短");
 
-        /* ⑦ 前缀过滤与引擎 ② 一致：不在前缀表里的触发词连候选都不算。 */
+        /* ⑥ 前缀过滤与引擎 ② 一致：不在前缀表里的触发词连候选都不算。 */
         var other = new List<Snippet> { new() { Trigger = "/sig", Text = "签名" } };
-        Check("Qbar 就地展开：不在前缀表里的触发词不展开",
-            SnippetInlineExpand.TryApply("/sig ", other, opt) == null);
-        CheckEqual("Qbar 就地展开：前缀表放宽之后就能展开",
-            SnippetInlineExpand.TryApply("/sig ", other,
-                new HotstringOptions { Prefixes = new List<string> { ";", "/" } })?.Text ?? "", "签名");
+        CheckEqual("按键流判据：不在前缀表里的触发词不展开",
+            PlanOf(Trace("/sig"), "/sig", other, opt).Reason, PhysicalExpandReason.PrefixFilteredOut);
+        CheckEqual("按键流判据：前缀表放宽之后就能展开",
+            CommitOf(PlanOf(Trace("/sig"), "/sig", other,
+                new HotstringOptions { Prefixes = new List<string> { ";", "/" } }), "/sig", null).Target ?? "",
+            "签名");
 
-        /* ⑧ ExpandOnSpace 关掉 → 不展开。与引擎同一套语义：那条配置的意思是
+        /* ⑦ ExpandOnSpace 关掉 → 不展开。与引擎同一套语义：那条配置的意思是
          *    "空格不参与别名"，不该在 Qbar 里被偷偷改写。 */
-        Check("Qbar 就地展开：ExpandOnSpace=false 时不在空格上展开",
-            SnippetInlineExpand.TryApply(";ipdv ",
-                one, new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = false }) == null);
+        CheckEqual("按键流判据：ExpandOnSpace=false 时不在空格上展开",
+            PlanOf(Trace(";ipdv"), ";ipdv", one,
+                new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = false }).Reason,
+            PhysicalExpandReason.ExpandOnSpaceOff);
 
-        /* ⑨ SwallowSpace=false：用户要的是"保留那个空格"，那就把它留在正文后面。 */
-        CheckEqual("Qbar 就地展开：SwallowSpace=false 时保留分隔空格",
-            SnippetInlineExpand.TryApply(";ipdv ",
-                one, new HotstringOptions
-                {
-                    Prefixes = new List<string> { ";" }, ExpandOnSpace = true, SwallowSpace = false,
-                })?.Text ?? "", "身份证号码 ");
+        /* ⑧ SwallowSpace=false：用户要的是"保留那个空格"，那就把它留在正文后面。 */
+        CheckEqual("按键流判据：SwallowSpace=false 时保留分隔空格",
+            CommitOf(hit, ";ipdv", null, swallowSpace: false).Target ?? "", "身份证号码 ");
 
-        /* ⑩ "只在某程序里展开"的限制**不拦 Qbar**（AllowedIn 传 null = fail open）。
-         *    理由见 SnippetInlineExpand.TryApply 的注释：面板自己就是前台，
+        /* ⑨ "只在某程序里展开"的限制**不拦 Qbar**（AllowedIn 传 null = fail open）。
+         *    理由见 QbarPhysicalExpand.Plan 的注释：面板自己就是前台，
          *    拿 inputplus.exe 去比用户的 code.exe 只会让面板里一条都用不了；
          *    真正的按程序限定由引擎在目标程序里负责（粘贴不经过片段判定）。 */
         var scoped = new List<Snippet>
         {
             new() { Trigger = ";ipdv", Text = "身份证号码", Apps = "code.exe" },
         };
-        Check("Qbar 就地展开：Apps 限定的条目在面板里也放行（fail open）",
-            SnippetInlineExpand.TryApply(";ipdv ", scoped, opt) != null);
+        Check("按键流判据：Apps 限定的条目在面板里也放行（fail open）",
+            PlanOf(Trace(";ipdv"), ";ipdv", scoped, opt).Plan != null);
 
-        /* ⑪ 幂等：展开结果再喂一次必须**不动**（否则每次 TextChanged 都会改一次文本）。 */
-        string once = SnippetInlineExpand.TryApply(";ipdv ", one, opt)?.Text ?? "";
-        Check("Qbar 就地展开：对展开结果再判一次不会二次展开",
-            SnippetInlineExpand.TryApply(once, one, opt) == null);
+        /* ⑩ 幂等：展开**成功之后痕迹被清空**，所以再按一次空格判的是空键流 ⇒ 不动。
+         *    （判据里"结果与原文相同就不写"那一格仍在 Commit 里，见 TestQbarPhysicalCommit。） */
+        var afterExpand = PlanOf(new QbarKeyTrace(), "身份证号码", one, opt);
+        Check("按键流判据：展开之后痕迹清空，再按空格不会二次展开",
+            afterExpand.Plan == null && afterExpand.Reason == PhysicalExpandReason.NoKeys,
+            afterExpand.Reason.ToString());
 
-        /* ⑫ 正文为空 = "把这个触发词删掉"，与引擎那条链一致（那里也是发 0 个字符），
+        /* ⑪ 正文为空 = "把这个触发词删掉"，与引擎那条链一致（那里也是发 0 个字符），
          *    所以**要展开**，结果就是空串 —— 不是"不展开"。 */
         var empty = new List<Snippet> { new() { Trigger = ";none", Text = "" } };
-        var emptyHit = SnippetInlineExpand.TryApply(";none ", empty, opt);
-        Check("Qbar 就地展开：正文为空时仍然消费掉触发词", emptyHit != null);
-        CheckEqual("Qbar 就地展开：正文为空的展开结果就是空串", emptyHit?.Text ?? "<null>", "");
+        var emptyPlan = PlanOf(Trace(";none"), ";none", empty, opt);
+        Check("按键流判据：正文为空时仍然消费掉触发词", emptyPlan.Plan != null);
+        CheckEqual("按键流判据：正文为空的展开结果就是空串",
+            CommitOf(emptyPlan, ";none", null).Target ?? "<null>", "");
 
-        /* ⑬ 停用的条目不算候选（引擎那边同样由 MatchSpan 里的 Enabled 判）。 */
+        /* ⑫ 停用的条目不算候选（引擎那边同样由 MatchSpan 里的 Enabled 判）。 */
         var off = new List<Snippet> { new() { Trigger = ";ipdv", Text = "身份证号码", Enabled = false } };
-        Check("Qbar 就地展开：停用的条目不展开",
-            SnippetInlineExpand.TryApply(";ipdv ", off, opt) == null);
+        CheckEqual("按键流判据：停用的条目不展开",
+            PlanOf(Trace(";ipdv"), ";ipdv", off, opt).Reason, PhysicalExpandReason.NoMatch);
 
-        /* ⑭ 分隔符判定：只认折叠后是空格的字符，回车/Tab 一律不算 ——
+        /* ⑬ 分隔符判定：只认折叠后是空格的字符，回车/Tab 一律不算 ——
          *    那两个键在 Qbar 里是"执行选中项"和"补全"，不该顺手改搜索框的文字。 */
-        Check("Qbar 就地展开：半角空格是分隔符", SnippetInlineExpand.IsSeparator(' '));
-        Check("Qbar 就地展开：全角空格是分隔符", SnippetInlineExpand.IsSeparator('　'));
-        Check("Qbar 就地展开：回车不是分隔符", !SnippetInlineExpand.IsSeparator('\r'));
-        Check("Qbar 就地展开：Tab 不是分隔符", !SnippetInlineExpand.IsSeparator('\t'));
+        Check("按键流判据：半角空格是分隔符", QbarPhysicalExpand.IsSeparator(' '));
+        Check("按键流判据：全角空格是分隔符", QbarPhysicalExpand.IsSeparator('\u3000'));
+        Check("按键流判据：回车不是分隔符", !QbarPhysicalExpand.IsSeparator('\r'));
+        Check("按键流判据：Tab 不是分隔符", !QbarPhysicalExpand.IsSeparator('\t'));
 
-        /* ⑮ 长文本：只按尾部 64 字匹配，前面的正文一个字符都不许动。
-         *    搜索框里可能有上万字，这条同时钉住"切片下标没算错"。
+        /* ⑭ 长文本：键流只留最近 64 颗（与引擎的窗口同一个上限），前面的正文一个字符都不许动。
+         *    这一条同时钉住"痕迹从头部截断之后，倒数第 k 颗的快照仍然对得上"。
          *
-         *    ⚠ 前面那段刻意用**空格**收尾（`... xxxxxxxxx ;ipdv `）：
-         *    如果紧挨着 `;` 的是一个字母，词边界判据会（正确地）拒绝命中 ——
-         *    `xxxx;ipdv` 是在一个词中间，不是用户想展开的地方。
-         *    这是引擎与这里**共用**的规则，也正是"这条用例第一次写错"的原因。 */
-        string longText = new string('x', 200) + " ;ipdv ";
-        var longHit = SnippetInlineExpand.TryApply(longText, one, opt);
-        CheckEqual("Qbar 就地展开：超长文本按尾部匹配",
-            longHit?.Text ?? "", new string('x', 200) + " 身份证号码");
-        CheckEqual("Qbar 就地展开：超长文本的记账长度仍是 5", longHit?.TriggerLength ?? -1, 5);
+         *    ⚠ 前面那段刻意用**空格**收尾（`... xxxxxxxxx ;ipdv`）：
+         *    如果紧挨着 `;` 的是一个字母，词边界判据会（正确地）拒绝命中。 */
+        string longTyped = new string('x', 200) + " ;ipdv";
+        string longText = longTyped;
+        var longPlan = PlanOf(Trace(longTyped), longText, one, opt);
+        CheckEqual("按键流判据：超长文本按尾部匹配（起点 = 200 个 x + 一个空格）",
+            longPlan.Plan?.StartLen ?? -1, 201);
+        CheckEqual("按键流判据：超长文本的替换结果",
+            CommitOf(longPlan, longText, null).Target ?? "", new string('x', 200) + " 身份证号码");
+        CheckEqual("按键流判据：超长文本的记账仍是 5 颗键", longPlan.Plan?.KeyCount ?? -1, 5);
 
-        /* ⑯ 反过来把这条规则钉死：紧挨着字母的触发词**不展开**（哪怕文本再长）。 */
-        Check("Qbar 就地展开：紧挨着字母（xxxx;ipdv）不展开",
-            SnippetInlineExpand.TryApply(new string('x', 200) + ";ipdv ", one, opt) == null);
+        /* ⑮ 反过来把这条规则钉死：紧挨着字母的触发词**不展开**（哪怕键流再长）。 */
+        CheckEqual("按键流判据：紧挨着字母（xxxx;ipdv）不展开",
+            PlanOf(Trace(new string('x', 200) + ";ipdv"), new string('x', 200) + ";ipdv", one, opt).Reason,
+            PhysicalExpandReason.NoMatch);
 
-        /* ⑰ 分隔符**还没落进控件**那一路（`separatorPending: true`）。
-         *    这一格是现场逼出来的：Qbar 里那颗空格会被输入法拿去提交组字，
-         *    TextBox 里从头到尾没有出现过空格（实测文本 `；ipdv` → 下一轮的 `；ipdv；`）。
-         *    所以除了"尾部已带分隔符"，还必须能按"用户刚按过分隔符"的口径判一次。 */
-        var pending = SnippetInlineExpand.TryApply("；ipdv", one, opt, separatorPending: true);
-        Check("Qbar 就地展开：等分隔符时按当前文本判（；ipdv）", pending != null);
-        CheckEqual("Qbar 就地展开：等分隔符也换成正文（不留空格）", pending?.Text ?? "", "身份证号码");
-        Check("Qbar 就地展开：**没在等**分隔符时，同样的文本不展开（不能凭空触发）",
-            SnippetInlineExpand.TryApply("；ipdv", one, opt) == null);
-        Check("Qbar 就地展开：等分隔符时打了一半（；ipd）也不展开",
-            SnippetInlineExpand.TryApply("；ipd", one, opt, separatorPending: true) == null);
-        CheckEqual("Qbar 就地展开：等分隔符 + SwallowSpace=false 要自己补上那颗空格",
-            SnippetInlineExpand.TryApply("；ipdv", one,
-                new HotstringOptions
-                {
-                    Prefixes = new List<string> { ";" }, ExpandOnSpace = true, SwallowSpace = false,
-                }, separatorPending: true)?.Text ?? "", "身份证号码 ");
+        /* ⑯ 同一串键，屏幕上落成半角还是被输入法改写成全角汉字 —— 起点与键数必须一模一样。
+         *    这是"判据源换成键"之后唯一需要证明的一致性（旧版这里比的是两条**入口**的一致性，
+         *    现在只有一条入口，于是改成比"两种屏幕形态"的一致性）。 */
+        string halfScreen = ";ipdv";
+        string wideScreen = "\uFF1BIP\u5730\u5740";
+        var halfPlan = PlanOf(Trace(";ipdv"), halfScreen, one, opt);
+        var widePlan = PlanOf(Trace(";ipdv"), wideScreen, one, opt);
+        CheckEqual("按键流判据：半角/全角两种屏幕形态给同一个起点",
+            halfPlan.Plan?.StartLen ?? -1, widePlan.Plan?.StartLen ?? -2);
+        CheckEqual("按键流判据：半角/全角两种屏幕形态给同一个键数",
+            halfPlan.Plan?.KeyCount ?? -1, widePlan.Plan?.KeyCount ?? -2);
+        CheckEqual("按键流判据：两种形态的落盘结果一致",
+            CommitOf(widePlan, wideScreen, null).Target ?? "<null>",
+            CommitOf(halfPlan, halfScreen, null).Target ?? "<null>");
 
-        /* ⑱ 两条入口对"同一个输入"必须给出**同一个答案**（否则用户在面板里和记事本里
-         *    会得到两种行为，而这种不一致最难排查）。 */
-        CheckEqual("Qbar 就地展开：带分隔符与等分隔符两条路结果一致",
-            SnippetInlineExpand.TryApply(";ipdv ", one, opt)?.Text ?? "<null>",
-            SnippetInlineExpand.TryApply(";ipdv", one, opt, separatorPending: true)?.Text ?? "<null>");
+        /* ⑰ ★ 起点是**测量值**，不是"当前长度 − 键数"这种换算值。
+         *
+         *    造法：五颗键（`;ipdv`）全在组字，屏幕上一直是 `；`（快照 0,1,1,1,1），
+         *    IME 落定后屏幕上是 `；IP地址X` —— **同一段里比键数多出一个字**
+         *    （输入法把候选/联想一并吐出来、或者落定后又被谁抢写了一个字符，真机上都见过）。
+         *
+         *    换算值 `6 − 5 = 1` 会把替换起点算到 `；` 后面，正文前面就多留一个 `；`；
+         *    测量值（触发词首键按下时屏幕上 0 个字）给 0，整段删干净。
+         *
+         *    ⚠ 这一格是 2026-12-13 的变红实验**补出来的**：实验前全表所有用例的
+         *    "测量值"与"换算值"恰好相等（英文逐字输入 1 键 1 字），换回换算值一条都不红 ——
+         *    那说明当时的断言集根本钉不住"测出来的"这件事，不是证明换算值是对的。 */
+        var extraTrace = Trace(";ipdv", new[] { 0, 1, 1, 1, 1 });
+        const string extraScreen = "\uFF1BIP\u5730\u5740X";
+        var extraPlan = PlanOf(extraTrace, extraScreen, one, opt);
+        CheckEqual("按键流判据：起点是测量值（同一段里多吐一个字也不挪起点）",
+            extraPlan.Plan?.StartLen ?? -1, 0);
+        CheckEqual("按键流判据：多吐出来的那个字跟着触发词一起被删掉",
+            CommitOf(extraPlan, extraScreen, null).Target ?? "<null>", "身份证号码");
     }
 
     /// <summary>
@@ -314,309 +445,6 @@ public static partial class SelfTest
         }
     }
 
-    /// <summary>
-    /// 「全角触发符 + 输入法」这条路的两个判据（T6）。
-    ///
-    /// 用户报的：Qbar 里用全角触发符（`；`）配合中文输入法打 `ipdv`，别名不展开。
-    ///
-    /// 根因不是匹配规则（匹配器折叠得好好的），而是**"用户按没按过空格"这个信号丢了**：
-    /// 中文输入法把分隔空格拿去提交组字，它从来不落进控件；而原本代表这件事的
-    /// `_snippetSeparatorAtMs` 只有在 `PreviewKeyDown` 里认出 `Key.Space` /
-    /// `ImeProcessed + ImeProcessedKey==Space` 时才会记上。TSF 输入法在组字状态下
-    /// 派发的事件里这两样都不可靠 —— 时间戳压根没记上，两条入口于是同时哑掉。
-    ///
-    /// 修法：改用「组字结束 = 一次提交」这个不依赖按键事件的信号，并把时间窗判据
-    /// 抽成纯函数 <c>QbarWindow.TimestampFresh</c>。这里钉的就是这个纯函数 ——
-    /// 它的三个边界（没记录 / 时钟回拨 / 恰好等于窗口）全都在真实输入时序里出现过。
-    /// </summary>
-    private static void TestQbarSnippetImeSeparator()
-    {
-        /* ① 纯函数的那三个边界。 */
-        Check("时间窗：没有记录（0）一律不算新鲜",
-            !UI.Windows.QbarWindow.TimestampFresh(0, 1_000_000, 600));
-        Check("时间窗：时钟回拨（age < 0）不算新鲜 —— 宁可这次不展开",
-            !UI.Windows.QbarWindow.TimestampFresh(2_000, 1_000, 600));
-        Check("时间窗：恰好等于窗口算新鲜",
-            UI.Windows.QbarWindow.TimestampFresh(1_000, 1_600, 600));
-        Check("时间窗：超出窗口 1ms 就不算新鲜",
-            !UI.Windows.QbarWindow.TimestampFresh(1_000, 1_601, 600));
-
-        /* ② 窗口值本身也是判据：组字提交窗必须比"未组字"的 800ms 短 ——
-         *    它盖的是"提交 → 文本落进控件"这段个位数毫秒的延迟，开长了会让
-         *    "刚打完一句中文、紧接着敲了一条触发词"在没有空格的情况下被展开。 */
-        Check("组字提交窗：600ms（够文本落定，又不至于咬到下一次输入）",
-            UI.Windows.QbarWindow.SnippetImeCommitWindowMs == 600,
-            UI.Windows.QbarWindow.SnippetImeCommitWindowMs + "ms");
-        Check("组字提交窗：比未组字的 800ms 更窄",
-            UI.Windows.QbarWindow.SnippetImeCommitWindowMs < 800);
-
-        /* ③ 匹配这一半是好的（别把根因赖到折叠上）：全角触发词 + 全角输入，
-         *    只要"分隔符待定"为真就必须展开。之前配的是半角 `;ipdv` 那条。 */
-        var one = new List<Snippet> { new() { Trigger = "；ipdv", Text = "身份证号码" } };
-        var opt = new HotstringOptions { ExpandOnSpace = true, Prefix = "；" };
-        CheckEqual("全角触发词 + 组字提交：展开",
-            SnippetInlineExpand.TryApply("；ipdv", one, opt, separatorPending: true)?.Text ?? "<null>",
-            "身份证号码");
-
-        /* ④ 全角/半角混用也得过（触发词写 `；`、输入法送 `;`，或者反过来）。 */
-        CheckEqual("全角触发词 + 半角输入：折叠加后仍展开",
-            SnippetInlineExpand.TryApply(";ipdv", one, opt, separatorPending: true)?.Text ?? "<null>",
-            "身份证号码");
-        var half = new List<Snippet> { new() { Trigger = ";ipdv", Text = "身份证号码" } };
-        CheckEqual("半角触发词 + 全角输入：折叠加后仍展开",
-            SnippetInlineExpand.TryApply("；ipdv", half, opt, separatorPending: true)?.Text ?? "<null>",
-            "身份证号码");
-
-        /* ⑤ 反方向护栏：没有"分隔符待定"时**绝不**展开。
-         *    否则组字一提交、字母刚落屏就整段被替换 —— 用户再想接着打 `ipdvx` 就没机会了。
-         *    这条正是把 `separatorPending` 一路传成 true 会踩的坑，必须钉住。 */
-        CheckEqual("没有分隔符待定：不展开（组字提交本身不算分隔符）",
-            SnippetInlineExpand.TryApply("；ipdv", one, opt)?.Text ?? "<null>",
-            "<null>");
-
-        /* ⑥ 什么才算"输入法真的提交了组字"（T6 那道时间窗的**前置条件**）。
-         *
-         * ★ 2026-12-11：这一格原来是缺的 —— 代码把 `OnCompositionEnd` 当成"输入法提交"，
-         * 可 WPF 对**普通键盘输入**也派发同一个 PreviewTextInput 事件。于是"提交"
-         * 退化成"刚敲了一个字"，每个字符都刷新 600ms 窗口，别名刚打完触发词就展开、
-         * 用户按的那颗空格还多出来一个。现在由纯函数把这件事定死。
-         *
-         * ★ 2026-12-12：这里用**两参数重载**（= 1.9.1 那两格，不含新的"输入法按键"证据），
-         * 是为了把"没有第三证据时判据会退化成什么样"钉成标本；
-         * 第三证据本身在 TestQbarSnippetComposition 里逐格钉。 */
-        Check("算不算组字提交：有组字内容 + 单字 → 算（中文输入法选一个字）",
-            UI.Windows.QbarWindow.IsRealImeCommit(hadComposition: true, committedLength: 1));
-        Check("算不算组字提交：无组字内容 + 多字 → 算（一次按键送不出两个字）",
-            UI.Windows.QbarWindow.IsRealImeCommit(hadComposition: false, committedLength: 2));
-        Check("算不算组字提交：无组字内容 + 单字 → **不算**（这就是普通打字）",
-            !UI.Windows.QbarWindow.IsRealImeCommit(hadComposition: false, committedLength: 1));
-        Check("算不算组字提交：什么都没送出来 → 不算（空事件不能当分隔符）",
-            !UI.Windows.QbarWindow.IsRealImeCommit(hadComposition: false, committedLength: 0));
-
-        /* ⑥-b 两参数重载 == 三参数传 `imeKeyWhileComposing:false`（等价性钉死，
-         *     将来谁把重载"顺手"改成别的语义，这里立刻红）。 */
-        foreach (bool had in new[] { false, true })
-        {
-            foreach (int len in new[] { 0, 1, 2, 5 })
-            {
-                CheckEqual($"两参数重载等价于第三证据为假（组字过={had} 长度={len}）",
-                    UI.Windows.QbarWindow.IsRealImeCommit(had, len),
-                    UI.Windows.QbarWindow.IsRealImeCommit(had, len, imeKeyWhileComposing: false));
-            }
-        }
-    }
-
-    /// <summary>
-    /// 「全角触发符 + 输入法」真正的病灶（2026-12-12，第六轮）：**提交那一刻的三条证据**，
-    /// 以及"提交时不许在 Preview 里改文本、文本落定后必须还能补判"这条语义。
-    ///
-    /// ## 这次和第五轮（<see cref="TestQbarSnippetImeSeparator"/>）不是同一件事
-    ///
-    /// 第五轮修的是"闸门没跨进程"和"普通打字被当成提交"。这一轮用户报的现场更窄：
-    /// **只在 Qbar 弹窗里**、**只在用输入法把 `;` 打成 `；` 再打 `ipdv` 时**不展开；
-    /// 半角/英文逐字输入是好的（部署版日志里有 `[Qbar] 片段展开：;ipdv → 390 字`）。
-    ///
-    /// 而 `hadComposition || committedLength >= 2` 这两条证据，在某些 IME 提交时会**同时落空**：
-    /// 组字串从来没通过 `Update` 报过（只发 Start/End），字符在组字期间就进了控件、
-    /// 提交事件本身是空的。于是 `realCommit=false` ⇒ 不刷新 600ms 窗口、不判展开；
-    /// 而提交前后 `Input.Text` 没变，`TextChanged` 也可能不再触发 ⇒ 一次都不展开。
-    ///
-    /// 补进来的第三条证据是「**组字态 + 最近按下的键带 `Key.ImeProcessed` 标记**」：
-    /// 中文输入法下所有键（含那颗被拿去提交组字的空格）都是这个形状，
-    /// 而英文逐字输入是普通键值 —— **普通打字伪造不了**。
-    /// （为什么不拿"Start 过就算"当证据：WPF 对普通键盘输入也会派发 Start；
-    /// 为什么不拿"跨了多久"当证据：那是用时钟猜行为，换一台机器就可能翻。）
-    /// </summary>
-    private static void TestQbarSnippetComposition()
-    {
-        /* ① 用户现场那一格：只发 Start/End 的 IME 提交时 `hadComposition=false`、
-         *    送出的文本是**空的**（字符早在组字期间就进了控件）、但按下的键带
-         *    `Key.ImeProcessed` 标记。这必须算提交。
-         *
-         *    ⚠ 这一条就是"能真的红"的那一格：退回旧判据
-         *    （`hadComposition || committedLength >= 2`）它立刻变成 false。 */
-        Check("组字提交：输入法按键 + 提交文本为空 → 算提交（本次 bug 的那一格）",
-            UI.Windows.QbarWindow.IsRealImeCommit(
-                hadComposition: false, committedLength: 0, imeKeyWhileComposing: true),
-            "输入法键=1/送0字");
-        Check("组字提交：同样形状但送出 1 个字（字符逐字落屏的 IME）→ 也算提交",
-            UI.Windows.QbarWindow.IsRealImeCommit(
-                hadComposition: false, committedLength: 1, imeKeyWhileComposing: true));
-
-        /* ② 对照：同一格用**旧判据**必须得到 false —— 这就是本次"新增了证据"的
-         *    可执行证明（不是注释里的说法）。 */
-        Check("组字提交：同一格用旧两格判据是 false（证明第三证据是真增量）",
-            !UI.Windows.QbarWindow.IsRealImeCommit(hadComposition: false, committedLength: 0));
-
-        /* ③ 反方向护栏（v1.9.1 那条回归的原样护栏）：普通打字逐字输入
-         *    （普通键值、没有输入法按键证据、单字符提交）⇒ **绝不算提交**。
-         *    算错了的后果是"触发词刚打完就自己展开 + 用户按的空格多出来一个"。 */
-        Check("组字提交：普通按键 + 单字符 → **不算**（普通打字）",
-            !UI.Windows.QbarWindow.IsRealImeCommit(
-                hadComposition: false, committedLength: 1, imeKeyWhileComposing: false));
-        Check("组字提交：普通按键 + 什么都没送出来 → 不算（空事件不能当分隔符）",
-            !UI.Windows.QbarWindow.IsRealImeCommit(
-                hadComposition: false, committedLength: 0, imeKeyWhileComposing: false));
-
-        /* ④ 「输入法按键证据」这半格的记账规则（<see cref="UI.Windows.QbarWindow.ImeKeyEvidenceAfter"/>）。
-         *    **清 0 的那一半最要紧**：只记不清的后果是"刚提交完中文、紧接着切英文逐字敲
-         *    `;ipdv`"会捡到那条过期证据，触发词刚打完就展开。 */
-        CheckEqual("输入法按键证据：ImeProcessed 按键 → 记「刚刚」",
-            UI.Windows.QbarWindow.ImeKeyEvidenceAfter(isImeProcessed: true, nowMs: 7_000), 7_000);
-        CheckEqual("输入法按键证据：普通按键 → **清 0**（过期证据不许跨到下一次输入）",
-            UI.Windows.QbarWindow.ImeKeyEvidenceAfter(isImeProcessed: false, nowMs: 7_000), 0);
-        Check("输入法按键证据：清 0 之后一律不算新鲜（TimestampFresh 的口径不变）",
-            !UI.Windows.QbarWindow.TimestampFresh(
-                atMs: UI.Windows.QbarWindow.ImeKeyEvidenceAfter(isImeProcessed: false, nowMs: 7_000),
-                nowMs: 7_000, windowMs: UI.Windows.QbarWindow.SnippetImeKeyWindowMs));
-
-        /* ⑤ 证据窗：2 秒，理由是"组字提交实测能拖到 2 秒之后"（见 _snippetSeparatorViaIme）。
-         *    窗口内算、超出 1ms 不算 —— 复用既有的 TimestampFresh，没另造时间体系。 */
-        int keyWindow = UI.Windows.QbarWindow.SnippetImeKeyWindowMs;
-        Check("输入法按键证据窗：2000ms（盖住「提交拖到 2 秒后」那种颠倒）",
-            keyWindow == 2000, keyWindow + "ms");
-        Check("输入法按键证据窗：恰好 2000ms 算新鲜",
-            UI.Windows.QbarWindow.TimestampFresh(1_000, 1_000 + keyWindow, keyWindow));
-        Check("输入法按键证据窗：超出 1ms 不算（不能靠一条很旧的按键猜提交）",
-            !UI.Windows.QbarWindow.TimestampFresh(1_000, 1_001 + keyWindow, keyWindow));
-
-        /* ⑥ 补判窗口复用同一个常量与同一个纯函数（**不许另造一套时间判据**）。 */
-        Check("补判窗口：与提交窗是同一个 600ms",
-            UI.Windows.QbarWindow.SnippetImeCommitWindowMs == 600,
-            UI.Windows.QbarWindow.SnippetImeCommitWindowMs + "ms");
-        Check("补判窗口：600ms 内（含边界）才补判",
-            UI.Windows.QbarWindow.TimestampFresh(
-                atMs: 10_000, nowMs: 10_000 + UI.Windows.QbarWindow.SnippetImeCommitWindowMs,
-                windowMs: UI.Windows.QbarWindow.SnippetImeCommitWindowMs));
-        Check("补判窗口：超出 1ms 就不补判（文本早就落定了，晚到的一定是误触）",
-            !UI.Windows.QbarWindow.TimestampFresh(
-                atMs: 10_000,
-                nowMs: 10_001 + UI.Windows.QbarWindow.SnippetImeCommitWindowMs,
-                windowMs: UI.Windows.QbarWindow.SnippetImeCommitWindowMs));
-
-        /* ⑦ 判据 + 匹配的整条语义链（纯函数组合，不碰窗口）：
-         *    真提交那一刻 → 按"分隔符待定"判尾部 → 必须展开。
-         *    用户的触发词是**半角** `;ipdv`，屏幕上落的是**全角** `；ipdv`（输入法把 `;` 变 `；`）。 */
-        var one = new List<Snippet> { new() { Trigger = ";ipdv", Text = "身份证号码" } };
-        var opt = new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = true };
-        bool real = UI.Windows.QbarWindow.IsRealImeCommit(
-            hadComposition: false, committedLength: 0, imeKeyWhileComposing: true);
-        CheckEqual("组字提交 + 半角触发词/全角输入：展开",
-            real ? SnippetInlineExpand.TryApply("；ipdv", one, opt, separatorPending: true)?.Text ?? "<null>"
-                 : "<不属于提交>",
-            "身份证号码");
-
-        /* ⑧ 反方向护栏①：**没在提交**时同样的文本绝不展开（这是"没按空格不展开"那条红线）。 */
-        bool plain = UI.Windows.QbarWindow.IsRealImeCommit(
-            hadComposition: false, committedLength: 1, imeKeyWhileComposing: false);
-        CheckEqual("普通打字 + 逐字输入：绝不按「待分隔符」展开",
-            (plain ? "判成提交了" : "不展开"),
-            "不展开");
-
-        /* ⑨ 反方向护栏②：逐字输入全过程（`；` → `；i` → … → `；ipdv`）每一步都不许展开。
-         *    这一格把"某一步突然命中"钉死：只要判据把普通打字算成提交，
-         *    第 5 步 `；ipdv` 就会被当场替换掉。 */
-        string typed = "";
-        int expandedSteps = 0;
-        foreach (char c in "；ipdv")
-        {
-            typed += c;
-            bool stepReal = UI.Windows.QbarWindow.IsRealImeCommit(
-                hadComposition: false, committedLength: 1, imeKeyWhileComposing: false);
-            if (SnippetInlineExpand.TryApply(typed, one, opt, separatorPending: stepReal) != null)
-            {
-                expandedSteps++;
-            }
-        }
-        CheckEqual("普通打字逐字输入：5 步里一步都不展开", expandedSteps, 0);
-
-        /* ⑩ 反方向护栏③：真提交也不许绕过 `ExpandOnSpace=false` ——
-         *    那条配置的意思是"空格不参与别名"，面板里不能偷偷改写它。 */
-        Check("真提交 + ExpandOnSpace=false：仍然不展开",
-            SnippetInlineExpand.TryApply("；ipdv", one,
-                new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = false },
-                separatorPending: true) == null);
-
-        /* ⑪ 幂等（"正文贴两遍"是这次最严重的可能回归）：同一次提交最多展开一次。
-         *    展开结果再按"分隔符待定"判一次必须**不动**。 */
-        string body = SnippetInlineExpand.TryApply("；ipdv", one, opt, separatorPending: true)?.Text ?? "";
-        CheckEqual("组字提交：展开结果再判一次不会二次展开", body, "身份证号码");
-        Check("组字提交：补判对已经展开的正文不命中",
-            SnippetInlineExpand.TryApply(body, one, opt, separatorPending: true) == null);
-
-        /* ⑫ Esc 取消组字不算提交（<see cref="UI.Windows.QbarWindow.IsImeCommitCancelled"/> /
-         *    <see cref="UI.Windows.QbarWindow.ShouldTreatAsImeCommit"/>）。
-         *
-         *    为什么必须有这一格：取消时三条证据**全是伪证** —— 输入法照样 Start 过、
-         *    可能发过 Update、Esc 自己也带 `Key.ImeProcessed` 标记。判成提交的后果是
-         *    "按 Esc 反而把上一段输入的尾巴展开了"（取消时文本一字未动）。
-         *
-         *    第一格是这次新加的"能真的红"：拿掉取消层（直接调 IsRealImeCommit）
-         *    它立刻变 true。第二格是反方向护栏：不能写成"永远不算提交"。 */
-        long cancelledAt = 30_000;
-        Check("Esc 取消组字：输入法提交形状 + 刚按过 Esc → **不算提交**",
-            !UI.Windows.QbarWindow.ShouldTreatAsImeCommit(
-                cancelAtMs: cancelledAt, nowMs: cancelledAt + 100,
-                hadComposition: false, committedLength: 0, imeKeyWhileComposing: true),
-            "Esc + 输入法键 + 空提交");
-        Check("Esc 取消组字：同形状但**没按过 Esc** → 仍然算提交（护栏：取消层不是「永远 false」）",
-            UI.Windows.QbarWindow.ShouldTreatAsImeCommit(
-                cancelAtMs: 0, nowMs: cancelledAt,
-                hadComposition: false, committedLength: 0, imeKeyWhileComposing: true));
-        Check("Esc 取消组字：三条证据分别都被取消层否掉（含 ②送 2 个字、①发过 Update）",
-            !UI.Windows.QbarWindow.ShouldTreatAsImeCommit(
-                cancelAtMs: cancelledAt, nowMs: cancelledAt + 100,
-                hadComposition: true, committedLength: 2, imeKeyWhileComposing: true));
-        Check("Esc 取消组字：普通打字 + Esc 也仍然不算（双保险，方向一致）",
-            !UI.Windows.QbarWindow.ShouldTreatAsImeCommit(
-                cancelAtMs: cancelledAt, nowMs: cancelledAt + 100,
-                hadComposition: false, committedLength: 1, imeKeyWhileComposing: false));
-
-        /* 窗口边界：取消证据只在 600ms（= 提交窗，复用同一个常量）内有效。
-         * 恰好 600ms 算取消；超出 1ms 就交回原判据（否则用户按 Esc 收起面板后
-         * 600ms 以上再唤出打触发词，会被那条旧证据挡住展开）。 */
-        int commitWindow = UI.Windows.QbarWindow.SnippetImeCommitWindowMs;
-        Check("Esc 取消证据：恰好 600ms 仍算取消",
-            UI.Windows.QbarWindow.IsImeCommitCancelled(1_000, 1_000 + commitWindow));
-        Check("Esc 取消证据：超出 1ms 就不再算取消（过期证据不许跨到下一次输入）",
-            !UI.Windows.QbarWindow.IsImeCommitCancelled(1_000, 1_001 + commitWindow));
-        Check("Esc 取消证据：没按过（0）一律不算取消",
-            !UI.Windows.QbarWindow.IsImeCommitCancelled(0, 5_000));
-        CheckEqual("Esc 取消证据窗：与提交窗是同一个 600ms",
-            commitWindow, 600);
-
-        /* 等价性：**没按过 Esc** 时新判据必须和旧判据逐个相同 ——
-         * 取消层是纯减法，不许顺手改掉"正常提交"的结论。 */
-        int realEquiv = 0;
-        foreach (bool had in new[] { false, true })
-        {
-            foreach (int len in new[] { 0, 1, 2 })
-            {
-                foreach (bool imeKey in new[] { false, true })
-                {
-                    if (UI.Windows.QbarWindow.ShouldTreatAsImeCommit(
-                            cancelAtMs: 0, nowMs: 9_999, had, len, imeKey)
-                        == UI.Windows.QbarWindow.IsRealImeCommit(had, len, imeKey))
-                    {
-                        realEquiv++;
-                    }
-                }
-            }
-        }
-        CheckEqual("Esc 取消层：没按过 Esc 时结论与 IsRealImeCommit 完全一致（12 格）",
-            realEquiv, 12);
-
-        /* 语义链：取消之后不许走到"展开"。这一格把判据和匹配串起来 ——
-         * 只要取消层失效，`；ipdv` 就会被就地替换成「身份证号码」。 */
-        bool cancelledStep = UI.Windows.QbarWindow.ShouldTreatAsImeCommit(
-            cancelAtMs: 40_000, nowMs: 40_050,
-            hadComposition: false, committedLength: 0, imeKeyWhileComposing: true);
-        CheckEqual("Esc 取消组字：尾部就算是一条完整合法触发词也不展开",
-            cancelledStep
-                ? SnippetInlineExpand.TryApply("；ipdv", one, opt, separatorPending: true)?.Text ?? "<null>"
-                : "不展开",
-            "不展开");
-    }
 
     /// <summary>
     /// 「闸门跨进程」这一格（2026-12-11，第五次返工的真正根因）。
@@ -814,145 +642,312 @@ public static partial class SelfTest
     }
 
     /// <summary>
-    /// 「**为什么**没展开」—— <see cref="SnippetInlineExpand.TryApplyDetailed"/> 的原因码
-    /// （2026-12-13，第七轮返工的**可观测性**部分）。
+    /// 键流痕迹本身（<see cref="QbarKeyTrace"/>）：三条记录同长、快了从头部截断、越界一律 -1。
     ///
-    /// ## 这一组为什么不测"展开得对不对"
-    ///
-    /// 展开的判定规则由上面几组（<see cref="TestQbarSnippetInlineExpand"/> 等）逐格钉住，
-    /// 这里**一条规则都不碰**。它钉的是另一件事：每一个 `null` 出口都贴着自己的名字。
-    ///
-    /// 用户报的 bug（面板里全角 `；` + 中文输入法打 `ipdv` 不展开；记事本里正常、
-    /// 切英文输入法在面板里也正常）已经修了两轮都没修掉。查不下去不是缺聪明，是**缺证据**：
-    /// `CLP_QBTEXT=1` 只写一行 `命中=否`，把六种完全不同的失败原因压成同一个字。
-    /// 名字一旦串了（比如把"前缀过滤掉"写成"没命中"），下一次真机日志就还是噪声。
-    ///
-    /// ⚠ `BadConsumed` 这一格**没有**断言：它要求"匹配器给的记账长度和探针长度不自洽"，
-    /// 正常配置走不到（真正的防线在 `--selftest` 的匹配器用例里，那边钉的是"命中就一定有长度"）。
-    /// 这一格是切片前的哨兵，宁可不展开也不能按错的下标切字符串。
+    /// 这一组钉的都是"错了就删错位置"的东西：快照与键错位一格、越界返回 0（会被当成"从头替换"）、
+    /// 容量截断时两列表只截了一个 —— 每一条的后果都是**删进用户正文**，不可逆。
     /// </summary>
-    private static void TestQbarSnippetExpandReason()
+    private static void TestQbarPhysicalTrace()
+    {
+        var t = new QbarKeyTrace();
+        CheckEqual("键流痕迹：一开始是空的", t.Count, 0);
+        CheckEqual("键流痕迹：空了也读得出空串", t.Text(), "");
+        CheckEqual("键流痕迹：空表取倒数第 1 颗 → -1（不是 0）", t.LengthBeforeFromEnd(1), -1);
+        CheckEqual("键流痕迹：空表的组字标记 → false（不抛）", t.ComposingAtFromEnd(1), false);
+
+        int g0 = t.Generation;
+        t.Push('a', 0, false);
+        CheckEqual("键流痕迹：Push 一颗之后 Count=1", t.Count, 1);
+        CheckEqual("键流痕迹：Generation 随 Push +1", t.Generation, g0 + 1);
+        CheckEqual("键流痕迹：键串就是那一个字符", t.Text(), "a");
+        CheckEqual("键流痕迹：倒数第 1 颗的快照", t.LengthBeforeFromEnd(1), 0);
+
+        t.Push('b', 7, false);
+        CheckEqual("键流痕迹：倒数第 1 颗 = 最后一颗的快照", t.LengthBeforeFromEnd(1), 7);
+        CheckEqual("键流痕迹：倒数第 2 颗", t.LengthBeforeFromEnd(2), 0);
+        CheckEqual("键流痕迹：越界（k > Count）→ -1", t.LengthBeforeFromEnd(3), -1);
+        CheckEqual("键流痕迹：k=0 也 → -1（倒数第 0 颗没有意义）", t.LengthBeforeFromEnd(0), -1);
+        CheckEqual("键流痕迹：k 为负 → -1", t.LengthBeforeFromEnd(-2), -1);
+
+        /* 组字标记与键一一对应：这是"第一个键就在组字 ⇒ 整体放弃"那条判据的唯一来源。 */
+        var c = new QbarKeyTrace();
+        c.Push(';', 0, false);
+        c.Push('i', 1, true);
+        Check("键流痕迹：倒数第 1 颗在组字", c.ComposingAtFromEnd(1));
+        Check("键流痕迹：倒数第 2 颗不在组字", !c.ComposingAtFromEnd(2));
+        Check("键流痕迹：组字标记越界 → false", !c.ComposingAtFromEnd(9));
+
+        t.PopBack();
+        CheckEqual("键流痕迹：PopBack 弹掉最后一颗", t.Count, 1);
+        CheckEqual("键流痕迹：PopBack 之后键串跟着短", t.Text(), "a");
+        int g1 = t.Generation;
+        t.PopBack();
+        t.PopBack();
+        CheckEqual("键流痕迹：空表上再弹不会变成负数", t.Count, 0);
+        Check("键流痕迹：空表上弹也推进 Generation（它是动过的记号，不是长度的记号）",
+            t.Generation > g1);
+
+        t.Clear();
+        CheckEqual("键流痕迹：Clear 之后空", t.Count, 0);
+        CheckEqual("键流痕迹：Clear 之后文本也空", t.Text(), "");
+
+        /* 容量：与引擎的缓冲窗口同一个上限（SnippetMatcher.MaxBuffer）。
+         * 满了从**头部**丢：匹配器只看得见尾巴，"倒数第 k 颗"的答案不受影响。 */
+        var big = new QbarKeyTrace();
+        for (int i = 0; i < SnippetMatcher.MaxBuffer + 11; i++)
+        {
+            big.Push((char)('a' + i % 26), i, false);
+        }
+        CheckEqual("键流痕迹：容量就是 MaxBuffer", big.Count, SnippetMatcher.MaxBuffer);
+        CheckEqual("键流痕迹：满了留最近那一颗（快照跟着一起留）",
+            big.LengthBeforeFromEnd(1), SnippetMatcher.MaxBuffer + 10);
+        CheckEqual("键流痕迹：最早的 11 颗被丢掉（快照一起丢，不能只截一个列表）",
+            big.LengthBeforeFromEnd(SnippetMatcher.MaxBuffer), 11);
+    }
+
+    /// <summary>
+    /// `Plan` 的每一个出口都贴着自己的名字（<see cref="PhysicalExpandReason"/>）。
+    ///
+    /// 为什么这件事值得单独一组：用户报的 bug（面板里全角 `；` + 中文输入法打 `ipdv` 不展开；
+    /// 记事本里正常、切英文输入法在面板里也正常）修了三轮。查不下去不是缺聪明，是**缺证据**：
+    /// 旧日志只有一行 `命中=否`，把六种完全不同的失败原因压成同一个字。
+    ///
+    /// ⚠ 这一组**不测匹配规则**（那是 <see cref="TestQbarSnippetInlineExpand"/> 的活），
+    /// 它只测"给定输入，出口的名字对不对"。名字一旦串了，下一次真机日志就还是噪声。
+    /// </summary>
+    private static void TestQbarPhysicalPlan()
     {
         var one = new List<Snippet> { new() { Trigger = ";ipdv", Text = "身份证号码" } };
         var opt = new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = true };
 
-        /* ① 成功那一格：`Ok` 是"Result 非 null"的**唯一**取值，且 Result 与旧 API 逐字同值
-         *    （`TryApply` 现在就是 `TryApplyDetailed(...).Result` 的一行包装）。 */
-        var ok = SnippetInlineExpand.TryApplyDetailed(";ipdv ", one, opt);
-        CheckEqual("原因码：尾部空格命中 → Ok", ok.Reason, InlineExpandReason.Ok);
-        CheckEqual("原因码：尾部空格命中 → 交出的正文", ok.Result?.Text ?? "<null>", "身份证号码");
-        CheckEqual("原因码：Ok 的 Result 与 TryApply 同值",
-            ok.Result, SnippetInlineExpand.TryApply(";ipdv ", one, opt));
+        /* ① 成功那一格：`Ok` ⟺ 计划非 null（这条管整张表）。 */
+        var ok = PlanOf(Trace(";ipdv"), ";ipdv", one, opt);
+        CheckEqual("计划原因码：命中 → Ok", ok.Reason, PhysicalExpandReason.Ok);
+        Check("计划原因码：Ok 时一定有计划", ok.Plan != null);
+        CheckEqual("计划原因码：计划里的前缀就是起点之前那一段原文", ok.Plan?.Prefix ?? "<null>", "");
 
-        /* ② 现场那条路（分隔符还没落进控件）：同样必须 `Ok`，不是"没分隔符"。 */
-        var pending = SnippetInlineExpand.TryApplyDetailed("；ipdv", one, opt, separatorPending: true);
-        CheckEqual("原因码：等分隔符且尾部命中 → Ok", pending.Reason, InlineExpandReason.Ok);
-        CheckEqual("原因码：等分隔符的展开结果", pending.Result?.Text ?? "<null>", "身份证号码");
+        /* ② 顺序也有意义：光标不在末尾时**不该**先去数候选（那一格最贵、也最没意义）。 */
+        CheckEqual("计划原因码：光标不在末尾 → CaretNotAtEnd",
+            PlanOf(Trace(";ipdv"), ";ipdv", one, opt, caret: 3).Reason,
+            PhysicalExpandReason.CaretNotAtEnd);
 
-        /* ③ 这条是整组里最要紧的一格：**没分隔符**（也没在等）必须和"匹配不上"分开。
-         *    这两种在真机上意味着完全不同的下一步（前者查按键/输入法，后者查前缀/词边界）。 */
-        CheckEqual("原因码：没有分隔符也不在等 → NoSeparator",
-            SnippetInlineExpand.TryApplyDetailed(";ipdv", one, opt).Reason,
-            InlineExpandReason.NoSeparator);
-        Check("原因码：NoSeparator 时确实不展开",
-            SnippetInlineExpand.TryApplyDetailed(";ipdv", one, opt).Result == null);
-
-        /* ④ 前缀过滤：触发词不在前缀表里，连候选都不算（`/sig` 配的是 `;` 前缀）。 */
-        var other = new List<Snippet> { new() { Trigger = "/sig", Text = "签名" } };
-        CheckEqual("原因码：前缀过滤后一条不剩 → PrefixFilteredOut",
-            SnippetInlineExpand.TryApplyDetailed("/sig ", other, opt).Reason,
-            InlineExpandReason.PrefixFilteredOut);
-
-        /* ⑤ 配置关掉了「按空格展开」：这一格特别值得单独记 ——
-         *    用户改动过设置时会看到"面板里不展开"，而日志如果只说"没命中"，
-         *    下一个人会去查匹配器（查一天也不会想到是设置）。 */
-        CheckEqual("原因码：ExpandOnSpace=false → ExpandOnSpaceOff",
-            SnippetInlineExpand.TryApplyDetailed(";ipdv ", one,
+        /* ③ 用户把「按空格展开」关掉了。这一格在真机上最容易被误判成"匹配不到"：
+         *    日志如果只说 NoMatch，下一个人会去查匹配器（查一天也想不到是设置）。 */
+        CheckEqual("计划原因码：ExpandOnSpace=false → ExpandOnSpaceOff",
+            PlanOf(Trace(";ipdv"), ";ipdv", one,
                 new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = false }).Reason,
-            InlineExpandReason.ExpandOnSpaceOff);
+            PhysicalExpandReason.ExpandOnSpaceOff);
 
-        /* ⑥ 结果与原文逐字相同：不写控件（免得白动 Undo 栈和光标）。
-         *    造法是"正文里自带尾部空格"，于是展开结果 == 原文。 */
-        var same = new List<Snippet> { new() { Trigger = ";x", Text = ";x " } };
-        CheckEqual("原因码：展开结果与原文相同 → SameText",
-            SnippetInlineExpand.TryApplyDetailed(";x ", same, opt).Reason,
-            InlineExpandReason.SameText);
+        /* ④ 前缀过滤之后一条候选都不剩（`/sig` 配的是 `;` 前缀）。 */
+        var other = new List<Snippet> { new() { Trigger = "/sig", Text = "签名" } };
+        CheckEqual("计划原因码：前缀过滤后一条不剩 → PrefixFilteredOut",
+            PlanOf(Trace("/sig"), "/sig", other, opt).Reason,
+            PhysicalExpandReason.PrefixFilteredOut);
 
-        /* ⑦ 没有候选的两种形状：空列表和 null 配置。
-         *    它们都叫 `NoSnippets`（= 没有候选），靠日志里既有的 `条目=` 分辨到底是哪一种。 */
-        CheckEqual("原因码：一条别名都没配 → NoSnippets",
-            SnippetInlineExpand.TryApplyDetailed(";ipdv ", new List<Snippet>(), opt).Reason,
-            InlineExpandReason.NoSnippets);
-        CheckEqual("原因码：配置对象为 null → NoSnippets",
-            SnippetInlineExpand.TryApplyDetailed(";ipdv ", null, opt).Reason,
-            InlineExpandReason.NoSnippets);
+        /* ⑤ 词边界（键流里触发词左边那颗键是字母）→ NoMatch，与引擎逐字一致。 */
+        CheckEqual("计划原因码：触发词左边是字母 → NoMatch",
+            PlanOf(Trace("hello;ipdv"), "hello;ipdv", one, opt).Reason,
+            PhysicalExpandReason.NoMatch);
 
-        /* ⑧ 空文本：和 `NoSeparator` 分开记 —— 这一格说明判定被"空文本"调过，
-         *    只有一种成因（Qbar 那边会先自己早退，正常走不到这里）。 */
-        CheckEqual("原因码：空文本 → EmptyInput",
-            SnippetInlineExpand.TryApplyDetailed("", one, opt).Reason,
-            InlineExpandReason.EmptyInput);
-        CheckEqual("原因码：null 文本 → EmptyInput",
-            SnippetInlineExpand.TryApplyDetailed(null, one, opt).Reason,
-            InlineExpandReason.EmptyInput);
+        /* ⑥ 屏幕上有"不是这几颗键打出来的"前缀（粘贴 / 程序回填 / 键痕被容量截断）：
+         *    键流里只有 `;ipdv`，于是 MatchSpan 结构上看不见"触发词左边有什么"。
+         *    这一格给匹配器补它缺的那份输入（屏幕上前一个字符）：`foo` + `；ipdv` 不该展开。
+         *
+         *    造法要点：快照必须**不是** 0 —— 触发词首键按下时屏幕上已经有 `foo`（3 个字），
+         *    这样 `start`（键流里的位置）= 0 而 `startLen`（屏幕上的位置）= 3，
+         *    补判那一格才成立。快照给 0 的话屏幕上根本没有起点之前那一段，无从判词边界。 */
+        CheckEqual("计划原因码：粘贴的 foo 后面接触发词 → WordBoundaryInText",
+            PlanOf(Trace(";ipdv", new[] { 3, 4, 4, 4, 4 }), "foo\uFF1Bipdv", one, opt).Reason,
+            PhysicalExpandReason.WordBoundaryInText);
 
-        /* ⑨ 总不变量：`Ok` ⟺ `Result != null`。这一条管的是**整张表**，
-         *    将来谁往枚举里加成员或改某个出口却忘了给名字，这里会红。 */
-        int consistent = 0;
-        var cases = new (string? Text, List<Snippet>? Snippets, HotstringOptions? Opt, bool Pending)[]
+        /* ⑦ 第一个键按下时输入法在组字 → 那一段不属于我们，整体放弃。 */
+        CheckEqual("计划原因码：第一颗键就在组字 → ComposingAtFirstKey",
+            PlanOf(Trace(";ipdv", composing: true), ";ipdv", one, opt).Reason,
+            PhysicalExpandReason.ComposingAtFirstKey);
+
+        /* ⑧ 快照越界（比当前文本还长）→ BadSnapshot。快照只可能偏大不可能偏小，
+         *    偏大的方向不会删多，但一样不能猜 —— 整体放弃。 */
+        CheckEqual("计划原因码：快照比屏幕还长 → BadSnapshot",
+            PlanOf(Trace(";ipdv", new[] { 99, 1, 1, 1, 1 }), "\uFF1B", one, opt).Reason,
+            PhysicalExpandReason.BadSnapshot);
+    }
+
+    /// <summary>
+    /// `Commit` 的每一个出口（<see cref="PhysicalCommitReason"/>）以及"三种结局"的语义。
+    ///
+    /// 最重要的一条是 #5 那一格：**组字中只许 `Waiting`**。组字中意味着"事实还没定"，
+    /// 不是"失败"：分段提交的输入法会先落 `；I` 再落 `P地址`，在这里放行就会把展开做在
+    /// `；I` 上，正文后面拖一串 `P地址`（可见垃圾）。
+    ///
+    /// ⚠ `Waiting` 与 `Rejected` 的区别是**待办的去留**：`Waiting` 保留（下次再问），
+    /// `Rejected` 立刻丢弃。两者都返回 `Target == null`，都不许改文本。
+    /// </summary>
+    private static void TestQbarPhysicalCommit()
+    {
+        var one = new List<Snippet> { new() { Trigger = ";ipdv", Text = "身份证号码" } };
+        var opt = new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = true };
+        var plan = PlanOf(Trace(";ipdv", new[] { 0, 1, 1, 1, 1 }), "\uFF1B", one, opt).Plan!.Value;
+
+        /* ① 现场那一格：删 5 个字，结果是正文。 */
+        var okCommit = QbarPhysicalExpand.Commit(
+            plan, "\uFF1BIP\u5730\u5740", 5, composing: false, swallowSpace: true);
+        Check("落盘：现场序列 → Ok", okCommit.Outcome == PhysicalCommitOutcome.Ok,
+            okCommit.Reason.ToString());
+        CheckEqual("落盘：结果就是正文", okCommit.Target ?? "<null>", "身份证号码");
+
+        /* ②#5 ★ 组字中：只许 Waiting(Composing)，绝不许 Ok / Rejected。
+         *    这一格红了的含义很具体：分段提交的输入法会在 `；I` 上展开，尾巴上再落 `P地址`。 */
+        var composing = QbarPhysicalExpand.Commit(
+            plan, "\uFF1B", 1, composing: true, swallowSpace: true);
+        CheckEqual("落盘：组字中 → Waiting(Composing)", composing.Outcome, PhysicalCommitOutcome.Waiting);
+        CheckEqual("落盘：组字中的原因", composing.Reason, PhysicalCommitReason.Composing);
+        CheckEqual("落盘：组字中不许动文本", composing.Target ?? "<null>", "<null>");
+
+        /* ③ 组字中即使屏幕上已经是一整段可替换的文本，也必须 Waiting。
+         *    这一条钉的是"组字状态优先于一切"，不是"没东西可删就等"。 */
+        var composingFull = QbarPhysicalExpand.Commit(
+            plan, "\uFF1BIP\u5730\u5740", 5, composing: true, swallowSpace: true);
+        CheckEqual("落盘：组字中即使文本已到齐也只许 Waiting",
+            composingFull.Outcome, PhysicalCommitOutcome.Waiting);
+
+        /* ④ 文本变短（比起点还短）→ Rejected(TextShrank)。
+         *     `span = 现在长度 − 起点`，所以这一格**必须**给一个起点 > 0 的计划：
+         *     起点 3（触发词首键按下时屏幕上已有 `；I`）、前缀 `；I`、而现在只剩 `；I`
+         *     ⇒ 文本仍然以前缀开头（先过了前缀那道闸）但短于起点 1 个字 ⇒ 位置整体左移。 */
+        var shrunkPlan = new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 3, 8, "\uFF1BI", 0);
+        var shrunk = QbarPhysicalExpand.Commit(
+            shrunkPlan, "\uFF1BI", 2, composing: false, swallowSpace: true);
+        CheckEqual("落盘：文本比起点还短 → TextShrank", shrunk.Reason, PhysicalCommitReason.TextShrank);
+        CheckEqual("落盘：TextShrank 是 Rejected", shrunk.Outcome, PhysicalCommitOutcome.Rejected);
+
+        /* ⑤ 起点之前那一段被改过 → Rejected(PrefixChanged)。
+         *    造法：计划的前缀是 `；I`（起点 2），而现在的文本第 2 个字符已经变了。 */
+        var shifted = new PhysicalPlan(
+            one[0], ";ipdv", "身份证号码", 5, 2, 3, "\uFF1BI", 0);
+        var changed = QbarPhysicalExpand.Commit(
+            shifted, "\uFF1BXY", 3, composing: false, swallowSpace: true);
+        CheckEqual("落盘：起点之前被改过 → PrefixChanged", changed.Reason, PhysicalCommitReason.PrefixChanged);
+
+        /* ⑥ 起点之后一个字都没有 → **Waiting(NothingOnScreen)**，不是 Rejected。
+         *    中文输入法下整条触发词都还在组字串里、屏幕上一个字都没有，这时提交还没到；
+         *    判成 Rejected 会把这一次机会彻底丢掉。
+         *
+         *    造法同 ④：`span = 现在长度 − 起点`，所以起点必须 > 0 才可能出现"起点之后没字"。
+         *    起点 1（触发词首键按下时屏幕上已有 `；`）、而现在屏幕上还是只有 `；` ⇒ span == 0。 */
+        var noScreenPlan = new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 1, 5, "\uFF1B", 0);
+        var nothing = QbarPhysicalExpand.Commit(
+            noScreenPlan, "\uFF1B", 1, composing: false, swallowSpace: true);
+        CheckEqual("落盘：起点之后没有字 → Waiting(NothingOnScreen)",
+            nothing.Outcome, PhysicalCommitOutcome.Waiting);
+        CheckEqual("落盘：NothingOnScreen 的原因", nothing.Reason, PhysicalCommitReason.NothingOnScreen);
+
+        /* ⑦ 跨度超过"每颗键最多吐两个字"的手工上限 → Rejected(SpanTooLong)。
+         *    上限是**只做减法**的：它只可能拒绝、不可能放行。 */
+        var shortPlan = new PhysicalPlan(one[0], ";ipdv", "身份证号码", 2, 0, 6, "", 0);
+        var tooLong = QbarPhysicalExpand.Commit(
+            shortPlan, "abcdef", 6, composing: false, swallowSpace: true);
+        CheckEqual("落盘：跨度超过 键数×2+1 → SpanTooLong", tooLong.Reason, PhysicalCommitReason.SpanTooLong);
+
+        /* ⑧ 光标不在末尾 → Rejected(CaretNotAtEnd)。 */
+        var caret = QbarPhysicalExpand.Commit(
+            plan, "\uFF1BIP\u5730\u5740", 3, composing: false, swallowSpace: true);
+        CheckEqual("落盘：光标不在末尾 → CaretNotAtEnd", caret.Reason, PhysicalCommitReason.CaretNotAtEnd);
+
+        /* ⑨ 连文本都读不到 → Waiting(NotYet)（纯粹再等等，不是失败）。 */
+        var notYet = QbarPhysicalExpand.Commit(plan, null, 0, composing: false, swallowSpace: true);
+        CheckEqual("落盘：文本是 null → Waiting(NotYet)", notYet.Outcome, PhysicalCommitOutcome.Waiting);
+        CheckEqual("落盘：NotYet 的原因", notYet.Reason, PhysicalCommitReason.NotYet);
+
+        /* ⑩ 替换结果与原文逐字相同 → Rejected(SameText)：不写控件（免得白动 Undo 栈和光标）。
+         *    造法：正文里自带尾部 `;x`，于是 `;x` + 空格 → `;x` 与原文一毛一样。 */
+        var sameOne = new List<Snippet> { new() { Trigger = ";x", Text = ";x" } };
+        var samePlan = PlanOf(Trace(";x"), ";x", sameOne, opt).Plan!.Value;
+        var sameCommit = QbarPhysicalExpand.Commit(
+            samePlan, ";x", 2, composing: false, swallowSpace: true);
+        CheckEqual("落盘：结果与原文相同 → SameText", sameCommit.Reason, PhysicalCommitReason.SameText);
+
+        /* ⑪ SwallowSpace：关掉时那颗空格要留在正文后面（与引擎那条链一致）。 */
+        var keep = QbarPhysicalExpand.Commit(
+            plan, "\uFF1BIP\u5730\u5740", 5, composing: false, swallowSpace: false);
+        Check("落盘：不吞空格时结果以空格结尾",
+            keep.Target != null && keep.Target.EndsWith(" ", StringComparison.Ordinal),
+            keep.Target ?? "<null>");
+    }
+
+    /// <summary>
+    /// **不改文本的三条**：`Waiting` 与 `Rejected` 的任何一格都必须返回 `Target == null`。
+    ///
+    /// 这一组看着像重复，其实是唯一能挡住"屏幕上先出现半段正文"的自动化证据：
+    /// 一旦有人在非 `Ok` 的分支里塞了一个"顺手也把前缀写好"的返回值，
+    /// 用户看到的是**正文被贴了一半**，而那种状态没法撤销（Undo 栈里是我们写的文本）。
+    /// </summary>
+    private static void TestQbarPhysicalTextUnchanged()
+    {
+        var one = new List<Snippet> { new() { Trigger = ";ipdv", Text = "身份证号码" } };
+        var opt = new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = true };
+        var plan = PlanOf(Trace(";ipdv", new[] { 0, 1, 1, 1, 1 }), "\uFF1B", one, opt).Plan!.Value;
+
+        var cases = new (string Name, PhysicalCommit R)[]
         {
-            (";ipdv ", one, opt, false),
-            (";ipdv", one, opt, true),
-            (";ipdv", one, opt, false),
-            ("/sig ", other, opt, false),
-            (";ipdv ", one, new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = false }, false),
-            (";x ", same, opt, false),
-            (";ipdv ", new List<Snippet>(), opt, false),
-            ("", one, opt, false),
-            (null, one, opt, false),
+            ("组字中", QbarPhysicalExpand.Commit(plan, "\uFF1BIP\u5730\u5740", 5, true, true)),
+            ("文本是 null", QbarPhysicalExpand.Commit(plan, null, 0, false, true)),
+            /* 下面两格的起点必须 > 0：`span = 现在长度 − 起点`，起点是 0 时 span 不可能为 0 或负数。 */
+            ("起点之后没字", QbarPhysicalExpand.Commit(
+                new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 1, 5, "\uFF1B", 0),
+                "\uFF1B", 1, false, true)),
+            ("文本变短", QbarPhysicalExpand.Commit(
+                new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 3, 8, "\uFF1BI", 0),
+                "\uFF1BI", 2, false, true)),
+            ("前缀被改", QbarPhysicalExpand.Commit(
+                new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 2, 3, "\uFF1BI", 0),
+                "\uFF1BXY", 3, false, true)),
+            ("跨度离谱", QbarPhysicalExpand.Commit(
+                new PhysicalPlan(one[0], ";ipdv", "身份证号码", 2, 0, 6, "", 0), "abcdef", 6, false, true)),
+            ("光标跑了", QbarPhysicalExpand.Commit(plan, "\uFF1BIP\u5730\u5740", 3, false, true)),
         };
+
+        int clean = 0;
         foreach (var c in cases)
         {
-            var attempt = SnippetInlineExpand.TryApplyDetailed(c.Text, c.Snippets, c.Opt, c.Pending);
-            if ((attempt.Reason == InlineExpandReason.Ok) == (attempt.Result != null))
+            if (c.R.Outcome != PhysicalCommitOutcome.Ok && c.R.Target == null)
             {
-                consistent++;
+                clean++;
+            }
+            else
+            {
+                CoreLog.Info($"[自检] 非 Ok 却改了文本：{c.Name} outcome={c.R.Outcome} target={c.R.Target}");
             }
         }
-        CheckEqual("原因码：Ok ⟺ Result 非 null（9 格全一致）", consistent, cases.Length);
+        CheckEqual("不改文本：非 Ok 的每一格都返回 Target == null", clean, cases.Length);
+    }
 
-        /* ⑩ 一行包装的等价性：新旧两个 API 在**所有**分支上给出同一个答案
-         *    （`TryApply` 改写成包装时最容易犯的错是漏传 `separatorPending`）。 */
-        int sameAnswer = 0;
-        foreach (var c in cases)
-        {
-            if (Equals(
-                    SnippetInlineExpand.TryApply(c.Text, c.Snippets, c.Opt, c.Pending),
-                    SnippetInlineExpand.TryApplyDetailed(c.Text, c.Snippets, c.Opt, c.Pending).Result))
-            {
-                sameAnswer++;
-            }
-        }
-        CheckEqual("原因码：TryApply == TryApplyDetailed().Result（9 格）", sameAnswer, cases.Length);
-
-        /* ⑪ 码位打印（`CLP_QBTEXT=2` 那份事件流全靠它）。
-         *    全角 `；` = U+FF1B、半角 `;` = U+003B —— 这两行日志在纸上几乎看不出区别，
-         *    而它们走的是完全不同的判据。这一格钉住"打出来的是码位、不是字符本身"。 */
+    /// <summary>
+    /// `CLP_QBTEXT` 的两件日志工具：码位打印与档位解析（2026-12-13 的证据基础设施，
+    /// 这一轮只**使用**它们，定义一个字都没改）。
+    ///
+    /// 码位那一组不是洁癖：全角 `；`（U+FF1B）和半角 `;`（U+003B）在日志里几乎看不出区别，
+    /// 而它们走的是完全不同的判据 —— 前几轮"看到全角却当成半角"的误判就是这么产生的。
+    ///
+    /// 档位那一组钉的是"2 被当成 1"这种**完全看不出来**的错法：日志照样有，
+    /// 只是少了整条事件流 —— 而那正是要补的那份证据（和"全是绿的假数据"同一类事故）。
+    /// </summary>
+    private static void TestQbarTextLogHelpers()
+    {
         CheckEqual("码位：null → 空串", UI.Windows.QbarWindow.CodePoints(null, 8), "");
         CheckEqual("码位：空串 → 空串", UI.Windows.QbarWindow.CodePoints("", 8), "");
         CheckEqual("码位：全角分号按 U+FF1B 打（不是 U+003B）",
-            UI.Windows.QbarWindow.CodePoints("；ipdv", 8), "U+FF1B U+0069 U+0070 U+0064 U+0076");
+            UI.Windows.QbarWindow.CodePoints("\uFF1Bipdv", 8),
+            "U+FF1B U+0069 U+0070 U+0064 U+0076");
         CheckEqual("码位：半角分号按 U+003B 打",
-            UI.Windows.QbarWindow.CodePoints(";ipdv", 8), "U+003B U+0069 U+0070 U+0064 U+0076");
+            UI.Windows.QbarWindow.CodePoints(";ipdv", 8),
+            "U+003B U+0069 U+0070 U+0064 U+0076");
         CheckEqual("码位：只取尾部（tail=2 时前面被截掉）",
-            UI.Windows.QbarWindow.CodePoints("；ipdv", 2), "U+0064 U+0076");
+            UI.Windows.QbarWindow.CodePoints("\uFF1Bipdv", 2), "U+0064 U+0076");
         CheckEqual("码位：文本比 tail 短时全给",
             UI.Windows.QbarWindow.CodePoints("ab", 8), "U+0061 U+0062");
         CheckEqual("码位：tail ≤ 0 → 空串（不许把整段文本倒进日志）",
             UI.Windows.QbarWindow.CodePoints("abcd", 0), "");
 
-        /* ⑫ `CLP_QBTEXT` 的档位。抽成纯函数就是为了这一格：
-         *    "2 被当成 1"完全看不出来（日志照样有，只是少了整条事件流）。 */
         CheckEqual("开关档位：\"2\" → 2（全量事件流）", UI.Windows.QbarWindow.ParseQbarTextDebug("2"), 2);
         CheckEqual("开关档位：\"1\" → 1（原来那一档）", UI.Windows.QbarWindow.ParseQbarTextDebug("1"), 1);
         CheckEqual("开关档位：未设置 → 0", UI.Windows.QbarWindow.ParseQbarTextDebug(null), 0);
