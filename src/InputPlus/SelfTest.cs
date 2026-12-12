@@ -689,6 +689,10 @@ public static partial class SelfTest
         T(nameof(TestQbarSnippetComposition), TestQbarSnippetComposition);
         /* 2026-12-13：展开的**原因码**（`CLP_QBTEXT=1` 的 `原因=`）—— 只钉可观测性，不钉规则。 */
         T(nameof(TestQbarSnippetExpandReason), TestQbarSnippetExpandReason);
+        /* 2026-12-13：按**物理键流**判触发（`--only=SnippetKeyTrigger`）。
+         * 还没接进 UI —— 先有一块可独立验证的地基，接线单独一刀。 */
+        Section("按键流触发别名");
+        T(nameof(TestSnippetKeyTrigger), TestSnippetKeyTrigger);
         /* 2026-12-11：钩子在宿主进程时，闸门要靠 SNIPSCOPE 命令递过去（真正的根因）。 */
         T(nameof(TestQbarSnippetHostScopeBridge), TestQbarSnippetHostScopeBridge);
 
