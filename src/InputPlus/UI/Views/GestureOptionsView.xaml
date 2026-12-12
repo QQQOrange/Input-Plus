@@ -368,7 +368,11 @@
                                      按上游 GestureLabelView.xaml 的规格设（圆角 16、BlurRadius 8 / Opacity 0.5），
                                      这样预览和真弹出来的框不可能对不上。
                                      尤其**不要加 MinWidth/MinHeight** —— 上游没有最小尺寸，
-                                     框的大小只由 Padding + 文字决定。 -->
+                                     框的大小只由 Padding + 文字决定。
+                                     字色同理：下面两个 TextBlock 的 Foreground="White" 只是**设计期默认值**
+                                     （在 VS 设计器里看到的样子）。运行期由 ApplyLabelLook 末尾的
+                                     `box.Child is TextBlock` 那一支用 LabelTextBrush() 覆盖 ——
+                                     夜间会变成压暗后的白。改这里的 White 不影响实际观感。 -->
                                 <Border x:Name="LabelPreviewNormal" Padding="24,14,24,16">
                                     <TextBlock Text="{loc:T '手势名称'}" Foreground="White" FontSize="24"
                                                FontFamily="{DynamicResource Font.Ui}" HorizontalAlignment="Center"

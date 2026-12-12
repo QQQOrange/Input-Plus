@@ -704,6 +704,95 @@ public static class RenderTools
                 }
             }
 
+            /* v1.9.13：手势名称框的昼夜色 —— 明 / 暗各一张**真实弹框**。
+             *
+             * 为什么不直接用 `ShowLabel` 算出来的位置：它按「光标所在屏的工作区 +
+             * 名称位置百分比」摆，而这里窗口被挪到 -32000 之外、只有 640×320，
+             * ToCanvas 换算之后落点会跑到画布外。所以 ShowLabel 只借它「把字填进去、
+             * 走一次 ApplyLabelStyle」，位置由这里自己摆到正中。
+             *
+             * 出厂底色是纯黑（`#00000030` → 钳成 0x8C 的黑），压暗对它无效 ——
+             * 白天 / 夜里最能看出差别的是**字色**（白 → 约 #C7C7C7）。
+             * 为了把「底色也一起压暗」这件事同样拍出来，另拍两张**临时彩色底**的：
+             * 那只改这一轮进程里的一份 style 对象，**不写 settings.json**。 */
+            if (page == "gestures")
+            {
+                var themeBeforeLabel = Theme.ThemeManager.Current;
+                GestureOverlayWindow? labelWindow = null;
+                try
+                {
+                    var win = new GestureOverlayWindow();
+                    labelWindow = win;
+
+                    var factoryStyle = new InputPlus.Core.Settings.GestureLabelStyle();
+                    var coloredStyle = new InputPlus.Core.Settings.GestureLabelStyle
+                    {
+                        /* ⚠ WG2 的颜色串是 `#RRGGBBAA`（末两位 alpha），不是 WPF 的 `#AARRGGBB`；
+                         * 写成 "#FF3B82F6" 在这里是粉红。出图要的是一眼认得出的蓝。 */
+                        ColorNormal = "#3B82F6FF",
+                        ColorExecuted = "#FF5900FF",
+                        ShowBorder = true,
+                        BorderWidth = 1,
+                    };
+
+                    void LabelShot(Color backdrop,
+                                   InputPlus.Core.Settings.GestureLabelStyle style,
+                                   string text, string file)
+                    {
+                        win.ShowLabel(text, 0, 0);
+
+                        /* 顺序与轨迹那两张同理：先 ShowPassive（建 HWND）再改尺寸，
+                         * 否则拿到的是整块虚拟屏。 */
+                        win.Left = -32000;
+                        win.Top = -32000;
+                        win.ShowPassive();
+                        win.Width = 640;
+                        win.Height = 320;
+
+                        if (win.Content is System.Windows.Controls.Panel panel)
+                            panel.Background = new SolidColorBrush(backdrop);
+
+                        if (win.FindName("LabelBox") is not System.Windows.Controls.Border box) return;
+
+                        /* 调的就是生产那一份（真框与设置页预览共用）—— 出图不是"另画一遍",
+                         * 所以图上看到的夜间色就是用户真会看到的夜间色。 */
+                        GestureOverlayWindow.ApplyLabelLook(box, style, executed: false);
+
+                        win.UpdateLayout();
+                        box.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                        var size = box.DesiredSize;
+                        System.Windows.Controls.Canvas.SetLeft(box, Math.Max(0, (640 - size.Width) / 2));
+                        System.Windows.Controls.Canvas.SetTop(box, Math.Max(0, (320 - size.Height) / 2));
+
+                        Pump(160);
+                        Save(win, Path.Combine(outDir, file));
+                    }
+
+                    Theme.ThemeManager.Apply(Theme.ThemeManager.Mode.Light);
+                    LabelShot(Color.FromRgb(0xF7, 0xF7, 0xF7), factoryStyle,
+                        "返回上一层", "gesture-label-day.png");
+                    LabelShot(Color.FromRgb(0xF7, 0xF7, 0xF7), coloredStyle,
+                        "返回上一层", "gesture-label-color-day.png");
+
+                    Theme.ThemeManager.Apply(Theme.ThemeManager.Mode.Dark);
+                    LabelShot(Color.FromRgb(0x1E, 0x1E, 0x1E), factoryStyle,
+                        "返回上一层", "gesture-label-night.png");
+                    LabelShot(Color.FromRgb(0x1E, 0x1E, 0x1E), coloredStyle,
+                        "返回上一层", "gesture-label-color-night.png");
+                }
+                catch (Exception ex)
+                {
+                    CoreLog.Warn("渲染手势名称框昼夜色失败：" + ex.Message);
+                }
+                finally
+                {
+                    try { Theme.ThemeManager.Apply(themeBeforeLabel); }
+                    catch (Exception ex) { CoreLog.Warn("渲染：还原主题失败：" + ex.Message); }
+                    try { labelWindow?.Close(); } catch (Exception) { }
+                    Pump(120);
+                }
+            }
+
             /* 外观 / 参数 / 开关快捷键都进了右上角齿轮开的「手势设置」窗：
              * 不单拍一张，回归时谁也看不到它长什么样。模态窗，用 Show() 拍完就关。 */
             if (page == "gestures")

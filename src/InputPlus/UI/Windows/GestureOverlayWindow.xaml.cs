@@ -289,13 +289,27 @@ public sealed partial class GestureOverlayWindow : Window
          * 可能很淡（出厂 #00000030），白字在浅色窗口上看不清"。那个问题现在已经在
          * 渲染侧解决了：ApplyLabelLook 把底色 alpha 钳到不低于 #8C（55% 的黑），
          * 白窗口上合成 #737373，白字对它是 4.74:1，本来就达标。留着文字阴影
-         * 只会让 24 号字看着发糊，还多一层软件渲染的 Effect。 */
-        LabelText.Foreground = Brushes.White;
+         * 只会让 24 号字看着发糊，还多一层软件渲染的 Effect。
+         *
+         * ★ v1.9.13：**这一行不再是 `Brushes.White`**，改走 <see cref="LabelTextBrush"/> ——
+         * 夜间名称框要和轨迹"以相同的程度"变暗，字色是唯一能看出差别的地方
+         * （出厂底色是纯黑，压不动）。全仓只此一份字色，别再在别处写死 White。
+         * 顺带：`ApplyLabelLook` 末尾也会给 `box.Child` 刷同一个 Brush（预览走那条），
+         * 这两处必须永远指向同一个方法，不然"真弹出来的框"和"设置页预览"会分叉。 */
+        LabelText.Foreground = LabelTextBrush();
         /* 投影（8 / 0.5 / Direction -90）由 ApplyLabelLook 统一设，预览也吃同一份。 */
     }
 
     /// <summary>名称框圆角：上游 <c>GestureLabelView.xaml</c> 里写死的 <c>CornerRadius="16"</c>。</summary>
     internal const double LabelCornerRadius = 16;
+
+    /// <summary>
+    /// 名称框底色的**不透明度下限**（55% 的黑），理由见 <see cref="ApplyLabelLook"/>。
+    ///
+    /// 提到类级别是 v1.9.13 的事：自检要按"压暗 → 钳位"的**生产顺序**算期望值，
+    /// 常量留在方法里就只能让测试抄一份 0x8C —— 抄的那份迟早和这份不一样。
+    /// </summary>
+    internal const byte LabelMinBackgroundAlpha = 0x8C;
 
     /// <summary>
     /// 名称框的「外观」：底色 / 圆角 / 描边 / 投影 —— 逐项照上游 <c>GestureLabelView.xaml</c>。
@@ -310,9 +324,26 @@ public sealed partial class GestureOverlayWindow : Window
             executed ? style.ColorExecuted : style.ColorNormal,
             executed ? Color.FromRgb(0x59, 0x00, 0xFF) : Color.FromArgb(0x55, 0, 0, 0));
 
+        /* ★ v1.9.13（用户 2026-12-12：「记得手势名称也要一起暗几度，随白夜间模式切换，
+         * 以相同的程度」）：夜间把**用户选的那个日间底色**压暗几个度，再往下走。
+         *
+         * 三条必须守住的东西：
+         *   1) **顺序不能反** —— 先压暗、后钳 alpha。反过来就是"先把淡色抬到 55%，
+         *      再压暗"，用户那颗 `#00000030` 的 19% 淡黑会被抬成实心黑再压，观感全变。
+         *      `Darken` 不动 A，所以钳位照样在它之后生效；
+         *   2) **系数不许另起一份** —— 调单参 `Darken(color)`，轨迹与名称框共用
+         *      `TrailNightColor.DefaultFactor` 这一个常量。"相同的程度"是编译期保证；
+         *   3) **出厂 `#00000030` 压不暗是设计内行为**：它是纯黑（L=0），命中
+         *      `L <= floor` 原样返回。别为它加特判，加了就等于给"纯黑"定义了第二种语义。
+         *
+         * `executed` 那一支（出厂 `#FF5900FF`）走的是同一个 `color` 变量，
+         * 所以"已执行"配色也一起被压 —— 用户要的是"名称框整体暗几度"，不是"平时那档暗"。 */
+        if (ThemeManager.IsDarkNow) color = TrailNightColor.Darken(color);
+
         /* ★ T2：名称框底色的**不透明度下限**。
          *
-         * 名称框里的字是写死的白字（见 ApplyLabelStyle），而配置里的底色可以很淡 ——
+         * 名称框里的字是「白」（见 <see cref="LabelTextBrush"/>：白天纯白、夜间是压暗后的白），
+         * 而配置里的底色可以很淡 ——
          * 出厂 `LabelColorNormal = #00000030` 只有 19% 的黑，压在白窗口上合成出 `#CFCFCF`，
          * 白字对它是 **1.56:1**。配置项是用户可改的，改一次就永久留在 settings.json 里，
          * 所以不能靠换出厂值解决（老配置读不到新默认），必须在渲染侧兜住。
@@ -320,8 +351,14 @@ public sealed partial class GestureOverlayWindow : Window
          * `#8C000000`（55% 的黑）：白窗口上合成 `#737373`，白字 4.74:1。
          * 50% 以下到不了 4.5:1（`#82000000` 只有 4.12）。
          *
+         * ★ v1.9.13 **已知取舍**：夜间字色是压暗后的白（`#C7C7C7`），它压在同一个
+         * `#737373` 上只有 **2.80:1**，低于 WCAG 大字号 3:1。这是"名称框也要一起暗几度"
+         * 这条需求的直接代价，按用户拍板前的默认系数 0.78 保留、不自行调整；
+         * 实测算式与 0.78/0.88 两张对照图见 CHANGELOG v1.9.13「已知取舍」。
+         * **不要**为了凑对比度去给字偷加阴影（v1.7.112 明确删过那一圈黑晕）——
+         * 24 号字加阴影只会糊，那条路已经试过并回滚了。
+         *
          * 只钳 alpha，不动色相：用户把底色改成深蓝、深绿照样生效。 */
-        const byte LabelMinBackgroundAlpha = 0x8C;
         if (color.A < LabelMinBackgroundAlpha)
         {
             color = Color.FromArgb(LabelMinBackgroundAlpha, color.R, color.G, color.B);
@@ -358,7 +395,36 @@ public sealed partial class GestureOverlayWindow : Window
             BlurRadius = 8,
             Opacity = 0.5
         };
+
+        /* ★ v1.9.13：字色也在这里落一次 —— **一处改动、三块屏同时正确**。
+         *
+         * 这个方法有三个调用方，而且它们的 `Border.Child` 都是同一个东西：
+         *   · 运行时覆盖层的 `LabelBox`，子元素是 XAML 里的 `LabelText`（TextBlock）；
+         *   · 「手势设置」页的两个预览 `LabelPreviewNormal` / `LabelPreviewExecuted`
+         *     （GestureOptionsView.xaml.cs 的 UpdateLabelPreview），子元素也是 TextBlock。
+         * 所以在这一个位置给 `Child` 刷字色，真弹出来的框和两档预览不可能对不上；
+         * 各自去设 Foreground 才是"迟早漏一处"的写法（投影就漏改过一次）。
+         *
+         * 子元素不是 TextBlock 时**什么也不做**：`ApplyLabelLook` 的契约只有
+         * "底色 / 圆角 / 描边 / 投影 / 字色"，不该替调用方去建视觉树。 */
+        if (box.Child is TextBlock labelText) labelText.Foreground = LabelTextBrush();
     }
+
+    /// <summary>
+    /// 名称框的字色 —— **全仓唯一一份**（白天纯白、夜间压暗后的白）。
+    ///
+    /// ★ v1.9.13：用户要求名称框随昼夜"以相同的程度"变暗，所以这里调的是
+    /// <see cref="TrailNightColor.Darken(Color)"/> 单参重载 —— 与手势轨迹同一个
+    /// <see cref="TrailNightColor.DefaultFactor"/>。**不许**在这里另写一个系数。
+    ///
+    /// 为什么是方法而不是缓存一个 Brush 字段：主题可以在运行中切换（跟随系统时
+    /// 甚至是系统替你切的），缓存一次就等于"切完主题得重启才生效"。
+    /// 名称框每次出现都会重刷一次，这点分配可以忽略。
+    /// </summary>
+    internal static Brush LabelTextBrush()
+        => ThemeManager.IsDarkNow
+            ? new SolidColorBrush(TrailNightColor.Darken(Colors.White))
+            : Brushes.White;
 
     // ───────────────── 起手 ─────────────────
 

@@ -1076,6 +1076,82 @@ public partial class App : Application
         if (renderIndex >= 0)
         {
 #if !NO_DIAGNOSTICS
+            /* ★ v1.9.13：**`--render` 不许落在用户的真实数据目录上**。
+             *
+             * 为什么必须硬挡而不是"注意一下"：`--render` 走的是完整正常启动路径 ——
+             * 读配置、Normalize、必要时把 `settings.json.bak` 重写一遍，再退出。
+             * 2026-12-12 我用已安装的二进制出图时忘了设 INPUTPLUS_DATA，就真的把
+             * 用户数据目录里的 `settings.json.bak` 重写了一次（settings.json 本身没变，
+             * 但那是运气，不是设计）。出图是**工具行为**，工具误伤用户数据不该靠自觉。
+             *
+             * 判据用**解析后的绝对路径比较**，不是字符串比对：INPUTPLUS_DATA 写相对路径、
+             * 大小写不同、末尾多一个 `\`，字符串比对都会漏；Path.GetFullPath +
+             * TrimEndingDirectorySeparator 之后才是同一个东西。
+             * 另外"根本没设 INPUTPLUS_DATA"也一律拒绝（那是默认落到 exe 旁边，
+             * 或者软件目录不可写时回落到 %LocalAppData%，两种都是用户真实数据）。 */
+            static bool RenderUsesUserDataDir()
+            {
+                string real;
+                try
+                {
+                    real = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppPaths.DataDir));
+                }
+                catch (Exception)
+                {
+                    return true;   /* 路径都解析不了：按最坏情况处理，宁可拒绝出图 */
+                }
+
+                string? exeDir = Path.GetDirectoryName(Environment.ProcessPath ?? "");
+                if (!string.IsNullOrEmpty(exeDir))
+                {
+                    try
+                    {
+                        string beside = Path.TrimEndingDirectorySeparator(
+                            Path.GetFullPath(Path.Combine(exeDir, AppPaths.DataFolderName)));
+                        if (string.Equals(real, beside, StringComparison.OrdinalIgnoreCase)) return true;
+                    }
+                    catch (Exception) { /* 下面那条 DataDirIsRedirected 兜住 */ }
+                }
+
+                /* 没被 INPUTPLUS_DATA / --selftest 重定向 = 用的就是用户那一份。 */
+                return !AppPaths.DataDirIsRedirected;
+            }
+
+            if (RenderUsesUserDataDir())
+            {
+                string message =
+                    "── 离屏渲染已拒绝 ──" + Environment.NewLine +
+                    "--render 会走完整启动路径（读配置、必要时重写 settings.json.bak），" + Environment.NewLine +
+                    "落在真实数据目录上会改动用户数据，所以这里直接退出（EXIT=2）。" + Environment.NewLine +
+                    "请先指一个隔离目录再跑：" + Environment.NewLine +
+                    "    set INPUTPLUS_DATA=%TEMP%\\InputPlus-render" + Environment.NewLine +
+                    "    InputPlus.exe --render <输出目录>" + Environment.NewLine +
+                    "当前数据目录：" + AppPaths.DataDir;
+
+                /* 「打印提示」要三种场景都看得见，所以给三个出口：
+                 *   ① 控制台（从 cmd / bash 启动时）—— WinExe 不一定挂着控制台，
+                 *      而且控制台编码未必对，所以它只是"顺带"；
+                 *   ② 数据目录 logs\render-refused.txt —— 明文，最可靠的一份；
+                 *      （CoreLog 那份是加密的，用户在记事本里 grep 不到中文）
+                 *   ③ 日志一条 Warn —— 给排查的人留时间线。
+                 * 不弹 MessageBox：`--render` 是脚本入口，弹一个模态框会把流水线挂死。 */
+                try { Console.Out.WriteLine(message); } catch (Exception) { }
+
+                try
+                {
+                    string hintPath = CliOutput.ReportPath("render-refused.txt");
+                    string? dir = Path.GetDirectoryName(hintPath);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    File.WriteAllText(hintPath, message + Environment.NewLine + "提示文件：" + hintPath);
+                }
+                catch (Exception) { /* 写不了就只剩日志，不影响"拒绝"这个结论 */ }
+
+                CoreLog.Warn("离屏渲染被拒绝：数据目录是用户的真实目录（" + AppPaths.DataDir +
+                             "），请设置 INPUTPLUS_DATA 指向隔离目录");
+                Environment.Exit(2);
+                return;
+            }
+
             // --render-diag 额外输出输入框布局诊断，用于排查文字被裁切
             RenderTools.DiagnosticsRequested =
                 e.Args.Any(a => a.Equals("--render-diag", StringComparison.OrdinalIgnoreCase));

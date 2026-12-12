@@ -120,8 +120,12 @@ public static partial class SelfTest
                         overlay.ShowLabel("上", 200, 200);
                         Check("名称框：运行时字上也没有 Effect（ApplyLabelStyle 没偷偷加回来）",
                             text.Effect == null, text.Effect?.GetType().Name);
-                        CheckEqual("名称框：运行时字仍是纯白",
-                            (text.Foreground as SolidColorBrush)?.Color ?? default, Colors.White);
+                        /* ★ v1.9.13：这里原来断言"纯白"，现在改成断言"等于 LabelTextBrush()" ——
+                         * 夜间字色是压暗后的白，写死 White 会让这条在暗色机器上红，
+                         * 而真正要守的契约是"运行时字色与那一份唯一实现一致"。 */
+                        CheckEqual("名称框：运行时字色 = LabelTextBrush()（日间纯白 / 夜间压暗）",
+                            (text.Foreground as SolidColorBrush)?.Color ?? default,
+                            (InputPlus.UI.Windows.GestureOverlayWindow.LabelTextBrush() as SolidColorBrush)?.Color ?? default);
                         CheckEqual("名称框：运行时圆角仍是 16（ApplyLabelLook 走的是同一份）",
                             label.CornerRadius.TopLeft, 16.0);
                     }

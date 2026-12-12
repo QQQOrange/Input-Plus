@@ -24,32 +24,53 @@ namespace InputPlus.Core.Gestures;
 /// 为什么单独一个文件而不是塞进 <see cref="Wg2Color"/>：那一层是 WGestures 2 的
 /// 颜色串口径（解析 / 格式化 / 归一化），昼夜变形是我们自己的派生规则，
 /// 两者混在一起以后谁都不敢改其中一个。
+///
+/// ★ v1.9.13：**手势名称框也走这里**。用户 2026-12-12 追发的原话是
+/// 「记得手势名称也要一起暗几度……**以相同的程度**」——"相同的程度"落在代码上
+/// 就是"同一个 <see cref="DefaultFactor"/>、同一个 <see cref="Darken(Color)"/>"，
+/// 不是两处各乘一个 0.78。名称框那边只多一件事：底色压暗之后**仍然**要走
+/// 它自己的 <c>0x8C</c> 不透明度下限（见 GestureOverlayWindow.ApplyLabelLook）。
 /// </summary>
-internal static class TrailNightColor
+public static class TrailNightColor
 {
-    /// <summary>夜间明度系数：L' = L × 0.78（约"暗两度"，同一个色仍然一眼认得出）。</summary>
-    internal const double DefaultFactor = 0.78;
+    /// <summary>
+    /// 夜间明度系数：L' = L × 0.78（约"暗两度"，同一个色仍然一眼认得出）。
+    ///
+    /// ★ v1.9.13：**这是全仓唯一的夜间系数**。手势轨迹与手势名称框都调
+    /// <see cref="Darken(Color)"/> 这一个单参重载，谁也不许再写第二个
+    /// `LabelNightFactor` 之类的常量 —— 用户的要求是名称框与轨迹"以相同的程度"变暗，
+    /// 那必须是编译期保证（同一个常量），不是两处各写 0.78 靠人眼对齐。
+    /// </summary>
+    public const double DefaultFactor = 0.78;
 
     /// <summary>
     /// 夜间明度下限：L 收到 0.18 为止（约 #2E2E2E 的明度）。
     /// 有了它，<c>#FFFFFF</c> 这种极端亮色也不会被压成"看不见"，而纯黑仍然原样。
     /// </summary>
-    internal const double DefaultFloor = 0.18;
+    public const double DefaultFloor = 0.18;
 
     /// <summary>
     /// 渲染入口：日间原样、夜间压暗。**日间这一支必须逐字节等于入参**
     /// （白天一点都不能变），所以白天走的是原值直传，不过 HSL 往返 ——
     /// 往返一次 RGB→HSL→RGB 就会差 ±1，那就是"白天颜色被悄悄改了"。
     /// </summary>
-    internal static Color Resolve(Color day, bool dark) => dark ? Darken(day) : day;
+    public static Color Resolve(Color day, bool dark) => dark ? Darken(day) : day;
+
+    /// <summary>
+    /// 按默认系数压暗 —— 轨迹与名称框共用这一支（"相同的程度"）。
+    ///
+    /// 单独给一个单参重载而不是让调用方写 <c>Darken(c, 0.78)</c>：调用点不该再出现
+    /// 系数这个数字，改系数时才只有 <see cref="DefaultFactor"/> 一处要动。
+    /// </summary>
+    public static Color Darken(Color day) => Darken(day, DefaultFactor, DefaultFloor);
 
     /// <summary>
     /// 把 <paramref name="day"/> 压暗：转 HSL、只压 L、H/S/A 原样带回。
     /// </summary>
     /// <param name="day">日间色（用户的配置色）。</param>
-    /// <param name="factor">明度系数，默认 <see cref="DefaultFactor"/>。</param>
+    /// <param name="factor">明度系数，默认 <see cref="DefaultFactor"/>。≥1 等于不变。</param>
     /// <param name="floor">明度下限，默认 <see cref="DefaultFloor"/>。</param>
-    internal static Color Darken(Color day, double factor = DefaultFactor, double floor = DefaultFloor)
+    public static Color Darken(Color day, double factor, double floor = DefaultFloor)
     {
         /* 非有限值（NaN / ±∞）原样退回。不退回的话 HSL 会一路算成 NaN，
          * 最后被 ToByte 的 Clamp 截成 0 —— 整条轨迹变纯黑，比"没压暗"糟得多。
@@ -61,6 +82,11 @@ internal static class TrailNightColor
          * 这两行是"参数写歪了也不出怪色"的兜底，不是给正常路径用的。 */
         factor = Math.Clamp(factor, 0.0, 1.0);
         floor = Math.Clamp(floor, 0.0, 1.0);
+
+        /* 系数收到 1 就是"不压暗"。原样返回而不是继续往下走一次 HSL 往返 ——
+         * 往返一次就差 ±1，"设成不变却变了 1 个色阶"是最难查的那种偏差。
+         * 0.88 / 0.78 这类真实系数不会命中这一支。 */
+        if (factor >= 1.0) return day;
 
         /* 全透明 = 屏幕上什么都没有。原样退回：动 RGB 也看不见，
          * 反而会让人以为"夜里配色变了"。出厂「未识别」色就是靠 alpha 说话的。 */

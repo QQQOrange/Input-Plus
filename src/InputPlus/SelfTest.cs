@@ -494,6 +494,8 @@ public static partial class SelfTest
         T(nameof(TestDragTimeout), TestDragTimeout);
         T(nameof(TestWg2Layer), TestWg2Layer);
         T(nameof(TestTrailNightColor), TestTrailNightColor);
+        /* v1.9.13：名称框跟着轨迹一起压暗（"以相同的程度" = 同一个 DefaultFactor）。 */
+        T(nameof(TestGestureLabelNight), TestGestureLabelNight);
         T(nameof(TestWg2Plus), TestWg2Plus);
         T(nameof(TestGestureListOrder), TestGestureListOrder);
         /* 后台线程改手势列表 + 钩子线程预判：遍历活集合会抛"集合已修改"（2026-12-03）。 */

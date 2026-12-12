@@ -123,6 +123,94 @@ public static partial class SelfTest
         Check("夜间色：下限高于当前明度时不提亮",
             TrailNightColor.Darken(deep, TrailNightColor.DefaultFactor, 0.90) == deep);
 
+        /* ---- ★ v1.9.13：API 形状与"8bit 幂等" ----
+         * 名称框接入之后，这一层不再只服务轨迹：它必须是一个**确定**的纯函数 ——
+         * 同一个输入调两次得到逐字节相同的结果，HSL 往返在 8bit 上不漂移。
+         * 否则名称框每次出现都换一个灰度，用户看到的就是"字色在闪"。 */
+
+        /* 纯黑：L=0 命中下限，原样（"夜间 = 更暗"的反面不是"夜间 = 更亮"）。 */
+        Check("夜间色：Darken(纯黑) 原样返回",
+            TrailNightColor.Darken(Colors.Black) == Colors.Black);
+
+        /* 深色 `#101010`（L≈0.0627）也在下限以下 —— 原样，绝不许提亮。 */
+        var veryDeep = Color.FromArgb(255, 0x10, 0x10, 0x10);
+        Check("夜间色：Darken(#101010) 原样返回（L 在下限以下）",
+            TrailNightColor.Darken(veryDeep) == veryDeep,
+            $"L={TrailNightColor.ToHsl(veryDeep).L:F4}");
+
+        /* 白：L 恰好落在 0.78（255×0.78 = 198.9 → 199 = 0xC7），H/S 仍是 0。
+         * 断言写成"≈255×系数 ±2"，不写死 "#C7C7C7" —— 系数一改这条要跟着成立。 */
+        Check("夜间色：Darken(#FFFFFF) 的 L == 默认系数（±0.005）",
+            Math.Abs(whiteHsl.L - TrailNightColor.DefaultFactor) <= 0.005,
+            $"L={whiteHsl.L:F4}，系数={TrailNightColor.DefaultFactor}");
+        int gray = (int)Math.Round(255.0 * TrailNightColor.DefaultFactor);
+        Check("夜间色：Darken(#FFFFFF) 的 RGB ≈ (199,199,199) ±2（灰阶，色相无意义）",
+            Math.Abs(whiteNight.R - gray) <= 2 &&
+            Math.Abs(whiteNight.G - gray) <= 2 &&
+            Math.Abs(whiteNight.B - gray) <= 2,
+            $"{Wg2Color.Format(whiteNight)}，期望 ≈{gray}");
+
+        /* A 全程不变：从 alpha 0x01 到 0xFF 扫一遍，任一档都不许被改动。
+         * `#00000030`（19%）与名称框的 `#8C` 都靠这一条活着。 */
+        bool alphaKept = true;
+        string alphaDetail = "";
+        for (int a = 0; a <= 255; a += 17)
+        {
+            var c = Color.FromArgb((byte)a, 0x3B, 0x82, 0xF6);
+            var n = TrailNightColor.Darken(c);
+            if (n.A == c.A) continue;
+            alphaKept = false;
+            alphaDetail = $"A {c.A} → {n.A}";
+            break;
+        }
+        Check("夜间色：alpha 全程不变（0x00..0xFF 抽样 16 档）", alphaKept, alphaDetail);
+
+        /* 幂等：同一个输入连调两次必须逐字节相同，且 HSL 往返本身 ≤1/通道。
+         * 前者防"颜色带随机/状态"，后者防"8bit ↔ double 来回一次就抖 1 个色阶" ——
+         * 后者正是 v1.9.12 让日间路径走原值直传的原因。 */
+        bool repeatSame = true;
+        string repeatDetail = "";
+        bool roundTripTight = true;
+        string roundTripDetail = "";
+        for (int r = 0; r <= 255 && repeatSame && roundTripTight; r += 51)
+        {
+            for (int g = 0; g <= 255 && repeatSame && roundTripTight; g += 51)
+            {
+                for (int b = 0; b <= 255 && repeatSame && roundTripTight; b += 51)
+                {
+                    var c = Color.FromArgb(255, (byte)r, (byte)g, (byte)b);
+                    var n1 = TrailNightColor.Darken(c);
+                    var n2 = TrailNightColor.Darken(c);
+                    if (n1.A != n2.A || n1.R != n2.R || n1.G != n2.G || n1.B != n2.B)
+                    {
+                        repeatSame = false;
+                        repeatDetail = $"{Wg2Color.Format(c)}：{Wg2Color.Format(n1)} vs {Wg2Color.Format(n2)}";
+                        continue;
+                    }
+
+                    var (h, s, l) = TrailNightColor.ToHsl(c);
+                    var back = TrailNightColor.FromHsl(h, s, l, c.A);
+                    int dr = Math.Abs(back.R - c.R), dg = Math.Abs(back.G - c.G), db = Math.Abs(back.B - c.B);
+                    if (dr <= 1 && dg <= 1 && db <= 1) continue;
+                    roundTripTight = false;
+                    roundTripDetail = $"{Wg2Color.Format(c)} → {Wg2Color.Format(back)}（ΔR{dr} ΔG{dg} ΔB{db}）";
+                }
+            }
+        }
+        Check("夜间色：同一输入连调两次逐字节相同（确定性）", repeatSame, repeatDetail);
+        Check("夜间色：HSL 往返 8bit 幂等（任一通道误差 ≤1）", roundTripTight, roundTripDetail);
+
+        /* 参数边界：factor≥1 = 不变（原样返回，不做 HSL 往返）；factor≤0 = 收到下限，不炸。 */
+        Check("夜间色：factor=1 原样返回（不做 HSL 往返）",
+            TrailNightColor.Darken(day, 1.0, TrailNightColor.DefaultFloor) == day);
+        var floored = TrailNightColor.Darken(day, 0.0, TrailNightColor.DefaultFloor);
+        var flooredHsl = TrailNightColor.ToHsl(floored);
+        Check("夜间色：factor=0 收在下限上（钳位，不炸）",
+            Math.Abs(flooredHsl.L - TrailNightColor.DefaultFloor) <= 0.005 && floored.A == day.A,
+            $"L={flooredHsl.L:F4}");
+        Check("夜间色：factor 负数被钳到 0（不炸、不反转成提亮）",
+            TrailNightColor.Darken(day, -3.0, TrailNightColor.DefaultFloor) == floored);
+
         /* ---- 出厂「已识别」色：#FF5900FF（橙红）----
          * 夜间还得是暖色：R 仍是最大分量。压暗要是把色相带跑偏了，
          * 用户看到的就是"我设的橙红夜里变紫了"。 */

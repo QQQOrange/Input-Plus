@@ -19,11 +19,24 @@ public static class ThemeManager
     /// "该不该按深色画"的地方都必须问这一行，**不许**直接写
     /// <c>Current == Mode.Dark</c> —— 那会把「跟随系统 + 系统暗色」判成白天。
     ///
-    /// （<see cref="Apply"/> 里那一行 <c>bool dark = …</c> 是同一条判据，
-    /// 两边必须同时改；手势轨迹那边就是被这条坑过的地方。）
+    /// ★ v1.9.13：**<see cref="DarkForTest"/> 优先**。自检要在同一个进程里切明暗，
+    /// 又不能改用户真实的 settings.json（更不能去改注册表），所以先看这个注入点。
+    /// 生产路径上它永远是 null，这一行等价于原来的两段式。
     /// </summary>
     public static bool IsDarkNow =>
-        Current == Mode.Dark || (Current == Mode.System && IsDarkSystem);
+        DarkForTest ?? (Current == Mode.Dark || (Current == Mode.System && IsDarkSystem));
+
+    /// <summary>
+    /// **仅供自检**：临时把"现在是不是深色"钉成 true / false；null = 关掉注入、回到真实判据。
+    ///
+    /// 为什么需要它：v1.9.13 要验"夜间名称框底色 = 压暗后的日间色"。改
+    /// <see cref="Current"/> 不行（跟随时 <c>Current == System</c> 仍由注册表决定，
+    /// 自检跑在谁的机器上结果就不一样）；写注册表更不行（那是改用户系统设置）。
+    /// 所以给一个进程内的临时覆盖，用完必须恢复成 null（自检里一律 try/finally）。
+    ///
+    /// 生产代码**不许**读写它 —— 它上面的 <c>internal</c> 就是在防这件事。
+    /// </summary>
+    internal static bool? DarkForTest { get; set; }
 
     /// <summary>
     /// 监听系统主题变化的计时器。
@@ -52,7 +65,13 @@ public static class ThemeManager
     public static void Apply(Mode mode)
     {
         Current = mode;
-        bool dark = mode == Mode.Dark || (mode == Mode.System && IsDarkSystem);
+        /* ★ v1.9.13：这里**复用** `IsDarkNow`，不再自己写一份同义判断。
+         * 以前是 `mode == Mode.Dark || (mode == Mode.System && IsDarkSystem)`，
+         * 与 IsDarkNow 逐字相同却各存一份 —— 两份同义判断的最后一次改动
+         * 迟早只改一半（v1.9.12 的手势轨迹就是被这条坑的：那会儿还没有
+         * IsDarkNow，各处各写一份，跟随系统那句就漏了）。
+         * 赋值在上面一行，所以读到的已经是新的 Current。 */
+        bool dark = IsDarkNow;
         _lastSystemDark = IsDarkSystem;
         var uri = new Uri(dark ? "Theme/Theme.Dark.xaml" : "Theme/Theme.Light.xaml", UriKind.Relative);
         var dict = new ResourceDictionary { Source = uri };
