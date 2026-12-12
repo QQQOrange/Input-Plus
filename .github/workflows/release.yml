@@ -85,11 +85,13 @@ jobs:
           }
           Get-Content (Join-Path $dir 'SHA256SUMS.txt') | Write-Host
 
-          # Release 正文必须存在：CHANGELOG 没写这一版时兜一句，避免 action 因缺文件失败。
+          # Release 正文必须存在，但这里**不要**兜一句占位话：占位正文会把"这一版没写
+          # 发布说明"静默带进用户的 Release 页面（CI 绿、页面却是废话，没人会发现）。
+          # 宁可让 action 红。release-notes.md 由 tools/release.ps1 从 CHANGELOG.md 抽，
+          # 抽不到只可能是：这一版没写小节，或标题形状脚本认不出来。
           $notes = Join-Path $dir 'release-notes.md'
           if (-not (Test-Path $notes)) {
-            "Input Plus v${{ steps.ver.outputs.version }}`r`n`r`n请见仓库 CHANGELOG.md。" |
-              Set-Content -LiteralPath $notes -Encoding utf8
+            throw "release-notes.md 缺失：CHANGELOG.md 里没有 v${{ steps.ver.outputs.version }} 的小节（或标题形状 tools/release.ps1 抽不出来）。不要用占位正文发版。"
           }
 
       - name: 创建 / 更新 GitHub Release

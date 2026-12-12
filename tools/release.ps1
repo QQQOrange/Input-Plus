@@ -228,7 +228,11 @@ if (Test-Path -LiteralPath $changelog) {
     $lines = [System.IO.File]::ReadAllLines($changelog, [System.Text.Encoding]::UTF8)
     $start = -1
     for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i] -match ('^##\s+v?' + [regex]::Escape($version) + '(\s|—|-|$)')) { $start = $i; break }
+        # 版本号后必须紧跟：空白 / 破折号 / 全角或半角左括号 / 行尾。
+        # ⚠ `$` 必须留在括号**里面**。写成 `(\s|—|-|（|\()|$` 会让 `$` 变成顶层分支，
+        #   于是**任意一行**都匹配：真实 CHANGELOG 上首个命中是第 0 行（页首那段引用），
+        #   抽出来的就是页首说明而不是发布小节 —— 比原来的"抽不到"更难发现。
+        if ($lines[$i] -match ('^##\s+v?' + [regex]::Escape($version) + '(\s|—|-|（|\(|$)')) { $start = $i; break }
     }
     if ($start -ge 0) {
         $end = $lines.Count
@@ -241,7 +245,7 @@ if (Test-Path -LiteralPath $changelog) {
         Write-Host ("发布说明已生成：{0}" -f $notesPath) -ForegroundColor DarkGray
     }
     else {
-        Write-Host ("⚠ CHANGELOG.md 里没有 v{0} 的小节，未生成发布说明" -f $version) -ForegroundColor Yellow
+        Write-Host ("⚠ CHANGELOG.md 里没有 v{0} 的小节，未生成发布说明（期望形状：## v{0} — 描述；版本号后需跟空格 / 破折号 / 全角或半角左括号）" -f $version) -ForegroundColor Yellow
     }
 }
 

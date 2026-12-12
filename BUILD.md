@@ -140,8 +140,11 @@ CI 机器没有真实桌面，个别用例会因环境限制跳过）。
 加密与备份、横条与连续调节。
 
 ```powershell
-dist\InputPlus.exe --selftest
+dist\<版本>\InputPlus.exe --selftest
 ```
+
+> `dist\` 根目录那份 `dist\InputPlus.exe` 是 **1.7.96** 的早期遗留（2026-12-03 22:46，
+> 19,411,493 B），别拿它当当前产物 —— 照它跑自检，测到的是旧版代码。
 
 退出码 0 表示全部通过。自检日志写在数据目录（默认在 exe 同级的
 `InputPlus Data`，不可写时回落 `%LocalAppData%\InputPlus`），
@@ -149,17 +152,32 @@ dist\InputPlus.exe --selftest
 
 ### 部署到本机（发版前必做）
 
-**不要**用 `Stop-Process -Force` 直接覆盖 exe（旧版 `dist\install-*.ps1` 就是这么干的）：
+**不要**用 `Stop-Process -Force` 直接覆盖 exe（早期的安装脚本（从未入库）就是这么干的）：
 强杀会掐断 400ms 防抖保存和自检 `finally` 的写回窗口，2026-11-17 连续丢配置
 就是这条链路，复盘见 `docs\DATA-LOSS-POSTMORTEM-2026-11-17.md`。
 
-```powershell
-# 1) 数据安全回归：必须 PASS 才能发（旧版会 FAIL）
-dist\check-data-loss.ps1 -Exe .\artifacts\InputPlus.exe
+**仓库里唯一的部署脚本是 `tools\install-to-myself.ps1`。** 本文以前写的
+`dist\check-data-loss.ps1` 与 `dist\deploy.ps1` **从来没有进过仓库**
+（`git log -- "dist/*.ps1"` 为空；`dist/` 在 `.gitignore` 里，那两个是当年在本机磁盘上
+手写的，现在已经不在了）—— 照那两个名字做的人只会撞上"文件不存在"。
 
-# 2) 部署：优雅退出 → 数据快照 → 换 exe → 临时目录自检 → 指纹复核 → 失败自动回滚
-dist\deploy.ps1 -Exe .\artifacts\InputPlus.exe
+```powershell
+# 1) 先确认没有实例在跑（含 --hookhost）：脚本会等它退出，等不到就报错
+tasklist | findstr /I inputplus
+
+# 2) 部署：等进程退出 → 备份旧 exe → 覆盖 → 启动新的
+powershell -ExecutionPolicy Bypass -File tools\install-to-myself.ps1 -SourceExe "dist\<版本>\InputPlus.exe"
 ```
+
+> **托盘程序收不到"关窗即退出"**：`taskkill /PID <pid>`（不带 `/F`，等于发 WM_CLOSE）
+> 只会把它收进托盘、进程照旧占着 exe，`install-to-myself.ps1` 的 60 秒等待会一直等不到
+> （2026-12-12 实测）。所以部署前从托盘正常退出；**不要**用 `Stop-Process -Force`
+> （理由见上一条 postmortem）。
+>
+> 省略 `-SourceExe` 时，脚本按 `src\InputPlus\InputPlus.csproj` 的 `<Version>` 推
+> `dist\<版本>\InputPlus.exe`，推断不出来或文件不存在就抛错 —— 它**不会**回落到
+> `dist\InputPlus.exe`（1.7.96 的早期遗留）。脚本还会把"源版本 → 目标版本"并排打出来；
+> 源版本更低（降级）时必须显式加 `-AllowDowngrade`。
 
 > `--selftest` 现在自动使用 `%TEMP%\InputPlus-selftest-<pid>`，
 > 备份目录也跟着数据目录走；即便如此，发版流程里也不要指到用户真实目录。
