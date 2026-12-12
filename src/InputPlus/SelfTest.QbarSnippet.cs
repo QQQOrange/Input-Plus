@@ -379,8 +379,11 @@ public static partial class SelfTest
          * ★ 2026-12-11：这一格原来是缺的 —— 代码把 `OnCompositionEnd` 当成"输入法提交"，
          * 可 WPF 对**普通键盘输入**也派发同一个 PreviewTextInput 事件。于是"提交"
          * 退化成"刚敲了一个字"，每个字符都刷新 600ms 窗口，别名刚打完触发词就展开、
-         * 用户按的那颗空格还多出来一个。现在由纯函数把这件事定死：
-         * 只有"之前真有组字内容"或"一次送出两个字以上"才算提交。 */
+         * 用户按的那颗空格还多出来一个。现在由纯函数把这件事定死。
+         *
+         * ★ 2026-12-12：这里用**两参数重载**（= 1.9.1 那两格，不含新的"输入法按键"证据），
+         * 是为了把"没有第三证据时判据会退化成什么样"钉成标本；
+         * 第三证据本身在 TestQbarSnippetComposition 里逐格钉。 */
         Check("算不算组字提交：有组字内容 + 单字 → 算（中文输入法选一个字）",
             UI.Windows.QbarWindow.IsRealImeCommit(hadComposition: true, committedLength: 1));
         Check("算不算组字提交：无组字内容 + 多字 → 算（一次按键送不出两个字）",
@@ -389,6 +392,230 @@ public static partial class SelfTest
             !UI.Windows.QbarWindow.IsRealImeCommit(hadComposition: false, committedLength: 1));
         Check("算不算组字提交：什么都没送出来 → 不算（空事件不能当分隔符）",
             !UI.Windows.QbarWindow.IsRealImeCommit(hadComposition: false, committedLength: 0));
+
+        /* ⑥-b 两参数重载 == 三参数传 `imeKeyWhileComposing:false`（等价性钉死，
+         *     将来谁把重载"顺手"改成别的语义，这里立刻红）。 */
+        foreach (bool had in new[] { false, true })
+        {
+            foreach (int len in new[] { 0, 1, 2, 5 })
+            {
+                CheckEqual($"两参数重载等价于第三证据为假（组字过={had} 长度={len}）",
+                    UI.Windows.QbarWindow.IsRealImeCommit(had, len),
+                    UI.Windows.QbarWindow.IsRealImeCommit(had, len, imeKeyWhileComposing: false));
+            }
+        }
+    }
+
+    /// <summary>
+    /// 「全角触发符 + 输入法」真正的病灶（2026-12-12，第六轮）：**提交那一刻的三条证据**，
+    /// 以及"提交时不许在 Preview 里改文本、文本落定后必须还能补判"这条语义。
+    ///
+    /// ## 这次和第五轮（<see cref="TestQbarSnippetImeSeparator"/>）不是同一件事
+    ///
+    /// 第五轮修的是"闸门没跨进程"和"普通打字被当成提交"。这一轮用户报的现场更窄：
+    /// **只在 Qbar 弹窗里**、**只在用输入法把 `;` 打成 `；` 再打 `ipdv` 时**不展开；
+    /// 半角/英文逐字输入是好的（部署版日志里有 `[Qbar] 片段展开：;ipdv → 390 字`）。
+    ///
+    /// 而 `hadComposition || committedLength >= 2` 这两条证据，在某些 IME 提交时会**同时落空**：
+    /// 组字串从来没通过 `Update` 报过（只发 Start/End），字符在组字期间就进了控件、
+    /// 提交事件本身是空的。于是 `realCommit=false` ⇒ 不刷新 600ms 窗口、不判展开；
+    /// 而提交前后 `Input.Text` 没变，`TextChanged` 也可能不再触发 ⇒ 一次都不展开。
+    ///
+    /// 补进来的第三条证据是「**组字态 + 最近按下的键带 `Key.ImeProcessed` 标记**」：
+    /// 中文输入法下所有键（含那颗被拿去提交组字的空格）都是这个形状，
+    /// 而英文逐字输入是普通键值 —— **普通打字伪造不了**。
+    /// （为什么不拿"Start 过就算"当证据：WPF 对普通键盘输入也会派发 Start；
+    /// 为什么不拿"跨了多久"当证据：那是用时钟猜行为，换一台机器就可能翻。）
+    /// </summary>
+    private static void TestQbarSnippetComposition()
+    {
+        /* ① 用户现场那一格：只发 Start/End 的 IME 提交时 `hadComposition=false`、
+         *    送出的文本是**空的**（字符早在组字期间就进了控件）、但按下的键带
+         *    `Key.ImeProcessed` 标记。这必须算提交。
+         *
+         *    ⚠ 这一条就是"能真的红"的那一格：退回旧判据
+         *    （`hadComposition || committedLength >= 2`）它立刻变成 false。 */
+        Check("组字提交：输入法按键 + 提交文本为空 → 算提交（本次 bug 的那一格）",
+            UI.Windows.QbarWindow.IsRealImeCommit(
+                hadComposition: false, committedLength: 0, imeKeyWhileComposing: true),
+            "输入法键=1/送0字");
+        Check("组字提交：同样形状但送出 1 个字（字符逐字落屏的 IME）→ 也算提交",
+            UI.Windows.QbarWindow.IsRealImeCommit(
+                hadComposition: false, committedLength: 1, imeKeyWhileComposing: true));
+
+        /* ② 对照：同一格用**旧判据**必须得到 false —— 这就是本次"新增了证据"的
+         *    可执行证明（不是注释里的说法）。 */
+        Check("组字提交：同一格用旧两格判据是 false（证明第三证据是真增量）",
+            !UI.Windows.QbarWindow.IsRealImeCommit(hadComposition: false, committedLength: 0));
+
+        /* ③ 反方向护栏（v1.9.1 那条回归的原样护栏）：普通打字逐字输入
+         *    （普通键值、没有输入法按键证据、单字符提交）⇒ **绝不算提交**。
+         *    算错了的后果是"触发词刚打完就自己展开 + 用户按的空格多出来一个"。 */
+        Check("组字提交：普通按键 + 单字符 → **不算**（普通打字）",
+            !UI.Windows.QbarWindow.IsRealImeCommit(
+                hadComposition: false, committedLength: 1, imeKeyWhileComposing: false));
+        Check("组字提交：普通按键 + 什么都没送出来 → 不算（空事件不能当分隔符）",
+            !UI.Windows.QbarWindow.IsRealImeCommit(
+                hadComposition: false, committedLength: 0, imeKeyWhileComposing: false));
+
+        /* ④ 「输入法按键证据」这半格的记账规则（<see cref="UI.Windows.QbarWindow.ImeKeyEvidenceAfter"/>）。
+         *    **清 0 的那一半最要紧**：只记不清的后果是"刚提交完中文、紧接着切英文逐字敲
+         *    `;ipdv`"会捡到那条过期证据，触发词刚打完就展开。 */
+        CheckEqual("输入法按键证据：ImeProcessed 按键 → 记「刚刚」",
+            UI.Windows.QbarWindow.ImeKeyEvidenceAfter(isImeProcessed: true, nowMs: 7_000), 7_000);
+        CheckEqual("输入法按键证据：普通按键 → **清 0**（过期证据不许跨到下一次输入）",
+            UI.Windows.QbarWindow.ImeKeyEvidenceAfter(isImeProcessed: false, nowMs: 7_000), 0);
+        Check("输入法按键证据：清 0 之后一律不算新鲜（TimestampFresh 的口径不变）",
+            !UI.Windows.QbarWindow.TimestampFresh(
+                atMs: UI.Windows.QbarWindow.ImeKeyEvidenceAfter(isImeProcessed: false, nowMs: 7_000),
+                nowMs: 7_000, windowMs: UI.Windows.QbarWindow.SnippetImeKeyWindowMs));
+
+        /* ⑤ 证据窗：2 秒，理由是"组字提交实测能拖到 2 秒之后"（见 _snippetSeparatorViaIme）。
+         *    窗口内算、超出 1ms 不算 —— 复用既有的 TimestampFresh，没另造时间体系。 */
+        int keyWindow = UI.Windows.QbarWindow.SnippetImeKeyWindowMs;
+        Check("输入法按键证据窗：2000ms（盖住「提交拖到 2 秒后」那种颠倒）",
+            keyWindow == 2000, keyWindow + "ms");
+        Check("输入法按键证据窗：恰好 2000ms 算新鲜",
+            UI.Windows.QbarWindow.TimestampFresh(1_000, 1_000 + keyWindow, keyWindow));
+        Check("输入法按键证据窗：超出 1ms 不算（不能靠一条很旧的按键猜提交）",
+            !UI.Windows.QbarWindow.TimestampFresh(1_000, 1_001 + keyWindow, keyWindow));
+
+        /* ⑥ 补判窗口复用同一个常量与同一个纯函数（**不许另造一套时间判据**）。 */
+        Check("补判窗口：与提交窗是同一个 600ms",
+            UI.Windows.QbarWindow.SnippetImeCommitWindowMs == 600,
+            UI.Windows.QbarWindow.SnippetImeCommitWindowMs + "ms");
+        Check("补判窗口：600ms 内（含边界）才补判",
+            UI.Windows.QbarWindow.TimestampFresh(
+                atMs: 10_000, nowMs: 10_000 + UI.Windows.QbarWindow.SnippetImeCommitWindowMs,
+                windowMs: UI.Windows.QbarWindow.SnippetImeCommitWindowMs));
+        Check("补判窗口：超出 1ms 就不补判（文本早就落定了，晚到的一定是误触）",
+            !UI.Windows.QbarWindow.TimestampFresh(
+                atMs: 10_000,
+                nowMs: 10_001 + UI.Windows.QbarWindow.SnippetImeCommitWindowMs,
+                windowMs: UI.Windows.QbarWindow.SnippetImeCommitWindowMs));
+
+        /* ⑦ 判据 + 匹配的整条语义链（纯函数组合，不碰窗口）：
+         *    真提交那一刻 → 按"分隔符待定"判尾部 → 必须展开。
+         *    用户的触发词是**半角** `;ipdv`，屏幕上落的是**全角** `；ipdv`（输入法把 `;` 变 `；`）。 */
+        var one = new List<Snippet> { new() { Trigger = ";ipdv", Text = "身份证号码" } };
+        var opt = new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = true };
+        bool real = UI.Windows.QbarWindow.IsRealImeCommit(
+            hadComposition: false, committedLength: 0, imeKeyWhileComposing: true);
+        CheckEqual("组字提交 + 半角触发词/全角输入：展开",
+            real ? SnippetInlineExpand.TryApply("；ipdv", one, opt, separatorPending: true)?.Text ?? "<null>"
+                 : "<不属于提交>",
+            "身份证号码");
+
+        /* ⑧ 反方向护栏①：**没在提交**时同样的文本绝不展开（这是"没按空格不展开"那条红线）。 */
+        bool plain = UI.Windows.QbarWindow.IsRealImeCommit(
+            hadComposition: false, committedLength: 1, imeKeyWhileComposing: false);
+        CheckEqual("普通打字 + 逐字输入：绝不按「待分隔符」展开",
+            (plain ? "判成提交了" : "不展开"),
+            "不展开");
+
+        /* ⑨ 反方向护栏②：逐字输入全过程（`；` → `；i` → … → `；ipdv`）每一步都不许展开。
+         *    这一格把"某一步突然命中"钉死：只要判据把普通打字算成提交，
+         *    第 5 步 `；ipdv` 就会被当场替换掉。 */
+        string typed = "";
+        int expandedSteps = 0;
+        foreach (char c in "；ipdv")
+        {
+            typed += c;
+            bool stepReal = UI.Windows.QbarWindow.IsRealImeCommit(
+                hadComposition: false, committedLength: 1, imeKeyWhileComposing: false);
+            if (SnippetInlineExpand.TryApply(typed, one, opt, separatorPending: stepReal) != null)
+            {
+                expandedSteps++;
+            }
+        }
+        CheckEqual("普通打字逐字输入：5 步里一步都不展开", expandedSteps, 0);
+
+        /* ⑩ 反方向护栏③：真提交也不许绕过 `ExpandOnSpace=false` ——
+         *    那条配置的意思是"空格不参与别名"，面板里不能偷偷改写它。 */
+        Check("真提交 + ExpandOnSpace=false：仍然不展开",
+            SnippetInlineExpand.TryApply("；ipdv", one,
+                new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = false },
+                separatorPending: true) == null);
+
+        /* ⑪ 幂等（"正文贴两遍"是这次最严重的可能回归）：同一次提交最多展开一次。
+         *    展开结果再按"分隔符待定"判一次必须**不动**。 */
+        string body = SnippetInlineExpand.TryApply("；ipdv", one, opt, separatorPending: true)?.Text ?? "";
+        CheckEqual("组字提交：展开结果再判一次不会二次展开", body, "身份证号码");
+        Check("组字提交：补判对已经展开的正文不命中",
+            SnippetInlineExpand.TryApply(body, one, opt, separatorPending: true) == null);
+
+        /* ⑫ Esc 取消组字不算提交（<see cref="UI.Windows.QbarWindow.IsImeCommitCancelled"/> /
+         *    <see cref="UI.Windows.QbarWindow.ShouldTreatAsImeCommit"/>）。
+         *
+         *    为什么必须有这一格：取消时三条证据**全是伪证** —— 输入法照样 Start 过、
+         *    可能发过 Update、Esc 自己也带 `Key.ImeProcessed` 标记。判成提交的后果是
+         *    "按 Esc 反而把上一段输入的尾巴展开了"（取消时文本一字未动）。
+         *
+         *    第一格是这次新加的"能真的红"：拿掉取消层（直接调 IsRealImeCommit）
+         *    它立刻变 true。第二格是反方向护栏：不能写成"永远不算提交"。 */
+        long cancelledAt = 30_000;
+        Check("Esc 取消组字：输入法提交形状 + 刚按过 Esc → **不算提交**",
+            !UI.Windows.QbarWindow.ShouldTreatAsImeCommit(
+                cancelAtMs: cancelledAt, nowMs: cancelledAt + 100,
+                hadComposition: false, committedLength: 0, imeKeyWhileComposing: true),
+            "Esc + 输入法键 + 空提交");
+        Check("Esc 取消组字：同形状但**没按过 Esc** → 仍然算提交（护栏：取消层不是「永远 false」）",
+            UI.Windows.QbarWindow.ShouldTreatAsImeCommit(
+                cancelAtMs: 0, nowMs: cancelledAt,
+                hadComposition: false, committedLength: 0, imeKeyWhileComposing: true));
+        Check("Esc 取消组字：三条证据分别都被取消层否掉（含 ②送 2 个字、①发过 Update）",
+            !UI.Windows.QbarWindow.ShouldTreatAsImeCommit(
+                cancelAtMs: cancelledAt, nowMs: cancelledAt + 100,
+                hadComposition: true, committedLength: 2, imeKeyWhileComposing: true));
+        Check("Esc 取消组字：普通打字 + Esc 也仍然不算（双保险，方向一致）",
+            !UI.Windows.QbarWindow.ShouldTreatAsImeCommit(
+                cancelAtMs: cancelledAt, nowMs: cancelledAt + 100,
+                hadComposition: false, committedLength: 1, imeKeyWhileComposing: false));
+
+        /* 窗口边界：取消证据只在 600ms（= 提交窗，复用同一个常量）内有效。
+         * 恰好 600ms 算取消；超出 1ms 就交回原判据（否则用户按 Esc 收起面板后
+         * 600ms 以上再唤出打触发词，会被那条旧证据挡住展开）。 */
+        int commitWindow = UI.Windows.QbarWindow.SnippetImeCommitWindowMs;
+        Check("Esc 取消证据：恰好 600ms 仍算取消",
+            UI.Windows.QbarWindow.IsImeCommitCancelled(1_000, 1_000 + commitWindow));
+        Check("Esc 取消证据：超出 1ms 就不再算取消（过期证据不许跨到下一次输入）",
+            !UI.Windows.QbarWindow.IsImeCommitCancelled(1_000, 1_001 + commitWindow));
+        Check("Esc 取消证据：没按过（0）一律不算取消",
+            !UI.Windows.QbarWindow.IsImeCommitCancelled(0, 5_000));
+        CheckEqual("Esc 取消证据窗：与提交窗是同一个 600ms",
+            commitWindow, 600);
+
+        /* 等价性：**没按过 Esc** 时新判据必须和旧判据逐个相同 ——
+         * 取消层是纯减法，不许顺手改掉"正常提交"的结论。 */
+        int realEquiv = 0;
+        foreach (bool had in new[] { false, true })
+        {
+            foreach (int len in new[] { 0, 1, 2 })
+            {
+                foreach (bool imeKey in new[] { false, true })
+                {
+                    if (UI.Windows.QbarWindow.ShouldTreatAsImeCommit(
+                            cancelAtMs: 0, nowMs: 9_999, had, len, imeKey)
+                        == UI.Windows.QbarWindow.IsRealImeCommit(had, len, imeKey))
+                    {
+                        realEquiv++;
+                    }
+                }
+            }
+        }
+        CheckEqual("Esc 取消层：没按过 Esc 时结论与 IsRealImeCommit 完全一致（12 格）",
+            realEquiv, 12);
+
+        /* 语义链：取消之后不许走到"展开"。这一格把判据和匹配串起来 ——
+         * 只要取消层失效，`；ipdv` 就会被就地替换成「身份证号码」。 */
+        bool cancelledStep = UI.Windows.QbarWindow.ShouldTreatAsImeCommit(
+            cancelAtMs: 40_000, nowMs: 40_050,
+            hadComposition: false, committedLength: 0, imeKeyWhileComposing: true);
+        CheckEqual("Esc 取消组字：尾部就算是一条完整合法触发词也不展开",
+            cancelledStep
+                ? SnippetInlineExpand.TryApply("；ipdv", one, opt, separatorPending: true)?.Text ?? "<null>"
+                : "不展开",
+            "不展开");
     }
 
     /// <summary>

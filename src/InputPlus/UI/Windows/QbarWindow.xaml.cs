@@ -384,21 +384,162 @@ public partial class QbarWindow : Window, IComponentConnector
 	private bool _imeHadComposition;
 
 	/// <summary>
+	/// 这一次组字**开始**的时刻（`Environment.TickCount64` 毫秒，0 = 当前没有在组字）。
+	///
+	/// ★ 2026-12-12 第二版：它**不参与判定**，只用于 `CLP_QBTEXT=1` 的日志（`跨时=Nms`）。
+	/// 真机上"这个 IME 的 Start 到 End 到底隔多久"是判断"某类 TSF 输入法到底发了什么"
+	/// 的直接证据，所以留着；但判据已经交给 <see cref="_imeKeySeenAtMs"/>（普通打字伪造不了），
+	/// 别再把"跨了多久"当成提交证据 —— 那是拿时钟猜行为，换一台机器就可能翻。
+	///
+	/// `OnCompositionStart` 每次都重置，`OnCompositionEnd` 用完清 0，
+	/// 免得下一次没有 Start 的 End 把上一次的旧时刻算成"差了十秒的组字"。
+	/// </summary>
+	private long _imeCompositionStartMs;
+
+	/// <summary>
+	/// "这一次提交还没在文本落定之后再判一次"的时刻（0 = 没有待办）。
+	///
+	/// 为什么光在 `OnCompositionEnd` 里判一次不够：那个回调挂的是
+	/// `TextCompositionManager.AddPreviewTextInputHandler` —— **Preview，冒泡之前**，
+	/// 这一刻 TextBox 可能还没把提交的字符写进 `Input.Text`（正常 IME 提交 `ipdv`
+	/// 时，Preview 里看到的尾部只有那个 `；`）。所以那一次判定**天然会扑空**，
+	/// 而扑空不能等于"这次机会丢了"：必须排一次"文本落定之后再判一次"。
+	///
+	/// 从头到尾**只有补判这一条路**会真的改 `Input.Text`：`OnCompositionEnd` 只记账 + 排队，
+	/// 因为那个回调是 Preview 阶段、控件还在组字态，在那一刻整段改写文本有"提交把字母
+	/// 再插一遍"的风险（真机上没法用 SendInput 复现 ⇒ 验不出来就等于没验）。
+	///
+	/// 补判的三重条件：组字已结束（`!_imeComposing`）+ 仍在
+	/// <see cref="SnippetImeCommitWindowMs"/> 窗口内（复用 <see cref="TimestampFresh"/>）
+	/// + 尾部严格命中一条完整触发词（判定仍交给
+	/// <see cref="SnippetInlineExpand.TryApply"/>，这里不加新规则）。
+	/// 展开**成功**时由 <see cref="TryExpandSnippetInPlace"/> 把这一位清 0 ——
+	/// 同一次提交最多展开一次，绝不允许"补判展开一次、TextChanged 再展开一次"（正文贴两遍）。
+	/// </summary>
+	private long _snippetImePendingRecheckMs;
+
+	/// <summary>
+	/// 已经往 Dispatcher 队列里排了一次补判（同一次提交只排一次，见
+	/// <see cref="ScheduleImeCommitRecheck"/>）。
+	/// </summary>
+	private bool _imeRecheckQueued;
+
+	/// <summary>
+	/// "最近一次按键是输入法接管的那一下"的时刻（`Environment.TickCount64` 毫秒，0 = 没有）。
+	///
+	/// 这是"这到底是不是一次真提交"的**第三条证据来源**（见 <see cref="IsRealImeCommit"/> 的 ③），
+	/// 也是唯一一条**普通打字伪造不了**的：中文输入法接管时，所有键（含那颗被拿去提交组字的
+	/// 空格）在 `PreviewKeyDown` 里都是 `e.Key == Key.ImeProcessed`
+	/// （<see cref="IsSeparatorKey"/> 早就在处理这个分支了）；而英文逐字输入是普通的
+	/// `Key.A` … `Key.OemSemicolon`，永远不带这个标记。
+	///
+	/// ⚠ 两个方向都必须记（<see cref="ImeKeyEvidenceAfter"/>）：
+	///   · 是 ImeProcessed → 记"刚刚"；
+	///   · **不是** ImeProcessed → 立刻清 0。
+	/// 只记不清的后果很具体：用户刚提交完一段中文（证据还在 2 秒窗内），
+	/// 紧接着切英文逐字敲 `;ipdv`，每个字符的 Start 都会看见那条**过期的**证据 ——
+	/// 别名于是在触发词刚打完时就自己展开（v1.9.1 那条回归换个入口重放一遍）。
+	/// </summary>
+	private long _imeKeySeenAtMs;
+
+	/// <summary>
+	/// <see cref="_imeKeySeenAtMs"/> 的时间窗（毫秒）：
+	/// 从"按下那颗被输入法接管的键"到 `OnCompositionEnd` 之间允许有多久。
+	///
+	/// 取 2000ms 的依据是现场实测：组字时空格先到（`PreviewKeyDown` 立刻派发），
+	/// 输入法那边的组字串要等界面线程腾出来才提交，实测能拖到 **2 秒**之后
+	/// （见 <see cref="_snippetSeparatorViaIme"/> 引的那份日志：空格 41.473 时文本还只有 `；`，
+	/// 字母 43.484 才落进控件）。判据本身仍然严格（尾部必须是完整合法触发词），
+	/// 窗口放宽带来的只是"晚一点才生效"，不是"更容易误触发"。
+	/// </summary>
+	internal const int SnippetImeKeyWindowMs = 2000;
+
+	/// <summary>
+	/// 一次按键之后 <see cref="_imeKeySeenAtMs"/> 该变成什么（纯函数，`--selftest` 钉住）。
+	///
+	/// 抽出来的唯一理由：**清 0 的那一半**是防回归的关键，而它最容易在下一次重构里被
+	/// 顺手删掉（"这里只要记时间戳就行了吧"）。自检里"普通按键必须把证据清掉"那一格
+	/// 会当场变红。
+	/// </summary>
+	internal static long ImeKeyEvidenceAfter(bool isImeProcessed, long nowMs)
+		=> isImeProcessed ? nowMs : 0;
+
+	/// <summary>
+	/// 用户按下 Esc 的时刻（`Environment.TickCount64` 毫秒，0 = 这一局还没按过）。
+	///
+	/// 为什么要它：中文输入法里 **Esc 是"取消这次组字"**（候选框收掉、一个字符都不上屏）。
+	/// 而有的 TSF 输入法取消时照样会走一遍 `CompositionEnd`，且 `TextComposition.Text`
+	/// 是空的 —— 那形状和本次要修的 bug（"只发 Start/End、提交文本为空"）**一模一样**，
+	/// 于是 <see cref="IsRealImeCommit"/> 会把它判成真提交：开出 600ms 提交窗、还排一次补判。
+	/// 取消时文本一个字符都没变，补判面对的仍是**上一段**输入留下的尾巴；那条尾巴只要
+	/// 刚好是一条合法触发词，"按 Esc 取消组字"就会变成"没按空格也展开"。
+	///
+	/// 记录点选 <see cref="OnWindowKeyDown"/>（窗口级 `PreviewKeyDown`：最早、最全，
+	/// 而且不会像 <see cref="OnInputKeyDown"/> 那样被几十个早退分支吞掉；
+	/// 组字中的 Esc 也常常被 TSF 直接吃掉、根本冒泡不到 TextBox）。
+	/// 这一位**只做减法**：它只能把一次提交判成"不算提交"，永远造不出一次展开。
+	/// </summary>
+	private long _imeCancelAtMs;
+
+	/// <summary>
+	/// 这一次 `CompositionEnd` 是不是"用户刚按 Esc 取消了组字"（纯函数，`--selftest` 钉住）。
+	///
+	/// 复用 <see cref="TimestampFresh"/> + <see cref="SnippetImeCommitWindowMs"/> 的 600ms 窗：
+	/// Esc 到 End 之间只隔一两次输入派发，600ms 已经宽到盖得住真机时序；再放大的唯一效果
+	/// 是把"下一次真正紧跟着的提交"也误伤掉（那会让别名不展开，比 bug 本身更难查）。
+	/// 时钟回拨（`age &lt; 0`）按"不算取消"处理 —— 与 `TimestampFresh` 的既有口径一致。
+	/// </summary>
+	internal static bool IsImeCommitCancelled(long cancelAtMs, long nowMs)
+		=> TimestampFresh(cancelAtMs, nowMs, SnippetImeCommitWindowMs);
+
+	/// <summary>
+	/// 生产代码真正用的那一格判据：**没被 Esc 取消** 且 <see cref="IsRealImeCommit"/> 成立。
+	///
+	/// 为什么不把 `cancelled` 塞进 `IsRealImeCommit` 的参数表：
+	/// 「这是不是一次真的组字提交」是**形状**判据（三条互相独立的证据），
+	/// 「这次提交是不是被用户撤回了」是一次**外部事件**。混在一个签名里，以后谁都不敢
+	/// 单独动其中一个。包在外层还有个直接好处：自检可以逐条钉住"取消时三条证据全部作废"。
+	/// </summary>
+	internal static bool ShouldTreatAsImeCommit(
+		long cancelAtMs, long nowMs, bool hadComposition, int committedLength, bool imeKeyWhileComposing)
+		=> !IsImeCommitCancelled(cancelAtMs, nowMs)
+		   && IsRealImeCommit(hadComposition, committedLength, imeKeyWhileComposing);
+
+	/// <summary>
 	/// 这一次 TextInput 算不算"输入法真的提交了一次组字"（纯函数，自检逐格钉住）。
 	///
-	/// 判据刻意保守，两条只要一条成立就算：
-	///   · 之前确实有组字内容（`CompositionText` 非空）—— 中文输入法提交汉字/字母串就是这种；
-	///   · 提交出来的文本长度 ≥ 2 —— 一次按键不可能送出两个字，所以只能是输入法提交。
+	/// 判据由**三条互相独立**的证据组成，任一条成立就算提交，且每一条都不能被普通打字伪造：
+	///   ① <paramref name="hadComposition"/>：`OnCompositionUpdate` 确实带来过非空
+	///      CompositionText（中文输入法提交汉字/字母串就是这种，最硬）；
+	///   ② <paramref name="committedLength"/> ≥ 2：一次按键送不出两个字；
+	///   ③ <paramref name="imeKeyWhileComposing"/>：**组字态 + 最近按下的键带
+	///      `Key.ImeProcessed` 标记**（见 <see cref="_imeKeySeenAtMs"/>）。普通打字的所有键
+	///      都是普通键值，永远造不出这条证据。
 	///
-	/// 两条都不成立的（普通键盘输入、单字符提交）就是**普通的打字**，不是分隔符：
-	/// 该让它走 `PreviewKeyDown` 那条"按空格才展开"的正路。
+	/// ★ 2026-12-12（第六轮）：用户报的现场（Qbar 弹窗内、全角 `；` + 中文输入法打 `ipdv`
+	/// 按空格不展开，而半角/英文模式是好的，日志里有 `[Qbar] 片段展开：;ipdv → 390 字`）
+	/// 里，①②**同时落空**：有的 IME 只发 Start/End、不发 Update（组字内容从没报过），
+	/// 提交事件的 `TextComposition.Text` 又是空的（字符早在组字期间就进了控件）。
+	/// 于是 `realCommit=false` ⇒ 既不刷新 600ms 窗口、也不判展开；而提交前后 `Input.Text`
+	/// 字符串没变，`TextChanged` 可能根本不触发 ⇒ 别名一次都不展开。③ 正是为这一格补的。
 	///
-	/// 为什么容忍"单字符提交被当成普通打字"：那种情况下用户接着按空格，
-	/// <see cref="OnInputKeyDown"/> 会当场按 `separatorPending: true` 再判一次，
-	/// 照样能展开 —— 反过来（把普通打字当成提交）会**没法**补救。
+	/// ⚠ 三条里**只有 ③ 允许依赖"最近发生过什么"**，不许把 ③ 换成"Start 过就算"
+	/// （`OnCompositionStart` 对普通键盘输入也会派发；有些环境下连空 Update 都不来，
+	/// 那样每一颗键都会被判成提交 —— 就是 v1.9.1 修掉的那条回归）。
+	/// </summary>
+	internal static bool IsRealImeCommit(
+		bool hadComposition, int committedLength, bool imeKeyWhileComposing)
+		=> hadComposition || committedLength >= 2 || imeKeyWhileComposing;
+
+	/// <summary>
+	/// 老的两参数形状（保留给既有用例，语义 = 1.9.1 的那两格，**不含** ③）。
+	///
+	/// 为什么留着而不是删掉：它是"去掉 ③ 之后判据会退化到什么样"的活标本 ——
+	/// 自检里几条"这条输入无论如何都不算提交"的用例靠它表达得最清楚
+	/// （等价于 `imeKeyWhileComposing: false`）。生产代码只用三参数那个。
 	/// </summary>
 	internal static bool IsRealImeCommit(bool hadComposition, int committedLength)
-		=> hadComposition || committedLength >= 2;
+		=> IsRealImeCommit(hadComposition, committedLength, imeKeyWhileComposing: false);
 
 	/// <summary>
 	/// 一个"事件时刻戳"还在窗口内吗（纯函数，`--selftest` 逐条钉住）。
@@ -3131,6 +3272,16 @@ public partial class QbarWindow : Window, IComponentConnector
 		_imeComposing = false;
 		_pendingQueryAfterComposition = false;
 		_snippetImeCommitAtMs = 0;
+		/* ★ 2026-12-12：组字起始时刻 + "待补判"也必须一起清 ——
+		 * 上一局若在提交那一刻被关掉，排队的那次补判会落到**新一局**上：
+		 * 新局里用户刚打了半截触发词，就会拿上一局的窗口把它展开掉。 */
+		_imeCompositionStartMs = 0;
+		_imeKeySeenAtMs = 0;
+		_snippetImePendingRecheckMs = 0;
+		_imeRecheckQueued = false;
+		/* 上一局按过的 Esc 也一起清：否则关窗那一刻按的 Esc 会把新局第一次
+		 * 组字提交判成"取消"（600ms 内开新局是完全可能的：Esc 收起 → 立刻再唤出）。 */
+		_imeCancelAtMs = 0;
 		/* 同理：上一局留下"还在组字"的记账（见 _imeHadComposition）会让下一局
 		 * 第一个字符就被当成"输入法提交"，于是刚打完触发词就自己展开。 */
 		_imeHadComposition = false;
@@ -3668,6 +3819,22 @@ public partial class QbarWindow : Window, IComponentConnector
 		//IL_0095: Invalid comparison between Unknown and I4
 		//IL_0074: Unknown result type (might be due to invalid IL or missing references)
 		//IL_007b: Invalid comparison between Unknown and I4
+		/* ★ 2026-12-12：Esc = "用户取消了这次组字"的证据，**只记账、不拦、不改任何既有行为**。
+		 *
+		 * 位置：窗口级 `PreviewKeyDown` 的最前面（比下面 Enter / 方向键 / 退格那几个分支都早），
+		 * 而且刻意**不设 `e.Handled`、不 return** —— Esc 在 Qbar 里的既有行为（收起面板、
+		 * 退出拖拽、退出文件菜单）一个字都不动，这里只是抄一份时间戳。
+		 * 消费点只有两个：`OnCompositionEnd`（判这次 End 算不算提交）和
+		 * `RecheckImeCommitExpansion`（Esc 落在 End 之后、补判之前那种时序）。
+		 *
+		 * 两个形状都要认：中文输入法接管时 `e.Key` 是 `Key.ImeProcessed`，真实键在
+		 * `ImeProcessedKey` 里 —— "取消组字"真正走的就是那一条。
+		 */
+		if (e.Key == Key.Escape || (e.Key == Key.ImeProcessed && e.ImeProcessedKey == Key.Escape))
+		{
+			_imeCancelAtMs = Environment.TickCount64;
+		}
+
 		if ((int)e.Key == 13)
 		{
 			if (_appliedFilter != null)
@@ -3745,6 +3912,31 @@ public partial class QbarWindow : Window, IComponentConnector
 		//IL_00f8: Unknown result type (might be due to invalid IL or missing references)
 		//IL_00fb: Unknown result type (might be due to invalid IL or missing references)
 		//IL_0125: Expected I4, but got Unknown
+
+		/* ★ 2026-12-12：记下"这一下按键是不是输入法接管的那一下"。
+		 *
+		 * 位置刻意放在**所有早退之前**：后面几十个分支里任何一个 `e.Handled = true` 都会
+		 * 把这条证据吞掉，而它正是"提交判定"的第三条来源（见 IsRealImeCommit 的 ③）。
+		 *
+		 * 两个方向都要处理（见 ImeKeyEvidenceAfter）：不是 ImeProcessed 的按键必须把证据
+		 * **清 0** —— 否则"刚提交完中文、紧接着切英文逐字敲 ;ipdv"会捡到那条过期证据，
+		 * 触发词刚打完就自动展开（v1.9.1 那条回归换个入口重放）。
+		 */
+		_imeKeySeenAtMs = ImeKeyEvidenceAfter(e.Key == Key.ImeProcessed, Environment.TickCount64);
+
+		/* 顺手把"刚提交过组字"的 600ms 窗口关掉：**普通按键出现 = 文本已经往前走了**。
+		 *
+		 * 不关的后果是一个真实的"没按空格就展开"：用户先用输入法打出一个全角 `；`（对输入法
+		 * 来说那是一次提交，窗口开 600ms），紧接着切英文逐字敲 `ipdv` —— 4 次按键大约
+		 * 300~500ms，最后一颗 `v` 落屏时窗口还没过期，`OnInputChanged` 会按
+		 * `SnippetImeCommitFresh` 把 `；ipdv` 当成"提交时分隔符丢了"直接展开。
+		 *
+		 * 门闩取 "不是 ImeProcessed 且当前不在组字"：输入法自己派发的那些键（含被拿去提交
+		 * 组字的那颗空格）一律不清，因为那一次的提交还没换算成文本。 */
+		if (e.Key != Key.ImeProcessed && !_imeComposing)
+		{
+			_snippetImeCommitAtMs = 0;
+		}
 
 		/* ★ 2026-12-03：空格 = 别名的分隔符，必须在**输入法之后、文本框之前**处理。
 		 *
@@ -4371,8 +4563,12 @@ public partial class QbarWindow : Window, IComponentConnector
 			 * 还是进了也匹配不上（前缀/词边界/正文为空）。这一行能把它们分开。 */
 			if (QbarTextDebugOn)
 			{
-				CoreLog.Info($"[Qbar文本] 文本=[{Escaped(text)}] 待分隔符={(separatorPending ? 1 : 0)} " +
-							 $"组字={_imeComposing} 胶囊={(_chip != null ? 1 : 0)} 只读={(Input.IsReadOnly ? 1 : 0)} " +
+				CoreLog.Info($"[Qbar文本] 文本=[{Escaped(text)}] 文本长度={text.Length} " +
+							 $"待分隔符={(separatorPending ? 1 : 0)} " +
+							 $"组字={_imeComposing} 提交窗={(SnippetImeCommitFresh ? 1 : 0)} " +
+							 $"输入法键={TimestampFresh(_imeKeySeenAtMs, Environment.TickCount64, SnippetImeKeyWindowMs)} " +
+							 $"待补判={(_snippetImePendingRecheckMs == 0 ? 0 : 1)} " +
+							 $"胶囊={(_chip != null ? 1 : 0)} 只读={(Input.IsReadOnly ? 1 : 0)} " +
 							 $"条目={_host.Settings.Global.Snippets?.Count ?? -1} " +
 							 $"命中={(result == null ? "否" : result.Value.Trigger)}");
 			}
@@ -4410,6 +4606,13 @@ public partial class QbarWindow : Window, IComponentConnector
 			/* 记账走引擎那一份（使用次数 + 防抖保存），不在这里另写一套。 */
 			_host.Engine.NoteSnippetUsed(result.Value.Snippet);
 
+			/* ★ 2026-12-12：展开成功 ⇒ 这次提交已经被消费掉了，排队中的"补判"必须作废。
+			 *
+			 * 三个入口（PreviewKeyDown 的空格 / TextChanged / 组字提交的补判）共用这一处：
+			 * 谁先命中谁清账，后到的那个就什么都不做 —— 同一次提交展开两遍
+			 * 意味着**正文被贴两遍**，是这个 bug 最严重的回归，必须由单点保证。 */
+			_snippetImePendingRecheckMs = 0;
+
 			CoreLog.Info($"[Qbar] 片段展开：{result.Value.Trigger} → " +
 						 $"{result.Value.Snippet.Text?.Length ?? 0} 字（就地替换，不走注入）");
 
@@ -4431,6 +4634,14 @@ public partial class QbarWindow : Window, IComponentConnector
 	private void OnCompositionStart(object sender, TextCompositionEventArgs e)
 	{
 		_imeComposing = true;
+		/* 记下起始时刻：`IsRealImeCommit` 的 ④ 要靠"Start → End 跨了多久"把
+		 * "只发 Start/End 的真组字"和"普通打字的那一次按键"分开。 */
+		_imeCompositionStartMs = Environment.TickCount64;
+		if (QbarTextDebugOn)
+		{
+			CoreLog.Info($"[Qbar提交] 组字开始 组字串长度={CompositionLength(e)} " +
+						 $"文本长度={(Input.Text?.Length ?? 0)} 文本=[{Escaped(Input.Text)}]");
+		}
 	}
 
 	private void OnCompositionUpdate(object sender, TextCompositionEventArgs e)
@@ -4443,11 +4654,39 @@ public partial class QbarWindow : Window, IComponentConnector
 			_imeHadComposition = true;
 			_pendingQueryAfterComposition = true;
 		}
+		if (QbarTextDebugOn)
+		{
+			CoreLog.Info($"[Qbar提交] 组字更新 组字串长度={CompositionLength(e)} " +
+						 $"在组字={_imeComposing} 有内容过={_imeHadComposition} " +
+						 $"文本长度={(Input.Text?.Length ?? 0)} 文本=[{Escaped(Input.Text)}]");
+		}
 	}
+
+	/// <summary>
+	/// 组字的一个长度（没有组字就是 0）——日志用，`null` 一律当 0。
+	///
+	/// 单独抽出来只是为了让上面几行 `CLP_QBTEXT=1` 的日志不会因为
+	/// `TextComposition` 可能为 null 而写成两层括号（可读性）。
+	/// </summary>
+	private static int CompositionLength(TextCompositionEventArgs e)
+		=> e.TextComposition?.CompositionText?.Length ?? 0;
 
 	private void OnCompositionEnd(object sender, TextCompositionEventArgs e)
 	{
+		/* ★ 2026-12-12：`wasComposing` / `imeKeyRecent` 都必须在清账**之前**读。
+		 *
+		 * 它们现在是"这到底是不是一次真提交"的证据（见 IsRealImeCommit）：
+		 * `imeKeyRecent` = 最近一次按键（2 秒内）带 `Key.ImeProcessed` 标记。
+		 * 中文输入法下**所有**键都是这个形状（含那颗被拿去提交组字的空格），
+		 * 而英文逐字输入是普通键值 —— 这条证据普通打字伪造不了。
+		 * 旧判据（`hadComposition || 长度 ≥ 2`）在"只发 Start/End、提交文本为空"的
+		 * IME 上会**两格全落空**，那正是用户这次报的场景。 */
+		bool wasComposing = _imeComposing;
+		bool imeKeyRecent = TimestampFresh(_imeKeySeenAtMs, Environment.TickCount64, SnippetImeKeyWindowMs);
+		long startedAtMs = _imeCompositionStartMs;
+		long compositionSpanMs = startedAtMs == 0 ? 0 : Environment.TickCount64 - startedAtMs;
 		_imeComposing = false;
+		_imeCompositionStartMs = 0;
 
 		/* ★ 2026-12-04 晚（T6）：组字结束 = 用户**提交**了这次输入，这是全角触发符那条路
 		 * 唯一不依赖按键事件的信号（见 `_snippetImeCommitAtMs`）。
@@ -4457,16 +4696,47 @@ public partial class QbarWindow : Window, IComponentConnector
 		 * ★ 2026-12-11：但**不能无条件记**。这个回调对普通键盘输入也会触发
 		 * （WPF 的 PreviewTextInput），无条件记就等于"每敲一个字都算提交"，
 		 * 别名于是刚打完触发词就自己展开、用户按的那颗空格还会多出来。
-		 * 现在只认真提交：之前有组字内容，或者一次送出两个以上的字。 */
+		 * 现在只认真提交：见 <see cref="IsRealImeCommit"/> 的①②③。
+		 *
+		 * ★ 2026-12-12：真提交时只记两笔 —— "提交窗"（给 TextChanged 那条路用）
+		 * 和"待补判"（见 `_snippetImePendingRecheckMs`）。**这里绝不改 `Input.Text`**：
+		 * 这个回调挂在 `AddPreviewTextInputHandler` 上，是 Preview 阶段、控件**还在组字态**，
+		 * 在这一刻整段改写文本，紧接着的那次组字提交很可能把 `ipdv` 再插一遍 ——
+		 * 结果是「正文 + ipdv」，比"不展开"更难解释，而且在真机上没法用 SendInput 复现。
+		 * 真正的替换交给补判（`DispatcherPriority.Input`，那时组字已定稿、文本是最终值）。 */
 		bool hadComposition = _imeHadComposition;
 		_imeHadComposition = false;
 		int committedLength = e.TextComposition.Text?.Length ?? 0;
-		bool realCommit = IsRealImeCommit(hadComposition, committedLength);
-		if (realCommit) _snippetImeCommitAtMs = Environment.TickCount64;
-		else if (QbarTextDebugOn)
+		bool imeKeyWhileComposing = wasComposing && imeKeyRecent;
+		/* ★ 2026-12-12（第七轮）：**Esc 取消组字不算提交**。
+		 *
+		 * 取消时三条证据全是伪证：输入法照样 Start 过（甚至发过 Update）、Esc 本身也带
+		 * `Key.ImeProcessed` 标记 —— 于是 `IsRealImeCommit` 会答"是提交"，补齐窗口、
+		 * 排补判。可取消时文本一个字符都没动，补判面对的是**上一段**输入的尾巴，
+		 * 只要那尾巴刚好是合法触发词，就变成"按 Esc 反而展开了"。
+		 *
+		 * 判据取"刚刚按过 Esc"这条**外部事件**，包在纯函数外面一层
+		 * （<see cref="ShouldTreatAsImeCommit"/>）：`IsRealImeCommit` 的签名和三条证据
+		 * 一个字都不动。用掉就清 0 —— 一次 Esc 只作废它当次的那一次提交。 */
+		long nowMs = Environment.TickCount64;
+		long cancelledAtMs = _imeCancelAtMs;
+		bool cancelled = IsImeCommitCancelled(cancelledAtMs, nowMs);
+		if (cancelled) _imeCancelAtMs = 0;
+		bool realCommit = ShouldTreatAsImeCommit(
+			cancelledAtMs, nowMs, hadComposition, committedLength, imeKeyWhileComposing);
+		if (realCommit) _snippetImeCommitAtMs = nowMs;
+
+		if (QbarTextDebugOn)
 		{
-			CoreLog.Info($"[Qbar提交] 不算输入法提交（组字过={hadComposition} 长度={committedLength}）：" +
-			             $"按普通打字处理，等空格再展开 文本=[{Escaped(Input.Text)}]");
+			/* 一行把三条证据 + 控件现状摊开：用户跑一次 `CLP_QBTEXT=1` 就能把
+			 * "组字串长度 / 有内容过 / 在组字 / 输入法按键证据 / 跨时 / 送出的长度 /
+			 * 取消 / 算不算提交" 一次给全（这正是本次 bug 缺少的那份证据）。 */
+			CoreLog.Info($"[Qbar提交] 组字结束 组字串长度={CompositionLength(e)} " +
+						 $"送出长度={committedLength} 在组字={wasComposing} " +
+						 $"有内容过={hadComposition} 输入法键={imeKeyRecent} " +
+						 $"取消={(cancelled ? 1 : 0)} " +
+						 $"跨时={compositionSpanMs}ms 算提交={(realCommit ? 1 : 0)} " +
+						 $"文本长度={(Input.Text?.Length ?? 0)} 文本=[{Escaped(Input.Text)}]");
 		}
 
 		/* ★ 不再拿 `_pendingQueryAfterComposition` 当闸门。
@@ -4474,25 +4744,106 @@ public partial class QbarWindow : Window, IComponentConnector
 		 * 那个 bool 只由 `OnCompositionUpdate`（和组字期间的 TextChanged）置真，
 		 * 而**有的输入法只发 Start / End、不发 Update** —— 那次置真就永远不会发生，
 		 * 于是组字一提交，这里整段跳过：不判展开、不排查询，屏幕上什么都不会变。
-		 * 现在：展开**无条件**判一次（判定本身严格，没命中就是没命中）；
+		 * 现在：提交判定无条件做（判定本身严格，没命中就是没命中）；
 		 * 查询/联想仍按 pending 走（TextChanged 会各自排一次，不必重复问磁盘）。 */
 		bool pending = _pendingQueryAfterComposition;
 		_pendingQueryAfterComposition = false;
 
-		/* separatorPending 直接给 true：组字刚提交，那颗分隔空格**已经被输入法吃掉**，
-		 * 它不会出现在控件里。尾部要真是一条完整触发词才会命中，否则原样放行。
+		/* ★ 2026-12-12：真提交只**记账 + 排队**，当场什么都不判、更不改文本（理由见上）。
 		 *
-		 * ★ 2026-12-11：只在**真的提交**时才这么判。普通打字这一格不能进 ——
-		 * 否则触发词刚打完就被换掉、用户按的空格还会多出来（见 _imeHadComposition）。 */
-		if (realCommit && TryExpandSnippetInPlace(separatorPending: true))
+		 * 补判跑在 `DispatcherPriority.Input` —— 本轮输入处理的末尾，那时组字已定稿、
+		 * `Input.Text` 是最终文本、控件不在组字态。它覆盖**所有**时序
+		 * （Preview 里文本已落定 / 还没落定 / TextChanged 根本不发），
+		 * 所以在 Preview 里多判一次没有任何补不回来的场景，只多一份
+		 * "在组字态改文本 ⇒ 提交把字母再插一遍"的风险。
+		 *
+		 * 另一条出口 `OnInputChanged`（`SnippetSeparatorFresh || SnippetImeCommitFresh`）
+		 * 保持原样：它管的是"提交确实产生了 TextChanged"的那种 IME，两条路互补。 */
+		if (realCommit)
 		{
-			return;
+			_snippetImePendingRecheckMs = Environment.TickCount64;
+			ScheduleImeCommitRecheck();
 		}
 
 		if (pending)
 		{
 			ScheduleQuery();
 			ScheduleSuggestions();
+		}
+	}
+
+	/// <summary>
+	/// 排一次"文本落定之后再判一次"（见 <see cref="_snippetImePendingRecheckMs"/>）。
+	///
+	/// 为什么是 `DispatcherPriority.Input`：它和输入管线同一个优先级，从**处理输入的过程中**
+	/// 排进来的活会落到本轮输入处理的**末尾** —— 也就是 TextBox 已经把提交的字符写进
+	/// `Input.Text`、并且该发的 `TextChanged` 都发完之后。比它低的优先级（Background）
+	/// 也能用，但会让"提交 → 展开"之间白插进几次渲染，用户会看到正文跳一下。
+	///
+	/// 幂等：`_imeRecheckQueued` 保证同一次提交只排一次；
+	/// 展开成功时 `_snippetImePendingRecheckMs` 被清 0，队列里那一次自然什么都不做。
+	/// </summary>
+	private void ScheduleImeCommitRecheck()
+	{
+		if (_snippetImePendingRecheckMs == 0 || _imeRecheckQueued)
+		{
+			return;
+		}
+		_imeRecheckQueued = true;
+		Dispatcher.BeginInvoke(new Action(RecheckImeCommitExpansion), DispatcherPriority.Input);
+	}
+
+	/// <summary>
+	/// 补判一次（见 <see cref="ScheduleImeCommitRecheck"/>）。
+	///
+	/// 三重条件缺一不可：**组字已结束** + **仍在提交窗口内** + **尾部严格命中**。
+	/// 第三条由 <see cref="SnippetInlineExpand.TryApply"/> 负责，这里不另立规则。
+	/// </summary>
+	private void RecheckImeCommitExpansion()
+	{
+		_imeRecheckQueued = false;
+		try
+		{
+			if (_snippetImePendingRecheckMs == 0)
+			{
+				return;      // 已经被别处展开掉了（幂等）
+			}
+			if (_imeComposing)
+			{
+				/* 用户已经在打下一段组字了：这一次补判不再合适（尾部大概率已经不是
+				 * 那条触发词）。保持"待办"不变，让下一次 End 重新排 —— 这里不清 0，
+				 * 清 0 等于把一次可能还没落定的提交彻底丢掉。 */
+				return;
+			}
+			/* ★ 2026-12-12：Esc 可能落在"`OnCompositionEnd` 之后、这次补判之前"
+			 * （Esc 的 KeyDown 与 TSF 的 CompositionEnd 谁先到没有保证）。
+			 * 所以这一格也复查一次：见到"刚刚按过 Esc"就整场作废 ——
+			 * 那是一次被取消的组字，尾巴上什么都没新增，绝不能展开。 */
+			if (IsImeCommitCancelled(_imeCancelAtMs, Environment.TickCount64))
+			{
+				_snippetImePendingRecheckMs = 0;
+				_imeCancelAtMs = 0;
+				return;
+			}
+			if (!TimestampFresh(_snippetImePendingRecheckMs, Environment.TickCount64, SnippetImeCommitWindowMs))
+			{
+				_snippetImePendingRecheckMs = 0;     // 过期自然作废，不需要谁负责清理
+				return;
+			}
+
+			if (QbarTextDebugOn)
+			{
+				CoreLog.Info($"[Qbar提交] 补判（文本已落定）文本长度={(Input.Text?.Length ?? 0)} " +
+							 $"输入法键={TimestampFresh(_imeKeySeenAtMs, Environment.TickCount64, SnippetImeKeyWindowMs)} " +
+							 $"文本=[{Escaped(Input.Text)}]");
+			}
+
+			/* 命中就展开；展开成功时 TryExpandSnippetInPlace 会把"待办"清 0。 */
+			TryExpandSnippetInPlace(separatorPending: true);
+		}
+		catch (Exception ex)
+		{
+			CoreLog.Swallow(ex, "Qbar 组字提交补判");
 		}
 	}
 
