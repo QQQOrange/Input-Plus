@@ -1763,6 +1763,22 @@ public static class SettingsStore
         s.Qbar.Pinned ??= new List<QEntry>();
         s.Qbar.Search ??= new Core.Qbar.Search.QbarSearchOptions();
         NormalizeQbarBackend(s.Qbar.Search);
+        s.Qbar.Content ??= new QbarContentOptions();
+        /* 正文索引的白名单：出厂默认从"10 种"扩到"Supported 全抽"（v1.9.7）。
+         *
+         * 改属性的初始值只对**全新安装**生效 —— 老同学的 settings.json 里存着旧的默认串，
+         * 反序列化会把它读回来、覆盖掉新初始值，等于这次改动对他本机没发生。
+         * 所以在这里补一次迁移，而且要幂等：
+         *   · 持久化值恰等于旧默认串（说明他从没动过这一栏）→ 换成新默认；
+         *   · 任何别的值（自己删过 / 加过 / 只留 "pdf;txt"）→ **一律不动**，
+         *     那是用户做的决定，不是我们的默认值。
+         * 迁移写回的是新默认，下一次 Normalize 再也命中不了旧串，天然幂等。 */
+        if (string.Equals((s.Qbar.Content.Extensions ?? "").Trim(),
+                          QbarContentOptions.LegacyDefaultExtensions,
+                          StringComparison.OrdinalIgnoreCase))
+        {
+            s.Qbar.Content.Extensions = QbarContentOptions.DefaultExtensions;
+        }
         s.Sync ??= new SyncOptions();
         s.Keys ??= new List<KeyBinding>();
         s.Search ??= new List<QEntry>();

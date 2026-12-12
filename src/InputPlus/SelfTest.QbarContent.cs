@@ -1,0 +1,299 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using InputPlus.Core.Settings;
+
+namespace InputPlus;
+
+/// <summary>
+/// 正文抽取（全文搜索的"文件 → 文本"那一步）的格式覆盖，以及"支持哪些格式"与
+/// "默认抽哪些"并成同一个真源。
+///
+/// 为什么要专门钉：正文抽取**抽不出字不会报错**。文件照样被枚举、照样进索引，
+/// 只是那条记录里没有正文 —— 用户看到的是"我明明搜索得到文件名、搜不到里面的字"，
+/// 而设置页只会显示"失败 0 个"。这一组用例就是那个缺口唯一的警报器。
+///
+/// 夹具一律现场造（<see cref="ZipArchive"/> / 直接写字节），用完即删：
+/// 仓库里不放二进制夹具，否则 diff 看不出改了什么、也说不清是谁造的。
+/// </summary>
+public static partial class SelfTest
+{
+    // ───────────────────────── 夹具助手 ─────────────────────────
+
+    private static string NewContentDir()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "ip-content-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static void DropContentDir(string dir)
+    {
+        try { Directory.Delete(dir, recursive: true); } catch { /* 自检不因清理失败变红 */ }
+    }
+
+    /// <summary>造一个 zip：条目名 → 文本内容（UTF-8）。</summary>
+    private static void WriteContentZip(string path, params (string name, string content)[] entries)
+    {
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write);
+        using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
+        foreach ((string name, string content) in entries)
+        {
+            ZipArchiveEntry entry = zip.CreateEntry(name, CompressionLevel.Fastest);
+            using var s = entry.Open();
+            byte[] bytes = Encoding.UTF8.GetBytes(content);
+            s.Write(bytes, 0, bytes.Length);
+        }
+    }
+
+    /// <summary>抽一段文本；失败时返回 <c>&lt;失败:原因码&gt;</c>，让断言里能看见原因。</summary>
+    private static string ContentText(string path, string ext)
+    {
+        bool ok = Core.Qbar.Content.TextExtractor.TryExtract(path, ext, 8L * 1024 * 1024, 50,
+                                                            out string text, out string reason);
+        return ok ? text : "<失败:" + reason + ">";
+    }
+
+    private static string OdfXml(string text) =>
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+        "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" " +
+        "xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\">" +
+        "<office:body><office:text><text:p>" + text + "</text:p></office:text></office:body>" +
+        "</office:document-content>";
+
+    // ───────────────────────── 1. ODF ─────────────────────────
+
+    /// <summary>odt / ods / odp 三种共用一个 content.xml；flat 版（没有 zip）也要能抽。</summary>
+    internal static void TestQbarContentFormats()
+    {
+        string dir = NewContentDir();
+        try
+        {
+            foreach ((string ext, string marker) in new[]
+                     {
+                         ("odt", "文字处理的正文段落"),
+                         ("ods", "表格里的单元格文字"),
+                         ("odp", "演示页的标题文字"),
+                     })
+            {
+                string path = Path.Combine(dir, "样张." + ext);
+                WriteContentZip(path, ("content.xml", OdfXml(marker)));
+                CheckEqual("正文抽取：ODF(" + ext + ") 取出 content.xml 的正文", ContentText(path, ext), marker);
+            }
+
+            // 没有 content.xml：不能抛，也不能算"抽成功"（否则索引里一条空记录，谁也看不出）
+            string broken = Path.Combine(dir, "没有正文.odt");
+            WriteContentZip(broken,
+                ("META-INF/manifest.xml", "<manifest/>"),
+                ("styles.xml", "<styles/>"));
+            CheckEqual("正文抽取：ODF 没有 content.xml → empty（不抛）", ContentText(broken, "odt"), "<失败:empty>");
+
+            // flat ODF：整份就是一个 xml 文件，没有 zip
+            foreach ((string ext, string marker) in new[]
+                     {
+                         ("fodt", "flat 文档的正文"),
+                         ("fods", "flat 表格的单元格"),
+                         ("fodp", "flat 演示的标题"),
+                     })
+            {
+                string path = Path.Combine(dir, "flat." + ext);
+                File.WriteAllText(path, OdfXml(marker), new UTF8Encoding(false));
+                CheckEqual("正文抽取：flat ODF(" + ext + ") 直接从 xml 取正文", ContentText(path, ext), marker);
+            }
+        }
+        finally { DropContentDir(dir); }
+    }
+
+    // ───────────────────────── 2. epub ─────────────────────────
+
+    internal static void TestQbarContentEpub()
+    {
+        string dir = NewContentDir();
+        try
+        {
+            string path = Path.Combine(dir, "书.epub");
+            WriteContentZip(path,
+                ("mimetype", "application/epub+zip"),
+                ("OEBPS/ch01.xhtml",
+                 "<html><body><h1>第一章标题</h1><p>第一章的正文内容</p></body></html>"),
+                ("OEBPS/ch02.htm",
+                 "<html><body><p>第二章的正文内容</p></body></html>"),
+                ("OEBPS/cover.jpg", "not really a jpeg"));   // 非 xhtml 条目必须被跳过
+
+            string text = ContentText(path, "epub");
+            Check("正文抽取：epub 抽到第一章", text.Contains("第一章的正文内容", StringComparison.Ordinal), text);
+            Check("正文抽取：epub 抽到 .htm 的第二章", text.Contains("第二章的正文内容", StringComparison.Ordinal), text);
+            Check("正文抽取：epub 去掉了标签", !text.Contains("<p>", StringComparison.Ordinal), text);
+            CheckEqual("正文抽取：epub 按条目名排序（ch01 在 ch02 之前）",
+                text.IndexOf("第一章", StringComparison.Ordinal) < text.IndexOf("第二章", StringComparison.Ordinal), true);
+            Check("正文抽取：epub 不把 jpg 条目当正文",
+                !text.Contains("not really a jpeg", StringComparison.Ordinal), text);
+        }
+        finally { DropContentDir(dir); }
+    }
+
+    // ───────────────────────── 3. rtf ─────────────────────────
+
+    internal static void TestQbarContentRtf()
+    {
+        string dir = NewContentDir();
+        try
+        {
+            string Make(string name, string rtf)
+            {
+                string p = Path.Combine(dir, name);
+                File.WriteAllText(p, rtf, Encoding.Latin1);   // RTF 是 7-bit 安全编码
+                return p;
+            }
+
+            CheckEqual("正文抽取：rtf 控制字 \\par 变空格",
+                ContentText(Make("a.rtf", @"{\rtf1\ansi hello \par world}"), "rtf"), "hello world");
+
+            CheckEqual("正文抽取：rtf \\uN 有符号码位（\\u20320?\\u22909? → 你好）",
+                ContentText(Make("b.rtf", @"{\rtf1\ansi \u20320?\u22909?}"), "rtf"), "你好");
+
+            CheckEqual("正文抽取：rtf \\'hh 按 GB18030 解（\\'d6\\'d0\\'b9\\'fa → 中国）",
+                ContentText(Make("c.rtf", @"{\rtf1\ansi \'d6\'d0\'b9\'fa}"), "rtf"), "中国");
+
+            /* 这两条用**纯 ASCII** 造：真实的 RTF 文件里不可能出现裸中文 ——
+             * 字符要么是 `\uN`、要么是 `\'hh`，文件本身是 7-bit 安全的。
+             * 中文覆盖由上面 `\'hh` 与 `\uN` 两条负责。 */
+            CheckEqual("正文抽取：rtf 跳过 fonttbl 组（字体名不算正文）",
+                ContentText(Make("d.rtf", @"{\rtf1{\fonttbl{\f0\fnil Arial;}}\ansi body only these words}"), "rtf"),
+                "body only these words");
+
+            CheckEqual("正文抽取：rtf 跳过 \\* 未知组",
+                ContentText(Make("e.rtf", @"{\rtf1{\*\generator Riched20 10.0;}\ansi body}"), "rtf"), "body");
+
+            CheckEqual("正文抽取：rtf 转义 \\\\ \\{ \\}",
+                ContentText(Make("f.rtf", @"{\rtf1 a\\b \{c\} }"), "rtf"), "a\\b {c}");
+        }
+        finally { DropContentDir(dir); }
+    }
+
+    // ───────────────────────── 4. docx / pptx 的非正文 ─────────────────────────
+
+    internal static void TestQbarContentOfficeExtras()
+    {
+        string dir = NewContentDir();
+        try
+        {
+            const string ns = "xmlns:w=\"urn:schemas-microsoft-com:office:word\"";
+            string Para(string t) => "<w:p><w:r><w:t>" + t + "</w:t></w:r></w:p>";
+            string Doc(string body) =>
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document " + ns + "><w:body>" + body + "</w:body></w:document>";
+
+            string docx = Path.Combine(dir, "带页眉.docx");
+            WriteContentZip(docx,
+                ("word/document.xml", Doc(Para("正文第一段"))),
+                ("word/header1.xml", Doc(Para("页眉里的公司名"))),
+                ("word/footer1.xml", Doc(Para("页脚里的页码说明"))),
+                ("word/footnotes.xml", Doc(Para("脚注里的定义"))),
+                ("word/comments.xml", Doc(Para("批注里的审阅意见"))),
+                ("word/styles.xml", Doc(Para("样式名不该进索引"))));
+
+            string docxText = ContentText(docx, "docx");
+            Check("正文抽取：docx 正文还在", docxText.Contains("正文第一段", StringComparison.Ordinal), docxText);
+            Check("正文抽取：docx 页眉文字进索引", docxText.Contains("页眉里的公司名", StringComparison.Ordinal), docxText);
+            Check("正文抽取：docx 页脚文字进索引", docxText.Contains("页脚里的页码说明", StringComparison.Ordinal), docxText);
+            Check("正文抽取：docx 脚注文字进索引", docxText.Contains("脚注里的定义", StringComparison.Ordinal), docxText);
+            Check("正文抽取：docx 批注文字进索引", docxText.Contains("批注里的审阅意见", StringComparison.Ordinal), docxText);
+            Check("正文抽取：docx 的 styles.xml 不进索引",
+                !docxText.Contains("样式名不该进索引", StringComparison.Ordinal), docxText);
+
+            string pptx = Path.Combine(dir, "带备注.pptx");
+            WriteContentZip(pptx,
+                ("ppt/slides/slide1.xml", "<p:sld xmlns:p=\"urn:p\"><p:t>第一页的标题文字</p:t></p:sld>"),
+                ("ppt/notesSlides/notesSlide1.xml", "<p:notes xmlns:p=\"urn:p\"><p:t>演讲者备注的内容</p:t></p:notes>"),
+                ("ppt/slideLayouts/slideLayout1.xml", "<l:lay xmlns:l=\"urn:l\"><l:t>版式里的占位符</l:t></l:lay>"));
+
+            string pptxText = ContentText(pptx, "pptx");
+            Check("正文抽取：pptx 幻灯片正文进索引", pptxText.Contains("第一页的标题文字", StringComparison.Ordinal), pptxText);
+            Check("正文抽取：pptx 演讲者备注进索引", pptxText.Contains("演讲者备注的内容", StringComparison.Ordinal), pptxText);
+            Check("正文抽取：pptx 的 slideLayouts 不进索引",
+                !pptxText.Contains("版式里的占位符", StringComparison.Ordinal), pptxText);
+        }
+        finally { DropContentDir(dir); }
+    }
+
+    // ───────────────────────── 5. 白名单真源 ─────────────────────────
+
+    /// <summary>
+    /// "抽取器支持哪些格式" 与 "出厂默认抽哪些" 必须是同一份名单。
+    ///
+    /// v1.9.7 之前是两处手写：Supported 57 种，默认串 10 种 —— 剩下 47 种只有用户
+    /// 自己去设置页加才会被抽，而没有任何提示、也没有任何用例会红。这条断言就是
+    /// 那个缺口的封口条：谁往 Supported 里加格式却忘了默认串，这里立刻报出来。
+    /// </summary>
+    internal static void TestQbarContentWhitelistSource()
+    {
+        var supported = Core.Qbar.Content.TextExtractor.Supported;
+
+        var defaults = new HashSet<string>(
+            (new QbarContentOptions().Extensions ?? "")
+                .Split(new[] { ';', ',', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => x.Trim().TrimStart('.').ToLowerInvariant()),
+            StringComparer.OrdinalIgnoreCase);
+
+        List<string> missing = supported.Where(x => !defaults.Contains(x))
+                                        .OrderBy(x => x, StringComparer.Ordinal).ToList();
+        CheckEqual("正文白名单：Supported 里每个扩展名都在出厂默认里", missing.Count, 0);
+        if (missing.Count > 0)
+            Check("正文白名单：漏在默认串外的扩展名", false, string.Join(";", missing));
+
+        List<string> ghosts = defaults.Where(x => !supported.Contains(x))
+                                      .OrderBy(x => x, StringComparer.Ordinal).ToList();
+        CheckEqual("正文白名单：出厂默认里没有'抽取器不认识'的扩展名", ghosts.Count, 0);
+        if (ghosts.Count > 0)
+            Check("正文白名单：默认串里多出来的扩展名", false, string.Join(";", ghosts));
+
+        CheckEqual("正文白名单：条数与可抽格式数一致", defaults.Count, supported.Count);
+
+        // 默认串本身要干净：不带点、没有空段、没有重复
+        string raw = new QbarContentOptions().Extensions ?? "";
+        Check("正文白名单：默认串里没有点号", !raw.Contains('.', StringComparison.Ordinal), raw);
+        CheckEqual("正文白名单：默认串拆出来的段数 = 去重后的段数",
+            raw.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries).Length, defaults.Count);
+    }
+
+    // ───────────────────────── 6. 老配置迁移 ─────────────────────────
+
+    /// <summary>
+    /// 改了属性的初始值，只对"全新安装"生效 —— 老用户的 settings.json 里存着旧默认串，
+    /// 读回来就把它盖回去了。这一组钉迁移的两条边界：**恰好等于旧默认串**才换，
+    /// 其余一律不动（那是用户自己的决定）。
+    /// </summary>
+    internal static void TestQbarContentMigration()
+    {
+        string newDefault = new QbarContentOptions().Extensions;
+
+        var old = DefaultSettings.Create();
+        old.Qbar.Content.Extensions = QbarContentOptions.LegacyDefaultExtensions;
+        SettingsStore.Normalize(old);
+        CheckEqual("配置迁移：旧默认串 → 换成新默认（全量）", old.Qbar.Content.Extensions, newDefault);
+
+        string once = old.Qbar.Content.Extensions ?? "";
+        SettingsStore.Normalize(old);
+        CheckEqual("配置迁移：迁移是幂等的（再跑一次不变）", old.Qbar.Content.Extensions, once);
+
+        var custom = DefaultSettings.Create();
+        custom.Qbar.Content.Extensions = "pdf;txt";
+        SettingsStore.Normalize(custom);
+        CheckEqual("配置迁移：用户自己改过的 pdf;txt 原样保留", custom.Qbar.Content.Extensions, "pdf;txt");
+
+        var emptied = DefaultSettings.Create();
+        emptied.Qbar.Content.Extensions = "";
+        SettingsStore.Normalize(emptied);
+        CheckEqual("配置迁移：空串（＝用户清空了）也不动", emptied.Qbar.Content.Extensions, "");
+
+        // 大小写/空白不同的旧默认串同样算"从没动过"
+        var messy = DefaultSettings.Create();
+        messy.Qbar.Content.Extensions = "  PDF;DOCX;XLSX;PPTX;TXT;MD;HTML;HTM;CSV;JSON;LOG  ";
+        SettingsStore.Normalize(messy);
+        CheckEqual("配置迁移：仅大小写/首尾空白不同的旧默认串也算没动过",
+            messy.Qbar.Content.Extensions, newDefault);
+    }
+}

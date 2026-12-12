@@ -526,6 +526,17 @@ public static partial class SelfTest
         T(nameof(TestQbarIndexQuery), TestQbarIndexQuery);
         T(nameof(TestQbarIndexLifecycle), TestQbarIndexLifecycle);
 
+        /* 2026-12-12：正文抽取的格式覆盖 + "支持哪些"与"默认抽哪些"并成同一个真源
+         * （`--only=QbarContent`）。抽不出字**不会报错**，只会静默搜不到内容，
+         * 所以这一组必须是"造夹具 → 真抽一遍"的实跑，不能只看名单长度。 */
+        Section("正文抽取格式");
+        T(nameof(TestQbarContentFormats), TestQbarContentFormats);
+        T(nameof(TestQbarContentEpub), TestQbarContentEpub);
+        T(nameof(TestQbarContentRtf), TestQbarContentRtf);
+        T(nameof(TestQbarContentOfficeExtras), TestQbarContentOfficeExtras);
+        T(nameof(TestQbarContentWhitelistSource), TestQbarContentWhitelistSource);
+        T(nameof(TestQbarContentMigration), TestQbarContentMigration);
+
         Section("告警节流与失败收尾");
         /* 2026-12-11：告警节流 + "写入失败之后怎么收尾"（实测那条刷了 6458 次的日志）。 */
         T(nameof(TestLogThrottle), TestLogThrottle);

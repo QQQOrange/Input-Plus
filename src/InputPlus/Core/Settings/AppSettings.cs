@@ -1594,8 +1594,24 @@ public sealed class QbarContentOptions
     /// </summary>
     public bool Enabled { get; set; }
 
+    /// <summary>
+    /// v1.9.7 之前的出厂默认串：只有 10 种。
+    ///
+    /// 只当**迁移判据**用：持久化值恰好等于它 ⇒ 用户从没动过这一栏，换成新默认；
+    /// 任何别的值（用户自己删过/加过）一律不动。删掉它会让老用户的配置永远停在 10 种，
+    /// 所以这段字面量不要再改。
+    /// </summary>
+    internal const string LegacyDefaultExtensions = "pdf;docx;xlsx;pptx;txt;md;html;htm;csv;json;log";
+
+    /// <summary>
+    /// 出厂默认：抽取器支持的**全部**扩展名。真源是
+    /// <c>TextExtractor.DefaultExtensionsCsv</c>，这里只引用、绝不复制一份
+    /// —— 两边一旦各写一份，就会出现"支持 60 种、默认只抽 10 种"那种静默缺口。
+    /// </summary>
+    internal const string DefaultExtensions = Qbar.Content.TextExtractor.DefaultExtensionsCsv;
+
     /// <summary>要抽正文的扩展名，分号/逗号分隔，不带点。</summary>
-    public string Extensions { get; set; } = "pdf;docx;xlsx;pptx;txt;md;html;htm;csv;json;log";
+    public string Extensions { get; set; } = DefaultExtensions;
 
     /// <summary>单文件上限（字节）。超过就跳过 —— 正文索引的体积与这个值线性相关。</summary>
     public int MaxFileBytes { get; set; } = 2 * 1024 * 1024;
