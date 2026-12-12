@@ -89,21 +89,17 @@ public enum PhysicalExpandReason
 /// <param name="Payload">片段正文（落盘时替换进去的那一份）。</param>
 /// <param name="KeyCount">吃掉了几颗键（= <c>MatchSpan</c> 的 <c>ConsumedLength</c>）。</param>
 /// <param name="StartLen">屏幕上替换起点的下标 —— **测出来的**（倒数第 KeyCount 颗键的快照）。</param>
-/// <param name="PreLen">按空格那一刻的 <c>Input.Text.Length</c>（只用于日志/跨度上限）。</param>
 /// <param name="Prefix">
 /// <c>text[..StartLen]</c>，**存下来的原始字符串**。落盘前用它证明"起点之前没被人动过" ——
 /// 注意这里存的是原文，不是折叠值：起点之前那一段是用户的正文，逐字比对才有意义。
 /// </param>
-/// <param name="TraceGeneration">立计划时键流的代数（见 <see cref="QbarKeyTrace.Generation"/>）。</param>
 public readonly record struct PhysicalPlan(
     Snippet Snippet,
     string Trigger,
     string Payload,
     int KeyCount,
     int StartLen,
-    int PreLen,
-    string Prefix,
-    int TraceGeneration);
+    string Prefix);
 
 /// <summary>计划 + 原因（二者恒有且只有一个"有值"），见 <see cref="PhysicalExpandReason"/>。</summary>
 public readonly record struct PhysicalPlanAttempt(PhysicalPlan? Plan, PhysicalExpandReason Reason);
@@ -329,9 +325,7 @@ public static class QbarPhysicalExpand
             snippet.Text ?? "",
             keyCount,
             startLen,
-            text.Length,
-            text.Substring(0, startLen),
-            trace.Generation);
+            text.Substring(0, startLen));
         return new PhysicalPlanAttempt(plan, PhysicalExpandReason.Ok);
     }
 
@@ -387,6 +381,18 @@ public static class QbarPhysicalExpand
             return new PhysicalCommit(PhysicalCommitOutcome.Waiting, null, PhysicalCommitReason.Composing);
         }
 
+        /* 先判"屏幕被清短了"（span < 0），**再**判前缀 —— 顺序反过来这一格永远到不了。
+         *
+         * 理由是一条构造不变式：`Plan` 里 `Prefix = text[..StartLen]`，前缀长度恒等于起点。
+         * 所以文本一旦短于起点，`StartsWith(Prefix)` 必然先失败，"屏幕变短"这个真相会被
+         * 伪装成"前缀被改过"。两者处置相同（Rejected），但日志里的原因必须说对 ——
+         * 说错了，下一个人就会去查"谁改了前缀"，而真正发生的是"屏幕被清短"。 */
+        int span = text.Length - plan.StartLen;
+        if (span < 0)
+        {
+            return new PhysicalCommit(PhysicalCommitOutcome.Rejected, null, PhysicalCommitReason.TextShrank);
+        }
+
         /* 起点之前那一段必须还是当初那一份原文（逐字比对，不折叠）：
          * 变了说明用户在触发词前面插/删过东西，我们那条快照描述的位置已经不可信。 */
         if (!text.StartsWith(plan.Prefix, StringComparison.Ordinal))
@@ -394,11 +400,8 @@ public static class QbarPhysicalExpand
             return new PhysicalCommit(PhysicalCommitOutcome.Rejected, null, PhysicalCommitReason.PrefixChanged);
         }
 
-        int span = text.Length - plan.StartLen;
-        if (span < 0)
-        {
-            return new PhysicalCommit(PhysicalCommitOutcome.Rejected, null, PhysicalCommitReason.TextShrank);
-        }
+        /* 起点之后一个字符都没有 ⇒ **等**，不是拒（理由见方法头）。
+         * 它只有在前缀对得上时才有意义，所以留在前缀判之后。 */
         if (span == 0)
         {
             return new PhysicalCommit(PhysicalCommitOutcome.Waiting, null, PhysicalCommitReason.NothingOnScreen);

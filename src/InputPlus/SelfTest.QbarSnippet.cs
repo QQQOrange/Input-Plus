@@ -655,10 +655,8 @@ public static partial class SelfTest
         CheckEqual("键流痕迹：空表取倒数第 1 颗 → -1（不是 0）", t.LengthBeforeFromEnd(1), -1);
         CheckEqual("键流痕迹：空表的组字标记 → false（不抛）", t.ComposingAtFromEnd(1), false);
 
-        int g0 = t.Generation;
         t.Push('a', 0, false);
         CheckEqual("键流痕迹：Push 一颗之后 Count=1", t.Count, 1);
-        CheckEqual("键流痕迹：Generation 随 Push +1", t.Generation, g0 + 1);
         CheckEqual("键流痕迹：键串就是那一个字符", t.Text(), "a");
         CheckEqual("键流痕迹：倒数第 1 颗的快照", t.LengthBeforeFromEnd(1), 0);
 
@@ -680,12 +678,9 @@ public static partial class SelfTest
         t.PopBack();
         CheckEqual("键流痕迹：PopBack 弹掉最后一颗", t.Count, 1);
         CheckEqual("键流痕迹：PopBack 之后键串跟着短", t.Text(), "a");
-        int g1 = t.Generation;
         t.PopBack();
         t.PopBack();
         CheckEqual("键流痕迹：空表上再弹不会变成负数", t.Count, 0);
-        Check("键流痕迹：空表上弹也推进 Generation（它是动过的记号，不是长度的记号）",
-            t.Generation > g1);
 
         t.Clear();
         CheckEqual("键流痕迹：Clear 之后空", t.Count, 0);
@@ -812,9 +807,11 @@ public static partial class SelfTest
 
         /* ④ 文本变短（比起点还短）→ Rejected(TextShrank)。
          *     `span = 现在长度 − 起点`，所以这一格**必须**给一个起点 > 0 的计划：
-         *     起点 3（触发词首键按下时屏幕上已有 `；I`）、前缀 `；I`、而现在只剩 `；I`
-         *     ⇒ 文本仍然以前缀开头（先过了前缀那道闸）但短于起点 1 个字 ⇒ 位置整体左移。 */
-        var shrunkPlan = new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 3, 8, "\uFF1BI", 0);
+         *     起点 3（触发词首键按下时屏幕上已有 `；IP`）、前缀 `；IP`（长度恒等于起点，
+         *     这是 `Plan` 的构造不变式）、而现在只剩 `；I` 两个字 ⇒ span = −1。
+         *     **span 先判**，所以这一格给得出真相 —— 如果反过来先判前缀，
+         *     文本短于起点时 `StartsWith` 必然先失败，真相会被伪装成"前缀被改过"。 */
+        var shrunkPlan = new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 3, "\uFF1BIP");
         var shrunk = QbarPhysicalExpand.Commit(
             shrunkPlan, "\uFF1BI", 2, composing: false, swallowSpace: true);
         CheckEqual("落盘：文本比起点还短 → TextShrank", shrunk.Reason, PhysicalCommitReason.TextShrank);
@@ -823,7 +820,7 @@ public static partial class SelfTest
         /* ⑤ 起点之前那一段被改过 → Rejected(PrefixChanged)。
          *    造法：计划的前缀是 `；I`（起点 2），而现在的文本第 2 个字符已经变了。 */
         var shifted = new PhysicalPlan(
-            one[0], ";ipdv", "身份证号码", 5, 2, 3, "\uFF1BI", 0);
+            one[0], ";ipdv", "身份证号码", 5, 2, "\uFF1BI");
         var changed = QbarPhysicalExpand.Commit(
             shifted, "\uFF1BXY", 3, composing: false, swallowSpace: true);
         CheckEqual("落盘：起点之前被改过 → PrefixChanged", changed.Reason, PhysicalCommitReason.PrefixChanged);
@@ -834,7 +831,7 @@ public static partial class SelfTest
          *
          *    造法同 ④：`span = 现在长度 − 起点`，所以起点必须 > 0 才可能出现"起点之后没字"。
          *    起点 1（触发词首键按下时屏幕上已有 `；`）、而现在屏幕上还是只有 `；` ⇒ span == 0。 */
-        var noScreenPlan = new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 1, 5, "\uFF1B", 0);
+        var noScreenPlan = new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 1, "\uFF1B");
         var nothing = QbarPhysicalExpand.Commit(
             noScreenPlan, "\uFF1B", 1, composing: false, swallowSpace: true);
         CheckEqual("落盘：起点之后没有字 → Waiting(NothingOnScreen)",
@@ -843,7 +840,7 @@ public static partial class SelfTest
 
         /* ⑦ 跨度超过"每颗键最多吐两个字"的手工上限 → Rejected(SpanTooLong)。
          *    上限是**只做减法**的：它只可能拒绝、不可能放行。 */
-        var shortPlan = new PhysicalPlan(one[0], ";ipdv", "身份证号码", 2, 0, 6, "", 0);
+        var shortPlan = new PhysicalPlan(one[0], ";ipdv", "身份证号码", 2, 0, "");
         var tooLong = QbarPhysicalExpand.Commit(
             shortPlan, "abcdef", 6, composing: false, swallowSpace: true);
         CheckEqual("落盘：跨度超过 键数×2+1 → SpanTooLong", tooLong.Reason, PhysicalCommitReason.SpanTooLong);
@@ -893,16 +890,16 @@ public static partial class SelfTest
             ("文本是 null", QbarPhysicalExpand.Commit(plan, null, 0, false, true)),
             /* 下面两格的起点必须 > 0：`span = 现在长度 − 起点`，起点是 0 时 span 不可能为 0 或负数。 */
             ("起点之后没字", QbarPhysicalExpand.Commit(
-                new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 1, 5, "\uFF1B", 0),
+                new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 1, "\uFF1B"),
                 "\uFF1B", 1, false, true)),
             ("文本变短", QbarPhysicalExpand.Commit(
-                new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 3, 8, "\uFF1BI", 0),
+                new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 3, "\uFF1BIP"),
                 "\uFF1BI", 2, false, true)),
             ("前缀被改", QbarPhysicalExpand.Commit(
-                new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 2, 3, "\uFF1BI", 0),
+                new PhysicalPlan(one[0], ";ipdv", "身份证号码", 5, 2, "\uFF1BI"),
                 "\uFF1BXY", 3, false, true)),
             ("跨度离谱", QbarPhysicalExpand.Commit(
-                new PhysicalPlan(one[0], ";ipdv", "身份证号码", 2, 0, 6, "", 0), "abcdef", 6, false, true)),
+                new PhysicalPlan(one[0], ";ipdv", "身份证号码", 2, 0, ""), "abcdef", 6, false, true)),
             ("光标跑了", QbarPhysicalExpand.Commit(plan, "\uFF1BIP\u5730\u5740", 3, false, true)),
         };
 

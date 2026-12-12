@@ -49,20 +49,8 @@ public sealed class QbarKeyTrace
     /// <summary>与 <see cref="_keys"/> 同长：按下该键**时**输入法是否在组字。</summary>
     private readonly List<bool> _composing = new(SnippetMatcher.MaxBuffer);
 
-    private int _generation;
-
     /// <summary>现在留下了几颗键（≤ <see cref="SnippetMatcher.MaxBuffer"/>）。</summary>
     public int Count => _keys.Count;
-
-    /// <summary>
-    /// 每次 <see cref="Push"/> / <see cref="PopBack"/> / <see cref="Clear"/> 都 +1。
-    ///
-    /// 用途：`Plan` 把当时的值抄进计划，落盘前比对 —— 两者不等说明"计划立好之后
-    /// 键流又动过"，那个计划描述的位置不再可信，必须丢掉（见
-    /// <see cref="PhysicalPlan.TraceGeneration"/>）。没有它就只能靠"再判一次"来兜，
-    /// 而"再判一次"正是这一轮拆掉的那种东西。
-    /// </summary>
-    public int Generation => _generation;
 
     /// <summary>键流本体（给 <see cref="QbarPhysicalExpand.Plan"/> 转交匹配器用）。</summary>
     public IReadOnlyList<char> Keys => _keys;
@@ -91,7 +79,6 @@ public sealed class QbarKeyTrace
         _keys.Add(foldedKey);
         _lens.Add(textLengthBeforeKey);
         _composing.Add(composingAtKey);
-        _generation++;
     }
 
     /// <summary>
@@ -108,20 +95,19 @@ public sealed class QbarKeyTrace
         _keys.RemoveAt(_keys.Count - 1);
         _lens.RemoveAt(_lens.Count - 1);
         _composing.RemoveAt(_composing.Count - 1);
-        _generation++;
     }
 
     /// <summary>
-    /// 整体作废。空格（token 边界）/ 展开之后 / 换一局 / 出现认出字符的键时调。
+    /// 整体作废。空格（token 边界）/ 展开之后 / 换一局 / 出现认不出字符的键时调。
     ///
-    /// 空表也照样 +1（<see cref="Generation"/> 是"动过没有"的记号，不是"里面有几颗"）。
+    /// 空表上再清一次没有任何副作用：三条记录一起清，不做别的记账。
+    /// （"这份计划还成立吗"不靠这里记数 —— 计划失效由窗口在**每个入口**上显式丢弃待办来做。）
     /// </summary>
     public void Clear()
     {
         _keys.Clear();
         _lens.Clear();
         _composing.Clear();
-        _generation++;
     }
 
     /// <summary>交给 <see cref="SnippetMatcher.MatchSpan"/> 的键串（一个键一个字符）。</summary>
