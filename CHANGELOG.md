@@ -6,10 +6,10 @@
 
 这一轮**只补不删**：PDF 一律保留，没有任何现有能力被砍掉。
 
-### 缺口：抽取器认识 66 种，"默认抽"只写了 10 种
+### 缺口：抽取器认识 68 种，"默认抽"只写了 10 种
 
-`TextExtractor.Supported` 里 66 个扩展名各有抽取器，而出厂默认白名单
-（`QbarContentOptions.Extensions`）只手写了 10 个。剩下 56 种**从来不会被抽**——
+`TextExtractor.Supported` 里 68 个扩展名各有抽取器，而出厂默认白名单
+（`QbarContentOptions.Extensions`）只手写了 10 个。剩下 58 种**从来不会被抽**——
 不是"抽失败"，是压根没进过扫描列表：在面板里搜一个 .odt 文档的内容永远搜不到，
 设置页也不会提示（失败计数是 0）。这是"支持"和"默认"两份手写名单各自漂移的结果。
 
@@ -21,6 +21,13 @@
 - **epub**：取所有 `.xhtml/.html/.htm` 条目，去标签后拼接。顺序按条目名排，
   **不是 OPF spine 的阅读顺序**（正文索引只关心"这本书里有没有这个词"，顺序不影响命中；
   要真按阅读顺序还得多解一层 container.xml → OPF → spine，对摘要级功能不值）。
+- **vsdx / vsdm**：Visio 也是 OPC zip，正文在每个页面 `visio/pages/page*.xml` 的 `<Text>` 里，
+  复用同一条 zip + 文本节点通路（vsdm 只是多了宏代码流，页面位置一模一样）。
+  **母版 `visio/masters/*.xml` 不抽**：那里的字是模具自带的模板文字（"流程开始""输入""判断"
+  这类占位提示），属于模板而不是这一个文件的作者写下的内容 —— 抽进来等于每个用了同一套
+  模具的图都多出同一批词，搜这些词会命中一堆"其实没写过"的图。`visio/document.xml` 同理
+  不进（里面是文档级设置与字体名）。eml / mht **这一版不做**：MIME 的 base64 /
+  quoted-printable / 多段解码、以及"正文与附件名必须分开"要单独设计，塞进这一版只增加风险。
 - **rtf**：纯托管手写解析，不引库。RTF 是 7-bit 安全编码，按 Latin1 一对一读入；
   跳掉 `fonttbl/colortbl/stylesheet/info/pict/object/header/footer` 与所有 `\*` 未知组；
   `\'hh` 连续字节**攒起来**按 GB18030 解（中文是两字节，单解只会得到替换字符）；
@@ -39,7 +46,7 @@
 ### "支持"与"默认抽"并成一个真源
 
 - 删掉 `TextExtractor.DefaultExtensions`（死字段：全仓库 0 引用，值又和出厂默认不一致）。
-- 新增 `TextExtractor.DefaultExtensionsCsv`：Supported 里**全部 66 个**扩展名，按序号排序
+- 新增 `TextExtractor.DefaultExtensionsCsv`：Supported 里**全部 68 个**扩展名，按序号排序
   （不依赖 HashSet 的运行期顺序 —— 那个在 .NET 里不保证稳定，落进 settings.json 会让 diff 乱跳）。
   `QbarContentOptions.Extensions` 的初始值直接引用它，从此没有第二份手写名单。
 - 新增自检：遍历 `Supported` **双向**核对出厂默认串。以后谁加了格式却忘了默认串，自检立刻红。
@@ -54,24 +61,34 @@
 
 ### 自检
 
-新增 6 个用例方法 / 37 条断言（`--only=QbarContent`）：三种 ODF + 三种 flat ODF、
-epub（两个 xhtml + 一个 htm + 一个必须被跳过的 jpg）、rtf 六条（`\par` / `\uN` / `\'hh` /
-跳 `fonttbl` / 跳 `\*` / 转义）、docx 页眉页脚脚注批注各一条且 styles 不进来、pptx 备注、
-白名单双向一致性、迁移五条。夹具全部现场造（`ZipArchive` / 直接写字节），用完即删，
-仓库里不放二进制夹具。
+新增 7 个用例方法 / 46 条断言（`--only=QbarContent`，实跑 **51 通过 / 0 失败**：含组内环境项与收尾项）：
+三种 ODF + 三种 flat ODF、epub（两个 xhtml + 一个 htm + 一个必须被跳过的 jpg）、
+rtf 六条（`\par` / `\uN` / `\'hh` / 跳 `fonttbl` / 跳 `\*` / 转义）、
+vsdx 与 vsdm 各四条（页面文字进、第二页也进、**母版文字不进**、`visio/document.xml` 不进）
+外加一条"vsdm 与 vsdx 抽出的文字完全相同"、docx 页眉页脚脚注批注各一条且 styles 不进来、
+pptx 备注、白名单双向一致性、迁移五条。夹具全部现场造（`ZipArchive` / 直接写字节），
+用完即删，仓库里不放二进制夹具。
 
-全量 `--selftest`（`INPUTPLUS_DATA` 隔离、全新目录）：**8906 通过 / 0 失败 / 按设计跳过 1**。
-账：v1.9.6 的 8869 + 37 条新增 = 8906。
+全量 `--selftest`（`INPUTPLUS_DATA` 隔离、全新目录）：**8915 通过 / 0 失败 / 按设计跳过 1**。
+账：v1.9.6 的 8869 + 46 条新增 = 8915（唯一跳过项是"不在真实数据目录里跑破坏性用例"）。
 
-**变红实做（两次，均已还原并 md5 校验 `ec7804d6…`）**
+**变红实做（三次，均已还原并 md5 校验：`TextExtractor.cs` 指纹 `a9cc72b6…`，残留 grep 0）**
 - 把 `rtf` 从默认串里摘掉 ⇒ `正文白名单：Supported 里每个扩展名都在出厂默认里` 等 **3 条**红：
-  「漏在默认串外的扩展名 → rtf」「条数与可抽格式数一致 期望 66，实际 65」。
+  「漏在默认串外的扩展名 → rtf」「条数与可抽格式数一致 期望 66，实际 65」
+  （这一次跑在补 vsdx/vsdm 之前，所以真值还是 66）。
 - 把 `\'hh` 的解码从 GB18030 换成 Latin1 ⇒ `正文抽取：rtf \'hh 按 GB18030 解（\'d6\'d0\'b9\'fa → 中国）`
   **1 条**红：`期望 中国，实际 ÖÐ¹ú`。
+- 把 Visio 的条目过滤前缀从 `visio/pages/` 放宽成 `visio/`（母版跟着进来）⇒ **4 条**红：
+  「正文抽取：vsdx 母版文字不进索引」「vsdx 的 visio/document.xml 不进索引」
+  「vsdm 母版文字不进索引」「vsdm 的 visio/document.xml 不进索引」，
+  失败现场直接印出抽到的全文：`流程从这一步开始 第二页的说明文字 母版里的模板文字 文档级设置里的字体名`。
 
 ### 没做的（如实记）
 
 - 没引入任何第三方文档库；没改 PDF 通路；没砍任何现有格式。
+- **eml / mht 不做**：MIME 的 base64 / quoted-printable / 多段解码，以及"正文与附件名必须分开"
+  需要单独设计，塞进这一版只会增加风险 —— 留到专门那一轮。
+- Visio 只抽页面、不抽母版（理由见上）；vsdx/vsdm 不做形状几何、连接线与被折叠的图层。
 - epub 不按 spine 阅读顺序（理由见上）；rtf 只做正文索引需要的那部分（不解析表格/图片/字段）。
 
 ## v1.9.6 — qbar 的别名改按键判：判据源换掉，旧的三证据/时间窗/Esc 取消层一起删掉（2026-12-12）

@@ -174,7 +174,58 @@ public static partial class SelfTest
         finally { DropContentDir(dir); }
     }
 
-    // ───────────────────────── 4. docx / pptx 的非正文 ─────────────────────────
+    // ───────────────────────── 4. visio（vsdx / vsdm） ─────────────────────────
+
+    /// <summary>
+    /// vsdx / vsdm 也是 OPC zip，正文在 <c>visio/pages/page*.xml</c> 的 <c>&lt;Text&gt;</c> 里。
+    ///
+    /// 这一组真正要钉的是**"母版不进索引"**：<c>visio/masters/*.xml</c> 里是模具自带的
+    /// 模板文字（"流程开始""输入""判断"这类占位提示），属于模板而不是这一个文件的作者
+    /// 写下的内容 —— 抽进来的后果是每个用了同一套模具的图都多出同一批词，
+    /// 而且搜这些词会命中一堆"其实没写过"的图。
+    /// </summary>
+    internal static void TestQbarContentVisio()
+    {
+        string dir = NewContentDir();
+        try
+        {
+            const string ns = "xmlns:v=\"http://schemas.microsoft.com/office/visio/2012/main\"";
+            string Page(string text) =>
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                "<v:PageContents " + ns + "><v:Shapes><v:Shape><v:Text>" + text + "</v:Text>" +
+                "</v:Shape></v:Shapes></v:PageContents>";
+
+            var texts = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (string ext in new[] { "vsdx", "vsdm" })
+            {
+                string path = Path.Combine(dir, "流程图." + ext);
+                WriteContentZip(path,
+                    ("[Content_Types].xml", "<Types/>"),
+                    ("visio/pages/page1.xml", Page("流程从这一步开始")),
+                    ("visio/pages/page2.xml", Page("第二页的说明文字")),
+                    ("visio/pages/_rels/pages.xml.rels", "<Relationships/>"),   // 不是 .xml 也不该进
+                    ("visio/masters/master1.xml", Page("母版里的模板文字")),
+                    ("visio/document.xml", Page("文档级设置里的字体名")));
+
+                string text = ContentText(path, ext);
+                texts[ext] = text;
+                Check("正文抽取：" + ext + " 页面里的文字进索引",
+                    text.Contains("流程从这一步开始", StringComparison.Ordinal), text);
+                Check("正文抽取：" + ext + " 第二页的文字也进索引",
+                    text.Contains("第二页的说明文字", StringComparison.Ordinal), text);
+                Check("正文抽取：" + ext + " 母版文字不进索引（那是模板文字，不是这个文件的内容）",
+                    !text.Contains("母版里的模板文字", StringComparison.Ordinal), text);
+                Check("正文抽取：" + ext + " 的 visio/document.xml 不进索引",
+                    !text.Contains("文档级设置里的字体名", StringComparison.Ordinal), text);
+            }
+
+            CheckEqual("正文抽取：vsdm 与 vsdx 走同一条路径（抽出的文字完全相同）",
+                texts["vsdm"], texts["vsdx"]);
+        }
+        finally { DropContentDir(dir); }
+    }
+
+    // ───────────────────────── 5. docx / pptx 的非正文 ─────────────────────────
 
     internal static void TestQbarContentOfficeExtras()
     {
@@ -219,7 +270,7 @@ public static partial class SelfTest
         finally { DropContentDir(dir); }
     }
 
-    // ───────────────────────── 5. 白名单真源 ─────────────────────────
+    // ───────────────────────── 6. 白名单真源 ─────────────────────────
 
     /// <summary>
     /// "抽取器支持哪些格式" 与 "出厂默认抽哪些" 必须是同一份名单。
@@ -259,7 +310,7 @@ public static partial class SelfTest
             raw.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries).Length, defaults.Count);
     }
 
-    // ───────────────────────── 6. 老配置迁移 ─────────────────────────
+    // ───────────────────────── 7. 老配置迁移 ─────────────────────────
 
     /// <summary>
     /// 改了属性的初始值，只对"全新安装"生效 —— 老用户的 settings.json 里存着旧默认串，

@@ -17,6 +17,9 @@ namespace InputPlus.Core.Qbar.Content;
 ///     Office / WPS 就抽不出字（Windows 自带的 IFilter 恰恰依赖装没装）；
 ///   · ODF（odt / ods / odp）与 epub：同样是 zip + xml，复用同一条 OPC 通路；
 ///     flat ODF（fodt / fods / fodp）就是单个 xml 文件，直接过 <see cref="XmlText"/>；
+///   · Visio（vsdx / vsdm）：也是 OPC zip，正文在 <c>visio/pages/page*.xml</c> 的
+///     <c>&lt;Text&gt;</c> 里。**母版（<c>visio/masters/*.xml</c>）不抽** —— 那里的字是
+///     模板文字（"流程开始"这类形状里的占位提示），不是这一个文件的内容；
 ///   · rtf：纯托管手写解析（7-bit 安全编码，正文靠控制字和 <c>\'hh</c> 转义）；
 ///   · pdf：PdfPig（纯托管、MIT、无原生依赖）。加密/损坏/扫描件会失败，失败计数会
 ///     显示在设置页，不假装成功；
@@ -52,6 +55,7 @@ internal static class TextExtractor
         "odt", "ods", "odp",
         "fodt", "fods", "fodp",
         "epub",
+        "vsdx", "vsdm",
         "rtf",
         "txt", "text", "md", "markdown", "log", "rst", "tex",
         "json", "xml", "csv", "tsv", "ini", "cfg", "conf", "toml", "yaml", "yml", "properties",
@@ -79,7 +83,7 @@ internal static class TextExtractor
     internal const string DefaultExtensionsCsv =
         "bash;bat;c;cc;cfg;cmd;conf;cpp;cs;css;csv;docm;docx;dotx;epub;fodp;fods;fodt;go;h;hpp;htm;html;" +
         "ini;java;js;json;jsx;less;log;lua;markdown;md;mjs;odp;ods;odt;pdf;php;pptm;pptx;properties;ps1;py;" +
-        "rb;rs;rst;rtf;scss;sh;sql;tex;text;toml;ts;tsv;tsx;txt;vb;xhtml;xlsm;xlsx;xltx;xml;yaml;yml";
+        "rb;rs;rst;rtf;scss;sh;sql;tex;text;toml;ts;tsv;tsx;txt;vb;vsdm;vsdx;xhtml;xlsm;xlsx;xltx;xml;yaml;yml";
 
     internal static bool TryExtract(string path, string ext, long maxBytes, int maxPdfPages,
                                     out string text, out string reason)
@@ -124,6 +128,11 @@ internal static class TextExtractor
                     break;
                 case "epub":
                     text = FromEpub(path, Math.Min(info.Length, maxBytes));
+                    break;
+                case "vsdx":
+                case "vsdm":
+                    /* vsdm 与 vsdx 同路径：宏存在与否只影响宏代码流，页面的 xml 位置一模一样。 */
+                    text = FromVisio(path);
                     break;
                 case "rtf":
                     text = FromRtf(path, Math.Min(info.Length, maxBytes));
@@ -356,6 +365,31 @@ internal static class TextExtractor
             if (!n.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)) continue;
             if (!n.StartsWith("ppt/slides/", StringComparison.OrdinalIgnoreCase) &&
                 !n.StartsWith("ppt/notesSlides/", StringComparison.OrdinalIgnoreCase)) continue;
+            using var s = entry.Open();
+            sb.Append(XmlText(s)).Append(' ');
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Visio（vsdx / vsdm）：OPC zip，正文是每个页面 <c>visio/pages/page*.xml</c> 里
+    /// <c>&lt;Text&gt;</c> 元素的文本（命名空间 2012/main，但取文本节点不必关心命名空间）。
+    ///
+    /// **只取 pages，不取 masters**：母版里是"模板文字"—— 形状里那些"流程开始"、"输入"、
+    /// "判断"之类是模具自带的占位提示，属于模板而不是这一个文件的作者写下的内容。
+    /// 把它们捞进索引，等于每个用了同一套模具的 vsdx 都多了同一批词。
+    ///
+    /// 顺序按 zip 里的条目序（pages/page1..pageN 本来就是按页号建的），不影响命中。
+    /// </summary>
+    private static string FromVisio(string path)
+    {
+        var sb = new StringBuilder(4096);
+        using var zip = ZipFile.OpenRead(path);
+        foreach (var entry in zip.Entries)
+        {
+            string n = entry.FullName;
+            if (!n.StartsWith("visio/pages/", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!n.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)) continue;
             using var s = entry.Open();
             sb.Append(XmlText(s)).Append(' ');
         }
