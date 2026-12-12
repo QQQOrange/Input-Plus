@@ -2123,7 +2123,18 @@ public partial class QbarSettingsView : UserControl
     {
         if (IndexRebuildBar == null || IndexRebuildStatus == null) return;
 
-        bool building = QbarIndex.Building || QbarIndex.Starting;
+        /* 三个判据缺一不可，第三个是 2026-12-12 现场故障补上的：
+         *
+         * <c>RequestRebuildCore</c> 先 <c>SetPhase(QbarPhase.Rebuilding)</c> 再起线程，
+         * 而 <c>_starting</c> 要等新线程跑到 <c>Worker</c> 第一行才置 1 ——
+         * 这中间有个窗口，`Building || Starting` 两盏灯都是 0。
+         * 以前那个窗口里进度条不出现（点下去什么都没发生），
+         * 而线程一旦在打开索引那一步失败（撞锁 -6 → OpenFailed → 提前 return 放掉 _starting），
+         * 条子就再也起不来了 —— 用户看到的是"按钮文字闪一下，然后提示索引打开失败"。
+         *
+         * 加上 Rebuilding 之后，进度条从**点击那一拍**就出现，一路覆盖到状态机真的给出结论。 */
+        bool building = QbarIndex.Building || QbarIndex.Starting
+                        || QbarIndex.CurrentPhase == QbarIndex.QbarPhase.Rebuilding;
         if (building)
         {
             IndexRebuildBar.Visibility = Visibility.Visible;

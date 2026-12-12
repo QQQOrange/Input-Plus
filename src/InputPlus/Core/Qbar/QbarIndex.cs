@@ -100,6 +100,28 @@ internal static class QbarIndex
     private static readonly object Gate = new();
     private static readonly object WriteGate = new();
 
+    /// <summary>
+    /// 此刻**真正活着**的索引线程数（<see cref="Worker"/> 第一行 +1，finally 里 −1）。
+    ///
+    /// 为什么需要它：点「重建索引」时新 worker 是"先 <see cref="OpenIndexWithRecovery"/>、
+    /// 后 <c>TantivyApi.Close()</c>"，而 tantivy 同一份索引目录**只允许一个 IndexWriter**
+    /// （连同一进程内都不行，抢不到锁就是 <c>IoError(Os { code: 5, PermissionDenied })</c>，
+    /// 经 <c>ipidx_open</c> 变成返回码 -6）。GUI 里 writer 是**常驻**的 —— 重建与沿用两条路
+    /// 最后都进 <see cref="CalibrateLoop"/>，老 worker 一直攥着 writer，只有 <see cref="Stop"/>
+    /// 才关 —— 所以新 worker 那一跳必然撞锁，界面显示「索引打开失败」（现场故障 2026-12-12）。
+    ///
+    /// 要修就得先"等老线程真的退出 → 关掉 writer → 再开门"，而**判断老线程退干净了没有**
+    /// 需要一盏现成的灯，可现有的两盏都答不了这个问题：
+    /// <list type="bullet">
+    /// <item><c>_started</c> 在 <see cref="CancelAndAbandonWorkerSlot"/> 里被**主动**清成 0，
+    ///   它答的是"槽位有没有人占"，不是"线程还在不在跑"；</item>
+    /// <item><c>_building</c> 只在扫描阶段为 1，而老 worker 恰恰是留在
+    ///   <see cref="CalibrateLoop"/> 里 —— 那时候它早被清成 0 了，这正是现场的形状。</item>
+    /// </list>
+    /// 所以单独记一本"活体线程"的账，只由 worker 自己加减，见 <see cref="WaitLiveWorkersExit"/>。
+    /// </summary>
+    private static int _liveWorkers;
+
     private static int _started;
     private static int _building;
     private static int _starting;
@@ -1457,21 +1479,66 @@ internal static class QbarIndex
         try
         {
             CancelAndAbandonWorkerSlot();
-            if (!dryRun)
-            {
-                /* 必须把 state.json 一起删掉：Worker 复用旧索引的判断依据就是它
-                 * （Done=true 且根目录一致）。只清 _ready 不删状态文件的话，
-                 * "重建"会变成"再打开一次已经建好的索引"，按钮点了没反应。 */
-                try { if (File.Exists(StatePath)) File.Delete(StatePath); }
-                catch (Exception ex) { CoreLog.Swallow(ex, "删除索引状态"); }
-            }
-
+            /* 纯内存的这几个字段先立起来：界面要在**点下去那一拍**就看到进度条，
+             * 而不是先干等（接班最多 3 秒）再变。它们没有落盘副作用，位置可挪。 */
             Interlocked.Exchange(ref _ready, 0);
             SetPhase(QbarPhase.Rebuilding);
             _problem = "";
             /* 用户点的重建 = 明确的需求：直接起 worker，不要走"按需上膛"那条路，
              * 也不要睡启动那 15 秒。 */
             Volatile.Write(ref _skipBootDelay, 1);
+
+            /* ── 先接班，再开门（2026-12-12 现场故障）────────────────────────
+             *
+             * ① 撞锁的是**同一进程内的老 writer**。<see cref="Worker"/> 里的顺序是
+             *    "先 <see cref="OpenIndexWithRecovery"/>（内部 index.writer_with_options）
+             *    、后 <c>TantivyApi.Close()</c>"，而 tantivy 同一份索引目录只允许一个
+             *    IndexWriter —— 抢不到锁返回
+             *    `IoError(Os { code: 5, PermissionDenied })`，ipidx_open 于是返回 -6。
+             *    Windows 上同进程内一样不行，tantivy 的错误原文就写着
+             *    "in this process or in a different process"。
+             *
+             * ② 旧顺序注定了第一跳必撞锁：GUI 里 writer 是常驻的（重建/沿用两条路最后都进
+             *    <see cref="CalibrateLoop"/>，只有 <see cref="Stop"/> 才关），所以用户点
+             *    「重建索引」时**必然**已经有一个 writer 在手，新 worker 那一跳永远失败 →
+             *    状态跳到 <see cref="QbarPhase.OpenFailed"/> → 界面「索引打开失败」，
+             *    而进度条判据看到 OpenFailed 提前 return 放掉 _starting，条子立刻折叠。
+             *
+             * ③ 这里**先等老线程退出、再关 writer、最后才 StartCore 开门**，顺序与正文索引
+             *    <see cref="ContentIndex.RequestRebuild"/>（2026-12-11 同型修复）一致。
+             *    等待有界（3 秒）且超时也继续往下走：真卡住的老 worker 只能靠关掉 writer 让
+             *    它那一跳失败退出，在这里 fail-fast 等于把用户这次点击作废。
+             *    放在 SetPhase(Rebuilding) **之后**是有意的：界面在看到进度条的同时开始等待，
+             *    而不是先干等 3 秒再变。
+             *
+             * 只有真重建才动 writer：自检走 dryRun 时不许碰真实索引（否则一条用例就能把
+             * 用户那份索引的 writer 关掉）。 */
+            if (!dryRun)
+            {
+                WaitLiveWorkersExit(3000);
+                /* 一定要在 lock 里 Close()：老 worker 可能正抱着 <see cref="WriteGate"/>
+                 * 提交最后一批，lock 本身就把"它还没出临界区"这段时间等掉了。 */
+                lock (WriteGate) { TantivyApi.Close(); }
+            }
+
+            /* ── 删 state.json 排在"接班"之后（顺序是刻意的）──────────────────
+             *
+             * 必须把 state.json 一起删掉：Worker 复用旧索引的判断依据就是它
+             * （Done=true 且根目录一致）。只清 _ready 不删状态文件的话，
+             * "重建"会变成"再打开一次已经建好的索引"，按钮点了没反应。
+             *
+             * 但它**必须**排在"等老线程退出 + 关 writer"之后。删这个文件是
+             * **不可回滚的副作用**，而上面那两行是唯一还可能失败的一步：
+             * 以前"先删再起 worker"，一旦 worker 在第一跳就撞锁失败（-6），
+             * 索引数据一条没少，却把「可沿用」这个标记弄丢了 —— 下一次冷启动
+             * 只能整份清空重扫（现场 131 MB / 41 万条，见 2026-12-12 故障）。
+             * 现在的顺序下，失败就失败在"什么都没动过"的状态上。 */
+            if (!dryRun)
+            {
+                try { if (File.Exists(StatePath)) File.Delete(StatePath); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "删除索引状态"); }
+            }
+
             generation = dryRun ? ClaimWorkerSlot() : StartCore();
         }
         catch (Exception ex)
@@ -1509,6 +1576,38 @@ internal static class QbarIndex
             _startedGeneration = 0;
             Interlocked.Exchange(ref _started, 0);
         }
+    }
+
+    /// <summary>
+    /// 有界等待：等**所有**活着的索引线程退出（100 ms 一次轮询 <see cref="_liveWorkers"/>，
+    /// 最多 <paramref name="maxMs"/> 毫秒）。
+    ///
+    /// 为什么只轮询一个计数、不用 <c>Thread.Join</c>：线程句柄根本没保存 ——
+    /// <see cref="StartCore"/> 里那个 <c>Thread</c> 是个 fire-and-forget 的局部变量。
+    /// 而这里要等的正是"上一轮那个还留在 <see cref="CalibrateLoop"/> 里打转的线程"，
+    /// 它才是攥着 writer 的那一个，没有句柄可用就只能靠计数认它。
+    /// 风格照 <see cref="ContentIndex.WaitBuildingExit"/>（正文索引 2026-12-11 同型修法）。
+    ///
+    /// 超时**也继续往下走**：真卡住的老 worker 只能靠关掉 writer 让它下一跳失败退出；
+    /// 在这里 fail-fast 等于把用户这次点击作废 —— 他要的是重建，不是一句"另一个线程还在忙"。
+    /// </summary>
+    /// <returns>true = 计数已经归零；false = 等到超时仍有人活着（已记日志说明）。</returns>
+    private static bool WaitLiveWorkersExit(int maxMs)
+    {
+        int waited = 0;
+        while (Interlocked.CompareExchange(ref _liveWorkers, 0, 0) > 0 && waited < maxMs)
+        {
+            Thread.Sleep(100);
+            waited += 100;
+        }
+        int alive = Interlocked.CompareExchange(ref _liveWorkers, 0, 0);
+        if (alive > 0)
+        {
+            CoreLog.Warn($"重建文件索引：等上一轮索引线程退出已超过 {maxMs}ms（仍活着 {alive} 个），"
+                         + "继续下一步：关掉 writer 会让它那一跳失败退出，本轮重建照常进行");
+            return false;
+        }
+        return true;
     }
 
     /// <summary>
@@ -1676,6 +1775,10 @@ internal static class QbarIndex
     private static void Worker(string[] roots, int generation)
     {
         Volatile.Write(ref _starting, 1);
+        /* 活体线程账的加法点：**必须在 try 之外、第一句之后**。
+         * 放进 try 里的话，before-try 那几行（含 Volatile.Write 本身）抛异常就漏了 −1，
+         * 计数永久偏高，<see cref="WaitLiveWorkersExit"/> 从此每一跳都白等 3 秒。 */
+        Interlocked.Increment(ref _liveWorkers);
         try
         {
             /* ★ 启动后先让 15 秒 —— **只在开机自启那一轮让**。
@@ -1729,7 +1832,7 @@ internal static class QbarIndex
             if (rc != 0)
             {
                 SetPhase(QbarPhase.OpenFailed);
-                _problem = TantivyApi.LastError;
+                _problem = OpenFailText(rc);
                 /* ★ NEW-03：同 boot delay 出口，按归属放 _starting。 */
                 ReleaseStartingIfOrphaned(generation);
                 return;
@@ -1768,7 +1871,7 @@ internal static class QbarIndex
                 if (rc != 0)
                 {
                     SetPhase(QbarPhase.OpenFailed);
-                    _problem = TantivyApi.LastError;
+                    _problem = OpenFailText(rc);
                     Volatile.Write(ref _starting, 0);
                     return;
                 }
@@ -2085,6 +2188,14 @@ internal static class QbarIndex
         }
         finally
         {
+            /* 活体线程账的减法点：放在 finally 的**第一步**。
+             *
+             * 为什么是第一步：走到这里的线程已经不再碰 writer 了（Writer 的每一处使用都在
+             * try 体内），所以这一刻正是"可以安全 Close writer"的时刻；把减法压在
+             * <see cref="ReleaseWorkerSlot"/> 后面的话，它内部要进 <see cref="Gate"/> 排队，
+             * 排多久不确定，<see cref="WaitLiveWorkersExit"/> 就会多等一段与 writer 无关的时间。
+             */
+            Interlocked.Decrement(ref _liveWorkers);
             /* ★ G-02：worker 的**每一个**出口都要把槽位放掉（v1.7.97）。
              *
              * 以前这里没有 finally，而失败/取消出口有 6 个（:567 boot delay 被取消、
@@ -2143,6 +2254,30 @@ internal static class QbarIndex
         healed = rc == 0;
         if (healed) RememberOpen(dir);
         return rc;
+    }
+
+    /// <summary>
+    /// 把 ipidx 的返回码翻成**用户能照着动作**的一句话，原生原话附在末尾。
+    ///
+    /// 为什么单独翻 -6：现场（2026-12-12）用户只看到「索引打开失败」，而原生原话是
+    /// `创建写入器失败：Failed to acquire Lockfile … Os { code: 5, PermissionDenied }` ——
+    /// 对着这句话他既不知道是谁占着，也不知道下一步该做什么。这里给出唯一能动手的
+    /// 那两件事（关掉多余进程 / 再点一次重建），原生原话留在末尾给排查用（它包含
+    /// "到底是谁的锁"这一层信息，翻译掉就没了）。
+    ///
+    /// 其它返回码原样返回 <see cref="TantivyApi.LastError"/>：-4（坏索引）/ -7（缺段）
+    /// 自带清楚的原因，再包一层反而是噪音。
+    /// </summary>
+    /// <param name="rc"><see cref="TantivyApi.OpenEx"/> 的返回码。</param>
+    private static string OpenFailText(int rc)
+    {
+        if (rc == -6)
+        {
+            return "索引写入器被占用（同一份索引同时只能有一个写入器）：多半是另一个 Input Plus 进程"
+                   + "正开着它，或上一轮索引线程还没退干净。关掉多余的那个进程，再点一次「重建索引」。"
+                   + "原生原话：" + TantivyApi.LastError;
+        }
+        return TantivyApi.LastError;
     }
 
     /// <summary>当前索引里有多少条文档（读不到就当 0）。</summary>
@@ -5163,6 +5298,22 @@ internal static class QbarIndex
     /// （放槽位 + <see cref="ClaimWorkerSlot"/>），但不删 state.json、不起 Worker 线程。
     /// </summary>
     internal static int RequestRebuildForTest() => RequestRebuildCore(dryRun: true);
+
+    /// <summary>
+    /// 自检专用：包住 <see cref="RequestRebuildCore"/> 里"先接班、再开门"的那两行
+    /// （<see cref="WaitLiveWorkersExit"/> + <c>lock (WriteGate) { TantivyApi.Close(); }</c>），
+    /// 只包、不复制逻辑 —— 改生产代码那两行，这里跟着变。
+    ///
+    /// 为什么需要它：现场故障的可执行判据是"不关 writer 再开一次必然 -6、经过接班之后
+    /// 必须能开"（见自检 <c>TestQbarRebuildOpen</c> 的 r2 与第三组）。这条断言如果打在
+    /// 测试自己写的副本上，把生产代码里那两行删掉它照样绿 —— 而真实的重建就又回到
+    /// 「索引打开失败」了。
+    /// </summary>
+    internal static void QuiesceWriterForTest()
+    {
+        WaitLiveWorkersExit(3000);
+        lock (WriteGate) { TantivyApi.Close(); }
+    }
 
     /// <summary>自检专用：Worker 走到"这一轮全量建完了"那一行时真正执行的那句。</summary>
     internal static void MarkRebuildDoneForTest(int generation)

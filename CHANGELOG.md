@@ -2,6 +2,82 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.14 — 「重建索引」不再一按就报「索引打开失败」：先接班，再开门（2026-12-12）
+
+### 现场
+
+用户原话：「我在索引与后端页面点击重建索引按钮就会变成正在建立，之后我也没有看到
+进度条呀。而且索引与后端这里直接就会提示索引打开失败。」
+
+### 根因：同一份索引目录，tantivy 只允许一个写入器
+
+`ipidx_open` 内部会 `index.writer_with_options(...)`。抢不到 `.tantivy-writer.lock`
+就返回 `IoError(Os { code: 5, PermissionDenied })`，经 FFI 变成返回码 **-6**
+（「创建写入器失败」）。Windows 上**同一进程内也不行** —— tantivy 自己的错误原文就写着
+"there is already an `IndexWriter` working on this `Directory`, in this process or in a
+different process"。
+
+而 `QbarIndex.Worker` 的顺序是「**先** `OpenIndexWithRecovery`（:1728）、**后**
+`TantivyApi.Close()`（:1752，且只在 `!reusable` 分支里）」。GUI 里写入器是**常驻**的：
+重建与沿用两条路最后都进 `CalibrateLoop`，老 worker 一直攥着 writer，只有 `Stop()`
+才关。于是用户点「重建索引」那一刻**必然**已经有一个写入器在手，新 worker 第一跳就撞锁
+→ `-6` → `SetPhase(QbarPhase.OpenFailed)` → 界面「索引打开失败」。
+
+### 进度条消失是同一个根因的第二个症状
+
+`ApplyIndexRebuildBar` 的判据是 `Building || Starting`。`-6` 那条路提前 `return` 把
+`_starting` 放掉了，条形图立刻折叠 —— 用户看到的就是"按钮文字闪一下『正在建立』，
+然后什么都没有，只有一句打开失败"。所以**不是一个独立的 UI 缺陷**，是同一条链的下游。
+
+对照组就在同一份代码里：`ContentIndex.RequestRebuild`（正文索引）2026-12-11 已经修过
+完全同型的锁冲突，做法是 Cancel → 等线程退出 → `ContentNative.Close()` → 再清再起。
+文件索引这一份漏了。
+
+### 做法
+
+1. **`_liveWorkers` 活体线程计数**（Worker 第一行 `+1`、finally 第一步 `−1`）。
+   为什么不能复用现成的两盏灯：`_started` 被 `CancelAndAbandonWorkerSlot` **主动**清成 0，
+   它答的是"槽位有没有人占"；`_building` 只在扫描阶段为 1，而老 worker 恰恰是留在
+   `CalibrateLoop` 里 —— 那种时候它早就是 0 了，这正是现场的形状。
+2. **`RequestRebuildCore` 改成「先接班，再开门」**：取消 → `WaitLiveWorkersExit(3000)`
+   → `lock (WriteGate) { TantivyApi.Close(); }` → 才删 `state.json` → 才 `StartCore()`。
+   等待有界，**超时也继续**：真卡住的老 worker 只能靠关掉 writer 让它那一跳失败退出，
+   在这里 fail-fast 等于把用户这次点击作废。
+   `lock (WriteGate)` 本身就把"老 worker 还在提交最后一批"那段时间等掉了。
+3. **删 `state.json` 排到"接班"之后**。它是**不可回滚的副作用**，而接班是唯一还可能
+   失败的一步。旧顺序「先删再起 worker」一旦在 `-6` 上失败，索引数据一条没少，
+   却把「可沿用」这个标记弄丢了 —— 下一次冷启动只能整份清空重扫
+   （现场 131 MB / 41 万条）。
+4. **`-6` 不再笼统报「索引打开失败」**，改成能照着动作的句子：写明「同一份索引同时只能
+   有一个写入器」，给了唯一能动手的两件事（关掉多余进程 / 再点一次），原生原话留在末尾
+   给排查用（它包含"到底是谁的锁"这一层信息，翻译掉就没了）。
+5. **进度条从点击那一拍就出现**：判据补上 `CurrentPhase == Rebuilding`。
+   `SetPhase(Rebuilding)` 在起线程之前，而 `_starting` 要等新线程跑到 `Worker` 第一行 ——
+   这中间的窗口以前两盏灯都是 0。`IsIndeterminate = true` 保持不动：`QbarIndex` 里
+   没有"总数"这个量，宁可不给百分比，也不造一个永远卡在 37% 的假条。
+
+### 数据安全
+
+这次故障**没有丢任何索引数据**。现场核查：`meta.json` 只引用一个段，
+`max_doc = 413,844`（= 250,000 个文件 + 163,844 个目录），`opstamp = 414,713`；
+目录里另有一个 `7f0127c4…` 半截残段（`.idx`/`.term`/`.pos`/`.fast`/`.fieldnorm`
+全 0 字节，只有 `.store` 13 KB），`meta.json` **没有**引用它，只等着被清理。
+唯一代价是 `state.json` 被失败的点击删掉了，那一次冷启动要整份重扫。
+
+### 自检
+
+新增 `SelfTest.Qbar.RebuildOpen.cs`，8 条断言，其中三条是这次的关键：
+
+- `r2: 不关闭就再开必然 -6` —— **根因的可执行证据**。这条如果哪天变成 0，说明
+  ipidx / tantivy 的行为变了，整套修法的前提就不成立，该重新论证而不是改小这条断言。
+- `dryRun: 自检的重建请求不许关掉真实 writer` —— 钉住 `if (!dryRun)` 守卫。
+  守卫一旦被删，一条自检用例就能把用户那份索引的写入器关掉。
+- `修复后: 原来必 -6 的第二次打开，经过接班之后必须 == 0` —— 打在
+  `QbarIndex.QuiesceWriterForTest()` 上（它只包生产代码那两行，不复制逻辑），
+  所以把生产代码里那两行删掉，这条立刻红。
+
+`--selftest --only=QbarRebuildOpen` → 13 通过 / 0 失败；全量 → 0 失败。
+
 ## v1.9.13 — 手势名称框跟着轨迹一起分昼夜：同一个系数，不加设置项（2026-12-12）
 
 ### 这一版补的是 v1.9.12 漏掉的那一半（先把事实写清楚）

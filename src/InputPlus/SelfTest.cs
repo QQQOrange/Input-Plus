@@ -496,6 +496,10 @@ public static partial class SelfTest
         T(nameof(TestTrailNightColor), TestTrailNightColor);
         /* v1.9.13：名称框跟着轨迹一起压暗（"以相同的程度" = 同一个 DefaultFactor）。 */
         T(nameof(TestGestureLabelNight), TestGestureLabelNight);
+        /* v1.9.14：点「重建索引」直接报「索引打开失败」（2026-12-12 现场）。
+         * 它属于索引不属于手势，按本次修复指定的位置登记在这一段；
+         * 自检过滤按方法名匹配，单跑用 --only=QbarRebuildOpen，与位置无关。 */
+        T(nameof(TestQbarRebuildOpen), TestQbarRebuildOpen);
         T(nameof(TestWg2Plus), TestWg2Plus);
         T(nameof(TestGestureListOrder), TestGestureListOrder);
         /* 后台线程改手势列表 + 钩子线程预判：遍历活集合会抛"集合已修改"（2026-12-03）。 */
