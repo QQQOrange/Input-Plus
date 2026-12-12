@@ -156,10 +156,15 @@
     <PackageReference Include="PdfPig" Version="0.1.16" />
   </ItemGroup>
 
-  <!-- P1-5：精简发布形态。这两个文件只服务于自检与离屏渲染两个入口，
-       运行期逻辑没有任何引用，所以可以整份排除。 -->
+  <!-- P1-5：精简发布形态。只服务于自检与离屏渲染两个入口，
+       运行期逻辑没有任何引用，所以可以整份排除。
+
+       注意 `SelfTest*.cs` 的通配：自检是 58 个 partial 文件（SelfTest.cs + 57 个
+       SelfTest.*.cs），只排除 SelfTest.cs 的话，剩下 57 个分部文件全都找不到
+       `T(...)` / `Configure` / `Run` 这些定义 —— 这个开关会直接编译不过。
+       一个通配符才是"整份排除"的正确写法。 -->
   <ItemGroup Condition="'$(IncludeDiagnostics)' == 'false'">
-    <Compile Remove="SelfTest.cs" />
+    <Compile Remove="SelfTest*.cs" />
     <Compile Remove="UI\RenderTools.cs" />
   </ItemGroup>
 

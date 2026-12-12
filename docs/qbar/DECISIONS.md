@@ -58,7 +58,8 @@
 ## D8 外部程序启动用 ProcessStartInfo(UseShellExecute=true)
 - **结论**：`Verb = "runas"` 提权、`WindowStyle=Hidden` 静默、`WorkingDirectory` 指定目录。
 - **理由**：.NET 这个封装底下就是 ShellExecuteEx，行为等价（PATH/App Paths 解析、UAC、关联程序），
-  net7.0-windows 线同样可用，省一层 P/Invoke 维护。
+  net7.0-windows 线同样可用，省一层 P/Invoke 维护。（原话里的「net7.0-windows 线同样可用」已失效：
+  2026-11 起单目标 net10.0-windows。该决定本身不依赖它 —— ShellExecuteEx 路线与 TFM 无关。）
 - **被否**：手写 ShellExecuteExW —— 需要自己管 SEE_MASK_NOASYNC、STA 线程和结构体版本，
   收益是零（唯一区别是能拿到 hProcess，本项目不需要）。
 

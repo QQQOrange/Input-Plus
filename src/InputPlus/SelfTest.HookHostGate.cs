@@ -129,4 +129,32 @@ public static partial class SelfTest
         Check("重装：时钟回拨 → 允许（不能因为改过表就永远不修）",
             RawReplayPolicy.ShouldRestartHook(now + 60_000, now));
     }
+
+    /// <summary>
+    /// 等宿主 READY 的三格判据（2026-12-12）：READY 最优先、宿主死了立刻放手、预算到才认输。
+    /// 钉的是"启动不再白等 2.5 秒"这件事本身 —— 三格错任何一格，现场形状分别是
+    /// "交接不生效"、"白等 2 秒"、"两个引擎同时装钩子（按键执行两次）"。
+    /// </summary>
+    private static void TestHookHostWait()
+    {
+        Check("宿主等待：READY 到了 → 交接",
+            AppHost.DecideHostWait(true, false, false) == AppHost.HostWaitOutcome.Ready);
+
+        /* 两格同时为真：READY 已到、进程紧接着退出。必须按 READY 交接 ——
+         * 按"宿主没了"处理就是"本进程又装一次钩子"，即"按一下打开两个程序"。 */
+        Check("宿主等待：READY 与进程退出同时 → 仍按 READY 交接",
+            AppHost.DecideHostWait(true, false, true) == AppHost.HostWaitOutcome.Ready,
+            "这一格判反 = 两套钩子同时装");
+
+        Check("宿主等待：宿主自报装不上 → 立刻回退",
+            AppHost.DecideHostWait(false, true, false) == AppHost.HostWaitOutcome.HookFailed);
+
+        /* 本次改动唯一的行为变化就在这一格：改前要坐满 2500ms。 */
+        Check("宿主等待：宿主进程已退出 → 不再等满预算",
+            AppHost.DecideHostWait(false, false, true) == AppHost.HostWaitOutcome.HostExited,
+            "改前这一格白等 2500ms");
+
+        Check("宿主等待：三格都没动静 → 预算用完才回退",
+            AppHost.DecideHostWait(false, false, false) == AppHost.HostWaitOutcome.Timeout);
+    }
 }

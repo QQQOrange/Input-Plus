@@ -114,6 +114,26 @@ public static partial class SelfTest
             var fresh = new GlobalOptions();
             CheckEqual("字体：出厂字体设置为空（跟随内置）", fresh.UiFont, "");
             Check("字体：出厂就允许等宽区域跟随", fresh.UiFontMono);
+
+            /* ── ⑩ 实例缓存（v1.9.5）─────────────────────────────────────
+             * 同一串字体必须拿到**同一个实例**：Application.Resources 里存的是引用，
+             * 换一次就重建一次字体回退链。缓存最危险的错法是"忘了在 Apply 里失效"，
+             * 那会变成"改了字体不生效"，所以两格都钉：
+             *   ① 取两次是同一个实例；
+             *   ② Apply 之后必须换实例（有失效）。
+             * 复位交给下面 finally 的 savedFamily/savedMono —— 自检不许污染真实配置。 */
+            FontManager.Apply(null, followMono: true);
+            var uiOnce = FontManager.UiFamily;
+            var monoOnce = FontManager.MonoFamily;
+            Check("字体：UiFamily 取两次是同一个实例",
+                ReferenceEquals(uiOnce, FontManager.UiFamily));
+            Check("字体：MonoFamily 取两次是同一个实例",
+                ReferenceEquals(monoOnce, FontManager.MonoFamily));
+            FontManager.Apply("Consolas", followMono: true);
+            Check("字体：Apply 之后换成新实例（UiFamily 缓存有失效）",
+                !ReferenceEquals(uiOnce, FontManager.UiFamily));
+            Check("字体：Apply 之后换成新实例（MonoFamily 缓存有失效）",
+                !ReferenceEquals(monoOnce, FontManager.MonoFamily));
         }
         finally
         {

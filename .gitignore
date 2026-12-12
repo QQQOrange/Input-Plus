@@ -1,12 +1,16 @@
 # ---- .NET / 构建产物 ----
+# 只留 bin/ 与 obj/：忽略一个目录就等于忽略它下面的一切，
+# `src/InputPlus/bin/Release/net10.0-windows/win-x64/` 由第 2 行就够了。
+# 下面这六条（[Dd]ebug/ [Rr]elease/ x64/ x86/ [Aa][Rr][Mm]/ [Aa][Rr][Mm]64/）
+# 是 VS C++ 时代的产物目录，本工程从不生成；它们**匹配任意层级**，
+# 一旦仓库里出现同名源码目录（比如按版本归档的 src/Release/）就会被静默吞掉。
+# 这不是假想：本文件下面 icons/ 那条注释写着「2026-10-25 误删过一次，靠反编译才找回来」。
 bin/
 obj/
-[Dd]ebug/
-[Rr]elease/
-x64/
-x86/
-[Aa][Rr][Mm]/
-[Aa][Rr][Mm]64/
+# `bin2/` 是 InputPlus.Localization 自定义的 outputPath（不是笔误）。删掉上面六条宽规则后
+# 它从"被 [Rr]elease/ 顺手吞掉"变成可见的未跟踪目录，所以这里给它一条**精确**规则 ——
+# 精确匹配目录名，不会像宽规则那样吞掉任意层级的同名源码目录。
+bin2/
 publish/
 dist/
 dist-build*/

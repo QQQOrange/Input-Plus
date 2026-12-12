@@ -151,6 +151,79 @@ public sealed partial class AppHost
     internal static bool HostOwnsHookFor(bool hostReady, bool hookDelegatedToHost)
         => hostReady && hookDelegatedToHost;
 
+    /// <summary>等宿主 READY 的预算。成功路径不会用完它，只有"宿主慢但还活着"才用到。</summary>
+    private const int HostWaitBudgetMs = 2500;
+
+    /// <summary>等宿主 READY 的结局。逐格钉在 SelfTest.HookHostGate.cs 的 TestHookHostWait。</summary>
+    internal enum HostWaitOutcome
+    {
+        /// <summary>READY 到了：交接开始。</summary>
+        Ready,
+        /// <summary>宿主自报"钩子装不上"（HOOKFAIL）：立刻回退本进程。</summary>
+        HookFailed,
+        /// <summary>宿主进程已经没了：不必再等满预算。</summary>
+        HostExited,
+        /// <summary>预算用完且宿主还活着：按老规矩回退本进程。</summary>
+        Timeout,
+    }
+
+    /// <summary>
+    /// 纯判据：这一格该按什么结局收场。
+    ///
+    /// READY 优先级**最高**：READY 已到、进程紧接着退出时，钩子其实已经装上了，
+    /// 按"宿主没了"处理会让本进程再装一次 —— 那正是历史上"按一下打开两个程序"的形状。
+    /// </summary>
+    internal static HostWaitOutcome DecideHostWait(bool ready, bool hookFailed, bool hostExited)
+    {
+        if (ready) return HostWaitOutcome.Ready;
+        if (hookFailed) return HostWaitOutcome.HookFailed;
+        if (hostExited) return HostWaitOutcome.HostExited;
+        return HostWaitOutcome.Timeout;
+    }
+
+    /// <summary>
+    /// 等宿主 READY。分片只是为了"看清还有没有等下去的意义"：
+    /// 每片最多 100ms，两个信号谁先置位都立刻返回，成功路径与原来的 WaitAny 等价。
+    /// </summary>
+    private HostWaitOutcome WaitHostReady(
+        ManualResetEventSlim ready, ManualResetEventSlim hookFailed, int budgetMs)
+    {
+        const int SliceMs = 100;
+        long begin = Environment.TickCount64;
+        var handles = new WaitHandle[] { ready.WaitHandle, hookFailed.WaitHandle };
+        HostWaitOutcome outcome;
+        while (true)
+        {
+            WaitHandle.WaitAny(handles, SliceMs);
+            outcome = DecideHostWait(ready.IsSet, hookFailed.IsSet, HostProcessGone());
+            if (outcome != HostWaitOutcome.Timeout) break;
+            if (Environment.TickCount64 - begin >= budgetMs) break;
+        }
+        CoreLog.Info($"钩子宿主等待结束：{outcome}，耗时 {(int)(Environment.TickCount64 - begin)}ms");
+        return outcome;
+    }
+
+    /// <summary>
+    /// 宿主进程是不是已经不在了。拿不到句柄（explorer 借权拉起时 `_hookHost` 是 null、
+    /// `_hookHostPid` 还没从 HELLO 里补上）一律按"还在"处理 —— 宁可等满预算，
+    /// 也不能把一个活着的宿主误判成死了。
+    /// </summary>
+    private bool HostProcessGone()
+    {
+        try
+        {
+            if (_hookHost != null) return _hookHost.HasExited;
+            if (_hookHostPid > 0)
+            {
+                using var p = System.Diagnostics.Process.GetProcessById(_hookHostPid);
+                return p.HasExited;
+            }
+        }
+        catch (ArgumentException) { return true; }   // GetProcessById 抛这个 = 进程已经没了
+        catch { }
+        return false;
+    }
+
     /// <summary>
     /// 钩子计数没动期间，Raw Input 看到的按键（按发生顺序，带单调序号）。
     ///
@@ -722,10 +795,24 @@ public sealed partial class AppHost
                 };
             }
 
-            int signaled = WaitHandle.WaitAny(
-                new WaitHandle[] { ready.WaitHandle, hookFailed.WaitHandle }, 2500);
+            /* v1.9.5：等 READY 从"盲等 2.5 秒"改成"可早退"。
+             *
+             * 成功路径本来就不等满 —— READY 一到 WaitAny 立刻返回，耗时 = 宿主启动到装完钩子。
+             * 真正白等的是**失败路径**：宿主被拦/启动即崩/缺 iphook.dll，进程早就没了，
+             * 而 WaitAny 只认 ready 和 hookFailed 两个信号，于是固定坐满 2500ms 才回退。
+             * 那一段里既没有窗口也没有热键（窗口在 AppHost.Start 的 CreateTray/ShowMainWindow
+             * 之后才建），用户看到的就是"双击后两三秒没反应，然后才出托盘"。
+             *
+             * 为什么不改成异步：下面 `Engine.Start(installHook: !hookHostReady)` 必须在这一句
+             * 之后立刻知道钩子归谁。异步化就得改成"先装自己的钩子、READY 到了再交接"，
+             * 而那套交接（DetachHookForHost + dispatcher 往返 + 回滚）正是
+             * ScheduleHookHostRecovery 在做的事 —— 为省几百毫秒把它搬进启动路径，
+             * 换来的是"钩子归属判错"的风险，而 _hookHostReady 同时是 SNIPSCOPE 闸门和
+             * 注入下沉的前提（v1.9.1 刚因为这个出过事）。所以：不动控制流，只让它能早退。
+             */
+            HostWaitOutcome outcome = WaitHostReady(ready, hookFailed, HostWaitBudgetMs);
 
-            if (signaled == 0 && ready.IsSet)
+            if (outcome == HostWaitOutcome.Ready)
             {
                 string hostPidText = (_hookHost?.Id ?? _hookHostPid).ToString();
 
@@ -767,10 +854,12 @@ public sealed partial class AppHost
                 return true;
             }
 
-            if (signaled == 1 || hookFailed.IsSet)
+            if (outcome == HostWaitOutcome.HookFailed)
                 CoreLog.Warn("钩子宿主未能安装钩子，改由本进程自己装钩子");
+            else if (outcome == HostWaitOutcome.HostExited)
+                CoreLog.Warn("钩子宿主进程已退出，改由本进程自己装钩子");
             else
-                CoreLog.Warn("钩子宿主 2.5 秒内没有就绪，改由本进程自己装钩子");
+                CoreLog.Warn($"钩子宿主 {HostWaitBudgetMs} 毫秒内没有就绪，改由本进程自己装钩子");
 
             Core.App.InjectionBridge.Detach();
             _hookHostRelay = false;

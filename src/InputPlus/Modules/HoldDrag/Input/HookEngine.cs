@@ -152,9 +152,41 @@ internal sealed class HookEngine : IDisposable
 		if (KeyboardInstalled)
 		{
 			// 键盘钩子是常驻的（altdrag 同样常驻）；鼠标钩子等 sink 按需要。
+			LogHookOwnership();
 			return true;
 		}
 		return false;
+	}
+
+	/// <summary>
+	/// 主程序的钩子此刻是不是在宿主进程里。**只用于日志口径**（v1.9.5 A2），
+	/// 由 AppHost 在构造完 HoldDrag 之后接上（`() => Engine.HookDelegatedToHost`）。
+	///
+	/// 为什么走 Func 而不是在构造时传一个 bool：钩子归属会**在运行中变**
+	/// （宿主崩了 → 本进程接管 → 几秒后恢复宿主再交还），构造那一刻的值没有意义。
+	/// 拿不到（自检里的裸 HookEngine、或者还没接上）按 null 处理，日志按"两套"记。
+	/// </summary>
+	internal static Func<bool> MainHookInHostProcess;
+
+	/// <summary>
+	/// 装好钩子之后记一条"这一刻全机装了几套低级钩子"。
+	///
+	/// 以前这件事完全不可见：拖拽这套自带 WH_KEYBOARD_LL(13) + WH_MOUSE_LL(14)，
+	/// 而主程序的钩子（原生 iphook，或 Core/Input/KeyboardHook.cs 的回退路径）也在装。
+	/// 低级钩子是**链式**的：同一个按键/鼠标事件要依次过每一个回调，全部返回后才交付
+	/// 目标窗口。排"打字发飘""拖动卡一下"时，第一个要排除的就是这个。
+	///
+	/// 拿不到主钩子归属时按"两套"记：宁可把现场记成更可疑的那一种，
+	/// 也不要凭猜写一条"一套"，把真的双钩子现场盖掉。
+	/// </summary>
+	private static void LogHookOwnership()
+	{
+		bool inHost = false;
+		try { inHost = MainHookInHostProcess != null && MainHookInHostProcess(); }
+		catch { inHost = false; }
+		Log.Info(inHost
+			? "按住拖拽钩子已安装：全机 1 套（主钩子在宿主进程里）"
+			: "按住拖拽钩子已安装：全机 2 套（本进程主钩子 + 拖拽钩子，同一事件过两次回调）");
 	}
 
 	/// <summary>
@@ -487,7 +519,15 @@ internal sealed class HookEngine : IDisposable
 			if (nCode >= 0 && _sink != null)
 			{
 				Native.KBDLLHOOKSTRUCT kb = Marshal.PtrToStructure<Native.KBDLLHOOKSTRUCT>(lParam);
-				HookProbe.W("KB-in nCode=" + nCode + " msg=" + ((IntPtr)wParam).ToInt64() + " vk=" + kb.vkCode + " scan=" + kb.scanCode + " flags=0x" + kb.flags.ToString("X") + " extra=0x" + kb.dwExtraInfo.ToInt64().ToString("X"));
+				/* 探针默认关（HOLDRAG_PROBE!=1），但**实参字符串在调用前就拼好了** ——
+				 * HookProbe.W 内部才判 _enabled，那时候 8 次 int→string 和 2 次 ToString("X")
+				 * 已经白花了。这里是低级钩子回调，系统只给 300ms 预算（超时就把钩子静默摘掉），
+				 * 不该为关着的探针付任何代价。
+				 * 加一个短路：探针开着时输出**逐字节相同**，关着时一次分配都不做。 */
+				if (HookProbe.Enabled)
+				{
+					HookProbe.W("KB-in nCode=" + nCode + " msg=" + ((IntPtr)wParam).ToInt64() + " vk=" + kb.vkCode + " scan=" + kb.scanCode + " flags=0x" + kb.flags.ToString("X") + " extra=0x" + kb.dwExtraInfo.ToInt64().ToString("X"));
+				}
 				if (kb.dwExtraInfo != MagicExtraInfo)
 				{
 					int num = (int)((IntPtr)wParam).ToInt64();
@@ -517,8 +557,9 @@ internal sealed class HookEngine : IDisposable
 		try
 		{
 			/* 无条件探针（连 nCode<0 也记）：用来区分"回调根本没进"和"进了但被过滤掉"。
-			 * 排查"钩子装上了却收不到鼠标"时这是第一现场证据。 */
-			if (((IntPtr)wParam).ToInt64() != 512)
+			 * 排查"钩子装上了却收不到鼠标"时这是第一现场证据。
+			 * 探针关着时**连实参都不拼**（理由见 KeyboardCallback 里的同款短路）。 */
+			if (((IntPtr)wParam).ToInt64() != 512 && HookProbe.Enabled)
 			{
 				HookProbe.W("MS-cb nCode=" + nCode + " msg=" + ((IntPtr)wParam).ToInt64() + " sink=" + (_sink != null));
 			}
@@ -528,7 +569,7 @@ internal sealed class HookEngine : IDisposable
 				ms.pt = CoordSpace.ToProcess(ms.pt);
 				MarkSeen(ms);
 				int num = (int)((IntPtr)wParam).ToInt64();
-				if (num != 512)
+				if (num != 512 && HookProbe.Enabled)
 				{
 					HookProbe.W("MS-in msg=" + num + " pt=" + ms.pt.X + "," + ms.pt.Y + " flags=0x" + ms.flags.ToString("X") + " extra=0x" + ms.dwExtraInfo.ToInt64().ToString("X"));
 				}

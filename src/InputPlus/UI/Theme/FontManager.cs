@@ -49,10 +49,18 @@ public static class FontManager
     public static bool FollowMono { get; private set; } = true;
 
     /// <summary>界面正文字体。选中的字体排在前面，后面挂上出厂链做**缺字兜底**。</summary>
-    public static FontFamily UiFamily => Build(Family, BuiltInUi);
+    public static FontFamily UiFamily => _uiFamily ??= Build(Family, BuiltInUi);
 
     /// <summary>等宽区域字体。跟随开关打开时与界面字体一致，否则回到出厂等宽链。</summary>
-    public static FontFamily MonoFamily => FollowMono ? Build(Family, BuiltInUi) : Build("", BuiltInMono);
+    public static FontFamily MonoFamily => _monoFamily ??= FollowMono ? Build(Family, BuiltInUi) : Build("", BuiltInMono);
+
+    /* 缓存住这两个实例：Build 每次都要拼一个逗号串再 new 一个 FontFamily（会重新解析族名链）。
+     * 今天只有 Apply 调它，所以**目前的实测成本是 0** —— 这条改动的价值不在省 CPU，
+     * 而在把"同一个字体串永远拿到同一个实例"变成结构保证：Application.Resources 里存的是
+     * **实例**，一旦有人图省事把 `{Binding UiFamily}` 之类挂到界面上，
+     * 没有缓存就会变成"每次取资源都换一个新对象"，WPF 侧所有字体回退链跟着重建。 */
+    private static FontFamily? _uiFamily;
+    private static FontFamily? _monoFamily;
 
     /// <summary>字体真的换了之后触发（托盘菜单这种不认 WPF 资源的地方要靠它自己重刷）。</summary>
     public static event Action? Changed;
@@ -66,6 +74,11 @@ public static class FontManager
     {
         Family = Normalize(family);
         FollowMono = followMono;
+
+        /* 两个缓存必须跟 Family/FollowMono 一起失效，而且要在下面写 Resources **之前** ——
+         * 顺序反了就是"改了字体不生效"（写进去的还是旧实例）。 */
+        _uiFamily = null;
+        _monoFamily = null;
 
         var app = Application.Current;
         if (app != null)

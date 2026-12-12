@@ -205,6 +205,9 @@ public sealed partial class AppHost : IDisposable
         HoldDrag = new Core.HoldDrag.HoldDragService(
             () => Settings,
             settings => { try { SettingsStore.RequestSave(settings); } catch { } });
+        /* 拖拽钩子装好时那条"全机几套钩子"的日志要知道主钩子此刻在谁手里（v1.9.5 A2）。
+         * 用 Func 传**实时**值：钩子归属会在运行中变（宿主崩 → 本进程接管 → 再交还）。 */
+        Modules.HoldDrag.HookEngine.MainHookInHostProcess = () => Engine.HookDelegatedToHost;
         SettingsChanged += () =>
         {
             try { HoldDrag.ApplySettings(); } catch (Exception ex) { CoreLog.Swallow(ex, "应用按住拖拽设置"); }
