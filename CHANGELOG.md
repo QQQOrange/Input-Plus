@@ -2,6 +2,91 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.9 — 退出确认框的「退出」改红、Esc 与 × 都不再退出：v1.9.8 里记的那条妥协补上了（2026-12-12）
+
+v1.9.8 的「没做的」里写过一句话：*"退出确认框只有两个按钮：`AppDialog` 的确定按钮是
+`IsDefault`，所以「继续重建」占主按钮、「退出」走次按钮（也意味着 `Esc` ＝ 退出）"*。
+这一版把那条妥协补上，另外修掉了一条**写 v1.9.8 时自己埋下的坑**。
+
+### 三件事，一件比一件糟
+
+1. **「退出」根本不红。** `AppDialog.xaml:57-62` 里 `CancelButton` 是 `Button.Ghost`；
+   只有 `kind == Warn && showCancel` 时才会把**确定按钮**换成 `Button.Danger`
+   （`AppDialog.xaml.cs:171-177`）。把破坏性动作用在次按钮上，等于两头都不对：
+   既不红，也不是"危险按钮"该在的那颗。
+2. **Esc 直接退出。** `CancelButton` 带 `IsCancel="True"`，所以按 Esc ＝ 点次按钮
+   ＝「退出」。对"要不要中断一轮正在跑的索引"这种问法，Esc 必须落在安全答案上。
+3. **点标题栏 × 反而放行（v1.9.8 新引入）。** `ExitGuard` 当时靠
+   `Confirm(...)` 再取反：`return !keepBuilding;`。而点 × 关掉模态框时
+   `ShowDialog()` 正常返回、`_accepted` 保持 `false` → `Confirm` 返回 false →
+   取反得 **true = 退出**。也就是说：一个什么都没确认的人，被当成了"确认要退出"。
+
+第 3 条是根因层面的错：**"没做选择"和"选了次按钮"被同一个布尔值表达了**。
+
+### 修法
+
+1. **`AppDialog.ApplyKind` 追加两个可选参数**（`dangerCancel` / `escChoosesOk`），
+   与既有的 `kind == Warn` 那条规则**互相独立**：
+   - `dangerCancel` → 次按钮换成 `Button.Danger`（红在哪颗按钮上，取决于破坏动作是谁，
+     不取决于语气图标）；
+   - `escChoosesOk` → `CancelButton.IsCancel = false; OkButton.IsCancel = true;`
+     （`OkButton.IsDefault` 保持 true：回车与 Esc 落在同一颗安全按钮上）。
+   `Show(...)` / `CreateForRender(...)` 同步透传，`--render` 与自检都能用上新形状。
+2. **新增 `AppDialog.ConfirmSecondary(...)`**：返回 true 只代表
+   **"用户真的点了次按钮"**（新字段 `_cancelClicked`，在 `OnCancel` 里记）。
+   点 × / Alt+F4 / Esc 关掉对话框一律按主按钮处理。
+   `Confirm` / `ConfirmDanger` 的签名与语义一个字没动 —— 全仓 17 处调用不用改。
+3. **`ExitGuard` 改用 `ConfirmSecondary`**，去掉 `return !keepBuilding` 那个双否定；
+   文字走 `Loc.T(...)`（`ApplyKind` 只翻译 `ok`/`取消` 这两个兜底值，传进来的不翻）。
+   无界面环境（自检 / 命令行）仍按"放行"处理，但会 `CoreLog.Info` 记一句。
+
+### 出图（这次两帧都出了）
+
+`--render` 的 keys 页新增两张，正文用「两套索引同时在建」的真实长度（两段）：
+
+- `dialog-exit-default.png` —— 老形状：次按钮 Ghost、Esc 走次按钮；
+- `dialog-exit-indexing.png` —— 新形状：次按钮 `Button.Danger`、Esc 归主按钮。
+
+像素级核对（两张图同为 878×454，按 175% 缩放）：
+- 两图形状不同的像素共 **1576** 个，全部落在 `(480,350)-(632,417)` ——
+  正好是「退出」那颗按钮的字形区域，**其它一个像素都没动**；
+- 「退出」这颗：老形状 0 个红色像素、275 个浅灰文字像素；新形状 276 个
+  `Brush.Danger`(#FF6369) 像素、0 个浅灰 —— 确实变红了；
+- 「继续重建」这颗：两张图都是 10282 个 `Brush.Accent`(#5B93FF) 像素，
+  实心主按钮，位置与视觉重量都没变；
+- 正文最右文字像素在 x=822/878，右边留 55px（≈31 逻辑像素，等于 `Padding="22,20,22,18"`），
+  两段长正文没有溢出；两图高 454px ≈ 256 逻辑像素，正文区 `MaxHeight=360`，
+  也就是根本没触发滚动 —— 不会被截。
+
+（`Button.Danger` 在这个设计体系里是**红字**，和界面里删除按钮一致，不是红底填充。）
+
+### 自检
+
+新增 16 条断言（`SelfTest.AppDialog.cs`，分区「对话框外观」），用
+`CreateForRender` 建实例但不 `ShowDialog`（自检绝不能弹模态框）：
+
+- 新形状：次按钮 `Style` **就是** `Button.Danger`（引用相等）、`IsCancel == false`、
+  主按钮 `IsCancel == true`、`IsDefault == true`、主按钮仍是 `Button.Primary`、
+  次按钮可见且文案是「退出」；
+- 老形状：次按钮 `IsCancel == true`、`Style` **不是** `Button.Danger`、
+  主按钮仍是 `Button.Primary`、默认文案仍是「取消」—— 钉住"17 处老调用没被改坏"；
+- `ConfirmDanger` 形状（`Warn` + 有次按钮）：**确定按钮**才是 `Button.Danger`，
+  次按钮没跟着变红 —— 两条规则各钉一条，只钉一条的话"要么都不红、要么都红"发现不了。
+
+`ConfirmSecondary` 的"点过才算"没法在自检里点按钮，所以**没有**编一条假断言；
+那一条靠上面的像素证据 + 代码里"× 关闭时 `_accepted` 天然为 false"的注释钉住。
+
+实测：`--only=QbarContent` **58 通过 / 0 失败 / 退出码 0**；
+全量 **8943 通过 / 0 失败 / 0 跳过 / 退出码 0**。
+（与 v1.9.8 的 8930 差 +13 ＝ 新增 16 条 − 3 条环境相关：本机外接屏 DDC 通道
+与"窗口抢到前台"这两组这次走了受限分支，逐名 diff 已核对。）
+
+### 没做的
+
+- `AppDialog` 仍然只有两颗按钮，没有"三按钮"形状（这次不需要）。
+- 「退出」是红字而非红底：设计体系里 `Button.Danger` 就是红字，
+  要红底得改主题里全仓共用的样式，没顺手动。
+
 ## v1.9.8 — 重建正文索引删不掉不再"假成功"：两个重建按钮有真进度，重建期间退出先确认（2026-12-12）
 
 这一版修的是一个**报失败、卡住不动、而且在屏幕上骗人**的现场。

@@ -23,6 +23,13 @@ namespace InputPlus.UI;
 ///
 /// 两个索引都不在建的时候**一次弹窗都不弹** —— 正常退出是每天都要做的事，
 /// 多一次点击都是净损失。
+///
+/// ## 对话框的"安全答案"在哪颗按钮上（v1.9.9）
+///
+/// 主按钮「继续重建」＝安全答案，回车与 **Esc** 都落在它身上；
+/// 次按钮「退出」＝唯一的放行口，而且是红色危险样式。
+/// 点标题栏 ×、Alt+F4 关掉对话框都算"什么都没确认"，一律不放行 ——
+/// 见 <see cref="AppDialog.ConfirmSecondary"/> 的注释（那里记着 v1.9.8 的坑）。
 /// </summary>
 internal static class ExitGuard
 {
@@ -57,14 +64,26 @@ internal static class ExitGuard
                         ContentIndex.FormatCount(ContentIndex.Docs)));
             }
 
-            /* 主按钮「继续重建」（默认按钮：回车落在这一支）= 不退出。
-             * 另一个按钮「退出」= 放行。
-             * 注意返回值语义：Confirm 返回"用户是否点了主按钮"，而主按钮是**继续重建**，
-             * 所以这里要取反 —— 写反了会让"点继续重建"变成退出。 */
-            bool keepBuilding = AppDialog.Confirm(
+            /* 无界面环境（自检 / 命令行）：问不了人，只能放行。
+             * 退出路径上，"没有界面"不该变成"退不出去"。 */
+            if (System.Windows.Application.Current == null)
+            {
+                CoreLog.Info("无界面环境：跳过「正在重建索引」确认，放行退出");
+                return true;
+            }
+
+            /* 主按钮「继续重建」= 不退出（安全答案，IsDefault + IsCancel 都在它身上：
+             * 回车、Esc 都落这里）；次按钮「退出」= 放行，而且是**红色危险样式**。
+             *
+             * 用 ConfirmSecondary 而不是 Confirm + 取反：
+             * 它返回 true 只代表"用户真的点了次按钮"。点标题栏 × / Alt+F4 关掉对话框
+             * 都是"什么都没确认"，一律按主按钮处理（不退出）。
+             *
+             * v1.9.8 这里是 `Confirm(...)` 再取反 —— 而 × 关闭时 _accepted 天然是 false，
+             * 取反就变成"点 × 反而放行退出"，正是本版修掉的坑。 */
+            return AppDialog.ConfirmSecondary(
                 null, string.Join("\n\n", body), "正在重建索引",
-                DialogKind.Question, okText: "继续重建", cancelText: "退出");
-            return !keepBuilding;
+                DialogKind.Question, Loc.T("继续重建"), Loc.T("退出"));
         }
         catch (Exception ex)
         {

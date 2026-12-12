@@ -1201,6 +1201,54 @@ public static class RenderTools
                 {
                     CoreLog.Warn("渲染恢复默认确认框失败：" + ex.Message);
                 }
+
+                /* 「正在重建索引时退出」的确认框：**两种形状各一张**。
+                 *
+                 * 这个框平时只在"索引正在重建 + 用户点退出"时出现，
+                 * 靠手点几乎截不到；而它最容易错的两件事（次按钮到底红不红、
+                 * Esc 与回车落在哪颗按钮）自检只能断 Style/IsCancel，
+                 * 看不出"视觉上哪颗更重"、"452 宽里两段长正文会不会溢出"。
+                 * 两套索引同时在建时正文是**两段**，这里就按那个长度出图。
+                 *
+                 * dialog-exit-default.png   = 老形状（次按钮 Ghost、Esc 走次按钮）
+                 * dialog-exit-indexing.png = 新形状（次按钮 Button.Danger、Esc 归主按钮） */
+                try
+                {
+                    string exitBody =
+                        "文件索引正在重建（已扫 128,743 个文件），现在退出会中断这一轮，下次启动要重新扫。\n\n"
+                        + "正文索引正在抽取（已入库 64,210 条，21%），现在退出会中断抽取，下次启动会接着抽。";
+
+                    var plainExit = AppDialog.CreateForRender(main, exitBody, "正在重建索引",
+                        DialogKind.Question, showCancel: true,
+                        okText: "继续重建", cancelText: "退出");
+                    plainExit.WindowStartupLocation = WindowStartupLocation.Manual;
+                    plainExit.Left = -32000;
+                    plainExit.Top = -32000;
+                    plainExit.ShowInTaskbar = false;
+                    plainExit.Show();
+                    Pump(220);
+                    Save(plainExit, Path.Combine(outDir, "dialog-exit-default.png"));
+                    plainExit.Close();
+                    Pump(80);
+
+                    var dangerExit = AppDialog.CreateForRender(main, exitBody, "正在重建索引",
+                        DialogKind.Question, showCancel: true,
+                        okText: "继续重建", cancelText: "退出",
+                        dangerCancel: true, escChoosesOk: true);
+                    dangerExit.WindowStartupLocation = WindowStartupLocation.Manual;
+                    dangerExit.Left = -32000;
+                    dangerExit.Top = -32000;
+                    dangerExit.ShowInTaskbar = false;
+                    dangerExit.Show();
+                    Pump(220);
+                    Save(dangerExit, Path.Combine(outDir, "dialog-exit-indexing.png"));
+                    dangerExit.Close();
+                    Pump(80);
+                }
+                catch (Exception ex)
+                {
+                    CoreLog.Warn("渲染退出确认框失败：" + ex.Message);
+                }
             }
 
             /* 宏页额外截一张"正在录制"的样子。

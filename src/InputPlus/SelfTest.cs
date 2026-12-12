@@ -958,6 +958,12 @@ public static partial class SelfTest
         Section("Qbar 结果行外观");
         T(nameof(TestQbarRowChrome), TestQbarRowChrome);
 
+        Section("对话框外观");
+        /* 全仓 17 处 MessageBox 都换成了 AppDialog，按钮红在哪颗、Esc 落在哪颗
+         * 是全域行为；v1.9.8 在这里错过一次（危险次按钮不红 + Esc 直接退出），
+         * v1.9.9 补上并钉住新旧两种形状。 */
+        T(nameof(TestAppDialogShapes), TestAppDialogShapes);
+
         Section("输入注入");
         T(nameof(TestInput), TestInput);
 
