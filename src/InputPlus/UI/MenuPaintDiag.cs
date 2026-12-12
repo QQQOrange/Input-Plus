@@ -101,7 +101,11 @@ internal static class MenuPaintDiag
             SetCursorPos((int)(SystemParameters.PrimaryScreenWidth * 0.5),
                          (int)(SystemParameters.PrimaryScreenHeight * 0.5));
 
-            App.Host.InvokeAction("attachMenu", null);
+            // attachMenu 这个动作不吃参数（ActionCatalog.cs:169 的 handler 是 `_ => …`）。
+            // InvokeAction 的形参是非空 string，这里以前传 null（CS8625）；改成空串语义
+            // 完全一样：InvokeAction 内部只用 IsNullOrEmpty 判过一次，别处只是把它透传给
+            // handler 和日志，而 attachMenu 的 handler 连看都不看。
+            App.Host.InvokeAction("attachMenu", "");
 
             Pump(700, () =>
             {
@@ -214,7 +218,8 @@ internal static class MenuPaintDiag
                 Finish(done);
                 return;
             }
-            App.Host.InvokeAction("attachMenu", null);
+            // 同上：attachMenu 不吃参数，空串等同原来的 null（CS8625）。
+            App.Host.InvokeAction("attachMenu", "");
 
             Pump(800, () =>
             {
@@ -676,7 +681,8 @@ internal static class MenuPaintDiag
             }
 
             int outsideBefore = CountOutsideTrace();
-            App.Host.InvokeAction("attachMenu", null);
+            // 同上：attachMenu 不吃参数，空串等同原来的 null（CS8625）。
+            App.Host.InvokeAction("attachMenu", "");
 
             Pump(800, () =>
             {

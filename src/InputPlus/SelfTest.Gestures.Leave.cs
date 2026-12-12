@@ -18,8 +18,10 @@ public static partial class SelfTest
     {
         Section("离开角即结算 + 零笔画触发（v1.7.120）");
 
-        /* 掩码：上 1 / 右 2 / 下 4 / 左 8；两位 = 角。 */
-        const int topEdge = 1, leftEdge = 8, topLeft = 9, rightTop = 3;
+        /* 掩码：上 1 / 右 2 / 下 4 / 左 8；两位 = 角。
+         * （原先这里还声明了个 rightTop = 3，但从没用过 —— 用例里右上角是拿
+         *  Zone(W - 2, 2) 表达的，走的是坐标不是掩码。v1.9.11 清 CS0219 时删掉。） */
+        const int topEdge = 1, leftEdge = 8, topLeft = 9;
 
         var on = new GestureOptions();                       // Enabled 默认就是 true
         var off = new GestureOptions { Enabled = false };

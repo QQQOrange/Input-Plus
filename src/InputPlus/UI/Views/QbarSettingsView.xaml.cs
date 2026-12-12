@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Net;
 using System.Net.Http;
@@ -1656,6 +1656,9 @@ public partial class QbarSettingsView : UserControl
     /// </summary>
     private void ApplyLiquidPreset(string key)
     {
+        /* 同文件其它每个入口都先判 _host（视图可能在宿主挂上之前就被 XAML 触发一次），
+         * 这两处漏了 —— CS8602 就是"没人在前面拦过"。补上，语义是"宿主还没就绪就不刷"。 */
+        if (_host == null) return;
         var p = Core.Glass.LiquidPresets.For(key);
         var q = _host.Settings.Qbar;
         q.LiquidPreset = key;
@@ -1833,6 +1836,7 @@ public partial class QbarSettingsView : UserControl
     private void LoadSuggestCustom()
     {
         if (SuggestCustomUrlBox == null) return;
+        if (_host == null) return;                 // 同上：宿主未就绪，不碰设置
         _suppress = true;
         try
         {

@@ -2,6 +2,61 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.11 — 108 条历史编译警告清零：一句 NoWarn 没加，一个 pragma 没写（2026-12-12）
+
+### 先说计数：108 是「消息条数」，代码里要改的地方是 **54 处**
+
+`dotnet build -c Release -t:Rebuild -v:m` 打出来 216 行 warning；按「文件 + 行 + 列 + 代码」去重是
+**54 处** —— 每个站点被 msbuild 报 4 次（XAML 临时工程与真工程各两遍），平时说的「108 条」就是
+54 × 2。这一版两个口径都归零：消息 **216 → 0**，站点 **54 → 0**。
+
+| 文件 | 代码 | 站点 | 改法 |
+|---|---|---|---|
+| `QbarWindow.xaml.cs` | CS8600 | 38 | 局部量按实际可空性标 `?`（12 处）；三处「硬转 + 三元式塞 null」改模式匹配（`is T x` / `as`）；`out Action value` → `out Action?` |
+| `QbarWindow.xaml.cs` | CS8602 | 3 | 补判空 / 改用已经判过非空的那个局部量（不再回头解引用字段） |
+| `QbarWindow.xaml.cs` | CS4014 | 1 | `_ = Dispatcher.BeginInvoke(...)`（见下，这条最值得说） |
+| `MenuPaintDiag.cs` | CS8625 | 3 | `InvokeAction("attachMenu", null)` → `""`（该动作不吃参数） |
+| `QbarTitleHighlight.cs` | CS8600 | 2 | `(object)null` / `(object)value` → `(object?)` |
+| `QbarSettingsView.xaml.cs` | CS8602 | 2 | 补 `if (_host == null) return;`（同文件其它 20 多个入口本来都有） |
+| `GestureMenuWindow.Cascade.cs` | CS8604 | 2 | `TryEntryAt` 的 `row` 也一起判空（它与 `entry` 同生同灭） |
+| `QbarExpandWindow.xaml.cs` | CS8600 | 1 | `ImageSource?` |
+| `GestureService.cs` | CS8604 | 1 | `armed` 显式判空早退（它是锁窗口里的快照） |
+| `SelfTest.Gestures.Leave.cs` | CS0219 | 1 | 删掉从没用过的 `rightTop` 常量 |
+
+### CS4014 那条：报警的不是 `Task.Run`，是 `DispatcherOperation`
+
+`Dispatcher.BeginInvoke` 返回的 `DispatcherOperation` **实现了 `GetAwaiter()`**，所以「排队了没人接」
+就会报 CS4014。而这里恰恰**不能** `await`：调用方是线程池线程（查词回来那条路），await 一个
+DispatcherOperation 等于拿后台线程去等 UI 线程，是标准死锁姿势。改成 `_ = …` 并写清兜底：
+lookup 失败原本就 catch 成 `entry.Error`（界面照旧显示「查不到」），回调体内的异常在 UI 线程抛、
+由 `App.OnUnhandled`（`DispatcherUnhandledException`）记录 —— 没有静默丢失的路径。
+
+### 顺手查出来的两件事（都不是本轮新引入的）
+
+1. **`QbarSettingsView` 那两处是真的会 NRE**：`_host` 是 `AppHost?`，同一文件里 20 多个入口
+   第一行都是 `if (_host == null) return;`，只有 `ApplyLiquidPreset` 和 `LoadSuggestCustom` 漏了。
+   CS8602 在这里不是「编译器洁癖」，是「别人的方法都在防、这两处没防」。补上判空，语义 = 宿主没就绪就不刷。
+2. **`SelfTest.Gestures.Leave.cs` 的 `rightTop` 是死代码**：右上角在那个用例里是用 `Zone(W - 2, 2)`
+   表达的（走坐标不走掩码），常量声明了但一次没用过。删掉，并在原处留一句注释说明它为什么不该回来。
+
+### 底线（这一版的红线，逐条对照）
+
+- **没有** `<NoWarn>`、`<WarningsNotAsErrors>`、`#pragma warning disable`、`[SuppressMessage]`；
+  **没有**改 `Nullable` / `LangVersion` / `TreatWarningsAsErrors`。
+- **没有**无注释的 `!`：整版两处需要「断言非空」的地方都落在「同一方法里前面刚判过」的位置，
+  而且都在旁边写了注释（`_chip` 的快照 `chip`、`TryEntryAt` 的 `row`/`entry`）。
+- **没有**顺手重构：`QbarWindow.xaml.cs` 42 处站点合计改动 113 行（含注释），平均每处不到 3 行。
+
+### 自检
+
+- 每批之后各跑一次全量 `--selftest`（共 4 次：8960 / 8962 / 8961+1 环境红 / 8962）。
+- 终版全量：**8962 项通过 / 0 失败**，退出码 0，77.8 s。
+- **一条环境红，与代码无关**：`--only=QbarIndex` 的「重放：删除正常时幂等」偶发失败，报的是
+  tantivy 在临时目录里写 `.fieldnorm` / `.pos` / `.del` 时 `拒绝访问`（杀软/索引服务短暂占用）。
+  对照：**同一台机器、连 v1.9.10 已发布的那个二进制**（代码完全没动）跑 3 次，2 次同样失败，
+  且失败的文件名每次不同；本轮代码跑 3 次里 2 次全绿。是环境抖动，不是这一版引入的回归。
+- 编译：`dotnet build -c Release` → **0 错误 / 0 警告**。
+
 ## v1.9.10 — 索引状态串收进状态机：英文界面里那半句中文终于没了（2026-12-12）
 
 ### 病症

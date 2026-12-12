@@ -2952,6 +2952,12 @@ public sealed partial class GestureService : IDisposable
         }
         _poll?.Stop();
 
+        /* armed 是上面那个锁窗口里的快照，判决用它的非空性当 hasCandidate；走到这里
+         * 它本来必非空（否则 CornerLeaveVerdict 就返回 false 了），但编译器看不到这层
+         * 关系。显式判空：null = 这一笔没有可执行的角落手势，没什么可结算的，直接返回
+         * （不 Stop 也没漏 —— _poll 已经停了，下一笔会重新起）。 */
+        if (armed == null) return false;
+
         int wasCorner = Wg2EdgeTrack.MaskCorner(before);
         Execute(armed, px, py);
         SettleOverlay(armed, px, py, immediate: true);

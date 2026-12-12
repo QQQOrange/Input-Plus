@@ -94,7 +94,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		public QbarItem(QbarResult result, bool showIcons = true)
 		{
 			Result = result;
-			QbarChip chip = result.Chip;
+			QbarChip? chip = result.Chip;
 			if (showIcons)
 			{
 				if (chip != null && chip.HasIcon)
@@ -113,7 +113,7 @@ public partial class QbarWindow : Window, IComponentConnector
 					TryResolveIcon(result);
 				}
 			}
-			string text = result.Glyph;
+			string? text = result.Glyph;
 			if (text == null)
 			{
 				text = result.Kind switch
@@ -146,7 +146,7 @@ public partial class QbarWindow : Window, IComponentConnector
 			List<string> list = IconCandidates(result);
 			foreach (string item in list)
 			{
-				ImageSource imageSource = ShellIcons.TryGetCached(item, num2, num);
+				ImageSource? imageSource = ShellIcons.TryGetCached(item, num2, num);
 				if (imageSource != null)
 				{
 					SetIcon(imageSource);
@@ -252,7 +252,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		{
 			try
 			{
-				WindowCollection windowCollection = Application.Current?.Windows;
+				WindowCollection? windowCollection = Application.Current?.Windows;
 				if (windowCollection != null)
 				{
 					foreach (Window item in windowCollection)
@@ -1872,10 +1872,11 @@ public partial class QbarWindow : Window, IComponentConnector
 		for (int i = 0; i < n; i++)
 		{
 			DependencyObject child = VisualTreeHelper.GetChild(root, i);
-			T val = (T)(object)((child is T) ? child : null);
-			if (val != null)
+			/* 原来是 `(T)(object)((child is T) ? child : null)` 再判 null —— 两次 CS8600 都在这。
+			 * 改成模式匹配，语义一模一样：是 T 就吐出来，不是就跳过。 */
+			if (child is T match)
 			{
-				yield return val;
+				yield return match;
 			}
 			foreach (T item in FindAll<T>(child))
 			{
@@ -2763,7 +2764,7 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private void DetachEscInterceptor()
 	{
-		if (_host != null && _escInterceptor != null && (object)_host.Engine.KeyInterceptor == _escInterceptor)
+		if (_host != null && _escInterceptor != null && (object?)_host.Engine.KeyInterceptor == _escInterceptor)
 		{
 			_host.Engine.KeyInterceptor = null;
 		}
@@ -2924,7 +2925,7 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private static bool IsInteractiveDragSource(DependencyObject? source)
 	{
-		for (DependencyObject val = source; val != null; val = ParentOf(val))
+		for (DependencyObject? val = source; val != null; val = ParentOf(val))
 		{
 			if (val is TextBoxBase)
 			{
@@ -3222,7 +3223,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		Open("");
 		if (!string.IsNullOrEmpty(filterId))
 		{
-			QbarFilter qbarFilter = QbarFilterCatalog.Create(_host.Settings.Qbar.Filters).All.FirstOrDefault((QbarFilter f) => string.Equals(f.Id, filterId, StringComparison.Ordinal));
+			QbarFilter? qbarFilter = QbarFilterCatalog.Create(_host.Settings.Qbar.Filters).All.FirstOrDefault((QbarFilter f) => string.Equals(f.Id, filterId, StringComparison.Ordinal));
 			if (qbarFilter != null)
 			{
 				SetInputText(qbarFilter.Keyword + ":");
@@ -3239,7 +3240,7 @@ public partial class QbarWindow : Window, IComponentConnector
 	public void OpenDictionary(string? word = null)
 	{
 		Open("");
-		QbarCommand qbarCommand = DictionaryLauncher.EffectiveCommand(_host.Settings.Qbar.Commands);
+		QbarCommand? qbarCommand = DictionaryLauncher.EffectiveCommand(_host.Settings.Qbar.Commands);
 		string inputText = (string.IsNullOrWhiteSpace(qbarCommand?.Keyword) ? "ol" : qbarCommand.Keyword.Trim());
 		SetInputText(inputText);
 		if (!TryMakeChip())
@@ -3384,7 +3385,7 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private bool TryRunQuickCommand()
 	{
-		QbarService.QuickCommand quickCommand = QbarService.FindQuickCommand(Input.Text);
+		QbarService.QuickCommand? quickCommand = QbarService.FindQuickCommand(Input.Text);
 		if (quickCommand == null)
 		{
 			return false;
@@ -3404,7 +3405,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		{
 			return false;
 		}
-		QbarChip qbarChip = _host.Qbar.ResolveChip(text);
+		QbarChip? qbarChip = _host.Qbar.ResolveChip(text);
 		if (qbarChip == null)
 		{
 			return false;
@@ -3457,7 +3458,7 @@ public partial class QbarWindow : Window, IComponentConnector
 			ChipKind kind = chip.Kind;
 			if ((kind == ChipKind.Run || kind == ChipKind.Command) ? true : false)
 			{
-				ImageSource imageSource = IconCache.FromExecutable(chip.Value);
+				ImageSource? imageSource = IconCache.FromExecutable(chip.Value);
 				if (imageSource != null)
 				{
 					SetChipIcon(imageSource);
@@ -4025,12 +4026,12 @@ public partial class QbarWindow : Window, IComponentConnector
 		{
 			return false;
 		}
-		QbarChip chip = _chip;
+		QbarChip? chip = _chip;
 		if (chip == null || chip.Kind != ChipKind.Search)
 		{
 			return false;
 		}
-		if (QbarService.LooksLikeProgram(_chip.Value))
+		if (QbarService.LooksLikeProgram(chip.Value))
 		{
 			return false;
 		}
@@ -4040,14 +4041,15 @@ public partial class QbarWindow : Window, IComponentConnector
 			return false;
 		}
 		keyword = text;
-		engine = SuggestionEngines.Resolve(qbar.SuggestEngine, _chip.Value);
+		/* 用上面已经判过非空的 chip（它是 _chip 的快照），别再回头解引用字段。 */
+		engine = SuggestionEngines.Resolve(qbar.SuggestEngine, chip.Value);
 		return true;
 	}
 
 	private void CancelSuggestionRequest()
 	{
 		_suggestTimer.Stop();
-		CancellationTokenSource suggestCts = _suggestCts;
+		CancellationTokenSource? suggestCts = _suggestCts;
 		_suggestCts = null;
 		if (suggestCts != null)
 		{
@@ -4197,7 +4199,7 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private void AcceptSuggestion(string suggestion)
 	{
-		QbarChip chip = _chip;
+		QbarChip? chip = _chip;
 		if (chip != null && chip.Kind == ChipKind.Search && !string.IsNullOrWhiteSpace(suggestion))
 		{
 			HideSuggestions();
@@ -4216,7 +4218,10 @@ public partial class QbarWindow : Window, IComponentConnector
 		{
 			ListBox suggestList = SuggestList;
 			object originalSource = e.OriginalSource;
-			if ((ItemsControl.ContainerFromElement(suggestList, (DependencyObject)((originalSource is DependencyObject) ? originalSource : null)) as ListBoxItem)?.DataContext is string suggestion)
+			/* 原来把 OriginalSource 硬转成 DependencyObject，转不了就往 ContainerFromElement 塞
+			 * null（CS8600）。先模式匹配：转不了就不进这一支 —— 和原来「收到 null 返回 null」等价。 */
+			if (originalSource is DependencyObject sourceElement
+				&& (ItemsControl.ContainerFromElement(suggestList, sourceElement) as ListBoxItem)?.DataContext is string suggestion)
 			{
 				e.Handled = true;
 				AcceptSuggestion(suggestion);
@@ -4698,7 +4703,7 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private string EffectiveInput(string text)
 	{
-		QbarFilter appliedFilter = _appliedFilter;
+		QbarFilter? appliedFilter = _appliedFilter;
 		if (appliedFilter == null)
 		{
 			return text;
@@ -4729,7 +4734,7 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private bool TryStartDictionary(string text)
 	{
-		if (!TryResolveDictionary(text, out QbarCommand command, out string word))
+		if (!TryResolveDictionary(text, out QbarCommand? command, out string word))
 		{
 			return false;
 		}
@@ -4768,7 +4773,11 @@ public partial class QbarWindow : Window, IComponentConnector
 			{
 				entry = new QbarDictionaryEntry(word, "", Array.Empty<QbarDictionarySense>(), "", ex.Message);
 			}
-			((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)(() =>
+			// DispatcherOperation 本身是可等待类型，所以丢着不管会报 CS4014；这里
+			// 确实是「排队就好、不等」：调用方是线程池线程，等它只会把后台线程
+			// 占住，而回调里的异常是在 UI 线程上抛的，由 App 的
+			// DispatcherUnhandledException 记录（App.xaml.cs:520），不会丢。
+			_ = ((DispatcherObject)this).Dispatcher.BeginInvoke((Delegate)(Action)(() =>
 			{
 				if (seq == _querySeq)
 				{
@@ -4788,7 +4797,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		{
 			return false;
 		}
-		QbarChip chip = _chip;
+		QbarChip? chip = _chip;
 		bool num = chip != null && chip.Kind == ChipKind.Command && string.Equals(chip.CommandId, "builtin.dict", StringComparison.OrdinalIgnoreCase);
 		string text2 = (text ?? "").Trim();
 		if (!num)
@@ -4858,7 +4867,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		string expected = effective;
 		Task.Run(() =>
 		{
-			QbarSearchOutcome outcome = null;
+			QbarSearchOutcome? outcome = null;
 			try
 			{
 				outcome = QbarSearchEngine.Run(context, expected, fileLimit);
@@ -4882,7 +4891,7 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private void ApplyResults(List<QbarResult> results, int keep)
 	{
-		QbarFilter appliedFilter = _appliedFilter;
+		QbarFilter? appliedFilter = _appliedFilter;
 		if (appliedFilter != null)
 		{
 			string action = "qfilter:" + appliedFilter.Id;
@@ -4951,7 +4960,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		{
 			return false;
 		}
-		QbarFilter qbarFilter = QbarService.ResolveFilterTrigger(Input.Text, _host.Settings.Qbar);
+		QbarFilter? qbarFilter = QbarService.ResolveFilterTrigger(Input.Text, _host.Settings.Qbar);
 		if (qbarFilter == null)
 		{
 			return false;
@@ -4962,7 +4971,7 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private void ApplyFilter(string id)
 	{
-		QbarFilter qbarFilter = QbarFilterCatalog.Create(_host.Settings.Qbar.Filters).All.FirstOrDefault((QbarFilter f) => string.Equals(f.Id, id, StringComparison.Ordinal));
+		QbarFilter? qbarFilter = QbarFilterCatalog.Create(_host.Settings.Qbar.Filters).All.FirstOrDefault((QbarFilter f) => string.Equals(f.Id, id, StringComparison.Ordinal));
 		if (qbarFilter != null)
 		{
 			string text = Input.Text.TrimStart();
@@ -5004,7 +5013,7 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private void UpdateFacets()
 	{
-		QbarSearchOutcome lastOutcome = _lastOutcome;
+		QbarSearchOutcome? lastOutcome = _lastOutcome;
 		QbarSearchOptions search = _host.Settings.Qbar.Search;
 		string text = (((search == null || search.FacetsEnabled) && lastOutcome != null && lastOutcome.Hits.Count > 0) ? lastOutcome.FacetSummary() : "");
 		FacetText.Text = text;
@@ -5067,7 +5076,7 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private void ShowHiddenReasons()
 	{
-		QbarSearchOutcome lastOutcome = _lastOutcome;
+		QbarSearchOutcome? lastOutcome = _lastOutcome;
 		if (lastOutcome == null || lastOutcome.HiddenCount == 0)
 		{
 			_host.Notify(Loc.T("这次查询没有被优先级规则隐藏的结果"));
@@ -5142,13 +5151,13 @@ public partial class QbarWindow : Window, IComponentConnector
 	private void ExecuteQbarCommand(QbarResult result)
 	{
 		string id = result.Action.Substring("qcmd:".Length);
-		QbarCommand qbarCommand = QbarCommandStore.Effective(_host.Settings.Qbar.Commands).FirstOrDefault((QbarCommand c) => string.Equals(c.Id, id, StringComparison.Ordinal));
+		QbarCommand? qbarCommand = QbarCommandStore.Effective(_host.Settings.Qbar.Commands).FirstOrDefault((QbarCommand c) => string.Equals(c.Id, id, StringComparison.Ordinal));
 		if (qbarCommand == null)
 		{
 			_host.Notify(Loc.T("这条命令已经不存在，请到设置里重新配置"));
 			return;
 		}
-		string actionPath = SelectedPath();
+		string? actionPath = SelectedPath();
 		string currentFolder = CurrentFolder(actionPath);
 		bool flag = QbarCommandStore.IsInternalAction(qbarCommand.Id) && !string.Equals(qbarCommand.Id, "builtin.dict", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(qbarCommand.Path);
 		if (QbarCommandStore.IsInternalAction(qbarCommand.Id) && !flag)
@@ -5287,24 +5296,21 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private string? SelectedPath()
 	{
-		QbarItem qbarItem = Results.SelectedItem as QbarItem;
-		bool flag = qbarItem != null;
-		if (flag)
+		/* 原来是 `as QbarItem` + 一个 bool 旗子，然后在旗子为真时解引用（CS8600/CS8602 各一处）；
+		 * 改成模式匹配 + 嵌套判断，行为不变：只有选中项是 Run/File 且 Payload 非空才取它。 */
+		if (Results.SelectedItem is QbarItem qbarItem)
 		{
 			QbarKind kind = qbarItem.Result.Kind;
-			bool flag2 = ((kind == QbarKind.Run || kind == QbarKind.File) ? true : false);
-			flag = flag2;
-		}
-		if (flag && qbarItem.Result.Payload.Length > 0)
-		{
-			return qbarItem.Result.Payload;
+			if ((kind == QbarKind.Run || kind == QbarKind.File) && qbarItem.Result.Payload.Length > 0)
+			{
+				return qbarItem.Result.Payload;
+			}
 		}
 		for (int i = 0; i < _items.Count; i++)
 		{
 			QbarResult result = _items[i].Result;
 			QbarKind kind = result.Kind;
-			flag = ((kind == QbarKind.Run || kind == QbarKind.File) ? true : false);
-			if (flag && result.Payload.Length > 0)
+			if ((kind == QbarKind.Run || kind == QbarKind.File) && result.Payload.Length > 0)
 			{
 				return result.Payload;
 			}
@@ -5322,7 +5328,7 @@ public partial class QbarWindow : Window, IComponentConnector
 				{
 					return actionPath;
 				}
-				string directoryName = Path.GetDirectoryName(actionPath);
+				string? directoryName = Path.GetDirectoryName(actionPath);
 				if (!string.IsNullOrEmpty(directoryName))
 				{
 					return directoryName;
@@ -5522,7 +5528,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		}
 		if (_menuFile != null)
 		{
-			if (_menuActions.TryGetValue(qbarItem.Result.Arguments, out Action value))
+			if (_menuActions.TryGetValue(qbarItem.Result.Arguments, out Action? value))
 			{
 				value?.Invoke();
 			}
@@ -5569,7 +5575,9 @@ public partial class QbarWindow : Window, IComponentConnector
 		}
 		ListBox results = Results;
 		object originalSource = e.OriginalSource;
-		if (results.ContainerFromElement((DependencyObject)((originalSource is DependencyObject) ? originalSource : null)) is ListBoxItem { DataContext: QbarItem dataContext })
+		/* 同 OnSuggestionClick：先模式匹配，别再硬转一个可能不成立的 DependencyObject。 */
+		if (originalSource is DependencyObject hitElement
+			&& results.ContainerFromElement(hitElement) is ListBoxItem { DataContext: QbarItem dataContext })
 		{
 			QbarResult result = dataContext.Result;
 			if (result.Kind == QbarKind.File && result.Payload.Length != 0)
@@ -5640,7 +5648,7 @@ public partial class QbarWindow : Window, IComponentConnector
 			bool hideFolder = flag;
 			AddLocal(hideFolder ? Loc.T("不建议此文件夹") : Loc.T("不建议此文件"), path, "\ue7ba", () =>
 			{
-				SuggestionsService suggestions = _host.Suggestions;
+				SuggestionsService? suggestions = _host.Suggestions;
 				if (suggestions != null)
 				{
 					if (suggestions.Hide(path, hideFolder, out string error))
@@ -5954,7 +5962,7 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private void CreateDesktopFile()
 	{
-		string text = TextPromptWindow.Ask(this, Loc.T("创建文件"), Loc.T("文件名"), "新建文件.txt");
+		string? text = TextPromptWindow.Ask(this, Loc.T("创建文件"), Loc.T("文件名"), "新建文件.txt");
 		if (string.IsNullOrWhiteSpace(text))
 		{
 			return;
@@ -6007,7 +6015,8 @@ public partial class QbarWindow : Window, IComponentConnector
 	private void OnResultClick(object sender, MouseButtonEventArgs e)
 	{
 		object originalSource = e.OriginalSource;
-		DependencyObject val = (DependencyObject)((originalSource is DependencyObject) ? originalSource : null);
+		/* `as` 比三元式硬转更直白：转不了就是 null，下面的判空照旧。 */
+		DependencyObject? val = originalSource as DependencyObject;
 		if (val != null && FindAncestor<ListBoxItem>(val) != null)
 		{
 			ExecuteSelected();
@@ -6018,10 +6027,10 @@ public partial class QbarWindow : Window, IComponentConnector
 	{
 		while (d != null)
 		{
-			T val = (T)(object)((d is T) ? d : null);
-			if (val != null)
+			/* 同 FindAll：模式匹配代替 `(T)(object)(… ? d : null)` + 判 null（CS8600×2）。 */
+			if (d is T found)
 			{
-				return val;
+				return found;
 			}
 			d = VisualTreeHelper.GetParent(d);
 		}

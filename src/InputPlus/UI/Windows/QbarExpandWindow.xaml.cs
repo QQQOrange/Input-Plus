@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -629,7 +629,7 @@ public partial class QbarExpandWindow : Window, IComponentConnector
 				continue;
 			}
 			dataContext.IconRequested = true;
-			ImageSource imageSource = ShellIcons.TryGetCached(dataContext.Path, pixelSize, dpiScaleX);
+			ImageSource? imageSource = ShellIcons.TryGetCached(dataContext.Path, pixelSize, dpiScaleX);
 			if (imageSource != null)
 			{
 				dataContext.SetIcon(imageSource);

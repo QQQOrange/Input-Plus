@@ -593,7 +593,12 @@ public partial class GestureMenuWindow
             if (!NativeMethods.GetCursorPos(out NativeMethods.POINT p)) return;
             MenuLevel? level = LevelContaining(p);
             if (level == null) return;                       // 按在链外：这一下不是给菜单的
-            if (!TryEntryAt(level, p, out ListBoxItem? row, out GestureMenuEntry? entry) || entry == null) return;
+            /* row 与 entry 是 TryEntryAt 一起赋的一对（Cascade.cs:849 只有
+             * row?.DataContext 命中才返回 true），所以 entry 非空时 row 必非空；
+             * 这里把 row 也一起判掉，是为了让「传给 IsOverExpandButton 的 row 非空」
+             * 在调用点自己就成立，而不是靠读者去读上游实现。null 的语义 = 按在了
+             * 链外的空白/滚动条上，本来就不该激活任何条目。 */
+            if (!TryEntryAt(level, p, out ListBoxItem? row, out GestureMenuEntry? entry) || row == null || entry == null) return;
             _pollPressValid = true;
             _pollPressLevel = level.Index;
             _pollPressEntry = entry;
@@ -612,7 +617,7 @@ public partial class GestureMenuWindow
         if (!NativeMethods.GetCursorPos(out NativeMethods.POINT p)) return;
         MenuLevel? level = LevelContaining(p);
         if (level == null) return;
-        if (!TryEntryAt(level, p, out ListBoxItem? row, out GestureMenuEntry? entry) || entry == null) return;
+        if (!TryEntryAt(level, p, out ListBoxItem? row, out GestureMenuEntry? entry) || row == null || entry == null) return;
         _pollPressValid = true;
         _pollPressLevel = level.Index;
         _pollPressEntry = entry;

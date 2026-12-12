@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
@@ -9,11 +9,11 @@ namespace InputPlus.UI.Windows;
 
 internal static class QbarTitleHighlight
 {
-	public static readonly DependencyProperty SegmentsProperty = DependencyProperty.RegisterAttached("Segments", typeof(IReadOnlyList<QbarTitleSegment>), typeof(QbarTitleHighlight), new PropertyMetadata((object)null, (PropertyChangedCallback)OnSegmentsChanged));
+	public static readonly DependencyProperty SegmentsProperty = DependencyProperty.RegisterAttached("Segments", typeof(IReadOnlyList<QbarTitleSegment>), typeof(QbarTitleHighlight), new PropertyMetadata((object?)null, (PropertyChangedCallback)OnSegmentsChanged));
 
 	public static void SetSegments(DependencyObject element, IReadOnlyList<QbarTitleSegment>? value)
 	{
-		element.SetValue(SegmentsProperty, (object)value);
+		element.SetValue(SegmentsProperty, (object?)value);
 	}
 
 	public static IReadOnlyList<QbarTitleSegment>? GetSegments(DependencyObject element)
