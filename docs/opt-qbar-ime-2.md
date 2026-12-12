@@ -773,6 +773,9 @@ Check("粘贴带分隔符的触发词不再就地展开（2026-12-13 向引擎�
 
 | 位置 | 动作 |
 |---|---|
+> **落地注记（2026-12-12）**：`TestQbarSnippetInlineExpand` 已改名为 `TestQbarSnippetPhysicalMatch` ——
+> 旧名指的是随后被删掉的 `SnippetInlineExpand`。下文保留设计期的原名，读的时候按新名对应。
+
 | `TestQbarSnippetInlineExpand` `:97–245` | **改造，不删**（`:108` 那条 `";ipdv "` 的期望**反转为"不展开"**并改名，见 5.2 落地三件套 ③）：这 40 多条断言钉的是"匹配规则一个字都没另写"（全角折叠、大小写、最长优先、前缀表、`ExpandOnSpace`、`AllowedIn=null`、64 字窗、词边界）。把调用从 `SnippetInlineExpand.TryApply(text, …)` 换成 `QbarPhysicalExpand.Plan(trace, …)`：每条用例构造一个 `trace`（`Push` 每个键，快照取 `0,1,2,…` 或按用例需要），断言不变。 |
 | `TestQbarSnippetImeSeparator` `:325–428` | **删**（`TimestampFresh` / `IsRealImeCommit` 的格子） |
 | `TestQbarSnippetComposition` `:430–619` | **删**（证据①②③④ + Esc 取消 + 逐步重放） |

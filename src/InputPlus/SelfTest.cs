@@ -682,7 +682,9 @@ public static partial class SelfTest
          * 就地展开 + "引擎让出片段展开"那道闸门（`--only=QbarSnippet`）。 */
         Section("Qbar 里用别名");
         T(nameof(TestQbarSnippetScopeGate), TestQbarSnippetScopeGate);
-        T(nameof(TestQbarSnippetInlineExpand), TestQbarSnippetInlineExpand);
+        /* 2026-12-12 改名：旧名 `TestQbarSnippetInlineExpand` 指的是已删的 `SnippetInlineExpand`，
+         * 而这个方法现在测的是"按键流判据下的匹配规则"（现场序列 + 40 多条按键流断言）。 */
+        T(nameof(TestQbarSnippetPhysicalMatch), TestQbarSnippetPhysicalMatch);
         T(nameof(TestQbarSnippetEngineYield), TestQbarSnippetEngineYield);
         /* 2026-12-13：按**物理键流**判触发（`--only=QbarPhysical`）。
          * 键痕三件套（折叠键 / 按键前的屏幕长度快照 / 当时是否组字）+ 计划 + 落盘，

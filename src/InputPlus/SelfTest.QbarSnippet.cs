@@ -150,7 +150,7 @@ public static partial class SelfTest
     /// 键流看不见粘贴，而"粘贴也展开"这条路径是 2026-12-13 有意删掉的行为
     /// （见 `docs/opt-qbar-ime-2.md` 5.2 与 CHANGELOG 的「行为变更」）。用例本身**不许删**。
     /// </summary>
-    private static void TestQbarSnippetInlineExpand()
+    private static void TestQbarSnippetPhysicalMatch()
     {
         var one = new List<Snippet> { new() { Trigger = ";ipdv", Text = "身份证号码" } };
         var opt = new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = true };
@@ -707,7 +707,7 @@ public static partial class SelfTest
     /// 记事本里正常、切英文输入法在面板里也正常）修了三轮。查不下去不是缺聪明，是**缺证据**：
     /// 旧日志只有一行 `命中=否`，把六种完全不同的失败原因压成同一个字。
     ///
-    /// ⚠ 这一组**不测匹配规则**（那是 <see cref="TestQbarSnippetInlineExpand"/> 的活），
+    /// ⚠ 这一组**不测匹配规则**（那是 <see cref="TestQbarSnippetPhysicalMatch"/> 的活），
     /// 它只测"给定输入，出口的名字对不对"。名字一旦串了，下一次真机日志就还是噪声。
     /// </summary>
     private static void TestQbarPhysicalPlan()

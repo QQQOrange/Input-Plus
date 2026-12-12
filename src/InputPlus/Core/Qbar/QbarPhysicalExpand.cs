@@ -80,7 +80,8 @@ public enum PhysicalExpandReason
 /// <summary>
 /// 一次"按键流判别名"的完整计划：命中哪条、要替换哪一段、凭什么说这段是我们的。
 ///
-/// 用 <c>readonly record struct</c> 的理由同 <see cref="InlineSnippetResult"/>：
+/// 用 <c>readonly record struct</c> 的理由同当时的 <c>InlineSnippetResult</c>
+/// （那个类型已随文本判据一起删除，这里只留名字）：
 /// 这是按空格那一刻在栈上过一下的小值；而且它会被**挂起来等文本落定**
 /// （见 `QbarWindow._pendingKeyExpand`），值语义能保证挂着的那个副本不会被谁改掉。
 /// </summary>
