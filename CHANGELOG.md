@@ -83,6 +83,14 @@ pptx 备注、白名单双向一致性、迁移五条。夹具全部现场造（
   「vsdm 母版文字不进索引」「vsdm 的 visio/document.xml 不进索引」，
   失败现场直接印出抽到的全文：`流程从这一步开始 第二页的说明文字 母版里的模板文字 文档级设置里的字体名`。
 
+### 附：许可证换成 GPLv3 全文（与正文索引无关，同一版一起出）
+
+- **许可证换成 GPLv3 全文**（`LICENSE` 338 行 → 674 行，文本取自 GNU 官方发布件）：此前 `LICENSE` 是 GPLv2 正文、
+  而 HoldDrag 里来自 AltSnap/AltDrag 的移植代码是 GPLv3、`README` 又写 GPL-3.0 —— 三处互斥。现在正文、两份 README、
+  `THIRD-PARTY-NOTICES.md` 一致，且 README 不再声称"上游是 GPL-3.0"（实测 `upstream/LICENSE` 与 `upstream/license`
+  两份均为 338 行 v2 正文且内容一致，GitHub 对上游的判定亦为 GPL-2.0）。`upstream/` 副本未改动、沿用 GPLv2。
+  `DELIVERY.md` 里 `upstream/` 的版本号一并改正。
+
 ### 没做的（如实记）
 
 - 没引入任何第三方文档库；没改 PDF 通路；没砍任何现有格式。

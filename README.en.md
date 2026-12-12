@@ -737,5 +737,5 @@ key lists are reused instead of reallocated.
 
 ## 20. License
 
-Upstream CapsLock+ is GPL-3.0; this derivative is **GPL-3.0** as well. See [LICENSE](LICENSE).
-The upstream sources are kept in `upstream/` for reference.
+Upstream CapsLock+ is **GPL-2.0** (its sources remain in `upstream/` under that license);
+this project's own code is released under **GPL-3.0**. See [LICENSE](LICENSE).

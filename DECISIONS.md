@@ -1353,3 +1353,26 @@ v1.7.124 只做了**运行期**认 `special:*`。收尾时发现导入侧只读 
   只会让 `-f net7.0-windows` 这类命令、文档、注释一起漂移。
 - **影响**：`dotnet build -f net7.0-windows` 现在报 NETSDK1005（assets 里没有该目标）。
   第一节的技术栈描述保留作历史记录，不再作为现状依据。
+
+## D29 许可证整体改 GPLv3（2026-12-12）
+
+- **决定**：仓库根目录 `LICENSE` 由 GPLv2 正文（338 行 / 18,383 B）换成 **GPLv3 全文**（674 行，
+  文本取自 GNU 官方发布的 GPLv3，与本机 `AltSnap-main\License.txt` 逐字节一致）；
+  `README.md:1303`、`README.en.md:740`、`THIRD-PARTY-NOTICES.md:39-49`、`DELIVERY.md:16` 四处表述同步；
+  `upstream/` 两份副本（`LICENSE` / `license`）**保持原样**，不做任何再许可。
+- **理由**：
+  ① HoldDrag 里源自 AltSnap/AltDrag 的移植代码是 **GPLv3（or later）**，而 GPLv2-only 与 GPLv3 按 FSF
+     的解释不能组合再分发 —— 旧状态等于拿 v2 正文去发布含 v3 代码的仓库。
+  ② README 原先写"上游 Capslock+ 采用 GPL-3.0"，这是**事实错误**。实测三条依据：
+     `upstream/LICENSE` 与 `upstream/license` 两份均为 18,383 B / 338 行、内容完全相同、首行
+     `Version 2, June 1991`；GitHub API 对 `wo52616111/capslock-plus` 的判定为 `license.spdx_id = GPL-2.0`
+     （`pushed_at` 2026-05-30，仍在维护）；`upstream/README*` 里 `GPL|General Public License|许可证`
+     零命中 ⇒ 没有 "or later" 声明 ⇒ v2-only。
+  ③ 仓库所有者已明确决定：**现在就换成 GPLv3，不去取得上游授权**。
+- **已知风险**：上游是 **GPL-2.0-only**，本项目自认其衍生作品。本次换证**未取得上游书面许可**；
+  若上游主张，只有两条路：取得书面授权，或移除全部源自 CapsLock+ 的表达（等同放弃这个项目）。
+- **备选与放弃**：
+  · 保留 GPLv2 —— 需移除 HoldDrag 中源自 AltSnap 的部分，功能损失不可接受，放弃；
+  · GPLv2-or-later —— 我方无权代上游加 `or later`（上游文件里没有这句，加了就是替他人授权），放弃。
+- **影响**：`upstream/` 仍是 GPLv2 正文，与仓根 `LICENSE` 版本不同，这是**有意的** —— 那份是上游自己的
+  许可，不是本仓库的许可。`LICENSE` 由 338 行变 674 行，`git ls-files --eol` 仍是 `i/lf w/crlf`（工作区 CRLF、无 BOM）。

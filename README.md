@@ -1300,5 +1300,5 @@ src/InputPlus/
 
 ## 二十二、许可
 
-上游 Capslock+ 采用 GPL-3.0，本项目作为其衍生作品同样遵循 **GPL-3.0**，
-详见 [LICENSE](LICENSE)。上游源码保留在 `upstream/` 目录以便对照。
+上游 Capslock+（`wo52616111/capslock-plus`）以 **GPL-2.0** 发布，其源码保留在 `upstream/` 目录并沿用原许可；
+本项目自有部分按 **GPL-3.0** 发布，详见 [LICENSE](LICENSE)。

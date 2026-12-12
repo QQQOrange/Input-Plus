@@ -13,7 +13,7 @@
   实测启动时间无差异（718 ms vs 716 ms），但能省 2.06 MB
 - 目标平台：Windows 10 1809+ / Windows 11，x64，Per-Monitor V2 DPI
 - 源码：`src/InputPlus/`（10 个目录）
-- 上游源码对照：`upstream/`（GPL-3.0，未修改）
+- 上游源码对照：`upstream/`（GPL-2.0，未修改）
 
 ## 二、v1.1 新增：Qbar 关键字标签
 

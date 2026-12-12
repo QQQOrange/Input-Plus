@@ -38,12 +38,13 @@ HoldDrag 模块的早期版本是 AltDrag `hooks.c` 的逐条移植（`MouseMove
 
 ## 许可兼容性说明
 
-AltSnap 与 AltDrag 均为 **GPLv3（或更新）**。Input Plus 仓库根目录的 `LICENSE` 是 **GPLv2**
-文本（未声明 "or later"）。GPLv2-only 与 GPLv3 代码组合发布，按 FSF 的解释需要 GPLv3 授权；
-二者并不等价。本条留给仓库所有者确认：
+AltSnap 与 AltDrag 均为 **GPLv3（或更新版本）**，本仓库对这两处的移植在 GPLv3 下分发。
 
-1. 若 Input Plus 整体按 GPLv3（或更高）发布 —— 只需把 `LICENSE` 更新为 GPLv3 文本并保留本文件；
-2. 若 Input Plus 必须维持 GPLv2-only —— 则需要从权利人处取得 GPLv3 → GPLv2 的兼容许可，
-   或移除 HoldDrag 模块中来自 AltSnap 的部分。
+**2026-12-12 已按第 1 种做法执行**：仓库根目录的 `LICENSE` 由 GPLv2 正文换成 **GPLv3 全文**
+（674 行，文本取自 GNU 官方发布的 GPLv3）。此前那句"`LICENSE` 是 GPLv2 文本（未声明 or later）"
+描述的是更换前的状态，已作废。
+
+上游 CapsLock+（`wo52616111/capslock-plus`）为 **GPL-2.0**；`upstream/` 是它的未修改副本，
+沿用 GPLv2 原许可，本文件不对它做任何再许可。
 
 在本文件所声明的移植代码上，AltSnap/AltDrag 的原始版权与 GPLv3 条款继续适用。

@@ -1,5 +1,11 @@
 # 1.9.7 正文索引：Tier B/C 格式覆盖的可行性与代价评估
 
+> **2026-12-12 补记**：许可证已由仓库所有者决定**整体改 GPLv3**，`LICENSE` 已换成 GPLv3 全文，
+> `README.md` / `README.en.md` / `THIRD-PARTY-NOTICES.md` / `DELIVERY.md` 同步改；上游实测为
+> **GPL-2.0（不是 3.0）**，本次换证未取得上游书面许可，风险见 `DECISIONS.md` D29。
+> 本文档中凡出现"`LICENSE` 是 GPLv2 正文""许可证三处矛盾/待定"的段落，描述的都是**决定之前**的状态，
+> 为可审计保留原样，不再逐行改写。
+
 > 只读分析产物。**本文未改任何产品代码。**
 > 仓库 `D:\Local AI\git\Input-Plus源代码`，main。分析起于 `20a6e48`，结论落笔时工程师的 Tier A 已提交为
 > **`fc2f960 feat(content): 正文抽取补齐 odf/epub/rtf 与 docx/pptx 非正文，白名单并成单一真源`**
