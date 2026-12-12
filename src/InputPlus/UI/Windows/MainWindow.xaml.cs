@@ -162,6 +162,9 @@ public partial class MainWindow : Window
              * 现在交给 ExitApp 统一收尾（落盘、统计、托盘、退出同步都走那一条路），
              * 并取消这次 Closing，避免窗口先关、退出流程再动它。 */
             e.Cancel = true;
+            /* 重建索引期间点 × 也是"要退出"，同样先确认一句（见 ExitGuard）。
+             * 放在 e.Cancel 之后：用户选「继续重建」时窗口必须**留在原地**。 */
+            if (!InputPlus.UI.ExitGuard.ConfirmExitWhileIndexing()) return;
             _host.ExitApp();
             return;
         }

@@ -487,6 +487,10 @@
                                                 Padding="10,5" Margin="8,0,0,0" Click="OnRebuildIndex"
                                                 ToolTip="{loc:T '丢掉现有索引重扫一遍（索引就在本程序里，不装任何外部软件）。'}" />
                                     </StackPanel>
+                                    <ProgressBar x:Name="IndexRebuildBar" Height="4" Margin="0,10,0,0" Visibility="Collapsed"
+                                                 Minimum="0" Maximum="100" IsHitTestVisible="False" />
+                                    <TextBlock x:Name="IndexRebuildStatus" Style="{StaticResource Text.Tertiary}"
+                                               Margin="0,6,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
                                 </StackPanel>
                             </Border>
 
@@ -565,6 +569,10 @@
                                     </Border>
 
                                     <TextBlock x:Name="ContentState" Style="{StaticResource Text.Secondary}" Margin="0,12,0,0" TextWrapping="Wrap" />
+                                    <ProgressBar x:Name="ContentRebuildBar" Height="4" Margin="0,10,0,0" Visibility="Collapsed"
+                                                 Minimum="0" Maximum="100" IsHitTestVisible="False" />
+                                    <TextBlock x:Name="ContentRebuildStatus" Style="{StaticResource Text.Tertiary}"
+                                               Margin="0,6,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
                                     <TextBlock x:Name="ContentInfo" Style="{StaticResource Text.Tertiary}" Margin="0,4,0,0" TextWrapping="Wrap" />
 
                                     <StackPanel Orientation="Horizontal" Margin="0,12,0,0">

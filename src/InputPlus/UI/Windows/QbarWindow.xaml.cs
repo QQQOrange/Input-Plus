@@ -5939,6 +5939,8 @@ public partial class QbarWindow : Window, IComponentConnector
 		case 4:
 			if (command == "exit")
 			{
+				/* 重建索引期间先问一句（和托盘 → 退出同一条判据，见 ExitGuard）。 */
+				if (!InputPlus.UI.ExitGuard.ConfirmExitWhileIndexing()) return;
 				_host.ExitApp();
 			}
 			break;

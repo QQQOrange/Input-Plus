@@ -28,6 +28,7 @@ public sealed class TrayIcon : IDisposable
     private readonly ToolStripMenuItem _mathItem;
     private readonly ToolStripMenuItem _aliasesItem;
     private readonly ToolStripMenuItem _helpItem;
+    private readonly ToolStripMenuItem _githubItem;
     private readonly ToolStripMenuItem _reloadItem;
     private readonly ToolStripMenuItem _exitItem;
     private Icon? _customIcon;
@@ -74,6 +75,10 @@ public sealed class TrayIcon : IDisposable
         _mathItem = new ToolStripMenuItem("", null, (_, _) => host.ShowMathBoard());
         _aliasesItem = new ToolStripMenuItem("", null, (_, _) => host.ShowMainWindow("hotstrings"));
         _helpItem = new ToolStripMenuItem("", null, (_, _) => host.ShowMainWindow("help"));
+        /* 「访问 GitHub 页面」：托盘里以前完全没有出口指向项目主页 ——
+         * 想提 issue / 看更新说明的用户得自己想起仓库地址。
+         * 和「使用帮助」同组（都在"看文档/找我们"这一块），不跨到「重新加载配置」那个分隔符后面。 */
+        _githubItem = new ToolStripMenuItem("", null, (_, _) => OpenGitHubPage());
         _reloadItem = new ToolStripMenuItem("", null, (_, _) => host.ReloadAll());
         _exitItem = new ToolStripMenuItem("", null, (_, _) => ExitApp());
 
@@ -98,6 +103,7 @@ public sealed class TrayIcon : IDisposable
             _mathItem,
             _aliasesItem,
             _helpItem,
+            _githubItem,
             new ToolStripSeparator(),
             _reloadItem,
             _exitItem,
@@ -170,6 +176,7 @@ public sealed class TrayIcon : IDisposable
         _mathItem.Text = Loc.T("计算器  (Caps+F2)");
         _aliasesItem.Text = Loc.T("别名替换");
         _helpItem.Text = Loc.T("使用帮助");
+        _githubItem.Text = Loc.T("访问 GitHub 页面");
         _reloadItem.Text = Loc.T("重新加载配置  (Caps+F5)");
         _exitItem.Text = Loc.T("退出");
 
@@ -456,6 +463,20 @@ public sealed class TrayIcon : IDisposable
 
     private void ExitApp()
     {
+        /* 重建索引的时候退出要先问一句（v1.7.99）：退出会掐掉这一轮，
+         * 下次启动还得从头扫/从头抽。判据只用 Building —— 为什么不能用 Ready
+         * 见 ExitGuard 里的注释。 */
+        try
+        {
+            if (!ExitGuard.ConfirmExitWhileIndexing()) return;
+        }
+        catch (Exception ex)
+        {
+            /* 弹窗自己出问题不该让人退不出去（ExitGuard 内部已经兜过一层，
+             * 这里是双保险：它是退出路径上的一环，绝不能成为新的退出障碍）。 */
+            CoreLog.Swallow(ex, "退出前确认索引重建");
+        }
+
         /* 托盘菜单的回调跑在 WinForms 的消息线程上：从这里抛出去的异常会被
          * 那边的消息循环吞掉，用户看到的就是"图标没了、程序还在任务管理器里"。
          * 所以整个退出动作必须自己兜住，并在兜底时保证进程真的结束。 */
@@ -469,6 +490,29 @@ public sealed class TrayIcon : IDisposable
             CoreLog.Error("托盘退出失败，强制结束进程", ex);
             try { CoreLog.Flush(); } catch { }
             Environment.Exit(0);
+        }
+    }
+
+    /// <summary>
+    /// 托盘「访问 GitHub 页面」。
+    ///
+    /// 地址只认 <see cref="UpdateService.GitHubUrl"/> 这一个源（和「关于」页的链接、
+    /// 更新检查用的是同一个常量），绝不在菜单里写死第二份 URL ——
+    /// 仓库改名/迁移时只需要改一处，不会留下一个点开是 404 的菜单项。
+    /// 起进程一律走 <see cref="ExternalLaunch.ForTarget"/>：网址不是本机路径，
+    /// 它不会去设工作目录（设了浏览器也不认，反而会给子进程一个我们自己的当前目录）。
+    /// </summary>
+    private void OpenGitHubPage()
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(
+                InputPlus.Core.Windows.ExternalLaunch.ForTarget(InputPlus.Core.Update.UpdateService.GitHubUrl));
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "打开 GitHub 页面");
+            _host?.Notify(Loc.T("打开 GitHub 页面失败，详情见日志"));
         }
     }
 

@@ -443,8 +443,14 @@ public sealed partial class AppHost : IDisposable
         Context.HelpRequested += () => _dispatcher.BeginInvoke(() => ShowMainWindow("help"));
         Context.ClipboardHistoryRequested += () => _dispatcher.BeginInvoke(() => ShowClipboardHistory());
         Context.ReloadRequested += () => _dispatcher.BeginInvoke(() => ReloadAll());
-        /* 「退出软件」动作（默认 Caps+Backspace）：和托盘 → 退出走同一条收尾路径。 */
-        Context.QuitRequested += () => _dispatcher.BeginInvoke(() => ExitApp());
+        /* 「退出软件」动作（默认 Caps+Backspace）：和托盘 → 退出走同一条收尾路径。
+         * 重建索引期间要先确认一句 —— 否则用户按一下快捷键就把这一轮扫盘掐了，
+         * 而且（旧版）屏幕上还有一句"已在后台重建"在骗他。 */
+        Context.QuitRequested += () => _dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!ExitGuard.ConfirmExitWhileIndexing()) return;
+            ExitApp();
+        }));
         Context.ToggleEnabledRequested += () => _dispatcher.BeginInvoke(() => ToggleEnabled());
         Context.ScreenshotRequested += () => _dispatcher.BeginInvoke(() => Context.Screenshot());
         Context.MacrosRequested += () => _dispatcher.BeginInvoke(() => ShowMainWindow("macros"));

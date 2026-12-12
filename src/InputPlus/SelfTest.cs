@@ -538,6 +538,11 @@ public static partial class SelfTest
         T(nameof(TestQbarContentWhitelistSource), TestQbarContentWhitelistSource);
         T(nameof(TestQbarContentMigration), TestQbarContentMigration);
 
+        /* 2026-12-11：「重建正文索引」删不掉旧目录时**不许假装成功**。
+         * 现场就是这条链路——空 catch 吞掉删除失败、照样 Start()、在旧 schema 上重开，
+         * 用户看到"报失败 + 卡住"却没有任何可行动的信息。 */
+        T(nameof(TestQbarContentRebuildFailure), TestQbarContentRebuildFailure);
+
         Section("告警节流与失败收尾");
         /* 2026-12-11：告警节流 + "写入失败之后怎么收尾"（实测那条刷了 6458 次的日志）。 */
         T(nameof(TestLogThrottle), TestLogThrottle);

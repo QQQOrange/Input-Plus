@@ -429,7 +429,22 @@ internal static class ContentIndex
             if (rc != 0)
             {
                 _problem = ContentNative.LastError;
-                _status = "打开正文索引失败";
+                if (_problem.Contains("schema does not match", StringComparison.OrdinalIgnoreCase))
+                {
+                    /* ★ 说人话：tantivy 的原文是
+                     *   Schema error: 'An index exists but the schema does not match.'
+                     * 对用户零信息量 —— 他会以为"正文索引坏了"，却不知道该删什么。
+                     * 真正发生的是：这份索引是**旧版本程序**建的，当前版本的字段定义和它对不上；
+                     * 而且走到这里说明上面那次"清掉重建"也**没清掉**（清掉就重开成功了）。
+                     * 所以这句话必须同时给出"是什么"和"自动处理失败了"，
+                     * 并落到设置页上 —— 只写日志等于没说。其它错误文案保持原样。 */
+                    _problem = "正文索引是旧版本建的，当前程序打不开，且自动清除失败：" + _problem;
+                    _status = "正文索引版本过旧，自动清除失败";
+                }
+                else
+                {
+                    _status = "打开正文索引失败";
+                }
                 CoreLog.Warn("重建之后仍然打不开正文索引：" + _problem);
                 /* 复位后下一次 Start() 还能再试，不至于一轮失败就永久关死。 */
                 Interlocked.Exchange(ref _started, 0);
@@ -513,9 +528,55 @@ internal static class ContentIndex
             {
                 _cts?.Cancel();
             }
+
+            /* ★ 2026-12-11：取消之后**必须等抽取线程真的退出来**。
+             *
+             * 现场（用户机器）：点「重建正文索引」→ 上面这一句 Cancel → 紧跟着去删索引目录
+             * → 删不掉但被空 catch 吞掉 → 照样 Start() → 在一份**根本没删掉的旧目录**上重开
+             * → 老 schema 与当前程序对不上 →
+             *   `Schema error: 'An index exists but the schema does not match.'`
+             * 用户看到的就是"点了重建，报失败，还卡着不动"。
+             *
+             * 抽取线程（qbar-content-build，最低优先级）不会在 Cancel 的那一刻停：
+             * 它可能正抱着 WriteGate 往 tantivy 里写批、正在 Commit，段合并动辄几百毫秒。
+             * 所以这里是**有界**等待（100ms 一次轮询，最多 3 秒）。
+             * 超时就继续往下走：那时删目录会如实失败，那是一个真实的结论，
+             * 比在这里死等用户什么都看不到强得多。 */
+            WaitBuildingExit(3000);
+
             ContentNative.Close();
-            try { if (File.Exists(StatePath)) File.Delete(StatePath); } catch { }
-            try { if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true); } catch { }
+
+            /* ★ 删旧索引改成**有界重试 + 严格判据**。
+             *
+             * 以前这里是 `Directory.Delete(recursive: true)` 包一层空 catch ——
+             * 删不掉当删掉了，于是"重建"在一份旧/残缺目录上继续，最后以 schema 不匹配收场；
+             * 用户看到的"失败"其实早在这两行就被注定了，而屏幕上没有任何线索。
+             *
+             * 现在改用 StartCore 里那条 schema 清理路径上的**同一个**判据
+             * <see cref="TryClearIndexDir"/>（逐个删文件/子目录、删不掉如实返回原因）。
+             * 重试 3 次、间隔 300ms：被杀软 / 同步盘 / 正在退出的抽取线程占住通常是**瞬时**的，
+             * 三次都失败才算真的删不掉。
+             * StatePath（state.json）就在 _dir 里，目录清干净了它自然也没了，
+             * 不需要再单独删一次。 */
+            if (!TryClearIndexDirWithRetry(out string clearError))
+            {
+                /* ★ 删不掉就**绝对不能** Start()。
+                 *
+                 * Start() 会 CreateDirectory + ContentNative.Open(_dir)：在一份旧/残缺目录上
+                 * 重开，要么 schema 不匹配直接失败（用户现场），要么"打开了"但缺段 ——
+                 * 索引看着能用，搜索结果却随机缺文件，而且再也不会自愈。
+                 * 两种都比"明确失败"更糟，所以这里正常 return，把原因写进 _problem，
+                 * 让设置页把那句话原样显示出来（不许只留在日志里）。 */
+                _problem = "旧正文索引目录删不掉（可能被杀软、同步盘或残留句柄占着）：" + _dir
+                           + "。请退出 Input Plus 后手动删掉这个目录，再点「重建正文索引」。";
+                _status = "重建正文索引失败：旧索引目录删不掉";
+                Volatile.Write(ref _ready, 0);
+                Interlocked.Exchange(ref _started, 0);
+                /* 让界面立刻收到一次"已停"：它可能正挂着进度条等这一轮结束。 */
+                PublishProgress(-1, force: true);
+                CoreLog.Warn("重建正文索引中止（第三次清理仍失败：" + clearError + "）：" + _problem);
+                return;
+            }
 
             Interlocked.Exchange(ref _started, 0);
             Volatile.Write(ref _ready, 0);
@@ -524,9 +585,54 @@ internal static class ContentIndex
             _docs = 0;
             _bytes = 0;
             _failed = 0;
+            _skipped = 0;
+            PublishProgress(0, force: true);
             Start();
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "重建正文索引"); }
+    }
+
+    /// <summary>
+    /// 有界等待构建线程退出：100ms 一次轮询 <see cref="_building"/>，最多 <paramref name="maxMs"/>。
+    ///
+    /// 只等一个标志而不是 Join 线程：构建线程退出的最后一步就是把这个标志清零
+    /// （见 <see cref="BuildWorker"/> 的 finally），而线程句柄根本没保存。
+    /// </summary>
+    private static void WaitBuildingExit(int maxMs)
+    {
+        int waited = 0;
+        while (Volatile.Read(ref _building) != 0 && waited < maxMs)
+        {
+            System.Threading.Thread.Sleep(100);
+            waited += 100;
+        }
+        if (Volatile.Read(ref _building) != 0)
+        {
+            CoreLog.Warn($"重建正文索引：等抽取线程退出已超过 {maxMs}ms，继续下一步"
+                         + "（旧索引目录若删不掉会如实失败，不会在一份旧目录上重开）");
+        }
+    }
+
+    /// <summary>
+    /// 有界重试清空索引目录：最多 3 次、间隔 300ms，每次都走严格的 <see cref="TryClearIndexDir"/>
+    /// （逐文件/逐子目录删，删不掉就返回真实原因）。三次都失败时 <paramref name="error"/>
+    /// 是**最后一次**的原因 —— 排查时要看的是"现在还缺什么"，不是第一次的瞬时占用。
+    /// </summary>
+    private static bool TryClearIndexDirWithRetry(out string error)
+    {
+        error = "";
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            if (TryClearIndexDir(_dir, out string one))
+            {
+                error = "";
+                return true;
+            }
+            error = one;
+            CoreLog.Warn($"重建正文索引：清空索引目录第 {attempt}/3 次失败：{one}");
+            if (attempt < 3) System.Threading.Thread.Sleep(300);
+        }
+        return false;
     }
 
     /// <summary>清空全部正文文档（保留索引目录）。</summary>
@@ -722,6 +828,50 @@ internal static class ContentIndex
     /// <summary>仅供自检：单文件抽取会不会被挡下（reason=cloud 表示云占位，根本没读内容）。</summary>
     internal static bool TryMakeDocForTest(string path, out string reason)
         => TryMakeDoc(path, out _, out reason);
+
+    /// <summary>
+    /// 仅供自检：把索引目录临时指到别处，Dispose 时还原（连 _problem / _status 一起）。
+    ///
+    /// 为什么需要这道口子：要验「旧索引目录删不掉时不许假装重建成功」，
+    /// 唯一的办法是让 <see cref="TryClearIndexDir"/> 真的失败 —— 用一个被独占打开的文件
+    /// 就能稳定复现（`FileShare.None`，删不掉）。而 _dir / _problem / _status 都是进程级单例，
+    /// 必须成对地借出与还回，否则自检会把真实索引路径和状态留在临时值上。
+    /// </summary>
+    internal static IDisposable UseIndexDirForTest(string dir) => new IndexDirScope(dir);
+
+    private sealed class IndexDirScope : IDisposable
+    {
+        private readonly string _dirRestore;
+        private readonly string _problemRestore;
+        private readonly string _statusRestore;
+        private readonly int _startedRestore;
+        private readonly int _readyRestore;
+        private bool _disposed;
+
+        internal IndexDirScope(string dir)
+        {
+            _dirRestore = _dir;
+            _problemRestore = _problem;
+            _statusRestore = _status;
+            _startedRestore = Volatile.Read(ref _started);
+            _readyRestore = Volatile.Read(ref _ready);
+            _dir = dir;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _dir = _dirRestore;
+            _problem = _problemRestore;
+            _status = _statusRestore;
+            /* _started 也一起还原：自检进程里 StartCore 会把它置 1 之后立刻
+             * 从"自检进程不建正文索引"那一支 return（不还原的话，这个进程后续
+             * 所有 Start() / EnsureAwake() 都会被"已启动"挡掉，后面的用例全乱）。 */
+            Interlocked.Exchange(ref _started, _startedRestore);
+            Volatile.Write(ref _ready, _readyRestore);
+        }
+    }
 
     // ─────────────────────────── 构建 ───────────────────────────
 

@@ -39,6 +39,20 @@ public partial class QbarSettingsView : UserControl
     /* 文件索引是后台建的，界面上追进度用；只在这一页活着的时候跑，建完就停。 */
     private DispatcherTimer? _indexTimer;
 
+    /* 正文索引重建的进度：用户点「重建正文索引」才起表，收尾即停。
+     * 和 _indexTimer 分开是必要的 —— 两套索引互不相干（重建一个不动另一个），
+     * 共用一块表会互相 Stop 掉对方的进度。 */
+    private DispatcherTimer? _contentProgressTimer;
+
+    /* RequestRebuild 从"点了按钮"到"真的开始抽"中间还有一段阻塞动作
+     * （等抽取线程退出最多 3 秒 + 删旧目录最多 3 × 300ms），这段时间 Building 仍是 false。
+     * 没有这个标志的话，第一次 500ms 就会误判"已停"并把结论写错。 */
+    private bool _contentRebuildPending;
+    private long _contentRebuildRequestTick;
+
+    /// <summary>等 RequestRebuild 真正把构建线程拉起来的最长时间（毫秒）。</summary>
+    private const int ContentRebuildPendingWaitMs = 12_000;
+
     private static readonly HttpClient TitleHttp = new() { Timeout = TimeSpan.FromSeconds(4) };
 
     static QbarSettingsView()
@@ -80,6 +94,11 @@ public partial class QbarSettingsView : UserControl
             _titleTimer.Stop();
             await FillWebTitleAsync();
         };
+
+        /* 页面是按需创建、可被整体丢弃重建的（切语言、Caps+F5 重新加载、恢复默认设置）。
+         * 定时器是**长**生命周期的：不停表就等于每重建一次页面多一个孤儿定时器，
+         * 它们还会继续改那棵已经没人看的可视树。和 BackupView 的退订是同一个坑。 */
+        Unloaded += (_, _) => StopContentProgressWatch();
     }
 
     /// <summary>
@@ -2040,6 +2059,7 @@ public partial class QbarSettingsView : UserControl
     {
         if (IndexState == null) return;
 
+        ApplyIndexRebuildBar();
         IndexInfo.Text = Loc.T("索引目录：") + QbarIndex.IndexDir;
 
         if (!TantivyApi.IsAvailable)
@@ -2077,6 +2097,54 @@ public partial class QbarSettingsView : UserControl
             + "\n" + Loc.T("实时监视：") + QbarIndex.WatcherStatus;
         IndexDot.Fill = (Brush)FindResource("Brush.Success");
         SetStartButton(Loc.T("重建索引"), true);
+    }
+
+    /// <summary>
+    /// 「重建索引」的进度条 + 状态行。
+    ///
+    /// 为什么不画百分比：<c>QbarIndex</c> 里**没有**百分比字段（它只报"已扫多少个文件/目录"，
+    /// 而总共有多少根本不知道 —— 那正是扫描阶段）。所以这里的条形图一律是不确定的动画。
+    /// 宁可不给百分比，也不自己造一个假的：一个永远卡在 37% 的条比没有更让人着急。
+    ///
+    /// 撞上限（文件 250,000 / 目录 200,000）必须**显眼**说出来：
+    /// 那意味着这一轮只索引了一部分，搜索结果会缺东西 —— 不说的话，
+    /// 用户看到的只是一个"每年都在变小的数字"。
+    /// 判据复用 QbarIndex 自己的 <see cref="QbarIndex.ScanCapped"/>，不另造状态字段。
+    /// </summary>
+    private void ApplyIndexRebuildBar()
+    {
+        if (IndexRebuildBar == null || IndexRebuildStatus == null) return;
+
+        bool building = QbarIndex.Building || QbarIndex.Starting;
+        if (building)
+        {
+            IndexRebuildBar.Visibility = Visibility.Visible;
+            IndexRebuildBar.IsIndeterminate = true;
+            IndexRebuildStatus.Visibility = Visibility.Visible;
+            IndexRebuildStatus.Text = QbarIndex.Status
+                + (QbarIndex.ScannedFiles > 0 || QbarIndex.ScannedDirs > 0
+                    ? "\n" + Loc.F("已扫 {0} 个文件 / {1} 个目录…",
+                        QbarIndex.ScannedFiles.ToString("N0"), QbarIndex.ScannedDirs.ToString("N0"))
+                    : "");
+            return;
+        }
+
+        IndexRebuildBar.Visibility = Visibility.Collapsed;
+        IndexRebuildBar.IsIndeterminate = false;
+
+        /* 不在建了：这一轮已经收尾，把**结论**留在屏幕上（toast 几秒就没了，
+         * 用户回头看到的应该还是同一句实话）。 */
+        var lines = new List<string>();
+        if (QbarIndex.ScanCapped)
+            lines.Add(Loc.T("已达上限：本轮只索引了一部分文件，剩余目录被截断，搜索结果会不全。"));
+        /* 没就绪时 Problem 已经写在上面那条 IndexDetail 里了，这里不再重复一遍
+         * （同一张卡里同一句话出现两次，看着像界面坏了）；就绪而 Problem 非空
+         * （例如撞了配额）才是这里唯一能说的地方。 */
+        if (QbarIndex.Ready && QbarIndex.Problem.Length > 0)
+            lines.Add(QbarIndex.Problem);
+
+        IndexRebuildStatus.Text = string.Join("\n", lines);
+        IndexRebuildStatus.Visibility = lines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>按钮文案跟着状态变：正在建的时候按下去只会把两趟扫描叠在一起。</summary>
@@ -2264,15 +2332,142 @@ public partial class QbarSettingsView : UserControl
 
     private void OnContentRebuild(object sender, RoutedEventArgs e)
     {
-        _host?.Notify(Loc.T("正在重建正文索引…（后台抽取，不影响搜索）"));
-        Task.Run(() =>
+        /* ★ 这里以前还有一句 `Notify("正文索引已在后台重建：…")` —— 已删掉。
+         *
+         * 它是在**还没开始抽**之前就宣布成功的：RequestRebuild 一旦在删旧目录那一步失败
+         * （用户现场就是这样），屏幕上那句"已在后台重建"就是假话，而真正的失败原因
+         * 只进了日志。用户被骗了一整轮，还以为是自己没等够。
+         * 现在改成：点了就先起表，进度与最终结论全部由 ApplyContentProgress 按
+         * ContentIndex 的**真实状态**写出来（失败原因原样显示，不许只留日志）。 */
+        RefreshContentCard();
+        StartContentProgressWatch();
+        Task.Run(() => ContentIndex.RequestRebuild());
+    }
+
+    /// <summary>
+    /// 起表盯正文索引重建的进度（500ms 一次，直到这一轮收尾）。
+    ///
+    /// 为什么是轮询而不是订阅 <c>ContentIndex.ProgressChanged</c>：
+    /// 那个事件是从**后台线程**发的，每个订阅点都得自己往 Dispatcher 上跳一次；
+    /// 而这一页只需要"活着的时候每 500ms 看一眼"，轮询既不需要管线程，
+    /// 也不会在页面被丢弃后留一个仍持有它的委托。
+    /// </summary>
+    private void StartContentProgressWatch()
+    {
+        _contentRebuildPending = true;
+        _contentRebuildRequestTick = Environment.TickCount64;
+
+        if (_contentProgressTimer == null)
         {
-            ContentIndex.RequestRebuild();
-            Dispatcher.BeginInvoke(new Action(() =>
+            _contentProgressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+            _contentProgressTimer.Tick += OnContentProgressTick;
+        }
+        if (!_contentProgressTimer.IsEnabled) _contentProgressTimer.Start();
+
+        // 立刻画一次：别让用户先盯着一个空的 500ms
+        OnContentProgressTick(null, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// 停表。这一轮收尾、页面被丢弃（<c>Unloaded</c>）、窗口关闭都要走到这里 ——
+    /// 漏一条就是"界面关了它还在改控件"的孤儿定时器。
+    /// </summary>
+    private void StopContentProgressWatch()
+    {
+        _contentRebuildPending = false;
+        _contentProgressTimer?.Stop();
+    }
+
+    private void OnContentProgressTick(object? sender, EventArgs e)
+    {
+        try
+        {
+            ApplyContentProgress();
+        }
+        catch (Exception ex)
+        {
+            /* 定时器 Tick 里抛出去的异常会打断 Dispatcher 的计时链路；
+             * 更糟的是每 500ms 抛一次、把 app.log 刷成这个异常。
+             * 兜住并停表 —— 进度条不刷新，远好过整页不可用。 */
+            InputPlus.Core.CoreLog.Swallow(ex, "刷新正文索引进度");
+            StopContentProgressWatch();
+        }
+    }
+
+    /// <summary>
+    /// 把 ContentIndex 的真实状态画到进度条与状态行上。**必须在 Dispatcher 上调用**
+    /// （它直接改控件，而那些状态字段是后台抽取线程写的）。
+    ///
+    /// 三种结局都要说出来，一句都不许省：
+    ///   · 还在抽 → 有百分比就画百分比，没有就画不确定动画；
+    ///   · 抽完了 → "已重建：N 条"；
+    ///   · 停了但没就绪 → <see cref="ContentIndex.Problem"/> 原样显示（失败原因不许只留日志）。
+    /// </summary>
+    private void ApplyContentProgress()
+    {
+        if (ContentRebuildBar == null) return;
+
+        if (ContentIndex.Building)
+        {
+            _contentRebuildPending = false;
+            int percent = ContentIndex.Progress;
+            ContentRebuildBar.Visibility = Visibility.Visible;
+            ContentRebuildStatus.Visibility = Visibility.Visible;
+
+            if (percent >= 0)
             {
-                RefreshContentCard();
-                _host?.Notify(Loc.T("正文索引已在后台重建：抽完之前，正文搜索会明确提示「还没就绪」。"));            }));
-        });
+                ContentRebuildBar.IsIndeterminate = false;
+                ContentRebuildBar.Value = Math.Min(100, percent);
+                ContentRebuildStatus.Text = ContentIndex.Status
+                                            + Loc.F("（{0}%）", percent)
+                                            + Loc.F(" · 已入库 {0} 条", ContentIndex.FormatCount(ContentIndex.Docs));
+            }
+            else
+            {
+                /* Progress = -1 就是"不知道百分比"（扫描阶段按目录项走，算不出比例）。
+                 * 这时候画一个确定进度的条等于撒谎 —— 切成不确定动画。 */
+                ContentRebuildBar.IsIndeterminate = true;
+                ContentRebuildStatus.Text = ContentIndex.Status
+                                            + Loc.F(" · 已入库 {0} 条", ContentIndex.FormatCount(ContentIndex.Docs));
+            }
+            return;
+        }
+
+        if (_contentRebuildPending)
+        {
+            /* RequestRebuild 还没把构建线程拉起来（见字段注释）。
+             * 但若它已经写下 Problem（旧目录删不掉），那就是**真结论**，立刻收尾；
+             * 否则最多再等 12 秒 —— 等不到就按"没起来"如实说。 */
+            if (ContentIndex.Problem.Length == 0
+                && Environment.TickCount64 - _contentRebuildRequestTick < ContentRebuildPendingWaitMs)
+                return;
+        }
+
+        StopContentProgressWatch();
+        ContentRebuildBar.Visibility = Visibility.Collapsed;
+        ContentRebuildBar.IsIndeterminate = false;
+        ContentRebuildStatus.Visibility = Visibility.Visible;
+
+        string problem = ContentIndex.Problem;
+        if (problem.Length > 0)
+        {
+            /* 原样显示：这句话里带着"哪个目录删不掉、下一步怎么办"。 */
+            ContentRebuildStatus.Text = problem;
+            _host?.Notify(problem);
+        }
+        else if (ContentIndex.Ready)
+        {
+            string text = Loc.F("正文索引已重建：{0} 条", ContentIndex.FormatCount(ContentIndex.Docs));
+            ContentRebuildStatus.Text = text;
+            _host?.Notify(text);
+        }
+        else
+        {
+            string text = Loc.F("重建已停止但未就绪：{0}", ContentIndex.Status);
+            ContentRebuildStatus.Text = text;
+            _host?.Notify(text);
+        }
+        RefreshContentCard();
     }
 
     private void OnContentClear(object sender, RoutedEventArgs e)
@@ -2331,6 +2526,26 @@ public partial class QbarSettingsView : UserControl
             bool done = QbarIndex.IsRebuildDone(generation);
             Dispatcher.BeginInvoke(new Action(() =>
             {
+                /* ★ 失败原因必须落到**状态行**上（v1.7.99）。
+                 *
+                 * 以前这里只 Notify 一句话：toast 两秒就消失，用户回头看到的还是
+                 * "索引还没建立"，真正的原因（磁盘权限 / 被占 / 配额）只在日志里 —— 等于没说。
+                 * 现在先把状态行画一遍（ApplyIndexStatus 内部会驱动 IndexRebuildBar /
+                 * IndexRebuildStatus），再把 Problem 原样贴上去。 */
+                RefreshIndexStatus();
+                if (!done && QbarIndex.Problem.Length > 0 && IndexRebuildStatus != null)
+                {
+                    /* **追加**而不是覆盖：上面那行可能已经写了"已达上限，本轮被截断"，
+                     * 覆盖掉就把它弄丢了。已经在里面的话不重复加。 */
+                    IndexRebuildStatus.Visibility = Visibility.Visible;
+                    string text = IndexRebuildStatus.Text ?? "";
+                    if (!text.Contains(QbarIndex.Problem, StringComparison.Ordinal))
+                    {
+                        IndexRebuildStatus.Text = text.Length > 0
+                            ? text + "\n" + QbarIndex.Problem
+                            : QbarIndex.Problem;
+                    }
+                }
                 _host?.Notify(done
                     ? Loc.F("文件索引已重建：{0} 个文件 / {1} 个目录", QbarIndex.FileCount.ToString("N0"), QbarIndex.DirCount.ToString("N0"))
                     : (QbarIndex.Problem.Length > 0
@@ -2338,7 +2553,6 @@ public partial class QbarSettingsView : UserControl
                         : (QbarIndex.Building
                             ? Loc.T("索引还在建，这一页会自动更新；建完之前搜索只覆盖已经入库的部分。")
                             : Loc.T("索引没能建起来，详情见日志。"))));
-                RefreshIndexStatus();
             }));
         });
     }

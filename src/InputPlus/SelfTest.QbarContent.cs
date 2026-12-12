@@ -347,4 +347,84 @@ public static partial class SelfTest
         CheckEqual("配置迁移：仅大小写/首尾空白不同的旧默认串也算没动过",
             messy.Qbar.Content.Extensions, newDefault);
     }
+
+    // ───────────────────────── 重建失败的真话 ─────────────────────────
+
+    /// <summary>
+    /// 「重建正文索引」在**旧目录删不掉**时不许假装成功（2026-12-11 的用户现场）。
+    ///
+    /// 现场链路：点重建 → <c>_cts.Cancel()</c> → 抽取线程还没退干净、文件句柄还开着
+    /// → `Directory.Delete(recursive: true)` 失败被空 catch 吞掉 → 照样 `Start()`
+    /// → 在一份旧 schema 的目录上重开 →
+    /// `Schema error: 'An index exists but the schema does not match.'`。
+    /// 用户看到的是"点了重建，报失败，还卡着不动"，而屏幕上没有任何可行动的线索。
+    ///
+    /// 这条断言钉住三件事（任何一条漏掉都会让"假成功"回来）：
+    ///   · <c>Building == false</c> —— 失败之后不能挂着一个假的"正在重建"；
+    ///   · <c>Problem</c> 非空且带路径 —— 设置页才有东西可显示，用户才知道该删哪个目录；
+    ///   · <c>Ready == false</c> —— 否则搜索会拿旧索引冒充"已就绪"。
+    ///
+    /// 夹具：一个被 <see cref="FileShare.None"/> 独占打开的文件。删它必然失败，
+    /// 这是"删不掉"最小、最稳定的复现，不需要真的装一个杀软。
+    /// 索引目录用 <c>UseIndexDirForTest</c> 借出、Dispose 时还原 ——
+    /// 绝不能把用户真实的索引路径和状态留在临时值上。
+    ///
+    /// 另外配一个**反面对照**（干净目录 → 必须真的清掉、Problem 必须为空）：
+    /// 否则把删除重试改成"永远失败"的注入会让上面几条照样全绿，
+    /// 那只能证明"失败时没崩"，证明不了"成功路径还在"。
+    /// </summary>
+    internal static void TestQbarContentRebuildFailure()
+    {
+        string dir = NewContentDir();
+        string locked = Path.Combine(dir, "locked.idx");
+        try
+        {
+            using var hold = new FileStream(locked, FileMode.Create, FileAccess.Write, FileShare.None);
+            using (Core.Qbar.Content.ContentIndex.UseIndexDirForTest(dir))
+            {
+                Core.Qbar.Content.ContentIndex.RequestRebuild();
+
+                Check("重建正文索引：旧目录删不掉时不许挂着「正在建」",
+                    !Core.Qbar.Content.ContentIndex.Building,
+                    "Building 仍为 true");
+                Check("重建正文索引：旧目录删不掉时 Problem 要有原因（界面得能显示出来）",
+                    Core.Qbar.Content.ContentIndex.Problem.Length > 0, "");
+                Check("重建正文索引：旧目录删不掉时 Ready 必须归零（不许拿旧索引冒充就绪）",
+                    !Core.Qbar.Content.ContentIndex.Ready, "");
+                Check("重建正文索引：失败原因里带着索引目录路径",
+                    Core.Qbar.Content.ContentIndex.Problem.Contains(dir, StringComparison.OrdinalIgnoreCase),
+                    Core.Qbar.Content.ContentIndex.Problem);
+                Check("重建正文索引：删不掉时旧目录**原样留着**（没有删一半就往下走）",
+                    File.Exists(locked), "");
+            }
+        }
+        finally
+        {
+            DropContentDir(dir);
+        }
+
+        /* 反面对照：目录能删掉的时候必须**真的清掉再开始**。
+         * 没有这一条，把删除重试改成"永远失败"的注入会让上面四条照样全绿 ——
+         * 那种断言只能证明"失败时没崩"，证明不了"成功路径还在"。 */
+        string clean = NewContentDir();
+        string marker = Path.Combine(clean, "stale.idx");
+        try
+        {
+            File.WriteAllText(marker, "旧索引残留");
+            using (Core.Qbar.Content.ContentIndex.UseIndexDirForTest(clean))
+            {
+                Core.Qbar.Content.ContentIndex.RequestRebuild();
+
+                Check("重建正文索引：旧目录能删掉时真的清干净了（不许在旧目录上重开）",
+                    !File.Exists(marker), "旧文件还在：" + marker);
+                Check("重建正文索引：能删掉时 Problem 必须是空的（不许把成功也报成失败）",
+                    Core.Qbar.Content.ContentIndex.Problem.Length == 0,
+                    Core.Qbar.Content.ContentIndex.Problem);
+            }
+        }
+        finally
+        {
+            DropContentDir(clean);
+        }
+    }
 }
