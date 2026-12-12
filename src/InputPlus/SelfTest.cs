@@ -493,6 +493,7 @@ public static partial class SelfTest
         T(nameof(TestGestureScopeOrder), TestGestureScopeOrder);
         T(nameof(TestDragTimeout), TestDragTimeout);
         T(nameof(TestWg2Layer), TestWg2Layer);
+        T(nameof(TestTrailNightColor), TestTrailNightColor);
         T(nameof(TestWg2Plus), TestWg2Plus);
         T(nameof(TestGestureListOrder), TestGestureListOrder);
         /* 后台线程改手势列表 + 钩子线程预判：遍历活集合会抛"集合已修改"（2026-12-03）。 */

@@ -11,6 +11,7 @@ using System.Windows.Threading;
 using InputPlus.Core.Gestures;
 using InputPlus.Core.Localization;
 using InputPlus.Core.Settings;
+using InputPlus.UI.Theme;
 
 namespace InputPlus.UI.Windows;
 
@@ -176,9 +177,16 @@ public sealed partial class GestureOverlayWindow : Window
     /// <c>PathColorRecognized</c>（<c>A/T.cs:506</c> 的 <c>A_f3.A(c())</c>）。
     /// 现在按上游分工：起手/滑动 = 这一支；认出来 = <see cref="MainColor"/>；
     /// 没认出来 = 继续这一支（观感不变，但有「未识别」三个字说明原因）。
+    ///
+    /// ★ v1.9.12（用户 2026-12-12：「夜间让同一个颜色深几个度」）：这一支要过一遍
+    /// <see cref="TrailNightColor"/>。**判据是 <see cref="ThemeManager.IsDarkNow"/>，
+    /// 不是 <c>Current == Mode.Dark</c>** —— 后者在「跟随系统 + 系统暗色」下会判成白天。
+    /// 颜色在这里**每笔重新解析**（而不是构造时存进字段）：覆盖层是复用的缓存窗
+    /// （见 GestureService 的 EnsureOverlay），存字段的话用户切完主题得等窗口被回收才生效。
     /// </summary>
     private Color NormalColor()
-        => Wg2Color.Parse(_opts.PathColorNormal, Colors.Black);
+        => TrailNightColor.Resolve(
+            Wg2Color.Parse(_opts.PathColorNormal, Colors.Black), ThemeManager.IsDarkNow);
 
     /// <summary>
     /// 识别之后的色（上游 <c>PathColorRecognized</c>）：取「轨迹颜色 → 轨迹色」那一格，
@@ -188,9 +196,14 @@ public sealed partial class GestureOverlayWindow : Window
     /// ★ v1.7.112：起手退回 <see cref="NormalColor"/>，这一支只在**认出来之后**生效 ——
     /// 与上游两色模型一致。识别到就换色这件事本身仍然保留，所以配置色依然看得见
     /// （从识别那一刻到松手，长的手势有一整段）。
+    /// ★ v1.9.12：夜间压暗要**连分键自定义色一起**压 —— <see cref="TrailColorFrom"/>
+    /// 返回的已经是"这一笔最终该用的日间色"，压在这儿最下层，
+    /// 两个来源（统一色 / 分键色）自然都照顾到，不必各写一遍。
     /// </summary>
     private Color MainColor()
-        => TrailColorFrom(_opts.PathColorRecognized, Color.FromRgb(0x59, 0x00, 0xFF));
+        => TrailNightColor.Resolve(
+            TrailColorFrom(_opts.PathColorRecognized, Color.FromRgb(0x59, 0x00, 0xFF)),
+            ThemeManager.IsDarkNow);
 
     /// <summary>分键自定义优先（老功能），否则用给定的配置键与兜底色。</summary>
     private Color TrailColorFrom(string configKey, Color fallback)
@@ -213,7 +226,11 @@ public sealed partial class GestureOverlayWindow : Window
      * （纯黑背景上描边只有 1.35:1）。
      * 这一条同样来自 WG2 上游（`WGestures 2/src/A/U.cs:137-141` 也是 `P_0.A * 0.75`），
      * 属于**有意的偏离**：WG2 的描边在它的默认色下同样几乎看不见。
-     * 主线仍然乘自己的 alpha ——「未识别」那 19% 的灰就是靠它。 */
+     * 主线仍然乘自己的 alpha ——「未识别」那 19% 的灰就是靠它。
+     *
+     * ★ v1.9.12：<paramref name="color"/> 进来时**已经**分过昼夜（见 NormalColor /
+     * MainColor）。这里的描边 / 阴影派生**一律不跟着压暗**：白描边在暗背景上就是
+     * 高光，把它一起压暗只会把线画糊，用户要的是"没那么刺眼"，不是"看不清"。 */
     private void ApplyPathColor(Color color)
     {
         double opacity = Math.Clamp(_opts.TrailOpacity, 0.05, 1.0);

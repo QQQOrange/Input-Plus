@@ -12,6 +12,20 @@ public static class ThemeManager
     public static Mode Current { get; private set; } = Mode.Light;
 
     /// <summary>
+    /// **现在屏幕上到底是深色还是浅色** —— 解析后的外观，不是用户选的那个模式。
+    ///
+    /// <see cref="Current"/> 是三值的（Light / Dark / System）：用户把主题设成
+    /// 「跟随系统」时 <c>Current == System</c>，系统是暗的也判不出来。所以任何
+    /// "该不该按深色画"的地方都必须问这一行，**不许**直接写
+    /// <c>Current == Mode.Dark</c> —— 那会把「跟随系统 + 系统暗色」判成白天。
+    ///
+    /// （<see cref="Apply"/> 里那一行 <c>bool dark = …</c> 是同一条判据，
+    /// 两边必须同时改；手势轨迹那边就是被这条坑过的地方。）
+    /// </summary>
+    public static bool IsDarkNow =>
+        Current == Mode.Dark || (Current == Mode.System && IsDarkSystem);
+
+    /// <summary>
     /// 监听系统主题变化的计时器。
     ///
     /// 为什么需要它：Windows 切换深浅色时**不会**主动通知普通应用，

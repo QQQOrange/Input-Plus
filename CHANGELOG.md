@@ -2,6 +2,106 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.12 — 手势轨迹分昼夜：白天用你选的颜色，夜间自动压暗几个度（2026-12-12）
+
+### 需求
+
+用户原话：「白天用用户选的颜色；夜间让同一个颜色"深几个度"」。夜间色**不是自选**，
+也**不新增设置项** —— 它是同一颗色在暗色外观下的默认自带变形。所以这一版
+**没有**动 `GestureOptions`、没有加任何配置键、没有加字段。「手势设置」里那颗色块
+和取色器照旧显示日间色：那是用户选的东西，不该在设置页里变形。
+
+### 做法：只压 HSL 的 L，H / S / A 一个都不碰
+
+新文件 `Core/Gestures/TrailNightColor.cs`：
+
+```
+L' = Math.Max(L × 0.78, 0.18)
+```
+
+- **为什么乘不加减**：`#FFD400` 这类高明度色减 0.1 掉的是观感的一半；
+  乘 0.78 才是"暗几个度"的一致步长（暗色系变化小、亮色系变化大，和人眼一致）。
+- **为什么死守 alpha**：出厂「未识别」色 `#00000030` 的 19% 就是它的语义
+  （"没认出来"的淡灰）。动 alpha 等于改了观感 —— 那是换语义，不是换颜色。
+- 四条边界，每条都在自检里钉住（不是注释里的君子协定）：
+  `A == 0` 原样返回；`L <= floor`（黑就是黑）**原样返回、绝不提亮**；
+  `factor` / `floor` 非有限值（NaN / ∞）原样返回；参数越界钳回 `[0,1]`。
+- **绝不提亮是代码不是注释**：`night = Math.Min(Math.Max(L × factor, floor), L)` ——
+  最后那个 `Math.Min(..., L)` 就是"只能往下"这条不变量本身。
+
+### 判据：`ThemeManager.IsDarkNow`，不是 `Current == Mode.Dark`
+
+`ThemeManager.Mode` 是三值的（Light / Dark / **System**），`Current` 是**用户选的模式**、
+不是解析后的外观 —— 用户选「跟随系统」而系统是暗的时候，`Current == Mode.Dark` 为假，
+轨迹就会被当成白天画、夜间色永远不出现。所以新增：
+
+```csharp
+public static bool IsDarkNow =>
+    Current == Mode.Dark || (Current == Mode.System && IsDarkSystem);
+```
+
+与 `Apply()` 里那行 `bool dark = …` 是同一条判据，两边必须同时改。
+
+### 接入点
+
+- `GestureOverlayWindow.NormalColor()`（起手 / 滑动 / 未识别）与 `MainColor()`（认出来之后）
+  各自过一遍 `TrailNightColor.Resolve(日间色, ThemeManager.IsDarkNow)`。
+- **分键自定义色也一起压暗**：压的是 `TrailColorFrom(...)` 的结果，也就是"这一笔最终该用的
+  日间色"—— 统一色与 `ButtonTrailColors` 两个来源自然都照顾到，不必各写一遍。
+- **颜色每笔重新解析**：覆盖层是复用的缓存窗（`GestureService.EnsureOverlay`，空闲才 Close），
+  颜色如果存进字段，用户切完主题要等窗口被回收才生效。现在的路径是
+  `Begin()` / `MarkRecognized()` / `MarkUnrecognized()` / `ShowUnrecognized()` 每次现算，
+  切主题后**下一笔**就对。
+- **描边 / 阴影的派生一行没动**：白描边在暗背景上就是高光，把它一起压暗只会把线画糊。
+  用户要的是"没那么刺眼"，不是"看不清"。
+
+### 出图：同一个色的明 / 暗两张（`--render` 新增两张）
+
+`--render` 原来只拍页面和浮层，这次加了两张真实笔迹图（同一笔 S 形、同一条渲染路径）：
+
+| 文件 | 底色 | 主线像素（实测） | 亮度 | 对比度 |
+|---|---|---|---|---|
+| `gesture-trail-day.png` | `#F7F7F7` | `(53,179,255)` = `#35B3FF` | 0.4022 | 2.17:1（对浅底） |
+| `gesture-trail-night.png` | `#1E1E1E` | `(0,150,240)` = `#0096F0` | 0.2810 | 5.26:1（对深底） |
+
+- 白天那一格 **逐字节等于当前配置的 `PathColorRecognized`（`#35B3FF`）** ——
+  "白天一点都不能变"这条在真实像素上成立（`Resolve(day, dark: false)` 是原值直传，
+  不经过 HSL 往返，所以不会有 ±1 的漂移）。
+- 夜间那一格与手算的 `0.78 × L` 逐位一致：`#35B3FF` 的 `L = 0.6039` → `0.4710`，
+  H = 202.6°、S = 1.0 原样带回，正好落在 `#0096F0`。
+- 绝对亮度降 **30.1%**（不那么刺眼），而对着暗底仍有 **5.26:1**（看得见）。
+  这组数字就是"看得见但没那么刺眼"的量化口径。
+
+### 自检
+
+- 新增 `TestTrailNightColor`（`--selftest --only=TrailNight`）：17 项，覆盖
+  `#3B82F6` 的 L 下降 / H±1.5° / S±0.02 / A 不变、`#00000030` 原样、`#FFFFFF` 压后仍在下限之上、
+  `A=0` 原样、日间路径逐字节等于输入、**216 个抽样色没有一个被提亮**、参数 NaN/∞ 原样、
+  `#FF5900FF` 压暗后仍是暖色。
+- 全量 `--selftest`：**8979 项通过 / 0 失败**，退出码 0（8962 + 新增 17）。
+- 编译：`dotnet build -c Release` → **0 错误 / 0 警告**。
+- **一条环境红，与代码无关**：前两次全量在索引组偶发失败，报的是 tantivy 在临时目录写
+  `.fieldnorm` / `.fast` 时「拒绝访问」（杀软 / 索引服务短暂占用）。对照：同一台机器、
+  **拿 v1.9.11 已发布的那个二进制**（代码完全没动）跑 `--only=QbarIndex` 两次 ——
+  第一次同样 6 条失败、第二次全绿。是环境抖动，第三次全量即 8979 / 0。
+
+### 顺带复核：「`Current == Mode.Dark` 写歪」的四处，只有一处是真的
+
+这一版只在手势轨迹上用了 `IsDarkNow`，那四处**一处都没动**。复核结论（下一单再修）：
+
+| 位置 | 结论 |
+|---|---|
+| `UI/Theme/WindowChrome.cs:96` | **不是问题**。`IsDarkTheme()` 是跨两行的 `Current == Dark \|\| (System && IsDarkSystem)`，行号指到了第一行 |
+| `UI/Windows/ActionPickerWindow.xaml.cs:66` | **不是问题**，同上（`:67` 就是那半截 `\|\|`） |
+| `UI/Windows/MainWindow.xaml.cs:111` | **不是问题**，同上（`:112` 是那半截） |
+| `UI/Windows/AppDialog.xaml.cs:270` | **真歪了**：`IsDark() => Current == Mode.Dark;`，漏了 System 那一支 |
+
+`AppDialog` 那一处的实际影响：全仓 60 多处对话框（退出确认、各类警告、重建索引提示……）都走
+`WindowChrome.Apply(dlg, IsDark(), …)`。在「跟随系统 + 系统暗色」下传进去的是 `dark: false`，
+于是 `DWMWA_USE_IMMERSIVE_DARK_MODE` 没打开 —— 标题栏右侧那三个系统按钮按**浅色**配色画
+（深字形）压在深色标题栏上，几乎看不见；系统在 DPI 变化 / 还原 / 从托盘唤回重绘时也会回落到浅色默认。
+同理 `TrayIcon` / `FavoriteCaptureWindow` / `TextPromptWindow` 三处复核后都是完整的两段式，没问题。
+
 ## v1.9.11 — 108 条历史编译警告清零：一句 NoWarn 没加，一个 pragma 没写（2026-12-12）
 
 ### 先说计数：108 是「消息条数」，代码里要改的地方是 **54 处**

@@ -621,6 +621,89 @@ public static class RenderTools
                 Pump(120);
             }
 
+            /* v1.9.12：手势轨迹的昼夜色 —— 同一个色各拍一张（明 / 暗）。
+             *
+             * 覆盖层是铺满虚拟屏的透明窗，整屏出一张图根本看不出线的粗细和压暗程度，
+             * 所以按 640×320 的小窗拍：
+             *   · Begin() 里会 SyncBounds() 把窗口拉到整块虚拟屏，**之后**再改尺寸就行 ——
+             *     后面的 ShowPassive() 不再碰尺寸，小窗能留住；
+             *   · 点位一律按「窗口内坐标 + 窗口 Left/Top，再乘 DPI」喂进去
+             *     （ToCanvas 是 px/scale - Left），所以窗口摆在 -32000 落笔位置照样对，
+             *     出图时也不会在用户屏幕上闪一块出来。
+             * 底色是这里临时铺的（Root.Background）：白天铺浅底、夜里铺深底 ——
+             * 夜间色本来就只在暗色外观下出现，拿浅底看它只会得到"变糊了"的错觉。
+             * 产品侧一行都没动。 */
+            if (page == "gestures" && host.Settings.GestureOptions is { } trailOptions)
+            {
+                var themeBeforeTrail = Theme.ThemeManager.Current;
+                GestureOverlayWindow? trailWindow = null;
+                try
+                {
+                    var win = new GestureOverlayWindow();
+                    trailWindow = win;
+
+                    /* 一条 S 形：起手在左下，认出来之后往右上扫。
+                     * 拐弯处最能看出三支笔（阴影 / 白描边 / 主线）的粗细关系。 */
+                    (double X, double Y)[] stroke =
+                    {
+                        (48, 268), (76, 218), (112, 172), (152, 138), (196, 118),
+                        (244, 116), (292, 136), (336, 172), (372, 214), (404, 252),
+                        (444, 268), (486, 254), (522, 214), (552, 166), (578, 116),
+                    };
+
+                    void StrokeShot(InputPlus.Core.Gestures.GestureOptions options,
+                                    Color backdrop, string file)
+                    {
+                        win.Begin(options, "right");
+
+                        /* 顺序是有讲究的，别顺手调换：
+                         *   ① Begin 会把窗口 SyncBounds 到整块虚拟屏 —— 这会覆盖下面设的尺寸；
+                         *   ② 先把窗口挪到 -32000（此时还是全屏大小，但已经在屏幕外，不闪）；
+                         *   ③ ShowPassive 建出 HWND —— **只有窗口显示出来之后**改 Width/Height
+                         *      才真的生效（第一版先设尺寸后 Show，拍出来是 3840×2160 的整屏图）；
+                         *   ④ 尺寸定下来再按 DPI 喂点：ToCanvas 是 px/scale - Left，
+                         *      所以 Left 是 -32000 也好，落笔坐标照样对。 */
+                        win.Left = -32000;
+                        win.Top = -32000;
+                        win.ShowPassive();
+                        win.Width = 640;
+                        win.Height = 320;
+
+                        double dpi = VisualTreeHelper.GetDpi(win).DpiScaleX;
+                        if (dpi <= 0.1) dpi = 1.0;
+
+                        ((System.Windows.Controls.Panel)win.Content).Background =
+                            new SolidColorBrush(backdrop);
+
+                        foreach (var (px, py) in stroke)
+                            win.AddPoint((px + win.Left) * dpi, (py + win.Top) * dpi);
+
+                        /* 认出来之后的色 = 用户配的「轨迹色」，也是分键自定义色生效的那一支。 */
+                        win.MarkRecognized();
+                        Pump(160);
+                        Save(win, Path.Combine(outDir, file));
+                    }
+
+                    Theme.ThemeManager.Apply(Theme.ThemeManager.Mode.Light);
+                    StrokeShot(trailOptions, Color.FromRgb(0xF7, 0xF7, 0xF7), "gesture-trail-day.png");
+
+                    Theme.ThemeManager.Apply(Theme.ThemeManager.Mode.Dark);
+                    StrokeShot(trailOptions, Color.FromRgb(0x1E, 0x1E, 0x1E), "gesture-trail-night.png");
+                }
+                catch (Exception ex)
+                {
+                    CoreLog.Warn("渲染手势轨迹昼夜色失败：" + ex.Message);
+                }
+                finally
+                {
+                    /* 主题是这一轮进程里的全局状态：不还回去，后面每一页都会按深色出图。 */
+                    try { Theme.ThemeManager.Apply(themeBeforeTrail); }
+                    catch (Exception ex) { CoreLog.Warn("渲染：还原主题失败：" + ex.Message); }
+                    try { trailWindow?.Close(); } catch (Exception) { }
+                    Pump(120);
+                }
+            }
+
             /* 外观 / 参数 / 开关快捷键都进了右上角齿轮开的「手势设置」窗：
              * 不单拍一张，回归时谁也看不到它长什么样。模态窗，用 Show() 拍完就关。 */
             if (page == "gestures")
