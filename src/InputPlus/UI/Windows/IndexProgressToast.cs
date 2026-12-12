@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using InputPlus.Core.Localization;
 using InputPlus.Core.Qbar.Content;
 
 namespace InputPlus.UI.Windows;
@@ -38,14 +39,22 @@ internal static class IndexProgressToast
         EnsureWindow();
         if (_window == null) return;
 
-        _title!.Text = info.Phase switch
+        /* ★ v1.9.10：这里原来是**中文** phase 串的 switch + 中文 Status 直接印上去 ——
+         * 英文界面里这条常驻进度条从头到尾都是中文（"英文界面里夹中文"最刺眼的一处，
+         * 因为它一直挂在右下角）。
+         * 现在标题和正文都从 <see cref="ContentIndex.CurrentPhase"/> 派生，
+         * 顺带把"抽到第几个"也换成百分比 + 条数（原来只印一句中文串）。 */
+        ContentIndex.ContentPhase phase = info.Code;
+        _title!.Text = phase switch
         {
-            "扫描" => "正在扫描文件…",
-            "抽取" => "正在建立正文索引",
-            _ => "正文索引",
+            ContentIndex.ContentPhase.Scanning => Loc.T("正在扫描文件…"),
+            ContentIndex.ContentPhase.Extracting => Loc.T("正在建立正文索引"),
+            _ => Loc.T("正文索引"),
         };
-        _detail!.Text = ContentIndex.Status
-                        + (info.Visited > 0 ? " · 已扫描 " + ContentIndex.FormatCount(info.Visited) + " 项" : "");
+        _detail!.Text = ContentPhaseText.Progress(phase, info.Percent, info.Docs)
+                        + (info.Visited > 0
+                            ? Loc.F(" · 已扫描 {0} 项", ContentIndex.FormatCount(info.Visited))
+                            : "");
 
         if (info.Percent < 0)
         {

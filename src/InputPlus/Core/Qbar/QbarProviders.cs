@@ -262,7 +262,7 @@ internal static class QbarProviders
 
         _fileHintShown = true;
         yield return new QbarResult(QbarKind.Command, "文件索引还没就绪",
-            problem.Length > 0 ? problem : QbarIndex.Status, "文件", "", null) { Score = 27 };
+            problem.Length > 0 ? problem : QbarIndex.StatusText, "文件", "", null) { Score = 27 };
     }
 
     private static List<AppItem> Apps()

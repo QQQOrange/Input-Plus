@@ -2074,13 +2074,17 @@ public partial class QbarSettingsView : UserControl
 
         if (QbarIndex.Building || !QbarIndex.Ready)
         {
-            IndexState.Text = QbarIndex.Building ? Loc.T("正在建立索引") : Loc.T("索引还没建立");
+            /* v1.9.10：两句都改成**按状态机取词**。原来这里写死 `Loc.T("正在建立索引")`，
+             * 而英文包里根本没有这条 —— 英文界面上它就是一句中文。 */
+            IndexState.Text = QbarIndex.Building
+                ? Loc.T("正在建立索引")
+                : QbarIndex.StatusText;
             /* 进度要看得见（v1.7.13）：重建时这几个数字在动，用户才知道按钮真的干活了。 */
             string progress = QbarIndex.Building && (QbarIndex.ScannedFiles > 0 || QbarIndex.ScannedDirs > 0)
                 ? "\n" + Loc.F("已扫 {0} 个文件 / {1} 个目录…",
                     QbarIndex.ScannedFiles.ToString("N0"), QbarIndex.ScannedDirs.ToString("N0"))
                 : "";
-            IndexDetail.Text = QbarIndex.Status
+            IndexDetail.Text = QbarIndex.StatusText
                                + (QbarIndex.Problem.Length > 0 ? "\n" + QbarIndex.Problem : "")
                                + progress
                                + "\n" + Loc.T("第一次建索引要扫一遍常用目录，几十万文件通常一两分钟；建好之后增量在后台维护，不用再等。");
@@ -2121,7 +2125,7 @@ public partial class QbarSettingsView : UserControl
             IndexRebuildBar.Visibility = Visibility.Visible;
             IndexRebuildBar.IsIndeterminate = true;
             IndexRebuildStatus.Visibility = Visibility.Visible;
-            IndexRebuildStatus.Text = QbarIndex.Status
+            IndexRebuildStatus.Text = QbarIndex.StatusText
                 + (QbarIndex.ScannedFiles > 0 || QbarIndex.ScannedDirs > 0
                     ? "\n" + Loc.F("已扫 {0} 个文件 / {1} 个目录…",
                         QbarIndex.ScannedFiles.ToString("N0"), QbarIndex.ScannedDirs.ToString("N0"))
@@ -2209,7 +2213,9 @@ public partial class QbarSettingsView : UserControl
         ContentPdfPagesBox.Text = Math.Max(1, opt.MaxPdfPages).ToString();
         _suppress = false;
 
-        ContentState.Text = ContentIndex.Describe();
+        /* v1.9.10：这句原来是 Core 里的中文串，现在按 CurrentPhase + 计数在 UI 侧拼，
+         * 英文界面才不会出现"Content index: 1.4 万 条"。 */
+        ContentState.Text = ContentPhaseText.Describe();
         ContentRootList.ItemsSource = new List<string>(opt.Roots ?? new List<string>());
         ContentInfo.Text = Loc.T("索引目录：") + ContentIndex.IndexDir
                            + "\n" + Loc.T("当前实际范围：") + (ContentIndex.Roots.Count == 0
@@ -2418,17 +2424,16 @@ public partial class QbarSettingsView : UserControl
             {
                 ContentRebuildBar.IsIndeterminate = false;
                 ContentRebuildBar.Value = Math.Min(100, percent);
-                ContentRebuildStatus.Text = ContentIndex.Status
-                                            + Loc.F("（{0}%）", percent)
-                                            + Loc.F(" · 已入库 {0} 条", ContentIndex.FormatCount(ContentIndex.Docs));
+                ContentRebuildStatus.Text = ContentPhaseText.Progress(
+                    ContentIndex.CurrentPhase, percent, ContentIndex.Docs);
             }
             else
             {
                 /* Progress = -1 就是"不知道百分比"（扫描阶段按目录项走，算不出比例）。
                  * 这时候画一个确定进度的条等于撒谎 —— 切成不确定动画。 */
                 ContentRebuildBar.IsIndeterminate = true;
-                ContentRebuildStatus.Text = ContentIndex.Status
-                                            + Loc.F(" · 已入库 {0} 条", ContentIndex.FormatCount(ContentIndex.Docs));
+                ContentRebuildStatus.Text = ContentPhaseText.Progress(
+                    ContentIndex.CurrentPhase, -1, ContentIndex.Docs);
             }
             return;
         }
@@ -2463,7 +2468,8 @@ public partial class QbarSettingsView : UserControl
         }
         else
         {
-            string text = Loc.F("重建已停止但未就绪：{0}", ContentIndex.Status);
+            string text = Loc.F("重建已停止但未就绪：{0}",
+                                ContentPhaseText.Short(ContentIndex.CurrentPhase));
             ContentRebuildStatus.Text = text;
             _host?.Notify(text);
         }

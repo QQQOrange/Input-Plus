@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using InputPlus.Core.Localization;
 using InputPlus.Core.Qbar;
 using InputPlus.Core.Qbar.Content;
 
@@ -93,8 +94,8 @@ internal static class QbarTantivyBackend
             /* 索引没就绪时查询会"成功"返回 0 条 —— 那会把"索引还在建"显示成
              * "没有这个文件"，比明确提示更误导人。 */
             detail = QbarIndex.Building
-                ? "索引正在建立（" + QbarIndex.Status + "）"
-                : "索引未就绪（" + QbarIndex.Status + "）";
+                ? "索引正在建立（" + QbarIndex.StatusText + "）"
+                : "索引未就绪（" + QbarIndex.StatusText + "）";
             LastDetail = detail;
             return false;
         }
@@ -149,7 +150,7 @@ internal static class QbarTantivyBackend
         int take = Math.Min(window, kept.Count);
         for (int i = 0; i < take; i++) hits.Add(kept[i].Hit);
 
-        detail = $"{QbarIndex.Status} · 索引 {result.Ms:0.0} ms · 取 {result.Total} 条"
+        detail = $"{QbarIndex.StatusText} · 索引 {result.Ms:0.0} ms · 取 {result.Total} 条"
                  + $" · 本地复核剔除 {rejected} 条";
         LastDetail = detail;
         LastRejectedSample = string.Join("；", sample);
@@ -189,9 +190,10 @@ internal static class QbarTantivyBackend
         }
         if (!ContentIndex.Ready)
         {
+            /* v1.9.10：原来是中文串直拼，英文界面里这条搜索提示是半句中文。 */
             detail = ContentIndex.Building
-                ? "正文索引正在建立（" + ContentIndex.Status + "）"
-                : "正文索引未就绪（" + ContentIndex.Status + "）";
+                ? Loc.F("正文索引正在建立（{0}）", ContentIndex.StatusText)
+                : Loc.F("正文索引未就绪（{0}）", ContentIndex.StatusText);
             LastDetail = detail;
             return false;
         }

@@ -2,6 +2,103 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.10 — 索引状态串收进状态机：英文界面里那半句中文终于没了（2026-12-12）
+
+### 病症
+
+英文界面里，正文索引的进度行前半句**永远**是中文：
+
+```
+正在抽取正文 1.4 万/6.7 万（37%） · 已入库 1.4 万 条
+```
+
+那一整句来自 `ContentIndex.Status` —— 一个 `volatile string`，全文件二十二处
+`_status = "……"` 各写各的中文，设置页 `ContentRebuildStatus.Text` 把它**原样**塞进
+`TextBlock`。`ContentIndex.Phase` 同病。`QbarIndex` 是同一个模子刻出来的：二十四处
+`_status = "……"`，`ApplyIndexRebuildBar` / `ApplyIndexStatus` 照样原样显示。
+右下角那条常驻进度条更彻底：标题 `switch` 的是**中文** phase 串（`"扫描"` / `"抽取"`），
+正文直接印 `ContentIndex.Status` —— 英文界面里整条都是中文。
+
+不修的代价：用户把界面切成英文之后，恰好是"出问题时最需要看懂的那句话"看不懂。
+
+### 不许这样修（这两条都试过，都不行）
+
+* **UI 侧对中文串做 `switch` / `Contains` 映射** —— 文案改一个字，映射静默失效，
+  界面退回中文，而且没有任何报错。比现在更难查。
+* **加一份英文字典按整句匹配** —— 这些串带计数（`13742/67123`），整句匹配不上。
+
+### 改法：状态只有一个来源
+
+1. **`ContentIndex` 加状态机**：`internal enum ContentPhase`（`Unknown` / `Disabled` /
+   `SelfTest` / `Unavailable` / `Asleep` / `NotBuilt` / `LockBusy` / `RebuildFailed` /
+   `Rebuilding` / `Scanning` / `Extracting` / `Ready` / `Cleared` / `Interrupted` /
+   `Failed` / `OpenFailed` / `StaleSchema` / `StartFailed`，18 个值）+ `CurrentPhase`，
+   并用**唯一的写入口** `SetPhase(phase, detail)` 同时写枚举、尾巴、以及由
+   `StatusZh(phase, detail)` 派生出来的中文 `_status`。原来二十二处
+   `_status = "……"` 全部归位，一处裸字符串都没留。
+   ——枚举值按"用户看到的结论"分，不按代码分支分：`OpenFailed` / `StaleSchema` /
+   `StartFailed` 看着都是"打不开"，但设置页要显示的下一句话完全不同。
+2. **`QbarIndex` 同样处理**：`internal enum QbarPhase`（21 个值，含 `ReadyCapped`
+   "已达上限"、`ReadyPartial` "本轮没建完但索引已恢复可搜"、`Reused` "沿用已建好的
+   索引"），二十四处 `_status = "……"` 一起归位。
+   ——**这里超出了"只做屏上那两支"的范围，理由写清**：这些替换是机械的、零行为变化，
+   而留下来那十处裸字符串下次一定会漂；要么全做，要么就是"修了一半"。
+3. **UI 侧按枚举拼句子**：新文件 `UI/IndexStatusText.cs`
+   （`ContentPhaseText.Short/Progress/Describe`），全部走 `Loc.T` / `Loc.F`。
+   `ContentIndex.Describe()` 那条中文串**从 Core 删掉**了 —— 留着就总会有人再把它
+   塞进 `TextBlock`，那正是这一版的病根。日志那侧继续用中文 `Status`，两边都从
+   同一个枚举派生，不会各写各的漂移。
+4. **`ProgressInfo` 加 `Code`（枚举）**：`AppHost.Actions` 里
+   `info.Phase == "就绪"`、`info.Phase is "已中断" or "失败"` 两处**中文比较**
+   改成枚举比较。右下角进度条的标题 `switch` 也从中文串改成枚举。
+5. **`FormatCount` 跟语言走**：以前无条件产出 `1.4 万`，而它被塞进**已翻译**的模板
+   （` · 已入库 {0} 条`）里 —— 英文界面同一行两个数字系统。现在 zh/ja/ko 用「万」，
+   其它用千分位 `14,000`。
+6. **`en-US.json` 补 70 条**（本轮动到的每个状态词与模板，外加设置页「索引」卡片上
+   那几句一直漏翻的）。有两条**故意不翻**：`Problem`（带路径的那句"哪个目录删不掉"）
+   原样当**数据**接在译文后面 —— 翻译它会把"下一步该做什么"磨掉。
+
+### 顺带查出来的（不在这一版的范围）
+
+`Loc.T` / `Loc.F` / `{loc:T}` 在代码里一共用了 **3061** 个不同的键，
+而 `en-US.json` 里**缺 658 个**（21%）。最集中在
+`QbarSettingsView.xaml`（159 个）和 `QbarSettingsView.xaml.cs`（151 个），
+其次 `QbarWindow.xaml.cs`（31）、`BackupView.xaml.cs`（26）、`SettingsView.xaml.cs`（20）。
+这些键在英文界面下**原样显示中文**（`Loc` 的兜底行为）。这一版只补齐了索引相关的
+那一片；剩下的是单独一轮的活（要逐条决定译法，不是机械替换）。
+
+### 行为上的可见变化（有意为之，逐条列出）
+
+* `索引已就绪：1,234 个文件、56 个目录` → `索引已就绪 · 1,234 个文件、56 个目录`
+  （尾巴分隔符从全角冒号改成 ` · `：同一根尾巴也会进英文句子，`：` 会让
+  "英文界面夹中文标点"换个形式再来一次）。`正在建立索引（3/5）：D://x` 同理变成
+  `正在建立索引 · 3/5 · D://x`。
+* `ResetForTest` 之后的状态从 `未建立` 变成 `文件索引未建立`（和初始值同一句）。
+* 构建刚开始那个瞬时态 `正在建立正文索引` 并到 `正在扫描文件` —— 它本来就在
+  `_phase = "扫描"` 之后几微秒，用户从来没机会看到。
+* 右下角进度条的正文从"状态原句"换成"状态 + 百分比 + 已入库条数 + 已扫描项数"：
+  信息更多，而且每个数字都跟着语言走。
+
+### 自检
+
+* 新增 `SelfTest.IndexStatusText.cs`，17 条，判据都是**可判定**的（非空 / 不等于枚举名 /
+  英文包里真有条目 / 译文里没有汉字 / 英文界面下状态词真的变了 / `Status` 与
+  `StatusZh(CurrentPhase, StatusDetail)` 相等）。遍历用 `Enum.GetValues<T>()`：
+  以后谁加了新状态忘了配文案，这里立刻红，不用记得回来改用例。
+  没有"永远为真"的断言。
+* `--only=IndexStatus`：**通过 17 项，失败 0 项**，退出码 0。
+* `--only=QbarContent`：**通过 58 项，失败 0 项**，退出码 0（与 v1.9.9 同）。
+* 全量 `--selftest`：**通过 8962 项，失败 0 项**，退出码 0。
+  8945（v1.9.9）＋ 17（本轮新增）＝ 8962，数目对得上。
+  这一轮没有出现 tantivy 的环境假红；跑的时候用户那两个提权实例还在（数据目录被
+  `--selftest` 重定向到 `%TEMP%`，不碰 `D://software//myself//InputPlus Data`）。
+
+### 没做的
+
+* 剩下的 658 条漏翻键（见上）。
+* 108 条历史编译警告（下一轮单独做；不许 `<NoWarn>`、不许 `#pragma warning disable`、
+  不许无注释的 `!` 批量压掉，`CS4014` 优先）。
+
 ## v1.9.9 — 退出确认框的「退出」改红、Esc 与 × 都不再退出：v1.9.8 里记的那条妥协补上了（2026-12-12）
 
 v1.9.8 的「没做的」里写过一句话：*"退出确认框只有两个按钮：`AppDialog` 的确定按钮是

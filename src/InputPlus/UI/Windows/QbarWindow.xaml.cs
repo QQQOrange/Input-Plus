@@ -5112,7 +5112,7 @@ public partial class QbarWindow : Window, IComponentConnector
 	{
 		if (QbarIndex.Building)
 		{
-			_host.Notify(Loc.T("文件索引正在建立：") + QbarIndex.Status);
+			_host.Notify(Loc.T("文件索引正在建立：") + QbarIndex.StatusText);
 			return;
 		}
 		_host.Notify(Loc.T("正在重建文件索引…"));

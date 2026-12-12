@@ -786,7 +786,72 @@ internal static class QbarIndex
      * 不写 state.json、不挂 watcher、不置 _ready —— 正是 G-01 的原始症状。
      * 现在改成 <see cref="ScanCancelFlag"/>，每轮 Worker 各建一个（见 NewScanRound），
      * 老 lambda 手里拿的是上一轮那个对象，物理上写不到新一轮的标志。 */
-    private static volatile string _status = "文件索引未建立";
+    /// <summary>
+    /// 文件索引的**状态机**（v1.9.10）。
+    ///
+    /// 和 <see cref="Content.ContentIndex.ContentPhase"/> 同一个理由：状态串原来是
+    /// 二十来处各写各的中文，直接印到设置页上 —— 英文界面里那半句永远是中文。
+    /// 现在状态只有一个来源（这个枚举），日志/命令行用的中文由
+    /// <see cref="StatusZh"/> 派生，界面用的译文由 <see cref="StatusText"/> 从同一个枚举派生。
+    ///
+    /// 粒度按"用户看到的结论"分：`OpenFailed` / `ClearBlocked` / `WriteFailed`
+    /// 看上去都是"没建成"，但下一句该做什么完全不同（删目录？关掉占用的程序？看日志？），
+    /// 合成一个就是把可行动的信息磨掉。
+    /// </summary>
+    internal enum QbarPhase
+    {
+        /// <summary>进程刚起来，还没动过索引。</summary>
+        Unknown,
+        /// <summary>索引目录里没有索引（首次安装 / 被清空 / 重置过）。</summary>
+        NotBuilt,
+        /// <summary>自检进程：绝不扫用户的盘。</summary>
+        SelfTest,
+        /// <summary>诊断开关 CLP_NO_INDEX=1，整条索引链路关掉。</summary>
+        Disabled,
+        /// <summary>ipidx.dll 缺失/加载失败。</summary>
+        Unavailable,
+        /// <summary>按需模式：没有打开索引，首次搜索时再开。</summary>
+        OnDemand,
+        /// <summary>空闲释放，索引已关闭；下次搜索自动唤醒。</summary>
+        Asleep,
+        /// <summary>启动路径抛异常（兜底）。</summary>
+        StartFailed,
+        /// <summary>用户点了重建，正在收尾/重启 worker。</summary>
+        Rebuilding,
+        /// <summary>正在全量扫描建索引。</summary>
+        Building,
+        /// <summary>某个根目录变更过多，正在重扫它（增量维护）。</summary>
+        Rescan,
+        /// <summary>索引打开失败（meta 读不出来 / schema 不匹配且自愈失败）。</summary>
+        OpenFailed,
+        /// <summary>索引清不干净（段文件被占用），这一轮不重建；索引文件原样保留。</summary>
+        ClearBlocked,
+        /// <summary>本轮扫描被取消（退出/重建/关开关）。</summary>
+        Interrupted,
+        /// <summary>本轮建索引失败（写入通道断了 / 丢条 / 抛异常）。</summary>
+        Failed,
+        /// <summary>提交失败（writer 死了），索引里是上一版内容。</summary>
+        WriteFailed,
+        /// <summary>重扫完提交失败或丢条，索引落后一截但还能用。</summary>
+        RescanFailed,
+        /// <summary>索引可用。</summary>
+        Ready,
+        /// <summary>索引可用，但撞了配额（文件 250,000 / 目录 200,000），结果不全。</summary>
+        ReadyCapped,
+        /// <summary>沿用了上次建好的索引（本次没有重扫）。</summary>
+        Reused,
+        /// <summary>本轮没建完（被中断/失败），但盘上已有内容，索引恢复可搜。</summary>
+        ReadyPartial,
+    }
+
+    /* ★ 用 int 存枚举：C# 的 volatile 不接受枚举类型，而 worker 线程写、界面线程读
+     * 这件事确实需要 Volatile 的可见性保证。底层都是 int，语义完全一致。 */
+    private static int _phaseCode = (int)QbarPhase.NotBuilt;
+
+    /// <summary>状态里那句**可变的尾巴**（原因、第几个根）。中文句子由 <see cref="StatusZh"/> 拼。</summary>
+    private static volatile string _statusDetail = "";
+
+    private static volatile string _status = StatusZh(QbarPhase.NotBuilt);
     private static volatile string _problem = "";
     private static volatile string _recoveryNote = "";
     private static volatile string[] _roots = Array.Empty<string>();
@@ -947,6 +1012,72 @@ internal static class QbarIndex
     }
 
     internal static string Status => _status;
+
+    /// <summary>当前状态（枚举）。**界面一律读这个**，不要读 <see cref="Status"/>。</summary>
+    internal static QbarPhase CurrentPhase => (QbarPhase)Volatile.Read(ref _phaseCode);
+
+    /// <summary>
+    /// 界面用的**已翻译**短句 —— 英文界面显示英文，中文界面显示中文原文。
+    ///
+    /// 只给"状态"这一句，不带诊断尾巴：尾巴里是路径和错误原文（`索引写入失败：…`），
+    /// 那是 <see cref="Problem"/> 这一类**数据**，不是文案，混进译文没有意义。
+    /// 设置页本来就在下一行单独显示 <see cref="Problem"/>，信息不会丢。
+    /// </summary>
+    internal static string StatusText => Localization.Loc.T(PhaseKey(CurrentPhase));
+
+    /// <summary>和 <see cref="StatusText"/> 同源的**中文**原句（日志、命令行、自检诊断用）。</summary>
+    internal static string PhaseKey(QbarPhase phase) => StatusZh(phase);
+
+    /// <summary>
+    /// 改状态：**唯一**的写入口（枚举 + 尾巴 + 派生的中文串，一次写完）。
+    ///
+    /// 分散写 `_status = "…"` 正是 v1.9.10 要治的病：漏配一次，日志和界面就说两件
+    /// 不同的事，而且没有任何东西会红。
+    /// </summary>
+    private static void SetPhase(QbarPhase phase, string detail = "")
+    {
+        Volatile.Write(ref _phaseCode, (int)phase);
+        _statusDetail = detail;
+        _status = StatusZh(phase, detail);
+    }
+
+    /// <summary>
+    /// 状态机 → 日志/命令行用的中文。<see cref="_status"/> 的唯一来源。
+    ///
+    /// 尾巴一律用 `" · "` 接在后面（不用中文冒号）：同一根尾巴也会被英文界面拼进
+    /// 译文里，`；`/`：` 这类全角标点会让"英文界面夹中文标点"换个形式再出现。
+    /// </summary>
+    internal static string StatusZh(QbarPhase phase, string detail = "")
+    {
+        string head = base_(phase);
+        return detail.Length == 0 ? head : head + " · " + detail;
+
+        static string base_(QbarPhase p) => p switch
+        {
+            QbarPhase.Unknown => "未启动",
+            QbarPhase.NotBuilt => "文件索引未建立",
+            QbarPhase.SelfTest => "自检进程不建索引",
+            QbarPhase.Disabled => "索引已禁用（CLP_NO_INDEX=1）",
+            QbarPhase.Unavailable => "索引库不可用",
+            QbarPhase.OnDemand => "索引按需加载（首次搜索时打开，空闲自动释放）",
+            QbarPhase.Asleep => "索引已休眠（空闲释放，下次搜索自动唤醒）",
+            QbarPhase.StartFailed => "索引启动失败",
+            QbarPhase.Rebuilding => "正在重建索引",
+            QbarPhase.Building => "正在建立索引",
+            QbarPhase.Rescan => "目录变更过多，正在重扫",
+            QbarPhase.OpenFailed => "索引打开失败",
+            QbarPhase.ClearBlocked => "索引无法清空，本轮不重建（有文件被占用）",
+            QbarPhase.Interrupted => "索引建立中断",
+            QbarPhase.Failed => "索引建立失败",
+            QbarPhase.WriteFailed => "索引写入失败",
+            QbarPhase.RescanFailed => "索引重扫未完成",
+            QbarPhase.Ready => "索引已就绪",
+            QbarPhase.ReadyCapped => "索引已就绪（已达上限，索引不全）",
+            QbarPhase.Reused => "沿用已建好的索引",
+            QbarPhase.ReadyPartial => "本轮没建完，但索引已恢复可搜",
+            _ => "未启动",
+        };
+    }
     internal static string Problem => _problem;
 
     /// <summary>本次启动有没有因为索引损坏而清空重建过（--index-status 的「问题」一行用）。</summary>
@@ -1013,7 +1144,7 @@ internal static class QbarIndex
         catch (Exception ex)
         {
             CoreLog.Swallow(ex, "启动文件索引");
-            _status = "索引启动失败";
+            SetPhase(QbarPhase.StartFailed);
             _problem = ex.Message;
         }
     }
@@ -1028,7 +1159,7 @@ internal static class QbarIndex
          * 自检里要验真实索引时显式调 PublishForTest（它只索引给定的一棵夹具树）。 */
         if (IsSelfTestProcess())
         {
-            _status = "自检进程不建索引";
+            SetPhase(QbarPhase.SelfTest);
             Volatile.Write(ref _cannotStart, 1);
             return false;
         }
@@ -1036,7 +1167,7 @@ internal static class QbarIndex
         /* 诊断开关：CLP_NO_INDEX=1 时完全不碰索引（不打开、不扫、不提交）。 */
         if (Environment.GetEnvironmentVariable("CLP_NO_INDEX") == "1")
         {
-            _status = "索引已禁用（CLP_NO_INDEX=1）";
+            SetPhase(QbarPhase.Disabled);
             Volatile.Write(ref _cannotStart, 1);
             CoreLog.Warn("CLP_NO_INDEX=1：本次运行不建索引、不挂监视，搜索只剩非索引来源");
             return false;
@@ -1044,7 +1175,7 @@ internal static class QbarIndex
 
         if (!TantivyApi.IsAvailable)
         {
-            _status = "索引库不可用";
+            SetPhase(QbarPhase.Unavailable);
             _problem = TantivyApi.StatusText;
             Volatile.Write(ref _cannotStart, 1);
             CoreLog.Warn("文件索引未启动：" + TantivyApi.StatusText);
@@ -1064,7 +1195,7 @@ internal static class QbarIndex
 
         _armedTicks = Environment.TickCount64;
         Interlocked.Exchange(ref _lastUseTicks, _armedTicks);
-        _status = "索引按需加载（首次搜索时打开，空闲自动释放）";
+        SetPhase(QbarPhase.OnDemand);
         CoreLog.Info("文件索引：按需模式（启动不打开；空闲 "
                      + (IdleSleepMs / 60000) + " 分钟释放）");
         StartIdleTimer();
@@ -1115,7 +1246,7 @@ internal static class QbarIndex
         Volatile.Write(ref _starting, 0);
         Volatile.Write(ref _ready, 0);
         Volatile.Write(ref _awake, 0);
-        _status = "索引已休眠（空闲释放，下次搜索自动唤醒）";
+        SetPhase(QbarPhase.Asleep);
     }
 
     /// <summary>
@@ -1305,7 +1436,7 @@ internal static class QbarIndex
              * 那时老 worker 走的是"被取消"出口、finally 的 ReleaseWorkerSlot 又按归属 return，
              * _starting 没人放 —— 索引从此再也唤不醒。这里无条件兜一刀（按归属判，不会抹掉别人的）。 */
             ReleaseStartingIfOrphaned(generation);
-            _status = "索引启动失败";
+            SetPhase(QbarPhase.StartFailed);
             _problem = ex.Message;
             return 0;
         }
@@ -1336,7 +1467,7 @@ internal static class QbarIndex
             }
 
             Interlocked.Exchange(ref _ready, 0);
-            _status = "正在重建索引";
+            SetPhase(QbarPhase.Rebuilding);
             _problem = "";
             /* 用户点的重建 = 明确的需求：直接起 worker，不要走"按需上膛"那条路，
              * 也不要睡启动那 15 秒。 */
@@ -1597,7 +1728,7 @@ internal static class QbarIndex
             int rc = OpenIndexWithRecovery(IndexDir, out bool healed);
             if (rc != 0)
             {
-                _status = "索引打开失败";
+                SetPhase(QbarPhase.OpenFailed);
                 _problem = TantivyApi.LastError;
                 /* ★ NEW-03：同 boot delay 出口，按归属放 _starting。 */
                 ReleaseStartingIfOrphaned(generation);
@@ -1626,7 +1757,7 @@ internal static class QbarIndex
                  * 现在这一轮就地说实话、退出，下次启动重试（持有文件的程序一走就能好）。 */
                 if (!TryClearIndex())
                 {
-                    _status = "索引无法清空，本轮不重建（有文件被占用）";
+                    SetPhase(QbarPhase.ClearBlocked);
                     _problem = "清空索引目录失败：仍有段文件/ meta.json 删不掉";
                     CoreLog.WarnOnce("索引无法清空", _problem);
                     Volatile.Write(ref _starting, 0);
@@ -1636,7 +1767,7 @@ internal static class QbarIndex
                 rc = OpenIndexWithRecovery(IndexDir, out healed);
                 if (rc != 0)
                 {
-                    _status = "索引打开失败";
+                    SetPhase(QbarPhase.OpenFailed);
                     _problem = TantivyApi.LastError;
                     Volatile.Write(ref _starting, 0);
                     return;
@@ -1656,7 +1787,7 @@ internal static class QbarIndex
                  * 这几十秒里"刚新增的文件"可能还没进索引，而 watcher 已经挂在
                  * 用户目录上，新增会实时补进来；离线期间漏掉的那些由后台 diff 补。 */
                 StartWatchers(roots, token, generation);
-                LoadStats("沿用已建好的索引");
+                LoadStats(QbarPhase.Reused);
 
                 var diffToken = token;
                 _ = System.Threading.Tasks.Task.Run(() =>
@@ -1683,7 +1814,7 @@ internal static class QbarIndex
                 return;
             }
 
-            _status = "正在建立索引";
+            SetPhase(QbarPhase.Building);
             Volatile.Write(ref _building, 1);
 
             WriteState(new IndexState
@@ -1783,7 +1914,7 @@ internal static class QbarIndex
                     {
                         Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
                         int n = Interlocked.Increment(ref done);
-                        _status = $"正在建立索引（{n}/{roots.Length}）：{root}";
+                        SetPhase(QbarPhase.Building, $"{n}/{roots.Length} · {root}");
                         long f = 0, d = 0;
                         bool ok = ScanRoot(root, ref f, ref d, token, generation);
                         Interlocked.Add(ref _scanFiles, f);
@@ -1814,7 +1945,7 @@ internal static class QbarIndex
                 if (Volatile.Read(ref _writerDead) == 1)
                 {
                     string why = _writeFault.Length > 0 ? _writeFault : _problem;
-                    _status = "索引建立中断：" + why;
+                    SetPhase(QbarPhase.Interrupted, why);
                     CoreLog.WarnOnce("索引本轮作废", _status + "（writer 已死，本轮未写入完成标记）");
                     /* 同"建立失败"那条出口：已落盘的部分仍然可搜，把 ready 按真实条数恢复。 */
                     RefreshCounters(commit: false);
@@ -1889,7 +2020,7 @@ internal static class QbarIndex
                  * 清空，那时它会只剩一句"索引建立失败："。 */
                 string why = _writeFault.Length > 0 ? _writeFault : _problem;
                 long lost = Interlocked.Read(ref _droppedDocs);
-                _status = "索引建立失败：" + why + (lost > 0 ? $"（本轮丢条 {lost:N0}）" : "");
+                SetPhase(QbarPhase.Failed, why + (lost > 0 ? $"（本轮丢条 {lost:N0}）" : ""));
                 CoreLog.WarnOnce("索引本轮未建成",
                     _status + "（未写入完成标记：下次启动会重扫，期间搜索只覆盖旧索引）");
                 /* ★ 2026-12-11：**已经落盘的文档仍然可搜**，所以这里要按真实条数
@@ -1935,21 +2066,21 @@ internal static class QbarIndex
                 _problem = $"索引已达上限（文件 {MaxFiles:N0} / 目录 {MaxDirs:N0}），本轮枚举被截断：索引可用但不全";
                 CoreLog.WarnOnce("索引被配额截断", _problem);
             }
-            LoadStats(ScanCapped ? "索引已就绪（已达上限，索引不全）" : "索引已就绪");
+            LoadStats(ScanCapped ? QbarPhase.ReadyCapped : QbarPhase.Ready);
             CalibrateLoop(generation, token);
         }
         catch (OperationCanceledException)
         {
             Volatile.Write(ref _building, 0);
             Volatile.Write(ref _starting, 0);
-            _status = "索引已取消";
+            SetPhase(QbarPhase.Interrupted);
         }
         catch (Exception ex)
         {
             Volatile.Write(ref _building, 0);
             Volatile.Write(ref _starting, 0);
             CoreLog.Error("建立文件索引失败", ex);
-            _status = "索引建立失败";
+            SetPhase(QbarPhase.Failed);
             _problem = ex.Message;
         }
         finally
@@ -2474,7 +2605,7 @@ internal static class QbarIndex
             if (FileCount > 0)
             {
                 Interlocked.Exchange(ref _ready, 1);
-                SetStatusFromCounts("本轮没建完，但索引已恢复可搜");
+                SetStatusFromCounts(QbarPhase.ReadyPartial);
             }
             CoreLog.Warn($"索引已补开（{reason}）：{dir} · 盘上现有 {FileCount:N0} 个文件 / {DirCount:N0} 个目录");
             return true;
@@ -3866,7 +3997,7 @@ internal static class QbarIndex
 
     // ─────────────────────────── 统计 / 状态 ───────────────────────────
 
-    private static void LoadStats(string status)
+    private static void LoadStats(QbarPhase phase)
     {
         RefreshCounters(commit: false);
         Volatile.Write(ref _starting, 0);
@@ -3874,7 +4005,7 @@ internal static class QbarIndex
         Volatile.Write(ref _ready, 1);
         Volatile.Write(ref _awake, 1);       // 按需模式：从这一刻起算"醒着"
         Touch();
-        SetStatusFromCounts(status);
+        SetStatusFromCounts(phase);
     }
 
     private static void RefreshCounters(bool commit)
@@ -3891,13 +4022,19 @@ internal static class QbarIndex
         }
     }
 
-    private static void SetStatusFromCounts(string prefix)
+    /// <summary>
+    /// "已就绪"这一类状态的尾巴：条数。**数字走 Loc.Culture**，
+    /// 否则英文界面上会同时出现 `1,234 files` 和 `1,234 个文件` 两种写法。
+    /// </summary>
+    private static void SetStatusFromCounts(QbarPhase phase)
     {
         long files = Interlocked.Read(ref _files);
         long dirs = Interlocked.Read(ref _dirs);
-        _status = files > 0
-            ? $"{prefix}：{files:N0} 个文件、{dirs:N0} 个目录"
-            : prefix + "：还没有可搜的文件";
+        SetPhase(phase, files > 0
+            ? Localization.Loc.F("{0} 个文件、{1} 个目录",
+                files.ToString("N0", Localization.Loc.Culture),
+                dirs.ToString("N0", Localization.Loc.Culture))
+            : Localization.Loc.T("还没有可搜的文件"));
     }
 
     /// <summary>
@@ -4110,7 +4247,7 @@ internal static class QbarIndex
                      * 被取消），绝不在新一轮的索引上提交上一轮的数据。 */
                     if (IsRoundStale(token, generation)) return;
 
-                    _status = "目录变更过多，正在重扫：" + root;
+                    SetPhase(QbarPhase.Rescan, root);
                     long files = 0, dirs = 0;
                     /* 索引里已经有这个根的内容了：必须走幂等路径（先删后加），
                      * 否则一次重扫就把整棵子树写成两份 —— 这正是"每个文件都被重复写一遍"的来源。 */
@@ -4121,7 +4258,7 @@ internal static class QbarIndex
                      * 掉 ready 会把"稍微落后"变成"完全搜不到"，那是更重的伤害。 */
                     if (!Flush(force: true))
                     {
-                        _status = "索引写入失败：" + (_writeFault.Length > 0 ? _writeFault : _problem);
+                        SetPhase(QbarPhase.WriteFailed, _writeFault.Length > 0 ? _writeFault : _problem);
                         CoreLog.WarnOnce("索引重扫后写入失败", _status);
                         return;
                     }
@@ -4130,12 +4267,12 @@ internal static class QbarIndex
                      * 索引缺的那一截不会自己回来，状态也不能说"已就绪"。 */
                     if (Volatile.Read(ref _writerDead) == 1 || Interlocked.Read(ref _droppedDocs) > 0)
                     {
-                        _status = "索引重扫未完成：" + (_writeFault.Length > 0 ? _writeFault : _problem);
+                        SetPhase(QbarPhase.RescanFailed, _writeFault.Length > 0 ? _writeFault : _problem);
                         CoreLog.WarnOnce("索引重扫有丢条", _status);
                         return;
                     }
                     Volatile.Write(ref _ready, 1);
-                    SetStatusFromCounts("索引已就绪");
+                    SetStatusFromCounts(QbarPhase.Ready);
                 }
                 catch (Exception ex) { CoreLog.Swallow(ex, "重扫目录"); }
                 finally { Interlocked.Decrement(ref _rescanActive); }
@@ -4701,7 +4838,7 @@ internal static class QbarIndex
                 WriteDirStamps(_roots);
                 DropStampSink();
                 RefreshCounters(commit: false);
-                SetStatusFromCounts("夹具索引已就绪");
+                SetStatusFromCounts(QbarPhase.Ready);
                 return files;
             }
         }
@@ -4904,7 +5041,7 @@ internal static class QbarIndex
             Interlocked.Exchange(ref _docs, 0);
             Interlocked.Exchange(ref _files, 0);
             Interlocked.Exchange(ref _dirs, 0);
-            _status = "未建立";
+            SetPhase(QbarPhase.NotBuilt);
             _roots = Array.Empty<string>();
         }
     }

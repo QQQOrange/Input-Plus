@@ -234,14 +234,22 @@ public sealed partial class AppHost
         _contentProgressShown = false;
         IndexProgressToast.Hide();
 
-        if (info.Phase == "就绪")
+        /* ★ v1.9.10：这两句原来比较的是**中文字符串**（`info.Phase == "就绪"`）——
+         * 文案改一个字就静默失效，而且界面分支跟着中文漂。现在读状态机。 */
+        if (info.Code == ContentIndex.ContentPhase.Ready)
         {
             Notify(Loc.F("正文索引已完成：{0} 条 · {1}",
                 ContentIndex.FormatCount(info.Docs), ContentIndex.FormatSize(ContentIndex.Bytes)));
         }
-        else if (info.Phase is "已中断" or "失败")
+        else if (info.Code is ContentIndex.ContentPhase.Interrupted or ContentIndex.ContentPhase.Failed)
         {
-            Notify(ContentIndex.Status);
+            /* ★ v1.9.10：这里原来弹的是中文 Status 原句。现在状态词走语言包，
+             * 而"为什么失败"（Problem 里那句带路径的原文）作为**数据**原样接在后面 ——
+             * 翻译它会把"该删哪个目录"磨掉。 */
+            string problem = ContentIndex.Problem;
+            Notify(problem.Length > 0
+                ? Loc.F("{0}：{1}", ContentIndex.StatusText, problem)
+                : ContentIndex.StatusText);
         }
     }
 

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using InputPlus.Core.Localization;
 using InputPlus.Core.Qbar;
 using InputPlus.Core.Qbar.Search;
 using InputPlus.Core.Settings;
@@ -57,9 +58,16 @@ internal static class ContentIndex
     /// </summary>
     private const int IncrCommitIntervalMs = 60_000;
 
-    /// <summary>一次进度快照（界面只认这个）。</summary>
+    /// <summary>
+    /// 一次进度快照（界面只认这个）。
+    ///
+    /// <paramref name="Code"/> 是 v1.9.10 加的：界面**不许**再拿 <paramref name="Phase"/>
+    /// 这串中文去比较/分支（原来 <c>info.Phase == "就绪"</c> 那种写法，改一个字就静默失效）。
+    /// <paramref name="Phase"/> 保留给日志与诊断，界面一律用 <paramref name="Code"/>。
+    /// </summary>
     internal readonly record struct ProgressInfo(
-        bool Building, string Phase, int Percent, long Docs, long Failed, long Skipped, long Visited);
+        bool Building, string Phase, int Percent, long Docs, long Failed, long Skipped, long Visited,
+        ContentPhase Code);
 
     /// <summary>进度变化。界面（右下角进度条 + 设置页）订阅它；回调可能在后台线程。</summary>
     internal static event Action<ProgressInfo>? ProgressChanged;
@@ -107,7 +115,7 @@ internal static class ContentIndex
             if (!ContentNative.Available) return;
 
             _options = ReadOptions();
-            if (!_options.Enabled) { _status = "正文索引已关闭"; return; }
+            if (!_options.Enabled) { SetPhase(ContentPhase.Disabled); return; }
 
             CoreLog.Info("正文索引：按需唤醒（" + reason + "）");
             StartCore(allowBuild: false);
@@ -133,7 +141,7 @@ internal static class ContentIndex
             CoreLog.Info("正文索引：空闲 " + (IdleSleepMs / 60000) + " 分钟，关闭释放内存");
             Stop();
             Volatile.Write(ref _awake, 0);
-            _status = "正文索引已休眠（空闲释放，下次查询自动唤醒）";
+            SetPhase(ContentPhase.Asleep);
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "正文索引空闲释放"); }
     }
@@ -166,7 +174,86 @@ internal static class ContentIndex
     private static int _incrementStarted;
     private static CancellationTokenSource? _cts;
 
-    private static volatile string _status = "未启动";
+    /// <summary>
+    /// 正文索引的**状态机**（v1.9.10）。
+    ///
+    /// ── 为什么要有这个枚举 ────────────────────────────────────────
+    ///
+    /// 以前 <see cref="_status"/> 是二十来处 `_status = "……"` 各写各的中文，
+    /// 而设置页把它**原样**塞进界面。中文界面看不出问题，英文界面里那半句永远是中文
+    /// （"正在抽取正文 1.4 万/6.7 万" 直接印在英文进度条上）。
+    ///
+    /// 试过在 UI 侧按中文串做 switch / Contains 映射 —— **明确放弃**：
+    /// 文案改一个字，映射就静默失效，界面退回中文而且没有任何报错，比现在更难查。
+    /// 也试过"整句查字典"，同样不行：这些串带计数（`正在抽取正文 13742/67123`），
+    /// 整句匹配不上。
+    ///
+    /// 所以状态**只有一个来源**：这个枚举。日志里的中文由
+    /// <see cref="StatusZh"/> 从枚举派生，界面里的译文由 UI 侧从同一个枚举派生，
+    /// 两边不会各写各的漂移。加一个新状态而忘了配文案，自检会红
+    /// （见 <c>SelfTest.TestIndexStatusText</c>）。
+    ///
+    /// ── 枚举值的粒度 ─────────────────────────────────────────────
+    ///
+    /// 按"用户看到的结论"分，不按代码分支分。`OpenFailed` / `StaleSchema` /
+    /// `StartFailed` 看上去都是"打不开"，但设置页要显示的下一句话完全不同
+    /// （换版本？删目录？看日志？），合成一个就等于把可行动的信息磨掉。
+    /// </summary>
+    internal enum ContentPhase
+    {
+        /// <summary>进程刚起来，还什么都没做。</summary>
+        Unknown,
+        /// <summary>用户在设置里关掉了正文索引。</summary>
+        Disabled,
+        /// <summary>自检进程：绝不碰用户的索引。</summary>
+        SelfTest,
+        /// <summary>ipidx.dll 缺失/加载失败，正文索引这条路整条不通。</summary>
+        Unavailable,
+        /// <summary>空闲太久，已释放内存；下次查询自动唤醒。</summary>
+        Asleep,
+        /// <summary>索引目录里没有可沿用的索引，而本次又不允许建（运行时按需唤醒）。</summary>
+        NotBuilt,
+        /// <summary>tantivy 写锁被另一个实例占着，正在/已经放弃重试；索引文件一个字节没动。</summary>
+        LockBusy,
+        /// <summary>用户点了重建，但旧索引目录删不掉（杀软/同步盘/残留句柄）。</summary>
+        RebuildFailed,
+        /// <summary>用户点了重建，正在收尾/重启构建。</summary>
+        Rebuilding,
+        /// <summary>扫描阶段（枚举文件、按预算截断）。</summary>
+        Scanning,
+        /// <summary>抽取阶段（逐个文件抽正文、分批提交）。</summary>
+        Extracting,
+        /// <summary>索引可用。</summary>
+        Ready,
+        /// <summary>用户清空了正文索引（保留索引目录）。</summary>
+        Cleared,
+        /// <summary>本轮构建被取消（退出/重建/关开关），下次启动继续。</summary>
+        Interrupted,
+        /// <summary>本轮构建失败（写入通道断了 / 抽取抛异常）。</summary>
+        Failed,
+        /// <summary>索引目录打不开（不是锁的问题，清目录重建之后仍然失败）。</summary>
+        OpenFailed,
+        /// <summary>索引是旧版本程序建的，schema 不匹配，而自动清除也失败了。</summary>
+        StaleSchema,
+        /// <summary>启动路径抛了异常（兜底，正常不该出现）。</summary>
+        StartFailed,
+    }
+
+    /* ★ 用 int 存枚举而不是 `volatile ContentPhase`：C# 的 volatile 不允许枚举类型，
+     * 而这里确实需要"后台抽取线程写、界面线程读"的可见性保证。
+     * 枚举的底层类型是 int，Volatile.Read/Write 读写它和读一个 int 完全一样。 */
+    private static int _phaseCode = (int)ContentPhase.Unknown;
+
+    /// <summary>
+    /// 状态里那句**可变的尾巴**（计数、路径、错误原因）。
+    ///
+    /// 拆出来的理由：中文句子由 <see cref="StatusZh"/> 从枚举拼，而"1.4 万/6.7 万"
+    /// 这种数字必须留在外面 —— 它不是文案的一部分，是这一次的实测值。
+    /// UI 侧用它自己的模板重新拼（见 <c>UI.IndexStatusText.ContentPhaseText</c>）。
+    /// </summary>
+    private static volatile string _statusDetail = "";
+
+    private static volatile string _status = StatusZh(ContentPhase.Unknown);
     private static volatile string _problem = "";
     private static long _docs;
     private static long _bytes;
@@ -201,6 +288,82 @@ internal static class ContentIndex
 
     internal static string Status => _status;
 
+    /// <summary>
+    /// 当前状态（枚举）。**界面一律读这个**，不要读 <see cref="Status"/> ——
+    /// 那串中文是给日志和命令行看的。
+    /// </summary>
+    internal static ContentPhase CurrentPhase => (ContentPhase)Volatile.Read(ref _phaseCode);
+
+    /// <summary>状态尾巴里那句实测值（计数/路径/原因），可能为空。</summary>
+    internal static string StatusDetail => _statusDetail;
+
+    /// <summary>
+    /// 改状态：**唯一**的写入口。
+    ///
+    /// 三件事一次做完 —— 记住枚举、记住尾巴、把 <see cref="_status"/> 从枚举派生出来。
+    /// 分散成 `_status = "…"` 那种写法正是 v1.9.10 要修的病根：
+    /// 只要有人漏配一次，日志和界面就会说两件不同的事，而且没人会发现。
+    /// </summary>
+    private static void SetPhase(ContentPhase phase, string detail = "")
+    {
+        Volatile.Write(ref _phaseCode, (int)phase);
+        _statusDetail = detail;
+        _status = StatusZh(phase, detail);
+    }
+
+    /// <summary>
+    /// 把状态机翻译成**日志/命令行**用的中文。
+    ///
+    /// 这个函数是 <see cref="_status"/> 的唯一来源，也是界面译文所依据的
+    /// <see cref="PhaseKey"/> 的同一份真源。加新枚举值必须在这里给出中文，
+    /// 否则自检红（`SelfTest.TestIndexStatusText`）。
+    /// </summary>
+    internal static string StatusZh(ContentPhase phase, string detail = "")
+        => phase switch
+        {
+            ContentPhase.Unknown => "未启动",
+            ContentPhase.Disabled => "正文索引已关闭",
+            ContentPhase.SelfTest => "自检进程不建正文索引",
+            ContentPhase.Unavailable => "正文索引不可用",
+            ContentPhase.Asleep => "正文索引已休眠（空闲释放，下次查询自动唤醒）",
+            ContentPhase.NotBuilt => "正文索引还没建立（设置 → 搜索 →「重建正文索引」）",
+            /* 重试那几次要走一句带秒数的（见 StartCore 的锁分支），尾巴就是那句话。 */
+            ContentPhase.LockBusy => detail.Length > 0
+                ? detail
+                : "正文索引正被另一个实例占用，本次跳过（索引文件保留）",
+            ContentPhase.RebuildFailed => "重建正文索引失败：旧索引目录删不掉",
+            ContentPhase.Rebuilding => "正在重建正文索引",
+            ContentPhase.Scanning => detail.Length > 0 ? detail : "正在扫描文件",
+            ContentPhase.Extracting => detail.Length > 0 ? detail : "正在抽取正文",
+            ContentPhase.Ready => "正文索引就绪",
+            ContentPhase.Cleared => "正文索引已清空",
+            ContentPhase.Interrupted => "正文索引建立被中断",
+            /* 写入失败时尾巴就是 <see cref="_problem"/> 原文（"写入正文失败：…"），
+             * 那才是能排查的那一句；没有尾巴才退回一句概括。 */
+            ContentPhase.Failed => detail.Length > 0 ? detail : "建立正文索引失败",
+            /* 清目录只删掉一半时那句更具体的实话也走这条（尾巴 = 整句）。 */
+            ContentPhase.OpenFailed => detail.Length > 0 ? detail : "打开正文索引失败",
+            ContentPhase.StaleSchema => "正文索引版本过旧，自动清除失败",
+            ContentPhase.StartFailed => "正文索引启动失败",
+            _ => "未启动",
+        };
+
+    /// <summary>
+    /// 这个状态对应的**中文原句**（= 语言包里的键）。
+    ///
+    /// 用中文原句当键是本项目的既有约定（见 <c>Loc</c> 的注释）：英文包里没有这条就
+    /// 显示原文，不会出现 `content.phase.ready` 这种 ID。
+    /// </summary>
+    internal static string PhaseKey(ContentPhase phase) => StatusZh(phase);
+
+    /// <summary>
+    /// 界面用的**已翻译**短句（英文界面英文、中文界面中文原文）。
+    ///
+    /// 只给"状态"这一句，不带计数尾巴：尾巴里是 `13742/67123` 这种实测值，
+    /// 界面用 <c>UI.ContentPhaseText.Progress</c> 自己的模板重拼一次。
+    /// </summary>
+    internal static string StatusText => Loc.T(PhaseKey(CurrentPhase));
+
     internal static string Problem => _problem;
 
     internal static long Docs => Interlocked.Read(ref _docs);
@@ -232,7 +395,7 @@ internal static class ContentIndex
         if (handler == null) return;
         try
         {
-            handler(new ProgressInfo(Building, _phase, percent, Docs, Failed, Skipped, Visited));
+            handler(new ProgressInfo(Building, _phase, percent, Docs, Failed, Skipped, Visited, CurrentPhase));
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "正文索引进度回调"); }
     }
@@ -251,27 +414,24 @@ internal static class ContentIndex
         }
     }
 
-    internal static string Describe()
-    {
-        if (!_options.Enabled) return "正文索引：已关闭";
-        string head = "正文索引：" + FormatCount(_docs) + " 条";
-        if (_bytes > 0) head += " · " + FormatSize(_bytes);
-        if (Building)
-        {
-            int p = Progress;
-            head += " · 建立中" + (p >= 0 ? " " + p + "%" : "");
-        }
-        else if (Ready)
-        {
-            head += " · 上次提交 " + LastCommitMs + " ms";
-        }
-        if (_failed > 0) head += " · 抽取失败 " + _failed;
-        if (_problem.Length > 0) head += " · 问题：" + _problem;
-        return head;
-    }
-
+    /// <summary>
+    /// 人类可读的条数：中文界面「1.4 万」，其它语言「14,000」（v1.9.10）。
+    ///
+    /// ★ 为什么必须跟着语言走：`万` 是汉字。以前这里无条件产出「1.4 万」，
+    /// 而它被塞进 <c>Loc.F(" · 已入库 {0} 条", …)</c> 这种**已翻译**的模板里 ——
+    /// 英文界面上就成了 `· 14,000 indexed` 旁边挂着 `1.4 万`，同一行两个数字系统。
+    ///
+    /// 判据用 <see cref="Loc.Culture"/> 而不是语言代码字符串：`zh` / `ja` / `ko`
+    /// 三个语种都按万进位读，其它一率千分位。日志里中文照旧（中文界面 = zh-CN）。
+    /// </summary>
     internal static string FormatCount(long n)
-        => n >= 10000 ? (n / 10000.0).ToString("0.0") + " 万" : n.ToString();
+        => n >= 10000 && UsesMyriad
+            ? (n / 10000.0).ToString("0.0", Loc.Culture) + " 万"
+            : n.ToString("N0", Loc.Culture);
+
+    /// <summary>当前语言是不是按「万」进位（中日韩）。</summary>
+    private static bool UsesMyriad
+        => Loc.Culture.TwoLetterISOLanguageName is "zh" or "ja" or "ko";
 
     internal static string FormatSize(long bytes)
     {
@@ -319,21 +479,21 @@ internal static class ContentIndex
 
             if (QbarIndex.IsSelfTestProcess())
             {
-                _status = "自检进程不建正文索引";
+                SetPhase(ContentPhase.SelfTest);
                 return;
             }
 
             _options = ReadOptions();
             if (!_options.Enabled)
             {
-                _status = "正文索引已关闭";
+                SetPhase(ContentPhase.Disabled);
                 Interlocked.Exchange(ref _started, 0);
                 return;
             }
             if (!ContentNative.Available)
             {
                 _problem = ContentNative.Available ? "" : TantivyApi.StatusText;
-                _status = "正文索引不可用";
+                SetPhase(ContentPhase.Unavailable);
                 CoreLog.Warn("正文索引未启动：" + _problem);
                 return;
             }
@@ -378,7 +538,8 @@ internal static class ContentIndex
                          * 直接矛盾。所以把 allowBuild 记下来，重试时原样带过去。 */
                         _lockBusyAllowBuild = allowBuild ? 1 : 0;
                         int delay = 2000 * attempt;
-                        _status = $"正文索引被占用，{delay / 1000.0:0.#} 秒后重试（索引文件保留）";
+                        SetPhase(ContentPhase.LockBusy,
+                                  $"正文索引被占用，{delay / 1000.0:0.#} 秒后重试（索引文件保留）");
                         CoreLog.Warn($"正文索引被占用（第 {attempt}/3 次）：{delay}ms 后重试，不删索引"
                                      + (allowBuild ? "（本次允许建索引）" : "（仅打开，不建索引）"));
                         var timer = new System.Threading.Timer(_ => RetryAfterLockBusy(), null, delay, System.Threading.Timeout.Infinite);
@@ -387,7 +548,7 @@ internal static class ContentIndex
                         return;
                     }
 
-                    _status = "正文索引正被另一个实例占用，本次跳过（索引文件保留）";
+                    SetPhase(ContentPhase.LockBusy);
                     CoreLog.Warn("正文索引被占用且重试 3 次仍失败，本次不重建：" + _problem);
                     return;
                 }
@@ -418,7 +579,8 @@ internal static class ContentIndex
                      * 行为本身没变（不重开、不在残缺目录上继续），只是把文案改成
                      * 与实际一致。 */
                     _problem = "清掉正文索引目录失败：" + clearError;
-                    _status = "打开正文索引失败（索引目录只删了一部分，剩下删不掉）";
+                    SetPhase(ContentPhase.OpenFailed,
+                              "打开正文索引失败（索引目录只删了一部分，剩下删不掉）");
                     CoreLog.Warn(_problem + "；本次不重开、不在残缺目录上继续；"
                                  + "已删掉的文件无法从本程序恢复（清空前没有快照）");
                     Interlocked.Exchange(ref _started, 0);
@@ -439,11 +601,11 @@ internal static class ContentIndex
                      * 所以这句话必须同时给出"是什么"和"自动处理失败了"，
                      * 并落到设置页上 —— 只写日志等于没说。其它错误文案保持原样。 */
                     _problem = "正文索引是旧版本建的，当前程序打不开，且自动清除失败：" + _problem;
-                    _status = "正文索引版本过旧，自动清除失败";
+                    SetPhase(ContentPhase.StaleSchema);
                 }
                 else
                 {
-                    _status = "打开正文索引失败";
+                    SetPhase(ContentPhase.OpenFailed);
                 }
                 CoreLog.Warn("重建之后仍然打不开正文索引：" + _problem);
                 /* 复位后下一次 Start() 还能再试，不至于一轮失败就永久关死。 */
@@ -473,7 +635,7 @@ internal static class ContentIndex
 
             if (reusable)
             {
-                LoadStats("正文索引就绪");
+                LoadStats(ContentPhase.Ready);
                 Volatile.Write(ref _ready, 1);
                 Volatile.Write(ref _awake, 1);
                 StartIncremental();
@@ -486,7 +648,7 @@ internal static class ContentIndex
              *     只把状态说清楚（设置页有「重建正文索引」）。 */
             if (!allowBuild)
             {
-                _status = "正文索引还没建立（设置 → 搜索 →「重建正文索引」）";
+                SetPhase(ContentPhase.NotBuilt);
                 _problem = "";
                 Interlocked.Exchange(ref _started, 0);
                 CoreLog.Info("正文索引未建立：本次按需唤醒不自动构建");
@@ -499,7 +661,7 @@ internal static class ContentIndex
         {
             CoreLog.Swallow(ex, "启动正文索引");
             _problem = ex.Message;
-            _status = "正文索引启动失败";
+            SetPhase(ContentPhase.StartFailed);
             Interlocked.Exchange(ref _started, 0);
         }
     }
@@ -569,7 +731,7 @@ internal static class ContentIndex
                  * 让设置页把那句话原样显示出来（不许只留在日志里）。 */
                 _problem = "旧正文索引目录删不掉（可能被杀软、同步盘或残留句柄占着）：" + _dir
                            + "。请退出 Input Plus 后手动删掉这个目录，再点「重建正文索引」。";
-                _status = "重建正文索引失败：旧索引目录删不掉";
+                SetPhase(ContentPhase.RebuildFailed);
                 Volatile.Write(ref _ready, 0);
                 Interlocked.Exchange(ref _started, 0);
                 /* 让界面立刻收到一次"已停"：它可能正挂着进度条等这一轮结束。 */
@@ -580,7 +742,7 @@ internal static class ContentIndex
 
             Interlocked.Exchange(ref _started, 0);
             Volatile.Write(ref _ready, 0);
-            _status = "正在重建正文索引";
+            SetPhase(ContentPhase.Rebuilding);
             _problem = "";
             _docs = 0;
             _bytes = 0;
@@ -652,7 +814,7 @@ internal static class ContentIndex
             Interlocked.Exchange(ref _bytes, 0);
             WriteState(Array.Empty<string>(), done: false);
             Volatile.Write(ref _ready, 0);
-            _status = "正文索引已清空";
+            SetPhase(ContentPhase.Cleared);
             return true;
         }
         catch (Exception ex)
@@ -844,6 +1006,11 @@ internal static class ContentIndex
         private readonly string _dirRestore;
         private readonly string _problemRestore;
         private readonly string _statusRestore;
+        /* v1.9.10：状态拆成"枚举 + 尾巴"之后，这两样也必须成对借还 ——
+         * 只还原 _status 会留下一句"中文写着就绪、枚举却还是重建失败"的鬼状态，
+         * 而界面读的是枚举。 */
+        private readonly int _phaseRestore;
+        private readonly string _statusDetailRestore;
         private readonly int _startedRestore;
         private readonly int _readyRestore;
         private bool _disposed;
@@ -853,6 +1020,8 @@ internal static class ContentIndex
             _dirRestore = _dir;
             _problemRestore = _problem;
             _statusRestore = _status;
+            _phaseRestore = Volatile.Read(ref _phaseCode);
+            _statusDetailRestore = _statusDetail;
             _startedRestore = Volatile.Read(ref _started);
             _readyRestore = Volatile.Read(ref _ready);
             _dir = dir;
@@ -865,6 +1034,8 @@ internal static class ContentIndex
             _dir = _dirRestore;
             _problem = _problemRestore;
             _status = _statusRestore;
+            Volatile.Write(ref _phaseCode, _phaseRestore);
+            _statusDetail = _statusDetailRestore;
             /* _started 也一起还原：自检进程里 StartCore 会把它置 1 之后立刻
              * 从"自检进程不建正文索引"那一支 return（不还原的话，这个进程后续
              * 所有 Start() / EnsureAwake() 都会被"已启动"挡掉，后面的用例全乱）。 */
@@ -882,7 +1053,7 @@ internal static class ContentIndex
         Interlocked.Exchange(ref _visited, 0);
         _failReasons.Clear();
         _phase = "扫描";
-        _status = "正在建立正文索引";
+        SetPhase(ContentPhase.Scanning);
         Volatile.Write(ref _progress, -1);
 
         var token = _cts?.Token ?? CancellationToken.None;
@@ -922,7 +1093,7 @@ internal static class ContentIndex
              * 界面上永远是 0%（第一版的事故）。现在按"看过的目录项"和"墙钟"双上限，
              * 而且每 1024 条就往界面报一次"扫描到哪儿了"。 */
             _phase = "扫描";
-            _status = "正在扫描文件";
+            SetPhase(ContentPhase.Scanning);
             Volatile.Write(ref _progress, -1);
             PublishProgress(-1, force: true);
 
@@ -940,8 +1111,9 @@ internal static class ContentIndex
                     if ((visited & 0x3FF) == 0)
                     {
                         Interlocked.Exchange(ref _visited, visited);
-                        _status = "正在扫描：" + FormatCount(visited) + " 项 · 候选 "
-                                  + FormatCount(files.Count);
+                        SetPhase(ContentPhase.Scanning,
+                                 "正在扫描：" + FormatCount(visited) + " 项 · 候选 "
+                                 + FormatCount(files.Count));
                         PublishProgress(-1);
                         if (visited >= MaxScanEntries || scanWatch.ElapsedMilliseconds >= MaxScanMs)
                         {
@@ -976,7 +1148,7 @@ internal static class ContentIndex
             int total = Math.Max(1, files.Count);
             int done = 0;
             Volatile.Write(ref _progress, 0);
-            _status = "正在抽取正文 0/" + FormatCount(total);
+            SetPhase(ContentPhase.Extracting, "正在抽取正文 0/" + FormatCount(total));
             PublishProgress(0, force: true);
 
             foreach (var (path, ext) in files)
@@ -987,7 +1159,8 @@ internal static class ContentIndex
                 if (done % 8 == 0)
                 {
                     int pct = (int)Math.Min(99, done * 100L / total);
-                    _status = "正在抽取正文 " + FormatCount(done) + "/" + FormatCount(total);
+                    SetPhase(ContentPhase.Extracting,
+                             "正在抽取正文 " + FormatCount(done) + "/" + FormatCount(total));
                     PublishProgress(pct);
                 }
 
@@ -1033,7 +1206,7 @@ internal static class ContentIndex
                  * 状态要能看出来是"失败了"，而不是"就绪"；ready 保持 0，
                  * 下一次启动会重新建。 */
                 _phase = "失败";
-                _status = _problem;
+                SetPhase(ContentPhase.Failed, _problem);
                 Volatile.Write(ref _ready, 0);
                 CoreLog.WarnOnce("正文索引本轮未建成",
                     "正文索引建立失败：" + _problem + "（未写入完成标记：下次启动会重扫）");
@@ -1044,26 +1217,26 @@ internal static class ContentIndex
                 Volatile.Write(ref _ready, 1);
                 Volatile.Write(ref _progress, 100);
                 _phase = "就绪";
-                _status = "正文索引就绪";
+                SetPhase(ContentPhase.Ready);
                 StartIncremental();
             }
             else
             {
                 _phase = "已中断";
-                _status = "正文索引建立被中断";
+                SetPhase(ContentPhase.Interrupted);
             }
         }
         catch (OperationCanceledException)
         {
             _phase = "已中断";
-            _status = "正文索引建立被中断";
+            SetPhase(ContentPhase.Interrupted);
         }
         catch (Exception ex)
         {
             CoreLog.Swallow(ex, "建立正文索引");
             _problem = ex.Message;
             _phase = "失败";
-            _status = "建立正文索引失败";
+            SetPhase(ContentPhase.Failed);
         }
         finally
         {
@@ -1357,10 +1530,10 @@ internal static class ContentIndex
         catch { /* 统计失败不影响索引本身 */ }
     }
 
-    private static void LoadStats(string status)
+    private static void LoadStats(ContentPhase phase)
     {
         ReloadStatsQuietly();
-        _status = status;
+        SetPhase(phase);
     }
 
     private static QbarContentOptions ReadOptions()

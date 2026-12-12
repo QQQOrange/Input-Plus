@@ -771,6 +771,11 @@ public static partial class SelfTest
         Section("界面语言");
         T(nameof(TestLocalization), TestLocalization);
 
+        /* v1.9.10：索引状态串的译文。跟"界面语言"分开一节，因为它的判据不是
+         * "语言包齐不齐"，而是"**状态机**里每个值都有文案、且界面真的读了状态机"。 */
+        Section("索引状态文案");
+        T(nameof(TestIndexStatusText), TestIndexStatusText);
+
         Section("关于页 · GitHub 令牌");
         T(nameof(TestAboutTokenUi), TestAboutTokenUi);
 
