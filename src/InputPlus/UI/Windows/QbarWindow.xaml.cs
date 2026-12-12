@@ -3819,6 +3819,19 @@ public partial class QbarWindow : Window, IComponentConnector
 		//IL_0095: Invalid comparison between Unknown and I4
 		//IL_0074: Unknown result type (might be due to invalid IL or missing references)
 		//IL_007b: Invalid comparison between Unknown and I4
+		/* DEBUG-QBTEXT 第二档（`CLP_QBTEXT=2`）：窗口级每一个键都记一条。
+		 *
+		 * 位置在**最前面**（比 Esc 记账还早，也不设 `e.Handled`、不 return）：
+		 * 后面那几十个分支每一个 `return` 都可能把键吃掉，而在排查"这个键到底有没有到我们手上、
+		 * 带的是什么形状"时，**被吃掉的那些键恰恰是最需要看见的**。
+		 * 关掉时只花一次静态字段读（拼字符串全在 if 里面）。 */
+		if (QbarTextTraceOn)
+		{
+			CoreLog.Info($"[Qbar流] 窗口键 key={e.Key}({(int)e.Key}) " +
+						 $"输入法键={e.ImeProcessedKey}({(int)e.ImeProcessedKey}) " +
+						 $"修饰={Keyboard.Modifiers} 组字={_imeComposing}");
+		}
+
 		/* ★ 2026-12-12：Esc = "用户取消了这次组字"的证据，**只记账、不拦、不改任何既有行为**。
 		 *
 		 * 位置：窗口级 `PreviewKeyDown` 的最前面（比下面 Enter / 方向键 / 退格那几个分支都早），
@@ -3922,6 +3935,17 @@ public partial class QbarWindow : Window, IComponentConnector
 		 * **清 0** —— 否则"刚提交完中文、紧接着切英文逐字敲 ;ipdv"会捡到那条过期证据，
 		 * 触发词刚打完就自动展开（v1.9.1 那条回归换个入口重放）。
 		 */
+		/* DEBUG-QBTEXT 第二档：输入框级的键 —— 与上一行窗口级那一条对照着看，
+		 * 才能分清"键被窗口层吃掉了"和"键进了输入框但判据没认出来"。
+		 * `是分隔键` 直接写 <see cref="IsSeparatorKey"/> 的结论（只记账，不改它）。 */
+		if (QbarTextTraceOn)
+		{
+			CoreLog.Info($"[Qbar流] 输入键 key={e.Key}({(int)e.Key}) " +
+						 $"输入法键={e.ImeProcessedKey}({(int)e.ImeProcessedKey}) " +
+						 $"修饰={Keyboard.Modifiers} 组字={_imeComposing} " +
+						 $"是分隔键={IsSeparatorKey(e)}");
+		}
+
 		_imeKeySeenAtMs = ImeKeyEvidenceAfter(e.Key == Key.ImeProcessed, Environment.TickCount64);
 
 		/* 顺手把"刚提交过组字"的 600ms 窗口关掉：**普通按键出现 = 文本已经往前走了**。
@@ -4377,6 +4401,18 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	private void OnInputChanged(object sender, TextChangedEventArgs e)
 	{
+		/* DEBUG-QBTEXT 第二档：每一次文本变化都记一条，**包括被我们自己的闸门挡住的那些**
+		 * （`抑制=`，所以这一行要写在 `if (!_suppressTextChanged)` 外面）。
+		 *
+		 * `尾部=` 是这一档最重要的那一栏：`；`(U+FF1B) 和 `;`(U+003B) 在日志里长得几乎一样，
+		 * 而"输入法交进来的到底是哪个码位"正是前面几轮猜错的根源（见 <see cref="CodePoints"/>）。 */
+		if (QbarTextTraceOn)
+		{
+			CoreLog.Info($"[Qbar流] 文本变化 文本长度={(Input.Text?.Length ?? 0)} " +
+						 $"组字={_imeComposing} 抑制={_suppressTextChanged} " +
+						 $"尾部={CodePoints(Input.Text, 8)}");
+		}
+
 		if (!_suppressTextChanged)
 		{
 			if (_menuFile != null)
@@ -4419,19 +4455,72 @@ public partial class QbarWindow : Window, IComponentConnector
 	// ---------------- 就地展开别名（2026-12-03） ----------------
 
 	/// <summary>
-	/// `CLP_QBTEXT=1` 时把搜索框每次文本变化摊开写进日志（见 <see cref="TryExpandSnippetInPlace"/>）。
+	/// `CLP_QBTEXT` 打开了没有（档位 ≥ 1）：每次判定写一行 `[Qbar文本]`（见 <see cref="TryExpandSnippetInPlace"/>）。
 	///
 	/// 只在排查"面板里别名为什么不展开"时打开；默认关，钩子上/每次按键都不花时间
-	/// （一次静态环境变量读，和 `CLP_SNIPDBG` 同一套做法）。
+	/// （一次静态字段读，和 `CLP_SNIPDBG` 同一套做法）。
 	/// </summary>
-	private static bool QbarTextDebugOn => _qbarTextDebug == 1;
+	private static bool QbarTextDebugOn => _qbarTextDebug >= 1;
+
+	/// <summary>
+	/// `CLP_QBTEXT=2`：在上面那一行的基础上，把**每个**按键 / 组字 / 文本变化也逐条写进日志（`[Qbar流]`）。
+	///
+	/// 为什么要有第二档：第一档只回答"判定那一刻看到了什么"。
+	/// 而"输入法到底把哪些字符、以什么顺序、什么时候交进控件"这件事发生在**判定之前**，
+	/// 前四轮修复每次都在这一层猜（`；`(U+FF1B) 与 `;`(U+003B) 在日志里长得几乎一样，
+	/// 而它俩走的判据完全不同）。第二档就是补这一段：每个事件的键/码位/证据都摊开写。
+	///
+	/// 关掉时必须**零开销**：所有写日志的地方都先过这一位（一次静态字段读），
+	/// 拼字符串的那些 `$"…"` 一律在 `if` 里面 —— 热路径上多一次字符串拼装是能摸出来的。
+	/// </summary>
+	private static bool QbarTextTraceOn => _qbarTextDebug >= 2;
+
+	/// <summary>
+	/// <c>CLP_QBTEXT</c> 的档位，0 = 关。
+	///
+	/// 抽成纯函数是因为"2 被当成 0/1"这种错法**完全看不出来**：日志照样有，
+	/// 只是少了整条事件流 —— 而那正是这一轮要补的那份证据（和"全是绿的假数据"同一类事故）。
+	/// `0/1/2` 以外的值一律按关处理：一个手写错的开关不该把日志量放大十倍。
+	/// </summary>
+	internal static int ParseQbarTextDebug(string? raw)
+		=> raw == "1" ? 1 : raw == "2" ? 2 : 0;
 
 	private static readonly int _qbarTextDebug =
-		Environment.GetEnvironmentVariable("CLP_QBTEXT") == "1" ? 1 : 0;
+		ParseQbarTextDebug(Environment.GetEnvironmentVariable("CLP_QBTEXT"));
 
 	/// <summary>日志里把换行/制表符折成可见的转义，免得一行日志被正文切断。</summary>
 	private static string Escaped(string? s)
 		=> (s ?? "").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
+
+	/// <summary>
+	/// 把文本**尾部**若干字符写成 `U+FF1B U+0069 …` 的形状（日志用；`tail ≤ 0` = 空串）。
+	///
+	/// 为什么要这个东西：`；`（U+FF1B）和 `;`（U+003B）在日志里几乎看不出区别，
+	/// 而它们走的是完全不同的判据（全角折叠 / 半角原样）—— 前几轮"看到全角却当成半角"
+	/// 的误判就是这么产生的。码位是唯一不会看错的那份证据。
+	///
+	/// 只取尾部就够：判定本身只看尾部窗口（见 `SnippetMatcher.Trim` 的 64 字上限），
+	/// 而搜索框里可能有上万字，整段摊开写进日志既没用又毁可读性。
+	/// 代理对按两个 code unit 写（本用途全是 ASCII / 全角标点，碰不到代理对）。
+	/// </summary>
+	internal static string CodePoints(string? s, int tail)
+	{
+		if (string.IsNullOrEmpty(s) || tail <= 0)
+		{
+			return "";
+		}
+		int from = Math.Max(0, s!.Length - tail);
+		var sb = new StringBuilder((s.Length - from) * 7);
+		for (int i = from; i < s.Length; i++)
+		{
+			if (sb.Length > 0)
+			{
+				sb.Append(' ');
+			}
+			sb.Append("U+").Append(((int)s[i]).ToString("X4"));
+		}
+		return sb.ToString();
+	}
 
 	/// <summary>
 	/// 这一次按键是不是"空格"。
@@ -4501,6 +4590,28 @@ public partial class QbarWindow : Window, IComponentConnector
 	}
 
 	/// <summary>
+	/// 写一行 `[Qbar文本]`：这一次判定"看到了什么、为什么没成"（只在 `CLP_QBTEXT≥1` 时被调用）。
+	///
+	/// 两种原因写进同一个 `原因=` 槽：进纯函数之前就被窗口挡下的（`Window*`：胶囊 / 只读 / 空文本），
+	/// 和纯函数自己给出的（<see cref="InlineExpandReason"/>）。**同一个 grep 就能把
+	/// "根本没到判定"和"判定了但没命中"分开** —— 前几轮就是因为这两层混在一起才一直在猜。
+	/// 字段顺序沿用第一版的排法（`文本` 在最前、`命中` 在最后），只在末尾追加 `原因=`，
+	/// 这样之前按 `命中=` 做的 grep 一行都不用改。
+	/// </summary>
+	private void LogInlineExpand(bool separatorPending, InlineSnippetResult? result, string reason)
+	{
+		CoreLog.Info($"[Qbar文本] 文本=[{Escaped(Input.Text)}] 文本长度={(Input.Text?.Length ?? 0)} " +
+					 $"待分隔符={(separatorPending ? 1 : 0)} " +
+					 $"组字={_imeComposing} 提交窗={(SnippetImeCommitFresh ? 1 : 0)} " +
+					 $"输入法键={TimestampFresh(_imeKeySeenAtMs, Environment.TickCount64, SnippetImeKeyWindowMs)} " +
+					 $"待补判={(_snippetImePendingRecheckMs == 0 ? 0 : 1)} " +
+					 $"胶囊={(_chip != null ? 1 : 0)} 只读={(Input.IsReadOnly ? 1 : 0)} " +
+					 $"条目={_host.Settings.Global.Snippets?.Count ?? -1} " +
+					 $"命中={(result == null ? "否" : result.Value.Trigger)} " +
+					 $"原因={reason}");
+	}
+
+	/// <summary>
 	/// 在搜索框里**就地**展开别名：把「触发词 + 分隔符」整段换成片段正文。
 	///
 	/// 为什么这件事必须在 Qbar 里做，而不是继续靠引擎那条链
@@ -4535,10 +4646,21 @@ public partial class QbarWindow : Window, IComponentConnector
 		{
 			if (_chip != null)
 			{
-				return false;      // 胶囊模式：输入框里不是正文，别名不该在这儿展开
+				/* 胶囊模式：输入框里不是正文，别名不该在这儿展开。
+				 * 这一格以前是**完全静默**的 —— 用户看到的"没展开"里有一整类就死在这儿，
+				 * 而日志上一个字都没有。现在给它一个原因码（`Window*` 前缀 = 没进纯函数就被挡下）。 */
+				if (QbarTextDebugOn)
+				{
+					LogInlineExpand(separatorPending, null, "WindowChip");
+				}
+				return false;
 			}
 			if (Input.IsReadOnly)
 			{
+				if (QbarTextDebugOn)
+				{
+					LogInlineExpand(separatorPending, null, "WindowReadOnly");
+				}
 				return false;
 			}
 
@@ -4548,29 +4670,31 @@ public partial class QbarWindow : Window, IComponentConnector
 				/* 空搜索框：连"尾巴"都没有，别去问匹配器。
 				 * 注意这里**不**用 `text.Length < 2` 之类的经验值 —— 触发词最短可以只有一个
 				 * 符号（`;`），长度判据只能有一个来源，就是 SnippetMatcher。 */
+				if (QbarTextDebugOn)
+				{
+					LogInlineExpand(separatorPending, null, "WindowEmptyText");
+				}
 				return false;
 			}
 
 			/* 判定完全交给纯函数（<see cref="SnippetInlineExpand"/>）：
 			 * 它复用 SnippetMatcher 的那一套规则，并被 `--selftest` 逐条钉住。
 			 * 这里只负责"把结果写回控件"这几件只有界面才能做的事。 */
-			InlineSnippetResult? result = SnippetInlineExpand.TryApply(
+			InlineExpandAttempt attempt = SnippetInlineExpand.TryApplyDetailed(
 				text, _host.Settings.Global.Snippets, _host.Settings.Hotstring, separatorPending);
+			InlineSnippetResult? result = attempt.Result;
 
 			/* DEBUG-QBTEXT：`CLP_QBTEXT=1` 时把"这一次判定的输入是什么、为什么没中"写出来。
 			 * 平时零开销（一次静态读）。现场只靠用户描述分不清三种情况：
 			 * 文字压根没进控件（钩子/输入法）、进了但尾部不是分隔符（输入法把空格拿去提交组字）、
-			 * 还是进了也匹配不上（前缀/词边界/正文为空）。这一行能把它们分开。 */
+			 * 还是进了也匹配不上（前缀/词边界/正文为空）。这一行能把它们分开。
+			 *
+			 * ★ 2026-12-13：`命中=否` 太粗 —— 它把六种失败原因混成一个字。现在多一个 `原因=`，
+			 * 取值就是 <see cref="InlineExpandReason"/> 的成员名（或窗口自己的 `Window*`），
+			 * 于是"没有分隔符"和"匹配不上"在日志里第一次能分开。 */
 			if (QbarTextDebugOn)
 			{
-				CoreLog.Info($"[Qbar文本] 文本=[{Escaped(text)}] 文本长度={text.Length} " +
-							 $"待分隔符={(separatorPending ? 1 : 0)} " +
-							 $"组字={_imeComposing} 提交窗={(SnippetImeCommitFresh ? 1 : 0)} " +
-							 $"输入法键={TimestampFresh(_imeKeySeenAtMs, Environment.TickCount64, SnippetImeKeyWindowMs)} " +
-							 $"待补判={(_snippetImePendingRecheckMs == 0 ? 0 : 1)} " +
-							 $"胶囊={(_chip != null ? 1 : 0)} 只读={(Input.IsReadOnly ? 1 : 0)} " +
-							 $"条目={_host.Settings.Global.Snippets?.Count ?? -1} " +
-							 $"命中={(result == null ? "否" : result.Value.Trigger)}");
+				LogInlineExpand(separatorPending, result, attempt.Reason.ToString());
 			}
 
 			if (result == null)
@@ -4642,6 +4766,15 @@ public partial class QbarWindow : Window, IComponentConnector
 			CoreLog.Info($"[Qbar提交] 组字开始 组字串长度={CompositionLength(e)} " +
 						 $"文本长度={(Input.Text?.Length ?? 0)} 文本=[{Escaped(Input.Text)}]");
 		}
+		if (QbarTextTraceOn)
+		{
+			/* 第三证据（输入法键）也要摊在这里：有些 IME 只发 Start/End，
+			 * 那一刻"最近按下的键带不带 ImeProcessed 标记"就是唯一能判提交的东西。 */
+			CoreLog.Info($"[Qbar流] 组字开始 组字串长度={CompositionLength(e)} " +
+						 $"文本长度={(Input.Text?.Length ?? 0)} 在组字={_imeComposing} " +
+						 $"尾部={CodePoints(Input.Text, 8)} " +
+						 $"证据3输入法键={TimestampFresh(_imeKeySeenAtMs, Environment.TickCount64, SnippetImeKeyWindowMs)}");
+		}
 	}
 
 	private void OnCompositionUpdate(object sender, TextCompositionEventArgs e)
@@ -4659,6 +4792,14 @@ public partial class QbarWindow : Window, IComponentConnector
 			CoreLog.Info($"[Qbar提交] 组字更新 组字串长度={CompositionLength(e)} " +
 						 $"在组字={_imeComposing} 有内容过={_imeHadComposition} " +
 						 $"文本长度={(Input.Text?.Length ?? 0)} 文本=[{Escaped(Input.Text)}]");
+		}
+		if (QbarTextTraceOn)
+		{
+			CoreLog.Info($"[Qbar流] 组字更新 组字串长度={CompositionLength(e)} " +
+						 $"文本长度={(Input.Text?.Length ?? 0)} 在组字={_imeComposing} " +
+						 $"尾部={CodePoints(Input.Text, 8)} " +
+						 $"证据1有内容过={_imeHadComposition} " +
+						 $"证据3输入法键={TimestampFresh(_imeKeySeenAtMs, Environment.TickCount64, SnippetImeKeyWindowMs)}");
 		}
 	}
 
@@ -4737,6 +4878,20 @@ public partial class QbarWindow : Window, IComponentConnector
 						 $"取消={(cancelled ? 1 : 0)} " +
 						 $"跨时={compositionSpanMs}ms 算提交={(realCommit ? 1 : 0)} " +
 						 $"文本长度={(Input.Text?.Length ?? 0)} 文本=[{Escaped(Input.Text)}]");
+		}
+		if (QbarTextTraceOn)
+		{
+			/* 第二档把三条证据**逐个**摊开（第一档只给合并后的 `算提交`）。
+			 * 用户报的那种 IME 上"①②同时假、只有③真"是最关键的形状，
+			 * 合成一个 bool 之后在日志里看不出来 —— 这一行就是为它写的。 */
+			CoreLog.Info($"[Qbar流] 组字结束 组字串长度={CompositionLength(e)} " +
+						 $"送出长度={committedLength} 文本长度={(Input.Text?.Length ?? 0)} " +
+						 $"尾部={CodePoints(Input.Text, 8)} " +
+						 $"在组字={wasComposing} " +
+						 $"证据1有内容过={hadComposition} " +
+						 $"证据2送出≥2={committedLength >= 2} " +
+						 $"证据3组字中按了输入法键={imeKeyWhileComposing} " +
+						 $"取消={cancelled} 算提交={realCommit}");
 		}
 
 		/* ★ 不再拿 `_pendingQueryAfterComposition` 当闸门。

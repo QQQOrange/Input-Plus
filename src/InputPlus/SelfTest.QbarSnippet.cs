@@ -812,4 +812,152 @@ public static partial class SelfTest
             !UI.AppHost.TryFlushScopeState(ref pendingBack, _ => false) && pendingBack == 0,
             $"pending={pendingBack}");
     }
+
+    /// <summary>
+    /// 「**为什么**没展开」—— <see cref="SnippetInlineExpand.TryApplyDetailed"/> 的原因码
+    /// （2026-12-13，第七轮返工的**可观测性**部分）。
+    ///
+    /// ## 这一组为什么不测"展开得对不对"
+    ///
+    /// 展开的判定规则由上面几组（<see cref="TestQbarSnippetInlineExpand"/> 等）逐格钉住，
+    /// 这里**一条规则都不碰**。它钉的是另一件事：每一个 `null` 出口都贴着自己的名字。
+    ///
+    /// 用户报的 bug（面板里全角 `；` + 中文输入法打 `ipdv` 不展开；记事本里正常、
+    /// 切英文输入法在面板里也正常）已经修了两轮都没修掉。查不下去不是缺聪明，是**缺证据**：
+    /// `CLP_QBTEXT=1` 只写一行 `命中=否`，把六种完全不同的失败原因压成同一个字。
+    /// 名字一旦串了（比如把"前缀过滤掉"写成"没命中"），下一次真机日志就还是噪声。
+    ///
+    /// ⚠ `BadConsumed` 这一格**没有**断言：它要求"匹配器给的记账长度和探针长度不自洽"，
+    /// 正常配置走不到（真正的防线在 `--selftest` 的匹配器用例里，那边钉的是"命中就一定有长度"）。
+    /// 这一格是切片前的哨兵，宁可不展开也不能按错的下标切字符串。
+    /// </summary>
+    private static void TestQbarSnippetExpandReason()
+    {
+        var one = new List<Snippet> { new() { Trigger = ";ipdv", Text = "身份证号码" } };
+        var opt = new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = true };
+
+        /* ① 成功那一格：`Ok` 是"Result 非 null"的**唯一**取值，且 Result 与旧 API 逐字同值
+         *    （`TryApply` 现在就是 `TryApplyDetailed(...).Result` 的一行包装）。 */
+        var ok = SnippetInlineExpand.TryApplyDetailed(";ipdv ", one, opt);
+        CheckEqual("原因码：尾部空格命中 → Ok", ok.Reason, InlineExpandReason.Ok);
+        CheckEqual("原因码：尾部空格命中 → 交出的正文", ok.Result?.Text ?? "<null>", "身份证号码");
+        CheckEqual("原因码：Ok 的 Result 与 TryApply 同值",
+            ok.Result, SnippetInlineExpand.TryApply(";ipdv ", one, opt));
+
+        /* ② 现场那条路（分隔符还没落进控件）：同样必须 `Ok`，不是"没分隔符"。 */
+        var pending = SnippetInlineExpand.TryApplyDetailed("；ipdv", one, opt, separatorPending: true);
+        CheckEqual("原因码：等分隔符且尾部命中 → Ok", pending.Reason, InlineExpandReason.Ok);
+        CheckEqual("原因码：等分隔符的展开结果", pending.Result?.Text ?? "<null>", "身份证号码");
+
+        /* ③ 这条是整组里最要紧的一格：**没分隔符**（也没在等）必须和"匹配不上"分开。
+         *    这两种在真机上意味着完全不同的下一步（前者查按键/输入法，后者查前缀/词边界）。 */
+        CheckEqual("原因码：没有分隔符也不在等 → NoSeparator",
+            SnippetInlineExpand.TryApplyDetailed(";ipdv", one, opt).Reason,
+            InlineExpandReason.NoSeparator);
+        Check("原因码：NoSeparator 时确实不展开",
+            SnippetInlineExpand.TryApplyDetailed(";ipdv", one, opt).Result == null);
+
+        /* ④ 前缀过滤：触发词不在前缀表里，连候选都不算（`/sig` 配的是 `;` 前缀）。 */
+        var other = new List<Snippet> { new() { Trigger = "/sig", Text = "签名" } };
+        CheckEqual("原因码：前缀过滤后一条不剩 → PrefixFilteredOut",
+            SnippetInlineExpand.TryApplyDetailed("/sig ", other, opt).Reason,
+            InlineExpandReason.PrefixFilteredOut);
+
+        /* ⑤ 配置关掉了「按空格展开」：这一格特别值得单独记 ——
+         *    用户改动过设置时会看到"面板里不展开"，而日志如果只说"没命中"，
+         *    下一个人会去查匹配器（查一天也不会想到是设置）。 */
+        CheckEqual("原因码：ExpandOnSpace=false → ExpandOnSpaceOff",
+            SnippetInlineExpand.TryApplyDetailed(";ipdv ", one,
+                new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = false }).Reason,
+            InlineExpandReason.ExpandOnSpaceOff);
+
+        /* ⑥ 结果与原文逐字相同：不写控件（免得白动 Undo 栈和光标）。
+         *    造法是"正文里自带尾部空格"，于是展开结果 == 原文。 */
+        var same = new List<Snippet> { new() { Trigger = ";x", Text = ";x " } };
+        CheckEqual("原因码：展开结果与原文相同 → SameText",
+            SnippetInlineExpand.TryApplyDetailed(";x ", same, opt).Reason,
+            InlineExpandReason.SameText);
+
+        /* ⑦ 没有候选的两种形状：空列表和 null 配置。
+         *    它们都叫 `NoSnippets`（= 没有候选），靠日志里既有的 `条目=` 分辨到底是哪一种。 */
+        CheckEqual("原因码：一条别名都没配 → NoSnippets",
+            SnippetInlineExpand.TryApplyDetailed(";ipdv ", new List<Snippet>(), opt).Reason,
+            InlineExpandReason.NoSnippets);
+        CheckEqual("原因码：配置对象为 null → NoSnippets",
+            SnippetInlineExpand.TryApplyDetailed(";ipdv ", null, opt).Reason,
+            InlineExpandReason.NoSnippets);
+
+        /* ⑧ 空文本：和 `NoSeparator` 分开记 —— 这一格说明判定被"空文本"调过，
+         *    只有一种成因（Qbar 那边会先自己早退，正常走不到这里）。 */
+        CheckEqual("原因码：空文本 → EmptyInput",
+            SnippetInlineExpand.TryApplyDetailed("", one, opt).Reason,
+            InlineExpandReason.EmptyInput);
+        CheckEqual("原因码：null 文本 → EmptyInput",
+            SnippetInlineExpand.TryApplyDetailed(null, one, opt).Reason,
+            InlineExpandReason.EmptyInput);
+
+        /* ⑨ 总不变量：`Ok` ⟺ `Result != null`。这一条管的是**整张表**，
+         *    将来谁往枚举里加成员或改某个出口却忘了给名字，这里会红。 */
+        int consistent = 0;
+        var cases = new (string? Text, List<Snippet>? Snippets, HotstringOptions? Opt, bool Pending)[]
+        {
+            (";ipdv ", one, opt, false),
+            (";ipdv", one, opt, true),
+            (";ipdv", one, opt, false),
+            ("/sig ", other, opt, false),
+            (";ipdv ", one, new HotstringOptions { Prefixes = new List<string> { ";" }, ExpandOnSpace = false }, false),
+            (";x ", same, opt, false),
+            (";ipdv ", new List<Snippet>(), opt, false),
+            ("", one, opt, false),
+            (null, one, opt, false),
+        };
+        foreach (var c in cases)
+        {
+            var attempt = SnippetInlineExpand.TryApplyDetailed(c.Text, c.Snippets, c.Opt, c.Pending);
+            if ((attempt.Reason == InlineExpandReason.Ok) == (attempt.Result != null))
+            {
+                consistent++;
+            }
+        }
+        CheckEqual("原因码：Ok ⟺ Result 非 null（9 格全一致）", consistent, cases.Length);
+
+        /* ⑩ 一行包装的等价性：新旧两个 API 在**所有**分支上给出同一个答案
+         *    （`TryApply` 改写成包装时最容易犯的错是漏传 `separatorPending`）。 */
+        int sameAnswer = 0;
+        foreach (var c in cases)
+        {
+            if (Equals(
+                    SnippetInlineExpand.TryApply(c.Text, c.Snippets, c.Opt, c.Pending),
+                    SnippetInlineExpand.TryApplyDetailed(c.Text, c.Snippets, c.Opt, c.Pending).Result))
+            {
+                sameAnswer++;
+            }
+        }
+        CheckEqual("原因码：TryApply == TryApplyDetailed().Result（9 格）", sameAnswer, cases.Length);
+
+        /* ⑪ 码位打印（`CLP_QBTEXT=2` 那份事件流全靠它）。
+         *    全角 `；` = U+FF1B、半角 `;` = U+003B —— 这两行日志在纸上几乎看不出区别，
+         *    而它们走的是完全不同的判据。这一格钉住"打出来的是码位、不是字符本身"。 */
+        CheckEqual("码位：null → 空串", UI.Windows.QbarWindow.CodePoints(null, 8), "");
+        CheckEqual("码位：空串 → 空串", UI.Windows.QbarWindow.CodePoints("", 8), "");
+        CheckEqual("码位：全角分号按 U+FF1B 打（不是 U+003B）",
+            UI.Windows.QbarWindow.CodePoints("；ipdv", 8), "U+FF1B U+0069 U+0070 U+0064 U+0076");
+        CheckEqual("码位：半角分号按 U+003B 打",
+            UI.Windows.QbarWindow.CodePoints(";ipdv", 8), "U+003B U+0069 U+0070 U+0064 U+0076");
+        CheckEqual("码位：只取尾部（tail=2 时前面被截掉）",
+            UI.Windows.QbarWindow.CodePoints("；ipdv", 2), "U+0064 U+0076");
+        CheckEqual("码位：文本比 tail 短时全给",
+            UI.Windows.QbarWindow.CodePoints("ab", 8), "U+0061 U+0062");
+        CheckEqual("码位：tail ≤ 0 → 空串（不许把整段文本倒进日志）",
+            UI.Windows.QbarWindow.CodePoints("abcd", 0), "");
+
+        /* ⑫ `CLP_QBTEXT` 的档位。抽成纯函数就是为了这一格：
+         *    "2 被当成 1"完全看不出来（日志照样有，只是少了整条事件流）。 */
+        CheckEqual("开关档位：\"2\" → 2（全量事件流）", UI.Windows.QbarWindow.ParseQbarTextDebug("2"), 2);
+        CheckEqual("开关档位：\"1\" → 1（原来那一档）", UI.Windows.QbarWindow.ParseQbarTextDebug("1"), 1);
+        CheckEqual("开关档位：未设置 → 0", UI.Windows.QbarWindow.ParseQbarTextDebug(null), 0);
+        CheckEqual("开关档位：\"0\" → 0", UI.Windows.QbarWindow.ParseQbarTextDebug("0"), 0);
+        CheckEqual("开关档位：乱填的值 → 0（手写错的开关不该放大日志量）",
+            UI.Windows.QbarWindow.ParseQbarTextDebug("true"), 0);
+    }
 }

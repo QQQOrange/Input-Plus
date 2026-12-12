@@ -20,6 +20,77 @@ public readonly record struct InlineSnippetResult(
     string Text, Snippet Snippet, string Trigger, int TriggerLength);
 
 /// <summary>
+/// 一次就地展开**为什么**没成（或成了）—— <see cref="SnippetInlineExpand.TryApplyDetailed"/> 的答案。
+///
+/// 为什么需要这个类型：`TryApply` 只有一个 `null`，却把**八种**完全不同的失败原因压成同一个字。
+/// 用户报"面板里用全角符号打别名不展开"时，`CLP_QBTEXT=1` 只写下一行 `命中=否` ——
+/// 于是「没有分隔符」（输入法把空格拿去提交组字 / 我们的判据没认出来，与
+/// <see cref="SnippetInlineExpand.TryApply"/> 的判定无关）和「匹配不上」
+/// （前缀表 / 词边界 / 停用 / ExpandOnSpace 关）在日志里长得一模一样。
+/// 前两轮修复都因为分不开这一点停在猜上。给每一个 `null` 出口起个名字，
+/// 是唯一能让**下一次真机日志**说话的办法。
+///
+/// ⚠ 这个枚举**不参与判定**：同一个输入下，<see cref="Ok"/> 当且仅当
+/// <c>TryApply</c> 返回非 null，其余成员一律对应它的某一个 `null` 出口。
+/// 它只是"给同一批出口贴名字"，不是新规则 —— 想放宽/收紧展开条件的人请别从这里下手。
+/// </summary>
+public enum InlineExpandReason
+{
+    /// <summary>展开成功（<see cref="InlineExpandAttempt.Result"/> 非 null 的唯一一格）。</summary>
+    Ok = 0,
+
+    /// <summary>
+    /// 文本是空串 / null：连"尾巴"都没有，压根没走到分隔符判定。
+    ///
+    /// 和 <see cref="NoSeparator"/> 分开记：Qbar 那边遇到空输入会先自己早退（`WindowEmptyText`），
+    /// 所以这一格出现就说明判定被**别的**调用方拿着空文本调了 —— 那种事只有一种成因，值得单独一个名字。
+    /// </summary>
+    EmptyInput = 1,
+
+    /// <summary>
+    /// 尾部没有分隔符，且调用方也没在等分隔符（<c>separatorPending == false</c>）。
+    ///
+    /// 这一格是"用户还没按空格"和"按了但那个信号丢了"的**分水岭**：
+    /// 前者正常，后者就是 2026-12-03 那次 bug 的形状（输入法把空格拿去提交组字）。
+    /// </summary>
+    NoSeparator = 2,
+
+    /// <summary>用户把「按空格展开」关了（<see cref="HotstringOptions.ExpandOnSpace"/> = false）。</summary>
+    ExpandOnSpaceOff = 3,
+
+    /// <summary>一条片段都没配（或者配置对象是 null = 没读出来）。</summary>
+    NoSnippets = 4,
+
+    /// <summary>前缀过滤之后一条候选都不剩：触发词不在前缀表里，连候选都不算。</summary>
+    PrefixFilteredOut = 5,
+
+    /// <summary>交给 <see cref="SnippetMatcher.MatchSpan"/> 之后没命中（词边界 / 长度 / 停用 / 后缀不符）。</summary>
+    NoMatch = 6,
+
+    /// <summary>
+    /// 命中了但 `ConsumedLength` 不自洽（≤0 或大于探针长度）。
+    ///
+    /// 正常配置走不到：它是"匹配器给的记账长度"和"这里的切片下标"口径不一致时的哨兵。
+    /// 真出现了说明匹配规则被改过（那时宁可这次不展开，也不能按错的下标切字符串）。
+    /// </summary>
+    BadConsumed = 7,
+
+    /// <summary>展开结果与原文逐字相同：不写控件（免得白动 Undo 栈和光标）。</summary>
+    SameText = 8,
+}
+
+/// <summary>
+/// 一次就地展开判定的**完整**答案：结果 + 原因。
+///
+/// 用 `readonly record struct` 的理由同 <see cref="InlineSnippetResult"/>：这是 TextChanged
+/// 一瞬之间在栈上过一下的小值；而且**失败**是常态（绝大多数文本变化都不该展开），
+/// 给它单独一个返回值形状比在 QbarWindow 里各写一份"猜原因"的 if 链可靠得多。
+/// </summary>
+/// <param name="Result">成功时的展开结果；失败时 null（与 <c>TryApply</c> 的返回值逐字同值）。</param>
+/// <param name="Reason">为什么成了 / 为什么没成（见 <see cref="InlineExpandReason"/>）。</param>
+public readonly record struct InlineExpandAttempt(InlineSnippetResult? Result, InlineExpandReason Reason);
+
+/// <summary>
 /// Qbar 搜索框里的**就地**别名展开：把「触发词 + 分隔符」换成片段正文。
 ///
 /// ## 为什么在 Qbar 里另做一条路
@@ -69,6 +140,9 @@ public static class SnippetInlineExpand
     ///
     /// @return null = 不该展开（没有分隔符也没在等分隔符 / 没有命中 / 结果与原文相同）；
     ///         否则给出换好的整段文本。
+    ///
+    /// ★ 2026-12-13：想同时拿到**"为什么"**（排查"面板里别名不展开"要的那一份证据），
+    /// 用 <see cref="TryApplyDetailed"/> —— 本方法就是它的**一行包装**，两者不可能给出不同结论。
     /// </summary>
     /// <param name="text">输入框里的完整文本。</param>
     /// <param name="snippets">全部片段（还没做前缀过滤，这里会做）。</param>
@@ -84,22 +158,58 @@ public static class SnippetInlineExpand
     public static InlineSnippetResult? TryApply(
         string? text, IEnumerable<Snippet>? snippets, HotstringOptions? opt,
         bool separatorPending = false)
+        => TryApplyDetailed(text, snippets, opt, separatorPending).Result;
+
+    /// <summary>
+    /// 与 <see cref="TryApply"/> **同一次判定**，但把"为什么"也交出来
+    /// （见 <see cref="InlineExpandReason"/>；`CLP_QBTEXT=1` 的 `原因=` 就是它的名字）。
+    ///
+    /// 为什么不是让调用方自己看返回值猜原因：`null` 有**八种**来法，
+    /// 而"猜"的那份代码长在 QbarWindow 里 —— 它看不见前缀表、看不见 `ExpandOnSpace`、
+    /// 也看不见 `ConsumedLength`，猜出来的原因必然是错的（前两轮日志里的 `命中=否`
+    /// 混着八种情况，就是这么来的）。
+    ///
+    /// 判定与手术一个字都没有另写：`TryApply` 已经改成这个方法的**一行包装**，
+    /// 两条 API 只可能给出同一个结论（`--selftest` 逐格钉住这一点）。
+    /// </summary>
+    /// <param name="text">输入框里的完整文本。</param>
+    /// <param name="snippets">全部片段（还没做前缀过滤，这里会做）。</param>
+    /// <param name="opt">别名全局设置；null 按默认值（= 空格展开、吞掉那个空格）。</param>
+    /// <param name="separatorPending">true = 分隔符还**没有**落进控件（见 <see cref="TryApply"/>）。</param>
+    public static InlineExpandAttempt TryApplyDetailed(
+        string? text, IEnumerable<Snippet>? snippets, HotstringOptions? opt,
+        bool separatorPending = false)
     {
-        if (string.IsNullOrEmpty(text) || snippets == null) return null;
+        if (string.IsNullOrEmpty(text))
+        {
+            return new InlineExpandAttempt(null, InlineExpandReason.EmptyInput);
+        }
+
+        if (snippets == null)
+        {
+            /* 配置没读出来 —— 语义上"也没有任何候选"，和空列表共用 `NoSnippets`。
+             * 真机上要分清是哪一种很容易：日志里那行的 `条目=-1` 就是"配置是 null"，
+             * `条目=0` 才是"用户一条都没配"。 */
+            return new InlineExpandAttempt(null, InlineExpandReason.NoSnippets);
+        }
 
         /* 优先按"分隔符已经在文本里"解释：那条路的语义最严格（真的是用户打的空格）。 */
         if (text!.Length >= 2 && IsSeparator(text[text.Length - 1]))
-            return TryMatch(text.Substring(0, text.Length - 1), text, snippets, opt);
+        {
+            return TryMatchDetailed(text.Substring(0, text.Length - 1), text, snippets, opt);
+        }
 
-        return separatorPending ? TryMatch(text, text, snippets, opt) : null;
+        return separatorPending
+            ? TryMatchDetailed(text, text, snippets, opt)
+            : new InlineExpandAttempt(null, InlineExpandReason.NoSeparator);
     }
 
     /// <summary>
-    /// 两条路共用的判定 + 字符串手术。
+    /// 两条路共用的判定 + 字符串手术（每个出口都带着自己的原因，见 <see cref="InlineExpandReason"/>）。
     /// </summary>
     /// <param name="probe">要交给匹配器的那段文本（已去掉分隔符）。</param>
     /// <param name="whole">控件里的完整文本（只用于"结果是否与原文相同"那一格）。</param>
-    private static InlineSnippetResult? TryMatch(
+    private static InlineExpandAttempt TryMatchDetailed(
         string probe, string whole, IEnumerable<Snippet> snippets, HotstringOptions? opt)
     {
         var options = opt ?? new HotstringOptions();
@@ -107,10 +217,16 @@ public static class SnippetInlineExpand
         /* 用户把「按空格展开」关掉了：**与引擎同一套语义**，这里也不展开。
          * 那条配置的意思是"空格不参与别名"，我们不该在 Qbar 里偷偷改写它 ——
          * 否则同一个用户在记事本里得到的行为和在面板里不一样，更难理解。 */
-        if (!options.ExpandOnSpace) return null;
+        if (!options.ExpandOnSpace)
+        {
+            return new InlineExpandAttempt(null, InlineExpandReason.ExpandOnSpaceOff);
+        }
 
         var all = snippets as IList<Snippet> ?? snippets.ToList();
-        if (all.Count == 0) return null;
+        if (all.Count == 0)
+        {
+            return new InlineExpandAttempt(null, InlineExpandReason.NoSnippets);
+        }
 
         /* 前缀过滤与引擎 `ObserveSnippet` 的 ② 逐字一致：前缀可以配好几个
          * （`;` `/` `、` 都行），不在前缀表里的条目连候选都不算。 */
@@ -118,7 +234,10 @@ public static class SnippetInlineExpand
         List<Snippet> list = prefixes.Count == 0
             ? all.ToList()
             : all.Where(x => SnippetMatcher.StartsWithAnyPrefix(x.Trigger, prefixes)).ToList();
-        if (list.Count == 0) return null;
+        if (list.Count == 0)
+        {
+            return new InlineExpandAttempt(null, InlineExpandReason.PrefixFilteredOut);
+        }
 
         /* 只把最后 64 个字符交给匹配器（和引擎的缓冲窗口同一个上限）：
          * 搜索框里可能有上万字，整段折一遍纯属浪费。 */
@@ -134,7 +253,10 @@ public static class SnippetInlineExpand
          * 面板里展开出来的内容要先回车粘贴，才会落到目标程序；而**粘贴不经过片段判定**。
          * 用户真的想按程序区分，依然由引擎那条链在目标程序里负责。 */
         SnippetMatch? hit = SnippetMatcher.MatchSpan(list, tail, null);
-        if (hit == null) return null;
+        if (hit == null)
+        {
+            return new InlineExpandAttempt(null, InlineExpandReason.NoMatch);
+        }
 
         Snippet snippet = hit.Value.Snippet;
         string trigger = snippet.Trigger ?? "";
@@ -144,7 +266,10 @@ public static class SnippetInlineExpand
          * 直接用下标切片就是对的，不需要像引擎那样去猜"输入法有没有把字母
          * 留在组字串里"（组字串根本没进过这里：TextChanged 只在文字落进控件之后才发）。 */
         int consumed = hit.Value.ConsumedLength;
-        if (consumed <= 0 || consumed > probe.Length) return null;
+        if (consumed <= 0 || consumed > probe.Length)
+        {
+            return new InlineExpandAttempt(null, InlineExpandReason.BadConsumed);
+        }
 
         int start = probe.Length - consumed;
         string replacement = snippet.Text ?? "";
@@ -164,8 +289,13 @@ public static class SnippetInlineExpand
          *
          * **注意**：正文为空（`Text = ""`）是**正常展开**，不是这一格 ——
          * 它的语义是"把这个触发词删掉"，和引擎那条链一致（那里也是发 0 个字符）。 */
-        if (string.Equals(expanded, whole, StringComparison.Ordinal)) return null;
+        if (string.Equals(expanded, whole, StringComparison.Ordinal))
+        {
+            return new InlineExpandAttempt(null, InlineExpandReason.SameText);
+        }
 
-        return new InlineSnippetResult(expanded, snippet, trigger, consumed);
+        return new InlineExpandAttempt(
+            new InlineSnippetResult(expanded, snippet, trigger, consumed),
+            InlineExpandReason.Ok);
     }
 }

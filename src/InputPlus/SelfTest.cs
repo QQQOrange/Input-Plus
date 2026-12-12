@@ -687,6 +687,8 @@ public static partial class SelfTest
         T(nameof(TestQbarSnippetImeSeparator), TestQbarSnippetImeSeparator);
         /* 2026-12-12：提交那一刻的四格判据 + "文本落定后补判"（全角触发符 + 输入法真正的病灶）。 */
         T(nameof(TestQbarSnippetComposition), TestQbarSnippetComposition);
+        /* 2026-12-13：展开的**原因码**（`CLP_QBTEXT=1` 的 `原因=`）—— 只钉可观测性，不钉规则。 */
+        T(nameof(TestQbarSnippetExpandReason), TestQbarSnippetExpandReason);
         /* 2026-12-11：钩子在宿主进程时，闸门要靠 SNIPSCOPE 命令递过去（真正的根因）。 */
         T(nameof(TestQbarSnippetHostScopeBridge), TestQbarSnippetHostScopeBridge);
 
