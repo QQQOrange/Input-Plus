@@ -1346,15 +1346,19 @@ public partial class MacrosView : UserControl
     }
 
     /// <summary>
-    /// 「当前功能不在这个分类里」那行提示的文案。
+    /// 「当前功能不在下拉里」那行提示的文案。
     ///
     /// 拿动作自己的标题（不是 Id）：用户认的是「贴左半屏」，不是 <c>winSnapLeft</c>。
     /// 目录里查不到（被删掉的脚本等）才退回 Id。
     ///
+    /// 说的是"列表"而不是"分类"（v1.9.26）：把动作筛掉的可能是分类，也可能是上面那个
+    /// 搜索词，还可能是它已经被标成 <c>Hidden</c>。写死"分类"会在后两种情况下说错原因 ——
+    /// 用户看着搜索框里的词、读着"不在这个分类里"，只会更糊涂。
+    ///
     /// 静态是为了让自检能验占位符与回退，不用真宿主。
     /// </summary>
     internal static string StepNoticeText(string? actionId)
-        => Loc.F("当前功能「{0}」不在这个分类里；重新选一个才会替换它",
+        => Loc.F("当前功能「{0}」不在这个列表里；重新选一个才会替换它",
             ActionCatalog.TitleOf(actionId) ?? (actionId ?? ""));
 
     /// <summary>

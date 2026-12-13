@@ -469,7 +469,7 @@ public static partial class SelfTest
         // ---- 「当前功能不在这一分类里」的文案 ----
         string noticeText = UI.Views.MacrosView.StepNoticeText("winSnapLeft");
         Check("提示文案：占位符被替换掉了", !noticeText.Contains("{0}"), noticeText);
-        Check("提示文案：不是空话", noticeText.Length > Loc.T("当前功能「{0}」不在这个分类里；重新选一个才会替换它").Length / 2,
+        Check("提示文案：不是空话", noticeText.Length > Loc.T("当前功能「{0}」不在这个列表里；重新选一个才会替换它").Length / 2,
             noticeText);
         Check("提示文案：目录里没有的动作退回 Id（不显示空白）",
             UI.Views.MacrosView.StepNoticeText("不存在的动作").Contains("不存在的动作"),
