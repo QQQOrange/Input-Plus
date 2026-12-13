@@ -164,6 +164,88 @@ public static partial class SelfTest
             $"{oneDouble.EstimatedMs} vs {oneClick.EstimatedMs}");
     }
 
+    /// <summary>
+    /// 手填坐标：解析边界，以及"值没变就绝不许改写记录几何"。
+    ///
+    /// 后半条是这一步真正的坑。编辑框失焦会提交一次，如果那次提交照写不误，
+    /// 就会把这一步**原本的记录几何**换成当前桌面 —— 换过分辨率的老点本该
+    /// "按比例搬过去"，被换成当前几何之后就变成"照原数字落"，落点直接偏掉。
+    /// 而失焦提交最常发生的地方恰恰是"用户点开了另一步"，他根本没想改任何坐标。
+    /// </summary>
+    private static void TestMacroPointManual()
+    {
+        Section("鼠标位置：手填坐标");
+
+        Check("手填：整数能读出来", MacroPoint.TryParseManual("1234", out int v1) && v1 == 1234);
+        Check("手填：两侧空格被吃掉", MacroPoint.TryParseManual("  -1920 ", out int v2) && v2 == -1920);
+        Check("手填：带正号也能读", MacroPoint.TryParseManual("+88", out int v3) && v3 == 88);
+        Check("手填：空串算没填", !MacroPoint.TryParseManual("", out _));
+        Check("手填：纯空格算没填", !MacroPoint.TryParseManual("   ", out _));
+        Check("手填：只有一个负号算没填", !MacroPoint.TryParseManual("-", out _));
+        Check("手填：带小数点算没填", !MacroPoint.TryParseManual("12.5", out _));
+        Check("手填：千位分隔符算没填", !MacroPoint.TryParseManual("1,234", out _));
+        Check("手填：字母算没填", !MacroPoint.TryParseManual("abc", out _));
+        Check("手填：null 算没填", !MacroPoint.TryParseManual(null, out _));
+
+        Check("手填：超大值被钳到上限",
+            MacroPoint.TryParseManual("999999999", out int big) && big == MacroPoint.MaxManualCoordinate,
+            big.ToString());
+        Check("手填：超小值被钳到下限",
+            MacroPoint.TryParseManual("-999999999", out int tiny) && tiny == MacroPoint.MinManualCoordinate,
+            tiny.ToString());
+
+        // ---- 写入语义 ----
+        var recorded = new ScreenGeometry(0, 0, 3840, 2160);   // 记录时是 4K
+        var now = new ScreenGeometry(0, 0, 1920, 1080);        // 现在是 1080p
+        var step = new MacroStep { Kind = MacroPoint.KindClick, PointAction = "left" };
+        MacroPoint.Record(step, 100, 200, recorded);
+
+        Check("手填：原样重填不动记录几何（4K 的记录还在）",
+            MacroPoint.ApplyManual(step, "100", "200", now) &&
+            step.ScreenW == 3840 && step.ScreenH == 2160,
+            $"{step.ScreenW}x{step.ScreenH}");
+
+        Check("手填：真改了数字就按当前桌面记账",
+            MacroPoint.ApplyManual(step, "640", "360", now) &&
+            step.X == 640 && step.Y == 360 &&
+            step.ScreenW == 1920 && step.ScreenH == 1080,
+            $"({step.X}, {step.Y}) @ {step.ScreenW}x{step.ScreenH}");
+
+        // 有一格读不出：一个字都不许改（敲了一半时点不该先跳到 (新X, 旧Y)）
+        var half = new MacroStep { Kind = MacroPoint.KindClick };
+        MacroPoint.Record(half, 10, 20, recorded);
+        Check("手填：一格不合法就整体不动",
+            !MacroPoint.ApplyManual(half, "77", "", now) && half.X == 10 && half.Y == 20,
+            $"({half.X}, {half.Y})");
+
+        Check("手填：负数照填（副屏在主屏左边）",
+            MacroPoint.ApplyManual(half, "-1920", "300", now) && half.X == -1920 && half.Y == 300,
+            $"({half.X}, {half.Y})");
+
+        // ---- 界面：两格必须是真能输入的，不能被 IsReadOnly / IsEnabled 关掉 ----
+        try
+        {
+            var view = new UI.Views.MacrosView();
+            var xBox = view.FindName("PointXBox") as System.Windows.Controls.TextBox;
+            var yBox = view.FindName("PointYBox") as System.Windows.Controls.TextBox;
+
+            Check("鼠标位置界面：有 X 输入框", xBox != null);
+            Check("鼠标位置界面：有 Y 输入框", yBox != null);
+            Check("鼠标位置界面：两格都能手输（非只读、已启用）",
+                xBox is { IsReadOnly: false, IsEnabled: true } &&
+                yBox is { IsReadOnly: false, IsEnabled: true },
+                $"X={xBox?.IsReadOnly}/{xBox?.IsEnabled} Y={yBox?.IsReadOnly}/{yBox?.IsEnabled}");
+
+            var panel = view.FindName("PointEditPanel") as System.Windows.FrameworkElement;
+            Check("鼠标位置界面：坐标面板默认收起",
+                panel == null || panel.Visibility == System.Windows.Visibility.Collapsed);
+        }
+        catch (Exception ex)
+        {
+            Check("鼠标位置界面能构建", false, ex.Message);
+        }
+    }
+
     private static void TestMacroPointPlayback()
     {
         Section("鼠标位置：取点窗口");

@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -922,7 +923,7 @@ public partial class MacrosView : UserControl
 
             case MacroPoint.KindClick:
             case MacroPoint.KindMove:
-                PointCoordText.Text = $"({step.X}, {step.Y})";
+                BindPointCoord(step);
                 EnsurePointActions();
                 int actionIndex = Array.IndexOf(MacroPoint.Actions, step.PointAction);
                 PointActionBox.SelectedIndex = actionIndex >= 0 ? actionIndex : 0;
@@ -1429,6 +1430,58 @@ public partial class MacrosView : UserControl
     }
 
     private bool _pointActionsBuilt;
+
+    /// <summary>把步骤里的坐标回填到两个输入框（只碰这两格，不重建整个编辑区）。</summary>
+    private void BindPointCoord(MacroStep step)
+    {
+        /* 只在值真的不一样时赋文本：赋值本身不触发 TextChanged，
+         * 但会把光标推到末尾 —— 用户点进 X 框改一个数字、按回车，光标不该先跳走。 */
+        string x = step.X.ToString(CultureInfo.InvariantCulture);
+        string y = step.Y.ToString(CultureInfo.InvariantCulture);
+        if (PointXBox.Text != x) PointXBox.Text = x;
+        if (PointYBox.Text != y) PointYBox.Text = y;
+    }
+
+    /// <summary>坐标框里按回车：当场生效，不用先点别处。</summary>
+    private void OnPointCoordKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        CommitPointCoord();
+    }
+
+    /// <summary>
+    /// 坐标框失焦也算一次提交：输完直接切到别的步骤、或去点「重新取点」，不该把刚敲的数字丢掉。
+    /// </summary>
+    private void OnPointCoordCommit(object sender, RoutedEventArgs e) => CommitPointCoord();
+
+    /// <summary>
+    /// 手填坐标写回步骤。
+    ///
+    /// 三种结果：
+    ///   · 两格都能读成整数 → 写入，并把手填按**当前**桌面尺寸记账（<see cref="MacroPoint.ApplyManual"/>）；
+    ///   · 有一格读不出（空 / 只有负号 / 带小数点）→ 一个字都不改，只把两格恢复成步骤里的真值；
+    ///   · 值没变 → 只归一显示，不存盘、不重建列表（每次切换步骤都会走这里，白重建一遍很吵）。
+    /// </summary>
+    private void CommitPointCoord()
+    {
+        var step = SelectedStepOrNull();
+        if (step == null || step.Kind is not (MacroPoint.KindClick or MacroPoint.KindMove)) return;
+
+        int oldX = step.X, oldY = step.Y;
+        if (!MacroPoint.ApplyManual(step, PointXBox.Text, PointYBox.Text, MacroPoint.Current()))
+        {
+            BindPointCoord(step);
+            return;
+        }
+
+        BindPointCoord(step);                       // 归一显示：去空格、去前导零、超范围钳位后的值
+        if (step.X == oldX && step.Y == oldY) return;
+
+        _host?.SaveSettings();
+        RefreshSteps(keepSelection: true);
+        StatusText.Text = Loc.F("坐标已改为 ({0}, {1})", step.X, step.Y);
+    }
 
     /// <summary>动作下拉只建一次：四条固定的动作，重建没有意义。</summary>
     private void EnsurePointActions()

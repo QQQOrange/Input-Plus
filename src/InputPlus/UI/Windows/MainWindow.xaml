@@ -131,21 +131,24 @@
                                        Style="{StaticResource Text.Body}" />
                         </StackPanel>
                     </ListBoxItem>
-                    <ListBoxItem Tag="clipboard">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="&#xE77F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                       FontSize="15" VerticalAlignment="Center"
-                                       Foreground="{DynamicResource Brush.TextSecondary}" />
-                            <TextBlock Text="{loc:T '剪贴板'}" Margin="11,0,0,0" VerticalAlignment="Center"
-                                       Style="{StaticResource Text.Body}" />
-                        </StackPanel>
-                    </ListBoxItem>
+                    <!-- 「宏工作流」紧跟「别名替换」：两者都是"一次配置、反复触发"的内容，
+                         中间隔着「剪贴板」时用户总要往下多找一行（剪贴板是随手翻的东西，
+                         放它后面更顺手）。 -->
                     <ListBoxItem Tag="macros">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE945;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                        FontSize="15" VerticalAlignment="Center"
                                        Foreground="{DynamicResource Brush.TextSecondary}" />
                             <TextBlock Text="{loc:T '宏工作流'}" Margin="11,0,0,0" VerticalAlignment="Center"
+                                       Style="{StaticResource Text.Body}" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem Tag="clipboard">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE77F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                       FontSize="15" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Brush.TextSecondary}" />
+                            <TextBlock Text="{loc:T '剪贴板'}" Margin="11,0,0,0" VerticalAlignment="Center"
                                        Style="{StaticResource Text.Body}" />
                         </StackPanel>
                     </ListBoxItem>

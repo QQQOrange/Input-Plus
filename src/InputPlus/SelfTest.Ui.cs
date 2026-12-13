@@ -1241,6 +1241,19 @@ public static partial class SelfTest
         Check("导航顺序表是 15 项（与侧栏一致）", order.Length == 15,
             $"{order.Length} 项");
 
+        /* ---- 相对顺序：v1.9.22 把「宏工作流」挪到「别名替换」后面、「剪贴板」前面 ----
+         * 表一旦和 XAML 不同序，点上标亮的是别的页（v4.5.10 就是这个症状），
+         * 所以这里钉的是"谁在谁前面"，不是绝对下标。 */
+        int iHot = Array.IndexOf(order, "hotstrings");
+        int iMacro = Array.IndexOf(order, "macros");
+        int iClip = Array.IndexOf(order, "clipboard");
+        Check("导航顺序表：「宏工作流」在「别名替换」后面", iHot >= 0 && iHot < iMacro,
+            $"别名替换={iHot}，宏工作流={iMacro}");
+        Check("导航顺序表：「宏工作流」在「剪贴板」前面", iMacro < iClip,
+            $"宏工作流={iMacro}，剪贴板={iClip}");
+        Check("导航顺序表：「宏工作流」紧跟「别名替换」（中间不留页）", iMacro == iHot + 1,
+            $"别名替换={iHot}，宏工作流={iMacro}");
+
         /* 托盘提示必须写明能双击 —— 托盘图标本身没有任何可见提示，
          * 不写出来用户根本不知道有这个操作。
          * 另外 NotifyIcon.Text 有 63 字符上限，超了会直接抛异常。 */

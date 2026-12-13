@@ -197,11 +197,14 @@ public partial class MainWindow : Window
     /// v4.5.10 就吃过一次亏：删掉「翻译」页时只改了 XAML、没改这里的映射，
     /// 结果点「宏」高亮跑到「触发键与层」、点「关于」拿到越界下标。
     /// 现在索引统一由这张表算出来，不再散落在一个 switch 里。
+    ///
+    /// v1.9.22：「宏工作流」从「剪贴板」后面挪到了「别名替换」后面（用户要求）。
+    /// 两处都要改 —— 只改 XAML 的话，页面还没建出来时的兜底下标会整体后移一位。
     /// </summary>
     internal static readonly string[] NavOrderForTest =
     {
         "guide", "keys", "layers", "qbar", "gestures", "scroll", "holddrag",
-        "hotstrings", "clipboard", "macros", "backup", "settings", "test", "help", "about",
+        "hotstrings", "macros", "clipboard", "backup", "settings", "test", "help", "about",
     };
 
     /// <summary>页面名 → 侧栏下标；未知页面退回第一项（和原来 switch 的 _ => 0 一致）。</summary>

@@ -3,6 +3,26 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:loc="clr-namespace:InputPlus.UI.Markup;assembly=InputPlus.Localization"
              FontFamily="{DynamicResource Font.Ui}">
+
+    <!--
+        插入区专用样式：19 颗按钮挤成一排时代码里每颗都写一遍 Padding/Margin，
+        改一次间距要改 19 处，而且很容易漏掉一两颗导致行高参差。
+    -->
+    <UserControl.Resources>
+        <Style x:Key="InsertGroupCaption" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextTertiary}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Margin" Value="0,7,8,0" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style x:Key="InsertButton" TargetType="Button" BasedOn="{StaticResource Button.Base}">
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="Margin" Value="0,0,6,4" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="MinHeight" Value="26" />
+        </Style>
+    </UserControl.Resources>
     <!--
         版面取舍：宏列表只是"选一个"，录制与步骤编辑才是主要工作，
         所以列表固定 300，剩下的全部给右侧 —— 之前列表吃掉大半屏幕、
@@ -481,16 +501,34 @@
                                 <!-- 鼠标位置（按一下 / 只移过去） -->
                                 <StackPanel x:Name="PointEditPanel" Visibility="Collapsed">
                                     <WrapPanel>
-                                        <!-- 坐标是只读的：能改的只有"重新取点"，
-                                             手填一个数字没有任何意义，用户想要的是屏幕上那个点 -->
-                                        <TextBlock x:Name="PointCoordText" VerticalAlignment="Center"
-                                                   Style="{StaticResource Text.Mono}" FontSize="12" />
+                                        <!-- 坐标可手填：取点窗口解决"我知道那个点在哪"，
+                                             手填解决"我知道那个点的数字"（从别的工具 / 设计稿上抄下来）。
+                                             回车或点到别处才写回 —— 逐字符写回会在打字途中把光标从框里抢走。 -->
+                                        <TextBlock Text="X" VerticalAlignment="Center" Margin="0,0,4,0"
+                                                   Style="{StaticResource Text.Secondary}" />
+                                        <TextBox x:Name="PointXBox" Width="72" MinHeight="30"
+                                                 Style="{StaticResource TextBox.Base}"
+                                                 VerticalContentAlignment="Center"
+                                                 KeyDown="OnPointCoordKeyDown"
+                                                 LostFocus="OnPointCoordCommit"
+                                                 ToolTip="{loc:T '屏幕横坐标，可以手填。负数 = 主屏左边的副屏'}" />
+                                        <TextBlock Text="Y" VerticalAlignment="Center" Margin="10,0,4,0"
+                                                   Style="{StaticResource Text.Secondary}" />
+                                        <TextBox x:Name="PointYBox" Width="72" MinHeight="30"
+                                                 Style="{StaticResource TextBox.Base}"
+                                                 VerticalContentAlignment="Center"
+                                                 KeyDown="OnPointCoordKeyDown"
+                                                 LostFocus="OnPointCoordCommit"
+                                                 ToolTip="{loc:T '屏幕纵坐标，可以手填'}" />
                                         <Button Content="{loc:T '重新取点'}" Style="{StaticResource Button.Base}"
                                                 Padding="12,5" Margin="10,0,0,0" Click="OnRepickPoint" />
                                         <ComboBox x:Name="PointActionBox" Width="130" Margin="10,0,0,0"
                                                   Style="{StaticResource ComboBox.Base}"
                                                   SelectionChanged="OnPointActionChanged" />
                                     </WrapPanel>
+                                    <TextBlock Style="{StaticResource Text.Tertiary}" FontSize="11"
+                                               Margin="0,6,0,0" TextWrapping="Wrap"
+                                               Text="{loc:T '手填的坐标按当前桌面尺寸记录：以后改了分辨率或插拔副屏，播放时仍按比例落到同一处。'}" />
                                     <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                                         <TextBlock Text="{loc:T '备注'}" VerticalAlignment="Center"
                                                    Style="{StaticResource Text.Secondary}" />
@@ -544,7 +582,7 @@
                             </StackPanel>
                         </Border>
 
-                        <Grid Margin="0,10,0,6">
+                        <Grid Margin="0,10,0,4">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
@@ -556,46 +594,83 @@
                                        Text="{loc:T '点一行选中它，插入会插到它后面'}" />
                         </Grid>
 
-                        <WrapPanel>
-                            <Button Content="{loc:T '延迟(毫秒)'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertDelay" />
-                            <Button Content="{loc:T '随机延迟'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertRandom" />
-                            <Button Content="{loc:T '文本'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertText" />
-                            <Button Content="{loc:T '按键 按下'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertKeyDown" />
-                            <Button Content="{loc:T '按键 抬起'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertKeyUp" />
-                            <Button Content="{loc:T '如果'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertIf" />
-                            <Button Content="{loc:T '否则'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertElse" />
-                            <Button Content="{loc:T '结束如果'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertEndIf" />
-                            <Button Content="{loc:T '循环'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertLoop" />
-                            <Button Content="{loc:T '结束循环'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertEndLoop" />
-                            <Button Content="{loc:T '等待条件'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertWaitFor" />
-                            <Button Content="{loc:T '重试'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertRetry" />
-                            <Button Content="{loc:T '结束重试'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertEndRetry" />
-                            <Button Content="{loc:T '执行动作'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertAction" />
-                            <Button Content="{loc:T '设置变量'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertVar" />
-                            <Button Content="{loc:T '插入鼠标位置'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertPointClick" />
-                            <Button Content="{loc:T '插入移动步骤'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertPointMove" />
-                            <Button Content="{loc:T '插入取值'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertCapture" />
-                            <Button Content="{loc:T '插入子工作流'}" Style="{StaticResource Button.Base}" Padding="11,5"
-                                    Margin="0,0,8,6" Click="OnInsertCall" />
-                        </WrapPanel>
+                        <!-- 插入区：19 颗按钮按"要干什么"分四组。
+                             原来是一整排，眼睛要扫完 19 个才知道有没有「否则」；
+                             分组后每组一行标题，找"流程控制"只在这一组里找。 -->
+                        <Grid x:Name="InsertGroups">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="68" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <!-- 1. 基本输入：录不到的手工补 -->
+                            <TextBlock Grid.Row="0" Grid.Column="0" Style="{StaticResource InsertGroupCaption}"
+                                       Text="{loc:T '基本输入'}" />
+                            <WrapPanel x:Name="InsertBasicPanel" Grid.Row="0" Grid.Column="1">
+                                <Button Content="{loc:T '延迟(毫秒)'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertDelay" />
+                                <Button Content="{loc:T '随机延迟'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertRandom" />
+                                <Button Content="{loc:T '文本'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertText" />
+                                <Button Content="{loc:T '按键 按下'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertKeyDown" />
+                                <Button Content="{loc:T '按键 抬起'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertKeyUp" />
+                            </WrapPanel>
+
+                            <!-- 2. 流程控制：成对出现的块，紧挨着排，结束标记就不会找错 -->
+                            <TextBlock Grid.Row="1" Grid.Column="0" Style="{StaticResource InsertGroupCaption}"
+                                       Text="{loc:T '流程控制'}" />
+                            <WrapPanel x:Name="InsertFlowPanel" Grid.Row="1" Grid.Column="1">
+                                <Button Content="{loc:T '如果'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertIf" />
+                                <Button Content="{loc:T '否则'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertElse" />
+                                <Button Content="{loc:T '结束如果'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertEndIf" />
+                                <Button Content="{loc:T '循环'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertLoop" />
+                                <Button Content="{loc:T '结束循环'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertEndLoop" />
+                                <Button Content="{loc:T '等待条件'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertWaitFor" />
+                                <Button Content="{loc:T '重试'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertRetry" />
+                                <Button Content="{loc:T '结束重试'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertEndRetry" />
+                            </WrapPanel>
+
+                            <!-- 3. 动作与数据：动画、取数据、调别人的工作流 -->
+                            <TextBlock Grid.Row="2" Grid.Column="0" Style="{StaticResource InsertGroupCaption}"
+                                       Text="{loc:T '动作与数据'}" />
+                            <WrapPanel x:Name="InsertDataPanel" Grid.Row="2" Grid.Column="1">
+                                <Button Content="{loc:T '执行动作'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertAction" />
+                                <Button Content="{loc:T '设置变量'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertVar" />
+                                <Button Content="{loc:T '插入取值'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertCapture" />
+                                <Button Content="{loc:T '插入子工作流'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertCall" />
+                            </WrapPanel>
+
+                            <!-- 4. 鼠标定位：这两个都要弹取点窗口，放一起免得点错 -->
+                            <TextBlock Grid.Row="3" Grid.Column="0" Style="{StaticResource InsertGroupCaption}"
+                                       Text="{loc:T '鼠标定位'}" />
+                            <WrapPanel x:Name="InsertMousePanel" Grid.Row="3" Grid.Column="1">
+                                <Button Content="{loc:T '插入鼠标位置'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertPointClick" />
+                                <Button Content="{loc:T '插入移动步骤'}" Style="{StaticResource InsertButton}"
+                                        Click="OnInsertPointMove" />
+                            </WrapPanel>
+                        </Grid>
                     </StackPanel>
                 </Grid>
             </Border>

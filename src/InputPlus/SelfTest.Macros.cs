@@ -1474,6 +1474,66 @@ public static partial class SelfTest
     }
 
     /// <summary>
+    /// 插入区分组（v1.9.22）。
+    ///
+    /// 19 颗按钮从一整排改成四组，最容易坏的地方不是布局，而是**搬家时漏掉一颗**：
+    /// 按钮还在 XAML 里、还能编译通过，可它被放错了组或者干脆没放进去，
+    /// 用户就再也插不进那个步骤。所以按组逐个数一遍，再把总数对回 19。
+    ///
+    /// 只数不点：这些按钮的 Click 里好几个会弹窗（文本框、键捕获、取点窗口），
+    /// 自检里真去点会把整条跑道挂在模态窗口上。真正保证"点了有反应"的是
+    /// XAML 里的 Click="..." —— 方法名写错时编译就过不去。
+    /// </summary>
+    private static void TestMacroInsertGroups()
+    {
+        var view = new UI.Views.MacrosView();
+
+        var groups = new (string Panel, int Count, string Label)[]
+        {
+            ("InsertBasicPanel", 5, "基本输入"),
+            ("InsertFlowPanel", 8, "流程控制"),
+            ("InsertDataPanel", 4, "动作与数据"),
+            ("InsertMousePanel", 2, "鼠标定位"),
+        };
+
+        int total = 0;
+        foreach (var (panelName, want, label) in groups)
+        {
+            var panel = view.FindName(panelName) as System.Windows.Controls.Panel;
+            var buttons = panel == null
+                ? new List<System.Windows.Controls.Button>()
+                : panel.Children.OfType<System.Windows.Controls.Button>().ToList();
+
+            total += buttons.Count;
+            Check($"插入区：「{label}」组有 {want} 颗按钮", buttons.Count == want, $"{buttons.Count} 颗");
+            Check($"插入区：「{label}」组的按钮都带文字",
+                buttons.Count > 0 && buttons.All(b => (b.Content as string)?.Length > 0),
+                string.Join("/", buttons.Select(b => b.Content as string ?? "<空>")));
+        }
+
+        CheckEqual("插入区：四组加起来还是 19 颗（一颗都没漏）", total, 19);
+        Check("插入区：还留着「插入会插到它后面」的位置提示", view.FindName("InsertHint") != null);
+
+        /* ---- 高度预算：分组不许把步骤列表挤没 ----
+         *
+         * 真实右栏宽 = 1240（窗口）− 228（侧栏）− 44（页面边距）− 314（宏列表）− 32（卡片内边距）
+         * ≈ 604。19 颗按钮平铺时占 4 行；分组后多了 4 个组标题，行数会涨到 5 行左右 ——
+         * 这就是"还能接受"的上限，再高一点，窗口拉到最小高度时步骤列表就只剩一条缝。 */
+        if (view.FindName("InsertGroups") is System.Windows.FrameworkElement insertGrid)
+        {
+            insertGrid.Measure(new System.Windows.Size(604, double.PositiveInfinity));
+            double height = insertGrid.DesiredSize.Height;
+            Log.AppendLine($"[观测] 插入区分组后总高 {height:F1}px（604px 宽）");
+            Check("插入区：分组后总高 ≤ 200px（步骤列表还有地方）", height <= 200, $"{height:F1}px");
+            Check("插入区：分组后总高 ≥ 120px（四组标题都在，没有被折叠）", height >= 120, $"{height:F1}px");
+        }
+        else
+        {
+            Check("插入区：有分组容器", false);
+        }
+    }
+
+    /// <summary>
     /// 工作流步骤：取值（capture）与调用子宏（call），以及它们带出来的条件类型。
     ///
     /// 为什么几乎全部走脚本化：

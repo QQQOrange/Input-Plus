@@ -5610,5 +5610,13 @@
   "当前日期时间": "Current date and time",
   "取值 {0} → {1}": "Capture {0} → {1}",
   "调用 {0}": "Call {0}",
-  "调用工作流（未选择）": "Call workflow (not selected)"
+  "调用工作流（未选择）": "Call workflow (not selected)",
+  "屏幕横坐标，可以手填。负数 = 主屏左边的副屏": "Screen X, editable. A negative value is a monitor left of the main one",
+  "屏幕纵坐标，可以手填": "Screen Y, editable",
+  "手填的坐标按当前桌面尺寸记录：以后改了分辨率或插拔副屏，播放时仍按比例落到同一处。": "Typed coordinates are stored against the current desktop size, so after a resolution change or a monitor swap the click still lands in the same relative spot.",
+  "坐标已改为 ({0}, {1})": "Coordinates set to ({0}, {1})",
+  "基本输入": "Basic input",
+  "流程控制": "Flow control",
+  "动作与数据": "Actions & data",
+  "鼠标定位": "Mouse position"
 }

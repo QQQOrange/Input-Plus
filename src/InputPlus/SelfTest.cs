@@ -677,6 +677,7 @@ public static partial class SelfTest
 
         Section("鼠标位置的坐标换算");
         T(nameof(TestMacroPointMath), TestMacroPointMath);
+        T(nameof(TestMacroPointManual), TestMacroPointManual);
         T(nameof(TestMacroPointPlayback), TestMacroPointPlayback);
 
 
@@ -836,6 +837,7 @@ public static partial class SelfTest
         Section("宏与速查表展示");
         T(nameof(TestMacroDisplayProps), TestMacroDisplayProps);
         T(nameof(TestMacroVarUi), TestMacroVarUi);
+        T(nameof(TestMacroInsertGroups), TestMacroInsertGroups);
         T(nameof(TestHelpCoversAllLayers), TestHelpCoversAllLayers);
 
         Section("宏绑定与 keepKey");

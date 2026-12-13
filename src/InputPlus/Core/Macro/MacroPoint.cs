@@ -1,3 +1,4 @@
+using System.Globalization;
 using InputPlus.Core.Interop;
 using InputPlus.Core.Localization;
 using InputPlus.Core.Settings;
@@ -155,6 +156,61 @@ public static class MacroPoint
         step.ScreenY = g.Y;
         step.ScreenW = g.W;
         step.ScreenH = g.H;
+    }
+
+    /* ---- 手填坐标 ----
+     *
+     * 取点窗口解决"找得到那个点"，手填解决"我知道那个点的数字"（例如从别的工具、
+     * 从设计稿、从日志里抄一个坐标）。两者写的是同一组字段，所以手填也必须走
+     * <see cref="Record"/> —— 只改 X/Y 却留着旧的记录几何，播放时会拿**旧分辨率**
+     * 去换算，用户填的数字就会在那台机器上被"等比搬走"。
+     */
+
+    /// <summary>手填允许的范围：远大于任何真实桌面，只用来挡住把字段敲成天文数字。</summary>
+    public const int MinManualCoordinate = -1_000_000;
+    public const int MaxManualCoordinate = 1_000_000;
+
+    /// <summary>
+    /// 解析一格手填坐标。空串 / 只有正负号 / 带小数点一律算没填（返回 false），
+    /// 调用方据此保留旧值 —— 用户敲了一半时不该让点先跳到 (新X, 旧Y)。
+    /// </summary>
+    public static bool TryParseManual(string? text, out int value)
+    {
+        value = 0;
+        if (text == null) return false;
+
+        /* 不用 int.TryParse(text, out ...) 的宽松重载：那个会接受千位分隔符和
+         * 全角数字（"1,234"、"１２３"），填进去看着对、实际位置全错。 */
+        string t = text.Trim();
+        if (t.Length == 0) return false;
+        if (!int.TryParse(t, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int v))
+            return false;
+
+        value = Math.Clamp(v, MinManualCoordinate, MaxManualCoordinate);
+        return true;
+    }
+
+    /// <summary>
+    /// 把编辑框里两格文字应用到步骤上。
+    ///
+    /// 返回 true = 两格都解析成功（步骤已按需写入）；false = 有一格不合法，步骤一个字没动。
+    /// 无论哪种，调用方都要重新回填控件，把 "007" / " 12 " 这类写法归一成数字。
+    ///
+    /// <para><b>值没变就什么都不写</b></para>
+    ///
+    /// 编完坐标点开另一步时，两个框会失焦触发一次提交 —— 那次提交如果照写不误，
+    /// 会把这一步**原本的记录几何**换成当前桌面。换了分辨率之后，老点正是靠那个
+    /// 几何按比例搬位置的；被换成当前几何，等于把"按比例搬"改成"照原数字落"，
+    /// 点就偏了。所以坐标没变时绝不调用 <see cref="Record"/>。
+    /// </summary>
+    public static bool ApplyManual(MacroStep step, string? xText, string? yText, ScreenGeometry now)
+    {
+        if (!TryParseManual(xText, out int x)) return false;
+        if (!TryParseManual(yText, out int y)) return false;
+        if (x == step.X && y == step.Y) return true;
+
+        Record(step, x, y, now);
+        return true;
     }
 
     /// <summary>动作 id → 要按的鼠标键（虚拟键码）。双击用左键，按两下由播放器负责。</summary>
