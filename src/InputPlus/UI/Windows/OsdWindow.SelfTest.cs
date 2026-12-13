@@ -82,6 +82,20 @@ public partial class OsdWindow
     /// <summary>仅供自检：band 路径为重画图标贴过几次位图。</summary>
     internal int IconRepaintsForTest { get; private set; }
 
+    /// <summary>
+    /// 仅供自检/出图：算一次横条的窗口矩形（物理像素）与实际缩放。
+    /// 出图时要按这个矩形去屏幕拷贝 —— band 16 路径的横条不在 WPF 窗口里，
+    /// 按窗口句柄取位置会拿到 (0,0)。
+    /// </summary>
+    internal bool TryComputeRectForTest(out OsdRect rect, out double scale) =>
+        TryComputeRect(out rect, out scale);
+
+    /// <summary>仅供自检：本次显示用的磨砂底（null = 抓屏失败，走实心色兜底）。</summary>
+    internal ImageSource? BackdropForTest => _backdrop;
+
+    /// <summary>仅供自检：位图缓存里的背景代次（背景换了它必须变）。</summary>
+    internal int BackdropEpochForTest => _backdropEpoch;
+
     /// <summary>仅供自检：补间定时器是否还在跑。</summary>
     internal bool IconTimerRunningForTest => _iconTimer != null;
 

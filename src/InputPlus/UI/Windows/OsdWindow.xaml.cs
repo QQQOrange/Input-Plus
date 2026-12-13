@@ -197,7 +197,21 @@ public partial class OsdWindow : Window
     /// <summary>新路径的渲染源：不挂在任何窗口上的卡片实例。</summary>
     private OsdCard? _offscreen;
     private RenderTargetBitmap? _cachedBitmap;
-    private (int Percent, double Icon, bool Light, double Scale) _cacheKey = (-1, -1, false, 0);
+
+    /// <summary>
+    /// 位图缓存键的最后一位是**背景代次**：磨砂底换了（重新抓屏 / 明暗切换）
+    /// 就必须重渲，否则换了背景还吐同一张旧位图。
+    /// </summary>
+    private (int Percent, double Icon, bool Light, double Scale, int Backdrop) _cacheKey
+        = (-1, -1, false, 0, 0);
+
+    /* ---- 磨砂底（v1.9.16） ----
+     *
+     * 本次显示用的那张背景图。**每次显示只抓一次**：图标补间每 16ms 重渲一次位图
+     * （RepaintBandForIcon），要是每帧都抓屏，横条会去拍自己、还会把渲染线程拖死。
+     * 所以抓屏只发生在"自己还没上屏"的那一刻，之后一路复用这一张。 */
+    private ImageSource? _backdrop;
+    private int _backdropEpoch;
 
     /* ---- 太阳图标的补间 ----
      *

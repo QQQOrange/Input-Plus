@@ -55,6 +55,18 @@ public partial class OsdCard : UserControl
     private double _sunReach;
     private Color _textColor = Colors.White;
 
+    /* ---- 磨砂底（v1.9.16） ----
+     *
+     * 卡片底现在有两种形态，**优先级写在字段里**，不靠调用顺序决定：
+     *   · 有磨砂图（_backdrop != null）→ Glass 层铺图、Card 底透明，图透出来；
+     *   · 没有（抓屏失败 / 还没抓）→ Glass 收起、Card 底用 _cardColor 实心色。
+     * 之所以要记状态而不是"谁后调谁赢"：ApplyPalette（会调 SetPalette 改底色）
+     * 和 EnsureBackdrop（会调 SetBackdrop）在每次按键里都会各跑一次，
+     * 后者的顺序保证不了，两个方法互相覆盖就会随机退回实心板。
+     */
+    private ImageSource? _backdrop;
+    private Color _cardColor = Color.FromArgb(0xFF, 0x2D, 0x2D, 0x2D);
+
     public OsdCard()
     {
         InitializeComponent();
@@ -75,10 +87,14 @@ public partial class OsdCard : UserControl
     private void ApplyLayout()
     {
         Card.CornerRadius = new CornerRadius(OsdPlacement.CardRadiusDip);
-        Card.Padding = new Thickness(
-            OsdPlacement.IconLeftDip, 0, OsdPlacement.RightPadDip, 0);
+        Glass.CornerRadius = new CornerRadius(OsdPlacement.CardRadiusDip);
 
-        Layout.Margin = new Thickness(0, 0, 0, OsdPlacement.ContentLiftDip);
+        /* 左右内边距挂在 Layout 的 Margin 上，不用 Card.Padding ——
+         * Border 的内边距会被**所有**子元素吃到，磨砂层（Glass）就会被内缩 25 DIP，
+         * 卡片两侧各露一条实心底色。挂到 Layout 上之后玻璃铺满整张卡片，
+         * 而内容的位置和以前一个点都不差（12 + 16 + 14 + 110 + 27 + 13 = 192）。 */
+        Layout.Margin = new Thickness(
+            OsdPlacement.IconLeftDip, 0, OsdPlacement.RightPadDip, OsdPlacement.ContentLiftDip);
 
         IconColumn.Width = new GridLength(OsdPlacement.IconSlotDip);
         IconGapColumn.Width = new GridLength(OsdPlacement.IconGapDip);
@@ -137,7 +153,11 @@ public partial class OsdCard : UserControl
     public double Radius
     {
         get => Card.CornerRadius.TopLeft;
-        set => Card.CornerRadius = new CornerRadius(value);
+        set
+        {
+            Card.CornerRadius = new CornerRadius(value);
+            Glass.CornerRadius = new CornerRadius(value);   // 磨砂层必须跟着同一条圆角
+        }
     }
 
     /// <summary>
@@ -178,7 +198,14 @@ public partial class OsdCard : UserControl
     /// <summary>套一整套配色（卡片/文字/槽/填充）。</summary>
     public void SetPalette(Color card, Color text, Color track, Color fill)
     {
-        Card.Background = new SolidColorBrush(card);
+        _cardColor = card;
+
+        /* 卡片底只在**没有磨砂图**时才设成实心色。
+         * 有图的时候卡片底必须是透明的（让 Glass 那层透出来），
+         * 这里再刷一遍实心色就会把磨砂整块盖掉 —— 先 SetBackdrop 后 ApplyPalette
+         * 的顺序在运行时是常态（每次按键都会走一遍），必须在这里尊重它。 */
+        Card.Background = HasBackdrop ? Brushes.Transparent : new SolidColorBrush(card);
+
         ValueText.Foreground = new SolidColorBrush(text);
         TrackBar.Background = new SolidColorBrush(track);
         FillBar.Background = new SolidColorBrush(fill);
@@ -187,6 +214,50 @@ public partial class OsdCard : UserControl
         ApplyIconBrush();
         RefreshIcon();
     }
+
+    /// <summary>
+    /// 铺/撤磨砂底。
+    ///
+    /// <paramref name="image"/> 由 <see cref="OsdBackdrop"/> 合成（抓屏 + 高斯模糊 +
+    /// 亮度层，圆角已经裁好、四角全透明），这里只负责把它当画刷铺到 Glass 层上。
+    ///
+    /// 优先级（与 <see cref="SetPalette"/> 共用一个判据 <see cref="HasBackdrop"/>）：
+    ///   · 有图 → Glass 可见、<c>Card.Background</c> 透明，图透出来；
+    ///   · 无图 → Glass 收起、<c>Card.Background</c> 回到 <paramref name="veil"/>
+    ///     （抓屏失败/锁屏时的兜底观感，就是改造前那块实心板）。
+    ///
+    /// <paramref name="veil"/> 只用于兜底：亮度层已经烘进位图里了，
+    /// 再叠一层就是双重压暗，所以有图时它完全不参与。
+    /// </summary>
+    public void SetBackdrop(ImageSource? image, Color veil)
+    {
+        _backdrop = image;
+
+        if (image == null)
+        {
+            Glass.Background = null;
+            Glass.Visibility = Visibility.Collapsed;
+            Card.Background = new SolidColorBrush(veil);
+            return;
+        }
+
+        /* Stretch=Fill 而不是 Uniform：位图就是按卡片物理像素 1:1 合成的，
+         * 任何留白/等比缩放都会让磨砂层和卡片对不齐（边上露出底色）。 */
+        var brush = new ImageBrush(image)
+        {
+            Stretch = Stretch.Fill,
+            AlignmentX = AlignmentX.Center,
+            AlignmentY = AlignmentY.Center,
+        };
+        brush.Freeze();
+
+        Glass.Background = brush;
+        Glass.Visibility = Visibility.Visible;
+        Card.Background = Brushes.Transparent;
+    }
+
+    /// <summary>是否铺着磨砂底。底色该用图还是用实心色，全看这一个判据。</summary>
+    private bool HasBackdrop => _backdrop != null;
 
     /// <summary>
     /// 按当前进度画太阳。**圆环永远不动，只有射线的外端在动**：
@@ -324,4 +395,19 @@ public partial class OsdCard : UserControl
 
         return (slotLeft + pad, slotTop + pad, ink, ink);
     }
+
+    /// <summary>
+    /// 仅供自检：卡片**当前**实际的底色。磨砂生效时它必须是全透明的
+    /// （否则会盖住磨砂层），没有磨砂时必须是实心色（兜底观感）。
+    /// </summary>
+    internal Brush CardBackgroundForTest => Card.Background;
+
+    /// <summary>仅供自检：磨砂层是不是铺着（= 有没有图）。</summary>
+    internal bool GlassVisibleForTest => Glass.Visibility == Visibility.Visible;
+
+    /// <summary>仅供自检：磨砂层用的画刷（查它是不是 ImageBrush、有没有图）。</summary>
+    internal Brush? GlassBrushForTest => Glass.Background;
+
+    /// <summary>仅供自检：磨砂层的圆角，必须和卡片圆角一致（不一致会在四角露方块）。</summary>
+    internal double GlassRadiusForTest => Glass.CornerRadius.TopLeft;
 }

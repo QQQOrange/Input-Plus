@@ -45,7 +45,15 @@ public partial class OsdWindow
             /* 明暗切换了：高带路径的位图缓存必须作废，
              * 否则下一次按键还会用旧配色渲染。 */
             _lightPalette = light;
-            _cacheKey = (-1, -1, false, 0);
+            _cacheKey = (-1, -1, false, 0, 0);
+
+            /* 磨砂层也是按明暗合成好的（亮 → 压白 0.44、暗 → 压黑 0.64），
+             * 所以**缓存必须一起作废**，并且把手上这张旧图撤掉 ——
+             * 不清的话下一次按键会先贴出一张"白天玻璃 + 夜间文字"的图。 */
+            _backdrop = null;
+            OsdBackdrop.Bust();
+            CardView.SetBackdrop(null, card);
+            _offscreen?.SetBackdrop(null, card);
         }
 
         _cardColor = card;
@@ -152,7 +160,7 @@ public partial class OsdWindow
         double iconKey = Math.Round(iconProgress, 4);
 
         if (_cachedBitmap != null
-            && _cacheKey == (percent, iconKey, _lightPalette, rounded)
+            && _cacheKey == (percent, iconKey, _lightPalette, rounded, _backdropEpoch)
             && _cachedBitmap.PixelWidth == pw
             && _cachedBitmap.PixelHeight == ph)
         {
@@ -163,6 +171,7 @@ public partial class OsdWindow
         {
             _offscreen = new OsdCard { Radius = CardRadius };
             _offscreen.SetPalette(_cardColor, _textColor, _trackColor, _fillColor);
+            _offscreen.SetBackdrop(_backdrop, _cardColor);
         }
 
         _offscreen.Width = wDip;
@@ -181,8 +190,44 @@ public partial class OsdWindow
         bmp.Freeze();
 
         _cachedBitmap = bmp;
-        _cacheKey = (percent, iconKey, _lightPalette, rounded);
+        _cacheKey = (percent, iconKey, _lightPalette, rounded, _backdropEpoch);
         return bmp;
+    }
+
+    /// <summary>
+    /// 抓一次卡片背后的桌面，做成磨砂底，喂给两个宿主用的卡片实例。
+    ///
+    /// **调用时机只有"自己还没上屏"的那一瞬**（两条宿主各自在首帧前调，见
+    /// <see cref="PresentBand"/> / <see cref="Present"/>）：抓屏抓的是合成后的桌面，
+    /// 窗口一旦出现就会把自己拍进去，磨砂层里就会有一块"横条的影子"。
+    ///
+    /// 参数是 <see cref="TryComputeRect"/> 给的**窗口**矩形（物理像素）。
+    /// 卡片在窗口里四周各有 <see cref="ShadowPad"/> 的阴影余量，所以先内缩那一段；
+    /// 卡片像素尺寸直接问 <see cref="OsdPlacement.CardSizeForTest"/>（那里已经含
+    /// "极小屏等比缩小"的实际倍率），不再自己乘一遍缩放 —— 重复实现迟早和定位算错开。
+    /// </summary>
+    private void EnsureBackdrop(OsdRect rect, double scale)
+    {
+        var (cardW, cardH) = OsdPlacement.CardSizeForTest(rect);
+        if (cardW <= 0 || cardH <= 0) return;
+
+        int pad = (int)Math.Round(ShadowPad * scale);
+        int x = rect.X + pad;
+        int y = rect.Y + pad;
+
+        /* 明暗取自 _lightPalette —— 和 ApplyPalette 套给文字/槽/兜底色的是**同一个值**，
+         * 所以"系统切浅色 → 磨砂变亮、切深色 → 磨砂变暗"是同一个开关，不会两套。 */
+        ImageSource? previous = _backdrop;
+        ImageSource? image = OsdBackdrop.TryRender(
+            x, y, cardW, cardH, CardRadius * scale, dark: !_lightPalette);
+
+        /* 代次只在**真的换了背景**时前进（抓屏命中缓存时拿到的就是同一张冻结位图）：
+         * 没变的话 <see cref="Render"/> 的位图缓存还能命中，不必白重渲一遍。 */
+        if (!ReferenceEquals(previous, image)) _backdropEpoch++;
+        _backdrop = image;
+
+        CardView.SetBackdrop(image, _cardColor);
+        _offscreen?.SetBackdrop(image, _cardColor);
     }
 
     /// <summary>把实际尺寸 / 位置 / 缩放 / 扩展样式记一笔，出问题时能对账。</summary>

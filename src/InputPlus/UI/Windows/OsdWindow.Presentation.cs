@@ -102,6 +102,12 @@ public partial class OsdWindow
         bool firstShow = !IsVisible;
         if (firstShow)
         {
+            /* 磨砂底必须在 Show() 之前抓：Show 之后本窗口就在屏幕上了，
+             * 抓屏会把它自己（上一次的透明边框/圆角外的残留）拍进去。
+             * 这一步还要排在 Opacity=0 之前，顺序是"算矩形 → 抓屏 → 显示"。 */
+            if (TryComputeRect(out var shotRect, out double shotScale))
+                EnsureBackdrop(shotRect, shotScale);
+
             // 先透明再 Show：否则会看到它在旧位置闪一下
             Opacity = 0;
             Show();

@@ -90,6 +90,12 @@ public partial class OsdWindow
             return;
         }
 
+        /* 磨砂底只在**首帧、自己还没上屏**时抓一次。
+         * band 16 的宿主在首次 Present 之前根本没有画面，所以这一刻抓到的是
+         * 干净的桌面；之后再显示（连按/淡入途中被叫醒）就复用同一张 ——
+         * 那会儿屏幕上已经有横条了，再抓会把它自己拍进去。 */
+        if (firstShow) EnsureBackdrop(rect, scale);
+
         var bitmap = Render(_percent, CardView.IconProgress, scale);
         byte alpha = firstShow || wasFadingOut ? (byte)0 : _bandAlpha;
 

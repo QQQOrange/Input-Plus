@@ -19,67 +19,88 @@
          截图上逐像素量出来的（见 OsdPlacement 的注释）。 -->
     <Grid x:Name="Root">
         <Border x:Name="Card" Margin="12" CornerRadius="{DynamicResource Radius.All}" Background="#F02D2D2D"
-                BorderThickness="0" Padding="12.25,0,13,0">
+                BorderThickness="0">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="14" ShadowDepth="0" Opacity="0.24" Color="#000000" />
             </Border.Effect>
 
-            <Grid x:Name="Layout">
-                <Grid.ColumnDefinitions>
-                    <!-- 图标槽 → 图标到进度条的间距 → 进度条（弹性）→ 数字 -->
-                    <ColumnDefinition x:Name="IconColumn" Width="16" />
-                    <ColumnDefinition x:Name="IconGapColumn" Width="13.75" />
-                    <ColumnDefinition x:Name="TrackColumn" Width="*" />
-                    <ColumnDefinition x:Name="ValueColumn" Width="27" />
-                </Grid.ColumnDefinitions>
+            <!-- Card 里改成两层：磨砂底 + 原来的版式。
+                 圆角、投影全在 Card 上，所以加这一层不动任何几何。
 
-                <!-- 图标：自绘太阳 —— 几何照 Windows 11 原版（Segoe Fluent Icons E706）。
-                     原版是"**空心圆环** + 8 根分离的胶囊状射线"，环与线之间有
-                     2 DIP 的空气。旧版画成实心圆盘、射线内端插进圆里，两者必然
-                     连成一整块 —— 用户说的"黏连"就是这个。
-                     用户另外要求（仍然有效）：中心圆直径固定不缩放、整体放大、
-                     射线边伸缩边旋转且转速与亮度变化联动。
-                     结构：SunRays 里 8 根射线（代码生成，外端随亮度伸缩），
-                     外面套 RotateTransform 绕槽中心旋转；SunRing 是**描边**椭圆
-                     （不是填充盘），画在射线上层，尺寸恒定。
-                     几何常量全部在 Core/Windows/OsdPlacement.cs。 -->
-                <Grid x:Name="IconBox" Grid.Column="0" Width="16" Height="16"
-                      VerticalAlignment="Center">
-                    <!-- 射线层：关掉像素吸附 —— 旋转时端点会连续移动，
-                         吸附到整像素会让细线出现台阶式抖动。 -->
-                    <Grid x:Name="SunRays" Width="16" Height="16"
-                          SnapsToDevicePixels="False" UseLayoutRounding="False"
-                          RenderTransformOrigin="0.5,0.5">
-                        <Grid.RenderTransform>
-                            <RotateTransform x:Name="SunSpin" Angle="0" />
-                        </Grid.RenderTransform>
+                 ⚠ 内容的左右内边距挂在 **Layout.Margin** 上，**不能挂在 Card.Padding**
+                 上：Padding 会被两个子元素一起吃，磨砂层就会被内缩 25 DIP ——
+                 卡片 192 DIP 宽、玻璃只剩 167 DIP，两边各露一条实心底色
+                 （2026-12-13 的屏上截图就是这么露馅的）。移到 Layout.Margin 之后
+                 内容和 Glass 各算各的，内容的内边距数值一个都没变
+                 （见 OsdCard.ApplyLayout）。
+
+                 磨砂底（Glass）的 Background 是一张 ImageBrush，内容由
+                 OsdBackdrop 合成（抓屏 → 高斯模糊 → ThinAcrylic 亮度层）。
+                 它自己就带着圆角裁剪，所以圆角外是全透明的，不会在卡片四角
+                 露出方块。没有图时它是 Collapsed，露出 Card 的实心底色 ——
+                 那就是老路径的观感（见 OsdCard.SetBackdrop 的优先级说明）。 -->
+            <Grid>
+                <Border x:Name="Glass" CornerRadius="{DynamicResource Radius.All}"
+                        Background="{x:Null}" Visibility="Collapsed"
+                        IsHitTestVisible="False" />
+
+                <Grid x:Name="Layout" Margin="12.25,0,13,0">
+                    <Grid.ColumnDefinitions>
+                        <!-- 图标槽 → 图标到进度条的间距 → 进度条（弹性）→ 数字 -->
+                        <ColumnDefinition x:Name="IconColumn" Width="16" />
+                        <ColumnDefinition x:Name="IconGapColumn" Width="13.75" />
+                        <ColumnDefinition x:Name="TrackColumn" Width="*" />
+                        <ColumnDefinition x:Name="ValueColumn" Width="27" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- 图标：自绘太阳 —— 几何照 Windows 11 原版（Segoe Fluent Icons E706）。
+                         原版是"**空心圆环** + 8 根分离的胶囊状射线"，环与线之间有
+                         2 DIP 的空气。旧版画成实心圆盘、射线内端插进圆里，两者必然
+                         连成一整块 —— 用户说的"黏连"就是这个。
+                         用户另外要求（仍然有效）：中心圆直径固定不缩放、整体放大、
+                         射线边伸缩边旋转且转速与亮度变化联动。
+                         结构：SunRays 里 8 根射线（代码生成，外端随亮度伸缩），
+                         外面套 RotateTransform 绕槽中心旋转；SunRing 是**描边**椭圆
+                         （不是填充盘），画在射线上层，尺寸恒定。
+                         几何常量全部在 Core/Windows/OsdPlacement.cs。 -->
+                    <Grid x:Name="IconBox" Grid.Column="0" Width="16" Height="16"
+                          VerticalAlignment="Center">
+                        <!-- 射线层：关掉像素吸附 —— 旋转时端点会连续移动，
+                             吸附到整像素会让细线出现台阶式抖动。 -->
+                        <Grid x:Name="SunRays" Width="16" Height="16"
+                              SnapsToDevicePixels="False" UseLayoutRounding="False"
+                              RenderTransformOrigin="0.5,0.5">
+                            <Grid.RenderTransform>
+                                <RotateTransform x:Name="SunSpin" Angle="0" />
+                            </Grid.RenderTransform>
+                        </Grid>
+                        <!-- 圆环：描边椭圆，Stroke 在代码里给（跟随文字色）。
+                             Fill 必须为 null —— 填成实心就退回旧版那团黑饼了。 -->
+                        <Ellipse x:Name="SunRing" Width="7" Height="7"
+                                 Fill="{x:Null}" StrokeThickness="1"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Grid>
-                    <!-- 圆环：描边椭圆，Stroke 在代码里给（跟随文字色）。
-                         Fill 必须为 null —— 填成实心就退回旧版那团黑饼了。 -->
-                    <Ellipse x:Name="SunRing" Width="7" Height="7"
-                             Fill="{x:Null}" StrokeThickness="1"
-                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                </Grid>
 
-                <!-- 进度条：底槽 + 填充（星号比例列，避免布局未完成时宽度为 0）。
-                     槽 = 白色 55%，填充 = 系统强调色浅档（运行时注入）。 -->
-                <Grid x:Name="Track" Grid.Column="2" Height="4" VerticalAlignment="Center">
-                    <Border x:Name="TrackBar" CornerRadius="{DynamicResource Radius.All}" Background="#8CFFFFFF" />
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition x:Name="FillColumn" />
-                            <ColumnDefinition x:Name="RestColumn" />
-                        </Grid.ColumnDefinitions>
-                        <Border x:Name="FillBar" Grid.Column="0" CornerRadius="{DynamicResource Radius.All}"
-                                Background="#4CC2FF" />
+                    <!-- 进度条：底槽 + 填充（星号比例列，避免布局未完成时宽度为 0）。
+                         槽 = 白色 55%，填充 = 系统强调色浅档（运行时注入）。 -->
+                    <Grid x:Name="Track" Grid.Column="2" Height="4" VerticalAlignment="Center">
+                        <Border x:Name="TrackBar" CornerRadius="{DynamicResource Radius.All}" Background="#8CFFFFFF" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition x:Name="FillColumn" />
+                                <ColumnDefinition x:Name="RestColumn" />
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="FillBar" Grid.Column="0" CornerRadius="{DynamicResource Radius.All}"
+                                    Background="#4CC2FF" />
+                        </Grid>
                     </Grid>
-                </Grid>
 
-                <TextBlock x:Name="ValueText" Grid.Column="3" Text="0"
-                           FontSize="14" FontWeight="Normal"
-                           Foreground="#FFFFFF"
-                           VerticalAlignment="Center"
-                           MinWidth="27" TextAlignment="Right" />
+                    <TextBlock x:Name="ValueText" Grid.Column="3" Text="0"
+                               FontSize="14" FontWeight="Normal"
+                               Foreground="#FFFFFF"
+                               VerticalAlignment="Center"
+                               MinWidth="27" TextAlignment="Right" />
+                </Grid>
             </Grid>
         </Border>
     </Grid>

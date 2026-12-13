@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -32,6 +33,19 @@ public static class RenderTools
     {
         Directory.CreateDirectory(outDir);
         int count = 0;
+
+        /* 亮度横条的**屏上**截图：只跑这一件事，拍完直接返回。
+         *   INPUTPLUS_RENDER_OSD_ONSCREEN=1
+         *   INPUTPLUS_RENDER_OSD_TAG=osd-light      （输出文件名，不写就是 osd-onscreen）
+         *
+         * 为什么必须单独拍：磨砂底是"抓屏 + 高斯模糊 + 亮度层"合成的，
+         * **离屏渲染（RenderTargetBitmap）根本没抓过屏**，拍出来永远是兜底实心色。
+         * 只有把横条真摆到桌面上、再按它自己的物理矩形去屏幕拷贝，
+         * 才能证明"背后真的透出来了、模糊真的在、四角真的没有露方块"。
+         *
+         * 拍完要等淡入结束（~150ms）再按快门，否则拍到的是半透明的一帧。 */
+        if (Environment.GetEnvironmentVariable("INPUTPLUS_RENDER_OSD_ONSCREEN") == "1")
+            return RenderOsdOnScreen(outDir);
 
         /* 出图要能指定深浅色：深色界面的问题（标题栏一条白杠、字看不清）
            只有真切成深色才看得见。INPUTPLUS_RENDER_THEME=dark|light|system。
@@ -2266,6 +2280,88 @@ public static class RenderTools
             bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
         }
         catch (Exception ex) { CoreLog.Warn("屏幕截图失败：" + ex.Message); }
+    }
+
+    /// <summary>
+    /// 亮度横条的「屏上」出图（`INPUTPLUS_RENDER_OSD_ONSCREEN=1 --render &lt;目录&gt;`）。
+    ///
+    /// 走的是**真实显示路径**（<see cref="OsdWindow.ShowForTest"/> → Apply + Present），
+    /// 所以磨砂底会真的抓一次屏、真的合成；随后按横条自己的物理矩形做屏幕拷贝。
+    /// 不能像别处那样按窗口句柄 PointToScreen：band 16 路径的横条根本不在 WPF 窗口里，
+    /// 窗口本身是 (0,0) 的一个 1×1 空壳，按它取位置会拍到屏幕左上角。
+    ///
+    /// 四周多留 24 像素：圆角外面是桌面，留白才能看出"角被切掉了"、也才能看出
+    /// 模糊到底有没有透出背后的画面。
+    /// </summary>
+    private static int RenderOsdOnScreen(string outDir)
+    {
+        /* 卡片外要留多少像素一起拍。
+         * 默认 24 —— 只够看清卡片自己的边；
+         * 但量「透明程度和 Windows 音量横条差多少」需要**卡片外的真实壁纸**当分母，
+         * 24 太窄（200% 缩放下才 12 DIP）。所以给一个可调的口子：
+         *     set INPUTPLUS_RENDER_OSD_PAD=320
+         * 只是截多截少，不改变窗口任何位置或尺寸。 */
+        int pad = 24;
+        if (int.TryParse(Environment.GetEnvironmentVariable("INPUTPLUS_RENDER_OSD_PAD"), out int wantPad)
+            && wantPad > 0)
+        {
+            pad = wantPad;
+        }
+
+        var osd = OsdWindow.CreateDetached();
+        osd.ShowInTaskbar = false;
+
+        try
+        {
+            osd.ShowForTest(60);
+            Pump(500);                  // 淡入 ~150ms + 磨砂层已抓好
+
+            if (!osd.TryComputeRectForTest(out var rect, out _))
+            {
+                CoreLog.Warn("OSD 屏上截图：算不出横条矩形，放弃");
+                return 2;
+            }
+
+            string? tag = Environment.GetEnvironmentVariable("INPUTPLUS_RENDER_OSD_TAG");
+            if (string.IsNullOrWhiteSpace(tag)) tag = "osd-onscreen";
+
+            SaveScreenRect(
+                rect.X - pad, rect.Y - pad, rect.Width + pad * 2, rect.Height + pad * 2,
+                Path.Combine(outDir, tag.Trim() + ".png"));
+
+            CoreLog.Info($"OSD 屏上截图：{tag} 矩形={rect.Width}×{rect.Height}@{rect.X},{rect.Y}"
+                         + $" 磨砂底={(osd.BackdropForTest == null ? "无（走实心底色兜底）" : "有")}");
+            return 1;
+        }
+        finally
+        {
+            osd.CloseForTest();
+            Pump(120);
+        }
+    }
+
+    /// <summary>
+    /// 按物理像素矩形做一次屏幕拷贝（不依赖窗口句柄）。
+    /// 和 <see cref="SaveOnScreen"/> 是同一条路（Graphics.CopyFromScreen），
+    /// 区别只在矩形是调用方给的 —— band 16 的横条没有可用的 WPF 窗口位置。
+    /// </summary>
+    private static void SaveScreenRect(int x, int y, int w, int h, string path)
+    {
+        if (w <= 0 || h <= 0) return;
+
+        try
+        {
+            using var bmp = new System.Drawing.Bitmap(w, h);
+            using (var g = System.Drawing.Graphics.FromImage(bmp))
+            {
+                g.CopyFromScreen(x, y, 0, 0, new System.Drawing.Size(w, h));
+            }
+            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("屏幕截图失败：" + ex.Message);
+        }
     }
 
     private static void Save(Window window, string path)
