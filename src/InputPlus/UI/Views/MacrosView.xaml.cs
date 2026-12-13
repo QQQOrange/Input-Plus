@@ -834,130 +834,141 @@ public partial class MacrosView : UserControl
         var step = _editing.Steps[_selectedStep];
         StepEditor.Visibility = Visibility.Visible;
         StepEditorTitle.Text = Loc.F("第 {0} 步", _selectedStep + 1);
+        bool was = _suppress;
         _suppress = true;
-
-        // 文本步骤的变量提示放在代码里：文案本身含花括号，写进 XAML 会被当成标记扩展
-        TextVarHint.Text = Loc.T(
-            "可以写 {变量}：循环里用 {i} 取当前轮次，「设置变量」写入的值也能这样引用。");
-
-        DelayEditPanel.Visibility = step.Kind == "delay" ? Visibility.Visible : Visibility.Collapsed;
-        RandomEditPanel.Visibility = step.Kind == "delayRandom" ? Visibility.Visible : Visibility.Collapsed;
-        TextEditPanel.Visibility = step.Kind == "text" ? Visibility.Visible : Visibility.Collapsed;
-        KeyEditPanel.Visibility = step.Kind is "keyDown" or "keyUp" ? Visibility.Visible : Visibility.Collapsed;
-        CondEditPanel.Visibility = step.Kind is "if" or "waitFor" ? Visibility.Visible : Visibility.Collapsed;
-        LoopEditPanel.Visibility = step.Kind == "loop" ? Visibility.Visible : Visibility.Collapsed;
-        TimeoutEditPanel.Visibility = step.Kind == "waitFor" ? Visibility.Visible : Visibility.Collapsed;
-        RetryEditPanel.Visibility = step.Kind == "retry" ? Visibility.Visible : Visibility.Collapsed;
-        ActionEditPanel.Visibility = step.Kind == "action" ? Visibility.Visible : Visibility.Collapsed;
-        VarEditPanel.Visibility = step.Kind == "setVar" ? Visibility.Visible : Visibility.Collapsed;
-        PointEditPanel.Visibility = step.Kind is MacroPoint.KindClick or MacroPoint.KindMove
-            ? Visibility.Visible : Visibility.Collapsed;
-        CaptureEditPanel.Visibility = step.Kind == "capture" ? Visibility.Visible : Visibility.Collapsed;
-        CallEditPanel.Visibility = step.Kind == MacroCalls.Kind ? Visibility.Visible : Visibility.Collapsed;
-
-        switch (step.Kind)
+        try
         {
-            case "delay":
-                DelayEditBox.Text = step.DelayMs.ToString();
-                break;
-            case "delayRandom":
-                MinEditBox.Text = step.MinMs.ToString();
-                MaxEditBox.Text = step.MaxMs.ToString();
-                break;
-            case "text":
-                TextEditBox.Text = step.Text;
-                break;
-            case "keyDown":
-            case "keyUp":
-                KeyEditLabel.Text = KeyName.Display(step.Key);
-                break;
+            // 文本步骤的变量提示放在代码里：文案本身含花括号，写进 XAML 会被当成标记扩展
+            TextVarHint.Text = Loc.T(
+                "可以写 {变量}：循环里用 {i} 取当前轮次，「设置变量」写入的值也能这样引用。");
 
-            case "if":
-                EnsureCondKinds();
-                int kindIndex = Array.IndexOf(MacroCondition.Kinds, step.Cond);
-                CondKindBox.SelectedIndex = kindIndex >= 0 ? kindIndex : 0;
-                CondValueBox.Text = step.CondValue;
-                CondValueBox.IsEnabled = step.Cond != MacroCondition.ClipboardEmpty;
-                CondValueBox.ToolTip = CondValueHint(step.Cond);
-                CondNotBox.IsChecked = step.Not;
-                break;
+            DelayEditPanel.Visibility = step.Kind == "delay" ? Visibility.Visible : Visibility.Collapsed;
+            RandomEditPanel.Visibility = step.Kind == "delayRandom" ? Visibility.Visible : Visibility.Collapsed;
+            TextEditPanel.Visibility = step.Kind == "text" ? Visibility.Visible : Visibility.Collapsed;
+            KeyEditPanel.Visibility = step.Kind is "keyDown" or "keyUp" ? Visibility.Visible : Visibility.Collapsed;
+            CondEditPanel.Visibility = step.Kind is "if" or "waitFor" ? Visibility.Visible : Visibility.Collapsed;
+            LoopEditPanel.Visibility = step.Kind == "loop" ? Visibility.Visible : Visibility.Collapsed;
+            TimeoutEditPanel.Visibility = step.Kind == "waitFor" ? Visibility.Visible : Visibility.Collapsed;
+            RetryEditPanel.Visibility = step.Kind == "retry" ? Visibility.Visible : Visibility.Collapsed;
+            ActionEditPanel.Visibility = step.Kind == "action" ? Visibility.Visible : Visibility.Collapsed;
+            VarEditPanel.Visibility = step.Kind == "setVar" ? Visibility.Visible : Visibility.Collapsed;
+            PointEditPanel.Visibility = step.Kind is MacroPoint.KindClick or MacroPoint.KindMove
+                ? Visibility.Visible : Visibility.Collapsed;
+            CaptureEditPanel.Visibility = step.Kind == "capture" ? Visibility.Visible : Visibility.Collapsed;
+            CallEditPanel.Visibility = step.Kind == MacroCalls.Kind ? Visibility.Visible : Visibility.Collapsed;
 
-            case "loop":
-                LoopCountBox.Text = step.Count.ToString();
-                LoopVarBox.Text = step.VarName;
-                break;
-
-            case "setVar":
-                VarNameBox.Text = step.VarName;
-                VarValueBox.Text = step.VarValue;
-                VarHint.Text = Loc.T("值里也可以引用别的变量。变量在每次播放开始时清空，循环计数会自动写入。");
-                break;
-
-            case "retry":
-                RetryCountBox.Text = step.Count.ToString();
-                break;
-
-            case "action":
+            switch (step.Kind)
             {
-                /* 回填顺序：分类 → 清搜索 → 功能（含 mustInclude）→ 选中 → 参数 → 参数格显隐。
-                 *
-                 * 分类**不**按 step.ActionId 反查：它是纯界面状态，沿用户上一次选的分类
-                 * （第一次进面板时就是「全部分类」）。这样点来点去漏斗不跳，
-                 * 而"配置里的动作必须继续显示为选中"由 mustInclude 保证。
-                 *
-                 * UpdateArgVisibility 只摆显隐，**一行配置都不改**：用户点开一个
-                 * "不需要参数、但参数栏还留着上个动作参数"的老步骤，看到的应当是原样，
-                 * 而不是"我只是看了看，配置就变了"。残留参数由 OnActionStepChanged 清。
-                 */
-                FillActionCategories();
-                ActionSearchBox.SearchText = "";
-                FillActionItems(step.ActionId);
-                SelectAction(step.ActionId);
-                ActionArgBox.Text = step.ActionArg;
-                UpdateArgVisibility(step, step.ActionId);
-                break;
+                case "delay":
+                    DelayEditBox.Text = step.DelayMs.ToString();
+                    break;
+                case "delayRandom":
+                    MinEditBox.Text = step.MinMs.ToString();
+                    MaxEditBox.Text = step.MaxMs.ToString();
+                    break;
+                case "text":
+                    TextEditBox.Text = step.Text;
+                    break;
+                case "keyDown":
+                case "keyUp":
+                    KeyEditLabel.Text = KeyName.Display(step.Key);
+                    break;
+
+                case "if":
+                    EnsureCondKinds();
+                    int kindIndex = Array.IndexOf(MacroCondition.Kinds, step.Cond);
+                    CondKindBox.SelectedIndex = kindIndex >= 0 ? kindIndex : 0;
+                    CondValueBox.Text = step.CondValue;
+                    CondValueBox.IsEnabled = step.Cond != MacroCondition.ClipboardEmpty;
+                    CondValueBox.ToolTip = CondValueHint(step.Cond);
+                    CondNotBox.IsChecked = step.Not;
+                    break;
+
+                case "loop":
+                    LoopCountBox.Text = step.Count.ToString();
+                    LoopVarBox.Text = step.VarName;
+                    break;
+
+                case "setVar":
+                    VarNameBox.Text = step.VarName;
+                    VarValueBox.Text = step.VarValue;
+                    VarHint.Text = Loc.T("值里也可以引用别的变量。变量在每次播放开始时清空，循环计数会自动写入。");
+                    break;
+
+                case "retry":
+                    RetryCountBox.Text = step.Count.ToString();
+                    break;
+
+                case "action":
+                {
+                    /* 回填顺序：分类 → 清搜索 → **把分类对齐到动作所属的那一类** → 功能 → 选中 → 参数 → 参数格显隐。
+                     *
+                     * 第 3 步（EnsureActionVisible）是 v1.9.26 的关键：早前这里是
+                     * `FillActionItems(step.ActionId)` —— 把配置里的动作**塞进**当前分类的列表里，
+                     * 于是「贴左半屏」会跟着躺在「文本编辑」的分类下。
+                     * 而且"回填"不只发生在用户点一步：RefreshSteps 换 ItemsSource → 清选中 →
+                     * OnStepSelected → 再设 SelectedIndex → BindStepEditor，所以
+                     * **改一个参数字、上移下移、插入删除、录完键刷新** 每次都会复发。
+                     * 现在改成"让筛选条件跟着步骤走"：把分类挪到它所属的那一类，
+                     * 它在列表里就天然存在，任何一次重建都不会再往里塞东西。
+                     *
+                     * UpdateArgVisibility 只摆显隐，**一行配置都不改**：用户点开一个
+                     * "不需要参数、但参数栏还留着上个动作参数"的老步骤，看到的应当是原样，
+                     * 而不是"我只是看了看，配置就变了"。残留参数由 OnActionStepChanged 清。
+                     */
+                    FillActionCategories();
+                    ActionSearchBox.SearchText = "";
+                    EnsureActionVisible(step.ActionId);
+                    FillActionItems();
+                    /* noticeWhenMissing: true 是必须的：动作从目录里消失
+                     * （老配置里存着已删的动作）时，列表里不会、也不该有它，
+                     * 这时必须让提示条说话，不能静默空着 —— 那看着像"动作丢了"。 */
+                    SelectAction(step.ActionId, noticeWhenMissing: true);
+                    ActionArgBox.Text = step.ActionArg;
+                    UpdateArgVisibility(step, step.ActionId);
+                    break;
+                }
+
+                case "waitFor":
+                    EnsureCondKinds();
+                    int waitIndex = Array.IndexOf(MacroCondition.Kinds, step.Cond);
+                    CondKindBox.SelectedIndex = waitIndex >= 0 ? waitIndex : 0;
+                    CondValueBox.Text = step.CondValue;
+                    CondValueBox.IsEnabled = step.Cond != MacroCondition.ClipboardEmpty;
+                    CondValueBox.ToolTip = CondValueHint(step.Cond);
+                    CondNotBox.IsChecked = step.Not;
+                    TimeoutEditBox.Text = step.TimeoutMs.ToString();
+                    break;
+
+                case MacroPoint.KindClick:
+                case MacroPoint.KindMove:
+                    BindPointCoord(step);
+                    EnsurePointActions();
+                    int actionIndex = Array.IndexOf(MacroPoint.Actions, step.PointAction);
+                    PointActionBox.SelectedIndex = actionIndex >= 0 ? actionIndex : 0;
+                    // 移动步骤没有"按哪个键"，动作下拉藏起来；备注两种步骤都用得上
+                    PointActionBox.Visibility = step.Kind == MacroPoint.KindClick
+                        ? Visibility.Visible : Visibility.Collapsed;
+                    PointNoteBox.Text = step.PointNote;
+                    break;
+
+                case "capture":
+                    EnsureCaptureSources();
+                    int sourceIndex = Array.IndexOf(MacroPlayer.CaptureSources, step.Source);
+                    CaptureSourceBox.SelectedIndex = sourceIndex >= 0 ? sourceIndex : 0;
+                    CaptureVarBox.Text = step.VarName;
+                    CaptureCountBox.Text = step.Count.ToString();
+                    CaptureCountPanel.Visibility = IsHistorySource(step.Source)
+                        ? Visibility.Visible : Visibility.Collapsed;
+                    break;
+
+                case MacroCalls.Kind:
+                    EnsureCallTargets();
+                    CallTargetBox.SelectedIndex = CallTargetIndex(step.Text);
+                    break;
             }
-
-            case "waitFor":
-                EnsureCondKinds();
-                int waitIndex = Array.IndexOf(MacroCondition.Kinds, step.Cond);
-                CondKindBox.SelectedIndex = waitIndex >= 0 ? waitIndex : 0;
-                CondValueBox.Text = step.CondValue;
-                CondValueBox.IsEnabled = step.Cond != MacroCondition.ClipboardEmpty;
-                CondValueBox.ToolTip = CondValueHint(step.Cond);
-                CondNotBox.IsChecked = step.Not;
-                TimeoutEditBox.Text = step.TimeoutMs.ToString();
-                break;
-
-            case MacroPoint.KindClick:
-            case MacroPoint.KindMove:
-                BindPointCoord(step);
-                EnsurePointActions();
-                int actionIndex = Array.IndexOf(MacroPoint.Actions, step.PointAction);
-                PointActionBox.SelectedIndex = actionIndex >= 0 ? actionIndex : 0;
-                // 移动步骤没有"按哪个键"，动作下拉藏起来；备注两种步骤都用得上
-                PointActionBox.Visibility = step.Kind == MacroPoint.KindClick
-                    ? Visibility.Visible : Visibility.Collapsed;
-                PointNoteBox.Text = step.PointNote;
-                break;
-
-            case "capture":
-                EnsureCaptureSources();
-                int sourceIndex = Array.IndexOf(MacroPlayer.CaptureSources, step.Source);
-                CaptureSourceBox.SelectedIndex = sourceIndex >= 0 ? sourceIndex : 0;
-                CaptureVarBox.Text = step.VarName;
-                CaptureCountBox.Text = step.Count.ToString();
-                CaptureCountPanel.Visibility = IsHistorySource(step.Source)
-                    ? Visibility.Visible : Visibility.Collapsed;
-                break;
-
-            case MacroCalls.Kind:
-                EnsureCallTargets();
-                CallTargetBox.SelectedIndex = CallTargetIndex(step.Text);
-                break;
         }
-
-        _suppress = false;
+        finally { _suppress = was; }
     }
 
     private void OnDelayEditChanged(object sender, TextChangedEventArgs e)
@@ -1306,43 +1317,31 @@ public partial class MacrosView : UserControl
     }
 
     /// <summary>
-    /// 功能下拉的项：当前分类 ∩ 命中词，外加（可选）"必须挂得住"的那一条。
+    /// 功能下拉的项：**当前分类 ∩ 命中词**，纯筛选。
     ///
-    /// <paramref name="mustInclude"/> 的用法抄 <c>KeysView.BuildActionBox</c>：
-    /// 老配置里存的动作可能已被隐藏、或者不在当前分类 / 不命中当前关键词。
-    /// 不按它**自己的本名**插一条进列表，下拉就会停在上一个可见项上 ——
-    /// 用户什么都没点，接着任何一次重建都会把配置里的动作换成那一条
-    /// （表现是"以前能用，现在按了没反应"）。所以这里不写"旧功能"之类的字样，
-    /// 插的就是它原本的标题（目录里查不到才退回 Id）。
+    /// 早前这里额外背了一个 <c>mustInclude</c>（把"必须挂得住"的那一条按它自己的本名
+    /// 插进列表），后来发现两个语义被塞进了同一个参数：
+    ///   · 回填老配置 —— 列表必须能显示配置里的动作；
+    ///   · 用户主动筛选 —— 列表严格是"这一类里有什么"。
+    /// 于是出现了被投诉的现象：「贴左半屏」躺在「文本编辑」的分类下。
     ///
-    /// <paramref name="injectKeep"/> 决定这条"救命"的注入要不要发生，只有两种调用场景：
-    ///   · **回填**（<c>BindStepEditor</c>）→ true。列表必须能显示配置里的动作；
-    ///   · **用户主动筛选**（切分类 / 改搜索词）→ false。用户要看的是"这一类里有什么"，
-    ///     把「贴左」硬塞进「文本编辑」的列表里正是被投诉的那个现象。
-    /// 不注入之后配置里的动作就不在列表里，此时由 <see cref="SelectAction"/> 清空选中
-    /// 并亮出 <c>ActionStepNotice</c> 说明"重新选一个才会替换它"。
+    /// v1.9.26 起**注入这条路整条拆掉**：列表永远只有筛选结果，
+    /// "配置里的动作不在列表里"由 <see cref="EnsureActionVisible"/> 把**分类**挪过去解决
+    /// （让它在列表里天然存在），挪不过去才由 <see cref="SelectAction"/> 清空选中 + 亮提示。
+    /// 留一个"永远只该传 false"的参数是陷阱 —— 下一个改代码的人一定会传 true，
+    /// 而那正是当初的 bug。
     ///
     /// 静态的理由同 <see cref="CategoryItemsFor"/>：自检可以直接验
-    /// "隐藏动作不在列表里"与"老配置的隐藏动作仍能挂住"。
+    /// "结果里每一项的分类都等于传入的分类"（这是本版真正的回归钉子）。
     /// </summary>
     internal static List<ComboBoxItem> ActionItemsFor(
-        IReadOnlyList<ActionInfo> items, string? category, string? keyword, string? mustInclude,
-        bool injectKeep = true)
+        IReadOnlyList<ActionInfo> items, string? category, string? keyword)
     {
         var list = new List<ComboBoxItem>();
 
         foreach (var action in items.Where(a => ActionCatalog.Matches(a, category, keyword)))
             list.Add(new ComboBoxItem { Content = action.Title, Tag = action.Id });
 
-        if (!injectKeep) return list;
-        if (string.IsNullOrWhiteSpace(mustInclude)) return list;
-
-        string keep = mustInclude!;   // 上面已排除空白
-        if (list.Any(i => string.Equals(i.Tag as string, keep, StringComparison.OrdinalIgnoreCase)))
-            return list;
-
-        var info = items.FirstOrDefault(i => i.Id.Equals(keep, StringComparison.OrdinalIgnoreCase));
-        list.Insert(0, new ComboBoxItem { Content = info?.Title ?? keep, Tag = info?.Id ?? keep });
         return list;
     }
 
@@ -1422,12 +1421,58 @@ public partial class MacrosView : UserControl
     }
 
     /// <summary>
+    /// 该把分类切到哪一类，才能让动作在列表里**天然存在**。
+    ///
+    /// 返回值：**null = 一个字不动**；非 null = 要切到的分类（中文原文，绝不为空串）。
+    ///
+    /// 四种情形（自检逐条验）：
+    ///   · <paramref name="id"/> 为空（新建的动作步骤还没选功能）→ null，别乱跳分类；
+    ///   · <paramref name="actionCategory"/> 为 null（动作已从目录里消失）→ null ——
+    ///     这时没有任何分类能装下它，由 <see cref="SelectAction"/> 的
+    ///     <c>noticeWhenMissing</c> 负责说话；
+    ///   · <paramref name="currentCategory"/> 是「全部分类」（null / 空串）→ null，
+    ///     它本来就包含一切，切了反而把用户上一次的筛选弄丢；
+    ///   · 动作的分类 ≠ 当前分类 → 返回动作的分类（**这才是修 bug 的那一条**）。
+    ///
+    /// 这个函数就是"方向对了"的落点：以前是**把动作塞进列表**（于是「贴左半屏」
+    /// 会出现在「文本编辑」的分类下，而且任何一次重建都复发），现在是**把分类挪到动作那一类**。
+    /// 列表因此永远只含「当前分类 ∩ 命中词」，不变式回来了。
+    ///
+    /// 不在这里查目录（<see cref="ActionCatalog.CategoryOf"/> 由调用方喂进来）：
+    /// 纯函数才能让自检喂任意组合验四情形，不用真宿主、也不用先建一份目录。
+    /// </summary>
+    internal static string? CategoryTargetFor(string? id, string? actionCategory, string? currentCategory)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        if (string.IsNullOrWhiteSpace(actionCategory)) return null;       // 动作已消失
+        if (string.IsNullOrEmpty(currentCategory)) return null;          // 全部分类 = 包含一切
+        if (string.Equals(actionCategory, currentCategory, StringComparison.OrdinalIgnoreCase))
+            return null;                                                 // 已经在那一类里
+
+        return actionCategory;
+    }
+
+    /// <summary>
+    /// 把分类对齐到 <paramref name="id"/> 所属的那一类，让它在列表里"天然存在"。
+    ///
+    /// 这是「筛选跟步骤走」的全部实现 —— 只改分类这一层（纯界面状态），
+    /// **一个字都不写进配置**（见本节铁律 2）。判定逻辑全在
+    /// <see cref="CategoryTargetFor"/> 里，这里只负责"查它属于哪一类"和"把决定落到控件上"。
+    /// </summary>
+    private void EnsureActionVisible(string? id)
+    {
+        string? target = CategoryTargetFor(id, ActionCatalog.CategoryOf(id), SelectedActionCategory);
+        if (target == null) return;
+        SelectCategoryOrAll(ActionSearchBox, target);
+    }
+
+    /// <summary>
     /// 把 <see cref="ActionItemsFor"/> 的结果装进功能下拉。
     ///
     /// 装填期一律 <c>_suppress</c>：<c>Items.Clear()</c> 会发一次
     /// SelectionChanged(null)，不挡的话落盘处理器会先被叫一次。
     /// </summary>
-    private void FillActionItems(string? mustInclude = null, bool injectKeep = true)
+    private void FillActionItems()
     {
         if (_host == null) return;
 
@@ -1437,8 +1482,7 @@ public partial class MacrosView : UserControl
         {
             ActionStepBox.Items.Clear();
             foreach (var item in ActionItemsFor(
-                         _host.Actions.Items, SelectedActionCategory, ActionSearchBox.SearchText,
-                         mustInclude, injectKeep))
+                         _host.Actions.Items, SelectedActionCategory, ActionSearchBox.SearchText))
                 ActionStepBox.Items.Add(item);
         }
         finally { _suppress = was; }
@@ -1449,17 +1493,18 @@ public partial class MacrosView : UserControl
     ///
     /// 全程抑制事件：不写配置，也不允许"清空 → 补选"这一下被当成用户改了功能。
     ///
-    /// <paramref name="injectKeep"/> 的含义见 <see cref="ActionItemsFor"/>：
-    /// 回填注入（救老配置），用户主动筛选不注入（列表严格是"这一类里有什么"）。
+    /// <paramref name="noticeWhenMissing"/> 一律为 true（<see cref="SelectAction"/> 的默认值）：
+    /// 列表现在严格是筛选结果，配置里的动作可能不在里面 —— 那种情况必须让提示条说话，
+    /// 不能静默空着让人以为动作丢了。
     /// </summary>
-    private void RebuildActionItems(string? keepId, bool injectKeep = true)
+    private void RebuildActionItems(string? keepId)
     {
         bool was = _suppress;
         _suppress = true;
         try
         {
-            FillActionItems(keepId, injectKeep);
-            SelectAction(keepId, !injectKeep);
+            FillActionItems();
+            SelectAction(keepId, noticeWhenMissing: true);
         }
         finally { _suppress = was; }
     }
@@ -1470,14 +1515,17 @@ public partial class MacrosView : UserControl
     /// <paramref name="id"/> 为空（新建的动作步骤还没选功能）= 留空，别假装选中了第一条，
     /// 否则"下拉显示的"和"配置里存的"一开始就不一致。
     ///
-    /// 找不到（<paramref name="noticeWhenMissing"/>=true 也就是"用户主动筛选"那条路）
-    /// = **清空选中**（<c>SelectedIndex = -1</c>）+ 亮提示。不能落到第 0 项：
-    /// 那等于把选中视觉换成了另一个动作，用户会以为配置被改了（其实没写，但更糟 ——
-    /// 他看到的和配置里的不是一件事）。
-    /// 回填那条路（<paramref name="noticeWhenMissing"/>=false）不会走到这里：
-    /// <see cref="ActionItemsFor"/> 的 <c>injectKeep</c> 已经把配置里的动作插进去了。
+    /// 找不到 = **清空选中**（<c>SelectedIndex = -1</c>），并在
+    /// <paramref name="noticeWhenMissing"/> 为 true 时亮提示。不能落到第 0 项：
+    /// 那等于把选中视觉换成了另一个动作，用户会以为配置被改了
+    /// （其实没写，但更糟 —— 他看到的和配置里的不是一件事）。
+    ///
+    /// v1.9.26 起 <paramref name="noticeWhenMissing"/> 的默认值就是 true，而且两条路都传 true：
+    /// 「列表必须能显示配置里的动作」这件事已经不由注入保证，
+    /// 而由 <see cref="EnsureActionVisible"/> 提前把分类对齐 ——
+    /// 对齐之后仍然找不到，就只剩"动作已从目录里消失"这一种可能，那必须说话。
     /// </summary>
-    private void SelectAction(string? id, bool noticeWhenMissing = false)
+    private void SelectAction(string? id, bool noticeWhenMissing = true)
     {
         bool was = _suppress;
         _suppress = true;
@@ -1515,13 +1563,12 @@ public partial class MacrosView : UserControl
     ///
     /// **只重建功能下拉，一个字都不写进配置**（见本节铁律 2）。
     ///
-    /// <c>injectKeep: false</c>：用户主动筛选时列表严格是「这一类里有什么」。
-    /// 早前这里注入了当前动作，于是「贴左半屏」会跟着躺在「文本编辑」的列表里 ——
-    /// 用户报的就是这个。当前动作因此不在列表里，<see cref="SelectAction"/> 会清空选中
-    /// 并亮出提示，告诉他"重新选一个才会替换它"。
+    /// 列表严格是「这一类里有什么」：配置里的动作若不在这一类，就清空选中并亮出提示，
+    /// 告诉他"重新选一个才会替换它"。**绝不把它塞进列表** ——
+    /// 那正是「贴左半屏」躺在「文本编辑」分类下这个 bug 的来源。
     ///
     /// 换分类时 <see cref="SearchField"/> 会连发两个事件（先 CategoryChanged、再
-    /// SearchChanged，见它 <c>OnCategorySelectionChanged</c>），两次都走不注入的重建，
+    /// SearchChanged，见它 <c>OnCategorySelectionChanged</c>），两次都走同一套重建，
     /// 结果一致（幂等），所以不用去重。
     /// </summary>
     private void OnActionCategoryChanged(object sender, RoutedEventArgs e)
@@ -1529,7 +1576,7 @@ public partial class MacrosView : UserControl
         var step = SelectedStepOrNull();
         if (step == null || step.Kind != "action") return;
 
-        RebuildActionItems(step.ActionId, injectKeep: false);
+        RebuildActionItems(step.ActionId);
     }
 
     /// <summary>
@@ -1540,7 +1587,7 @@ public partial class MacrosView : UserControl
     /// 再加上 <c>_suppress</c>：程序化装填（<see cref="FillActionCategories"/>
     /// 换分类时顺带发的 SearchChanged）不该反过来重建一遍列表。
     ///
-    /// 同样 <c>injectKeep: false</c>：搜"贴左"时结果里不该混进一个不匹配的当前动作。
+    /// 搜"贴左"时结果里不该混进一个不匹配的当前动作 —— 这也是"不注入"的一部分。
     /// </summary>
     private void OnActionSearchChanged(object sender, RoutedEventArgs e)
     {
@@ -1548,7 +1595,7 @@ public partial class MacrosView : UserControl
 
         string? keepId = SelectedStepOrNull()?.ActionId
                          ?? (ActionStepBox.SelectedItem as ComboBoxItem)?.Tag as string;
-        RebuildActionItems(keepId, injectKeep: false);
+        RebuildActionItems(keepId);
     }
 
     private void OnActionStepChanged(object sender, SelectionChangedEventArgs e)
@@ -1597,8 +1644,16 @@ public partial class MacrosView : UserControl
     /// 形状抄手势页 <c>GesturesView.OnCaptureArgKey</c>（那边还兼管 sendKeys，
     /// 宏这边没有那个动作，所以只有 customKey 一条路）。
     ///
-    /// 回调里重新查一次当前步骤：取键窗口是非模态的，等键期间用户可能已经切走，
-    /// 那时把键写到另一个步骤上是他完全没预期的事。
+    /// 回调里重新查一次当前步骤，并**按引用**核对是不是点按钮时那一步：
+    /// 取键窗口是非模态的，等键期间用户可能已经切走，那时把键写到另一个步骤上
+    /// 是他完全没预期的事。
+    ///
+    /// ⚠ 只比 <c>ActionId</c> 不够：**一个宏里可以有两个 customKey 步骤**
+    /// （各绑不同应用），两个的 ActionId 都是 <c>customKey</c>，相等 ——
+    /// 于是键会被写进用户后来点开的第二步，顺手覆盖它的
+    /// <c>AppPath</c> / <c>BringFront</c> / <c>WaitAfterLaunchMs</c>，
+    /// 第一步没变，全程没有任何提示。所以必须 <see cref="object.ReferenceEquals(object, object)"/>
+    /// 比**那一个步骤对象**（MacroStep 是引用类型，同一步骤就是同一个实例）。
     /// </summary>
     private void OnCaptureActionArgKey(object sender, RoutedEventArgs e)
     {
@@ -1617,6 +1672,9 @@ public partial class MacrosView : UserControl
             var current = SelectedStepOrNull();
             if (current == null || current.Kind != "action") return;
             if (!string.Equals(_editing?.Id, stepTag, StringComparison.Ordinal)) return;
+            /* 这一行是"认对人"的那道闸：必须在**任何写操作之前**。
+             * 两个 customKey 步骤时 ActionId 相等，只有引用能分清是谁。 */
+            if (!ReferenceEquals(current, step)) return;
             if (!string.Equals(current.ActionId, actionId, StringComparison.OrdinalIgnoreCase)) return;
 
             var spec = CustomKeySpec.FromArg(current.ActionArg);

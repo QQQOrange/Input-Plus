@@ -100,12 +100,38 @@ public sealed class ActionCatalog
     private static readonly Dictionary<string, string> StaticTitles =
         new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// 动作 ID → 分类（中文原文）的全静态表。与 <see cref="StaticTitles"/> 同源同写法：
+    /// 都只在 <see cref="Add"/> 里写一次，供"离线"查询用（拿不到某次运行时的目录实例）。
+    /// </summary>
+    private static readonly Dictionary<string, string> StaticCategories =
+        new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>按 ID 取动作的标题（不存在时返回 null）。</summary>
     public static string? TitleOf(string? id)
     {
         if (string.IsNullOrWhiteSpace(id)) return null;
         // 表里存的是原文（身份/回退都用它），显示时按当前语言翻一次
         return StaticTitles.TryGetValue(id, out var title) ? Localization.Loc.T(title) : null;
+    }
+
+    /// <summary>
+    /// 按 ID 取动作**所属分类**（中文原文）；查不到返回 null。
+    ///
+    /// 为什么要这么一个查询：宏步骤的「功能」下拉有个不变式 ——
+    /// **列表 = 当前分类 ∩ 命中词，选中的动作必须是列表里的一项**。
+    /// 老配置里的动作若不在用户当前选的分类里，正确做法是"把分类挪到它那一类"
+    /// （让它在列表里天然存在），而不是"把它硬塞进列表"。
+    /// 后者会让「贴左半屏」出现在「文本编辑」的分类下，且任何一次重建都复发。
+    ///
+    /// 返回原文而不是译文：分类是身份，'窗口功能' 与 'Window' 不是同一个东西
+    /// （见 <see cref="Add"/> 的注释）。查不到时返回 null —— 调用方据此判断
+    /// "动作已从目录里消失"，走提示那条路，不要瞎猜分类。
+    /// </summary>
+    public static string? CategoryOf(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        return StaticCategories.TryGetValue(id!, out var category) ? category : null;
     }
 
     public ActionInfo? Get(string id) => _items.FirstOrDefault(i => i.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
@@ -246,6 +272,7 @@ public sealed class ActionCatalog
             needsArg, Localization.Loc.T(argHint), Localization.Loc.T(shortTitle), hidden));
         _handlers[id] = handler;
         StaticTitles[id] = title;      // 供 TriggerKey.Detail 等"离线显示"用（存原文，取时再翻）
+        StaticCategories[id] = category;   // 供"筛选跟步骤走"（EnsureActionVisible）用
     }
 
     public static ActionCatalog Create(ActionContext ctx)

@@ -475,8 +475,8 @@ public static partial class SelfTest
             UI.Views.MacrosView.StepNoticeText("不存在的动作").Contains("不存在的动作"),
             UI.Views.MacrosView.StepNoticeText("不存在的动作"));
 
-        // ---- 功能下拉的组成 ----
-        var all = UI.Views.MacrosView.ActionItemsFor(sample, ActionCatalog.AllCategories, "", null);
+        // ---- 功能下拉的组成（纯筛选：分类 ∩ 命中词） ----
+        var all = UI.Views.MacrosView.ActionItemsFor(sample, ActionCatalog.AllCategories, "");
         var visibleIds = sample.Where(a => !a.Hidden).Select(a => a.Id).ToList();
         Check("宏动作面板：全部分类 + 空关键词 = 全部可见动作",
             all.Count == visibleIds.Count && all.All(i => visibleIds.Contains(i.Tag as string ?? "")),
@@ -484,54 +484,91 @@ public static partial class SelfTest
         Check("宏动作面板：功能下拉不含隐藏动作",
             all.All(i => i.Tag as string != "smartOpen" && i.Tag as string != "openUrl"));
 
-        var scoped = UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "", null);
+        var scoped = UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "");
         Check("宏动作面板：选了分类就只剩这一类",
             scoped.Count == 2 && scoped.All(i => (i.Tag as string ?? "").StartsWith("win", StringComparison.Ordinal)),
             string.Join(",", scoped.Select(i => i.Tag as string)));
 
-        var searched = UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "贴左", null);
+        var searched = UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "贴左");
         Check("宏动作面板：分类 ∩ 关键词",
             searched.Count == 1 && (searched[0].Tag as string) == "winSnapLeft",
             string.Join(",", searched.Select(i => i.Tag as string)));
 
-        var nowhere = UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "不存在的词", null);
+        var nowhere = UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "不存在的词");
         Check("宏动作面板：关键词一个都不命中时列表为空（不是退回全部）", nowhere.Count == 0);
 
-        /* 老配置里被隐藏的动作：在其它分类下也必须挂得住，
-         * 而且要用**它自己的本名**出现 —— 不然用户会以为动作被换掉了。 */
-        var backfill = UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "", "smartOpen");
-        Check("宏动作面板：老配置里被隐藏的动作仍能回填（插在第 0 位）",
-            backfill.Count == 3 && (backfill[0].Tag as string) == "smartOpen",
-            string.Join(",", backfill.Select(i => i.Tag as string)));
-        CheckEqual("宏动作面板：回填项用它自己的本名，不写「旧功能」",
-            backfill[0].Content as string, "智能直达");
+        /* ★ 本版真正的回归钉子：给定某一分类、关键词为空时，列表里**每一项**的
+         * Category 都必须等于传入的那个分类 —— 也就是"列表 = 当前分类 ∩ 命中词"。
+         *
+         * 以前 `mustInclude` 会往列表里插一条**别的分类**的动作：选「文本编辑」，
+         * 「贴左半屏」照样躺在列表第 0 位并且被选中（用户报的 bug）。
+         * 更糟的是它每次重建都复发 —— RefreshSteps 换 ItemsSource → 清选中 →
+         * OnStepSelected → 再设 SelectedIndex → BindStepEditor，所以
+         * 改一个参数字、上移下移、插入删除、录完键刷新都会把旧动作塞回来。
+         * 现在注入整条拆掉了，谁再往结果里塞东西，这条断言立刻红。 */
+        foreach (string cat in new[] { "基础", "窗口功能", "文本编辑" })
+        {
+            var catRows = UI.Views.MacrosView.ActionItemsFor(sample, cat, "");
+            var cats = catRows
+                .Select(i => sample.FirstOrDefault(a => a.Id == (i.Tag as string ?? ""))?.Category ?? "<不在样例里>")
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            Check($"回归钉子：分类「{cat}」的列表里没有别的分类的动作",
+                catRows.Count > 0 && cats.Count == 1 && cats[0] == cat,
+                $"{catRows.Count} 项 / 分类={string.Join("|", cats)}");
+        }
 
-        var keepExisting = UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "", "winPin");
-        Check("宏动作面板：已经在列表里的动作不会被重复插入", keepExisting.Count == 2);
+        /* 老配置里的动作不在当前分类：注入拆掉之后，正确做法是**把分类挪到它那一类**
+         * （<see cref="UI.Views.MacrosView.CategoryTargetFor"/>），挪过去之后它天然就在列表里。
+         *
+         * 但**隐藏动作**是个例外：<see cref="ActionCatalog.Matches(ActionInfo, string?, string?)"/>
+         * 第一行就把 <c>Hidden</c> 排掉了，所以它在任何分类下都不出现 ——
+         * 挪分类救不了它，只能走"提示条说话、配置一个字节不动"那条路。
+         * 这条断言把该例外写实，免得以后有人以为挪分类能救全部老配置。 */
+        Check("宏动作面板：隐藏动作在任何分类下都不出现（Matches 排 Hidden）→ 老配置的隐藏动作走提示条",
+            UI.Views.MacrosView.ActionItemsFor(sample, "智能直达", "").Count == 0);
 
-        // ---- injectKeep：回填注入 vs 用户主动筛选不注入 ----
-        /* 用户报的 bug：切到「文本编辑」，下拉里还躺着当前那一条「贴左半屏」。
-         * 根因就是 mustInclude 用错了地方 —— 它是给**回填**救老配置的，
-         * 不是给"用户主动筛"用的。两条断言必须成对：不注入要真的没有，
-         * 注入要真的还在（否则修 bug 顺手把回填那条救命的路拆了）。 */
-        var filterNoInject = UI.Views.MacrosView.ActionItemsFor(
-            sample, "文本编辑", "", "winSnapLeft", injectKeep: false);
-        Check("切分类（不注入）：当前动作不在这一类里 → 列表里没有它（用户报的 bug）",
-            filterNoInject.Count == 2 && filterNoInject.All(i => (i.Tag as string) != "winSnapLeft"),
-            string.Join(",", filterNoInject.Select(i => i.Tag as string)));
+        Check("宏动作面板：别的分类下也不会被塞回来（注入已拆）",
+            UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "")
+                .All(i => (i.Tag as string) != "smartOpen"));
 
-        var filterWithInject = UI.Views.MacrosView.ActionItemsFor(
-            sample, "文本编辑", "", "winSnapLeft", injectKeep: true);
-        Check("回填（注入）：当前动作不在这一类里 → 仍然插在第 0 位（老配置救命）",
-            filterWithInject.Count == 3 && (filterWithInject[0].Tag as string) == "winSnapLeft",
-            string.Join(",", filterWithInject.Select(i => i.Tag as string)));
+        /* 可见动作挪分类就够：它所属的那一类里一定有它。 */
+        Check("宏动作面板：可见动作在**它自己那一类**下一定在（挪分类就能显示）",
+            UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "")
+                .Any(i => (i.Tag as string) == "winSnapLeft"));
 
-        Check("切分类（不注入）：当前动作本来就在这一类里 → 它还在、且不重复",
-            UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "", "winPin", injectKeep: false)
+        Check("宏动作面板：当前动作本来就在这一类里 → 不重复出现",
+            UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "")
                 .Count(i => (i.Tag as string) == "winPin") == 1);
 
-        Check("切分类（不注入）+ 关键词不命中 → 不会被塞回列表",
-            UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "贴左", "winPin", injectKeep: false)
+        Check("宏动作面板：关键词不命中时不会被塞回列表",
+            UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "贴左")
                 .All(i => (i.Tag as string) != "winPin"));
+
+        // ---- 筛选跟步骤走：该把分类切到哪一类（四情形） ----
+        /* EnsureActionVisible 要 _host + 真控件，测不了；判定逻辑全在
+         * CategoryTargetFor 里，所以这里逐条验那四种情形。
+         * 返回 null 的语义是"一个字不动"，非 null 才是"切到这一类"。 */
+        Check("分类对齐：id 为空（新建步骤还没选功能）→ 不动",
+            UI.Views.MacrosView.CategoryTargetFor(null, "窗口功能", "文本编辑") == null);
+        Check("分类对齐：id 是空白 → 不动",
+            UI.Views.MacrosView.CategoryTargetFor("  ", "窗口功能", "文本编辑") == null);
+
+        Check("分类对齐：动作已从目录里消失（查不到分类）→ 不动，交给提示条说话",
+            UI.Views.MacrosView.CategoryTargetFor("winSomeGone", null, "文本编辑") == null);
+
+        Check("分类对齐：当前是「全部分类」（空串）→ 不动（它本来就包含一切）",
+            UI.Views.MacrosView.CategoryTargetFor("winSnapLeft", "窗口功能", "") == null);
+        Check("分类对齐：当前是「全部分类」（null）→ 不动",
+            UI.Views.MacrosView.CategoryTargetFor("winSnapLeft", "窗口功能", null) == null);
+
+        Check("分类对齐：动作已经在当前分类里 → 不动",
+            UI.Views.MacrosView.CategoryTargetFor("winPin", "窗口功能", "窗口功能") == null);
+
+        CheckEqual("分类对齐：动作不在当前分类 → 切到动作所属的那一类（这就是修 bug 的那一条）",
+            UI.Views.MacrosView.CategoryTargetFor("winSnapLeft", "窗口功能", "文本编辑"), "窗口功能");
+
+        Check("分类对齐：分类比较大小写不敏感（切换语言/手写配置不会抖）",
+            UI.Views.MacrosView.CategoryTargetFor("winPin", "Window", "window") == null);
     }
 }

@@ -92,5 +92,29 @@ public static partial class SelfTest
             InputPlus.Core.Input.KeyName.VkOf("wheelLeft") == 0x0A && InputPlus.Core.Input.KeyName.VkOf("wheelRight") == 0x0B);
         Check("滚轮键：算鼠标键", InputPlus.Core.Input.InputDevices.IsMouseButton(0x0A));
         Check("滚轮键：算鼠标发送目标", InputPlus.Core.Input.InputSender.IsMouseVk(0x0B));
+
+        /* ④ CategoryOf：动作 ID → 分类（中文原文）。
+         *
+         * 这是「筛选跟步骤走」（宏动作面板 v1.9.26）的地基：宏步骤回填时要把分类
+         * 挪到动作所属的那一类，靠的就是它。三条必须成立：
+         *   · 与目录里那份 Categories 完全一致（静态表和实例目录不许分家）；
+         *   · 返回**原文**，不是译文（分类是身份，翻了就对不上）；
+         *   · 查不到 / 空 id → null（调用方据此判断"动作已消失"，别瞎猜分类）。
+         * 在这里验而不是在宏面板那组验：这里手上就有真目录，静态表刚被填过。 */
+        var mismatched = cat.Items
+            .Where(i => !string.Equals(ActionCatalog.CategoryOf(i.Id), i.Category, StringComparison.Ordinal))
+            .Take(3)
+            .Select(i => $"{i.Id}:{ActionCatalog.CategoryOf(i.Id)}≠{i.Category}")
+            .ToList();
+        Check("CategoryOf：每条动作都能查到分类，且与目录一致", mismatched.Count == 0,
+            string.Join(", ", mismatched));
+
+        CheckEqual("CategoryOf：返回中文原文（不翻）", ActionCatalog.CategoryOf("winSnapLeft"), "窗口功能");
+        Check("CategoryOf：查不到的动作 → null",
+            ActionCatalog.CategoryOf("根本没有这个动作") == null);
+        Check("CategoryOf：空 / 空白 id → null",
+            ActionCatalog.CategoryOf(null) == null && ActionCatalog.CategoryOf("   ") == null);
+        Check("CategoryOf：大小写不敏感（配置里手写的 Id 也能查）",
+            ActionCatalog.CategoryOf("WINPIN") == ActionCatalog.CategoryOf("winPin"));
     }
 }
