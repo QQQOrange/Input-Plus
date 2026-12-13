@@ -480,8 +480,9 @@ public static partial class SelfTest
 
         SettingsStore.Normalize(d);
         var l1 = d.LayerKeys(1);
-        CheckEqual("默认值：Caps+Q 补成 Qbar",
-            l1.FirstOrDefault(b => b.Combo == "caps_q")?.Action, "qbar");
+        // 2026-12-13 用户改口径：补齐值跟着默认表走，Caps+Q 现在是「打开设置」
+        CheckEqual("默认值：Caps+Q 补成打开设置",
+            l1.FirstOrDefault(b => b.Combo == "caps_q")?.Action, "openSettings");
         CheckEqual("默认值：Caps+R 补成 Delete",
             l1.FirstOrDefault(b => b.Combo == "caps_r")?.Action, "delete");
         Check("默认值：迁移标记已置位", d.Global.BaseLayerDefaultsFixed);

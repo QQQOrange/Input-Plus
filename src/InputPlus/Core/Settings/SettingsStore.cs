@@ -2053,7 +2053,7 @@ public static class SettingsStore
          * 读盘时把历史写法归一到运行时设备键，免得老规则静默失效。 */
         DeviceProfiles.NormalizeLegacyDeviceKeys(s);
 
-        /* 基础层的 Caps+Q / Caps+R：默认方案里写的是 Qbar / Delete，但老配置里
+        /* 基础层的 Caps+Q / Caps+R：默认方案里写的是「打开设置」/ Delete，但老配置里
          * 这两条可能被存成空绑定（doNothing）或被删过。读盘/手动归一化时补；
          * 导入部分分组时传 false，避免“文件里没有 Keys”被理解成要新增默认键。 */
         if (includeBaseLayerDefaults) EnsureBaseLayerDefaults(s);
@@ -2086,7 +2086,7 @@ public static class SettingsStore
     ///   * 默认 10 层，每层独立；只创建缺失的层，不覆盖用户改过的。
     /// </summary>
     /// <summary>
-    /// 基础层的 Q / R 补默认动作（Qbar 面板 / Delete）。
+    /// 基础层的 Q / R 补默认动作（打开设置 / Delete）。
     ///
     /// 只在"这条绑定不存在"或"它现在是 doNothing"时补 —— 用户明明把 Caps+R 改成
     /// 了别的动作，这里一动手就等于把他的设置吃掉。补过之后置标记，永不再跑。
@@ -2102,7 +2102,10 @@ public static class SettingsStore
         var keys = s.LayerKeys(1);
         if (keys == null) return;
 
-        Fix("caps_q", "qbar");
+        /* 2026-12-13 起 Caps+Q 的默认动作是「打开设置」（以前是 Qbar）。
+         * 判据不变：只在"这条绑定不存在"或"它现在是 doNothing"时补，
+         * 用户自己改成别的动作一律不动 —— 这里只是把补的值跟着默认表改了。 */
+        Fix("caps_q", "openSettings");
         Fix("caps_r", "delete");
 
         void Fix(string combo, string action)
@@ -2216,6 +2219,20 @@ public static class SettingsStore
         AddIfMissing("caps_shift_lalt_v", "paste2", "");
         AddIfMissing("caps_shift_comma", "openSettings", "");
         AddIfMissing("caps_shift_slash", "openSettings", "");
+
+        // ---- 3) v1.9.16：Caps+Q 从 Qbar 改成设置页；补 Caps+Win = 附加菜单 ----
+
+        /* 2026-12-13 用户改口径：基础层的 Q 不再开 Qbar，改成"直接弹出设置页"。
+         * 判据沿用上面的 Upgrade：只有当前值**还是老默认的 qbar** 才换 ——
+         * 用户改成 copy1 / doNothing / 空参数，都不动。
+         * （EnsureBaseLayerDefaults 在上面已经跑过，它只在"缺失或 doNothing"时补，
+         *   补的就是新默认 openSettings，所以再到这里时不会自己跟自己打架。） */
+        Upgrade("caps_q", "qbar", "", "openSettings", "");
+
+        /* Caps+Win = 附加菜单。只在**完全没有这条**时补：
+         * 用户手动把 caps_lwin 设成 doNothing（明确表示"我不想用"）也照样不动，
+         * 否则每次升级都会把它按回来，等于吃掉用户设置。 */
+        AddIfMissing("caps_lwin", "attachMenu", "");
 
         s.CapsloxDefaultsVersion = AppSettings.CapsloxDefaultsVersionCurrent;
     }
@@ -2971,7 +2988,10 @@ new() { Key = "notepad", Value = "notepad.exe", Comment = "记事本" },
         B("caps_g", "moveWordRight"), B("caps_h", "selectWordLeft"), B("caps_i", "selectUp"),
         B("caps_j", "selectLeft"), B("caps_k", "selectDown"), B("caps_l", "selectRight"),
         B("caps_m", "doNothing"), B("caps_n", "selectCurrentLine"), B("caps_o", "selectEnd"),
-        B("caps_p", "home"), B("caps_q", "qbar"), B("caps_r", "delete"),
+        /* Caps+Q = 打开设置（2026-12-13 用户改主意：以前绑 Qbar，现在要"点开就出设置页"）。
+         * Qbar 仍然能从输入框里打关键字唤出，只是不再占这颗最顺手的键。
+         * 老配置里仍是 qbar 的由 MigrateCapsloxDefaults 第 3 段换过来。 */
+        B("caps_p", "home"), B("caps_q", "openSettings"), B("caps_r", "delete"),
         B("caps_s", "moveLeft"), B("caps_t", "moveUp", "10"), B("caps_u", "selectHome"),
         B("caps_v", "paste1"), B("caps_w", "backspace"), B("caps_x", "cut1"),
         B("caps_y", "selectUp", "10"), B("caps_z", "doNothing"),
@@ -3058,6 +3078,17 @@ new() { Key = "notepad", Value = "notepad.exe", Comment = "记事本" },
         B("caps_lalt_f10", "doNothing"), B("caps_lalt_f11", "doNothing"), B("caps_lalt_f12", "doNothing"),
 
         B("caps_lalt_wheelUp", "mouseSpeedUp"), B("caps_lalt_wheelDown", "mouseSpeedDown"),
+
+        /* Caps+Win = 附加菜单（2026-12-13 用户指定：基础层直接用 Win 键唤出附加菜单）。
+         *
+         * 键名是 caps_lwin，不是 caps_win —— 这条容易写错：
+         *   · ParseCombo 按 '_' 切段，"caps_win" 会把唯一的段当成**键名** win，
+         *     而键名表里叫 lwin / rwin（KeyName.cs 的 VK 名表），"win" 查不到 → 这条绑定永不命中；
+         *   · caps_lwin → (None, "lwin") → VK 0x5B，正好是引擎"修饰键单键绑定"那条路
+         *     （HotkeyEngine.Bindings 的 TryModifierBinding：按 Win 时用"其余修饰键 + 本键名"
+         *      拼 combo，Win 自己不算修饰键，于是拼出来就是 caps_lwin）。
+         * 界面上它显示成「左 Win」（KeyName.Display）。 */
+        B("caps_lwin", "attachMenu"),
 
         // Caps + Win（旧版是窗口槽位 1~10，槽位机制已移除）
         B("caps_win_1", "doNothing"), B("caps_win_2", "doNothing"), B("caps_win_3", "doNothing"),

@@ -1460,9 +1460,14 @@ public static partial class SelfTest
         Check("兜底：没记录过钩子活动时不动手",
             !HotkeyEngine.ShouldUseRawFallback(0, 0, 0, 999999, out _));
 
-        // 端到端：兜底喂进来的 Caps+Q 必须真的执行 qbar
+        // 端到端：兜底喂进来的 Caps+Q 必须真的执行绑定
         {
             var s = DefaultSettings.Create();
+            /* 2026-12-13 起出厂 caps_q 是「打开设置」（以前是 Qbar）。
+             * 这条用例要验的是"兜底喂进来的按键真的执行了那一格绑定的动作"，
+             * 所以夹具显式把 Q 绑成 qbar —— 不依赖出厂默认值，默认值以后再变也不用改这里。 */
+            var qBinding = s.LayerKeys(1).FirstOrDefault(b => string.Equals(b.Combo, "caps_q", StringComparison.OrdinalIgnoreCase));
+            if (qBinding != null) qBinding.Action = "qbar";
             var fired = new List<string>();
             var q = new ActionQueue();
             var e = new HotkeyEngine(q, () => s, (a, arg) => { lock (fired) fired.Add(a); return true; });

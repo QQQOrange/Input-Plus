@@ -144,7 +144,15 @@ public static partial class SelfTest
             Find(s, "caps_shift_slash")?.Action, "openSettings");
 
         // Keyboard enhance 独有的键位不许被 Capslox 表冲掉
-        CheckEqual("默认表：Caps+Q 仍是 Qbar", Find(s, "caps_q")?.Action, "qbar");
+        // （2026-12-13 用户改口径：Caps+Q 不再是 Qbar，改成直接弹设置页）
+        CheckEqual("默认表：Caps+Q 打开设置页", Find(s, "caps_q")?.Action, "openSettings");
+        // 2026-12-13 用户指定：基础层 Caps+Win = 附加菜单。
+        // 键名必须是 caps_lwin（caps_win 会被 ParseCombo 当成"键名叫 win"，键名表里没有 → 永不命中）
+        CheckEqual("默认表：Caps+Win 唤出附加菜单", Find(s, "caps_lwin")?.Action, "attachMenu");
+        CheckEqual("默认表：Caps+Win 的 combo 能解析成 LWin",
+            InputPlus.Core.Input.KeyName.ParseCombo("caps_lwin")?.Key, "lwin");
+        CheckEqual("默认表：Caps+Win 不带修饰键（Win 自己就是那颗键）",
+            InputPlus.Core.Input.KeyName.ParseCombo("caps_lwin")?.Mods, InputPlus.Core.Input.KeyModifiers.None);
         CheckEqual("默认表：Caps+Tab 仍是 tabScript", Find(s, "caps_tab")?.Action, "tabScript");
         CheckEqual("默认表：Caps+- 仍是贴左边", Find(s, "caps_minus")?.Action, "winSnapLeft");
         CheckEqual("默认表：Caps+= 仍是贴右边", Find(s, "caps_equal")?.Action, "winSnapRight");
@@ -189,6 +197,37 @@ public static partial class SelfTest
         del.LayerKeys(1).RemoveAll(k => string.Equals(k.Combo, "caps_lalt_2", StringComparison.OrdinalIgnoreCase));
         SettingsStore.Normalize(del);
         Check("迁移：用户删掉的键不会被补回来", Find(del, "caps_lalt_2") == null);
+
+        // ---------------- ④-2) v1.9.16：Caps+Q 改绑设置页 + 补 Caps+Win ----------------
+
+        /* 造一份"1.9.15 的用户"：版本号还是 1，Caps+Q 还是老默认的 qbar。
+         * 期望：换成 openSettings。 */
+        var qOld = DefaultSettings.Create();
+        qOld.CapsloxDefaultsVersion = 1;
+        Set(qOld, "caps_q", "qbar", "");
+        SettingsStore.Normalize(qOld);
+        CheckEqual("迁移：Caps+Q 从 Qbar 换成打开设置", Find(qOld, "caps_q")?.Action, "openSettings");
+
+        /* 用户自己把 Caps+Q 改成了 copy1 —— 迁移一个字都不许动。 */
+        var qMine = DefaultSettings.Create();
+        qMine.CapsloxDefaultsVersion = 1;
+        Set(qMine, "caps_q", "copy1", "");
+        SettingsStore.Normalize(qMine);
+        CheckEqual("迁移：用户改过的 Caps+Q 不被换成设置页", Find(qMine, "caps_q")?.Action, "copy1");
+
+        /* Caps+Win 缺失（老配置里根本没有这条）→ 补上 attachMenu。 */
+        var noWin = DefaultSettings.Create();
+        noWin.CapsloxDefaultsVersion = 1;
+        noWin.LayerKeys(1).RemoveAll(k => string.Equals(k.Combo, "caps_lwin", StringComparison.OrdinalIgnoreCase));
+        SettingsStore.Normalize(noWin);
+        CheckEqual("迁移：缺 Caps+Win 时补成附加菜单", Find(noWin, "caps_lwin")?.Action, "attachMenu");
+
+        /* 用户手动把它清成 doNothing（明确表示不想用）→ AddIfMissing 不覆盖。 */
+        var winOff = DefaultSettings.Create();
+        winOff.CapsloxDefaultsVersion = 1;
+        Set(winOff, "caps_lwin", "doNothing", "");
+        SettingsStore.Normalize(winOff);
+        CheckEqual("迁移：用户清空的 Caps+Win 不被按回来", Find(winOff, "caps_lwin")?.Action, "doNothing");
 
         // 经典方案不是 3.0 布局：只打版本号
         var classic = DefaultSettings.Create();

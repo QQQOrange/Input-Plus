@@ -1785,6 +1785,7 @@ public sealed class AppSettings
     /// 和上面几个 Builtin*Version 是同一个套路，但这里升级的是**绑定**，
     /// 所以迁移只在"当前值仍等于老默认值"时才覆盖 —— 用户自己改过的键一律不动。
     /// 1 = 已经升级到 Capslox 3.0 语义。
+    /// 2 = Caps+Q 改绑「打开设置」（原来是 Qbar）、新增 Caps+Win = 附加菜单（2026-12-13 用户指定）。
     /// </summary>
     public int CapsloxDefaultsVersion { get; set; }
 
@@ -1793,7 +1794,7 @@ public sealed class AppSettings
     /// 放在这里而不是 SettingsStore：DefaultSettings（生成默认表）和
     /// SettingsStore（迁移）两个类都要用，挂在数据类上才不会绕圈引用。
     /// </summary>
-    public const int CapsloxDefaultsVersionCurrent = 1;
+    public const int CapsloxDefaultsVersionCurrent = 2;
 
     /// <summary>
     /// 「全局退出热键」（Caps + Backspace）这次迁移的版本号。

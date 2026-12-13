@@ -2142,8 +2142,9 @@ public static partial class SelfTest
             ReferenceEquals(s.Keys, layer1.Keys),
             "换掉引用 = 引擎读不到新预设");
 
+        // 2026-12-13 起 Caps+Q 的默认动作是「打开设置」（以前是 Qbar）
         CheckEqual("恢复默认：改过的默认键被恢复",
-            layer1.Keys.First(k => k.Combo == "caps_q").Action, "qbar");
+            layer1.Keys.First(k => k.Combo == "caps_q").Action, "openSettings");
 
         Check("恢复默认：用户自己的组合键被保留",
             layer1.Keys.Any(k => k.Combo == "caps_ctrl_alt_shift_f24" && k.Note == "我的复制"),

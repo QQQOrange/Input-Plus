@@ -84,13 +84,15 @@ public static partial class SelfTest
         Check("快速上手：传 999 条上限也还是 8",
             QuickKeyHints.Pick(layer1.Keys, catalog.Get, "Caps", 999).Count <= QuickKeyHints.MaxCount);
 
-        /* 默认方案（没改过任何键）下排在第一位的是 Qbar —— 出厂配置里
-         * caps_q 就是它，用户第一次打开这一页看到的应该是招牌功能。 */
+        /* 默认方案（没改过任何键）下排在第一位的是 Caps+Tab（Tab 计算 / 热字串）——
+         * 2026-12-13 起 caps_q 不再是 Qbar 而是「打开设置」，QuickKeyHints.ActionPriority
+         * 里 openSettings 排在"其余常用"那一档，于是"招牌：计算 / 热字串"这条顶上来。
+         * 这里钉的是"第一格必须来自动作目录里某条真动作"，不是某个写死的名字。 */
         var plain = QuickKeyHints.Pick(
             DefaultSettings.Create().LayerKeys(1), catalog.Get, "Caps", QuickKeyHints.MaxCount,
             usage: null, defaults: DefaultSettings.CapsloxScheme());
-        CheckEqual("快速上手：默认配置第一格是 Qbar",
-            plain.FirstOrDefault()?.Title, catalog.Get("qbar")?.Title ?? "");
+        CheckEqual("快速上手：默认配置第一格是 Tab 计算 / 热字串",
+            plain.FirstOrDefault()?.Title, catalog.Get("tabScript")?.Title ?? "");
         Check("快速上手：不把触发键本身当成组合",
             plain.All(h => h.Key != "CapsLock"), string.Join(",", plain.Select(h => h.Key)));
 
@@ -167,7 +169,11 @@ public static partial class SelfTest
     /// </summary>
     private static void TestGuideBannerKeycaps()
     {
+        /* 2026-12-13 起出厂表里 caps_q 是「打开设置」，整张表已经没有 qbar 绑定。
+         * 这两条钉的是 FindKeycap 的**取数规则**（精确 qbar → qbar: 前缀兜底），
+         * 跟出厂默认值无关，所以夹具直接拿出厂表再显式把 Q 绑回 Qbar。 */
         var defaults = DefaultSettings.CapsloxScheme();
+        defaults.First(b => string.Equals(b.Combo, "caps_q", StringComparison.OrdinalIgnoreCase)).Action = "qbar";
 
         string? q = QuickKeyHints.FindKeycap(
             defaults, a => string.Equals(a, "qbar", StringComparison.OrdinalIgnoreCase));
@@ -176,7 +182,7 @@ public static partial class SelfTest
         /* 用户把 Q 改成"用谷歌搜索打开 Qbar"（action 变成 qbar:xxx）：
          * 第一层（精确 qbar）找不到，第二层（qbar: 前缀）必须还认得出同一颗键。 */
         var changed = DefaultSettings.CapsloxScheme();
-        var qBinding = changed.FirstOrDefault(b => (b.Action ?? "").Trim() == "qbar");
+        var qBinding = changed.FirstOrDefault(b => string.Equals(b.Combo, "caps_q", StringComparison.OrdinalIgnoreCase));
         if (qBinding != null) qBinding.Action = "qbar:go";
 
         string? changedKey = QuickKeyHints.FindKeycap(
