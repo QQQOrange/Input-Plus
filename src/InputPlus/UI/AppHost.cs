@@ -227,6 +227,10 @@ public sealed partial class AppHost : IDisposable
         /* 固定延迟在播放阶段再读一次：用户可以在录完之后才勾上，
          * 只靠录制时写入步骤的话，已有宏仍然按旧间隔播放。 */
         Context.MacroPlayer.FixedDelayProvider = () => Settings.Global.MacroFixedDelayMs;
+        /* ★ 1.9.20：宏里录的是"手势"，回放就执行那个手势的动作。
+         * 注入的键永远进不了引擎的双击判定（OnKeyEvent 对 injectLevel >= 0 直接放行；
+         * 钩子停摆时 Raw 兜底还把注入键硬编码成 0），所以这一问由播放器自己发起。 */
+        Context.MacroPlayer.DoubleTapActionOf = vk => Engine.DoubleTapActionOf(vk);
 
 
         /* 按设备区分改键：Raw Input 只用来回答"这次按键来自哪只键盘"。
@@ -257,13 +261,28 @@ public sealed partial class AppHost : IDisposable
                  * 宏录制器里还留了第二层过滤（纵深防御），见 MacroRecorder.DropSelfTest。 */
                 if (Core.Input.InputSender.IsSelfTestEcho(vk)) return;
 
+                /* ★ 1.9.20：给这颗**物理事件**分配全链路唯一编号。
+                 *
+                 * 放在探针过滤**之后**：探针不是用户按键，不该占号（占了号也不会有
+                 * 第二条传输来配对，纯属浪费，还会让日志里的 pkt 数字看起来跳号）。
+                 *
+                 * 这个号是全链路唯一的「物理事件身份」，下面三处都带同一个值：
+                 *   ① 宏录制 Raw 直录（`RecordRaw`）；
+                 *   ② 补喂名单（`RawReplayPolicy.PendingKey.Seq`）；
+                 *   ③ 引擎 Raw 兜底（`FeedFromRaw`）→ 录制器的 `Record`。
+                 * 有了它，录制器判"这两条投喂是不是同一颗键"就不再靠 80ms 时间窗猜 ——
+                 * 同一个号就是同一颗，两路相差 1 分钟也只有一颗。
+                 * 顺带把「补喂重放」这条入口也钉住了：补喂带的是原来的号，
+                 * 已被 Raw 直录记过的那一颗不会因为"重放"再记一遍。 */
+                long pkt = Interlocked.Increment(ref _rawPacketSeq);
+
                 /* 看护统计**所有**按键：远程会话里每个键都是注入的，如果只看物理键，
                  * 钩子在那类环境下死了也永远不会被重装 —— 表现就是"热键全靠兜底、
                  * 按键还吞不掉"。误报风险由"一场会话最多重装两次"兜住。 */
                 Interlocked.Increment(ref _rawKeyCount);
                 if (physical) Interlocked.Increment(ref _rawPhysicalCount);
 
-                if (Engine.MacroRecorder is { IsRecording: true } rec) rec.RecordRaw(vk, down);
+                if (Engine.MacroRecorder is { IsRecording: true } rec) rec.RecordRaw(vk, down, pkt);
 
                 /* 选区监听也靠这条路：不再让 SelectionWatcher 自己装第二个低级钩子
                  * （那条钩子会把整条输入链拖住，见 SelectionWatcher.Start 的注释）。 */
@@ -271,8 +290,14 @@ public sealed partial class AppHost : IDisposable
 
                 /* 正在等用户按键的窗口（自定义按键捕获）也接这条路：
                  * 它原来只靠临时装的低级钩子，而钩子被系统摘掉时一个键都收不到 ——
-                 * 表现就是「点开『按下要发送的键』按什么都没反应」。Raw Input 不受影响。 */
-                KeyCaptureSink.Push(vk, down);
+                 * 表现就是「点开『按下要发送的键』按什么都没反应」。Raw Input 不受影响。
+                 *
+                 * ★ 1.9.20：带上 physical。注入键（`hDevice` 为 NULL）与探针 F24
+                 * 在出口就被挡掉，不再靠窗口里 40ms 的 (vk, 方向) 去重 ——
+                 * 那只能合并"同一颗键投递了三次"，挡不住"另一颗键"：
+                 * 现场 `ctrl+alt+z` 被顶成 `ctrl+alt+5`，就是另一条自检脚本 SendInput
+                 * 敲出来的 5 经这里灌进去的（跟 1.9.18「凭空多出 F24」是同一个洞）。 */
+                KeyCaptureSink.Push(vk, down, physical);
 
                 /* 兜底：钩子长时间收不到按键时（远程桌面 / 注入输入），
                  * 由 Raw Input 把按键喂给引擎，否则所有热键一起失灵。
@@ -310,13 +335,17 @@ public sealed partial class AppHost : IDisposable
                          * `DeviceKeyOf` 能解析出标识 → `physical == true`。 */
                         if (physical && _rawSilentKeys.Count < 128)
                         {
+                            /* ★ 1.9.20：补喂名单带**同一个**物理事件编号（pkt），
+                             * 不再自己另发一个序号 —— 补喂是"同一颗键的第三次投喂"，
+                             * 必须能被录制器认出来是同一颗，否则"钩子静默后补喂"
+                             * 会把 Raw 直录已经记过的那一颗再记一遍。
+                             * 单调性不变（pkt 同样单调递增），`_rawReplayedThroughSeq`
+                             * 的比较语义一个字都不用改。 */
                             _rawSilentKeys.Add(new RawReplayPolicy.PendingKey(
-                                vk, down,
-                                Interlocked.Increment(ref _rawSilentSeq),
-                                Environment.TickCount64));
+                                vk, down, pkt, Environment.TickCount64));
                         }
                     }
-                    Engine.FeedFromRaw(vk, down, physical);
+                    Engine.FeedFromRaw(vk, down, physical, pkt);
                 }
             };
             StartHookTrafficWatch();

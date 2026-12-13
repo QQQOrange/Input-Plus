@@ -695,7 +695,12 @@ public sealed partial class HotkeyEngine : IDisposable
         _queue = queue;
         _settings = settings;
         _invoke = invoke;
-        _hook.KeyEvent += OnKeyEvent;
+        /* ★ 1.9.20：这里用 lambda 而不是方法组。
+         * `OnKeyEvent` 多了两个**可选**尾参（packetId / macroSource），而 C# 的方法组
+         * 转换不看可选参数 —— 直接 `+= OnKeyEvent` 会因为"参数个数对不上"编译失败。
+         * lambda 显式只接钩子契约里的 4 个参数，其余走默认值（钩子这条路本来也拿不到编号）。 */
+        _hook.KeyEvent += (vk, down, injectLevel, nativeFlags)
+            => OnKeyEvent(vk, down, injectLevel, nativeFlags);
         _hook.Rearmed += OnHookRearmed;
         _hook.MouseButtonEvent += OnMouseButton;
         _hook.WheelEvent += OnWheel;
@@ -1275,9 +1280,13 @@ public sealed partial class HotkeyEngine : IDisposable
     ///
     /// 纯决策部分抽成 <see cref="ShouldUseRawFallback"/>，便于自检。
     /// </summary>
+    /// <param name="packetId">
+    /// ★ 1.9.20：这颗**物理事件**的全链路唯一编号（`AppHost` 的 Raw Input 分发点分配）。
+    /// 一路透传给 <c>MacroRecorder.Record</c> 做精确去重，0 表示调用方没有编号。
+    /// </param>
     /// <returns>真的喂给引擎了吗</returns>
-    public bool FeedFromRaw(int vk, bool down)
-        => FeedFromRaw(vk, down, _hook.KeyEventCount, Environment.TickCount64);
+    public bool FeedFromRaw(int vk, bool down, long packetId = 0)
+        => FeedFromRaw(vk, down, _hook.KeyEventCount, Environment.TickCount64, true, packetId);
 
     /// <summary>
     /// Raw Input 来的一颗键。<paramref name="physical"/> = 不是我们/别的程序注入的
@@ -1286,10 +1295,18 @@ public sealed partial class HotkeyEngine : IDisposable
     /// 自家窗口那条通道只认物理键：我们展开别名时会注入一长串字符与退格，
     /// 那些事件会**回到** Raw Input —— 混进片段缓冲就等于自己吃自己的输出。
     /// </summary>
-    public bool FeedFromRaw(int vk, bool down, bool physical)
-        => FeedFromRaw(vk, down, _hook.KeyEventCount, Environment.TickCount64, physical);
+    /// <param name="packetId">★ 1.9.20：这颗物理事件的唯一编号（见上面那个重载）。</param>
+    public bool FeedFromRaw(int vk, bool down, bool physical, long packetId = 0)
+        => FeedFromRaw(vk, down, _hook.KeyEventCount, Environment.TickCount64, physical, packetId);
 
-    internal bool FeedFromRaw(int vk, bool down, long hookCount, long nowMs, bool physical = true)
+    /// <param name="packetId">
+    /// ★ 1.9.20：物理事件编号。非 0 时录制器走**精确去重**（同一颗键的另一条传输
+    /// 带着同一个号，与两条传输相差多久无关）；同时把来源标成
+    /// <see cref="MacroKeySource.RawFallback"/> —— 这是"引擎自己知道
+    /// 这次是谁喂的"，AppHost 不需要知道那个枚举。
+    /// </param>
+    internal bool FeedFromRaw(int vk, bool down, long hookCount, long nowMs,
+                              bool physical = true, long packetId = 0)
     {
         /* 自家窗口那一路只吃物理键（见 FeedFromRaw(vk,down,physical) 的说明）。
          * 别的路径保持原样：远程桌面里"每个键都是注入的"，那一路不能按物理键过滤。 */
@@ -1414,7 +1431,18 @@ public sealed partial class HotkeyEngine : IDisposable
          *
          * 注入键一律放行、不参与判定（与 OnKeyEvent 对 injectLevel >= 0 的处理一致）。
          * 远程桌面不受影响：它的键 `hDevice` 指向 `ROOT\RDP_*` 虚拟设备 → physical == true。 */
-        OnKeyEvent(vk, down, injectLevel: physical ? -1 : 0);
+        /* ★ 1.9.20：把物理事件编号与来源一起透传下去。
+         *
+         * 来源**在这里**判定，不麻烦 AppHost：这条路的调用方有带编号的（AppHost 的
+         * Raw Input 分发点、补喂通道），也有不带的（自检 / 旧调用点）——
+         * 带编号的就是 Raw 兜底那条传输（`RawFallback`），不带编号的按钩子对待。
+         * 分不清来源，录制器就没法区分"同一颗键的两条传输"（要折叠）和
+         * "同一条传输的自动重复"（必须原样保留）。 */
+        OnKeyEvent(vk, down, injectLevel: physical ? -1 : 0,
+                   packetId: packetId,
+                   macroSource: packetId != 0
+                       ? MacroKeySource.RawFallback
+                       : MacroKeySource.Hook);
         return true;
     }
 

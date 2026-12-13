@@ -1759,12 +1759,42 @@ public sealed class KeyboardHook : IDisposable
     /// 但从此刻起一个按键都收不到 —— 表现就是「宏录制没反应」「组合键突然全失灵」，
     /// 而所有状态显示都正常。线程卡死（回调里死等）也是同样的症状。
     /// 探活能把这三种情况分开：正常 / 线程卡死 / 线程已退出。
+    ///
+    /// ★ 2026-12-13：**原生模式下这一格以前是假的**。
+    ///
+    /// 以前这里只有一句 `if (_nativeMode) return NativeHook.IsActive;` —— 只要句柄挂在
+    /// 钩子链上就报"探活=有响应"。而现场（2026-12-13 16:06:58~16:08:18）恰恰是
+    /// **句柄在、泵在、心跳正常、系统和钩子之间那段断了**：用户在日志里看到
+    /// "宏录制开始：钩子响应=正常"之后一个键都收不到，回头反馈"录制过程当中键盘钩子也掉了"，
+    /// 而所有状态都写着正常 —— 他看到的"正常"是我们自己写出来的假绿。
+    ///
+    /// 现在原生模式要求**三件事同时成立**：
+    ///   ① `NativeHook.IsActive`（句柄在链上、原生库 running）；
+    ///   ② <see cref="NativePumpAlive"/>（消费线程还活着 —— 泵一死，
+    ///      事件照样压进环形队列，只是没人取）；
+    ///   ③ 心跳没停：`NativePumpStalledMs` 在 [0, <see cref="HookSilenceVerdict.PumpStallLimitMs"/>]
+    ///      （0 = 正常非原生；-1 = 泵还没跑过第一轮，同样不算"有响应"）。
+    ///
+    /// ⚠ 注意**只改 Ping**：`IsHookAlive` / `IsRunning` / `HookInstalled` 的既有语义一个字
+    /// 都不动（别处还在用，1.9.18 明确立过这条）。它们回答的是"钩子挂在链上吗"，
+    /// 而 Ping 回答的是"我现在按键，有没有人收" —— 这是两个问题。
+    ///
+    /// ⚠ 即便如此，**句柄在 + 泵在 + 心跳正常**仍然可能是假绿（第 ④ 格：系统停止投递）。
+    /// 那一格靠 <see cref="HookSilenceVerdict.Judge"/> 用 Raw Input 的流量来判，
+    /// 单靠进程内探活永远看不出来。
     /// </summary>
     public bool Ping(int timeoutMs = 400)
     {
         /* 原生模式：钩子在 iphook.dll 里，本类的线程探活无意义 ——
-         * 直接问原生库"句柄还在不在、线程还在不在"。 */
-        if (_nativeMode) return NativeHook.IsActive;
+         * 改问三件事：句柄、泵线程、泵心跳（见上面的说明）。 */
+        if (_nativeMode)
+        {
+            if (!NativeHook.IsActive) return false;
+            if (!NativePumpAlive) return false;
+
+            long stalled = NativePumpStalledMs;
+            return stalled >= 0 && stalled <= HookSilenceVerdict.PumpStallLimitMs;
+        }
 
         if (!IsRunning) return false;
         if (_uiThreadMode) return true;      // 界面线程在跑，钩子回调就有人处理

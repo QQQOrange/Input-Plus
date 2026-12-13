@@ -1016,6 +1016,62 @@ public partial class App : Application
             return;
         }
 
+        /* ---- `--macro-e2e <毫秒>`：真机端到端验证「宏录制」 ----
+         *
+         * 为什么需要它：宏录制这条链（低级键盘钩子 → HotkeyEngine → MacroRecorder）
+         * 以前只有**单元级**断言 —— 给定一串事件能生成 12 步，证明不了真实的
+         * `SendInput` 敲出来的 6 颗键（5 2 1 5 2 1）真的**每一下都进了录制器**。
+         * 去重把两颗折成一颗、Raw 兜底漏投、钩子静默，这些都只在真机上才现形。
+         *
+         * 两条硬约束（这也是它和 --selftest 分开的原因）：
+         *   ① 它必须**跟着正常启动跑**（钩子、Raw Input、兜底拓扑都照真实来），
+         *      只多了一段"录一次宏然后退出"的尾巴，正常启动路径一行都不变；
+         *   ② 它会把录到的宏写进 settings.json —— **只允许在重定向的数据目录里跑**。
+         *      落在用户真实配置上就是污染（同 `--render` 的教训，见下面
+         *      RenderUsesUserDataDir）。非重定向一律拒绝，退出码 3。
+         *
+         * `--selftest` 走的是更早的分支（那里 `Environment.Exit`），永远到不了这里。 */
+        int macroE2EMs = Core.CliFlags.MacroE2EWindowMs(e.Args);
+
+        /* `--macro-e2e=4000` 这种写法是**静默失效**的（精确比较 -> 既不是诊断开关，
+         * 也不进下面那个分支）：会被当成一次普通启动，脚本最后只能等到超时。
+         * 这种坑必须喊出来，别让人对着"退出码 0 但什么都没录"猜。 */
+        if (macroE2EMs == 0 && Core.CliFlags.MacroE2EUsedEqualsForm(e.Args))
+        {
+            CoreLog.Warn("--macro-e2e 的值不能写成 `--macro-e2e=4000`：带等号时它不会被识别成" +
+                         "诊断开关（单实例 / 钩子宿主 / 启动密码门都会回到常态，拓扑不是被验的那条）。" +
+                         "请写成 `--macro-e2e 4000`。本次按普通启动处理，不录制。");
+        }
+
+        if (macroE2EMs > 0 && !AppPaths.DataDirIsRedirected)
+        {
+            string refusal =
+                "── 宏录制 e2e 已拒绝 ──" + Environment.NewLine +
+                "--macro-e2e 会把录到的宏写进 settings.json，落在真实数据目录上就是污染，" + Environment.NewLine +
+                "所以只在数据目录被重定向时（INPUTPLUS_DATA）才允许执行（退出码 3）。" + Environment.NewLine +
+                "    set INPUTPLUS_DATA=%TEMP%\\InputPlus-e2e" + Environment.NewLine +
+                "    InputPlus.exe --tray --macro-e2e 4000" + Environment.NewLine +
+                "当前数据目录：" + AppPaths.DataDir;
+
+            /* 三个出口，和 `--render` 被拒绝时保持一致：控制台 / 明文提示文件 / 日志。
+             * 不弹 MessageBox —— 这是脚本入口，模态框会把流水线挂死。 */
+            try { Console.Out.WriteLine(refusal); } catch (Exception) { }
+            try
+            {
+                string hint = Path.Combine(AppPaths.DataDir, "logs", "macro-e2e-refused.txt");
+                string? hintDir = Path.GetDirectoryName(hint);
+                if (!string.IsNullOrEmpty(hintDir)) Directory.CreateDirectory(hintDir);
+                File.WriteAllText(hint, refusal, System.Text.Encoding.UTF8);
+            }
+            catch (Exception) { /* 写不了提示文件不影响"拒绝"这个结论 */ }
+
+            CoreLog.Warn("宏录制 e2e 被拒绝：数据目录是用户的真实目录（" + AppPaths.DataDir +
+                         "），请设置 INPUTPLUS_DATA 指向隔离目录");
+            try { CoreLog.Flush(); } catch (Exception) { }
+            Environment.Exit(3);
+            return;
+        }
+
         Host = new AppHost(settings, Dispatcher);
 
         /* --trace 必须**在 Host.Start() 之前**打开。
@@ -1029,6 +1085,18 @@ public partial class App : Application
         }
 
         Host.Start();
+
+        /* `--macro-e2e` 的**唯一**启动点：等宿主 / 钩子 / Raw Input 都就位之后再开录
+         * （见 RunMacroE2E）。排在 ApplicationIdle，让启动那一串同步工作先跑完 ——
+         * 录制窗口一旦开始就在倒计时，脚本要在这段时间里把 6 颗键敲完。
+         * 注意这里是**完整正常启动之后的尾巴**，不带这个开关时一行都不执行。 */
+        if (macroE2EMs > 0)
+        {
+            int e2eWindowMs = macroE2EMs;
+            Dispatcher.BeginInvoke(new Action(() => RunMacroE2E(e2eWindowMs)),
+                DispatcherPriority.ApplicationIdle);
+            return;
+        }
 
         /* 实机验收：点附加菜单外面必须收（见 UI/MenuPaintDiag.StartLive）。
          * 必须在 Host.Start() 之后 —— 它要走真实路径 InvokeAction("attachMenu")。 */
@@ -1225,6 +1293,111 @@ public partial class App : Application
 
         // 自动备份：与"启动/退出同步"独立，两个开关可以同时开着互不干扰。
         Host.RestartAutoBackupTimer();
+    }
+
+    /// <summary>
+    /// `--macro-e2e &lt;毫秒&gt;` 的执行体：在**已经正常启动**的程序里录一次宏，
+    /// 把结果写进设置并退出。由 <see cref="OnStartup"/> 在 `Host.Start()` 之后调度。
+    ///
+    /// 为什么要"跟着正常启动跑"而不是像 `--selftest` 那样自建一套：
+    /// 这条链要证明的是**真实输入链**（钩子 → 引擎 → 录制器，外加 Raw Input 兜底），
+    /// 自建环境下钩子/兜底的拓扑和用户机器上不是同一个东西，测出来不算证据。
+    ///
+    /// 时序（与 `tools/e2e_macro_record.py` 的约定，改这里必须同步改那边）：
+    /// <list type="number">
+    ///   <item>写 `logs\macro-e2e.txt` 的一行 `start`，脚本轮询到这个标记才开始敲键
+    ///         —— 用固定 sleep 等"录制真的开始了"在同机器上迟早会飘；</item>
+    ///   <item>等 <paramref name="windowMs"/>（`await Task.Delay`，不挡界面线程 ——
+    ///         挡了钩子回调就进不来，等于自己把被测链路掐断）；</item>
+    ///   <item>停止录制 → 把宏写进 `Settings.Macros`（同名先删再加，连跑三次不会叠成三条）→ 立刻落盘；</item>
+    ///   <item>写 `done evt=.. down=.. up=..` 与日志行 `[macro-e2e] 完成 evt=.. down=.. up=..`，
+    ///         然后 `Environment.Exit(0)`。</item>
+    /// </list>
+    ///
+    /// ★ 两个坑：
+    ///   · `Environment.Exit` **不会**走 `OnExit`，所以设置和日志必须在这里自己刷；
+    ///   · `AppHost.SaveSettings()` 是 400ms 防抖 + 后台写线程，只调它不调
+    ///     `FlushSettings()`，进程退出时那条宏**还没落盘**，脚本读 settings.json 会扑空。
+    ///
+    /// 为什么结果要另写一份明文 txt：`logs\app.log` 是密文（CLP2: 记录），
+    /// 外部脚本读不了。这份明文只含计数（不含任何用户内容），是脚本唯一的读取面；
+    /// 日志那两行仍然照写，供人排查。
+    /// </summary>
+    /// <param name="windowMs">录制窗口（毫秒），由 <see cref="Core.CliFlags.MacroE2EWindowMs"/> 解析。</param>
+    private static async void RunMacroE2E(int windowMs)
+    {
+        const string MarkerName = "macro-e2e.txt";
+        const string MacroName = "e2e-macro";
+
+        var host = Host;
+        string marker = Path.Combine(AppPaths.DataDir, "logs", MarkerName);
+
+        /* 明文标记文件：脚本靠它判"录制真的开始了"和"结果是多少"。
+         * 写失败只 Warn，不影响录制本身（脚本那边会按超时处理）。 */
+        void Mark(string line)
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(marker);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                File.AppendAllText(marker, line + Environment.NewLine,
+                    new System.Text.UTF8Encoding(false));
+            }
+            catch (Exception ex) { CoreLog.Warn("写 " + MarkerName + " 失败：" + ex.Message); }
+        }
+
+        try
+        {
+            try { File.Delete(marker); } catch (Exception) { /* 上一轮的文件删不掉就覆盖写，不影响判定 */ }
+
+            var rec = new Core.Macro.MacroRecorder();
+
+            /* 顺序按 AppHost/MacrosView 的真实用法来：先把录制器挂到引擎
+             * （`Engine.MacroRecorder`），再 Start —— 反了的话这几毫秒里到达的
+             * 按键会因为 `IsRecording == false` 被 `Record` 直接丢掉。 */
+            host.SetMacroRecorder(rec);
+            rec.Start();
+
+            Mark($"start window={windowMs}");
+            CoreLog.Info($"[macro-e2e] 开始录制，窗口 {windowMs}ms");
+
+            await Task.Delay(windowMs);
+
+            /* 先摘录制器再 Stop：Stop 只做"生成宏"，摘挂到引擎这一步由宿主负责
+             * （它还要顺带把钩子宿主的 SUSPEND 复位、补做挂起的重装）。 */
+            host.SetMacroRecorder(null);
+            var macro = rec.Stop(MacroName);
+
+            int down = macro.Steps.Count(s => s.Kind == "keyDown");
+            int up = macro.Steps.Count(s => s.Kind == "keyUp");
+            int evt = rec.EventCount;   // == down + up（录制器只产这两种事件）
+
+            /* 同名先删再加：`--repeat 3` 连跑三次时，每一次都是**新**的隔离目录，
+             * 但同一个人手动跑两次同一个目录时不该在列表里堆出三条同名宏。 */
+            host.Settings.Macros.RemoveAll(m =>
+                string.Equals(m.Name, MacroName, StringComparison.Ordinal));
+            host.Settings.Macros.Add(macro);
+
+            host.SaveSettings();
+            host.FlushSettings();   // 防抖 + 后台写线程：退出前必须刷，否则宏没落盘
+
+            Mark($"done evt={evt} down={down} up={up}" +
+                 $" hook={rec.HookEventCount} raw={rec.RawEventCount}" +
+                 $" dedup={rec.DedupSkippedCount} probe={rec.SelfTestDroppedCount}");
+            CoreLog.Info($"[macro-e2e] 完成 evt={evt} down={down} up={up}");
+            CoreLog.Info($"[macro-e2e] 分类 hook={rec.HookEventCount} raw={rec.RawEventCount}" +
+                         $" dedup={rec.DedupSkippedCount} probe={rec.SelfTestDroppedCount}");
+            try { CoreLog.Flush(); } catch (Exception) { /* 刷不出去也不该挡退出 */ }
+
+            Environment.Exit(0);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("[macro-e2e] 执行失败", ex);
+            Mark("error " + ex.GetType().Name + ": " + ex.Message);
+            try { CoreLog.Flush(); } catch (Exception) { }
+            Environment.Exit(4);
+        }
     }
 
     /// <summary>

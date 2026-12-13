@@ -43,13 +43,34 @@ public static class KeyCaptureSink
     public static event Action<bool>? Changed;
 
     /// <summary>
-    /// 把一次 Raw Input 按键送给捕获窗。
+    /// 把一次按键送给捕获窗。
     /// 捕获窗里的任何异常都不能影响输入链（这是钩子/热路径之外，但同理）。
+    ///
+    /// ★ 2026-12-15：注入键与自检探针**在这里就挡掉**（判据见
+    /// <see cref="CaptureKeyFilter"/>），不再靠窗口里 40ms 的 (vk,方向) 去重 --
+    /// 那只能合并"同一颗键的重复投递"，挡不住"另一颗键"：录着 Ctrl+Alt+Z 时
+    /// 任何程序敲一颗 5，去重表里是另一个 (vk, down)，照样一路进到录键结果里，
+    /// 把刚设好的组合键顶成 ctrl+alt+5。
     /// </summary>
-    public static void Push(int vk, bool down)
+    /// <param name="vk">虚拟键码。</param>
+    /// <param name="down">按下=true。</param>
+    /// <param name="physical">是否来自真实设备（Raw Input 才给得出；默认 true 表示"这条来源只能信").</param>
+    /// <param name="injected">低级钩子是否标了注入（钩子以外的来源给不了，默认 false）。</param>
+    public static void Push(int vk, bool down, bool physical = true, bool injected = false)
     {
         var cur = Current;
         if (cur == null) return;
+
+        var drop = CaptureKeyFilter.Judge(vk, physical, injected);
+        if (drop != CaptureKeyDrop.Accept)
+        {
+            /* 只记、不弹：录键窗口静静等下一颗真按键才是对的。
+             * 这条日志是"录进去的键不是我按的"唯一的现场抓手。 */
+            if (physical || injected)
+                CoreLog.Info($"[捕获] 挡掉 vk=0x{vk:X2} down={down}：{CaptureKeyFilter.Describe(drop)}");
+            return;
+        }
+
         try { cur(vk, down); }
         catch { /* 预期内：界面侧异常不该冒泡到输入链 */ }
     }

@@ -415,6 +415,24 @@ public partial class KeyCaptureWindow : Window
         if (!down && !up) return CallNextHookEx(_hook, nCode, wParam, lParam);
 
         var data = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
+
+        /* ★ 2026-12-15：注入键与自检探针不进录键结果。
+         *
+         * 窗口自己装的这条低级钩子是**全局**的：宏回放在别处 SendInput 敲出来的键、
+         * 自检探针每 60 秒那颗 F24，都会到这里来。它们的 `flags` 带 LLKHF_INJECTED
+         * （0x10），而手按的键永远不带 —— 这是整条链路上最硬的一个判据。
+         *
+         * 挡掉时**照常往下传**（CallNextHookEx），不吞：这不是用户在录，没理由
+         * 让别处的按键在我们的窗口里失效。 */
+        uint flags = data.flags;
+        bool injected = (flags & LLKHF_INJECTED) != 0;
+        if (Core.Input.CaptureKeyFilter.Judge((int)data.vkCode, true, injected) != Core.Input.CaptureKeyDrop.Accept)
+        {
+            if (Environment.GetEnvironmentVariable("CLP_CAPTURE_LOG") == "1")
+                CoreLog.Info($"[捕获] 钩子挡掉 vk=0x{data.vkCode:X2} down={down} flags=0x{flags:X2}");
+            return CallNextHookEx(_hook, nCode, wParam, lParam);
+        }
+
         // 吞掉按键：捕获期间这些键不该漏给前台（Alt+Tab / Win 之类会当场切走窗口）
         return HandleKey((int)data.vkCode, down)
             ? (IntPtr)1

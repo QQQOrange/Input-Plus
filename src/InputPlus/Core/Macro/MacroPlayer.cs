@@ -78,6 +78,28 @@ public sealed class MacroPlayer : IDisposable
     public Func<string, string>? ActionTitle { get; set; }
 
     /// <summary>
+    /// 这个键的「双击动作」id（由 AppHost 注入，转发给引擎的只读访问器）；null = 该键没配双击。
+    ///
+    /// ★ 1.9.20：为什么播放器要认识双击 —— 注入的键**永远进不了**引擎的双击判定：
+    ///   · <c>HotkeyEngine.OnKeyEvent</c> 对 <c>injectLevel &gt;= 0</c> 的事件直接放行、不判定；
+    ///   · 钩子被系统停止投递时，注入键改走 Raw 兜底，那条路又把非物理键硬编码成
+    ///     <c>injectLevel: 0</c> 再喂一遍，同样过不了闸门。
+    /// 于是"宏里录了双击 Caps、回放唤不出 Qbar"是**必然**的，不是配置问题。
+    ///
+    /// 正确的语义是"录的是手势，回放就执行那个手势对应的动作"：
+    /// 播放器自己识别双击，再执行该键配的动作（见 <see cref="TryReplayDoubleTap"/>）。
+    /// </summary>
+    public Func<int, string?>? DoubleTapActionOf { get; set; }
+
+    /// <summary>
+    /// 自检用：可脚本化的毫秒时钟（生产 = <see cref="Environment.TickCount64"/>）。
+    ///
+    /// 双击判定是"两击的间隔"，没有可替换的时钟就只能靠在测试里真等 ——
+    /// 那种断言既慢又会因为机器卡一下就飘（见 <c>TestMacroReplayDoubleTap</c>）。
+    /// </summary>
+    internal Func<long> ClockMs { get; set; } = () => Environment.TickCount64;
+
+    /// <summary>
     /// 播放时的固定延迟（毫秒，0 = 用每一步录下来的 <c>DelayMs</c>）。
     ///
     /// 录制时勾选固定延迟会把间隔直接写进步骤，但用户经常是**录完之后**
@@ -150,6 +172,21 @@ public sealed class MacroPlayer : IDisposable
             string? failReason = null;
             var retries = new Dictionary<int, int>();   // retry 下标 → 已尝试次数
 
+            /* ---- ★ 1.9.20：双击手势的记账（**这一场播放**的局部状态）----
+             *
+             * 两个字典都建在 try 之外的播放线程里，等价于"每场播放开始时清空"：
+             * 上一场留下的"第一击"如果跨场配对，用户连按两下播放热键、
+             * 恰好播的是同一个宏，就会被当成宏内部的双击（多执行一次动作）。
+             *
+             *   · downAtMs     —— 本场每个键的按下时刻，keyUp 时算按住时长用；
+             *   · tapTrackers  —— 每个键一个双击判定器（上一击的时刻）。
+             *
+             * 两个字典每**轮**还会 `Clear()` 一次（见下面轮循环开头）：
+             * 只按场清的话，Repeat&gt;1 的宏"末尾一刀、开篇一刀"会被跨轮配成双击。
+             */
+            var downAtMs = new Dictionary<int, long>();
+            var tapTrackers = new Dictionary<int, DoubleTapTracker>();
+
             /* 变量表在**整次播放**里共享，但每轮（Repeat 的第 N 遍）开头清空：
              * 上一遍循环计数留在里面，下一遍第一轮就会看到 10 而不是 1。 */
             var vars = new MacroVars();
@@ -160,6 +197,18 @@ public sealed class MacroPlayer : IDisposable
                 {
                     CurrentStep = -1;
                     vars.Clear();
+
+                    /* ★ 双击记账按**轮**清空（2026-12-15 补）。
+                     *
+                     * 一开始只按"场"清：宏里"末尾一下 Caps、开头一下 Caps"、
+                     * 轮间隔又很短（120ms 的空循环）时，第 2 轮第一击会和上一轮
+                     * 最后一击配对 → 平白多开一次面板。用户的意思是"宏里写了几次
+                     * 两连击就执行几次"，跨轮配对不在其中。
+                     *
+                     * 清在这里而不是每轮重建字典：Clear 不分配，而且循环里多一层
+                     * 分配在长宏 / 大 Repeat 下没意义。 */
+                    downAtMs.Clear();
+                    tapTrackers.Clear();
 
                     /* 程序计数器：没有流程控制标记的宏，走的还是"逐条往下"的老路径，
                      * 只是把 foreach 换成了 pc 自增 —— 行为完全一致。
@@ -204,6 +253,10 @@ public sealed class MacroPlayer : IDisposable
                                         break;
                                     }
                                     held.Add(vk);
+
+                                    /* 记下这一击的起点：抬起时用它算"按住多久"，
+                                     * 超过 MaxTapHoldMs 的长按不算一次可计数的短按。 */
+                                    downAtMs[vk] = ClockMs();
                                 }
                                 break;
                             }
@@ -220,6 +273,10 @@ public sealed class MacroPlayer : IDisposable
                                         break;
                                     }
                                     held.Remove(vk);
+
+                                    /* 抬起的这一刻是"一次短按"的终点 —— 双击判定放在这里，
+                                     * 因为只有到抬起才知道它到底是短按还是长按。 */
+                                    TryReplayDoubleTap(vk, downAtMs, tapTrackers);
                                 }
                                 break;
                             }
@@ -446,6 +503,81 @@ public sealed class MacroPlayer : IDisposable
         {
             CoreLog.Warn($"宏执行动作 {step.ActionId} 出错：{ex.Message}");
             return false;
+        }
+    }
+
+    /// <summary>
+    /// 回放时识别「双击触发键」：这一击（down→up）与上一击构成双击 → **直接执行**
+    /// 该键配置的双击动作，不再指望注入的键能触发引擎的热键判定。
+    ///
+    /// 为什么不靠注入键自己触发（★ 1.9.20 的现场就卡在这里）：
+    /// <c>HotkeyEngine.OnKeyEvent</c> 对注入事件一律只放行、不判定；钩子停摆时
+    /// Raw 兜底还会把注入键硬编码成 <c>injectLevel: 0</c>，就更不可能进了。
+    ///
+    /// 三条判据，缺一不可：
+    ///   ① 该键**配了**双击动作 —— 否则任何键连按两下都能触发，等于乱放炮；
+    ///   ② 这一击是**短按**（按住 ≤ <see cref="MacroGestureReplay.MaxTapHoldMs"/>）——
+    ///      长按是另一套语义，不能当成"双击的第二击"；
+    ///   ③ 两次击的间隔 ≤ <see cref="MacroGestureReplay.DoubleTapWindowMs"/>。
+    ///
+    /// 判据③由 <see cref="DoubleTapTracker"/> 负责：它把"第一次"留在账上，
+    /// 第二击配对成功即消费掉（三击不会算两次）。
+    ///
+    /// 长按**不需要**额外清账：一次长按本身就要花掉 &gt; MaxTapHoldMs 的时间，
+    /// 而窗口与上限同为 420ms，等它结束时账上那一击必然已经过期。
+    /// </summary>
+    private void TryReplayDoubleTap(int vk, Dictionary<int, long> downAtMs,
+                                    Dictionary<int, DoubleTapTracker> tapTrackers)
+    {
+        var actionOf = DoubleTapActionOf;
+        if (actionOf == null) return;               // 没接线（自检 / 不该跑动作的场合）
+
+        string? action;
+        try { action = actionOf(vk); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "查询双击动作"); return; }
+        if (string.IsNullOrWhiteSpace(action)) return;
+
+        /* 按下时刻没记到（宏以 keyUp 开头，或那一下 keyDown 被 UIPI 挡掉了）：
+         * 不知道按了多久，就不该猜它是不是短按。 */
+        if (!downAtMs.TryGetValue(vk, out long downAt)) return;
+
+        long now = ClockMs();
+        if (now - downAt > MacroGestureReplay.MaxTapHoldMs) return;   // 长按：不计入短按
+
+        /* ⚠ 结构体必须"取 → 调 → 存回"：字典索引器返回的是副本，
+         * 直接 `tapTrackers[vk].OnTap(..)` 改的是副本，账本永远停在初态。 */
+        tapTrackers.TryGetValue(vk, out var tracker);
+        bool second = tracker.OnTap(now);
+        tapTrackers[vk] = tracker;
+
+        if (!second) return;
+
+        var invoke = ActionInvoker;
+        string name = KeyName.NameOrGenerated(vk);
+
+        if (invoke == null)
+        {
+            CoreLog.Warn($"[宏] 回放识别到双击触发键 {name}，但没有动作执行器，已跳过动作 {action}");
+            return;
+        }
+
+        CoreLog.Info($"[宏] 回放识别到双击触发键 {name}：直接执行动作 {action}"
+                     + "（不依赖注入键能否触发热键）");
+
+        /* 这里**绝不**再补发按键：这两击已经由上面的 keyDown / keyUp 原样注入了，
+         * 双击只是"顺带执行一个动作"。再注一遍等于把用户录的宏改了内容。
+         *
+         * 线程：动作在本播放线程上执行，与宏里「执行动作」步骤（RunActionStep）同一条路
+         * 同一个入口（AppHost.InvokeAction），动作自己负责要不要切界面线程 ——
+         * 换一条线程反而会让"同一个动作两种时序"，那才是新的坑。 */
+        try
+        {
+            if (!invoke(action, ""))
+                CoreLog.Warn($"[宏] 双击动作 {action} 没有完成（原因见动作日志）");
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn($"宏执行双击动作 {action} 出错：{ex.Message}");
         }
     }
 

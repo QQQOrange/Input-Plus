@@ -4907,6 +4907,7 @@
   "没找到它打开的文件，请手动选一个": "Could not find the file it has open — pick one manually",
   "键盘钩子被系统摘掉了：热键暂时走 Raw Input 兜底。若长期不恢复，可在设置里「以普通权限重启」。": "The keyboard hook was removed by the system: hotkeys fall back to Raw Input for now. If it does not recover, use \"Restart with normal privileges\" in Settings.",
   "键盘钩子被拦了：热键暂时走 Raw Input 兜底，需要时可在设置里「以普通权限重启」。": "The keyboard hook was blocked: hotkeys fall back to Raw Input for now. Use \"Restart with normal privileges\" in Settings when needed.",
+  "键盘钩子还在，但系统不再把按键投递给它（多半是安全软件或链上更前面的钩子拦了投递）：已改用 Raw Input —— 热键与宏录制正常，吞键和长按抑制暂时用不了": "The keyboard hook is still installed, but Windows is no longer delivering key presses to it (usually security software or an earlier hook in the chain is blocking delivery). Falling back to Raw Input — hotkeys and macro recording keep working; swallowing keys and hold-to-suppress temporarily do not.",
   "（按键仍然可用，只是暂时吞不掉）": "(Keys still work; they just cannot be swallowed for a while)",
   "（force 也不例外）": "(no exception even for force)",
   "钩子宿主命令队列已满（片段闸门）": "Hook host command queue is full (segment gate)",

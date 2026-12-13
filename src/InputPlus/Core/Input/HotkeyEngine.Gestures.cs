@@ -82,4 +82,47 @@ public sealed partial class HotkeyEngine
         }
         return false;
     }
+
+    /// <summary>
+    /// 这个键配置的「双击动作」id；没配返回 null。**纯只读**，一个字段都不改。
+    ///
+    /// 给谁用：宏播放器（★ 1.9.20）。注入的键永远进不了
+    /// <see cref="TryRunDoubleTapGesture"/> 与触发键自带的双击判定
+    /// （<c>OnKeyEvent</c> 对 <c>injectLevel &gt;= 0</c> 直接放行），
+    /// 所以"宏里录了双击 Caps"只能由播放器**自己**认手势、再问这里要动作 id。
+    ///
+    /// 顺序与引擎的判定一致：**触发键自带的双击优先**（那是用户在这个键上专门配的），
+    /// 没有再查通用双击手势表。
+    ///
+    /// 为什么不复用 <c>_gestureMap</c> 缓存：那张表由
+    /// <see cref="TryRunDoubleTapGesture"/> 在第一次按键时才建，此刻可能还是 null；
+    /// 而这里是只读访问器，不该顺手写缓存（会跟"设置一变就重建"的戳记打架）。
+    /// 直接扫设置里的列表，语义与建表那段完全相同，且永远是当前配置。
+    /// </summary>
+    public string? DoubleTapActionOf(int vk)
+    {
+        AppSettings? s;
+        try { s = _settings(); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "读设置（双击动作）"); return null; }
+        if (s == null) return null;
+
+        /* ① 触发键自带的双击动作：与 OnTriggerUp 用同一个 FindTrigger，
+         * 于是"停用了的触发键"在这里同样不算（否则会出现"面板上说已停用、
+         * 宏回放却照旧执行它的双击动作"）。 */
+        var trigger = FindTrigger(s, vk);
+        if (trigger != null && !string.IsNullOrWhiteSpace(trigger.DoubleTapAction))
+            return trigger.DoubleTapAction;
+
+        /* ② 通用双击手势表（任何键连按两次）。 */
+        var list = s.Global?.KeyGestures;
+        if (list == null || list.Count == 0) return null;
+
+        foreach (var g in list)
+        {
+            if (g == null) continue;
+            if (string.IsNullOrWhiteSpace(g.Key) || string.IsNullOrWhiteSpace(g.DoubleTapAction)) continue;
+            if (KeyName.VkOf(g.Key) is int k && k == vk) return g.DoubleTapAction;
+        }
+        return null;
+    }
 }

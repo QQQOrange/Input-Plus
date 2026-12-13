@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace InputPlus.Core;
 
 /// <summary>
@@ -31,7 +33,7 @@ public static class CliFlags
         "--shell-probe", "--dialogprobe", "--filedialog-e2e", "--dialog-search", "--suggestions-probe", "--scroll-probe",
         "--foreground-file", "--reveal-file", "--office-recent",
         "--gesture-overlay-diag", "--capture-test", "--menu-diag","--menu-live-test",
-        "--glass-diag",
+        "--glass-diag", "--macro-e2e",
     };
 
     /// <summary>
@@ -62,6 +64,7 @@ public static class CliFlags
         "  --gesture-overlay-diag          实测轨迹覆盖层：建窗/首帧要多久、快划有没有上屏、连划两下会不会被上一笔的淡出吃掉、收笔留不留残影（写数据目录 gesture-overlay-diag.txt）\n" +
          "  --menu-diag                     实测附加菜单有没有真的画到屏幕上（自己采屏数墨迹像素，写 %TEMP%\\inputplus-menu-diag）\n" +
          "  --menu-live-test                实机验收：真弹菜单 → 点卡片外必须收、中键再按必须关（含无引擎钩子，报告同上）\n" +
+         "  --macro-e2e [毫秒]              真机验收「宏录制」：正常启动后自己录一次宏，把录到的写进设置并打印事件数（默认 3000，上限 60000；只允许隔离数据目录）\n" +
         "  --gesture-import <文件> [--keep]  把手势表整表换成 WGestures 2 的配置（.wg28bw 或 gestures.json）\n" +
         "  --gesture-prefs <路径> [--dry]   只搬 WGestures 2 的外观/时序偏好（线宽、颜色、标签位置、收尾节奏），一条手势都不动\n" +
         "  --hwtest                        硬件测试：真的调一次音量与亮度（会出声/变亮）\n" +
@@ -118,6 +121,78 @@ public static class CliFlags
 
     /// <summary>参数里有任意一个诊断开关。</summary>
     public static bool IsDiagnostic(IEnumerable<string>? args) => AnyOf(args, DiagnosticFlags);
+
+    /// <summary>
+    /// `--macro-e2e` 的默认录制窗口（毫秒）。
+    ///
+    /// 3000 是"够用且不拖时间"的值：脚本等到"开始录制"的标记出现才开始敲键，
+    /// 6 颗键（按下-抬起 60ms + 颗间 140ms）实测 1.2 秒左右敲完，
+    /// 留一倍余量给系统拥塞。
+    /// </summary>
+    public const int MacroE2EDefaultMs = 3000;
+
+    /// <summary>
+    /// `--macro-e2e` 窗口的硬上限（60000ms）。
+    ///
+    /// 再长就不像"一次性 e2e"而像常驻录制了；而且这个流程会 `Environment.Exit`，
+    /// 窗口过长等于让流水线干等。超了截到上限并 Warn，**不**静默接受。
+    /// </summary>
+    public const int MacroE2EMaxMs = 60000;
+
+    /// <summary>参数里带了 `--macro-e2e`（不带值也算）。</summary>
+    public static bool MacroE2ERequested(IEnumerable<string>? args) => Has(args, "--macro-e2e");
+
+    /// <summary>
+    /// 参数里写成了 `--macro-e2e=4000` 这种**带等号**的形式。
+    ///
+    /// 为什么专门认一下：<see cref="Has"/> / <see cref="AnyOf"/> 都是**精确比较**，
+    /// 所以带等号的写法既不会进 <c>--macro-e2e</c> 分支，也不会被当成诊断开关
+    /// （单实例互斥、钩子宿主、启动密码门全部回到常态）—— 表现是
+    /// "命令跑了、退出码 0、一个事件都没录"，是最难查的那种静默失效。
+    ///
+    /// 所以约定：值必须用**空格**写（`--macro-e2e 4000`，与 `--osd-hold` / `--only` 一致）。
+    /// 调用方看到这个信号要 Warn 出来，别让它悄悄跑成一次普通启动。
+    /// </summary>
+    public static bool MacroE2EUsedEqualsForm(IEnumerable<string>? args)
+        => args != null && args.Any(a => a != null &&
+                                         a.StartsWith("--macro-e2e=", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// 解析 `--macro-e2e [毫秒]` 的录制窗口；**没带这个开关时返回 0**（0 = 不启用，调用方据此分流）。
+    ///
+    /// 值用**空格**给：`--macro-e2e 4000`（缺值 = 默认 3000）。
+    /// 带等号的 `--macro-e2e=4000` 不会被当成这个开关（见 <see cref="MacroE2EUsedEqualsForm"/>）。
+    /// 不是整数 / ≤0 → 默认 3000 并 Warn；超过上限 → 截到 60000 并 Warn。
+    /// 为什么非法值"退回默认 + Warn"而不是直接退出：这个开关是给脚本用的，
+    /// 敲错一个数字就整条流水线失败，代价远大于"按默认跑一次再在日志里看见 Warn"。
+    /// </summary>
+    public static int MacroE2EWindowMs(IEnumerable<string>? args)
+    {
+        if (!MacroE2ERequested(args)) return 0;
+
+        string? raw = ValueOf(args, "--macro-e2e");
+        if (string.IsNullOrWhiteSpace(raw)) return MacroE2EDefaultMs;
+
+        if (!int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ms))
+        {
+            CoreLog.Warn($"--macro-e2e 的毫秒值「{raw}」不是整数，退回默认 {MacroE2EDefaultMs}ms");
+            return MacroE2EDefaultMs;
+        }
+
+        if (ms <= 0)
+        {
+            CoreLog.Warn($"--macro-e2e 的毫秒值 {ms} 非法（必须 > 0），退回默认 {MacroE2EDefaultMs}ms");
+            return MacroE2EDefaultMs;
+        }
+
+        if (ms > MacroE2EMaxMs)
+        {
+            CoreLog.Warn($"--macro-e2e 的毫秒值 {ms} 超过上限 {MacroE2EMaxMs}ms，已截到上限");
+            return MacroE2EMaxMs;
+        }
+
+        return ms;
+    }
 
     /// <summary>仅供自检：诊断开关清单（用来盯住"用法说明漏了某个开关"）。</summary>
     internal static IReadOnlyList<string> DiagnosticFlagsForTest => DiagnosticFlags;

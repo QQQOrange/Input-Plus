@@ -146,8 +146,35 @@ public sealed partial class AppHost
     /// <summary>从什么时候开始"钩子一个都没收到"。</summary>
     private long _hookSilentSince;
 
-    /// <summary>已经重装过几次（一场会话最多两次，避免无限重装刷日志）。</summary>
+    /// <summary>已经重装过几次（**每 10 分钟最多两次**，见 <see cref="HookHealPolicy"/>）。</summary>
     private int _hookHeals;
+
+    /// <summary>
+    /// 当前重装额度的时间窗起点（TickCount64；0 = 还没记过）。
+    ///
+    /// 为什么需要：`_hookHeals >= 2` 以前是**永久**放弃 —— 一整天用下来两轮判定用完，
+    /// 后面真的漏键也再也不重装了。现在额度是**每 10 分钟两次**，到点自动复位
+    /// （复位逻辑在 <see cref="HookHealPolicy.TryResetBudget"/>，自检逐格钉住）。
+    /// </summary>
+    private long _healWindowStartMs;
+
+    /// <summary>
+    /// "额度用完、已停在 Raw Input"只记一次。
+    ///
+    /// 为什么以前没有它：非管理员那条分支是**静默 return** —— 用户永远看不到
+    /// "钩子反复漏键"这件事，只看到热键有时候不灵。现在管理员和普通权限都会说一次，
+    /// 只是话不一样（管理员那侧多一条「以普通权限重启」的出口）。
+    /// </summary>
+    private bool _healGiveUpNotified;
+
+    /// <summary>
+    /// "句柄还在链上、系统停止投递"首次出现时提示一次。
+    ///
+    /// 为什么单独一个标志：这条判定每 3 秒会再做一次，弹提示要收敛到一次；
+    /// 而它和 <see cref="_degradedNotified"/>（钩子彻底失效）是两件不同的事 ——
+    /// 这一格的真相是"钩子是好的，只是没人往里投递"，不能混成"钩子坏了"。
+    /// </summary>
+    private bool _silentWhileInstalledNotified;
 
     /// <summary>流量对比的单飞闸：同一时刻只允许一轮，且那一轮在后台线程。</summary>
     private int _hookTrafficBusy;
@@ -265,8 +292,18 @@ public sealed partial class AppHost
     /// <summary>保护 <see cref="_rawSilentKeys"/>（Raw Input 线程写、看护线程取）。</summary>
     private readonly object _rawSilentGate = new();
 
-    /// <summary>Raw Input 按键的单调序号（"同一颗键只补一次"靠它）。</summary>
-    private long _rawSilentSeq;
+    /// <summary>
+    /// Raw Input 按键的全链路**物理事件编号**（v1.9.20 起从"补喂序号"升格）。
+    ///
+    /// 语义：每收到一颗真的物理键（探针过滤之后）自增一次，永不回退、永不复用。
+    /// 它现在同时承担三件事：
+    ///   ① 「同一颗键只补喂一次」的记账（`_rawReplayedThroughSeq` 与它比大小）；
+    ///   ② 宏录制去重的**精确身份**（同一颗物理键的三条投喂路径共享同一个号）；
+    ///   ③ 日志里的可对齐标记（`宏录制（Raw Input 补录）… [pkt=N]`）。
+    /// 以前这里叫 `_rawSilentSeq`、只给补喂用，录制器那边只好靠 80ms 时间窗猜 ——
+    /// 猜错的两个方向（多记一颗 / 长按被折叠）都是现场反馈过的。
+    /// </summary>
+    private long _rawPacketSeq;
 
     /// <summary>补喂已经记账到哪个序号；小于等于它的键永不再补。</summary>
     private long _rawReplayedThroughSeq;
@@ -580,6 +617,29 @@ public sealed partial class AppHost
     }
 
     /// <summary>
+    /// 录键捕获窗 ↔ 引擎/宿主的联动，**只订阅一次**。
+    ///
+    /// 为什么提成一个方法（2026-12-13）：提权模式下 <see cref="StartHookHost(bool)"/>
+    /// 现在会在最前面就返回（不再拉同级中继宿主），而这段订阅以前排在那之后 ——
+    /// 一旦提前返回，提权用户的 `Engine.CaptureMode` 就永远不会被打开：
+    /// 在「按下要发送的键」的捕获窗里按什么键都会**同时触发热键**（录键录成别的动作）。
+    /// 所以两边都要调用它，且只订阅一次。
+    /// </summary>
+    private void EnsureCaptureSinkHooked()
+    {
+        if (_captureSinkHooked) return;
+        _captureSinkHooked = true;
+        KeyCaptureSink.Changed += open =>
+        {
+            Engine.CaptureMode = open;
+            /* 没有宿主时这条命令只是入队（有上限 32），由控制管道那条循环消费；
+             * 提权模式下压根没有宿主，入队几次后自然停在上限，不会无界增长。 */
+            SendHookHostCommand(open ? "CAPTURE 1" : "CAPTURE 0");
+            CoreLog.Info(open ? "开始录键：已通知宿主暂停吞键" : "结束录键：宿主恢复吞键");
+        };
+    }
+
+    /// <summary>
     /// 启动钩子宿主（界面线程入口）：只负责把"设备专属改键"这个需要读设置的判断做完。
     /// </summary>
     private bool StartHookHost()
@@ -617,23 +677,51 @@ public sealed partial class AppHost
             return false;
         }
 
+        /* ★ 2026-12-13：**提权模式下不再拉"同级中继宿主"**。
+         *
+         * 现场日志（16:06:58.576 / .577）是这样的：
+         * ```
+         * 钩子宿主自报：提升权限
+         * ⚠ 宿主也是提升的：注入改由本进程直接发送（不走下沉）
+         * ```
+         * 也就是说那个常驻进程**既不管钩子也不管注入**，纯空转 —— 代价却很实在：
+         * 多一个常驻进程、一条命名管道、一整类"管道堵住就静默全丢"的故障
+         * （见 `ElevationState.ResolveRoute` 第 3 条例外的注释：现场就是这么整片失效的）。
+         *
+         * 为什么以前要拉：想在提权时借 explorer 起一个**普通权限**的宿主管注入。
+         * 但经 ShellExecute 拉起来的子进程通常**同样是提升的**（UAC 不会替我们降权），
+         * 于是那套设计在大多数机器上根本不成立，只剩副作用。
+         *
+         * 现在：提权时不拉宿主，钩子与注入都留在本进程 ——
+         * `Engine.Start(installHook: !HookHostReady)` 里 `HookHostReady` 保持 false，
+         * 所以钩子一定装在本进程（这本就是提权时唯一正确的形态：提升的钩子才看得见
+         * 提升窗口的输入），`HookDelegatedToHost` 不会被置真，热键不会整体失灵。
+         * 自证：`--tray` 提权启动时日志里那条 `[权限] …；注入路线：InProcess（钩子在本进程）`。 */
+        if (Core.App.ElevationState.Elevated)
+        {
+            CoreLog.Info("[权限] 提权模式下不再拉同级中继宿主（宿主也是提升的，中继无意义；钩子留在本进程）；"
+                         + "注入路线：InProcess（本进程直接 SendInput）");
+
+            /* 以前这段订阅排在"拉宿主"之后，提前返回就漏了 ——
+             * 提权用户在捕获窗里按什么键都会同时触发热键。补齐（只订阅一次）。 */
+            EnsureCaptureSinkHooked();
+            return false;
+        }
+
         string pipeName = $"clp-hook-{Environment.ProcessId}";
         try
         {
             string? exe = Environment.ProcessPath;
             if (string.IsNullOrEmpty(exe)) return false;
 
-            /* 管理员模式下宿主必须是**普通权限**：否则"注入下沉"没有意义
-             * （同级进程之间没有 UIPI 边界）。借 explorer 的手拉起它，并告诉
-             * 它别装钩子（--relay）：钩子留在提升的我们这里，才看得见提升
-             * 窗口的输入。见 Core/App/HookHostLauncher.cs 与 ElevationState.cs。 */
-            bool elevated = Core.App.ElevationState.Elevated;
-            bool wantRelay = elevated;
+            /* 普通权限下宿主就是"钩子进程"（不是中继）：由它装钩子、跑热键。
+             * `--relay` 只留给历史路径与诊断，正常启动不再使用。 */
+            bool wantRelay = false;
 
             var hostArgs = new List<string> { "--hookhost", pipeName, Environment.ProcessId.ToString() };
             if (wantRelay) hostArgs.Add("--relay");
 
-            if (!Core.App.HookHostLauncher.TryStart(exe, hostArgs.ToArray(), elevated, out var startedHost))
+            if (!Core.App.HookHostLauncher.TryStart(exe, hostArgs.ToArray(), wantRelay, out var startedHost))
             {
                 CoreLog.Warn("启动钩子宿主失败，改由本进程自己装钩子："
                              + Core.App.HookHostLauncher.LastDetail);
@@ -809,16 +897,7 @@ public sealed partial class AppHost
             StartHookHostControlPipe(pipeName, _hostPipeCts.Token);
 
             /* 录键期间：本进程引擎与宿主都停止吞键，并把宿主的按键喂进捕获窗。 */
-            if (!_captureSinkHooked)
-            {
-                _captureSinkHooked = true;
-                KeyCaptureSink.Changed += open =>
-                {
-                    Engine.CaptureMode = open;
-                    SendHookHostCommand(open ? "CAPTURE 1" : "CAPTURE 0");
-                    CoreLog.Info(open ? "开始录键：已通知宿主暂停吞键" : "结束录键：宿主恢复吞键");
-                };
-            }
+            EnsureCaptureSinkHooked();
 
             /* v1.9.5：等 READY 从"盲等 2.5 秒"改成"可早退"。
              *
@@ -1028,6 +1107,26 @@ public sealed partial class AppHost
                 Notify(Loc.T("键盘钩子收不到按键，已改用 Raw Input 触发热键：热键能用，但被吞的键仍会传给当前程序"));
             }));
         });
+    }
+
+    /// <summary>
+    /// 「句柄还在链上，但系统不再把按键投递进来」—— **首次**出现时告诉用户一次。
+    ///
+    /// 为什么值得单独一条提示：这一格的真相是"钩子是好的，只是没人往里投递"，
+    /// 而所有旧文案都写成"钩子被摘掉/钩子失效"，用户会以为软件坏了、去重启、
+    /// 甚至去重装系统级输入组件。必须让他知道**降级范围**：
+    /// 热键与宏录制正常（Raw Input 兜底），吞键与长按抑制暂时用不了。
+    ///
+    /// 为什么只提示一次：这条判定每 3 秒会再判一次（`_rawSinceHook` 攒够 6 个键就判），
+    /// 每次都弹就是骚扰。
+    /// 文案走 <see cref="AppHost.Notify"/> 的统一翻译出口，所以这里给中文原文；
+    /// 英文词条在 `src/InputPlus.Localization/Assets/Lang/en-US.json`。
+    /// </summary>
+    private void NotifySilentWhileInstalledOnce()
+    {
+        if (_silentWhileInstalledNotified) return;
+        _silentWhileInstalledNotified = true;
+        Notify(Loc.T("键盘钩子还在，但系统不再把按键投递给它（多半是安全软件或链上更前面的钩子拦了投递）：已改用 Raw Input —— 热键与宏录制正常，吞键和长按抑制暂时用不了"));
     }
 
     private void ProbeHookOnce(string why, bool verbose = false)
@@ -1363,6 +1462,11 @@ public sealed partial class AppHost
             _rawSinceHook = 0;
             _hookSilentSince = 0;
             _hookHeals = 0;
+            /* 钩子真的在收键了：额度用完"这件事重新有机会说一遍 —— 否则一次提示会被永久压制
+             * （用户可能一整天开着，额度在 10 分钟窗口里会反复复位）。
+             * `_silentWhileInstalledNotified` **不**在这里复位：那条提示按"每场会话一次"收敛，
+             * 钩子时好时坏时反复弹只会变成骚扰。 */
+            _healGiveUpNotified = false;
             /* 钩子又动了：这段时间攒的 Raw 按键已经进过引擎，绝不能补喂（会重复触发）。 */
             lock (_rawSilentGate) _rawSilentKeys.Clear();
             return;
@@ -1387,27 +1491,110 @@ public sealed partial class AppHost
             $"rawΔ={rawDelta} hookΔ={hookDelta} native={(Engine.HookNativeMode ? "yes" : "no")} " +
             $"installed={Engine.HookInstalled}");
 
-        /* 只在"真实硬件按键被漏"时重装，而且一场会话最多两次：
-         * 远程桌面 / 注入工具的按键根本进不了钩子，但它们不算进这里（不是物理设备）。 */
-        if (_hookHeals >= 2)
+        /* ★ 2026-12-13：把「被摘」和「系统不投递」分开说，并且先判"录制中"再判额度。
+         *
+         * 这一段原来有两个毛病，都由现场日志钉住：
+         *   ① **顺序**：`_hookHeals >= 2` 的早退排在"录制中 → 置 pending"**之前**。
+         *      额度一用完，录制期间连挂起都不置，`AppHost.cs` 里"录制结束补做"
+         *      （`if (_reinstallPending)`）就永远不触发 —— "边录边坏"的用户彻底失去自愈；
+         *   ② **文案**：一律写成"判定钩子被系统摘掉"，而 16:06:58~16:08:18 的真相是
+         *      **句柄一直在链上、系统停止投递**（卸载 1404 全库 0 条、键盘"回调耗时"WARN 零条）。
+         *      用户拿着"被摘"去查卸载记录，一条都查不到；我们照着"被摘"去 `Rearm()`，
+         *      修一万次也没用 —— 钩子链上本来就是好的。
+         *
+         * 判据与路由现在全是纯函数（`HookHealPolicy` / `HookSilenceVerdict`，
+         * 自检 `TestHookHygiene` 逐格钉住），这里只负责"喂数 + 按结论说话"。
+         * 远程桌面 / 注入工具的按键进不了钩子，但它们不算进 `_rawSinceHook`（不是物理设备），
+         * 所以这一段只在"真实硬件按键被漏"时才会走到。 */
+
+        /* 先把额度的时间窗结清：额度是「每 10 分钟两次」，**不是一辈子两次**。
+         * 一整天用下来两轮判定用完就永久躺平，是这次要修掉的第一个毛病。 */
+        if (HookHealPolicy.TryResetBudget(ref _hookHeals, ref _healWindowStartMs, now))
         {
-            /* 重装两次都救不回来。管理员模式下这基本只剩一个解释：这台机器上
-             * "提升进程装全局低级钩子"被安全软件掐了（杀软/输入法的键盘保护、某些 EDR 都这么干）。
+            _healGiveUpNotified = false;      // 有新额度了，"放弃"这件事可以重新说一次
+            _rawOnlyWarned = false;           // 30 秒限频那条一次性日志也重新可用
+            CoreLog.Info($"[钩子] 重装额度已到期重置（窗口 {HookHealPolicy.BudgetWindowMs / 60_000} 分钟、" +
+                         $"上限 {HookHealPolicy.MaxHeals} 次/窗）");
+        }
+
+        /* 这一格到底是**哪一种**静默（句柄没了 / 泵没了 / 泵卡住 / 在链上但不投递 / 没人按键）。
+         * 不先分出这一格，日志和用户提示就只能是新一轮假绿。 */
+        bool silenceInstalled;
+        bool silenceActive;
+        if (HostOwnsHook)
+        {
+            /* 钩子在宿主进程里，本进程看不到它的句柄 —— 按"仍在链上"处理。
+             * 否则每轮都会误报 `HandleGone`，措辞直接把排查方向指错。 */
+            silenceInstalled = true;
+            silenceActive = true;
+        }
+        else if (Engine.HookNativeMode)
+        {
+            silenceInstalled = NativeHook.HookInstalled;   // 句柄在不在
+            silenceActive = NativeHook.IsActive;           // 句柄 + 原生库 running
+        }
+        else
+        {
+            /* C# 钩子模式：没有泵，也没有原生计数，句柄非零就是"在链上"。 */
+            silenceInstalled = Engine.HookInstalled;
+            silenceActive = silenceInstalled;
+        }
+
+        var silence = HookSilenceVerdict.Judge(
+            silenceInstalled, silenceActive, Engine.HookPumpAlive,
+            Engine.HookPumpStalledMs, _rawSinceHook);
+
+        /* 判定要用的那四个数 —— 用户贴日志时，这四个数就是能不能定位的分水岭：
+         *   osStripped      系统真摘掉过几次（对应"卸载返回 1404"的记录条数）
+         *   rearms          我们自己重装了几次（`NativeHook.Rearm`）
+         *   installed       句柄此刻在不在
+         *   pumpStalledMs   泵心跳停了多少（-1 = 泵还没跑过第一轮） */
+        string facts = $"（osStripped={NativeHook.OsStripped()} rearms={NativeHook.Rearms()} " +
+                       $"installed={silenceInstalled} pumpStalledMs={Engine.HookPumpStalledMs}）";
+
+        /* 无论后面怎么处置，先把"这一格是什么"如实写下来。 */
+        CoreLog.Warn(HookSilenceVerdict.Describe(silence, _rawSinceHook, Engine.HookPumpStalledMs) + facts);
+
+        /* "句柄在链上、系统停止投递"是**新**的一格，用户从没见过这种说法 —— 首次出现时
+         * 明确告诉他降级范围（热键与宏录制正常，吞键/长按抑制不可用），别让他以为软件坏了。 */
+        if (silence == HookSilenceKind.SilentWhileInstalled) NotifySilentWhileInstalledOnce();
+
+        bool recording = Engine.MacroRecorder is { IsRecording: true };
+        HealDecision decision = HookHealPolicy.Decide(recording, _hookHeals);
+        bool deferReinstall = decision == HealDecision.DeferUntilRecordingEnds;
+
+        if (decision == HealDecision.GiveUpNotify)
+        {
+            /* 额度用完（本窗口已经重装 `MaxHeals` 次）：不再重装，但**必须说一次**。
              *
-             * 2026-11-30：**不再自动降权重启** —— 一天之内它把程序重启了好几次，
-             * 有两次正好发生在用户拖设置页滑杆的时候。Raw Input 已经接管热键，
-             * 要不要降权重启交给用户（设置里的「以普通权限重启」）。 */
-            if (Core.ElevationHelper.IsElevated && !_selfRestartTried)
+             * 以前的两种情况分别是：
+             *   · 管理员：说一句 + 提示，但要等 `_selfRestartTried` 没被用过；
+             *   · 普通权限：**静默 return** —— 用户只看到"热键有时候不灵"，
+             *     既不知道原因，也不知道哪些功能已经不可用。
+             * 现在两种身份都说，只是话不一样（管理员那侧多一条「以普通权限重启」的出口，
+             * 因为那确实是一条真实可用的出路）。 */
+            if (HookHealPolicy.GiveUpTipMentionsSelfRestart(Core.ElevationHelper.IsElevated, _selfRestartTried))
             {
                 _selfRestartTried = true;
-                CoreLog.Warn("管理员模式下键盘钩子连续漏掉物理按键（重装两次无效）：已切 Raw Input 兜底，不自动重启");
+                CoreLog.Warn("管理员模式下键盘钩子连续漏掉物理按键（本窗口重装额度已用完）：" +
+                             "已切 Raw Input 兜底，不自动重启");
                 Notify(Loc.T("键盘钩子被拦了：热键暂时走 Raw Input 兜底，需要时可在设置里「以普通权限重启」。"));
             }
+            else if (!_healGiveUpNotified)
+            {
+                _healGiveUpNotified = true;
+                CoreLog.Warn($"钩子反复漏键，重装额度已用完（每 {HookHealPolicy.BudgetWindowMs / 60_000} 分钟" +
+                             $"最多 {HookHealPolicy.MaxHeals} 次）：已停在 Raw Input 模式；" +
+                             "热键与宏录制正常，吞键/长按抑制不可用");
+            }
 
+            /* 和旧行为一致：这里直接收手，不再走下面的"补喂"。
+             * Raw Input 的**实时**通路（`FeedFromRaw`）本来就在喂引擎，所以热键仍然能用。 */
             _rawSinceHook = 0;
             _hookSilentSince = 0;
             return;
         }
+
         /* ★ 1.9.18（R1）：录制期间**不重装钩子** —— 这是 CHANGELOG 里"录制期间不探针、
          * 不重装"的兑现点。`ProbeHookOnce` 早就有这道守卫（`MacroRecorder.IsRecording`），
          * 而这条路径没有。而用户遇到的组合恰恰就是"钩子 0 事件 + Raw Input 收到 30 个键"：
@@ -1415,8 +1602,10 @@ public sealed partial class AppHost
          * 还把正在录的键序打断（录出来的宏多一步/少一步，事后查不出原因）。
          *
          * 只挂起、**不消耗 `_hookHeals`**：挂起这一段不算一次自愈机会，否则录制结束
-         * 后就少了一次重装额度。补做点在 `SetMacroRecorder(null)`（AppHost.cs）。 */
-        bool deferReinstall = Engine.MacroRecorder is { IsRecording: true };
+         * 后就少了一次重装额度。补做点在 `SetMacroRecorder(null)`（AppHost.cs）。
+         *
+         * ⚠ 这一段的**位置**本身就是修复：它必须排在额度判定之前（现在由
+         * `HookHealPolicy.Decide` 的顺序不变量保证 —— 录制中永远返回挂起，哪怕是第 3 次判定）。 */
         if (deferReinstall)
         {
             _reinstallPending = true;
@@ -1431,7 +1620,7 @@ public sealed partial class AppHost
         {
             _hookHeals++;
             CoreLog.Warn($"键盘钩子漏掉了 {_rawSinceHook} 个**物理**按键（Raw Input 收到了）—— " +
-                         $"判定钩子被系统摘掉（第 {_hookHeals} 次判定）");
+                         $"本窗口第 {_hookHeals}/{HookHealPolicy.MaxHeals} 次判定，重装一次");
         }
         _rawSinceHook = 0;
         _hookSilentSince = 0;

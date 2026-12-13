@@ -288,7 +288,11 @@ public partial class MacrosView : UserControl
                           * （现场那对同毫秒的同名事件就是这么被误读成"钩子记了两次"的）。
                           * 改成如实描述"谁交付的"，判定口径仍然是"哪条路先记上算哪条路"。 */
                          $"（引擎交付 {rec.HookEventCount} / Raw 直录 {rec.RawEventCount}），" +
-                         $"钩子期间累计增加 {_host.Engine.KeyEventCount - _hookCountAtStart} 个");
+                         $"钩子期间累计增加 {_host.Engine.KeyEventCount - _hookCountAtStart} 个" +
+                         /* ★ 1.9.20：给外部脚本一个**不随中文措辞变动**的机器可读锚。
+                          * 中文文案改过好几次（"钩子/Raw 补录" → "引擎交付/Raw 直录"），
+                          * 任何靠中文子串解析的脚本都会静默失效。键名与顺序是契约。 */
+                         $" [macro end hook={rec.HookEventCount} raw={rec.RawEventCount}]");
             _host.SetMacroRecorder(null);          // 告诉引擎：录制结束
 
             /* 关键修复：录制按钮不再“无条件新建宏”。

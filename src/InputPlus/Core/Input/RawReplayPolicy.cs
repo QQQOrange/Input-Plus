@@ -28,11 +28,17 @@ public static class RawReplayPolicy
     /// <summary>Raw Input 看到的一颗键（`Seq` 单调递增，用于"只补一次"的记账）。</summary>
     public readonly record struct PendingKey(int Vk, bool Down, long Seq, long TickMs);
 
-    /// <summary>一次补喂的计划：要补哪些键、丢弃几颗、记账记到哪个序号。</summary>
+    /// <summary>
+    /// 一次补喂的计划：要补哪些键、丢弃几颗、记账记到哪个序号。
+    ///
+    /// ★ 1.9.20：<see cref="Keys"/> 的每一格多带一个 <c>Seq</c> —— 补喂时必须把这颗键的
+    /// **物理事件编号**一路带到录制器，否则"补喂重放"会把 Raw 直录已经记过的同一颗键
+    /// 再记一遍（这是"每个键记两遍"的第三个入口，前两个是 Raw 直录与 `FeedFromRaw`）。
+    /// </summary>
     public readonly record struct ReplayPlan(
-        IReadOnlyList<(int Vk, bool Down)> Keys, int Dropped, long ThroughSeq);
+        IReadOnlyList<(int Vk, bool Down, long Seq)> Keys, int Dropped, long ThroughSeq);
 
-    private static readonly ReplayPlan Empty = new(Array.Empty<(int, bool)>(), 0, 0);
+    private static readonly ReplayPlan Empty = new(Array.Empty<(int, bool, long)>(), 0, 0);
 
     /// <summary>
     /// 现在能不能重装钩子。
@@ -60,7 +66,7 @@ public static class RawReplayPolicy
         /* 本场次数用完：**不再补喂**。保留实时 Raw 兜底即可 ——
          * 反复补历史按键只会让"打 3 个字出现 6 个"变成可能。 */
         if (replaysSoFar >= MaxReplaysPerSession)
-            return new ReplayPlan(Array.Empty<(int, bool)>(), CountUnreplayed(pending, lastReplayedSeq), lastReplayedSeq);
+            return new ReplayPlan(Array.Empty<(int, bool, long)>(), CountUnreplayed(pending, lastReplayedSeq), lastReplayedSeq);
 
         var eligible = new List<(int Vk, bool Down, long Seq)>(pending.Count);
         long maxSeq = lastReplayedSeq;
@@ -79,15 +85,15 @@ public static class RawReplayPolicy
         }
 
         if (eligible.Count == 0)
-            return new ReplayPlan(Array.Empty<(int, bool)>(), dropped, maxSeq);
+            return new ReplayPlan(Array.Empty<(int, bool, long)>(), dropped, maxSeq);
 
         /* 超过上限只补**最近**的（末尾）MaxKeysPerReplay 颗：
          * 用户正在打的触发词一定在最后，前面的旧键补了只会多出旧动作。 */
         int skip = Math.Max(0, eligible.Count - MaxKeysPerReplay);
         dropped += skip;
 
-        var keys = new List<(int Vk, bool Down)>(Math.Min(eligible.Count, MaxKeysPerReplay));
-        for (int i = skip; i < eligible.Count; i++) keys.Add((eligible[i].Vk, eligible[i].Down));
+        var keys = new List<(int Vk, bool Down, long Seq)>(Math.Min(eligible.Count, MaxKeysPerReplay));
+        for (int i = skip; i < eligible.Count; i++) keys.Add((eligible[i].Vk, eligible[i].Down, eligible[i].Seq));
 
         /* ThroughSeq 取**所有**候选里的最大序号（含被丢弃的）：
          * 丢弃是"有意不补"，不能因为下一次检查又把它捞回来。 */

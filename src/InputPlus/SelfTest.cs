@@ -960,6 +960,13 @@ public static partial class SelfTest
         T(nameof(TestMacroSelfTestProbeHidden), TestMacroSelfTestProbeHidden);
         /* 同一颗物理按键被两条投喂路径各记一遍（v1.9.19：用户按 521521，录出 55 22 11 …）。 */
         T(nameof(TestMacroDedupTwoSources), TestMacroDedupTwoSources);
+        /* v1.9.20：去重凭据从「80ms 时间窗」换成「物理事件身份 + 来源」——
+         * 精确编号消灭"两路差 > 80ms 多记一颗"，同源不折叠恢复长按自动重复，
+         * 账本按时间裁剪让锚点不会被挤出。 */
+        T(nameof(TestMacroDedupExactIdentity), TestMacroDedupExactIdentity);
+        /* v1.9.20：宏里录了「双击 Caps」，回放要能唤出 Qbar —— 注入的键进不了热键判定，
+         * 所以由播放器自己认手势（见 MacroGestureReplay / MacroPlayer.TryReplayDoubleTap）。 */
+        T(nameof(TestMacroReplayDoubleTap), TestMacroReplayDoubleTap);
         T(nameof(TestComboCapture), TestComboCapture);
         T(nameof(TestExtendedCombos), TestExtendedCombos);
         T(nameof(TestMacroStepEditing), TestMacroStepEditing);
@@ -1015,6 +1022,12 @@ public static partial class SelfTest
         T(nameof(TestRawReplayPolicy), TestRawReplayPolicy);
         /* 「探针没回声」是钩子死了还是泵死了（v1.9.18：泵一死，Rearm 一万次也没用）。 */
         T(nameof(TestHookPumpVerdict), TestHookPumpVerdict);
+        /* 重装额度是「每 10 分钟两次」而不是一辈子两次；录制中优先挂起；「句柄在但投递停」与
+           「句柄失效」必须分开说（v1.9.20：现场句柄在、投递停，却被报成"被摘/正常"）。 */
+        T(nameof(TestHookHygiene), TestHookHygiene);
+        /* 录键只认手按的键：注入键（宏回放 / 第三方 SendInput）与自检探针不许顶掉刚录的组合
+           （2026-12-15 现场 `ctrl+alt+z` 被另一条脚本敲的 5 顶成 `ctrl+alt+5`）。 */
+        T(nameof(TestCaptureKeyHygiene), TestCaptureKeyHygiene);
 
         Section("组合键引擎");
         T(nameof(TestEngine), TestEngine);

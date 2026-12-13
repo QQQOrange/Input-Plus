@@ -45,7 +45,17 @@ public sealed partial class HotkeyEngine
     /// （iphook 的 <c>FLAG_SWALLOWED</c>）。托管钩子那条路恒为 0。
     /// 见 <see cref="KeyboardHook.KeyEvent"/> 的说明。
     /// </param>
-    private bool OnKeyEvent(int vk, bool down, int injectLevel, uint nativeFlags = 0)
+    /// <param name="packetId">
+    /// ★ 1.9.20：这颗**物理事件**的全链路唯一编号（Raw Input 分发点分配）。
+    /// 只透传给录制器做精确去重；0 = 这条路拿不到编号（真低级钩子）。
+    /// </param>
+    /// <param name="macroSource">
+    /// ★ 1.9.20：这颗事件顺着哪条传输来的，只给录制器用
+    /// （<see cref="MacroKeySource.RawFallback"/> = Raw 兜底喂进来的）。
+    /// </param>
+    private bool OnKeyEvent(int vk, bool down, int injectLevel, uint nativeFlags = 0,
+                            long packetId = 0,
+                            MacroKeySource macroSource = MacroKeySource.Hook)
     {
         /* 自检探针（LevelSelfTest）走单独一条路：只放行，不销账、不进层、不动状态表。
          *
@@ -74,7 +84,9 @@ public sealed partial class HotkeyEngine
             && injectLevel >= InputSender.AcceptInjectedLevel
             && InputSender.AcceptInjectedLevel > 0;
 
-        bool swallowed = OnKeyEventCore(vk, down, injected && !syntheticPhysical, SwallowedByNativeFlag(nativeFlags));
+        bool swallowed = OnKeyEventCore(vk, down, injected && !syntheticPhysical,
+                                        SwallowedByNativeFlag(nativeFlags),
+                                        packetId, macroSource);
         LogMouseEvent(vk, down, injected, swallowed ? LastDecision : null, _echoNote);
         return injected ? false : swallowed;
     }
@@ -122,7 +134,11 @@ public sealed partial class HotkeyEngine
     /// <param name="swallowedByNative">
     /// 原生层给的事实：这一条已经被吞键表吞掉（见 <see cref="SwallowedByNativeFlag"/>）。
     /// </param>
-    private bool OnKeyEventCore(int vk, bool down, bool injected, bool swallowedByNative = false)
+    /// <param name="packetId">★ 1.9.20：物理事件编号（只给录制器用，见 <see cref="OnKeyEvent"/>）。</param>
+    /// <param name="macroSource">★ 1.9.20：这颗事件的传输来源（只给录制器用）。</param>
+    private bool OnKeyEventCore(int vk, bool down, bool injected, bool swallowedByNative = false,
+                                long packetId = 0,
+                                MacroKeySource macroSource = MacroKeySource.Hook)
     {
         /* ★ 2026-12-04（BUG-04）：判据换成原生给的事实，不再用 `_snippetSpaceArmed` 去猜。
          *
@@ -145,7 +161,8 @@ public sealed partial class HotkeyEngine
         bool swallowed = false;
         try
         {
-            swallowed = OnKeyEventCoreInner(vk, down, injected, spaceSwallowedByTable);
+            swallowed = OnKeyEventCoreInner(vk, down, injected, spaceSwallowedByTable,
+                                            packetId, macroSource);
         }
         finally
         {
@@ -161,7 +178,11 @@ public sealed partial class HotkeyEngine
     /// 这一颗空格进来之前是否已经被原生吞键表预装吞掉（见 <see cref="ArmSnippetSpace"/>）。
     /// 只用于诊断日志；"要不要补发"由外框按返回值判，不看这个参数。
     /// </param>
-    private bool OnKeyEventCoreInner(int vk, bool down, bool injected, bool spaceSwallowedByTable)
+    /// <param name="packetId">★ 1.9.20：物理事件编号（→ <see cref="MacroRecorder.Record"/>）。</param>
+    /// <param name="macroSource">★ 1.9.20：这颗事件的传输来源（→ <see cref="MacroRecorder.Record"/>）。</param>
+    private bool OnKeyEventCoreInner(int vk, bool down, bool injected, bool spaceSwallowedByTable,
+                                     long packetId = 0,
+                                     MacroKeySource macroSource = MacroKeySource.Hook)
     {
         /* 每次判定先清空"上次为什么吞"，探针（--probe-key）读的就是它。
          * 只有吞键才写，放行留空。 */
@@ -279,7 +300,11 @@ public sealed partial class HotkeyEngine
         }
 
         // 录制中：照常放行（不影响用户正常操作），只记录事件
-        MacroRecorder?.Record(vk, down);
+        /* ★ 1.9.20：把物理事件编号与传输来源一起交给录制器。
+         * 录制器据此做两步去重：带编号的走精确身份（同一颗键的两条传输只记一颗，
+         * 与相差多久无关）；不带编号的（真钩子）退回时间窗，且**同源不折叠**
+         * —— 长按自动重复因此恢复成 1.9.18 之前的行为。 */
+        MacroRecorder?.Record(vk, down, packetId, macroSource);
 
         /* ---- 0. 宏播放中按 Esc = 取消 ----
          *

@@ -1,3 +1,5 @@
+using InputPlus.Core.Macro;
+
 namespace InputPlus.Core.Input;
 
 /// <summary>
@@ -33,7 +35,7 @@ public sealed partial class HotkeyEngine
     /// <summary>
     /// 把钩子静默期间 Raw Input 看到的按键补喂给引擎，并启用 Raw 兜底。
     /// </summary>
-    /// <param name="keys">按发生顺序排列的 (vk, down)。</param>
+    /// <param name="keys">按发生顺序排列的 (vk, down, seq)。</param>
     /// <param name="reason">只用于日志。</param>
     /// <returns>真的喂进去几个键。</returns>
     /// <remarks>
@@ -42,8 +44,13 @@ public sealed partial class HotkeyEngine
     /// 写入端就被过滤掉了。补喂是"重放历史"，把我们自己注入的键重放一遍等于自己吃
     /// 自己的输出，所以过滤必须发生在写入端：<see cref="RawReplayPolicy.PendingKey"/>
     /// 的类型与 <see cref="RawReplayPolicy.Plan"/> 的纯函数语义都不需要改。
+    ///
+    /// ★ 1.9.20：<c>seq</c> 是这颗键的**物理事件编号**，必须原样带进录制器。
+    /// 这三个入口（Raw 直录 / `FeedFromRaw` / 补喂重放）说的是同一颗物理键，
+    /// 只有共享同一个编号，录制器才能把它们精确折成一颗 —— 否则补喂会把已经录过的
+    /// 那一颗再记一遍，用户看到的就是"每个键两遍"的第三个变种。
     /// </remarks>
-    public int FeedMissedRawKeys(IReadOnlyList<(int Vk, bool Down)> keys, string reason)
+    public int FeedMissedRawKeys(IReadOnlyList<(int Vk, bool Down, long Seq)> keys, string reason)
     {
         if (keys == null || keys.Count == 0) return 0;
 
@@ -60,14 +67,16 @@ public sealed partial class HotkeyEngine
         }
 
         int fed = 0;
-        foreach (var (vk, down) in keys)
+        foreach (var (vk, down, seq) in keys)
         {
             if (vk <= 0) continue;
             try
             {
                 /* 与 Raw Input 兜底同一条入口：injectLevel = -1 表示"按物理按键处理"。
-                 * 这些键确实没有经过钩子，所以不会被重复消费一次。 */
-                OnKeyEvent(vk, down, injectLevel: -1);
+                 * 这些键确实没有经过钩子，所以不会被重复消费一次。
+                 * seq 一路带到录制器（同一颗物理键的第三次投喂必须被认出是同一次）。 */
+                OnKeyEvent(vk, down, injectLevel: -1, nativeFlags: 0,
+                           packetId: seq, macroSource: MacroKeySource.RawFallback);
                 fed++;
             }
             catch (Exception ex)
