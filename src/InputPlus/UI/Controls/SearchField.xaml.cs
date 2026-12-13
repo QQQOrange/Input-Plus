@@ -140,6 +140,15 @@ public partial class SearchField : UserControl
     public string? SelectedTag => (CategoryBox.SelectedItem as SearchCategory)?.Tag;
 
     /// <summary>
+    /// 框里那个分类下拉是不是正展开着。
+    ///
+    /// 用途只有一个：宿主窗口在 <c>Deactivated</c> 里决定"要不要关自己"时，
+    /// 得排除"用户刚点开分类下拉"这一下 —— 下拉是独立弹层，某些系统上会让宿主失活，
+    /// 不排除的话用户点分类就把整个面板关掉了。
+    /// </summary>
+    public bool IsCategoryDropDownOpen => CategoryBox.IsDropDownOpen;
+
+    /// <summary>
     /// 框里那个真正的 TextBox。
     ///
     /// 给需要拿它当锚点的页面用（例如按键映射的结果弹层要按输入框的插入符定位）。

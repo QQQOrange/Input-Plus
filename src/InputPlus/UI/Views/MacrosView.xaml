@@ -456,32 +456,21 @@
                                 <!--
                                     执行动作：分类 → 搜索 → 功能 三段漏斗，参数跟在功能后面。
 
-                                    为什么分类只留一个控件：外置 ActionCategoryBox 选的是
-                                    "功能分类"，如果 SearchField 也 SetCategories，面板上就会出现
-                                    两个控制同一件事的下拉，程序化回填时互相触发、状态永远对不齐。
-                                    所以搜索框**不装分类**（框内下拉与竖线自动收起），
-                                    它只是"在当前分类里再筛词"。
+                                    分类**就在搜索框里**（放大镜 / 清空叉 / 分类下拉全在框内，
+                                    与全软件其它 SearchField 同形）—— 早前这里并排放过一个外置的
+                                    ActionCategoryBox，视觉上和别处的搜索框不一致，用户认不出来。
+
+                                    所以面板上只有搜索框这一个分类控件：不要再在旁边加第二个下拉，
+                                    两个控制同一件事的控件在程序化回填时会互相触发、状态永远对不齐。
+                                    回填靠 _suppress 挡事件（见 MacrosView.xaml.cs 的动作步骤一节）。
                                 -->
                                 <StackPanel x:Name="ActionEditPanel" Visibility="Collapsed">
-                                    <!-- 行 1：分类（150 固定，与按键映射页同宽） + 在这一类里搜词 -->
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="150" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-
-                                        <ComboBox Grid.Column="0" x:Name="ActionCategoryBox"
-                                                  MaxDropDownHeight="420"
-                                                  Style="{StaticResource ComboBox.Base}"
-                                                  SelectionChanged="OnActionCategoryChanged"
-                                                  ToolTip="{loc:T '先选分类再在这一类里搜索'}" />
-
-                                        <controls:SearchField Grid.Column="1" x:Name="ActionSearchBox"
-                                                              Margin="12,0,0,0" MinHeight="34"
-                                                              Placeholder="{loc:T '搜索功能'}"
-                                                              SearchChanged="OnActionSearchChanged"
-                                                              ToolTip="{loc:T '先选分类再在这一类里搜索'}" />
-                                    </Grid>
+                                    <!-- 行 1：搜索框（分类在框里选，选完在这一类里搜词） -->
+                                    <controls:SearchField x:Name="ActionSearchBox" MinHeight="34"
+                                                          Placeholder="{loc:T '搜索功能'}"
+                                                          SearchChanged="OnActionSearchChanged"
+                                                          CategoryChanged="OnActionCategoryChanged"
+                                                          ToolTip="{loc:T '先选分类再在这一类里搜索'}" />
 
                                     <!-- 行 2：功能（只列"当前分类 ∩ 命中词"） + 参数 -->
                                     <Grid Margin="0,8,0,0">
@@ -495,11 +484,24 @@
                                                   Style="{StaticResource ComboBox.Base}"
                                                   SelectionChanged="OnActionStepChanged" />
 
-                                        <TextBox Grid.Column="1" x:Name="ActionArgBox" Width="200"
-                                                 Margin="8,0,0,0" MinWidth="150"
-                                                 Style="{StaticResource TextBox.Base}" MinHeight="30"
-                                                 TextChanged="OnActionArgChanged"
-                                                 ToolTip="{loc:T '多数动作不需要参数；需要时填（如网址、文件夹）'}" />
+                                        <!--
+                                            参数格：**大多数动作不需要参数**，所以默认整个收起
+                                            （功能下拉直接占满整行）。只有 NeedsArg 的动作才露出来，
+                                            并在框下显示该动作的 ArgHint —— 照按键映射页
+                                            ShowArgPanelFor 的形状做（KeysView.Layers.cs:664）。
+                                        -->
+                                        <StackPanel Grid.Column="1" x:Name="ActionArgPanel" Width="200"
+                                                    Margin="8,0,0,0" VerticalAlignment="Top"
+                                                    Visibility="Collapsed">
+                                            <TextBox x:Name="ActionArgBox"
+                                                     Style="{StaticResource TextBox.Base}" MinHeight="30"
+                                                     TextChanged="OnActionArgChanged"
+                                                     ToolTip="{loc:T '多数动作不需要参数；需要时填（如网址、文件夹）'}" />
+
+                                            <TextBlock x:Name="ActionArgHint" Style="{StaticResource Text.Tertiary}"
+                                                       FontSize="11" Margin="0,4,0,0"
+                                                       TextWrapping="Wrap" Visibility="Collapsed" />
+                                        </StackPanel>
                                     </Grid>
 
                                     <TextBlock Text="{loc:T '动作失败会被外层「重试」块接手。'}"

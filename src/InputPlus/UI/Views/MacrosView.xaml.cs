@@ -11,6 +11,7 @@ using InputPlus.Core.Actions;
 using InputPlus.Core.Input;
 using InputPlus.Core.Macro;
 using InputPlus.Core.Settings;
+using InputPlus.UI.Controls;
 using InputPlus.UI.Windows;
 using Macro = InputPlus.Core.Settings.Macro;
 
@@ -898,16 +899,22 @@ public partial class MacrosView : UserControl
 
             case "action":
             {
-                /* 回填顺序：分类 → 清搜索 → 功能（含 mustInclude）→ 选中 → 参数。
+                /* 回填顺序：分类 → 清搜索 → 功能（含 mustInclude）→ 选中 → 参数 → 参数格显隐。
                  *
                  * 分类**不**按 step.ActionId 反查：它是纯界面状态，沿用户上一次选的分类
                  * （第一次进面板时就是「全部分类」）。这样点来点去漏斗不跳，
-                 * 而"配置里的动作必须继续显示为选中"由 mustInclude 保证。 */
+                 * 而"配置里的动作必须继续显示为选中"由 mustInclude 保证。
+                 *
+                 * UpdateArgVisibility 只摆显隐，**一行配置都不改**：用户点开一个
+                 * "不需要参数、但参数栏还留着上个动作参数"的老步骤，看到的应当是原样，
+                 * 而不是"我只是看了看，配置就变了"。残留参数由 OnActionStepChanged 清。
+                 */
                 FillActionCategories();
                 ActionSearchBox.SearchText = "";
                 FillActionItems(step.ActionId);
                 SelectAction(step.ActionId);
                 ActionArgBox.Text = step.ActionArg;
+                UpdateArgVisibility(step, step.ActionId);
                 break;
             }
 
@@ -1263,32 +1270,37 @@ public partial class MacrosView : UserControl
     //
     // 面板是"分类 → 搜索 → 功能"三段漏斗（参数跟在功能后面）。
     //
-    // 两条铁律：
+    // 分类**在搜索框里**（SearchField 的框内下拉），面板上没有第二个分类控件 ——
+    // 两个管同一件事的下拉在程序化回填时会互相触发、状态永远对不齐。
+    //
+    // 三条铁律：
     //   1. **写配置的入口第一行必须是 SelectedStepOrNull()**（它在 _suppress 期间返回 null）。
     //      否则回填过程中的 SelectionChanged 会把"第一条"写进配置 —— 用户什么都没点，
     //      步骤就变了。
     //   2. **分类这一层绝不写 step.ActionId**。它只决定"功能下拉里看得见哪些"，
     //      是纯界面状态。按键映射页有过教训：光切分类就把键绑上了。
     //      ActionId 只有一个写入口：OnActionStepChanged（用户真的选了功能）。
+    //   3. 参数格按需显隐（<see cref="UpdateArgVisibility"/>）：大多数动作不需要参数，
+    //      常驻一个空框只会让人猜"这个框是干什么的"。
 
     /// <summary>
     /// 分类下拉的项：第 0 项「全部分类」（Tag = <see cref="ActionCatalog.AllCategories"/>），
-    /// 后面是动作目录里的分类（<c>Content</c> 是译文、<c>Tag</c> 是中文原文）。
+    /// 后面是动作目录里的分类（<c>Label</c> 是译文、<c>Tag</c> 是中文原文）。
     ///
     /// 做成静态是因为它不需要宿主 —— 自检可以直接喂一份样例，断言
     /// "第一项是全部分类、后面的顺序与 <see cref="ActionCatalog.CategoryList"/> 一致"。
     /// </summary>
-    internal static List<ComboBoxItem> CategoryItemsFor(IReadOnlyList<ActionInfo> items)
+    internal static List<SearchCategory> CategoryItemsFor(IReadOnlyList<ActionInfo> items)
     {
-        var list = new List<ComboBoxItem>
+        var list = new List<SearchCategory>
         {
             /* 出口：老配置里的 ActionId 可能是任意分类的历史值，默认"全部分类"
              * 才能无痛回填 —— 也不会把第一条可见动作当成用户的配置显示出来。 */
-            new() { Content = Loc.T("全部分类"), Tag = ActionCatalog.AllCategories },
+            new(Loc.T("全部分类"), ActionCatalog.AllCategories),
         };
 
         foreach (string category in ActionCatalog.CategoryList(items))
-            list.Add(new ComboBoxItem { Content = Loc.T(category), Tag = category });
+            list.Add(new SearchCategory(Loc.T(category), category));
 
         return list;
     }
@@ -1325,47 +1337,65 @@ public partial class MacrosView : UserControl
         return list;
     }
 
-    /// <summary>分类下拉当前选中项的 Tag（中文原文；「全部分类」是空串）。</summary>
-    private string? SelectedActionCategory => (ActionCategoryBox.SelectedItem as ComboBoxItem)?.Tag as string;
+    /// <summary>
+    /// 当前选的分类（中文原文；「全部分类」是 <see cref="ActionCatalog.AllCategories"/> = 空串）。
+    ///
+    /// 返回值语义保持"null 或空 = 全部分类"：SearchField 在没有分类时给出 null，
+    /// 而 <see cref="ActionCatalog.InCategory"/> 两种都当"不筛"。
+    /// </summary>
+    private string? SelectedActionCategory => ActionSearchBox.SelectedTag;
 
     /// <summary>
-    /// 填「分类」下拉（第 0 项恒为「全部分类」），并保持当前选择。
+    /// 把分类装进搜索框（第 0 项恒为「全部分类」），并保持当前选择。
     ///
     /// 每次回填都重算，不再有一次性标志：动作目录在切语言（<c>AppHost.RebuildActions</c>）
     /// 和增删宏之后都会变，而上一版的 `_actionItemsBuilt` 从不复位 ——
     /// `SaveAndRebuild()` 每次都重建目录，功能下拉却一直是旧的。
     /// 十几项去重是微秒级，不值得再引入缓存。
+    ///
+    /// 整段包在 <c>_suppress</c> 里：<see cref="SearchField.SetCategories"/> 装填期自己不发事件，
+    /// 但"从 0 项变多项时默认选中第 0 项"这一步会经 <see cref="SearchField.CategoryChanged"/>
+    /// 逃出来一次 —— 那时 SelectedStepOrNull() 必须返回 null，不能顺手写配置。
     /// </summary>
     private void FillActionCategories()
     {
         if (_host == null) return;
 
         string? keep = SelectedActionCategory;
-        ActionCategoryBox.Items.Clear();
-        foreach (var item in CategoryItemsFor(_host.Actions.Items))
-            ActionCategoryBox.Items.Add(item);
 
-        SelectActionCategory(keep);
+        bool was = _suppress;
+        _suppress = true;
+        try
+        {
+            ActionSearchBox.SetCategories(CategoryItemsFor(_host.Actions.Items).ToArray());
+            SelectActionCategory(keep);
+        }
+        finally { _suppress = was; }
     }
 
-    /// <summary>按 Tag 选分类；找不到（目录里这个分类没了）= 落回「全部分类」。</summary>
+    /// <summary>
+    /// 按 Tag 在搜索框里选分类；"没分类"（null / 空串）一律落回「全部分类」。
+    ///
+    /// <see cref="SearchField.SelectCategory"/> 传 null 会**直接 return**（那一行是
+    /// "没有标识就别选"的守卫），而「全部分类」的 Tag 恰恰是空串 ——
+    /// 所以这里必须先把 null 换成 <see cref="ActionCatalog.AllCategories"/>，
+    /// 否则"全部分类"永远选不回去，下拉会一直停在上一个分类上。
+    /// 至于"这个分类已经不存在"，<see cref="SearchField.SetCategories"/> 重建后
+    /// 选中项本来就是第 0 项，SelectCategory 找不到就不动，落点正好是「全部分类」。
+    ///
+    /// 做成 internal static 是为了让自检能在一个真 SearchField 上验这条往返，
+    /// 不用真宿主。
+    /// </summary>
+    internal static void SelectCategoryOrAll(SearchField field, string? category)
+        => field.SelectCategory(string.IsNullOrEmpty(category) ? ActionCatalog.AllCategories : category);
+
     private void SelectActionCategory(string? category)
     {
         bool was = _suppress;
         _suppress = true;
         try
         {
-            for (int i = 0; i < ActionCategoryBox.Items.Count; i++)
-            {
-                if (ActionCategoryBox.Items[i] is ComboBoxItem item &&
-                    string.Equals(item.Tag as string, category, StringComparison.Ordinal))
-                {
-                    ActionCategoryBox.SelectedIndex = i;
-                    return;
-                }
-            }
-
-            ActionCategoryBox.SelectedIndex = ActionCategoryBox.Items.Count > 0 ? 0 : -1;
+            SelectCategoryOrAll(ActionSearchBox, category);
         }
         finally { _suppress = was; }
     }
@@ -1444,12 +1474,16 @@ public partial class MacrosView : UserControl
     }
 
     /// <summary>
-    /// 用户换了「分类」。
+    /// 用户换了「分类」（框内那个下拉）。
     ///
     /// **只重建功能下拉，一个字都不写进配置**（见本节铁律 2）。当前动作在新分类里
     /// 也要继续挂住并保持选中 —— 用户可能只是来看一眼这一类有什么，看完了不改主意。
+    ///
+    /// 换分类时 <see cref="SearchField"/> 会连发两个事件（先 CategoryChanged、再
+    /// SearchChanged，见它 <c>OnCategorySelectionChanged</c>），两次都走重建，
+    /// 第二次的 keepId 取的是配置里的 ActionId（幂等），所以不用去重。
     /// </summary>
-    private void OnActionCategoryChanged(object sender, SelectionChangedEventArgs e)
+    private void OnActionCategoryChanged(object sender, RoutedEventArgs e)
     {
         var step = SelectedStepOrNull();
         if (step == null || step.Kind != "action") return;
@@ -1462,10 +1496,12 @@ public partial class MacrosView : UserControl
     ///
     /// 守卫是 <c>_host == null</c> 而不是 SelectedStepOrNull：面板收起后搜索框仍可能
     /// 收到事件（切语言重建等），那时没有选中步骤也要能重算。
+    /// 再加上 <c>_suppress</c>：程序化装填（<see cref="FillActionCategories"/>
+    /// 换分类时顺带发的 SearchChanged）不该反过来重建一遍列表。
     /// </summary>
     private void OnActionSearchChanged(object sender, RoutedEventArgs e)
     {
-        if (_host == null) return;
+        if (_host == null || _suppress) return;
 
         string? keepId = SelectedStepOrNull()?.ActionId
                          ?? (ActionStepBox.SelectedItem as ComboBoxItem)?.Tag as string;
@@ -1479,7 +1515,16 @@ public partial class MacrosView : UserControl
         if (ActionStepBox.SelectedItem is not ComboBoxItem item || item.Tag is not string id) return;
 
         step.ActionId = id;
+
+        /* 换功能就丢掉上一个功能留下的参数：从「打开网址」换成「窗口置顶」之后，
+         * 那个网址字符串没人读、却会在下次回填时显示得像用户填过。
+         * 只在这一刻清 —— 点开一个老步骤看看不算"用户换了动作"，不该动它的配置。 */
+        ClearStaleArg(step, id);
         _host!.SaveSettings();
+
+        /* 换了功能先把参数格摆正（要不要参数、要不要露提示行）。
+         * 下面 RefreshSteps → BindStepEditor 还会再调一次，无副作用。 */
+        UpdateArgVisibility(step, id);
         RefreshSteps(keepSelection: true);
     }
 
@@ -1491,6 +1536,77 @@ public partial class MacrosView : UserControl
         step.ActionArg = ActionArgBox.Text ?? "";
         _host!.SaveSettings();
         RefreshSteps(keepSelection: true);
+    }
+
+    /// <summary>
+    /// 这个动作要不要参数框。
+    ///
+    /// <c>customKey</c> 是唯一的例外：它的 <see cref="ActionInfo.NeedsArg"/> 是 false，
+    /// 但 <c>Arg</c> 里装的是"键 + 应用 + 两个开关"的序列化结果（见 ActionCatalog 里
+    /// 那段注释）。把它当"无参数"处理会既藏了唯一的编辑入口，又把配置清空 ——
+    /// 一处动作直接失效。判定口径与 <c>GestureService</c> 第 4143 行一致。
+    ///
+    /// 静态是为了让自检能直接验，不用真宿主。
+    /// </summary>
+    internal static bool ArgNeeded(ActionInfo? info)
+        => info is { NeedsArg: true } || info is { Id: "customKey" };
+
+    /// <summary>
+    /// 按当前动作决定参数格的样子（照按键映射页 <c>ShowArgPanelFor</c> 的形状）。
+    ///
+    /// 不需要参数时**整格 Collapsed**（不是禁用）：功能下拉要占满整行，
+    /// 留一个灰框在旁边仍然会让人去猜"是不是哪里没填"。
+    ///
+    /// **只看显隐，一个字节都不改配置。** 残留参数由
+    /// <see cref="ClearStaleArg"/> 在"用户真的换了动作"时清 —— 回填时顺手清掉
+    /// 等于"我只是点开看了看，配置就变了"，这个仓库为此挨过打（见本节的铁律）。
+    ///
+    /// <paramref name="step"/> 不在这里用 <see cref="SelectedStepOrNull"/>，
+    /// 因为回填期（<c>_suppress</c>）它返回 null，而显隐恰恰必须按配置里的动作算。
+    /// </summary>
+    private void UpdateArgVisibility(MacroStep? step, string? actionId)
+    {
+        var info = _host == null || string.IsNullOrWhiteSpace(actionId) ? null : _host.Actions.Get(actionId!);
+        bool needed = ArgNeeded(info);
+
+        ActionArgPanel.Visibility = needed ? Visibility.Visible : Visibility.Collapsed;
+
+        string hint = needed && !string.IsNullOrWhiteSpace(info?.ArgHint) ? Loc.T(info!.ArgHint) : "";
+        ActionArgHint.Text = hint;
+        ActionArgHint.Visibility = hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 清掉"上一个动作留下来的参数"。
+    ///
+    /// **只在用户真的换了动作时调**（<see cref="OnActionStepChanged"/>）。
+    /// 老配置里换过动作的步骤会带着上一个动作的参数字符串（从「打开网址」换成「窗口置顶」），
+    /// 播放时没人读它，但下次回填又会显示出来，像用户填过什么。
+    ///
+    /// 两种情况下**不清**：
+    ///   · <c>info == null</c>（目录里查不到，可能是动态消失的脚本动作）——
+    ///     不知道它要不要参数，清了就是毁数据；
+    ///   · <c>customKey</c> —— <see cref="ArgNeeded"/> 已经把它算成"要参数"，走不到这里。
+    /// </summary>
+    private void ClearStaleArg(MacroStep? step, string? actionId)
+    {
+        if (step == null || step.Kind != "action" || string.IsNullOrEmpty(step.ActionArg)) return;
+
+        var info = _host == null || string.IsNullOrWhiteSpace(actionId) ? null : _host.Actions.Get(actionId!);
+        if (info == null || ArgNeeded(info)) return;
+
+        /* 清内存 + 清框都在 _suppress 里：清框会发 TextChanged，
+         * 不挡的话 OnActionArgChanged 会再存一次盘、再重建一遍列表。 */
+        bool was = _suppress;
+        _suppress = true;
+        try
+        {
+            step.ActionArg = "";
+            ActionArgBox.Text = "";
+        }
+        finally { _suppress = was; }
+
+        _host!.SaveSettings();
     }
 
     private void OnInsertAction(object sender, RoutedEventArgs e)
@@ -1544,30 +1660,10 @@ public partial class MacrosView : UserControl
     /// <summary>
     /// 弹出取点窗口拿一个屏幕点；用户取消返回 false。
     ///
-    /// 备注要**在弹窗之前**读前台窗口标题：取点窗口一弹出来自己就成了前台，
-    /// 弹完再问只会拿到它自己的标题 —— 而备注的用处正是"我当时是在哪个窗口里点的"。
-    /// 标题读不到（桌面 / 没有激活窗口）就留空：少一行备注而已，不该让取点失败。
+    /// 只出坐标，**不出备注** —— 理由见 <see cref="InsertPoint"/>。
     /// </summary>
-    private bool TryPickPoint(out int x, out int y, out ScreenGeometry geometry, out string note)
-    {
-        note = ForegroundTitleForNote();
-        return PointPickerWindow.TryPick(Window.GetWindow(this), out x, out y, out geometry);
-    }
-
-    /// <summary>取点前的前台窗口标题（给「鼠标位置」步骤当备注）。</summary>
-    private static string ForegroundTitleForNote()
-    {
-        try
-        {
-            return InputPlus.Core.Windows.ForegroundWatcher.TitleOf(
-                InputPlus.Core.Windows.ForegroundWatcher.ForegroundWindow()) ?? "";
-        }
-        catch (Exception ex)
-        {
-            CoreLog.Swallow(ex, "读前台窗口标题（鼠标位置备注）");
-            return "";
-        }
-    }
+    private bool TryPickPoint(out int x, out int y, out ScreenGeometry geometry)
+        => PointPickerWindow.TryPick(Window.GetWindow(this), out x, out y, out geometry);
 
     /// <summary>录制条上的「记录鼠标位置」：取一个点插到当前选中步骤之后。</summary>
     private void OnPickPointClick(object sender, RoutedEventArgs e)
@@ -1589,34 +1685,40 @@ public partial class MacrosView : UserControl
     ///
     /// 用户取消时**什么都不插**：先插一步 (0,0) 再让他自己去改，等于把"取消"变成"留个坑"，
     /// 而那个点会真的在播放时点到桌面左上角。
+    ///
+    /// 备注默认留空。原实现读"取点前的前台窗口标题"，但取点按钮（「记录鼠标位置」/
+    /// 「插入鼠标位置」/「重新取点」）本身就在本软件里 —— 点下去那一刻前台必然是
+    /// Input Plus 自己，所以它只会填进 "Input Plus" 这种噪声，一次都没起过作用。
+    /// 要"这个点是哪个窗口的"，得让用户在取点后自己切回目标窗口，属另一个需求；
+    /// 备注留给用户自己写（列表里显示，播放时不读）。
     /// </summary>
     private void InsertPoint(string kind)
     {
         if (_editing == null) return;
-        if (!TryPickPoint(out int x, out int y, out var geometry, out string note)) return;
+        if (!TryPickPoint(out int x, out int y, out var geometry)) return;
 
         var step = new MacroStep
         {
             Kind = kind,
             // 新步骤一律先当左键单击：右键 / 双击到编辑面板里换，取点窗口不打断用户去选
             PointAction = MacroPoint.ActionLeft,
-            PointNote = note,
+            PointNote = "",
         };
         MacroPoint.Record(step, x, y, geometry);
         AddStep(step);
     }
 
-    /// <summary>选中步骤的「重新取点」：只改坐标，动作与已有的备注保留。</summary>
+    /// <summary>选中步骤的「重新取点」：只改坐标，动作与已有的备注原样保留。</summary>
     private void OnRepickPoint(object sender, RoutedEventArgs e)
     {
         var step = SelectedStepOrNull();
         if (step == null || step.Kind is not (MacroPoint.KindClick or MacroPoint.KindMove)) return;
-        if (!TryPickPoint(out int x, out int y, out var geometry, out string note)) return;
+        if (!TryPickPoint(out int x, out int y, out var geometry)) return;
 
+        /* 只换坐标，一个字都不碰 PointNote：用户重新取点通常只是"刚才点偏了"，
+         * 备注是他自己写的那一步是干什么的 —— 平白补一条没有任何意义
+         * （这正是"重新取点后冒出一条备注"的老问题）。 */
         MacroPoint.Record(step, x, y, geometry);
-        /* 用户重新取点通常只是"刚才点偏了"，原来的备注（那一步是干什么的）仍然有效；
-         * 只有他从没写过备注时才用这回的窗口标题补上，别覆盖他起好的名字。 */
-        if (string.IsNullOrWhiteSpace(step.PointNote)) step.PointNote = note;
 
         _host!.SaveSettings();
         BindStepEditor();

@@ -26,15 +26,32 @@
             </Grid.RowDefinitions>
 
             <!--
-                搜索框：全软件唯一的 SearchField（放大镜 / 清空叉 / 分类下拉都在框里面）。
+                第 0 行：搜索框 + 关闭按钮。
 
-                以前这里是手拼的「TextBlock 放大镜 + TextBox」，与其它 10 个页面不同源；
-                现在连"分类"一起由控件提供：分类项由构造期从 GlobalSearch.KindsOf 装进去，
-                第 0 项是「全部」。
+                搜索框是**全软件同一个** SearchField（放大镜 / 清空叉 / 分类下拉都在框里面），
+                与宏工作流页、按键映射页等 11 处同形。
+
+                关闭按钮必须有：这个面板是 WindowStyle=None 的无边框浮层，没有标题栏，
+                没有 ✕ 就没有"看得见的退路" —— Esc 是给键盘用户的，鼠标用户只能靠猜。
             -->
-            <controls:SearchField Grid.Row="0" x:Name="QueryField" Margin="16,14,16,10"
-                                  Placeholder="{loc:T '搜索页面/功能/动作/别名'}"
-                                  SearchChanged="OnQueryChanged" />
+            <Grid Grid.Row="0" Margin="16,14,16,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <controls:SearchField Grid.Column="0" x:Name="QueryField"
+                                      Placeholder="{loc:T '搜索页面/功能/动作/别名'}"
+                                      SearchChanged="OnQueryChanged" />
+
+                <Button Grid.Column="1" x:Name="CloseButton" Content="&#xE711;"
+                        Style="{StaticResource Button.Icon}" Width="28" Height="28" Margin="8,0,0,0"
+                        FontSize="11" VerticalAlignment="Center"
+                        Foreground="{DynamicResource Brush.TextTertiary}"
+                        Click="OnCloseClick"
+                        AutomationProperties.Name="{loc:T '关闭'}"
+                        ToolTip="{loc:T '关闭'}" />
+            </Grid>
 
             <!-- 结果 -->
             <ListBox Grid.Row="1" x:Name="ResultList" Background="Transparent" BorderThickness="0"

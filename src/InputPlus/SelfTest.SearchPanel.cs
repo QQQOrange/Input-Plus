@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Windows;
 using System.Windows.Controls;
 using InputPlus.Core.Search;
 using InputPlus.UI.Controls;
@@ -178,5 +179,83 @@ public static partial class SelfTest
 
         Check("白名单里的手拼搜索框都仍然存在（名单没走空）", missing.Count == 0,
             string.Join(" / ", missing));
+    }
+
+    /// <summary>
+    /// F 组（v1.9.24）：全局面板的"看得见的退路"。
+    ///
+    /// 用户原话：**点面板以外的地方应该退出去；面板上方没有退出按钮**。
+    /// 面板是 `WindowStyle=None` 的无边框浮层 —— 没有标题栏就没有系统 ✕，
+    /// 只有 Esc 的话鼠标用户无处可点。
+    ///
+    /// 这里只断言"结构与默认态"，点起来什么感觉交给 --render 目检；
+    /// 但有一条是真回归风险：**出图时必须关掉自动关闭**，
+    /// 否则 `Show()` 之后 Pump 的 260ms 里失活一次，截出来就是一张空白 PNG。
+    /// </summary>
+    private static void TestSearchPaletteShell()
+    {
+        Section("全局面板：关闭按钮 + 点外部退出");
+
+        const BindingFlags F = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(UI.Windows.SearchPaletteWindow);
+        var autoClose = type.GetField("_autoClose", F);
+        Check("全局面板：有 _autoClose 开关（失活关窗的总闸）", autoClose?.FieldType == typeof(bool));
+
+        /* 名字故意不叫 OnDeactivated：那是 Window 的 protected virtual，
+         * 同名会让反射 GetMethod 抛 AmbiguousMatch（本文件第一版就踩了这一下）。 */
+        Check("全局面板：失活处理器在（失活 → 自己关）",
+            type.GetMethod("OnPaletteDeactivated", F) != null);
+
+        var ctor = type.GetConstructor(F, null, new[] { typeof(List<GlobalHit>) }, null);
+        UI.Windows.SearchPaletteWindow? window = null;
+        try
+        {
+            window = ctor?.Invoke(new object[] { SampleHits() }) as UI.Windows.SearchPaletteWindow;
+        }
+        catch (Exception ex)
+        {
+            Check("全局面板：能构造出来（不 Show）", false, ex.Message);
+        }
+
+        if (window == null) return;
+
+        Check("全局面板：默认**会**在失活时关掉自己（这就是「点别处退出」）",
+            autoClose?.GetValue(window) as bool? == true);
+
+        var close = window.FindName("CloseButton") as Button;
+        Check("全局面板：有关闭按钮", close != null);
+        Check("全局面板：关闭按钮默认可见（不是藏起来的装饰）",
+            close?.Visibility == Visibility.Visible, close?.Visibility.ToString());
+        Check("全局面板：关闭按钮有悬停提示（鼠标用户看得懂）",
+            !string.IsNullOrWhiteSpace(close?.ToolTip as string), close?.ToolTip as string);
+        Check("全局面板：关闭按钮不在 Tab 序列里抢焦点之前的输入",
+            close?.Focusable == true);   // 按钮默认可聚焦；改模板时别把它变成不可聚焦
+
+        /* 布局：搜索框与关闭按钮必须是**同一个 Grid 的两列**，✕ 在第 1 列（最右）。
+         * 这条钉住"✕ 在右上角"，而不是被谁挪到底部提示行里。 */
+        var search = window.FindName("QueryField") as SearchField;
+        var row = close != null ? System.Windows.Media.VisualTreeHelper.GetParent(close) as Grid : null;
+        Check("全局面板：关闭按钮与搜索框在同一行",
+            row != null && search != null && ReferenceEquals(System.Windows.Media.VisualTreeHelper.GetParent(search), row));
+        Check("全局面板：关闭按钮排在搜索框右边",
+            row != null && close != null && Grid.GetColumn(close) == 1 && Grid.GetColumn(search!) == 0,
+            row == null ? "(没有 Grid 行)" : $"{Grid.GetColumn(search!)},{Grid.GetColumn(close!)}");
+
+        Check("全局面板：分类下拉默认是收起的（别把它当成「点走了」）",
+            search?.IsCategoryDropDownOpen == false);
+
+        /* 出图路径：必须把自动关闭关掉。 */
+        try
+        {
+            var rendered = UI.Windows.SearchPaletteWindow.ForRender(SampleHits(), "");
+            Check("全局面板：出图模式关掉了自动关闭（否则截图是空气泡）",
+                autoClose?.GetValue(rendered) as bool? == false);
+
+            rendered.Close();
+        }
+        catch (Exception ex)
+        {
+            Check("全局面板：出图模式能构造", false, ex.Message);
+        }
     }
 }

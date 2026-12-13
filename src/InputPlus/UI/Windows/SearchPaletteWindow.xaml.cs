@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Threading;
 using InputPlus.Core;
 using InputPlus.Core.Search;
 using InputPlus.UI.Controls;
@@ -27,6 +28,15 @@ public partial class SearchPaletteWindow : Window
     /// <summary>用户选中的结果；取消则为 null。</summary>
     public GlobalHit? Selected { get; private set; }
 
+    /// <summary>
+    /// 失活时要不要自己关掉。
+    ///
+    /// 常开：这就是用户要的"点别处就退出"。离屏出图时关掉（<see cref="ForRender"/>）——
+    /// 出图脚本 `Show()` 之后要 Pump 260ms 再 `Save`，这期间任何一次失活都会把窗口关掉，
+    /// 截出来就是一张空白 PNG。
+    /// </summary>
+    private bool _autoClose = true;
+
     private SearchPaletteWindow(List<GlobalHit> all)
     {
         InitializeComponent();
@@ -44,6 +54,16 @@ public partial class SearchPaletteWindow : Window
         QueryField.SetCategories(categories.ToArray());   // 装填期不发事件
 
         SourceInitialized += (_, _) => Theme.WindowChrome.AttachTo(this);
+
+        /* 点面板以外的地方就退出。
+         *
+         * 必须挂 `Deactivated`（而不是自己算鼠标坐标）：面板是居中浮层，
+         * "外面"包括主窗口、别的程序、任务栏、以及另一个显示器 —— 算坐标永远算不全。
+         * `Deactivated` 是 Windows 已经算好的那个答案。
+         *
+         * 唯一要放过的是"框里的分类下拉正展开"：下拉是独立弹层，少数系统上会让宿主失活，
+         * 不放过的话用户一点分类整个面板就没了。 */
+        Deactivated += OnPaletteDeactivated;
 
         Loaded += (_, _) =>
         {
@@ -63,20 +83,46 @@ public partial class SearchPaletteWindow : Window
     internal static SearchPaletteWindow ForRender(List<GlobalHit> all, string query)
     {
         _lastQuery = query;
-        return new SearchPaletteWindow(all)
+        var window = new SearchPaletteWindow(all)
         {
             ShowInTaskbar = false,
             WindowStartupLocation = WindowStartupLocation.Manual,
             Left = 120,
             Top = 90,
         };
+
+        /* 出图期间**不许自己关**：脚本 Show 之后 Pump 260ms 才 Save，
+         * 这期间失活一次就截成空白图。 */
+        window._autoClose = false;
+        return window;
     }
 
     /// <summary>打开面板并等用户选择；取消返回 null。</summary>
     public static GlobalHit? Pick(Window? owner, List<GlobalHit> all)
     {
         var window = new SearchPaletteWindow(all) { Owner = owner };
-        window.ShowDialog();
+
+        /* 以前是 `ShowDialog()`。改成 `Show()` + 嵌套消息泵，原因是**模态会禁用主窗口**：
+         * 用户点主窗口的任何地方都不产生"失活"，于是"点别处就退出"这条要求根本没法实现
+         * （点了只会"没反应"，面板还立在那儿）。非模态之后主窗口照常收鼠标，
+         * 面板随即失活 → <see cref="OnPaletteDeactivated"/> 关掉自己 —— 用户看到的正是他要的效果。
+         *
+         * 等结果的方式仍然是"压一层 Dispatcher 帧"（`ShowDialog` 内部做的就是这件事），
+         * 所以调用方 `MainWindow.OpenSearchPalette` 拿返回值的写法一个字都不用改。 */
+        window.Show();
+        var frame = new DispatcherFrame();
+        window.Closed += (_, _) => frame.Continue = false;
+
+        try
+        {
+            Dispatcher.PushFrame(frame);
+        }
+        finally
+        {
+            /* 兜底：帧退出时窗口若还立着（Close 被谁拦了），这里补一刀，避免留下孤儿窗口。 */
+            if (window.IsVisible) window.Close();
+        }
+
         return window.Selected;
     }
 
@@ -108,6 +154,33 @@ public partial class SearchPaletteWindow : Window
     }
 
     private void OnQueryChanged(object sender, RoutedEventArgs e) => Refresh(QueryField.SearchText);
+
+    /// <summary>✕ 按钮：与 Esc 同一个出口（都只是 `Close()`，取消 = `Selected` 保持 null）。</summary>
+    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    /// <summary>
+    /// 面板失活了（用户点了主窗口 / 别的程序 / 任务栏 / 另一块屏）→ 自己退出去。
+    ///
+    /// 三个放过条件写在 <see cref="CloseIfStillInactive"/> 里。这里**延后**到这一次
+    /// 输入事件处理完再看，不能当场判：分类下拉是"失活之后才真正展开"的弹层，
+    /// 立刻就关会把"用户点分类"误判成"用户点走了"——那是最容易被抱怨的坏毛病。
+    /// </summary>
+    private void OnPaletteDeactivated(object? sender, EventArgs e)
+    {
+        if (!_autoClose) return;
+        Dispatcher.BeginInvoke(new Action(CloseIfStillInactive), DispatcherPriority.Input);
+    }
+
+    /// <summary>延后复查：真的走开了才关。三条放过条件，每条都对应一种"被误判成走了"。</summary>
+    private void CloseIfStillInactive()
+    {
+        if (!_autoClose) return;                   // 出图模式
+        if (!IsVisible) return;                    // 已经在关了
+        if (IsActive) return;                      // 又回来了（下拉把焦点还给我们、或者用户点回了面板）
+        if (QueryField.IsCategoryDropDownOpen) return;   // 用户刚点开分类下拉
+
+        Close();
+    }
 
     private void OnWindowKeyDown(object sender, KeyEventArgs e)
     {

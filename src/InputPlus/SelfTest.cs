@@ -840,13 +840,21 @@ public static partial class SelfTest
         T(nameof(TestMacroInsertGroups), TestMacroInsertGroups);
         T(nameof(TestHelpCoversAllLayers), TestHelpCoversAllLayers);
 
-        Section("动作分类与全局搜索分类（v1.9.23）");
+        Section("动作分类与全局搜索分类（v1.9.23 / v1.9.24）");
         /* 「先分类、后搜索」两处界面共用的纯函数 + 两个面板的组成 + 搜索框一致性守卫。 */
         T(nameof(TestActionCategoryPure), TestActionCategoryPure);
         T(nameof(TestGlobalSearchKind), TestGlobalSearchKind);
         T(nameof(TestMacroActionPanel), TestMacroActionPanel);
         T(nameof(TestSearchPanel), TestSearchPanel);
         T(nameof(TestUnifiedSearchBoxes), TestUnifiedSearchBoxes);
+
+        Section("鼠标位置备注（v1.9.24）");
+        /* 备注默认留空：取点按钮就在本软件里，"取点前的前台窗口标题"永远是 Input Plus 自己。 */
+        T(nameof(TestMacroPointNoteDefault), TestMacroPointNoteDefault);
+
+        Section("全局面板的退出方式（v1.9.24）");
+        /* 无边框浮层没有系统 ✕；失活即退出靠 _autoClose，出图时必须关掉它否则截空图。 */
+        T(nameof(TestSearchPaletteShell), TestSearchPaletteShell);
 
         Section("宏绑定与 keepKey");
         T(nameof(TestMacroBindableInKeysView), TestMacroBindableInKeysView);

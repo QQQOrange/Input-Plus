@@ -5,17 +5,20 @@ using InputPlus.Core.Search;
 
 namespace InputPlus;
 
-/* 「先分类、后搜索」这套东西（v1.9.23）的自检。
+/* 「先分类、后搜索」这套东西的自检（v1.9.23 起，v1.9.24 改过形状）。
  *
  * 三组用例：
  *   A. 动作目录的纯函数（分类清单 / 按类取子集 / 一个动作是否匹配）；
  *   B. 全局搜索的分类过滤（Query 的 kind 参数、KindsOf 的顺序）；
- *   C. 宏动作面板的**组成**（四件控件都在、搜索框里没塞分类、两个下拉的项怎么算、
+ *   C. 宏动作面板的**组成**（分类在搜索框里、外置分类框必须消失、
+ *      参数格按需显隐、"全部分类"能选回去、两个下拉的项怎么算、
  *      两个宽度下的高度预算）。
  *
  * 为什么几乎全部走纯函数 / 静态构造器：这些断言要挡的是"算法被改坏"，
  * 不需要真窗口、真宿主、真键盘 —— 真点一遍既慢又会挂在模态窗口上。
  * 界面部分只 new 视图、不 Show、不点（同 TestMacroInsertGroups 的做法）。
+ * 唯一一处"真控件"是 new 一个 SearchField 亲手装分类 —— 那是在验"选得回去"，
+ * 光看静态数据验不出来。
  */
 public static partial class SelfTest
 {
@@ -223,12 +226,21 @@ public static partial class SelfTest
     }
 
     /// <summary>
-    /// C 组：宏动作面板（"分类 → 搜索 → 功能 + 参数"四件套）。
+    /// C 组：宏动作面板（"分类 → 搜索 → 功能 + 参数"）。
     ///
     /// 只 new 视图、不 Show、不点：
-    ///   · 控件存在性 + 搜索框里**没有**分类（"面板上只留一个分类控件"这条设计被钉住）；
+    ///   · 控件存在性 + **外置分类框必须不存在**（v1.9.24 把分类搬进了搜索框）；
+    ///   · 分类往返：装 19 类之后能选到某一类，也能选回「全部分类」
+    ///     （专治 <c>SelectCategory(null)</c> 提前 return 那个坑）；
+    ///   · 参数格按需显隐（<c>ArgNeeded</c> 纯函数 + 两个控件默认收起）；
     ///   · 两个下拉的项怎么算（纯静态构造器，不需要宿主）；
     ///   · 578px（@1240 窗口）与 318px（@980 最窄窗口）两个宽度下的高度预算。
+    ///
+    /// 视图里的 <c>ActionSearchBox.SelectedTag</c> 在自检环境里是 <c>null</c>：
+    /// 分类是 <c>FillActionCategories</c>（要 _host 的动作目录）装进去的，
+    /// 而这里没有宿主 —— 所以"默认「全部分类」"这条改在真 SearchField 上验，
+    /// 等价且不依赖宿主。视图里那根线由 XAML 的 CategoryChanged="..." 保证
+    /// （事件名写错编译就过不去），另有 §E 一致性守卫盯着控件身份。
     /// </summary>
     private static void TestMacroActionPanel()
     {
@@ -237,24 +249,32 @@ public static partial class SelfTest
         var view = new UI.Views.MacrosView();
 
         var panel = view.FindName("ActionEditPanel") as FrameworkElement;
-        var category = view.FindName("ActionCategoryBox") as ComboBox;
         var search = view.FindName("ActionSearchBox") as UI.Controls.SearchField;
         var stepBox = view.FindName("ActionStepBox") as ComboBox;
         var argBox = view.FindName("ActionArgBox") as TextBox;
+        var argPanel = view.FindName("ActionArgPanel") as FrameworkElement;
+        var argHint = view.FindName("ActionArgHint") as TextBlock;
 
-        Check("宏动作面板：分类下拉在", category != null);
+        /* 外置分类框必须消失：v1.9.24 之前这里是"150px 分类下拉 + 搜索框"并排，
+         * 与全软件其它 12 处 SearchField 的观感不一致，用户认不出那是搜索框。
+         * 这条断言是防回潮的钉子 —— 谁把分类搬回框外，这里立刻红。 */
+        Check("宏动作面板：外置分类框已删掉（分类在搜索框里）",
+            view.FindName("ActionCategoryBox") == null);
+
         Check("宏动作面板：搜索框是统一的 SearchField", search != null);
         Check("宏动作面板：功能下拉在", stepBox != null);
         Check("宏动作面板：参数框在", argBox != null);
 
+        /* 参数格默认整格收起：大多数动作不需要参数，常驻一个空框只会让人猜它是干什么的。 */
+        Check("宏动作面板：参数格在", argPanel != null);
+        Check("宏动作面板：参数格默认收起（不需要参数时不占位置）",
+            argPanel?.Visibility == Visibility.Collapsed, argPanel?.Visibility.ToString());
+        Check("宏动作面板：参数提示在，且默认收起",
+            argHint != null && argHint.Visibility == Visibility.Collapsed);
+        Check("宏动作面板：参数提示会折行", argHint?.TextWrapping == TextWrapping.Wrap);
+
         Check("宏动作面板：默认收起（没选中动作步骤时不占位置）",
             panel?.Visibility == Visibility.Collapsed);
-
-        /* 搜索框**不**调 SetCategories：面板上只留一个分类控件（外置的那个）。
-         * SelectedTag 恒为 null 就是"没塞分类"的直接证据 ——
-         * 一旦有人给搜索框也装 19 个分类，这里立刻红。 */
-        Check("宏动作面板：搜索框里没塞分类（面板上只有一个分类控件）",
-            search?.SelectedTag == null, search?.SelectedTag);
 
         if (panel is System.Windows.Controls.Panel rows)
         {
@@ -283,7 +303,13 @@ public static partial class SelfTest
             panel.Width = double.NaN;
             panel.Visibility = Visibility.Collapsed;
 
-            CheckEqual("宏动作面板：两行控件（分类+搜索 / 功能+参数）", grids.Count, 2);
+            /* 结构上的证据：第一行**就是**搜索框本身，不是"分类下拉 + 搜索框"并排。
+             * 直接子元素 = [SearchField, Grid(功能+参数), TextBlock(说明)]。 */
+            Check("宏动作面板：第一行就是搜索框本身（左边没有并排的分类框）",
+                rows.Children.Count == 3 && ReferenceEquals(rows.Children[0], search),
+                $"{rows.Children.Count} 个直接子元素");
+
+            CheckEqual("宏动作面板：只剩一行 Grid（功能 + 参数），分类那行是搜索框本身", grids.Count, 1);
             /* 说明文字必须折行：它是最长的一行，不折的话最小窗口下会把面板撑破
              * （318 − 两行控件之后只剩一条，靠 TextWrapping 收住）。 */
             Check("宏动作面板：说明文字会折行（最窄窗口下不撑破）",
@@ -292,21 +318,85 @@ public static partial class SelfTest
 
         var sample = SampleActions();
 
-        // ---- 分类下拉的组成 ----
+        // ---- 分类项的组成 ----
         var catItems = UI.Views.MacrosView.CategoryItemsFor(sample);
-        Check("宏动作面板：分类下拉第一项是「全部分类」（老配置的默认出口）",
-            catItems.Count > 1 && (catItems[0].Tag as string) == ActionCatalog.AllCategories,
+        Check("宏动作面板：分类第一项是「全部分类」（老配置的默认出口）",
+            catItems.Count > 1 && catItems[0].Tag == ActionCatalog.AllCategories,
             $"{catItems.Count} 项");
-        CheckEqual("宏动作面板：「全部分类」显示为译文", catItems[0].Content as string, Loc.T("全部分类"));
+        CheckEqual("宏动作面板：「全部分类」显示为译文", catItems[0].Label, Loc.T("全部分类"));
         Check("宏动作面板：后面的分类与动作目录同序同集合",
-            catItems.Skip(1).Select(i => i.Tag as string)
+            catItems.Skip(1).Select(i => i.Tag)
                     .SequenceEqual(ActionCatalog.CategoryList(sample)),
-            string.Join(",", catItems.Skip(1).Select(i => i.Tag as string)));
-        Check("宏动作面板：分类的 Tag 是中文原文（不是译文）",
-            catItems.Skip(1).Select(i => i.Tag as string).SequenceEqual(ActionCatalog.CategoryList(sample)),
-            string.Join(",", catItems.Skip(1).Select(i => i.Tag as string)));
+            string.Join(",", catItems.Skip(1).Select(i => i.Tag)));
+
+        /* Tag 必须是中文原文、Label 才是译文：分类的身份要拿去和
+         * ActionCatalog.Matches（Ordinal 比原文）对，一旦 Tag 存了译文，
+         * 切语言之后整排分类全部失配。
+         * 注意 Label 用的是**当前语言**（中文界面上就等于原文），
+         * 所以这里不能拿英文包的值去比 Label —— 英文包只用来证明"译文 ≠ 原文"。 */
+        string? enWindow = Loc.PackForTest("en-US").TryGetValue("窗口功能", out string? enVal) ? enVal : null;
+        var winCat = catItems.FirstOrDefault(i => i.Tag == "窗口功能");
+        Check("宏动作面板：分类的 Tag 是中文原文", winCat != null && winCat!.Tag == "窗口功能",
+            winCat?.Tag);
+        Check("宏动作面板：分类的 Label 跟随当前语言",
+            winCat != null && winCat.Label == Loc.T("窗口功能"), winCat?.Label);
+        Check("宏动作面板：译文与原文不同，且拿译文当分类一定取不到动作"
+              + "（这就是 Tag 不能存译文的原因）",
+            enWindow != null && enWindow != "窗口功能"
+            && ActionCatalog.InCategory(sample, enWindow).Count == 0,
+            enWindow);
         CheckEqual("宏动作面板：分类的显示文是译文",
-            catItems[1].Content as string, Loc.T(catItems[1].Tag as string ?? ""));
+            catItems[1].Label, Loc.T(catItems[1].Tag));
+
+        // ---- 分类往返（真控件）----
+        /* 这一段是"选得回去"的唯一可执行证据：SearchField.SelectCategory(null)
+         * 会直接 return（"没有标识就别选"的守卫），而「全部分类」的 Tag 是空串 ——
+         * 若宿主直接把 null 传下去，「全部分类」就再也选不回来了，下拉会卡在
+         * 用户上次点的那一类上。 */
+        var field = new UI.Controls.SearchField();
+        field.SetCategories(catItems.ToArray());
+        CheckEqual("宏动作面板：装完分类默认选中「全部分类」",
+            field.SelectedTag, ActionCatalog.AllCategories);
+
+        UI.Views.MacrosView.SelectCategoryOrAll(field, "窗口功能");
+        CheckEqual("宏动作面板：能选到某一类", field.SelectedTag, "窗口功能");
+
+        UI.Views.MacrosView.SelectCategoryOrAll(field, null);
+        CheckEqual("宏动作面板：传 null 也能选回「全部分类」（不是卡在上一个类）",
+            field.SelectedTag, ActionCatalog.AllCategories);
+
+        UI.Views.MacrosView.SelectCategoryOrAll(field, "窗口功能");
+        UI.Views.MacrosView.SelectCategoryOrAll(field, "");
+        CheckEqual("宏动作面板：传空串同样落回「全部分类」",
+            field.SelectedTag, ActionCatalog.AllCategories);
+
+        /* 目录里已经没有这个分类：SelectCategory 找不到就不动，
+         * 落点必须仍然是「全部分类」——不能变成"卡住不动"或"选中第一类"。 */
+        UI.Views.MacrosView.SelectCategoryOrAll(field, "这个分类已经没有了");
+        CheckEqual("宏动作面板：分类不存在时仍停在「全部分类」",
+            field.SelectedTag, ActionCatalog.AllCategories);
+
+        // ---- 参数格要不要露出来（纯函数）----
+        /* 样例动作里没有 NeedsArg 的项（<see cref="SampleActions"/> 的计数断言都按 8 条算），
+         * 所以这里单独造两条，形状照真实目录里的「打开网址」。 */
+        var needsArg = new ActionInfo("openUrl", "系统", "打开网址", "打开参数里的网址",
+            NeedsArg: true, ArgHint: "例如 https://github.com");
+        Check("参数格：需要参数的动作 → 露出来", UI.Views.MacrosView.ArgNeeded(needsArg));
+        Check("参数格：需要参数的动作带着某条提示（否则框下那行就没东西可显示）",
+            !string.IsNullOrWhiteSpace(needsArg.ArgHint), needsArg.ArgHint);
+
+        Check("参数格：不需要参数的动作 → 收起",
+            !UI.Views.MacrosView.ArgNeeded(sample.First(i => i.Id == "winPin")));
+
+        Check("参数格：查不到的动作（null）→ 收起",
+            !UI.Views.MacrosView.ArgNeeded(null));
+
+        /* customKey 是唯一的例外：NeedsArg 是 false，但 Arg 里装的是"键 + 应用"的
+         * 序列化结果。当成"无参数"处理会既藏了编辑入口又把配置清空 —— 直接废掉那条动作。 */
+        var customKey = new ActionInfo("customKey", "自定义按键", "发送按键（可绑定应用）", "把设定的键发给它");
+        Check("参数格：customKey 的 NeedsArg 是 false（所以不能只看它）", !customKey.NeedsArg);
+        Check("参数格：customKey 仍然要参数格（它的 Arg 是序列化配置）",
+            UI.Views.MacrosView.ArgNeeded(customKey));
 
         // ---- 功能下拉的组成 ----
         var all = UI.Views.MacrosView.ActionItemsFor(sample, ActionCatalog.AllCategories, "", null);

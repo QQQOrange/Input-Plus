@@ -2151,4 +2151,69 @@ public static partial class SelfTest
             Macro.Catalog = savedCatalog;
         }
     }
+
+    /// <summary>
+    /// 取点（v1.9.24）：插入 / 重新取点都**不许**平白补一条备注。
+    ///
+    /// 老实现读"取点前的前台窗口标题"填进 <c>PointNote</c>，可取点按钮就在本软件里 ——
+    /// 点下去那一刻前台必然是 Input Plus 自己，于是每条新步骤都顶着一句 "Input Plus"。
+    /// 备注默认留空，要写让用户自己写。
+    ///
+    /// 真正"点了按钮"的路径（<c>InsertPoint</c>）要 _host + 模态取点窗口，自检里点不了，
+    /// 所以这里分两层挡：
+    ///   · 数据层：<see cref="Core.Macro.MacroPoint.Record"/> 一个字节都不碰备注（真跑）；
+    ///   · 源码层：<c>ForegroundTitleForNote</c> 这个方法**必须不存在**，
+    ///     且 <c>TryPickPoint</c> 不再吐出任何字符串 —— 想回潮就得先把它们加回来，
+    ///     加回来这里立刻红。
+    /// </summary>
+    private static void TestMacroPointNoteDefault()
+    {
+        Section("鼠标位置：备注默认留空");
+
+        // ---- 新建的步骤备注是空串 ----
+        var fresh = new Core.Settings.MacroStep { Kind = Core.Macro.MacroPoint.KindClick };
+        CheckEqual("鼠标位置：新步骤的备注默认是空串", fresh.PointNote, "");
+
+        // ---- 记点不碰备注 ----
+        var geometry = new Core.Macro.ScreenGeometry(0, 0, 1920, 1080);
+        Core.Macro.MacroPoint.Record(fresh, 1234, 566, geometry);
+        CheckEqual("鼠标位置：记一个点不会顺手写备注", fresh.PointNote, "");
+        Check("鼠标位置：记点确实写了坐标", fresh.X == 1234 && fresh.Y == 566, $"{fresh.X},{fresh.Y}");
+        CheckEqual("鼠标位置：记录时的桌面几何一起存下（以后按比例换算）", fresh.ScreenW, 1920);
+
+        // ---- 重复记点（= 重新取点）也不补备注 ----
+        Core.Macro.MacroPoint.Record(fresh, 10, 20, geometry);
+        CheckEqual("鼠标位置：重新取点后备注仍然是空串（不会平白补出一条）", fresh.PointNote, "");
+
+        // ---- 用户自己写的备注必须原样保留 ----
+        var named = new Core.Settings.MacroStep
+        {
+            Kind = Core.Macro.MacroPoint.KindClick,
+            PointNote = "登录按钮",
+        };
+        Core.Macro.MacroPoint.Record(named, 999, 888, geometry);
+        CheckEqual("鼠标位置：重新取点不覆盖用户写好的备注", named.PointNote, "登录按钮");
+
+        // ---- 列表显示：没有备注就只显示坐标，不带那个破折号 ----
+        string plain = Core.Macro.MacroPoint.Describe(fresh);
+        Check("鼠标位置：没备注时列表只显示动作与坐标", !plain.Contains(" — "), plain);
+        Check("鼠标位置：没备注时不显示空白尾巴", plain == plain.TrimEnd(), plain);
+
+        string labelled = Core.Macro.MacroPoint.Describe(named);
+        Check("鼠标位置：写了备注才在坐标后面接一段", labelled.Contains("登录按钮"), labelled);
+
+        // ---- 源码层守卫：自动填备注的那条路必须不存在 ----
+        var view = typeof(UI.Views.MacrosView);
+        var noteReader = view.GetMethod("ForegroundTitleForNote",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static
+            | System.Reflection.BindingFlags.Instance);
+        Check("鼠标位置：读前台标题填备注的方法已经删掉（防回潮）", noteReader == null);
+
+        var pick = view.GetMethod("TryPickPoint",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        bool hasStringOut = pick != null && pick.GetParameters().Any(p =>
+            p.ParameterType.IsByRef && p.ParameterType.GetElementType() == typeof(string));
+        Check("鼠标位置：取点方法不再吐出字符串（没有 note 这个出口）", !hasStringOut,
+            pick == null ? "(方法找不到)" : string.Join(", ", pick.GetParameters().Select(p => p.Name)));
+    }
 }
