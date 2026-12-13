@@ -281,7 +281,13 @@ public partial class MacrosView : UserControl
              *   钩子增加 > 0、录制 0 个 → 事件没进录制器（挂载/实例问题）；
              *   钩子增加 == 0            → 钩子压根没收到键（被拦截 / 没起来）。 */
             CoreLog.Info($"宏录制结束：录制到 {rec.EventCount} 个事件" +
-                         $"（钩子 {rec.HookEventCount} / Raw Input 补录 {rec.RawEventCount}），" +
+                         /* ★ 1.9.19：这两个标签以前写着"钩子 / Raw Input 补录"，但 `Record`
+                          * （这里的第一格）的上游**不止低级钩子** —— 自家窗口在前台时
+                          * `RawFallbackActive` 会把 Raw 键经 `FeedFromRaw` 喂进引擎，
+                          * 再落到 `MacroRecorder.Record`。照着"钩子"去查会查错方向
+                          * （现场那对同毫秒的同名事件就是这么被误读成"钩子记了两次"的）。
+                          * 改成如实描述"谁交付的"，判定口径仍然是"哪条路先记上算哪条路"。 */
+                         $"（引擎交付 {rec.HookEventCount} / Raw 直录 {rec.RawEventCount}），" +
                          $"钩子期间累计增加 {_host.Engine.KeyEventCount - _hookCountAtStart} 个");
             _host.SetMacroRecorder(null);          // 告诉引擎：录制结束
 
@@ -336,7 +342,22 @@ public partial class MacrosView : UserControl
             _host.Engine.RestartHook();
             for (int i = 0; i < 12 && !_host.Engine.IsHookAlive; i++) Thread.Sleep(25);
         }
+
+        /* ★ 1.9.18：`IsHookAlive` 只看"钩子挂在链上"（_running + NativeHook.IsActive），
+         * **泵线程死了它照样报正常** —— 现场那条"钩子=正常，钩子响应=正常"就是假绿，
+         * 而录制里一个键都收不到（用户报的"录制过程当中键盘钩子也掉了"）。
+         * 这里补一条真实判据：钩子在但泵不在，就先只重建泵（不重装钩子，没有空窗）。
+         * 注意**不改** `IsHookAlive` 的既有语义 —— 别处还在用它。 */
+        if (_host.Engine.IsHookAlive && !_host.Engine.HookPumpAlive)
+        {
+            CoreLog.Warn($"宏录制开始前：键盘钩子在、但原生泵线程已停（最后一次心跳在 " +
+                         $"{_host.Engine.HookPumpStalledText}，累计心跳 {_host.Engine.HookPumpBeats}）" +
+                         "—— 先重建泵线程（不重装钩子）");
+            _host.Engine.EnsureHookPump("开始宏录制前");
+            Thread.Sleep(60);
+        }
         bool hookAlive = _host.Engine.IsHookAlive;
+        bool pumpAlive = _host.Engine.HookPumpAlive;
 
         // 开始录制：钩子继续透传，只记录事件
         rec.Start();
@@ -348,10 +369,22 @@ public partial class MacrosView : UserControl
          * 但从这一刻起一个键都收不到 —— 这是"点了开始录制完全没反应"最常见的原因。 */
         bool hookResponds = _host.Engine.PingHook();
         CoreLog.Info($"宏录制开始：钩子={(hookAlive ? "正常" : "失效")}，" +
+                     $"泵={(pumpAlive ? "正常" : "已停")}，" +
                      $"钩子响应={(hookResponds ? "正常" : "无响应")}，" +
                      $"引擎={(_host.Engine.Enabled ? "启用" : "已暂停")}，" +
                      $"已挂到引擎={(ReferenceEquals(_host.Engine.MacroRecorder, rec) ? "是" : "否")}，" +
-                     $"钩子累计收到={_hookCountAtStart}");
+                     $"钩子累计收到={_hookCountAtStart}" +
+                     (_host.Engine.HookNativeMode
+                         ? $"，原生累计收到={_host.Engine.HookNativeEventCount}，泵心跳={_host.Engine.HookPumpBeats}"
+                         : ""));
+
+        /* 钩子在、泵不在 —— 这种"半个钩子"要单独说清，否则用户只会看到"点了没反应"。
+         * 只提示不折腾：录制已经开始，重装钩子会打断键序。 */
+        if (hookAlive && !pumpAlive)
+        {
+            _host.Notify(Loc.T("键盘钩子的消费线程没在跑，这次录制可能收不到按键 —— " +
+                               "请先停止录制重启程序，或到「测试」页看钩子状态"));
+        }
 
         if (!hookAlive)
         {

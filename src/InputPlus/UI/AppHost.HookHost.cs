@@ -93,6 +93,21 @@ public sealed partial class AppHost
     /// <summary>钩子自检单飞闸：一轮没跑完，下一拍直接跳过（不要让两轮探针叠在一起）。</summary>
     private int _probeBusy;
 
+    /// <summary>"录制中跳过自检"只记一次日志（录制期间每 15 秒一轮，刷屏没意义）。</summary>
+    private bool _probeSkipLogged;
+
+    /// <summary>
+    /// 录制期间被挂起的钩子重装（由 <see cref="CheckHookTraffic"/> 置位，录制结束后补做）。
+    ///
+    /// 为什么要有这个标志：录制期间"不重装"不能只是"忘掉这次判定"—— 那样钩子真的被摘掉时，
+    /// 录制结束后的第一轮巡检已经是 3 秒之后，而 `_hookHeals` 也白攒了一次。
+    /// 写线程是流量巡检（后台），读线程是 `SetMacroRecorder`（界面线程），所以用 volatile。
+    /// </summary>
+    private volatile bool _reinstallPending;
+
+    /// <summary>"录制中挂起重装"只记一次日志（钩子被摘掉时每 3 秒一轮，刷屏没意义）。</summary>
+    private volatile bool _reinstallDeferredLogged;
+
     /// <summary>
     /// 改探活间隔。
     ///
@@ -106,6 +121,16 @@ public sealed partial class AppHost
             if (_probeTimer != null) _probeTimer.Interval = interval;
         }));
     }
+
+    /// <summary>
+    /// 连续失败之后**退避**，别在已经坏掉的机器上反复制造钩子空窗。
+    ///
+    /// 现场（13:51:08 ~ 13:52:08）：每 10 秒判一次、每次判失败就重装一次，连刷 9 轮 ——
+    /// 而救不回来的真实原因（泵线程死了）根本没被修，等于每 10 秒白折腾一次，
+    /// 每折腾一次钩子链就空一下。3 次以上退到 60 秒：这类机器上的正确动作是**少折腾**。
+    /// </summary>
+    private void BackOffProbeInterval()
+        => SetProbeInterval(TimeSpan.FromSeconds(_probeFailures >= 3 ? 60 : 30));
 
     /// <summary>Raw Input 收到的按键总数（和钩子的事件数对比，用来发现"钩子被摘"）。</summary>
     private long _rawKeyCount;
@@ -1011,11 +1036,42 @@ public sealed partial class AppHost
          * 探针必须照跑 —— 不然钩子静默摘掉后没有任何一条路径会发现并修它。 */
         if (HostOwnsHook || _hookHandover) return;
 
+        /* ★ 1.9.18：录制期间 **不探针、不重装**。
+         *
+         * 三个理由，全都有现场：
+         *   1. 探针要注入一颗 F24。钩子这条路认得出它（`InputSender.LevelSelfTest`
+         *      在 `HotkeyEngine.OnKeyEvent` 里直接放行），但 Raw Input 认不出（拿不到
+         *      dwExtraInfo）—— 钩子恰好被摘时，这颗 F24 会以"用户按键"的身份录进宏。
+         *      用户 2026-12-14 的原话就是"录制宏的时候没有按 F24，录制里却出现了 F24"。
+         *   2. 重装 = `ResetTriggerState("钩子重装")` + 钩子链上一次空窗，录制期间
+         *      会把键序与吞键状态打断（录出来的宏多一步/少一步，且查不出原因）。
+         *   3. 这段窗口本来就不需要探针：用户正在敲键，钩子没收到而 Raw Input 收到了，
+         *      `CheckHookTraffic` 照样会发现。
+         * 录制结束后由 `AppHost.SetMacroRecorder(null)` 把间隔复位到 60 秒。 */
+        if (Engine.MacroRecorder is { IsRecording: true })
+        {
+            if (!_probeSkipLogged)
+            {
+                _probeSkipLogged = true;
+                CoreLog.Info("宏录制进行中：跳过钩子自检（不注入探针、不重装钩子），录制结束后恢复常规节奏");
+            }
+            /* verbose（CLP_PROBE_LOG=1）是排查用，保持 2 秒节奏不动。 */
+            if (!verbose) SetProbeInterval(TimeSpan.FromSeconds(_probeFailures >= 3 ? 30 : 15));
+            return;
+        }
+        _probeSkipLogged = false;
+
         /* 探针窗口的两条基线：Raw Input 和钩子各记一份（下面 !ok 那段要用）。
          * 刻意用局部变量而不是 _lastRawCount —— 那是 CheckHookTraffic 的账，
          * 在这里改它会打乱那边的增量计算，把"钩子摘掉"误判成"没按键"。 */
         long rawBase = Interlocked.Read(ref _rawKeyCount);
         long hookBase = Engine.KeyEventCount;
+
+        /* ★ 1.9.18：再加两条基线 —— 原生侧事件数与泵心跳。
+         * 有了这三个增量（原生收到多少 / C# 交付多少 / 泵转了几圈），
+         * 探针失败才有办法分清"钩子死了"和"泵死了"（见 HookPumpPolicy）。 */
+        long nativeBase = Engine.HookNativeEventCount;
+        long pumpBase = Engine.HookPumpBeats;
 
         try
         {
@@ -1075,6 +1131,98 @@ public sealed partial class AppHost
                     _probeFailures = 0;
                     if (!verbose && _probeTimer?.Interval != TimeSpan.FromSeconds(60))
                         SetProbeInterval(TimeSpan.FromSeconds(60));
+                    return;
+                }
+
+                /* ★ 1.9.18：钩子 0 个事件 —— 但这还分四种情况，处置完全不同。
+                 *
+                 * 以前这里只有一条路：`Engine.RestartHook()`。而它（以及内置看门狗）
+                 * 在原生模式下只调 `NativeHook.Rearm()`，**从不重建 C# 的泵线程** ——
+                 * 泵一死，探针永远失败、每轮重装都白做，只能重启进程。
+                 * 现场：13:51:08 ~ 13:52:08 每 10 秒"自检失败 → 正在重装 → 仍然失败"连刷 9 轮。 */
+                long nativeDelta = Engine.HookNativeEventCount - nativeBase;
+                long pumpDelta = Engine.HookPumpBeats - pumpBase;
+                var verdict = HookPumpPolicy.Judge(
+                    Engine.HookNativeMode, nativeDelta, hookDelta, pumpDelta, Engine.HookPumpAlive);
+
+                KeyboardHook.TraceNote($"probe-verdict: {verdict} nativeΔ={nativeDelta} pumpΔ={pumpDelta} " +
+                                       $"pumpAlive={Engine.HookPumpAlive} pumpStalledMs={Engine.HookPumpStalledMs}");
+
+                if (verdict == HookPumpPolicy.Verdict.PumpExited)
+                {
+                    CoreLog.Warn($"[钩子] 泵线程已退出（累计心跳 {Engine.HookPumpBeats}，最后一次心跳在 " +
+                                 $"{Engine.HookPumpStalledText}）" +
+                                 $"而原生钩子在收键（探针期间原生收到 {nativeDelta} 个、C# 交付 0 个）：" +
+                                 $"只重建泵线程，不重装钩子（{why}）");
+                    bool rebuilt = Engine.EnsureHookPump("探针判定泵线程已退出");
+                    bool pumpRecovered = false;
+                    for (int attempt = 1; rebuilt && attempt <= 3; attempt++)
+                    {
+                        Thread.Sleep(150);
+                        if (Engine.ProbeHook(900) == true) { pumpRecovered = true; break; }
+                    }
+                    if (pumpRecovered)
+                    {
+                        _probeFailures = 0;
+                        if (!verbose) SetProbeInterval(TimeSpan.FromSeconds(60));
+                        CoreLog.Info("重建泵线程后自检通过：钩子已恢复（没有重装钩子，没有空窗）");
+                        return;
+                    }
+                    /* ★ 1.9.18（R2）：`rebuilt` 的语义改成了"有界等待之后泵线程真的活了"，
+                     * 不再是"CAS 抢没抢到"。以前另一条线程正在 `Start()` 的窗口里会被判成
+                     * "没能重建"，白等一轮（30 秒后才复验）。现在只在**等待后仍未起活**时
+                     * 才说"没能重建"，其余情况如实说明"重建了但这一轮没回声"。 */
+                    CoreLog.Warn("重建泵线程之后自检仍然失败" +
+                                 (rebuilt ? "（泵已重建，但这一轮探针还没回声，下一轮复验）"
+                                          : "（有界等待 50ms 后泵线程仍未起活：本次没能重建，等下一轮）"));
+                    /* ★ 1.9.18（R3）：这条分支以前直接 return，绕过了下面的降级提示
+                     * （`_degradedNotified` 那段）—— 而此时用户的真实感受就是"热键全没了"，
+                     * 却一句话都看不到。补在同一条 Notify 出口上（`ToastWindow.Show` 内部
+                     * 自己会 marshal 到界面线程，不需要我们另写调度）。 */
+                    if (!_degradedNotified)
+                    {
+                        _degradedNotified = true;
+                        Notify(Loc.T("键盘钩子失效了，热键暂时用不了：可以继续用，也可以稍后重启程序恢复"));
+                    }
+                    _probeFailures++;
+                    BackOffProbeInterval();
+                    return;
+                }
+
+                if (verdict == HookPumpPolicy.Verdict.PumpStalled)
+                {
+                    /* 线程还活着、心跳却不动：多半卡在某次回调里（KeyEvent 里的层/改键判定、
+                     * 某个锁、某次 COM）。**不能重建** —— 两条泵会抢同一个环形队列，
+                     * 丢事件、down/up 乱序，比不修更糟。只能把线索报出来。 */
+                    CoreLog.Warn($"[钩子] 泵线程还在（IsAlive=True）但心跳已经停了 " +
+                                 $"{Engine.HookPumpStalledText}：疑似卡在某次回调" +
+                                 $"（当前 vk=0x{Engine.HookStuckVk:X2}，已卡 {Engine.HookCallbackStuckMs}ms，" +
+                                 $"探针期间原生收到 {nativeDelta} 个、C# 交付 0 个）。" +
+                                 $"重建泵没用，本次不重装钩子（{why}）");
+                    /* ★ 1.9.18（R3）：同 PumpExited 那条 —— 以前这里直接 return，
+                     * 用户面对的是"热键全没了"却没有任何提示。走同一条 Notify 出口。
+                     *
+                     * ★ 1.9.18（R-new-2）：文案与 PumpExited 那条**逐字同一句**（同一个
+                     * `Loc.T` key）。之前这里多带一句"（消费线程疑似卡住，重启程序可恢复）"，
+                     * 结果是：① `en-US.json` 里没有这个 key，英文界面整句回落中文；
+                     * ② 句子自身重复（"重启程序恢复…重启程序可恢复"）。而这条线索
+                     * （心跳停了多久、卡在哪个 vk、卡了多久）上面那条 `CoreLog.Warn` 里
+                     * 本来就有，用户侧不需要。所以直接复用，不为它新增译文条目。 */
+                    if (!_degradedNotified)
+                    {
+                        _degradedNotified = true;
+                        Notify(Loc.T("键盘钩子失效了，热键暂时用不了：可以继续用，也可以稍后重启程序恢复"));
+                    }
+                    _probeFailures++;
+                    BackOffProbeInterval();
+                    return;
+                }
+
+                if (verdict == HookPumpPolicy.Verdict.PumpBusy)
+                {
+                    /* 原生收到了、心跳也在动，只是这一轮还没交付上来：消费滞后（泵在忙一次长动作）。 */
+                    CoreLog.Info($"[钩子] 泵线程在跑（本轮心跳 +{pumpDelta}），原生收到 {nativeDelta} 个" +
+                                 $"但还没交付给引擎：属消费滞后，本次不重装（{why}）");
                     return;
                 }
 
@@ -1156,6 +1304,10 @@ public sealed partial class AppHost
                 return;
             }
             CoreLog.Warn("重装后自检仍然失败（这次重装没救回来）");
+
+            /* ★ 1.9.18：重装救不回来就退避 —— 现场每 10 秒一轮、连刷 9 轮，
+             * 每轮都白造一次钩子空窗（原因往往是"泵死了"，重装根本治不了）。 */
+            BackOffProbeInterval();
 
             /* 连续多次救不回来：这个进程里的钩子已经废了（实测同一时刻新进程的钩子完全正常）。
              * 与其让用户面对"热键时灵时不灵、触发键还漏键"，不如自己重启一次 ——
@@ -1256,10 +1408,31 @@ public sealed partial class AppHost
             _hookSilentSince = 0;
             return;
         }
-        _hookHeals++;
-
-        CoreLog.Warn($"键盘钩子漏掉了 {_rawSinceHook} 个**物理**按键（Raw Input 收到了）—— " +
-                     $"判定钩子被系统摘掉（第 {_hookHeals} 次判定）");
+        /* ★ 1.9.18（R1）：录制期间**不重装钩子** —— 这是 CHANGELOG 里"录制期间不探针、
+         * 不重装"的兑现点。`ProbeHookOnce` 早就有这道守卫（`MacroRecorder.IsRecording`），
+         * 而这条路径没有。而用户遇到的组合恰恰就是"钩子 0 事件 + Raw Input 收到 30 个键"：
+         * 录制到一半被 `RestartHook()` 拉去重装 —— 钩子链空一次，`ResetTriggerState("钩子重装")`
+         * 还把正在录的键序打断（录出来的宏多一步/少一步，事后查不出原因）。
+         *
+         * 只挂起、**不消耗 `_hookHeals`**：挂起这一段不算一次自愈机会，否则录制结束
+         * 后就少了一次重装额度。补做点在 `SetMacroRecorder(null)`（AppHost.cs）。 */
+        bool deferReinstall = Engine.MacroRecorder is { IsRecording: true };
+        if (deferReinstall)
+        {
+            _reinstallPending = true;
+            if (!_reinstallDeferredLogged)
+            {
+                _reinstallDeferredLogged = true;
+                CoreLog.Warn($"录制中先不重装钩子（已挂起，录制结束后补做）：" +
+                             $"钩子漏掉 {_rawSinceHook} 个**物理**按键而 Raw Input 收到了");
+            }
+        }
+        else
+        {
+            _hookHeals++;
+            CoreLog.Warn($"键盘钩子漏掉了 {_rawSinceHook} 个**物理**按键（Raw Input 收到了）—— " +
+                         $"判定钩子被系统摘掉（第 {_hookHeals} 次判定）");
+        }
         _rawSinceHook = 0;
         _hookSilentSince = 0;
 
@@ -1272,7 +1445,13 @@ public sealed partial class AppHost
          *
          * 现在：只让持有钩子的一侧重装（REHOOK），吞键始终保持开启。
          * 真的救不回来时，下面的探测/回退会把钩子搬到本进程，而不是"自废武功"。 */
-        if (HostOwnsHook)
+        if (deferReinstall)
+        {
+            /* 录制中：上面已经挂起（`_reinstallPending = true`），这里一律不重装。
+             * 连宿主那条 `REHOOK` 也不发 —— 宿主重装与本进程重装一样会空窗 + 断键序，
+             * 而录制结束后那条补做路径会按当时的真实状态重新判定。 */
+        }
+        else if (HostOwnsHook)
         {
             /* 钩子在宿主进程里 —— 让宿主自己重装。 */
             SendHookHostCommand("REHOOK");

@@ -897,6 +897,66 @@ public static class InputSender
     }
 
     /// <summary>
+    /// 自检探针注入账：最近一次探针敲的是哪个 vk、什么时候敲的。
+    ///
+    /// 为什么需要它：探针靠 <see cref="LevelSelfTest"/> 标记让**钩子**那条路认得出来
+    /// （<c>HotkeyEngine.OnKeyEvent</c> 认出 level 直接放行），但 **Raw Input 那条路拿不到
+    /// dwExtraInfo**，任何标记都认不出来 —— 于是探针的 F24 会以"用户按键"的身份
+    /// 流进宏录制、按键捕获、选区监听。2026-12-14 用户报的
+    /// "录制宏时没按 F24、录出来却有一个 F24"就是这么来的（钩子当时被摘，
+    /// 录制完全靠 Raw Input 补录，探针一个不落全进了宏）。
+    ///
+    /// 记账只用两个字段、全程无锁：探针最快也是几秒一轮，不存在争用。
+    /// </summary>
+    private static int _selfTestTapVk = -1;
+    private static long _selfTestTapAtMs;
+
+    /// <summary>
+    /// 探针回声窗口（毫秒）。
+    ///
+    /// 要盖住 down→up 之间那 12ms 的 <see cref="Thread.Sleep(int)"/>，加上两路
+    /// （内核队列 / Raw Input 消息泵）各自的排队延迟；又不能开大 ——
+    /// 开大了用户**真的**按 F24 会被当成探针吞掉不录。
+    /// </summary>
+    public const int SelfTestEchoWindowMs = 200;
+
+    /// <summary>把一次探针注入记进"探针账"（<see cref="TapUntagged"/> 内部用）。</summary>
+    internal static void NoteSelfTestTap(int vk) => NoteSelfTestTap(vk, Environment.TickCount64);
+
+    /// <summary>同上，但时刻由调用方给 —— 自检要靠它把窗口挪到过去/未来。</summary>
+    internal static void NoteSelfTestTap(int vk, long tickMs)
+    {
+        /* 先写 vk、再写时刻：读的一侧只要看到"时刻是刚写的"，vk 一定也已经是新的。 */
+        Volatile.Write(ref _selfTestTapVk, vk);
+        Interlocked.Exchange(ref _selfTestTapAtMs, tickMs);
+    }
+
+    /// <summary>清掉探针账（自检收尾用：一条假账会挡住后面的用例）。</summary>
+    internal static void ClearSelfTestTap()
+    {
+        Volatile.Write(ref _selfTestTapVk, -1);
+        Interlocked.Exchange(ref _selfTestTapAtMs, 0);
+    }
+
+    /// <summary>
+    /// 这个 vk 是不是**我们自己刚敲的探针回声**。
+    ///
+    /// 给认不出注入标记的通路兜底用（Raw Input 分发点、宏录制器）：命中就当"不是用户按的"。
+    /// </summary>
+    public static bool IsSelfTestEcho(int vk, int windowMs = SelfTestEchoWindowMs)
+        => IsSelfTestEcho(vk, windowMs, Environment.TickCount64);
+
+    /// <summary>同上，时刻由调用方给（自检把窗口挪来挪去，不必真注入）。</summary>
+    internal static bool IsSelfTestEcho(int vk, int windowMs, long nowMs)
+    {
+        if (Volatile.Read(ref _selfTestTapVk) != vk) return false;
+        long at = Interlocked.Read(ref _selfTestTapAtMs);
+        if (at == 0) return false;                       // 一笔账都没记过
+        long delta = nowMs - at;                         // nowMs 可能早于 at（自检挪窗口）
+        return delta >= -windowMs && delta <= windowMs;
+    }
+
+    /// <summary>
     /// 敲一个**绕过 <see cref="Send"/> 的重发护栏**的键，给钩子自检用。
     ///
     /// 2026-12-01 改：标记从"裸的 0"升级成 <see cref="LevelSelfTest"/>。
@@ -915,6 +975,10 @@ public static class InputSender
 
         var down = KeyInput(vk, up: false);
         down.U.ki.dwExtraInfo = TagOf(LevelSelfTest);   // 探针专用 level：认得出来，但不当用户输入
+        /* ★ 1.9.18：发之前先记账。Raw Input 那条路认不出标记，只能靠这本来分辨
+         * "这颗 F24 是我们自己敲的"（见 IsSelfTestEcho）。记账必须在 SendInput 之前 ——
+         * 事件回到本进程可能比这一行还快。 */
+        NoteSelfTestTap(vk);
         if (SendInput(1, new[] { down }, InputSize) == 0)
         {
             LastInjectError = Marshal.GetLastWin32Error();
@@ -925,6 +989,8 @@ public static class InputSender
 
         var upInput = KeyInput(vk, up: true);
         upInput.U.ki.dwExtraInfo = TagOf(LevelSelfTest);
+        /* 抬起这一颗再刷一次账：窗口从"抬起发出"重新计满，up 的回声一定落在里面。 */
+        NoteSelfTestTap(vk);
         if (SendInput(1, new[] { upInput }, InputSize) == 0)
         {
             LastInjectError = Marshal.GetLastWin32Error();

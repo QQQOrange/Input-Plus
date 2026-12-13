@@ -956,6 +956,10 @@ public static partial class SelfTest
         Section("宏");
         T(nameof(TestMacroRecorder), TestMacroRecorder);
         T(nameof(TestMacroLiveRecording), TestMacroLiveRecording);
+        /* 自检探针的 F24 一次都不该进宏（v1.9.18：用户报"没按 F24 却录出 F24"）。 */
+        T(nameof(TestMacroSelfTestProbeHidden), TestMacroSelfTestProbeHidden);
+        /* 同一颗物理按键被两条投喂路径各记一遍（v1.9.19：用户按 521521，录出 55 22 11 …）。 */
+        T(nameof(TestMacroDedupTwoSources), TestMacroDedupTwoSources);
         T(nameof(TestComboCapture), TestComboCapture);
         T(nameof(TestExtendedCombos), TestExtendedCombos);
         T(nameof(TestMacroStepEditing), TestMacroStepEditing);
@@ -1009,6 +1013,8 @@ public static partial class SelfTest
         T(nameof(TestHookHostWait), TestHookHostWait);
         /* 补喂的有界 + 幂等、重装限频（写错一次就是"打 3 个字出现 6 个"）。 */
         T(nameof(TestRawReplayPolicy), TestRawReplayPolicy);
+        /* 「探针没回声」是钩子死了还是泵死了（v1.9.18：泵一死，Rearm 一万次也没用）。 */
+        T(nameof(TestHookPumpVerdict), TestHookPumpVerdict);
 
         Section("组合键引擎");
         T(nameof(TestEngine), TestEngine);

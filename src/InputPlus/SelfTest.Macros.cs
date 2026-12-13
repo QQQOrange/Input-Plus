@@ -131,7 +131,282 @@ public static partial class SelfTest
     }
 
     /// <summary>
-    /// 录制时的实时反馈：每按一个键都要立刻出现在列表里。
+    /// 自检探针（F24）**一次都不该进宏**。
+    ///
+    /// 2026-12-14 用户原话：「我在录制宏的时候没有按 F24 这个按键，结果录制里面却出现了
+    /// F24 按键」。根因是探针靠 `InputSender.LevelSelfTest` 标记让**钩子**那条路认得出来，
+    /// 而 **Raw Input 拿不到 dwExtraInfo**，任何标记都认不出 —— 钩子恰好被摘时
+    /// （同一次反馈的另一半），录制完全靠 Raw Input 补录，探针就被当用户按键录了进去。
+    ///
+    /// ⚠ 自检里 `InputSender.DryRun` 是开着的，`TapUntagged` 会提前返回、**不留账**，
+    /// 所以这里直接驱动"留账"那个 internal 方法，不依赖真实注入。
+    /// </summary>
+    private static void TestMacroSelfTestProbeHidden()
+    {
+        const int F24 = 0x87;
+
+        /* ---- ① 探针账本身的语义（纯判定，不碰录制器） ---- */
+        InputSender.NoteSelfTestTap(F24, 1_000_000);
+        Check("探针账：窗口内命中",
+            InputSender.IsSelfTestEcho(F24, 200, 1_000_120));
+        Check("探针账：窗口外（过了 400ms）不命中",
+            !InputSender.IsSelfTestEcho(F24, 200, 1_000_400));
+        Check("探针账：换了 vk 就不命中（不是把 F24 写死）",
+            !InputSender.IsSelfTestEcho(0x41, 200, 1_000_120));
+        Check("探针账：0 窗口只认同一毫秒",
+            InputSender.IsSelfTestEcho(F24, 0, 1_000_000) &&
+            !InputSender.IsSelfTestEcho(F24, 0, 1_000_001));
+        InputSender.ClearSelfTestTap();
+        Check("探针账：清掉之后不再命中",
+            !InputSender.IsSelfTestEcho(F24, 200, 1_000_000));
+
+        /* ---- ② 探针窗口内：两路都录不进去，且不计数、不抛事件 ---- */
+        var rec = new Core.Macro.MacroRecorder();
+        var seen = new List<(int Vk, bool Down)>();
+        rec.Recorded += (vk, down, _) => seen.Add((vk, down));
+        rec.Start();
+
+        InputSender.NoteSelfTestTap(F24);            // 等价于探针刚刚注入
+        Check("探针：Raw Input 补录被挡（返回 false）", !rec.RecordRaw(F24, true));
+        Check("探针：抬起那一颗同样被挡", !rec.RecordRaw(F24, false));
+        rec.Record(F24, true);                       // 钩子那条路给进来的探针（纵深防御）
+        Check("探针：钩子那条路也漏不进来", rec.EventCount == 0, rec.EventCount.ToString());
+        CheckEqual("探针：不增加钩子侧计数", rec.HookEventCount, 0);
+        CheckEqual("探针：不增加 Raw 侧计数", rec.RawEventCount, 0);
+        CheckEqual("探针：界面不会冒出这一行（没抛实时事件）", seen.Count, 0);
+        CheckEqual("探针：滤掉的次数有记账", rec.SelfTestDroppedCount, 3);
+
+        /* ---- ③ 证明没把键写死挡掉：别的键照录、窗口外的 F24 也照录 ---- */
+        rec.Record(0x41, true);                      // A
+        Check("非探针键照常录", rec.EventCount == 1 && rec.HookEventCount == 1,
+            $"{rec.EventCount}/{rec.HookEventCount}");
+        Check("非探针键照常抛实时事件", seen.Count == 1, seen.Count.ToString());
+
+        /* 把账挪到 5 秒前 = 探针早就结束了，此时用户真的按 F24 必须能录。 */
+        InputSender.NoteSelfTestTap(F24, Environment.TickCount64 - 5000);
+        Check("窗口外：真按 F24 仍然录得进去", rec.RecordRaw(F24, true));
+        Check("窗口外：记在 Raw Input 这一侧",
+            rec.EventCount == 2 && rec.RawEventCount == 1,
+            $"{rec.EventCount}/{rec.RawEventCount}");
+
+        /* ---- ④ 账是按 vk 匹配的：换成别的键当探针也一样挡 ---- */
+        InputSender.NoteSelfTestTap(0x88);
+        Check("探针账：换成 0x88 也挡得住", !rec.RecordRaw(0x88, true));
+        Check("探针账：挡住了就不进事件列表", rec.EventCount == 2, rec.EventCount.ToString());
+
+        InputSender.ClearSelfTestTap();
+        rec.Abort();
+
+        /* ---- ⑤ 探针不能挡住"过滤开关本身被拆掉"的回归 ----
+         * 清掉账之后再录 F24 必须正常（否则以后有人把记账写死成"永不过期"，
+         * 用户真的按 F24 就再也录不到了，而这里会红）。 */
+        var rec2 = new Core.Macro.MacroRecorder();
+        rec2.Start();
+        rec2.Record(F24, true);
+        Check("账清掉之后 F24 能正常录", rec2.EventCount == 1, rec2.EventCount.ToString());
+        rec2.Abort();
+    }
+
+    /// <summary>
+    /// 宏录制：**同一颗物理按键只该记一次**（v1.9.19）。
+    ///
+    /// 现场（2026-12-13 16:07:48 那次录制）：用户只按了 <c>5 2 1 5 2 1</c>，
+    /// 录出来却是 <c>55 22 11 55 22 11</c> —— 每个键被记了两遍。日志逐行：
+    /// <code>
+    /// 16:07:49.352 [INFO] 宏录制（Raw Input 补录）：vk=0x14 down=True
+    /// 16:07:49.352 [INFO] 宏录制：vk=0x14 down=True
+    /// 16:07:54.658 [INFO] 宏录制结束：录制到 34 个事件（钩子 18 / Raw Input 补录 16），钩子期间累计增加 0 个
+    /// </code>
+    /// 同一毫秒、同一个键、两条路径各记一次。两条投喂路径互不知情：
+    /// <see cref="Core.Macro.MacroRecorder.RecordRaw"/>（Raw 直录）与
+    /// <see cref="Core.Macro.MacroRecorder.Record"/>（引擎交付 —— 上游**可能是 `FeedFromRaw`
+    /// 喂进来的 Raw 键**，录制宏时前台就是本程序，`RawFallbackActive` 兜底恒生效）。
+    ///
+    /// 所以去重必须**来源无关**，而且不能只比"同 vk + 同方向 + 窗内"，否则真连按
+    /// （`ll`、`00` 的 down 间隔实测只有 40~70ms）会被误杀。
+    /// </summary>
+    private static void TestMacroDedupTwoSources()
+    {
+        const int CAPS = 0x14;      // 现场那颗键
+        const int A = 0x41;
+        const int B = 0x42;
+        const int F24 = 0x87;       // 自检探针
+
+        /* ---- 前哨：窗口不能放大（现场两遍是同毫秒，80ms 足够，放大会误杀真连按） ---- */
+        CheckEqual("去重窗口仍是 80ms（没有放大）", Core.Macro.MacroRecorder.DedupWindowMs, 80);
+
+        /* ---- 纯真值表：显式 tick，完全不依赖计时 ----
+         *
+         * 这里直接拿判定函数"重放"一串投喂，得到"最终会记下哪几颗"，
+         * 于是每格都是确定的 —— 不需要真实按键，也不会因为机器卡一下而飘。 */
+        static List<(int Vk, bool Down, long Tick)> Replay(
+            IEnumerable<(int Vk, bool Down, long Tick)> feeds)
+        {
+            var kept = new List<(int Vk, bool Down, long Tick)>();
+            foreach (var f in feeds)
+            {
+                if (!Core.Macro.MacroRecorder.IsDuplicateKey(
+                        kept, f.Vk, f.Down, f.Tick, Core.Macro.MacroRecorder.DedupWindowMs))
+                {
+                    kept.Add(f);
+                }
+            }
+            return kept;
+        }
+
+        // ① 同毫秒的同向副本 = 同一个物理按键
+        var copyOnly = Replay(new[] { (Vk: A, Down: true, Tick: 0L), (Vk: A, Down: true, Tick: 0L) });
+        CheckEqual("真值表：同毫秒的同向副本只留 1 颗", copyOnly.Count, 1);
+
+        // ② 真连按：down@0 up@40 down@40 up@80 —— 全部落在 80ms 窗内，一颗都不能少
+        var rapid = Replay(new[]
+        {
+            (Vk: A, Down: true, Tick: 0L),
+            (Vk: A, Down: false, Tick: 40L),
+            (Vk: A, Down: true, Tick: 40L),
+            (Vk: A, Down: false, Tick: 80L),
+        });
+        CheckEqual("真值表：窗内真连按 4 颗全留（不许误杀）", rapid.Count, 4);
+        CheckEqual("真值表：连按里 down 出现两次", rapid.Count(x => x.Down), 2);
+        CheckEqual("真值表：连按里 up 出现两次", rapid.Count(x => !x.Down), 2);
+
+        // ③ 同向第三颗 + 它的同毫秒副本 → 副本被去重
+        var triple = Replay(new[]
+        {
+            (Vk: A, Down: true, Tick: 0L),
+            (Vk: A, Down: false, Tick: 40L),
+            (Vk: A, Down: true, Tick: 40L),
+            (Vk: A, Down: true, Tick: 40L),      // 副本
+        });
+        CheckEqual("真值表：同向第三颗 + 副本 = 3 颗", triple.Count, 3);
+        CheckEqual("真值表：被去掉的正是最后那颗副本", triple.Count(x => x.Down), 2);
+
+        // ④ 超出窗口：中间没有 up，但间隔 > 80ms = 新的一次按下
+        var later = Replay(new[] { (Vk: A, Down: true, Tick: 0L), (Vk: A, Down: true, Tick: 120L) });
+        CheckEqual("真值表：超出窗口的同向按下留 2 颗", later.Count, 2);
+
+        // ⑤ 窗口边界：80 命中、81 不命中（把 80 这个数字钉死）
+        Check("真值表：正好 80ms 仍算重复",
+            Core.Macro.MacroRecorder.IsDuplicateKey(
+                new List<(int Vk, bool Down, long Tick)> { (A, true, 0L) }, A, true, 80, 80));
+        Check("真值表：81ms 就不算重复了",
+            !Core.Macro.MacroRecorder.IsDuplicateKey(
+                new List<(int Vk, bool Down, long Tick)> { (A, true, 0L) }, A, true, 81, 80));
+
+        // ⑥ 定位：别的键的反向事件不能给这颗键"开脱"
+        var otherVk = Replay(new[]
+        {
+            (Vk: A, Down: true, Tick: 0L),
+            (Vk: B, Down: false, Tick: 10L),
+            (Vk: A, Down: true, Tick: 20L),
+        });
+        CheckEqual("真值表：别的键的 up 不能算这颗键的另一次按下", otherVk.Count, 2);
+
+        /* ---- ⑦ 现场复现：同一颗 Caps，同一毫秒被两路各投一次 ---- */
+        var rec = new Core.Macro.MacroRecorder();
+        var seen = new List<(int Vk, bool Down)>();
+        rec.Recorded += (vk, down, _) => seen.Add((vk, down));
+        rec.Start();
+
+        bool rawKept = rec.RecordRaw(CAPS, true);   // 现场日志第一行：Raw Input 补录
+        rec.Record(CAPS, true);                     // 第二行：引擎交付（上游是 Raw 兜底）
+        Check("现场复现：同一颗键只记 1 个事件", rec.EventCount == 1, rec.EventCount.ToString());
+        Check("现场复现：Raw 直录那条真的记上了", rawKept);
+        CheckEqual("现场复现：这 1 颗计在 Raw 直录这一侧", rec.RawEventCount, 1);
+        CheckEqual("现场复现：引擎交付这一侧不重复计数", rec.HookEventCount, 0);
+        CheckEqual("现场复现：界面只多一行（只抛一次实时事件）", seen.Count, 1);
+        CheckEqual("现场复现：被跳过的那次有记账", rec.DedupSkippedCount, 1);
+        rec.Abort();
+
+        /* ---- ⑧ 反向顺序：引擎先到、Raw 后来 —— 1.9.18 之前唯一能去重的方向，不能回归 ---- */
+        var rec2 = new Core.Macro.MacroRecorder();
+        rec2.Start();
+        rec2.Record(A, true);
+        bool rawDup = rec2.RecordRaw(A, true);
+        Check("反向顺序：仍然只有 1 个事件", rec2.EventCount == 1, rec2.EventCount.ToString());
+        Check("反向顺序：重复的那次不记（返回 false）", !rawDup);
+        CheckEqual("反向顺序：这 1 颗计在引擎交付这一侧",
+            $"{rec2.HookEventCount}/{rec2.RawEventCount}", "1/0");
+        rec2.Abort();
+
+        /* ---- ⑨ 三源重叠：钩子 + Raw 直录 + 引擎（Raw 兜底）同时在线 ---- */
+        var rec3 = new Core.Macro.MacroRecorder();
+        rec3.Start();
+        rec3.Record(B, true);        // 钩子那条路
+        rec3.RecordRaw(B, true);     // Raw 直录
+        rec3.Record(B, true);        // 引擎经 Raw 兜底再来一遍
+        Check("三源重叠：仍然只有 1 个事件", rec3.EventCount == 1, rec3.EventCount.ToString());
+        CheckEqual("三源重叠：只有第一路计数",
+            $"{rec3.HookEventCount}/{rec3.RawEventCount}", "1/0");
+        CheckEqual("三源重叠：两次重复都记账", rec3.DedupSkippedCount, 2);
+        rec3.Abort();
+
+        /* ---- ⑩ 真连按走真实入口：down/up/down/up 全在同一毫秒，4 颗一颗都不能丢 ---- */
+        var rec4 = new Core.Macro.MacroRecorder();
+        rec4.Start();
+        rec4.Record(A, true);
+        rec4.Record(A, false);
+        rec4.Record(A, true);       // 真连按的第二颗 down（此时上一颗的 up 就在账上）
+        rec4.Record(A, false);
+        Check("真连按：实时入口里 4 颗全留", rec4.EventCount == 4, rec4.EventCount.ToString());
+        CheckEqual("真连按：账上顺序是 down/up/down/up",
+            string.Join(",", rec4.Snapshot().Select(x => x.Down ? "D" : "U")), "D,U,D,U");
+        CheckEqual("真连按：一颗都没被当成重复", rec4.DedupSkippedCount, 0);
+        rec4.Abort();
+
+        /* ---- ⑪ 同向第三颗 + 同毫秒副本：只去掉副本 ---- */
+        var rec5 = new Core.Macro.MacroRecorder();
+        rec5.Start();
+        rec5.Record(A, true);
+        rec5.Record(A, false);
+        rec5.Record(A, true);
+        rec5.Record(A, true);       // 副本（同一毫秒）
+        Check("同向第三颗：副本被去重，共 3 个事件", rec5.EventCount == 3, rec5.EventCount.ToString());
+        CheckEqual("同向第三颗：只跳过 1 次", rec5.DedupSkippedCount, 1);
+        rec5.Abort();
+
+        /* ---- ⑫ 超出窗口的第二次按下：真的等到过窗（中间没有 up 也照样记） ---- */
+        var rec6 = new Core.Macro.MacroRecorder();
+        rec6.Start();
+        rec6.Record(A, true);
+        System.Threading.Thread.Sleep(120);         // 真等过 80ms 窗（现场两遍是同毫秒，这里只是验窗口）
+        rec6.Record(A, true);
+        Check("超窗：120ms 的同向按下不算重复，共 2 个事件",
+            rec6.EventCount == 2, rec6.EventCount.ToString());
+        CheckEqual("超窗：一颗都没被跳过", rec6.DedupSkippedCount, 0);
+        rec6.Abort();
+
+        /* ---- ⑬ 副本不进去重账：后面真的第二颗 down 不会被"连坐" ---- */
+        var rec7 = new Core.Macro.MacroRecorder();
+        rec7.Start();
+        rec7.Record(A, true);       // 第 1 颗 down
+        rec7.Record(A, true);       // 副本 → 跳过
+        rec7.Record(A, false);      // up
+        rec7.Record(A, true);       // 第 2 颗真 down
+        Check("副本不进去重账：松开之后再按的 down 仍然记下",
+            rec7.EventCount == 3, rec7.EventCount.ToString());
+        rec7.Abort();
+
+        /* ---- ⑭ 回归护栏：自检探针仍然进不来（1.9.18 的规矩没被这次改动碰坏） ---- */
+        var rec8 = new Core.Macro.MacroRecorder();
+        rec8.Start();
+        InputSender.NoteSelfTestTap(F24);           // 等价于探针刚刚注入
+        bool probeRaw = rec8.RecordRaw(F24, true);
+        rec8.Record(F24, true);
+        Check("探针：Raw 直录这条路仍然返回 false", !probeRaw);
+        Check("探针：去重改动没有把探针放进来", rec8.EventCount == 0, rec8.EventCount.ToString());
+        CheckEqual("探针：两个入口都没计数",
+            $"{rec8.HookEventCount}/{rec8.RawEventCount}", "0/0");
+        CheckEqual("探针：滤掉 2 颗都有记账", rec8.SelfTestDroppedCount, 2);
+        /* 探针判定在去重**之前**：滤掉的那颗不该被算成"重复投喂"，
+         * 否则日志里 DedupSkipped 会把探针也数进去，现场看数字就会误判。 */
+        CheckEqual("探针：不进 DedupSkipped 的账", rec8.DedupSkippedCount, 0);
+        InputSender.ClearSelfTestTap();
+        rec8.Abort();
+    }
+
+    /// <summary>
+    /// 录制时段的实时反馈：每按一个键都要立刻出现在列表里。
     ///
     /// 这是"录完才知道录了什么"的回归测试 —— 用户抱怨的正是这个体验。
     /// 走的是真实链路：引擎 SimulateKey → MacroRecorder.Record → Recorded 事件
@@ -241,18 +516,21 @@ public static partial class SelfTest
          *
          * 远程桌面 / 向日葵 / ToDesk 的按键是**注入**进来的：低级钩子经常收不到，
          * 而 Raw Input 能收到。这条路必须单独测，否则用户只能看到"0 个事件"。 */
-        var recent = new List<(int Vk, bool Down, long Tick)>
+        /* ---- 去重规则（★ 1.9.19：来源无关，"同方向窗内"还要看锚点之后有没有反向事件） ----
+         *
+         * 纯真值表在 TestMacroDedupTwoSources 里逐格钉住；这里只留最基本的四格。 */
+        var history = new List<(int Vk, bool Down, long Tick)>
         {
             (0x41, true, 1000), (0x41, false, 1080),
         };
-        Check("去重：同一键同方向、几毫秒内 → 视为同一物理按键",
-            Core.Macro.MacroRecorder.IsDuplicate(recent, 0x41, true, 1010, 80));
+        Check("去重：同方向、锚点之后没有反向事件 → 视为同一物理按键",
+            Core.Macro.MacroRecorder.IsDuplicateKey(history, 0x41, false, 1090, 80));
+        Check("去重：同方向但锚点之后出现过反向事件 → 新的一次按键，必须记",
+            !Core.Macro.MacroRecorder.IsDuplicateKey(history, 0x41, true, 1010, 80));
         Check("去重：不同按键不算重复",
-            !Core.Macro.MacroRecorder.IsDuplicate(recent, 0x42, true, 1010, 80));
-        Check("去重：方向不同不算重复",
-            !Core.Macro.MacroRecorder.IsDuplicate(recent, 0x41, false, 1010, 80) == false);
+            !Core.Macro.MacroRecorder.IsDuplicateKey(history, 0x42, true, 1010, 80));
         Check("去重：超出时间窗的连按不算重复",
-            !Core.Macro.MacroRecorder.IsDuplicate(recent, 0x41, true, 1400, 80));
+            !Core.Macro.MacroRecorder.IsDuplicateKey(history, 0x41, false, 1400, 80));
 
         var rrec = new Core.Macro.MacroRecorder();
         rrec.Start();

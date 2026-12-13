@@ -56,7 +56,16 @@ public sealed class KeyboardHook : IDisposable
     /// 规矩：谁 TryStart 成功谁负责 Stop，别的实例一律不许替它停。
     /// </summary>
     private volatile bool _ownsNative;
-    private Thread? _nativePump;
+
+    /// <summary>
+    /// 原生事件的消费线程。
+    ///
+    /// `volatile`：这条字段被**多个线程**读写 —— 装钩子的线程写，看门狗线程
+    /// （`EnsureNativePump`）与探针线程（`ProbeHookOnce`）读 `IsAlive` 判活。
+    /// 没它的话，读的那一侧可能长期看到旧值（"泵明明活着却被判成死了 → 再起一条
+    /// 抢同一个环形队列"，或反过来"死了却一直当成活着，永远不修"）。
+    /// </summary>
+    private volatile Thread? _nativePump;
 
     private readonly HookProc _proc;          // 必须保存引用，防止被 GC
     private IntPtr _hook = IntPtr.Zero;
@@ -421,6 +430,15 @@ public sealed class KeyboardHook : IDisposable
     private long _keyEvents;
 
     /// <summary>
+    /// 原生钩子**自己**收到的事件累计数（iphook 侧；C# 模式恒 0）。
+    ///
+    /// ★ 2026-12-14：和 <see cref="KeyEventCount"/> 做差就能分清两种坏法 ——
+    /// 这个在涨、那个不涨 ⇒ 钩子明明收到了事件，是**我们的泵**没把事件交出来；
+    /// 两个都不涨 ⇒ 钩子真被摘掉了。以前只有后者能被发现，前者只能重启进程。
+    /// </summary>
+    public long NativeEventCount => _nativeMode ? unchecked((long)NativeHook.EventCount()) : 0;
+
+    /// <summary>
     /// 原生泵线程的"心跳"：每转一圈 +1（`CLP_HOOK_WATCH=1` 诊断用）。
     ///
     /// 为什么需要它：`eventCount=0` 只能说明"钩子回调没被调用"，但分不清
@@ -429,6 +447,41 @@ public sealed class KeyboardHook : IDisposable
     /// 心跳在跑而 `eventCount` 不涨 ⇒ 后者。
     /// </summary>
     private long _pumpBeats;
+
+    /// <summary>泵线程最后一次心跳的时刻（TickCount64；0 = 还没跑过）。</summary>
+    private long _pumpBeatAtMs;
+
+    /// <summary>泵线程累计心跳（每轮循环 +1）。诊断/自检用。</summary>
+    public long NativePumpBeats => Interlocked.Read(ref _pumpBeats);
+
+    /// <summary>
+    /// 原生泵线程**还活着**吗。非原生模式恒为 true（这条判据只对原生模式有意义）。
+    ///
+    /// ★ 2026-12-14：`IsRunning` / `HookInstalled` 都只看
+    /// `_running` + `NativeHook.IsActive`，而事件是由**泵线程**消费的 ——
+    /// 泵线程一死，那两条判据照样全绿，日志里就是"句柄非零=True、线程=存活、
+    /// 探活=有响应、最长回调=0ms"，而用户一个键都收不到（现场 13:50:44~13:52:08）。
+    /// 这条判据是"消费端"的唯一真话，只给新日志/探针用，
+    /// **不改** `IsHookAlive` 的既有语义（别的地方在用，改了会连带改坏）。
+    /// </summary>
+    public bool NativePumpAlive => !_nativeMode || _nativePump is { IsAlive: true };
+
+    /// <summary>
+    /// 泵心跳停了多少毫秒（0 = 正在动，或压根不是原生模式；-1 = 泵还没跑过第一轮）。
+    ///
+    /// 分不清"线程退出"和"线程卡住"就只能瞎修：退出可以重建，卡住重建没用
+    /// （还会有两条泵抢同一个环形队列）。
+    /// </summary>
+    public long NativePumpStalledMs
+    {
+        get
+        {
+            if (!_nativeMode) return 0;
+            long at = Interlocked.Read(ref _pumpBeatAtMs);
+            if (at == 0) return -1;
+            return Environment.TickCount64 - at;
+        }
+    }
 
 
     /// <summary>累计收到的滚轮事件数（垂直 + 水平，含注入；诊断用）。</summary>
@@ -667,105 +720,91 @@ public sealed class KeyboardHook : IDisposable
         return true;
     }
 
+    /// <summary>起泵的单飞闸（0/1）—— 两条泵抢同一个环形队列会丢事件、乱序。</summary>
+    private int _pumpStarting;
+
     /// <summary>
     /// 原生事件的消费循环。轮询 `iphook_drain` 而不是等事件 —— 原生库没导出可等待句柄，
     /// 而 2ms 一次的轮询在空队列上只是几次原子读，代价可以忽略。
+    ///
+    /// ★ 2026-12-14：这条线程是原生模式下**唯一**的事件消费端，所以有三条硬规矩：
+    ///   1. **任何异常都不许把它带走**。泵一死，`IsRunning` / `HookInstalled` / `Ping`
+    ///      照样全报"正常"（它们只看 `_running` + `NativeHook.IsActive`），
+    ///      而实际一个键都收不到 —— 日志里那句"句柄非零=True、线程=存活、探活=有响应、
+    ///      最长回调=0ms"就是这个假绿。
+    ///   2. 允许被重建（<see cref="EnsureNativePump"/>），起泵必须防重入。
+    ///   3. 心跳要能被外面看见（<see cref="NativePumpBeats"/> /
+    ///      <see cref="NativePumpStalledMs"/>），否则分不清"线程退出"和"线程卡住"。
+    ///
+    /// 为什么需要这几条：`NativeHook.Rearm()` 只让 iphook 在**它自己**的线程里
+    /// "卸了再装"，从不重建这条 C# 泵。泵一死 → 探针永远失败 → 每轮重装都白做。
+    /// 现场（2026-12-14 用户报"录制的时候键盘钩子掉了"）就是每 10 秒
+    /// "自检失败 → 正在重装 → 重装后仍然失败"连刷 9 轮，只能重启进程。
     /// </summary>
     private void StartNativePump()
     {
-        _nativePump = new Thread(() =>
+        if (Interlocked.CompareExchange(ref _pumpStarting, 1, 0) != 0)
         {
-            while (_running && _nativeMode)
+            /* ★ 1.9.18（R2）：抢不到闸 ≠ 没起成。
+             *
+             * 另一条线程已经把 `_pumpStarting` 抢走了，但它可能刚执行完
+             * `_nativePump = new Thread(...)` 而**还没来得及 `Start()`** ——
+             * 此刻直接返回，`EnsureNativePump` 会读到 `IsAlive == false` 并返回 false，
+             * 调用方的反应是"泵没建成，去 `NativeHook.Rearm()`"，白造一次钩子链空窗；
+             * 探针那边还会打一句错的"本次没能重建"，把这一轮从"立即复验"退到 30 秒后。
+             *
+             * 所以做**有界等待**：最多 50ms，每 5ms 看一次真实 `IsAlive`，活起来就返回。
+             * 调用方全是后台线程（30 秒看门狗、探针 tick），这 50ms 完全可以接受。 */
+            for (int i = 0; i < 10; i++)
             {
-                Interlocked.Increment(ref _pumpBeats);
-                NativeHook.HookEvent[] buf = [];
-                int n;
-                try { n = NativeHook.Drain(out buf, 256); }
-                catch (Exception ex) { CoreLog.Swallow(ex, "drain 原生事件"); n = 0; }
+                Thread.Sleep(5);
+                if (_nativePump is { IsAlive: true }) return;
+            }
+            return;
+        }
+        try
+        {
+            /* 已经有一条活泵就不要再起第二条 —— 这是重建路径的兜底保险。 */
+            if (_nativePump is { IsAlive: true }) return;
 
-                if (n == 0)
+            _nativePump = new Thread(() =>
+            {
+                while (_running && _nativeMode)
                 {
-                    /* ★ 2026-12-03（K1）：等事件，不再 `Thread.Sleep(2)` 空转。
-                     *
-                     * 以前这里每秒醒 500 次，托盘常驻一整夜就是 4300 万次唤醒 ——
-                     * 全是"队列空、再睡 2ms"的纯空转，笔记本上直接体现为耗电。
-                     * 现在原生侧在 `push_event` 里 `SetEvent`，这里阻塞到真有按键。
-                     *
-                     * 超时 100ms 是兜底：原生 dll 太旧没有 `iphook_wait` 时
-                     * （`WaitUnsupported`）退回 2ms，保持原来的响应速度；
-                     * 正常路径下超时只用于让 `_running` 的退出能被看见。 */
-                    if (!NativeHook.WaitUnsupported && NativeHook.IsActive)
-                    {
-                        NativeHook.WaitForEvent(100);
-                    }
-                    else
-                    {
-                        /* 原生钩子已经不在（被摘 / 正在重装）：**必须睡**，
-                         * 否则 `WaitForEvent` 立刻返回 → 这个循环变成满速自旋，
-                         * 比原来的 2ms 轮询糟糕一个数量级。 */
-                        Thread.Sleep(2);
-                    }
-                    continue;
-                }
+                    /* 心跳：每轮 +1 并记时刻。外面靠"心跳有没有动"分三种情况：
+                     * 还在消费（泵忙）/ 卡在某次回调 / 线程已经退出。
+                     * 见 <see cref="HookPumpPolicy"/> 与 AppHost.ProbeHookOnce。 */
+                    Interlocked.Increment(ref _pumpBeats);
+                    Interlocked.Exchange(ref _pumpBeatAtMs, Environment.TickCount64);
 
-                for (int i = 0; i < n && _running; i++)
-                {
-                    NativeHook.HookEvent e = buf[i];
-                    bool down = e.Down != 0;
-                    /* ★ 原生模式下**必须在这里自己数**。
-                     *
-                     * 以前只有 C# 的 HookCallback 会 `_keyEvents++`，而原生模式根本
-                     * 不装那条回调 —— 于是这个计数恒为 0。连锁后果有三条，
-                     * 全都表现为"钩子好像坏了"：
-                     *   1. `SelfProbe()` 等的是这个计数，永远等不到 → 每 60 秒判一次
-                     *      "钩子被系统摘掉了"，弹出那个提示（2026-12-02 用户报的"经常提示")；
-                     *   2. `CheckHookTraffic` 看它不涨，会把吞键关掉（热键能触发但键漏出去）；
-                     *   3. 诊断面板/日志里的"钩子收到 N 个按键"永远是 0。 */
-                    Interlocked.Increment(ref _keyEvents);
-                    /* 原生模式下按键不经过 HookCallback，这里必须自己写 trace，
-                     * 否则 `--trace` 在原生模式里是聋的。 */
-                    if (_traceKeys)
-                    {
-                        EnqueueTrace((int)e.Vk, down, e.Level, e.Flags);
-                    }
                     try
                     {
-                        /* 返回值忽略：吞键在原生层按表执行，这里只做判定与状态更新。
-                         *
-                         * ★ 2026-12-04（BUG-04）：但"这一条在原生层被吞了"是**事实**，
-                         * 必须原样交给引擎 —— 预装吞空格的补发判据只能靠它
-                         * （见 HotkeyEngine.OnKeyEventCore 的 spaceSwallowedByTable）。
-                         * 以前这里只传 3 个参数，bit31 只进了 trace，判定侧拿不到。 */
-                        KeyEvent?.Invoke((int)e.Vk, down, e.Level, e.Flags);
+                        NativePumpOnce();
                     }
                     catch (Exception ex)
                     {
-                        CoreLog.Error($"原生按键回调异常 vk=0x{e.Vk:X2} down={down}", ex);
-                    }
-
-                    /* ★ 2026-12-03（G5）：**原生模式也要发 KeySeen**。
-                     *
-                     * 以前只有 C# 那条 `HookCallback` 会发它（KeyboardHook.cs:852），
-                     * 而原生模式根本不装那条回调 —— 于是 `KeySeen` 一次都不会触发。
-                     * 手势服务的多步手势要靠它记「按了一组键」那一步
-                     * （见 GestureService.OnKeySeen），鼠标钩子又是 `mouseOnly` 起的、
-                     * 连键盘句柄都没有 —— 两头都不发，那一步就永远记不到，
-                     * 用户看到的是"多步手势里的按键步怎么按都没反应"。
-                     *
-                     * 放在 KeyEvent 之后：消费方（层/改键）先跑完，旁观者再记账。 */
-                    if (KeySeen is { } seen)
-                    {
-                        try { seen((int)e.Vk, down, e.Level >= 0); }
-                        catch (Exception ex) { CoreLog.Error("按键旁观回调异常（原生）", ex); }
+                        /* ★ 绝不让异常把线程带走。睡 10ms 是怕坏掉时变成满速刷日志。 */
+                        CoreLog.Error("原生泵线程异常（已忽略并继续，不允许线程退出）", ex);
+                        try { Thread.Sleep(10); } catch { /* 关机中，忽略 */ }
                     }
                 }
-            }
-        })
+
+                /* 只有 `_running` / `_nativeMode` 变 false 才会走到这里（正常停止或切模式）。
+                 * 留这条日志是因为"泵悄悄没了"正是这次事故里最难查的一环。 */
+                CoreLog.Info($"[钩子] 原生泵线程退出（_running={_running} nativeMode={_nativeMode}）：" +
+                             $"累计心跳={Interlocked.Read(ref _pumpBeats)}，" +
+                             $"累计交付按键={Interlocked.Read(ref _keyEvents)}");
+            })
+            {
+                IsBackground = true,
+                Name = "iphook-pump",
+            };
+            _nativePump.Start();
+        }
+        finally
         {
-            IsBackground = true,
-            Name = "iphook-pump",
-        };
-        _nativePump.Start();
+            Interlocked.Exchange(ref _pumpStarting, 0);
+        }
 
         /* 诊断：`CLP_HOOK_WATCH=1` 时每秒把"原生钩子到底还在不在"写进日志。
          * 排查"钩子静默收不到键"时，这一行能直接分清两件事：
@@ -773,6 +812,135 @@ public sealed class KeyboardHook : IDisposable
          *   · iphook 事件数在涨、C# 计数不涨 → 泵线程没跑（托管侧问题）。 */
         if (Environment.GetEnvironmentVariable("CLP_HOOK_WATCH") == "1")
             StartNativeWatch();
+    }
+
+    /// <summary>
+    /// 泵的一轮：取一批事件 → 逐条交付给引擎 → 队列空就等。
+    ///
+    /// 抽成方法只是为了让 <see cref="StartNativePump"/> 里那条"不许死"的兜底一眼看得见。
+    /// 里面的注释全是事故复盘（K1 耗电、G5 多步手势、BUG-04 吞键事实），别删。
+    /// </summary>
+    private void NativePumpOnce()
+    {
+        NativeHook.HookEvent[] buf = [];
+        int n;
+        try { n = NativeHook.Drain(out buf, 256); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "drain 原生事件"); n = 0; }
+
+        if (n == 0)
+        {
+            /* ★ 2026-12-03（K1）：等事件，不再 `Thread.Sleep(2)` 空转。
+             *
+             * 以前这里每秒醒 500 次，托盘常驻一整夜就是 4300 万次唤醒 ——
+             * 全是"队列空、再睡 2ms"的纯空转，笔记本上直接体现为耗电。
+             * 现在原生侧在 `push_event` 里 `SetEvent`，这里阻塞到真有按键。
+             *
+             * 超时 100ms 是兜底：原生 dll 太旧没有 `iphook_wait` 时
+             * （`WaitUnsupported`）退回 2ms，保持原来的响应速度；
+             * 正常路径下超时只用于让 `_running` 的退出能被看见。
+             *
+             * ⚠ 注意 `NativeHook.Drain` 在 `!IsActive` 时直接返回 0，
+             * 所以"钩子被摘"和"没人按键"在这里长得一模一样 ——
+             * 判断时要用 `NativeHook.IsActive` 一起区分（见 HookPumpPolicy 的注释）。 */
+            if (!NativeHook.WaitUnsupported && NativeHook.IsActive)
+            {
+                NativeHook.WaitForEvent(100);
+            }
+            else
+            {
+                /* 原生钩子已经不在（被摘 / 正在重装）：**必须睡**，
+                 * 否则 `WaitForEvent` 立刻返回 → 这个循环变成满速自旋，
+                 * 比原来的 2ms 轮询糟糕一个数量级。 */
+                Thread.Sleep(2);
+            }
+            return;
+        }
+
+        for (int i = 0; i < n && _running; i++)
+        {
+            NativeHook.HookEvent e = buf[i];
+            bool down = e.Down != 0;
+            /* ★ 原生模式下**必须在这里自己数**。
+             *
+             * 以前只有 C# 的 HookCallback 会 `_keyEvents++`，而原生模式根本
+             * 不装那条回调 —— 于是这个计数恒为 0。连锁后果有三条，
+             * 全都表现为"钩子好像坏了"：
+             *   1. `SelfProbe()` 等的是这个计数，永远等不到 → 每 60 秒判一次
+             *      "钩子被系统摘掉了"，弹出那个提示（2026-12-02 用户报的"经常提示")；
+             *   2. `CheckHookTraffic` 看它不涨，会把吞键关掉（热键能触发但键漏出去）；
+             *   3. 诊断面板/日志里的"钩子收到 N 个按键"永远是 0。 */
+            Interlocked.Increment(ref _keyEvents);
+            /* 原生模式下按键不经过 HookCallback，这里必须自己写 trace，
+             * 否则 `--trace` 在原生模式里是聋的。 */
+            if (_traceKeys)
+            {
+                EnqueueTrace((int)e.Vk, down, e.Level, e.Flags);
+            }
+
+            /* ★ 2026-12-14：回调"进行中"打点。原生模式下**这条泵就是回调线程**，
+             * 卡在这里和托管模式里回调卡住等价（用户一样收不到键）。
+             * 记进同一对字段，`CallbackStuckMs` / `StuckVk` 在原生模式下才有意义 ——
+             * 以前它们恒为 0，日志里"回调卡住=0ms"是另一个假绿。
+             * 泵卡死时它是唯一的线索（线程还活着，重建没用，只能把 vk 报出来）。 */
+            Interlocked.Exchange(ref _callbackVk, (int)e.Vk);
+            Interlocked.Exchange(ref _callbackStartedTick, Environment.TickCount64);
+            try
+            {
+                /* 返回值忽略：吞键在原生层按表执行，这里只做判定与状态更新。
+                 *
+                 * ★ 2026-12-04（BUG-04）：但"这一条在原生层被吞了"是**事实**，
+                 * 必须原样交给引擎 —— 预装吞空格的补发判据只能靠它
+                 * （见 HotkeyEngine.OnKeyEventCore 的 spaceSwallowedByTable）。
+                 * 以前这里只传 3 个参数，bit31 只进了 trace，判定侧拿不到。 */
+                KeyEvent?.Invoke((int)e.Vk, down, e.Level, e.Flags);
+            }
+            catch (Exception ex)
+            {
+                CoreLog.Error($"原生按键回调异常 vk=0x{e.Vk:X2} down={down}", ex);
+            }
+            finally { Interlocked.Exchange(ref _callbackStartedTick, 0); }
+
+            /* ★ 2026-12-03（G5）：**原生模式也要发 KeySeen**。
+             *
+             * 以前只有 C# 那条 `HookCallback` 会发它（KeyboardHook.cs:852），
+             * 而原生模式根本不装那条回调 —— 于是 `KeySeen` 一次都不会触发。
+             * 手势服务的多步手势要靠它记「按了一组键」那一步
+             * （见 GestureService.OnKeySeen），鼠标钩子又是 `mouseOnly` 起的、
+             * 连键盘句柄都没有 —— 两头都不发，那一步就永远记不到，
+             * 用户看到的是"多步手势里的按键步怎么按都没反应"。
+             *
+             * 放在 KeyEvent 之后：消费方（层/改键）先跑完，旁观者再记账。 */
+            if (KeySeen is { } seen)
+            {
+                try { seen((int)e.Vk, down, e.Level >= 0); }
+                catch (Exception ex) { CoreLog.Error("按键旁观回调异常（原生）", ex); }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 泵线程死了就重建它 —— **只重建泵，不碰钩子**。
+    ///
+    /// 为什么要单独一个入口：`NativeHook.Rearm()` 让 iphook 在它自己线程里"卸了再装"，
+    /// 它修的是**钩子链**；而"收不到事件"的另一种坏法是**消费端没了**，
+    /// 这种情况 Rearm 一万次也没用（还会在钩子链上白白制造空窗）。
+    ///
+    /// 只在 `IsAlive == false` 时重建：线程还活着但卡住时，多起一条泵会让两条线程
+    /// 抢同一个环形队列（丢事件、down/up 乱序），比不修更糟。
+    /// </summary>
+    /// <returns>真的重建了吗</returns>
+    public bool EnsureNativePump(string why)
+    {
+        if (!_nativeMode) return false;
+        if (_nativePump is { IsAlive: true }) return false;
+
+        CoreLog.Warn($"[钩子] 原生泵线程不在了（{why}）：重建泵线程（**不重装钩子**）—— " +
+                     $"钩子侧 IsActive={NativeHook.IsActive}，" +
+                     $"原生累计事件={NativeHook.EventCount()}，C# 累计交付={Interlocked.Read(ref _keyEvents)}，" +
+                     $"累计心跳={Interlocked.Read(ref _pumpBeats)}，最后一次心跳在 " +
+                     $"{(NativePumpStalledMs < 0 ? "从未跑过" : NativePumpStalledMs + "ms 前")}");
+        StartNativePump();
+        return _nativePump is { IsAlive: true };
     }
 
     /// <summary>诊断用：每秒记录一次原生钩子与泵线程的计数（`CLP_HOOK_WATCH=1`）。</summary>
@@ -1424,8 +1592,16 @@ public sealed class KeyboardHook : IDisposable
             try
             {
                 /* 原生键盘钩子：让 iphook 在**它自己的线程**上原地重装。
-                 * 系统摘钩之后句柄仍非零、没有任何 API 能查出来，定期重装是唯一兜底。 */
-                if (_nativeMode) NativeHook.Rearm();
+                 * 系统摘钩之后句柄仍非零、没有任何 API 能查出来，定期重装是唯一兜底。
+                 *
+                 * ★ 2026-12-14：但**先补泵**。看门狗是"这台机器上最后还在跑的东西"，
+                 * 泵停在这儿之外没人会补。而且补过泵就不要再顺手 Rearm ——
+                 * 消费端死了的时候，重装钩子一点用都没有，只会多造一次空窗。 */
+                if (_nativeMode)
+                {
+                    bool pumpWasDead = EnsureNativePump("看门狗巡检");
+                    if (!pumpWasDead) NativeHook.Rearm();
+                }
 
                 /* 鼠标钩子线程死了就补一条。以前 native 模式下 `_threadId` 恒为 0，
                  * 这里直接 return —— 看门狗等于不存在（注释却写着"照跑，只重装鼠标钩子"）。 */
@@ -1722,6 +1898,13 @@ public sealed class KeyboardHook : IDisposable
          * —— 这就是"鼠标经常失灵"的真凶之一。 */
         if (_nativeMode)
         {
+            /* ★ 2026-12-14：先确保**泵**活着，再决定要不要重装钩子。
+             *
+             * 以前这条路只调 `NativeHook.Rearm()`（"卸了再装"由 iphook 自己做），
+             * 而它从不动 C# 这条泵 —— 泵死了就永远救不回来，只能重启进程
+             * （现场：每 10 秒"自检失败→重装→仍失败"连刷 9 轮）。 */
+            bool pumpWasDead = EnsureNativePump("重装钩子");
+
             bool mouseThreadAlive = _threadId != 0 && _thread is { IsAlive: true };
             if (mouseThreadAlive)
             {
@@ -1734,7 +1917,9 @@ public sealed class KeyboardHook : IDisposable
 
             if (NativeHook.IsActive)
             {
-                NativeHook.Rearm();
+                /* 泵刚补回来时**不要**顺手 Rearm：问题只在消费端，钩子链上是好的，
+                 * 而 Rearm 必然产生一个短暂空窗（正在按的键有可能丢）。 */
+                if (!pumpWasDead) NativeHook.Rearm();
                 return;
             }
 

@@ -1495,6 +1495,42 @@ public sealed partial class HotkeyEngine : IDisposable
     /// <summary>键盘钩子当前是否由 iphook.dll（原生）接管。诊断/日志用。</summary>
     public bool HookNativeMode => _hook.NativeMode;
 
+    /// <summary>
+    /// 原生模式下**消费端**（泵线程）还活着吗。
+    ///
+    /// ★ 2026-12-14：`IsHookAlive` / `HookInstalled` / `PingHook` 全都只看
+    /// "钩子挂在链上""线程有响应"，泵线程死了它们照样全绿 —— 现场那句
+    /// "钩子=正常，钩子响应=正常"就是假绿。这条是新加的**真实**判据，
+    /// 只给新日志与探针用，`IsHookAlive` 的既有语义一个字都不动（别处还在用）。
+    /// </summary>
+    public bool HookPumpAlive => _hook.NativePumpAlive;
+
+    /// <summary>泵线程累计心跳（每轮泵循环 +1）。探针用它做差判断"泵还在动吗"。</summary>
+    public long HookPumpBeats => _hook.NativePumpBeats;
+
+    /// <summary>泵心跳停了多少毫秒（0 = 在动 / 非原生模式，-1 = 还没跑过第一轮）。</summary>
+    public long HookPumpStalledMs => _hook.NativePumpStalledMs;
+
+    /// <summary>
+    /// 泵心跳停滞时间的**可读**版本（日志用）。
+    ///
+    /// 为什么单独来一个：`HookPumpStalledMs` 用 -1 表示"还没跑过第一轮"，
+    /// 直接写进日志就是"心跳停在 -1ms 前"这种鬼话 —— 排查时最容易把人带偏。
+    /// </summary>
+    public string HookPumpStalledText =>
+        HookPumpStalledMs < 0 ? "从未跑过" : $"{HookPumpStalledMs}ms";
+
+    /// <summary>
+    /// 原生钩子**自己**收到的事件累计数（C# 模式下恒 0）。
+    /// 和 <see cref="KeyEventCount"/> 做差就是「钩子在不在 / 泵在不在」的分水岭。
+    /// </summary>
+    public long HookNativeEventCount => _hook.NativeEventCount;
+
+    /// <summary>
+    /// 泵线程死了就重建（只重建泵，不重装钩子）。返回 true = 这次真的重建了。
+    /// </summary>
+    public bool EnsureHookPump(string why) => _hook.EnsureNativePump(why);
+
     /// <summary>本进程当前有没有在装钩子（宿主模式下为 false）。</summary>
     public bool HookOwned => _hook.IsRunning;
 

@@ -243,6 +243,20 @@ public sealed partial class AppHost : IDisposable
              * 但 Raw Input 看得到。去重在录制器里做（同一个物理按键两路都会到）。 */
             _deviceTracker.KeyObserved += (vk, down, physical) =>
             {
+                /* ★ 1.9.18：自检探针（程序自己敲的 F24）**不是用户按键**，在这个入口一次挡干净。
+                 *
+                 * 这条路拿不到 `dwExtraInfo`，认不出 `InputSender.LevelSelfTest` 标记 ——
+                 * 于是探针会以"用户按键"的身份流进四个消费者：
+                 *   ① 宏录制补录 → 用户没按 F24，宏里却多出一颗（2026-12-14 反馈）；
+                 *   ② 按键捕获（`KeyCaptureSink`）→ **会写进用户配置**：用户点「按下要发送的键」
+                 *      时正好赶上 60 秒一轮的探针，F24 就被当成他按的键存下来；
+                 *   ③ 选区监听 → 把探针记成一次按键；
+                 *   ④ `_rawKeyCount`（钩子健康判据）→ 探针自己每轮灌 2 颗进去，
+                 *      让"Raw Input 有、钩子没有"更容易成立，等于用探针自证钩子坏了。
+                 * 在入口拦掉，这四处一起干净，不用各写一遍。
+                 * 宏录制器里还留了第二层过滤（纵深防御），见 MacroRecorder.DropSelfTest。 */
+                if (Core.Input.InputSender.IsSelfTestEcho(vk)) return;
+
                 /* 看护统计**所有**按键：远程会话里每个键都是注入的，如果只看物理键，
                  * 钩子在那类环境下死了也永远不会被重装 —— 表现就是"热键全靠兜底、
                  * 按键还吞不掉"。误报风险由"一场会话最多重装两次"兜住。 */
@@ -478,6 +492,70 @@ public sealed partial class AppHost : IDisposable
         Engine.MacroRecorder = recorder;
         if (_hookHostReady)
             SendHookHostCommand(recorder != null ? "SUSPEND 1" : "SUSPEND 0");
+
+        /* ★ 1.9.18：录制期间探针会被跳过（`ProbeHookOnce` 里改成 15~30 秒一轮、
+         * 既不注入也不重装）。录制一结束就把节奏复位，别让"跳过"的副作用
+         * 留到录制之后 —— 常态是 60 秒一轮。
+         * 顺手把连续失败计数清零：录制这段窗口本来就没在判断，之前攒的失败次数
+         * 不该让录制刚结束就背上 30/60 秒的退避。 */
+        if (recorder == null)
+        {
+            _probeFailures = 0;
+            _probeSkipLogged = false;
+            SetProbeInterval(TimeSpan.FromSeconds(60));
+
+            /* ★ 1.9.18（R1）：录制期间被挂起的钩子重装，在这里补做。
+             *
+             * 录制时 `CheckHookTraffic` 只 `_reinstallPending = true` 而不动手 ——
+             * 重装会空一次钩子链、`ResetTriggerState("钩子重装")` 还会打断正在录的键序。
+             * 录制一结束就没有理由再拖：这一步做完，`hooks` 才算真的兑现了
+             * CHANGELOG 里那句"录制期间不探针、不重装（结束后补做）"。
+             *
+             * 顺序：先复位探针节奏（上面三行），再补重装 —— 反过来会让刚装好的钩子
+             * 立刻被 30/60 秒的退避节奏罩住，用户等不到验证。 */
+            if (_reinstallPending)
+            {
+                /* 标志位**在这里（界面线程）同步清掉**：清除动作不能跟着后台跑 ——
+                 * 后台线程还没被调度时，流量巡检又判一次"钩子漏键"就会重复挂起。 */
+                _reinstallPending = false;
+                _reinstallDeferredLogged = false;
+
+                /* ★ 1.9.18（R-new-4）：真正动手的部分丢到后台。
+                 *
+                 * 这个文件在 `CheckHookTraffic` 那里就是**因为**"`RestartHook` 最坏 3 秒"
+                 * 才把巡检挪到后台的（走到"钩子线程已死 → `Stop(); Sleep(80); Start()`"
+                 * 时那段等待在内），补做没理由例外：界面线程在这里卡住，用户点了
+                 * "停止录制"之后窗口就没反应了。
+                 * 后台里用到的三个入口巡检本来就在后台调（`CoreLog.Info` /
+                 * `SendHookHostCommand` / `Engine.RestartHook`），不需要额外加锁。 */
+                _ = Task.Run(() =>
+                {
+                    CoreLog.Info("录制结束，补做挂起的钩子重装（录制期间判定钩子漏掉了物理按键）");
+                    try
+                    {
+                        /* 分支必须和 `CheckHookTraffic` 里一致：`Engine.RestartHook()` 在
+                         * 钩子已交给宿主时是**空操作**（那里专门 `if (HookDelegatedToHost) return`
+                         * —— 否则会装出第二个钩子，"按一下打开两个程序"）。 */
+                        if (HostOwnsHook) SendHookHostCommand("REHOOK");
+                        else Engine.RestartHook();
+
+                        /* ★ 1.9.18（R-new-1）：补做也是一次**真正发生的重装**，两道刹车
+                         * 必须一起记账，否则：
+                         *   · `RawReplayPolicy.ShouldRestartHook`（30 秒限频）对新装上的钩子
+                         *     不生效 —— 补做完 3~6 秒后流量巡检若仍判"钩子漏键"会立刻再装一次，
+                         *     正是这个限频要防的"连着重装 = 每分钟固定漏几次"；
+                         *   · `_hookHeals` 永不自增 → "一场会话最多两次"对"边录边坏"的用户失效
+                         *     （录 10 次就重装 10 次）。
+                         * 这两句刻意放在真正动手**之后**：try 里失败（抛异常）不该被记成一次成功。
+                         * 巡检那条路的 `HostOwnsHook` 分支本来就不更新 `_lastHookRestartMs`，
+                         * 这里是新增的补做路径，不改那条既有行为。 */
+                        _lastHookRestartMs = Environment.TickCount64;
+                        _hookHeals++;
+                    }
+                    catch (Exception ex) { CoreLog.Swallow(ex, "补做挂起的钩子重装"); }
+                });
+            }
+        }
     }
 
     /// <summary>
