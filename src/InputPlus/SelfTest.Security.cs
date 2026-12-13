@@ -380,6 +380,12 @@ public static partial class SelfTest
             return true;
         }
         static JsonObject VaultJson(string text) => JsonNode.Parse(text.TrimStart('\uFEFF'))!.AsObject();
+        static int NewlineCount(string s)
+        {
+            int n = 0;
+            foreach (char c in s) if (c == '\n') n++;
+            return n;
+        }
 
         // 现场拍照（不存在记 null），finally 里逐字节还原
         byte[]? savedVault = SavedOrNull(vaultFile);
@@ -531,6 +537,49 @@ public static partial class SelfTest
                 !plainOutcome.VaultAdopted && SameBytes(File.ReadAllBytes(vaultFile), afterRestore));
             Check("密码库恢复：不传 includeVault 时摘要里也不提密码库",
                 !plainOutcome.Summary.Contains("密码库"), plainOutcome.Summary);
+
+            /* ---- 4. 失败提示的英文与分段 ----
+             *
+             * 这 5 句是 `AppDialog` 的正文，靠 `\n\n` / `\n` 分段。译文一旦
+             * 少了或多了换行，界面上就会少一个空行、或者三段挤成一段 ——
+             * 而 `SelfTest.I18n` 的英文包体检只查"空译文 / 残留汉字 / 占位符"，
+             * **换行数是盲点**（engineer-report 提的，这里补上）。
+             *
+             * 键就是源码里那串中文的逐字原文：以后改中文（哪怕只挪一下 \n），
+             * 这两条会立刻红，提醒去改语言包，而不是留一个永远不会被命中的死键。 */
+            string[] dialogLines =
+            {
+                "✗ 密码库没能恢复，配置也没保存 —— 已退回恢复前的状态。",
+                "这次恢复没有生效。\n\n",
+                "密码库（vault.json）已经还原成恢复前的样子，本机配置保持原样。\n",
+                "请确认磁盘可写、备份密码正确后再试一次。",
+                "恢复未完成",
+            };
+
+            var enPack = Core.Localization.Loc.PackForTest("en-US");
+            string missingEn = "";
+            string badBreaks = "";
+            foreach (string zh in dialogLines)
+            {
+                string label = zh.Replace("\n", "⏎");
+
+                if (!enPack.TryGetValue(zh, out string? en) || string.IsNullOrWhiteSpace(en))
+                {
+                    missingEn += (missingEn.Length > 0 ? " / " : "") + label;
+                    continue;
+                }
+
+                if (NewlineCount(zh) != NewlineCount(en))
+                {
+                    badBreaks += (badBreaks.Length > 0 ? " / " : "")
+                                 + $"换行 {NewlineCount(zh)}≠{NewlineCount(en)}：{label}";
+                }
+            }
+
+            Check("密码库恢复失败提示 5 句都有英文译文（键＝源码中文原文）",
+                missingEn.Length == 0, missingEn);
+            Check("这 5 句英文的换行数与中文原文一致（AppDialog 正文靠 \\n 分段）",
+                badBreaks.Length == 0, badBreaks);
         }
         finally
         {
