@@ -898,14 +898,15 @@ public partial class MacrosView : UserControl
 
             case "action":
             {
-                EnsureActionItems();
-                int at = -1;
-                for (int i = 0; i < ActionStepBox.Items.Count; i++)
-                {
-                    if (ActionStepBox.Items[i] is ComboBoxItem it &&
-                        (it.Tag as string) == step.ActionId) { at = i; break; }
-                }
-                ActionStepBox.SelectedIndex = at;
+                /* 回填顺序：分类 → 清搜索 → 功能（含 mustInclude）→ 选中 → 参数。
+                 *
+                 * 分类**不**按 step.ActionId 反查：它是纯界面状态，沿用户上一次选的分类
+                 * （第一次进面板时就是「全部分类」）。这样点来点去漏斗不跳，
+                 * 而"配置里的动作必须继续显示为选中"由 mustInclude 保证。 */
+                FillActionCategories();
+                ActionSearchBox.SearchText = "";
+                FillActionItems(step.ActionId);
+                SelectAction(step.ActionId);
                 ActionArgBox.Text = step.ActionArg;
                 break;
             }
@@ -1259,23 +1260,216 @@ public partial class MacrosView : UserControl
     }
 
     // ---------------- 动作步骤 ----------------
+    //
+    // 面板是"分类 → 搜索 → 功能"三段漏斗（参数跟在功能后面）。
+    //
+    // 两条铁律：
+    //   1. **写配置的入口第一行必须是 SelectedStepOrNull()**（它在 _suppress 期间返回 null）。
+    //      否则回填过程中的 SelectionChanged 会把"第一条"写进配置 —— 用户什么都没点，
+    //      步骤就变了。
+    //   2. **分类这一层绝不写 step.ActionId**。它只决定"功能下拉里看得见哪些"，
+    //      是纯界面状态。按键映射页有过教训：光切分类就把键绑上了。
+    //      ActionId 只有一个写入口：OnActionStepChanged（用户真的选了功能）。
 
-    private bool _actionItemsBuilt;
-
-    /// <summary>动作下拉只建一次：124 项，每次 BindStepEditor 重建会明显卡顿。</summary>
-    private void EnsureActionItems()
+    /// <summary>
+    /// 分类下拉的项：第 0 项「全部分类」（Tag = <see cref="ActionCatalog.AllCategories"/>），
+    /// 后面是动作目录里的分类（<c>Content</c> 是译文、<c>Tag</c> 是中文原文）。
+    ///
+    /// 做成静态是因为它不需要宿主 —— 自检可以直接喂一份样例，断言
+    /// "第一项是全部分类、后面的顺序与 <see cref="ActionCatalog.CategoryList"/> 一致"。
+    /// </summary>
+    internal static List<ComboBoxItem> CategoryItemsFor(IReadOnlyList<ActionInfo> items)
     {
-        if (_actionItemsBuilt || _host == null) return;
+        var list = new List<ComboBoxItem>
+        {
+            /* 出口：老配置里的 ActionId 可能是任意分类的历史值，默认"全部分类"
+             * 才能无痛回填 —— 也不会把第一条可见动作当成用户的配置显示出来。 */
+            new() { Content = Loc.T("全部分类"), Tag = ActionCatalog.AllCategories },
+        };
 
-        ActionStepBox.Items.Clear();
-        foreach (var a in _host.Actions.Items.Where(a => !a.Hidden))
-            ActionStepBox.Items.Add(new ComboBoxItem
+        foreach (string category in ActionCatalog.CategoryList(items))
+            list.Add(new ComboBoxItem { Content = Loc.T(category), Tag = category });
+
+        return list;
+    }
+
+    /// <summary>
+    /// 功能下拉的项：当前分类 ∩ 命中词，外加"必须挂得住"的那一条。
+    ///
+    /// <paramref name="mustInclude"/> 的用法抄 <c>KeysView.BuildActionBox</c>：
+    /// 老配置里存的动作可能已被隐藏、或者不在当前分类 / 不命中当前关键词。
+    /// 不按它**自己的本名**插一条进列表，下拉就会停在上一个可见项上 ——
+    /// 用户什么都没点，接着任何一次重建都会把配置里的动作换成那一条
+    /// （表现是"以前能用，现在按了没反应"）。所以这里不写"旧功能"之类的字样，
+    /// 插的就是它原本的标题（目录里查不到才退回 Id）。
+    ///
+    /// 静态的理由同 <see cref="CategoryItemsFor"/>：自检可以直接验
+    /// "隐藏动作不在列表里"与"老配置的隐藏动作仍能挂住"。
+    /// </summary>
+    internal static List<ComboBoxItem> ActionItemsFor(
+        IReadOnlyList<ActionInfo> items, string? category, string? keyword, string? mustInclude)
+    {
+        var list = new List<ComboBoxItem>();
+
+        foreach (var action in items.Where(a => ActionCatalog.Matches(a, category, keyword)))
+            list.Add(new ComboBoxItem { Content = action.Title, Tag = action.Id });
+
+        if (string.IsNullOrWhiteSpace(mustInclude)) return list;
+
+        string keep = mustInclude!;   // 上面已排除空白
+        if (list.Any(i => string.Equals(i.Tag as string, keep, StringComparison.OrdinalIgnoreCase)))
+            return list;
+
+        var info = items.FirstOrDefault(i => i.Id.Equals(keep, StringComparison.OrdinalIgnoreCase));
+        list.Insert(0, new ComboBoxItem { Content = info?.Title ?? keep, Tag = info?.Id ?? keep });
+        return list;
+    }
+
+    /// <summary>分类下拉当前选中项的 Tag（中文原文；「全部分类」是空串）。</summary>
+    private string? SelectedActionCategory => (ActionCategoryBox.SelectedItem as ComboBoxItem)?.Tag as string;
+
+    /// <summary>
+    /// 填「分类」下拉（第 0 项恒为「全部分类」），并保持当前选择。
+    ///
+    /// 每次回填都重算，不再有一次性标志：动作目录在切语言（<c>AppHost.RebuildActions</c>）
+    /// 和增删宏之后都会变，而上一版的 `_actionItemsBuilt` 从不复位 ——
+    /// `SaveAndRebuild()` 每次都重建目录，功能下拉却一直是旧的。
+    /// 十几项去重是微秒级，不值得再引入缓存。
+    /// </summary>
+    private void FillActionCategories()
+    {
+        if (_host == null) return;
+
+        string? keep = SelectedActionCategory;
+        ActionCategoryBox.Items.Clear();
+        foreach (var item in CategoryItemsFor(_host.Actions.Items))
+            ActionCategoryBox.Items.Add(item);
+
+        SelectActionCategory(keep);
+    }
+
+    /// <summary>按 Tag 选分类；找不到（目录里这个分类没了）= 落回「全部分类」。</summary>
+    private void SelectActionCategory(string? category)
+    {
+        bool was = _suppress;
+        _suppress = true;
+        try
+        {
+            for (int i = 0; i < ActionCategoryBox.Items.Count; i++)
             {
-                Content = string.IsNullOrEmpty(a.Category) ? a.Title : $"{a.Category} · {a.Title}",
-                Tag = a.Id,
-            });
+                if (ActionCategoryBox.Items[i] is ComboBoxItem item &&
+                    string.Equals(item.Tag as string, category, StringComparison.Ordinal))
+                {
+                    ActionCategoryBox.SelectedIndex = i;
+                    return;
+                }
+            }
 
-        _actionItemsBuilt = true;
+            ActionCategoryBox.SelectedIndex = ActionCategoryBox.Items.Count > 0 ? 0 : -1;
+        }
+        finally { _suppress = was; }
+    }
+
+    /// <summary>
+    /// 把 <see cref="ActionItemsFor"/> 的结果装进功能下拉。
+    ///
+    /// 装填期一律 <c>_suppress</c>：<c>Items.Clear()</c> 会发一次
+    /// SelectionChanged(null)，不挡的话落盘处理器会先被叫一次。
+    /// </summary>
+    private void FillActionItems(string? mustInclude = null)
+    {
+        if (_host == null) return;
+
+        bool was = _suppress;
+        _suppress = true;
+        try
+        {
+            ActionStepBox.Items.Clear();
+            foreach (var item in ActionItemsFor(
+                         _host.Actions.Items, SelectedActionCategory, ActionSearchBox.SearchText, mustInclude))
+                ActionStepBox.Items.Add(item);
+        }
+        finally { _suppress = was; }
+    }
+
+    /// <summary>
+    /// 重建功能下拉并让 <paramref name="keepId"/> 继续是选中项（搜索 / 换分类走这里）。
+    ///
+    /// 全程抑制事件：不写配置，也不允许"清空 → 补选"这一下被当成用户改了功能。
+    /// </summary>
+    private void RebuildActionItems(string? keepId)
+    {
+        bool was = _suppress;
+        _suppress = true;
+        try
+        {
+            FillActionItems(keepId);
+            SelectAction(keepId);
+        }
+        finally { _suppress = was; }
+    }
+
+    /// <summary>
+    /// 按 ActionId 选中功能下拉。
+    ///
+    /// <paramref name="id"/> 为空（新建的动作步骤还没选功能）= 留空，别假装选中了第一条，
+    /// 否则"下拉显示的"和"配置里存的"一开始就不一致。
+    /// 找不到（理论上被 <see cref="ActionItemsFor"/> 的 mustInclude 兜住了）= 第 0 项。
+    /// </summary>
+    private void SelectAction(string? id)
+    {
+        bool was = _suppress;
+        _suppress = true;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                ActionStepBox.SelectedIndex = -1;
+                return;
+            }
+
+            for (int i = 0; i < ActionStepBox.Items.Count; i++)
+            {
+                if (ActionStepBox.Items[i] is ComboBoxItem item &&
+                    string.Equals(item.Tag as string, id, StringComparison.OrdinalIgnoreCase))
+                {
+                    ActionStepBox.SelectedIndex = i;
+                    return;
+                }
+            }
+
+            ActionStepBox.SelectedIndex = ActionStepBox.Items.Count > 0 ? 0 : -1;
+        }
+        finally { _suppress = was; }
+    }
+
+    /// <summary>
+    /// 用户换了「分类」。
+    ///
+    /// **只重建功能下拉，一个字都不写进配置**（见本节铁律 2）。当前动作在新分类里
+    /// 也要继续挂住并保持选中 —— 用户可能只是来看一眼这一类有什么，看完了不改主意。
+    /// </summary>
+    private void OnActionCategoryChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var step = SelectedStepOrNull();
+        if (step == null || step.Kind != "action") return;
+
+        RebuildActionItems(step.ActionId);
+    }
+
+    /// <summary>
+    /// 用户改了搜索词：只改"看得见哪些功能"，不写配置、不改已选动作。
+    ///
+    /// 守卫是 <c>_host == null</c> 而不是 SelectedStepOrNull：面板收起后搜索框仍可能
+    /// 收到事件（切语言重建等），那时没有选中步骤也要能重算。
+    /// </summary>
+    private void OnActionSearchChanged(object sender, RoutedEventArgs e)
+    {
+        if (_host == null) return;
+
+        string? keepId = SelectedStepOrNull()?.ActionId
+                         ?? (ActionStepBox.SelectedItem as ComboBoxItem)?.Tag as string;
+        RebuildActionItems(keepId);
     }
 
     private void OnActionStepChanged(object sender, SelectionChangedEventArgs e)

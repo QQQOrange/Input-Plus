@@ -557,10 +557,11 @@ public partial class KeysView : UserControl
         string? keepType = (CategoryBoxType.SelectedItem as ComboBoxItem)?.Tag as string;
         string? keepCustom = (CategoryBoxCustom.SelectedItem as ComboBoxItem)?.Tag as string;
 
-        /* 隐藏动作（openUrl / openFolder）不参与分类列表：
+        /* 分类清单走共用纯函数（宏动作面板用的是同一个）：跳过隐藏动作、
+         * 按出现顺序去重、跳过空分类 —— 两页的分类位置从此只有一处算法。
+         * 隐藏动作（openUrl / openFolder）不参与分类列表：
          * 它们只为老配置的绑定保留执行能力，不该再出现在界面上。 */
-        var cats = _host.Actions.Items.Where(i => !i.Hidden)
-            .Select(i => i.Category).Distinct().ToList();
+        var cats = ActionCatalog.CategoryList(_host.Actions.Items);
 
         /* 三个分类下拉填同样的内容：
          *   · CategoryBox        —— 普通模式（分类 + 功能两级）

@@ -110,6 +110,115 @@ public sealed class ActionCatalog
 
     public ActionInfo? Get(string id) => _items.FirstOrDefault(i => i.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
 
+    // ---------------- 分类 / 子集 / 匹配（纯函数：界面只负责"把哪个值喂进来"） ----------------
+
+    /// <summary>
+    /// 「全部分类」这一项的 Tag：空串。
+    ///
+    /// 为什么要有这个出口：宏步骤里的 <c>ActionId</c> 可能是**任意分类**的历史值，
+    /// 分类下拉默认选它，老配置回填时动作一定在可见列表里 ——
+    /// 也就不会出现"选中项 = 第一项 ≠ 配置"的漂移。
+    /// <see cref="InCategory"/> 与 <see cref="Matches(ActionInfo, string?, string?)"/>
+    /// 把 null / 空 / 空白一律当"全部"。
+    /// </summary>
+    public const string AllCategories = "";
+
+    /// <summary>
+    /// 分类清单：跳过 <see cref="ActionInfo.Hidden"/>，按**出现顺序**去重（空分类不算）。
+    ///
+    /// 三条硬约束（它们解释的是"为什么这里没有 OrderBy"）：
+    ///   · **不许排序**。按键映射页今天就是"出现顺序"，宏页必须与它同序 ——
+    ///     用户记得"基础在最上面"，排一次序两个页面的分类位置就全变了；
+    ///   · **不许用译文**。分类的身份是 <see cref="ActionInfo.Category"/> 的原文，
+    ///     翻译过的串拿去比较（或当 Tag 存起来）在英文界面下会全部失配；
+    ///   · 不缓存、不依赖 <see cref="Items"/>：切语言时目录会整体重建
+    ///     （<c>AppHost.RebuildActions</c>），静态缓存会留下上一语言的标题。
+    /// </summary>
+    public static IReadOnlyList<string> CategoryList(IEnumerable<ActionInfo>? items)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var item in items ?? Array.Empty<ActionInfo>())
+        {
+            if (item == null || item.Hidden) continue;              // 隐藏项只为老配置的执行能力保留
+            if (string.IsNullOrWhiteSpace(item.Category)) continue;
+            if (seen.Add(item.Category)) result.Add(item.Category);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// 某分类下的动作：<paramref name="category"/> 为 null / 空 / 空白 = 全部；
+    /// 一律跳过 <see cref="ActionInfo.Hidden"/>。
+    ///
+    /// 比较用 <see cref="StringComparison.Ordinal"/> 对**原文**：<c>Category</c> 是身份，
+    /// <c>DisplayCategory</c> 只用来显示。把 <c>Loc.T("窗口功能")</c>（英文界面下的
+    /// "Window actions"）传进来会一条都取不到 —— 这是**正确**行为，不是 bug。
+    /// </summary>
+    public static IReadOnlyList<ActionInfo> InCategory(IEnumerable<ActionInfo>? items, string? category)
+    {
+        var result = new List<ActionInfo>();
+        foreach (var item in items ?? Array.Empty<ActionInfo>())
+            if (Matches(item, category, null)) result.Add(item);
+        return result;
+    }
+
+    /// <summary>
+    /// 一条动作是否落在「<paramref name="category"/> 内 ∩ 命中 <paramref name="keyword"/>」。
+    ///
+    /// 这是"先分类、后搜索"的**唯一**实现（<see cref="InCategory"/> 也从它走），
+    /// 两处界面（宏动作面板 / Ctrl+K 面板）共用，出一次错两边同时错：
+    ///   · 分类：null / 空 / 空白 = 全部；否则与 <see cref="ActionInfo.Category"/> 原文比较；
+    ///   · 关键词：空格 / Tab / 全角空格分词，多词是「且」，每个词只要在**任一**字段里
+    ///     命中就算（标题 / 短名 / 描述 / 分类的显示文 / Id，忽略大小写）；
+    ///   · 隐藏动作永远不匹配 —— 它们只为老配置的执行能力保留，不该出现在可选列表里。
+    /// </summary>
+    public static bool Matches(ActionInfo? item, string? category, string? keyword)
+    {
+        if (item == null || item.Hidden) return false;
+
+        if (!string.IsNullOrWhiteSpace(category) &&
+            !string.Equals(item.Category, category.Trim(), StringComparison.Ordinal))
+            return false;
+
+        return MatchesKeyword(item, keyword);
+    }
+
+    /// <summary>只按关键词匹配（不限定分类）—— 等价于 <c>Matches(item, null, keyword)</c>。</summary>
+    public static bool Matches(ActionInfo? item, string? keyword) => Matches(item, null, keyword);
+
+    private static bool MatchesKeyword(ActionInfo item, string? keyword)
+    {
+        if (string.IsNullOrWhiteSpace(keyword)) return true;
+
+        var terms = keyword.Split(new[] { ' ', '\t', '\u3000' }, StringSplitOptions.RemoveEmptyEntries);
+        if (terms.Length == 0) return true;
+
+        foreach (string term in terms)
+            if (!AnyFieldContains(item, term)) return false;
+
+        return true;
+    }
+
+    private static bool AnyFieldContains(ActionInfo item, string term)
+    {
+        const StringComparison C = StringComparison.CurrentCultureIgnoreCase;
+
+        return (item.Title ?? "").Contains(term, C)
+            || (item.ShortTitle ?? "").Contains(term, C)
+            || (item.Description ?? "").Contains(term, C)
+            || item.DisplayCategory.Contains(term, C)      // 搜的是**看得见**的分类（译文）
+            || (item.Id ?? "").Contains(term, C);
+    }
+
+    /// <summary>分类清单（等价于 <c>CategoryList(Items)</c>）。不缓存 —— 切语言会整体重建目录。</summary>
+    public IReadOnlyList<string> Categories => CategoryList(_items);
+
+    /// <summary>某分类下的动作（等价于 <c>InCategory(Items, category)</c>）。</summary>
+    public IReadOnlyList<ActionInfo> In(string? category) => InCategory(_items, category);
+
     public bool Invoke(string id, string arg)
     {
         if (_handlers.TryGetValue(id, out var handler)) return handler(arg);

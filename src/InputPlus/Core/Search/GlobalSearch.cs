@@ -22,7 +22,16 @@ public sealed record GlobalHit(
     string Detail,
     string? Page = null,
     string? AliasTrigger = null,
-    string? Keywords = null);
+    string? Keywords = null)
+{
+    /// <summary>
+    /// 徽章上显示的分类。
+    ///
+    /// <see cref="Kind"/> 是**中文原文**（身份：过滤、比较、自检都用它），
+    /// 显示得走这里 —— 否则英文界面下徽章还是"页面 / 动作"。
+    /// </summary>
+    public string DisplayKind => Loc.T(Kind);
+}
 
 /// <summary>
 /// 全局搜索（Ctrl+K）。
@@ -38,6 +47,26 @@ public sealed record GlobalHit(
 /// </summary>
 public static class GlobalSearch
 {
+    /// <summary>
+    /// 分类下拉里「全部」的 Tag。
+    ///
+    /// null / 空 / 空白 / 它本身都表示"不按分类筛" —— 默认选中它，行为与加分类之前逐条一致。
+    /// </summary>
+    public const string AllKinds = "*";
+
+    /// <summary>
+    /// 分类的展示顺序（还是**原文**，显示才翻译）。
+    ///
+    /// 顺序 = 用户找东西的顺序：先"我要去哪个页面"，再"那个功能叫什么"，
+    /// 最后才是自己的东西（别名 / 宏 / 脚本 / 菜单）。
+    /// 表里没列到的 <c>Kind</c> 不会被丢掉（见 <see cref="KindsOf"/> 会把它追加在末尾），
+    /// 保证以后 <see cref="Build"/> 加新类型时不会"选了分类却永远搜不到"。
+    /// </summary>
+    public static readonly string[] KindOrder =
+    {
+        "页面", "功能", "动作", "别名", "手势", "触发键", "绑定", "工作流", "脚本", "菜单", "Qbar",
+    };
+
     /// <summary>页面清单：和左侧导航一致（顺序也一致）。</summary>
     private static readonly (string Key, string Title, string Keywords)[] Pages =
     {
@@ -272,24 +301,83 @@ public static class GlobalSearch
     }
 
     /// <summary>
+    /// 数据里**真有的**分类：按 <see cref="KindOrder"/> 排序，未列名的按出现顺序追加在末尾。
+    ///
+    /// 只给"数据里真有的"：一份空索引不该让用户看到一堆点进去全空的分类。
+    /// 空白的 <c>Kind</c>（手写构造的样例兜底）不算一个分类。
+    /// </summary>
+    public static List<string> KindsOf(IEnumerable<GlobalHit>? hits)
+    {
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        var extras = new List<string>();
+
+        if (hits != null)
+        {
+            foreach (var hit in hits)
+            {
+                string kind = hit?.Kind ?? "";
+                if (string.IsNullOrWhiteSpace(kind) || !present.Add(kind)) continue;
+                if (Array.IndexOf(KindOrder, kind) < 0) extras.Add(kind);
+            }
+        }
+
+        var result = new List<string>();
+        foreach (string kind in KindOrder)
+            if (present.Contains(kind)) result.Add(kind);
+
+        result.AddRange(extras);
+        return result;
+    }
+
+    /// <summary>
+    /// 这条结果是否属于 <paramref name="kind"/>。
+    ///
+    /// null / 空 / <see cref="AllKinds"/> = 不筛（返回 true）；
+    /// 比较走**原文** <see cref="GlobalHit.Kind"/>，拿译文比会一条都不命中。
+    /// </summary>
+    public static bool MatchesKind(GlobalHit? hit, string? kind)
+    {
+        if (hit == null) return false;
+        if (IsAllKinds(kind)) return true;
+        return string.Equals(hit.Kind, kind!.Trim(), StringComparison.Ordinal);
+    }
+
+    private static bool IsAllKinds(string? kind)
+        => string.IsNullOrWhiteSpace(kind)
+           || string.Equals(kind.Trim(), AllKinds, StringComparison.Ordinal);
+
+    /// <summary>
     /// 过滤 + 排序。规则简单但可预期：
     ///   前缀命中 > 标题包含 > 关键词命中 > 说明包含；多词是"且"的关系。
     ///   同类里按标题长度（越短越可能是你要的）。
+    ///
+    /// <paramref name="kind"/> 是**先筛后取**：
+    ///   · null / 空 / <see cref="AllKinds"/> = 不按分类筛（与旧行为逐条一致）；
+    ///   · 具体分类 → 先只留这一类，再打分排序，最后 <c>Take(max)</c> ——
+    ///     所以 <paramref name="max"/> 是"该分类内最多几条"，**不是**"全局前几条里再挑"；
+    ///   · **空查询时分类照样生效**：选了「别名」第一屏就该是别名，
+    ///     否则点了分类没反应，看着像 bug；
+    ///   · 数据里没有的分类 → 空列表。**不**静默退回"全部"：静默会让 bug 藏起来，
+    ///     空列表一眼看得见，也能被自检断言。
     /// </summary>
-    public static List<GlobalHit> Query(IEnumerable<GlobalHit> all, string? query, int max = 40)
+    public static List<GlobalHit> Query(
+        IEnumerable<GlobalHit>? all, string? query, string? kind = null, int max = 40)
     {
+        var source = all ?? Enumerable.Empty<GlobalHit>();
+        if (!IsAllKinds(kind)) source = source.Where(h => MatchesKind(h, kind));
+
         string q = (query ?? "").Trim();
 
         if (q.Length == 0)
         {
-            /* 空查询：给最近最常用的入口 —— 页面 + 功能。 */
-            return all.Take(max).ToList();
+            /* 空查询：给最近最常用的入口 —— 页面 + 功能（没选分类时）。 */
+            return source.Take(max).ToList();
         }
 
         var terms = q.Split(new[] { ' ', '\t', '\u3000' }, StringSplitOptions.RemoveEmptyEntries);
         var scored = new List<(GlobalHit Hit, int Score)>();
 
-        foreach (var hit in all)
+        foreach (var hit in source)
         {
             int score = Score(hit, terms);
             if (score > 0) scored.Add((hit, score));

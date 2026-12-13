@@ -1,6 +1,8 @@
 <Window x:Class="InputPlus.UI.Windows.SearchPaletteWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:InputPlus.UI.Controls"
+        xmlns:loc="clr-namespace:InputPlus.UI.Markup;assembly=InputPlus.Localization"
         Title="搜索"
         FontFamily="{DynamicResource Font.Ui}"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
@@ -23,22 +25,16 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- 搜索框 -->
-            <Grid Grid.Row="0" Margin="16,14,16,10">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
+            <!--
+                搜索框：全软件唯一的 SearchField（放大镜 / 清空叉 / 分类下拉都在框里面）。
 
-                <TextBlock Grid.Column="0" Text="&#xE721;"
-                           FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15"
-                           Foreground="{DynamicResource Brush.TextTertiary}"
-                           VerticalAlignment="Center" Margin="0,0,10,0" />
-
-                <TextBox Grid.Column="1" x:Name="QueryBox" Style="{StaticResource TextBox.Base}"
-                         MinHeight="38" VerticalContentAlignment="Center" FontSize="14"
-                         TextChanged="OnQueryChanged" />
-            </Grid>
+                以前这里是手拼的「TextBlock 放大镜 + TextBox」，与其它 10 个页面不同源；
+                现在连"分类"一起由控件提供：分类项由构造期从 GlobalSearch.KindsOf 装进去，
+                第 0 项是「全部」。
+            -->
+            <controls:SearchField Grid.Row="0" x:Name="QueryField" Margin="16,14,16,10"
+                                  Placeholder="{loc:T '搜索页面/功能/动作/别名'}"
+                                  SearchChanged="OnQueryChanged" />
 
             <!-- 结果 -->
             <ListBox Grid.Row="1" x:Name="ResultList" Background="Transparent" BorderThickness="0"
@@ -56,7 +52,9 @@
 
                             <Border Grid.Column="0" CornerRadius="{DynamicResource Radius.All}" Padding="7,2" Margin="0,0,10,0"
                                     VerticalAlignment="Center" Background="{DynamicResource Brush.AccentSoft}">
-                                <TextBlock Text="{Binding Kind}" FontSize="10.5" FontWeight="SemiBold"
+                                <!-- DisplayKind 而不是 Kind：Kind 是中文原文（身份），
+                                     徽章得跟着界面语言走，否则英文界面下这里还是"页面/动作"。 -->
+                                <TextBlock Text="{Binding DisplayKind}" FontSize="10.5" FontWeight="SemiBold"
                                            Foreground="{DynamicResource Brush.Accent}" />
                             </Border>
 

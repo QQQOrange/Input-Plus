@@ -5618,5 +5618,8 @@
   "基本输入": "Basic input",
   "流程控制": "Flow control",
   "动作与数据": "Actions & data",
-  "鼠标定位": "Mouse position"
+  "鼠标定位": "Mouse position",
+  "全部分类": "All categories",
+  "搜索页面/功能/动作/别名": "Search pages, features, actions or aliases",
+  "先选分类再在这一类里搜索": "Pick a category first, then search within it"
 }

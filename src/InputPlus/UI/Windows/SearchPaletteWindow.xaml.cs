@@ -1,8 +1,8 @@
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Input;
 using InputPlus.Core;
 using InputPlus.Core.Search;
+using InputPlus.UI.Controls;
 
 namespace InputPlus.UI.Windows;
 
@@ -35,16 +35,24 @@ public partial class SearchPaletteWindow : Window
         _all = all;
         HintText.Text = Loc.T("↑↓ 选择 · Enter 打开 · Esc 关闭");
 
+        /* 分类：第 0 项「全部」= 与加分类之前逐条一致（用户不看分类时零变化）；
+         * 其余只列**数据里真有的**种类，顺序按 GlobalSearch.KindOrder。
+         * Label 是译文、Tag 是中文原文 —— 拿译文当 Tag 会在英文界面下失配（尤其 Qbar）。 */
+        var categories = new List<SearchCategory> { new(Loc.T("全部"), GlobalSearch.AllKinds) };
+        foreach (string kind in GlobalSearch.KindsOf(all))
+            categories.Add(new SearchCategory(Loc.T(kind), kind));
+        QueryField.SetCategories(categories.ToArray());   // 装填期不发事件
+
         SourceInitialized += (_, _) => Theme.WindowChrome.AttachTo(this);
 
         Loaded += (_, _) =>
         {
-            QueryBox.Text = _lastQuery;      // 触发 TextChanged → Refresh
-            QueryBox.CaretIndex = QueryBox.Text.Length;
-            QueryBox.Focus();
-            QueryBox.SelectAll();
-
-            Refresh(QueryBox.Text);
+            /* SearchText 的 setter 是"程序化写入"：SearchField 内部用 _syncing 挡住了
+             * TextChanged → SearchChanged，所以下面显式 Refresh 一次。
+             * 焦点/全选交给 FocusInput（它内部 Focus + Keyboard.Focus + SelectAll）。 */
+            QueryField.SearchText = _lastQuery;
+            QueryField.FocusInput();
+            Refresh(QueryField.SearchText);
         };
     }
 
@@ -74,7 +82,9 @@ public partial class SearchPaletteWindow : Window
 
     private void Refresh(string query)
     {
-        _view = GlobalSearch.Query(_all, query);
+        /* 分类先筛、再打分、最后取前 40 —— 所以"分类"限定的是范围，
+         * 不是"全局结果里再挑"。空查询时分类同样生效（选了「别名」第一屏就是别名）。 */
+        _view = GlobalSearch.Query(_all, query, QueryField.SelectedTag ?? GlobalSearch.AllKinds);
 
         /* 空查询时把"上次打开的那条"提到最前 —— 常见动作是来回看同一处。 */
         if (query.Length == 0 && _lastPick != null)
@@ -97,13 +107,19 @@ public partial class SearchPaletteWindow : Window
             : Loc.F("↑↓ 选择 · Enter 打开 · Esc 关闭 · 命中 {0} 条", _view.Count);
     }
 
-    private void OnQueryChanged(object sender, TextChangedEventArgs e) => Refresh(QueryBox.Text);
+    private void OnQueryChanged(object sender, RoutedEventArgs e) => Refresh(QueryField.SearchText);
 
     private void OnWindowKeyDown(object sender, KeyEventArgs e)
     {
         switch (e.Key)
         {
             case Key.Escape:
+                /* 框里有字、焦点也在框里 → 第一次 Esc 交给控件自己清字
+                 * （SearchField 的 PreviewKeyDown 会 Clear 并 Handled），再按一次才关窗。
+                 * 这里直接 return、**不设 Handled**：隧道还得继续往下走到那个 TextBox。
+                 * 写法抄 ActionPickerWindow 的同款守卫。 */
+                if (QueryField.SearchText.Length > 0 && QueryField.IsKeyboardFocusWithin) return;
+
                 Close();
                 e.Handled = true;
                 break;
@@ -142,7 +158,7 @@ public partial class SearchPaletteWindow : Window
         if (ResultList.SelectedItem is not GlobalHit hit) return;
 
         Selected = hit;
-        _lastQuery = QueryBox.Text;
+        _lastQuery = QueryField.SearchText;
         _lastPick = hit;
         Close();
     }

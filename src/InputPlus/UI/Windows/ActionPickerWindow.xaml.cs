@@ -13,6 +13,29 @@ namespace InputPlus.UI.Windows;
 /// 动作目录有一百多项，原来的 ComboBox 只能靠滚轮翻，找一个「窗口置顶」
 /// 要翻很久。这里把「找」拆成两步：先选大类，再选子类，最后只在几十项里挑；
 /// 知道名字的人直接搜，搜索结果不再受分类限制。
+///
+/// <para><b>⚠️ 这是死代码（v1.9.23 核实，勿在此加功能）。</b></para>
+///
+/// <para>
+/// 全仓库**没有任何** <c>new ActionPickerWindow</c>，也没有 XAML / 菜单 / 快捷键
+/// 引用它 —— 它不参与运行，改动不会体现在界面上，为它写自检也只是测空气。
+/// </para>
+///
+/// <para>
+/// 更关键的：它的一级分类是下面 <see cref="Groups"/> 里**硬编码的 6 组**，
+/// 与 <see cref="Core.Actions.ActionCatalog"/> 的 19 个 <c>Category</c> 原文属两套体系。
+/// 一旦有人"复活它来做功能选择"，软件里就有了三套分类（这套 6 组 / 按动作目录 19 类 /
+/// Ctrl+K 的 10 种命中种类），互相还不一致。
+/// </para>
+///
+/// <para>
+/// 现在「选分类 → 选功能 → 搜词」的身份路线是：
+/// 「按键映射页」<c>KeysView.NormalActionPicker</c> 与
+/// 「宏工作流页」<c>MacrosView.ActionEditPanel</c> —— 两边都只认
+/// <see cref="Core.Actions.ActionCatalog.CategoryList"/> 的原文。
+/// 新需求要加功能选择器，抄这两处，**不要**从这里抄。
+/// 删除计划见 <c>docs/tech-debt.md</c>。
+/// </para>
 /// </summary>
 public partial class ActionPickerWindow : Window
 {

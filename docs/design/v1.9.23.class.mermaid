@@ -1,0 +1,100 @@
+%% v1.9.23 动作/功能选择统一 —— 类图
+%% 来源：docs/design/v1.9.23-action-picker-unify.md §12.1
+classDiagram
+    class SearchCategory {
+        +string Label
+        +string Tag
+        +ToString() string
+    }
+
+    class SearchField {
+        +string Placeholder
+        +string SearchText
+        +string SelectedTag
+        +TextBox InputBox
+        +SetCategories(params SearchCategory[])
+        +SelectCategory(string)
+        +FocusInput()
+        +ClearSearch()
+        +event SearchChanged
+        +event CategoryChanged
+        +event SearchSubmitted
+        +event SearchCancelled
+    }
+
+    class ActionInfo {
+        +string Id
+        +string Category
+        +string Title
+        +string Description
+        +string ShortTitle
+        +bool Hidden
+        +string DisplayCategory
+        +string KeycapTitle
+    }
+
+    class ActionCatalog {
+        +IReadOnlyList~ActionInfo~ Items
+        +IReadOnlyList~string~ Categories
+        +Get(string) ActionInfo
+        +In(string) IReadOnlyList~ActionInfo~
+        +TitleOf(string) string
+        +Invoke(string, string) bool
+        +CategoryList(IEnumerable~ActionInfo~) IReadOnlyList~string~
+        +InCategory(IEnumerable~ActionInfo~, string) IReadOnlyList~ActionInfo~
+        +Matches(ActionInfo, string) bool
+    }
+
+    class GlobalHit {
+        +string Kind
+        +string Title
+        +string Detail
+        +string Page
+        +string AliasTrigger
+        +string Keywords
+        +string DisplayKind
+    }
+
+    class GlobalSearch {
+        +string AllKinds
+        +string[] KindOrder
+        +Build(AppSettings, Func~string,string~, IReadOnlyList~ActionInfo~) List~GlobalHit~
+        +Query(IEnumerable~GlobalHit~, string, string, int) List~GlobalHit~
+        +KindsOf(IEnumerable~GlobalHit~) List~string~
+        +MatchesKind(GlobalHit, string) bool
+    }
+
+    class MacrosView {
+        -bool _suppress
+        -FillActionCategories()
+        -FillActionItems()
+        -SelectAction(string)
+        -OnActionCategoryChanged()
+        -OnActionSearchChanged()
+        -BindStepEditor()
+    }
+
+    class SearchPaletteWindow {
+        -List~GlobalHit~ _all
+        -List~GlobalHit~ _view
+        -static string _lastQuery
+        -static GlobalHit _lastPick
+        -Refresh(string)
+        +Pick(Window, List~GlobalHit~) GlobalHit
+        +ForRender(List~GlobalHit~, string) SearchPaletteWindow
+    }
+
+    class ActionPickerWindow {
+        +SelectedId string
+    }
+
+    SearchField *-- SearchCategory : 分类项
+    MacrosView --> SearchField : ActionSearchBox
+    MacrosView --> ActionCatalog : 分类/功能
+    MacrosView --> ActionInfo : 列表项
+    SearchPaletteWindow --> SearchField : QueryField
+    SearchPaletteWindow --> GlobalSearch : Query
+    GlobalSearch ..> GlobalHit : 产出/过滤
+    GlobalSearch ..> ActionCatalog : 动作 Title/Category
+    ActionCatalog *-- ActionInfo : Items
+    ActionPickerWindow ..> SearchField : SearchBox（死代码）

@@ -1,0 +1,182 @@
+using System.Reflection;
+using System.Windows.Controls;
+using InputPlus.Core.Search;
+using InputPlus.UI.Controls;
+
+namespace InputPlus;
+
+/* Ctrl+K 全局面板与"搜索框只有一个实现"的一致性守卫（v1.9.23）。
+ *
+ *   D. 全局面板确实换成了统一的 SearchField：分类来自 GlobalSearch.KindsOf，
+ *      第 0 项是「全部」且默认选中（= 与加分类之前的行为逐条一致）。
+ *   E. 全仓库的搜索框都是 SearchField —— 正向白名单 + 反向黑名单。
+ *      正向那条才抓得住回归：谁把某个页面的字段换成 TextBox，这里立刻红。
+ */
+public static partial class SelfTest
+{
+    /// <summary>
+    /// D 组：全局面板。
+    ///
+    /// 只走 <c>ForRender</c>（构造成本低、不 Show、不 ShowDialog），
+    /// 断言的是"装好之后的默认态"，不是"点起来什么感觉"——后者交给 --render 目检。
+    /// </summary>
+    private static void TestSearchPanel()
+    {
+        Section("全局面板：统一搜索框 + 分类");
+
+        const BindingFlags F = BindingFlags.Instance | BindingFlags.NonPublic;
+        var field = typeof(UI.Windows.SearchPaletteWindow).GetField("QueryField", F);
+
+        Check("全局面板：QueryField 是统一的 SearchField",
+            field?.FieldType == typeof(SearchField), field?.FieldType.Name ?? "(没有这个字段)");
+
+        var legacy = typeof(UI.Windows.SearchPaletteWindow).GetField("QueryBox", F);
+        Check("全局面板：手拼的 QueryBox 已经删干净", legacy == null, legacy?.FieldType.Name);
+
+        if (field?.FieldType != typeof(SearchField)) return;   // 上面已报红，下面量不出来
+
+        var hits = SampleHits();
+        UI.Windows.SearchPaletteWindow? window = null;
+        try
+        {
+            window = UI.Windows.SearchPaletteWindow.ForRender(hits, "");
+        }
+        catch (Exception ex)
+        {
+            Check("全局面板：ForRender 能装出来（不 Show）", false, ex.Message);
+        }
+
+        if (window == null) return;
+
+        var search = field.GetValue(window) as SearchField;
+        var box = search?.CategoryBox;
+        int kinds = GlobalSearch.KindsOf(hits).Count;
+
+        CheckEqual("全局面板：分类数 = 数据里的种类 + 1（多出来的那条是「全部」）",
+            box?.Items.Count ?? -1, kinds + 1);
+
+        CheckEqual("全局面板：默认选中「全部」（不看分类时行为不变）",
+            search?.SelectedTag, GlobalSearch.AllKinds);
+
+        if (box != null && box.Items.Count > 0)
+            CheckEqual("全局面板：「全部」显示为译文",
+                (box.Items[0] as SearchCategory)?.Label, Loc.T("全部"));
+
+        if (box != null)
+            Check("全局面板：分类的 Tag 是中文原文（不是译文）",
+                box.Items.OfType<SearchCategory>().Skip(1).Select(c => c.Tag)
+                   .SequenceEqual(GlobalSearch.KindsOf(hits)),
+                string.Join(",", box.Items.OfType<SearchCategory>().Select(c => c.Tag)));
+
+        /* 出图路径本身不在这里 Show —— 但它必须能构造且分类装好，
+         * 否则 --render 的 search-palette.png 会是一张空气泡。 */
+        Check("全局面板：ForRender 装好后分类 ≥2（下拉才显示）", (box?.Items.Count ?? 0) >= 2);
+    }
+
+    /// <summary>
+    /// E 组：一致性守卫 —— "全软件只有一个搜索框实现"。
+    ///
+    /// E-1 正向白名单：这些字段**必须**是 <see cref="SearchField"/>。
+    ///     **新增搜索框：先把字段名登记到这里**，否则这条守卫管不到新页面。
+    /// E-2 反向黑名单：页面里不许再出现"手拼的搜索输入框"（名字带 Query/Search 的 TextBox）。
+    ///     今天唯一合法的残留是 FileDialogBarWindow.QueryBox：它是文件对话框上方的覆盖条，
+    ///     配色源是 Brush.Overlay*、尺寸也和页面不同源，统一要改主题层，属于独立需求。
+    ///
+    /// 诚实边界：只在列入名单的宿主上生效，新建页面不会自动被覆盖。
+    /// 这是可执行的最低成本，而不是"靠自觉"。
+    /// </summary>
+    private static void TestUnifiedSearchBoxes()
+    {
+        Section("一致性守卫：搜索框统一");
+
+        const BindingFlags F = BindingFlags.Instance | BindingFlags.NonPublic;
+        var hosts = new (Type Owner, string Field)[]
+        {
+            (typeof(UI.Views.KeysView), "BindingSearchBox"),
+            (typeof(UI.Views.GesturesView), "FilterSearch"),
+            (typeof(UI.Views.GesturesView), "ActionSearch"),
+            (typeof(UI.Views.HelpView), "FilterSearch"),
+            (typeof(UI.Views.HotstringView), "FilterField"),
+            (typeof(UI.Views.LayersView), "DoubleTapSearch"),
+            (typeof(UI.Views.QbarSettingsView), "FilterSearch"),
+            (typeof(UI.Views.SettingsView), "FontSearchBox"),
+            (typeof(UI.Windows.ClipboardHistoryWindow), "FilterSearch"),
+            (typeof(UI.Windows.ActionPickerWindow), "SearchBox"),
+            // v1.9.23 新增的两个宿主
+            (typeof(UI.Views.MacrosView), "ActionSearchBox"),
+            (typeof(UI.Windows.SearchPaletteWindow), "QueryField"),
+        };
+
+        var broken = new List<string>();
+        foreach (var (owner, name) in hosts)
+        {
+            var info = owner.GetField(name, F);
+            if (info?.FieldType != typeof(SearchField))
+                broken.Add($"{owner.Name}.{name} → {info?.FieldType.Name ?? "(没有这个字段)"}");
+        }
+        Check($"{hosts.Length} 处搜索框都是统一的 SearchField", broken.Count == 0,
+            string.Join(" / ", broken));
+
+        // ---- E-2 反向黑名单 ----
+        /* 允许的手拼输入框。加一条就往这里加一行，**加的时候必须回答
+         * "为什么不能直接用 SearchField"** —— 否则这条守卫会退化成"谁都放行"。
+         *
+         * · FileDialogBarWindow.QueryBox：文件对话框上方的覆盖条，配色源是 Brush.Overlay*、
+         *   尺寸也跟页面不同源，统一要改主题层，属于独立需求。
+         * · QbarExpandWindow.QueryBox：Qbar「文件搜索」浮窗（1120×720）里那一行 ——
+         *   40px 高 / 15px 字号跟随 Qbar 的密度，且与右边「刷新」按钮是一个组合；
+         *   套 SearchField（34px + 页面色）会把这一行压扁、还要改 Qbar 的外观源。
+         *   它是本次（v1.9.23）扫描出来、但**不在**设计文档 §8 E-2 清单里的新发现
+         *   （原文写的是"唯一命中 FileDialogBarWindow"），已记入待办，本轮不动。
+         */
+        var allowedRaw = new[] { "FileDialogBarWindow.QueryBox", "QbarExpandWindow.QueryBox" };
+
+        Type[] types;
+        try
+        {
+            types = typeof(SelfTest).Assembly.GetTypes();
+        }
+        catch (ReflectionTypeLoadException ex)
+        {
+            types = ex.Types.Where(t => t != null).Select(t => t!).ToArray();
+        }
+
+        var raw = new List<string>();
+        foreach (var type in types)
+        {
+            if (type.Namespace == null || !type.Namespace.StartsWith("InputPlus.UI", StringComparison.Ordinal))
+                continue;
+            /* SearchField 自己就是那个统一搜索框：它内部的 SearchInput 是 TextBox，
+             * 名字里带 Search —— 这是唯一的合法例外（它就是被统一的那一件）。 */
+            if (type == typeof(SearchField)) continue;
+
+            foreach (var info in type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public))
+            {
+                if (info.FieldType != typeof(TextBox)) continue;
+                if (info.Name.IndexOf("Query", StringComparison.Ordinal) < 0 &&
+                    info.Name.IndexOf("Search", StringComparison.Ordinal) < 0) continue;
+
+                string full = type.Name + "." + info.Name;
+                if (!allowedRaw.Contains(full)) raw.Add(full);
+            }
+        }
+
+        Check("页面里没有残留的手拼搜索框（名字带 Query/Search 的 TextBox）",
+            raw.Count == 0,
+            string.Join(" / ", raw) + "（当前允许：" + string.Join(" / ", allowedRaw) + "）");
+
+        /* 白名单自己也要收紧：允许的手拼框必须**真的还在**，
+         * 否则这条名单会变成"永远宽容"的假守卫（改名 / 删控件之后它就白名单一片）。 */
+        var missing = new List<string>();
+        foreach (string full in allowedRaw)
+        {
+            int dot = full.IndexOf('.');
+            var owner = typeof(SelfTest).Assembly.GetType("InputPlus.UI.Windows." + full.Substring(0, dot));
+            if (owner?.GetField(full.Substring(dot + 1), F)?.FieldType != typeof(TextBox))
+                missing.Add(full);
+        }
+
+        Check("白名单里的手拼搜索框都仍然存在（名单没走空）", missing.Count == 0,
+            string.Join(" / ", missing));
+    }
+}

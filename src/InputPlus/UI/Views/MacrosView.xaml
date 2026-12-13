@@ -1,6 +1,7 @@
 <UserControl x:Class="InputPlus.UI.Views.MacrosView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:InputPlus.UI.Controls"
              xmlns:loc="clr-namespace:InputPlus.UI.Markup;assembly=InputPlus.Localization"
              FontFamily="{DynamicResource Font.Ui}">
 
@@ -452,19 +453,58 @@
                                                Style="{StaticResource Text.Tertiary}" />
                                 </StackPanel>
 
-                                <!-- 执行动作 -->
+                                <!--
+                                    执行动作：分类 → 搜索 → 功能 三段漏斗，参数跟在功能后面。
+
+                                    为什么分类只留一个控件：外置 ActionCategoryBox 选的是
+                                    "功能分类"，如果 SearchField 也 SetCategories，面板上就会出现
+                                    两个控制同一件事的下拉，程序化回填时互相触发、状态永远对不齐。
+                                    所以搜索框**不装分类**（框内下拉与竖线自动收起），
+                                    它只是"在当前分类里再筛词"。
+                                -->
                                 <StackPanel x:Name="ActionEditPanel" Visibility="Collapsed">
-                                    <StackPanel Orientation="Horizontal">
-                                        <ComboBox x:Name="ActionStepBox" Width="230"
+                                    <!-- 行 1：分类（150 固定，与按键映射页同宽） + 在这一类里搜词 -->
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="150" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <ComboBox Grid.Column="0" x:Name="ActionCategoryBox"
+                                                  MaxDropDownHeight="420"
+                                                  Style="{StaticResource ComboBox.Base}"
+                                                  SelectionChanged="OnActionCategoryChanged"
+                                                  ToolTip="{loc:T '先选分类再在这一类里搜索'}" />
+
+                                        <controls:SearchField Grid.Column="1" x:Name="ActionSearchBox"
+                                                              Margin="12,0,0,0" MinHeight="34"
+                                                              Placeholder="{loc:T '搜索功能'}"
+                                                              SearchChanged="OnActionSearchChanged"
+                                                              ToolTip="{loc:T '先选分类再在这一类里搜索'}" />
+                                    </Grid>
+
+                                    <!-- 行 2：功能（只列"当前分类 ∩ 命中词"） + 参数 -->
+                                    <Grid Margin="0,8,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <ComboBox Grid.Column="0" x:Name="ActionStepBox"
+                                                  MaxDropDownHeight="420"
                                                   Style="{StaticResource ComboBox.Base}"
                                                   SelectionChanged="OnActionStepChanged" />
-                                        <TextBox x:Name="ActionArgBox" Margin="8,0,0,0" MinWidth="150"
+
+                                        <TextBox Grid.Column="1" x:Name="ActionArgBox" Width="200"
+                                                 Margin="8,0,0,0" MinWidth="150"
                                                  Style="{StaticResource TextBox.Base}" MinHeight="30"
                                                  TextChanged="OnActionArgChanged"
                                                  ToolTip="{loc:T '多数动作不需要参数；需要时填（如网址、文件夹）'}" />
-                                    </StackPanel>
+                                    </Grid>
+
                                     <TextBlock Text="{loc:T '动作失败会被外层「重试」块接手。'}"
-                                               Style="{StaticResource Text.Tertiary}" Margin="0,6,0,0" />
+                                               Style="{StaticResource Text.Tertiary}"
+                                               Margin="0,6,0,0" TextWrapping="Wrap" />
                                 </StackPanel>
 
                                 <!-- 设置变量 -->

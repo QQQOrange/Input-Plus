@@ -1,0 +1,63 @@
+%% v1.9.23 动作/功能选择统一 —— 时序图
+%% 来源：docs/design/v1.9.23-action-picker-unify.md §12.2 / §12.3
+%% 一个文件内含两段（mermaid 渲染器一次渲染一段；按需截取）
+
+%% ============ A：宏步骤编辑（回填 + 改分类 + 搜索） ============
+sequenceDiagram
+    participant U as 用户
+    participant MV as MacrosView
+    participant Cat as ActionCatalog
+    participant SF as SearchField(ActionSearchBox)
+
+    Note over MV: BindStepEditor()（_suppress = true）
+    MV->>Cat: CategoryList(host.Actions.Items)
+    Cat-->>MV: ["基础","键盘按键",…]（原文，保序）
+    MV->>MV: 填 ActionCategoryBox（Content=Loc.T, Tag=原文）
+    MV->>Cat: InCategory(items, CatOf(step.ActionId))
+    Cat-->>MV: 该分类动作
+    MV->>MV: FillActionItems(含 mustInclude=step.ActionId)
+    MV->>MV: 选中 Tag=step.ActionId
+    Note over MV: _suppress = false
+
+    U->>MV: 改分类（OnActionCategoryChanged）
+    MV->>MV: SelectedStepOrNull() 非空？
+    MV->>Cat: InCategory(items, 新分类)
+    MV->>MV: ActionStepBox = 全子集，选中第 0 项
+    MV->>MV: step.ActionId = 选中项 Tag → SaveSettings → RefreshSteps(keepSelection:true)
+
+    U->>SF: 键入关键词（SearchChanged）
+    SF-->>MV: SearchChanged（不涉及控制器的 SelectedTag）
+    MV->>Cat: InCategory(items, 当前分类).Where(Matches(_, 词))
+    MV->>MV: 重建 ActionStepBox 项（保留 step.ActionId 为选中）
+    Note over MV: 搜索**不写**配置（SelectedStepOrNull 之外无写入）
+
+    U->>MV: 改功能（OnActionStepChanged）
+    MV->>MV: step.ActionId = Tag → SaveSettings → RefreshSteps
+
+%% ============ B：Ctrl+K 全局搜索面板 ============
+sequenceDiagram
+    participant U as 用户
+    participant MW as MainWindow
+    participant SP as SearchPaletteWindow
+    participant SF as SearchField(QueryField)
+    participant GS as GlobalSearch
+
+    U->>MW: Ctrl+K / 放大镜按钮
+    MW->>GS: Build(settings, Loc.T, actions.Items)
+    GS-->>MW: List<GlobalHit>（Kind 11 种）
+    MW->>SP: Pick(owner, hits)  → ShowDialog
+    SP->>SF: SetCategories([全部]+KindsOf(hits))（期间不发事件）
+    SP->>SF: SearchText = _lastQuery（触发 SearchChanged）
+    SF-->>SP: SearchChanged
+    SP->>GS: Query(_all, SearchText, SelectedTag)
+    GS-->>SP: 该分类内的前 40 条
+    SP->>SP: ResultList.ItemsSource = _view；SelectedIndex=0
+
+    U->>SF: 换分类（CategoryBox.SelectionChanged）
+    SF-->>SP: CategoryChanged + SearchChanged（文字不动）
+    SP->>GS: Query(_all, 同一 SearchText, 新 kind)
+    GS-->>SP: 重排结果（不清空）
+
+    U->>SP: ↑↓ / Enter
+    SP->>SP: Move()/Accept() → Selected = hit → Close
+    MW->>MW: 按 hit.Page 跳页；AliasTrigger 记忆待选中

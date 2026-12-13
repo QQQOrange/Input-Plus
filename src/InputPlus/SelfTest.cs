@@ -840,6 +840,14 @@ public static partial class SelfTest
         T(nameof(TestMacroInsertGroups), TestMacroInsertGroups);
         T(nameof(TestHelpCoversAllLayers), TestHelpCoversAllLayers);
 
+        Section("动作分类与全局搜索分类（v1.9.23）");
+        /* 「先分类、后搜索」两处界面共用的纯函数 + 两个面板的组成 + 搜索框一致性守卫。 */
+        T(nameof(TestActionCategoryPure), TestActionCategoryPure);
+        T(nameof(TestGlobalSearchKind), TestGlobalSearchKind);
+        T(nameof(TestMacroActionPanel), TestMacroActionPanel);
+        T(nameof(TestSearchPanel), TestSearchPanel);
+        T(nameof(TestUnifiedSearchBoxes), TestUnifiedSearchBoxes);
+
         Section("宏绑定与 keepKey");
         T(nameof(TestMacroBindableInKeysView), TestMacroBindableInKeysView);
         T(nameof(TestKeepKeyTapAction), TestKeepKeyTapAction);
