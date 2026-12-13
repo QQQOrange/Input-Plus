@@ -84,15 +84,15 @@ public static partial class SelfTest
         Check("快速上手：传 999 条上限也还是 8",
             QuickKeyHints.Pick(layer1.Keys, catalog.Get, "Caps", 999).Count <= QuickKeyHints.MaxCount);
 
-        /* 默认方案（没改过任何键）下排在第一位的是 Caps+Tab（Tab 计算 / 热字串）——
-         * 2026-12-13 起 caps_q 不再是 Qbar 而是「打开设置」，QuickKeyHints.ActionPriority
-         * 里 openSettings 排在"其余常用"那一档，于是"招牌：计算 / 热字串"这条顶上来。
+        /* 默认方案（没改过任何键）下排在第一位的是 Caps+Win（附加菜单）——
+         * 2026-12-13 起基础层 Caps+Win 绑「附加菜单」，QuickKeyHints.ActionPriority
+         * 把它排在"招牌"最前面，于是第一格就是它。
          * 这里钉的是"第一格必须来自动作目录里某条真动作"，不是某个写死的名字。 */
         var plain = QuickKeyHints.Pick(
             DefaultSettings.Create().LayerKeys(1), catalog.Get, "Caps", QuickKeyHints.MaxCount,
             usage: null, defaults: DefaultSettings.CapsloxScheme());
-        CheckEqual("快速上手：默认配置第一格是 Tab 计算 / 热字串",
-            plain.FirstOrDefault()?.Title, catalog.Get("tabScript")?.Title ?? "");
+        CheckEqual("快速上手：默认配置第一格是附加菜单",
+            plain.FirstOrDefault()?.Title, catalog.Get("attachMenu")?.Title ?? "");
         Check("快速上手：不把触发键本身当成组合",
             plain.All(h => h.Key != "CapsLock"), string.Join(",", plain.Select(h => h.Key)));
 

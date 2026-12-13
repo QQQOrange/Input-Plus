@@ -29,7 +29,7 @@
                     </Border>
                     <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                         <TextBlock Text="{loc:T 'Qbar：一个输入框搞定搜索、启动、计算'}" Style="{StaticResource Text.H3}" />
-                        <TextBlock Text="{loc:T '按 Caps+Q 打开。输入 bd 关键词 搜索、输入程序名回车启动、输入 =1+2*3 直接算。'}"
+                        <TextBlock Text="{loc:T '点「现在试一下」就能开。输入 bd 关键词 搜索、输入程序名回车启动、输入 =1+2*3 直接算。'}"
                                    Style="{StaticResource Text.Tertiary}" Margin="0,3,0,0" />
                     </StackPanel>
                 </StackPanel>

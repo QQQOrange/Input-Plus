@@ -67,6 +67,15 @@ public static class QuickKeyHints
     /// </summary>
     private static readonly string[] ActionPriority =
     {
+        /* 招牌第一位：附加菜单（出厂 Caps+Win，2026-12-13 用户指定）。
+         *
+         * 为什么排在最前：它是唯一"一按就把全部功能摆在眼前"的入口，出厂就有键，
+         * 新用户第一次打开「快速上手」时，最该先看到的就是它。
+         *
+         * 下面那串 qbar / search 出厂表里已经没有绑定了（Caps+Q 改成「打开设置」），
+         * 默认配置下一条都命不中；但用户把 Q 换回 Qbar（qbar:go 之类）时，
+         * 它仍然该排在招牌位，所以整串留着不动。 */
+        "attachMenu",
         // 招牌：面板与搜索
         "qbar", "qbar:", "search:", "qcmdsearch:", "dict.lookup", "qdict.lookup", "qfilter:", "fsearch:",
         // 招牌：计算 / 热字串（Caps+Tab）
