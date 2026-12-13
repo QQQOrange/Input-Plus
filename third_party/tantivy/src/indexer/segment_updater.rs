@@ -45,7 +45,17 @@ pub(crate) fn save_metas(metas: &IndexMeta, directory: &dyn Directory) -> crate:
         std::io::Error::other(msg.unwrap_or_else(|| "Undefined".to_string()))
     )));
     directory.sync_directory()?;
-    directory.atomic_write(&META_FILEPATH, &buffer[..])?;
+    /* vendored patch (Input-Plus): name the failing step. `atomic_write` already
+     * appends the target path and the attempt count, but saying "meta.json" here
+     * makes the commit path unmistakable in the host's error text — the other
+     * `atomic_write` caller (`.managed.json`, once per segment file) is the one
+     * that kills the indexing worker. */
+    directory.atomic_write(&META_FILEPATH, &buffer[..]).map_err(|io_error| {
+        std::io::Error::new(
+            io_error.kind(),
+            format!("commit 期重写 meta.json 失败：{io_error}"),
+        )
+    })?;
     debug!("Saved metas {:?}", serde_json::to_string_pretty(&metas));
     Ok(())
 }

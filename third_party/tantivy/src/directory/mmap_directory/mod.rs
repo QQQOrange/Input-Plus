@@ -6,7 +6,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Write};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, Weak};
+use std::time::Duration;
 
 use common::StableDeref;
 use file_watcher::FileWatcher;
@@ -358,23 +360,131 @@ impl Deref for MmapArc {
 }
 unsafe impl StableDeref for MmapArc {}
 
-/// Writes a file in an atomic manner.
+// ─────────────── vendored patch (Input-Plus): bounded retry on atomic write ───────────────
+//
+// Why: on Windows, *replacing* a file that another process currently holds open
+// returns `ERROR_ACCESS_DENIED` (os error 5) — or `ERROR_SHARING_VIOLATION`
+// (os error 32) — from the final `rename` of the temp-file-and-rename dance.
+// Antivirus real-time scanners, the index service, backup/sync agents all open
+// freshly written files; the collision is **transient** and clears up within
+// tens to hundreds of milliseconds.
+//
+// The retry covers both call sites that matter, because they both funnel through
+// this function:
+//   * `.managed.json`, rewritten once per segment file opened for write
+//     (~1,140 times per full rebuild), and
+//   * `meta.json`, rewritten by every commit (`save_metas`).
+//
+// Without the retry a single collision bubbles up as an `io::Error` from
+// `open_write`, the indexing worker returns it, its `IndexWriterBomb` is dropped
+// without being defused, and the whole `IndexWriter` is dead: the host then has
+// to close the index, reopen it and replay the pending batch (measured on this
+// project's machine: 17 / 23 / 21 times per full rebuild, each replaying tens to
+// hundreds of documents — pure waste).
+//
+// Deliberately narrow:
+//   * only `PermissionDenied` / os error 5 / os error 32 are retried. Any other
+//     error (disk full, read-only path, missing directory) is returned at once —
+//     retrying those would only make the caller wait for nothing;
+//   * bounded: ATOMIC_WRITE_ATTEMPTS tries, ~1.9 s of total backoff. If all of
+//     them fail, the last error is returned unchanged, so the host's existing
+//     heal path still sees exactly what it saw before;
+//   * each attempt rebuilds the temp file handle from scratch (the previous one
+//     was consumed by `persist`).
+const ATOMIC_WRITE_ATTEMPTS: usize = 8;
+
+/// Sleep before attempt N+1, i.e. between the 8 attempts (sum ≈ 1.9 s).
+const ATOMIC_WRITE_BACKOFF_MS: [u64; ATOMIC_WRITE_ATTEMPTS - 1] =
+    [15, 30, 60, 120, 240, 480, 960];
+
+/// Total number of successful retries since the process started (diagnostics).
+static ATOMIC_WRITE_RETRIES: AtomicU64 = AtomicU64::new(0);
+
+/// How many retry lines we already printed; caps the stderr noise at
+/// `ATOMIC_WRITE_RETRY_LOG_MAX_LINES` lines per process.
+static ATOMIC_WRITE_RETRY_LOG_LINES: AtomicU64 = AtomicU64::new(0);
+
+const ATOMIC_WRITE_RETRY_LOG_MAX_LINES: u64 = 50;
+
+/// True for the transient "somebody else has this file open" family of errors.
+fn is_transient_write_conflict(err: &io::Error) -> bool {
+    matches!(err.kind(), io::ErrorKind::PermissionDenied)
+        || matches!(err.raw_os_error(), Some(5) | Some(32))
+}
+
+/// One attempt: write `content` to a temp file next to `path`, then rename over it.
+///
+/// The temp file is created in the same directory as the target (not in the
+/// canonical temp dir) because the two may live on different filesystems, in
+/// which case the rename would not be atomic — see the upstream comment.
+fn atomic_write_attempt(parent_path: &Path, path: &Path, content: &[u8]) -> io::Result<()> {
+    let mut tempfile = tempfile::Builder::new().tempfile_in(parent_path)?;
+    tempfile.write_all(content)?;
+    tempfile.flush()?;
+    tempfile.as_file_mut().sync_data()?;
+    tempfile
+        .into_temp_path()
+        .persist(path)
+        .map_err(|persist_error| persist_error.error)?;
+    Ok(())
+}
+
+/// Records a retry that eventually succeeded and prints one line about it.
+///
+/// The line goes to stderr on purpose: the CLI entry points redirect stderr to a
+/// file, which is how a rebuild is verified, while the GUI simply never shows it.
+fn note_atomic_write_retry(try_number: usize, path: &Path) {
+    let total = ATOMIC_WRITE_RETRIES.fetch_add(1, Ordering::Relaxed) + 1;
+    let printed = ATOMIC_WRITE_RETRY_LOG_LINES.fetch_add(1, Ordering::Relaxed);
+    if printed >= ATOMIC_WRITE_RETRY_LOG_MAX_LINES {
+        return;
+    }
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    eprintln!("ipidx: 原子写重试成功 · 第 {try_number} 次 · {name}（累计 {total} 次）");
+}
+
+/// Writes a file in an atomic manner, retrying transient "file is busy" errors.
 pub(crate) fn atomic_write(path: &Path, content: &[u8]) -> io::Result<()> {
-    // We create the temporary file in the same directory as the target file.
-    // Indeed the canonical temp directory and the target file might sit in different
-    // filesystem, in which case the atomic write may actually not work.
     let parent_path = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "Path {:?} does not have parent directory.",
         )
     })?;
-    let mut tempfile = tempfile::Builder::new().tempfile_in(parent_path)?;
-    tempfile.write_all(content)?;
-    tempfile.flush()?;
-    tempfile.as_file_mut().sync_data()?;
-    tempfile.into_temp_path().persist(path)?;
-    Ok(())
+    let mut attempt = 0usize;
+    loop {
+        match atomic_write_attempt(parent_path, path, content) {
+            Ok(()) => {
+                if attempt > 0 {
+                    note_atomic_write_retry(attempt + 1, path);
+                }
+                return Ok(());
+            }
+            Err(err) => {
+                let out_of_attempts = attempt + 1 >= ATOMIC_WRITE_ATTEMPTS;
+                if out_of_attempts || !is_transient_write_conflict(&err) {
+                    /* Name the file that actually failed: the caller
+                     * (`ManagedDirectory::open_write`) wraps this error with the
+                     * path of the segment file it was *about* to open, which used
+                     * to make `.managed.json` failures look like "cannot open
+                     * xxx.pos". */
+                    let step = if out_of_attempts {
+                        format!(
+                            "原子写 {path:?} 重试 {ATOMIC_WRITE_ATTEMPTS} 次后仍失败"
+                        )
+                    } else {
+                        format!("原子写 {path:?} 失败")
+                    };
+                    return Err(io::Error::new(err.kind(), format!("{step}：{err}")));
+                }
+                std::thread::sleep(Duration::from_millis(ATOMIC_WRITE_BACKOFF_MS[attempt]));
+                attempt += 1;
+            }
+        }
+    }
 }
 
 impl Directory for MmapDirectory {

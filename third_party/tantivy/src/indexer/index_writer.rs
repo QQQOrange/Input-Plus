@@ -448,13 +448,22 @@ impl<D: Document> IndexWriter<D> {
                         return Ok(());
                     }
 
-                    index_documents(
+                    /* vendored patch (Input-Plus): `?` would return the error and end
+                     * the thread, and `impl Drop` would then throw it away. Record it
+                     * first so the caller can report the real cause instead of the
+                     * downstream "An index writer was killed." symptom. Semantics are
+                     * otherwise unchanged: the thread still terminates with `Err`. */
+                    let indexed = index_documents(
                         mem_budget,
                         index.new_segment(),
                         &mut document_iterator,
                         &segment_updater,
                         delete_cursor.clone(),
-                    )?;
+                    );
+                    if let Err(err) = indexed {
+                        super::note_index_worker_error(super::describe_index_worker_error(&err));
+                        return Err(err);
+                    }
                 }
             })?;
         self.worker_id += 1;
@@ -823,7 +832,20 @@ impl<D: Document> Drop for IndexWriter<D> {
         self.segment_updater.kill();
         self.drop_sender();
         for work in self.workers_join_handle.drain(..) {
-            let _ = work.join();
+            /* vendored patch (Input-Plus): upstream is `let _ = work.join();`, which
+             * discards exactly the error that killed the worker. Both layers matter:
+             * the outer `Err` is a panicking worker, the inner `Err` is the
+             * `TantivyError` the closure returned. Recording is side-effect free, so
+             * `Drop` keeps behaving (and never panicking) like upstream. */
+            match work.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    super::note_index_worker_error(super::describe_index_worker_error(&err));
+                }
+                Err(payload) => {
+                    super::note_index_worker_error(super::describe_worker_panic(payload.as_ref()));
+                }
+            }
         }
     }
 }

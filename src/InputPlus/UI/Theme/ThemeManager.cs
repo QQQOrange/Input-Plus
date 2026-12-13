@@ -24,7 +24,25 @@ public static class ThemeManager
     /// 生产路径上它永远是 null，这一行等价于原来的两段式。
     /// </summary>
     public static bool IsDarkNow =>
-        DarkForTest ?? (Current == Mode.Dark || (Current == Mode.System && IsDarkSystem));
+        DarkForTest ?? ResolveDark(Current, IsDarkSystem);
+
+    /// <summary>
+    /// 三值模式 × "系统此刻是不是暗的" → 现在该不该按深色画。**纯函数**。
+    ///
+    /// 为什么要单独抽出来：真机自检**没法**构造「跟随系统 + 系统暗色」这个组合
+    /// （那要改用户注册表），于是这个组合长期是测试盲区 ——
+    /// `AppDialog.IsDark()` 写成 <c>Current == Mode.Dark</c> 一直没人发现，
+    /// 直到 2026-12-13 逐处核对才抓出来（全项目六十多个对话框的标题栏按钮
+    /// 在「跟随系统 + 暗色」下几乎看不见）。抽成纯函数之后，
+    /// 这条规则可以被自检用真值表钉死，不再依赖"某人记得"。
+    /// </summary>
+    internal static bool ResolveDark(Mode mode, bool systemDark) => mode switch
+    {
+        Mode.Dark => true,
+        Mode.Light => false,
+        // Mode.System（以及将来可能加的模式）：由系统实际外观决定
+        _ => systemDark,
+    };
 
     /// <summary>
     /// **仅供自检**：临时把"现在是不是深色"钉成 true / false；null = 关掉注入、回到真实判据。

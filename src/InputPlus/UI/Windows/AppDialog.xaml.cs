@@ -266,8 +266,20 @@ public partial class AppDialog : Window
     private static Style? TryStyle(string key)
         => Application.Current?.TryFindResource(key) as Style;
 
+    /// <summary>
+    /// 现在该不该按深色画这个对话框。
+    ///
+    /// ★ 2026-12-13：这行以前是 <c>Current == Mode.Dark</c>，把
+    /// 「跟随系统 + 系统暗色」判成白天 —— 而 <see cref="ThemeManager.IsDarkNow"/> 的
+    /// 文档里已经明写"任何该不该按深色画的地方都必须问这一行，不许直接写
+    /// Current == Mode.Dark"。这里是漏改的那一处。
+    ///
+    /// 影响面：`WindowChrome.Apply(dlg, IsDark(), …)` 决定标题栏与那几颗窗口按钮的
+    /// 前景色。判错方向时，**暗色系统上整个对话框的标题栏按钮几乎看不见**
+    /// （浅色字画在浅色标题栏上），而全项目有六十多个地方弹 AppDialog。
+    /// </summary>
     private static bool IsDark()
-        => ThemeManager.Current == ThemeManager.Mode.Dark;
+        => ThemeManager.IsDarkNow;
 
     /// <summary>把"任意元素"解析成可当 Owner 的窗口。</summary>
     private static Window? ResolveOwner(DependencyObject? owner) => owner switch

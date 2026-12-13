@@ -2066,6 +2066,25 @@ public partial class QbarSettingsView : UserControl
         ApplyIndexRebuildBar();
         IndexInfo.Text = Loc.T("索引目录：") + QbarIndex.IndexDir;
 
+        /* ★ 2026-12-13：这一轮写入的**结论**（自愈 vs 真的亏了），来源是纯函数
+         * `QbarIndex.DescribeWriteFault`（`--selftest` 与命令行报告用的是同一条）。
+         *
+         * 为什么这一页必须跟着改：以前这一页只看 `Ready` —— 就绪就画绿点、
+         * 写"可用"，一个字都不提"这一轮中途坏过 26 次"（`Problem` 会被后来成功的
+         * 提交清空，`WriteFaultNote` 从来没被这一页读过）。于是同一个进程里：
+         * 命令行说"写入异常 … 失败"，设置页说"可用"，两句都对用户说了一遍，
+         * 而他不知道该信哪个。
+         *
+         * 更要紧的是反方向：真的丢条时（`DroppedDocs > 0`）也可能"就绪"，
+         * 这一页照样画绿点 —— 2026-12-11 那次 58% 文档静默丢失，用户就是这么
+         * 一直以为没事的。所以这里分开两件事：
+         *   · 自愈且没丢条 → 只念自愈，**页面上不出现"失败"字样**；
+         *   · 真的丢条 / 没建成 → 红点 + 结论行**排在最前面**，绝不因为这次改动被藏起来。 */
+        bool realLoss = QbarIndex.WriteFaultIsRealLoss(QbarIndex.DroppedDocs, QbarIndex.CurrentPhase);
+        string verdict = QbarIndex.DescribeWriteFault(
+            QbarIndex.DroppedDocs, QbarIndex.ReplayedBackDocs, QbarIndex.HealCount,
+            QbarIndex.CurrentPhase, QbarIndex.WriteFaultNote, QbarIndex.LastHealText);
+
         if (!TantivyApi.IsAvailable)
         {
             IndexState.Text = Loc.T("索引原生库没能加载");
@@ -2091,21 +2110,37 @@ public partial class QbarSettingsView : UserControl
             IndexDetail.Text = QbarIndex.StatusText
                                + (QbarIndex.Problem.Length > 0 ? "\n" + QbarIndex.Problem : "")
                                + progress
-                               + "\n" + Loc.T("第一次建索引要扫一遍常用目录，几十万文件通常一两分钟；建好之后增量在后台维护，不用再等。");
+                               + "\n" + Loc.T("第一次建索引要扫一遍常用目录，几十万文件通常一两分钟；建好之后增量在后台维护，不用再等。")
+                               + AppendVerdictText(verdict);
+            IndexDetail.ToolTip = QbarIndex.WriteFaultNote.Length > 0 ? QbarIndex.WriteFaultNote : null;
             IndexDot.Fill = (Brush)FindResource("Brush.Warning");
             SetStartButton(Loc.T("正在建立…"), false);
             return;
         }
 
         IndexState.Text = Loc.T("可用");
-        IndexDetail.Text = Loc.F("{0} 个文件 · {1} 个文件夹 · {2} MB · 建索引于 {3}",
+        string stateLine = Loc.F("{0} 个文件 · {1} 个文件夹 · {2} MB · 建索引于 {3}",
                 QbarIndex.FileCount, QbarIndex.DirCount,
                 (QbarIndex.IndexBytes / 1024.0 / 1024.0).ToString("0.0"),
                 QbarIndex.BuiltAt.ToString("yyyy-MM-dd HH:mm:ss"))
             + "\n" + Loc.T("实时监视：") + QbarIndex.WatcherStatus;
-        IndexDot.Fill = (Brush)FindResource("Brush.Success");
+        /* 真的亏了就把结论**顶到第一行**：这一页是用户唯一会主动来看的地方，
+         * 埋在计数和"实时监视"后面等于没说。自愈过的轮次排在后面 —— 它是背景信息。 */
+        IndexDetail.Text = realLoss ? verdict + "\n" + stateLine : stateLine + AppendVerdictText(verdict);
+        IndexDetail.ToolTip = realLoss && QbarIndex.WriteFaultNote.Length > 0 ? QbarIndex.WriteFaultNote : null;
+        IndexDot.Fill = (Brush)FindResource(realLoss ? "Brush.Danger" : "Brush.Success");
         SetStartButton(Loc.T("重建索引"), true);
     }
+
+    /// <summary>
+    /// 把 `DescribeWriteFault` 的结论接到一段文案后面（空串就什么都不加）。
+    ///
+    /// 它本身是中文（和 <see cref="QbarIndex.Problem"/> 一样是**数据**不是文案），
+    /// 所以不走 `Loc.T` —— 失败原话、路径、条数这些内容本来就不该被翻译；
+    /// 英文界面里它跟在译文后面，读者看到的是"一句英文 + 一段原始现场"。
+    /// </summary>
+    private static string AppendVerdictText(string verdict)
+        => verdict.Length == 0 ? "" : "\n" + verdict;
 
     /// <summary>
     /// 「重建索引」的进度条 + 状态行。
@@ -2161,6 +2196,16 @@ public partial class QbarSettingsView : UserControl
          * （例如撞了配额）才是这里唯一能说的地方。 */
         if (QbarIndex.Ready && QbarIndex.Problem.Length > 0)
             lines.Add(QbarIndex.Problem);
+        /* ★ 2026-12-13：这一轮**真的亏了**（丢过条 / 状态不可搜）时，结论也要留在这条
+         * 状态行上 —— toast 几秒就没了，用户回头看到的应该还是同一句实话。
+         * 自愈且没丢条的轮次**不**放这儿：那是背景信息，不是"你现在要做点什么"。 */
+        if (QbarIndex.Ready && QbarIndex.WriteFaultIsRealLoss(QbarIndex.DroppedDocs, QbarIndex.CurrentPhase))
+        {
+            string verdict = QbarIndex.DescribeWriteFault(
+                QbarIndex.DroppedDocs, QbarIndex.ReplayedBackDocs, QbarIndex.HealCount,
+                QbarIndex.CurrentPhase, QbarIndex.WriteFaultNote, QbarIndex.LastHealText);
+            if (verdict.Length > 0) lines.Add(verdict);
+        }
 
         IndexRebuildStatus.Text = string.Join("\n", lines);
         IndexRebuildStatus.Visibility = lines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -2210,7 +2255,14 @@ public partial class QbarSettingsView : UserControl
 
         return Loc.F("索引可用：{0} 个文件 / {1} 个目录 · 建索引于 {2}",
             QbarIndex.FileCount.ToString("N0"), QbarIndex.DirCount.ToString("N0"),
-            QbarIndex.BuiltAt.ToString("yyyy-MM-dd HH:mm:ss"));
+            QbarIndex.BuiltAt.ToString("yyyy-MM-dd HH:mm:ss"))
+            /* ★ 2026-12-13：`就绪` 不等于 `这一轮没亏`。丢过条时回执不能只说"可用" ——
+             * 用户点「刷新状态」得到的下一句话就是他对这次索引质量的认知。
+             * 自愈过的轮次不追加（回执再长就没人读了，那件事在卡片正文里）。 */
+            + (QbarIndex.WriteFaultIsRealLoss(QbarIndex.DroppedDocs, QbarIndex.CurrentPhase)
+                ? " · " + QbarIndex.DescribeWriteFault(QbarIndex.DroppedDocs, QbarIndex.ReplayedBackDocs,
+                    QbarIndex.HealCount, QbarIndex.CurrentPhase, QbarIndex.WriteFaultNote, QbarIndex.LastHealText)
+                : "");
     }
 
     // ─────────────────────────── 正文索引 ───────────────────────────

@@ -39,6 +39,10 @@ use tantivy::schema::{
 use tantivy::tokenizer::{LowerCaser, NgramTokenizer, RemoveLongFilter, TextAnalyzer};
 use tantivy::indexer::{IndexWriterOptions, LogMergePolicy, NoMergePolicy};
 use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term, Order};
+/* vendored tantivy 的补丁出口：索引 worker 线程被杀时的**真实死因**。
+ * 上游 `impl Drop for IndexWriter` 是 `let _ = work.join();`，把这个错误丢掉了，
+ * 于是调用方只能看到症状「An index writer was killed.」。详见 third_party/tantivy/VENDOR.md。 */
+use tantivy::take_last_index_worker_error;
 
 /// 落盘 schema 版本。字段布局 / 索引进阶一变就加一，老索引会被整体重建（`state.json` 里也记一份）。
 ///
@@ -242,6 +246,26 @@ fn take_last_error() -> String {
     match LAST_ERROR.lock() {
         Ok(mut g) => g.take().unwrap_or_default(),
         Err(_) => String::new(),
+    }
+}
+
+/// 把「索引线程底层原因」拼到一条失败消息后面。
+///
+/// 为什么需要它：tantivy 的 `add_document` 在 worker 线程已经死掉时只会返回
+/// `An error occurred in a thread: 'An index writer was killed.'` —— 那只是症状。
+/// 真正的 io 错误（Windows 上通常带「拒绝访问。」「另一个程序正在使用此文件。」）
+/// 被 `Drop for IndexWriter` 里的 `let _ = work.join();` 丢掉了。vendored 副本里
+/// 加了一个记录点把它留下，这里负责接进现有的 `last_error` 通道。
+///
+/// **只在失败路径调用**：`take_last_index_worker_error` 是「取走」语义，
+/// 在成功路径上调用会把下一条真需要它的错误吃掉。
+///
+/// 拼出来长这样（与 `QbarIndex` 的日志格式一致）：
+/// `写入文档失败：{e}（索引线程底层原因：{detail}）`
+fn with_worker_cause(msg: String) -> String {
+    match take_last_index_worker_error() {
+        Some(detail) => format!("{msg}（索引线程底层原因：{detail}）"),
+        None => msg,
     }
 }
 
@@ -1366,7 +1390,10 @@ fn add_docs_common(docs: &[DocIn]) -> i64 {
             continue;
         }
         if let Err(e) = write_doc(engine, d) {
-            set_last_error(format!("写入文档失败：{e}"));
+            /* 失败路径才取死因：这里 `write_doc` 只回传 `e.to_string()`，
+             * 底层原因由本层统一拼上去（`write_doc` 内部那份 `set_last_error`
+             * 会被这一行立刻覆盖，所以取走动作必须只发生在这里）。 */
+            set_last_error(with_worker_cause(format!("写入文档失败：{e}")));
             return -5;
         }
         n += 1;
@@ -1436,7 +1463,9 @@ pub unsafe extern "C" fn ipidx_commit() -> i32 {
         // 已经被取走，重试只会"成功提交一个空索引"——那比报错更坏。重试的责任在
         // 还持有原始文档的调用方（C# 的 QbarIndex.Flush 会把这一批重新 add 一遍）。
         if let Err(e) = engine.writer.commit() {
-            set_last_error(format!("commit 失败：{e}"));
+            /* commit 失败也可能是同一个 worker Err 通过 `prepare_commit` 的
+             * `indexing_worker_result?` 冒上来的，所以死因一样要拼。 */
+            set_last_error(with_worker_cause(format!("commit 失败：{e}")));
             return -3;
         }
         if let Err(e) = engine.reader.reload() {
@@ -2180,8 +2209,13 @@ fn write_content_doc(engine: &mut ContentEngine, d: &ContentDocIn) -> Result<(),
      * 是两种状态 —— 前者不会每轮重建又被抽一遍。 */
     doc.add_text(f.body, &d.c);
     if let Err(e) = engine.writer.add_document(doc) {
-        set_last_error(format!("写入正文文档失败：{e}"));
-        return Err(e.to_string());
+        /* 正文索引是独立的 writer，但走的是同一条「worker 被杀」链路，
+         * 所以同样要把底层原因拼上。返回带前缀的消息（而不是裸 `e`）：
+         * 调用方 `ipidx_content_add_docs` 会拿它直接 `set_last_error`，
+         * 裸 `e` 会让日志里丢掉「写入正文文档失败」这个上下文。 */
+        let msg = with_worker_cause(format!("写入正文文档失败：{e}"));
+        set_last_error(msg.clone());
+        return Err(msg);
     }
     engine.docs_added += 1;
     Ok(())
@@ -2400,7 +2434,7 @@ pub unsafe extern "C" fn ipidx_content_commit() -> i32 {
     guard("ipidx_content_commit", || {
         let r = with_content_engine("提交正文", |engine| {
             if let Err(e) = engine.writer.commit() {
-                set_last_error(format!("提交正文索引失败：{e}"));
+                set_last_error(with_worker_cause(format!("提交正文索引失败：{e}")));
                 return Err(-1);
             }
             if let Err(e) = engine.reader.reload() {
@@ -2426,7 +2460,7 @@ pub unsafe extern "C" fn ipidx_content_clear() -> i32 {
                 return Err(-1);
             }
             if let Err(e) = engine.writer.commit() {
-                set_last_error(format!("清空后提交失败：{e}"));
+                set_last_error(with_worker_cause(format!("清空后提交失败：{e}")));
                 return Err(-2);
             }
             if let Err(e) = engine.reader.reload() {

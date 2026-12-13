@@ -578,6 +578,20 @@ public static partial class SelfTest
         UI.Theme.ThemeManager.Apply(UI.Theme.ThemeManager.Mode.System);
         Check("跟随系统模式下启动了监听", UI.Theme.ThemeManager.IsWatching);
 
+        /* ★ 2026-12-13：明暗解析的真值表。
+         *
+         * 为什么非要单列四条：`AppDialog.IsDark()` 里写的是 `Current == Mode.Dark`，
+         * 把「跟随系统 + 系统暗色」判成白天 —— 全项目六十多个对话框都从这里取
+         * 标题栏按钮的前景色，判错方向就是浅色字画在浅色标题栏上、几乎看不见。
+         * 这个组合以前**测不到**（真机自检不能改注册表去构造它），所以盲了好几个版本。
+         * 现在解析逻辑抽成了纯函数，可以不带注册表直接钉。 */
+        Check("解析：固定深色一律深", UI.Theme.ThemeManager.ResolveDark(UI.Theme.ThemeManager.Mode.Dark, false));
+        Check("解析：固定浅色一律浅", !UI.Theme.ThemeManager.ResolveDark(UI.Theme.ThemeManager.Mode.Light, true));
+        Check("解析：跟随系统 + 系统暗色 = 深",
+            UI.Theme.ThemeManager.ResolveDark(UI.Theme.ThemeManager.Mode.System, true));
+        Check("解析：跟随系统 + 系统浅色 = 浅",
+            !UI.Theme.ThemeManager.ResolveDark(UI.Theme.ThemeManager.Mode.System, false));
+
         // 切到固定主题应当停止监听（省掉没必要的轮询）
         UI.Theme.ThemeManager.Apply(UI.Theme.ThemeManager.Mode.Dark);
         Check("固定深色时停止监听", !UI.Theme.ThemeManager.IsWatching);

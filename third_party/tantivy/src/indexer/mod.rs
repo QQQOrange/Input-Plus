@@ -29,6 +29,8 @@ pub(crate) mod segment_writer;
 pub(crate) mod single_segment_index_writer;
 mod stamper;
 
+use std::sync::Mutex;
+
 use crossbeam_channel as channel;
 use smallvec::SmallVec;
 
@@ -46,6 +48,87 @@ pub use self::single_segment_index_writer::SingleSegmentIndexWriter;
 
 /// Alias for the default merge policy, which is the `LogMergePolicy`.
 pub type DefaultMergePolicy = LogMergePolicy;
+
+// ─────────────────── vendored patch (Input-Plus): worker death cause ───────────────────
+//
+// Upstream throws away the only piece of information that explains *why* an
+// indexing worker died: `impl Drop for IndexWriter` does `let _ = work.join();`,
+// so both the `Err(TantivyError)` returned by the worker closure and a panicking
+// worker are silently discarded. All the caller ever sees afterwards is the
+// downstream symptom produced by `send_add_documents_batch`:
+//
+//     An error occurred in a thread: 'An index writer was killed.'
+//
+// which is emitted because `IndexWriterBomb` was dropped without `defuse()`
+// (it is only defused on the clean "no more documents" exit path). The real
+// cause is typically an `io::Error` on a segment file, and on Windows the
+// difference between "access denied" (os error 5) and "file in use" (os error
+// 32) is exactly what one needs in order to tell an antivirus scanner apart
+// from a self-inflicted handle leak.
+//
+// The slot is process-global on purpose: `IndexWriter<Killed>` is a dead object
+// whose only remaining use is `Drop`, and the value must survive across the
+// close/reopen cycle the host does to recover from the failure.
+//
+// Semantics, deliberately minimal:
+//   * only the **first** cause is kept (see `note_index_worker_error`);
+//   * reading it clears it (`take_last_index_worker_error`);
+//   * `None` when nothing went wrong — no log output, no return value changes.
+static LAST_INDEX_WORKER_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// Records the cause that terminated an indexing worker thread.
+///
+/// The **first** cause wins and later ones are dropped. Rationale: once a
+/// worker is dead every subsequent `add_document` fails immediately with the
+/// same generic "killed" symptom, so last-wins would overwrite the root cause
+/// with a pile of its own symptoms.
+///
+/// A poisoned mutex is not a reason to panic inside `Drop`: the payload is
+/// recovered with `PoisonError::into_inner`.
+pub(crate) fn note_index_worker_error(detail: impl Into<String>) {
+    let detail = detail.into();
+    let mut slot = match LAST_INDEX_WORKER_ERROR.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if slot.is_none() {
+        *slot = Some(detail);
+    }
+}
+
+/// Returns (and clears) the error that killed an indexing worker thread.
+///
+/// `None` means "no worker failure recorded since the last call", which is the
+/// state under which behaviour is bit-for-bit identical to upstream.
+pub fn take_last_index_worker_error() -> Option<String> {
+    let mut slot = match LAST_INDEX_WORKER_ERROR.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    slot.take()
+}
+
+/// Renders a [`TantivyError`] with enough detail to identify the OS-level cause.
+///
+/// `Display` alone is not enough: for [`TantivyError::IoError`] it prints only
+/// the `io::Error` message (e.g. `拒绝访问。`) and loses both the `ErrorKind` and
+/// the raw OS error code, and for wrapped variants it loses the `source()`
+/// chain. Keeping the `Debug` rendering costs one extra line in an error
+/// message and preserves all of it.
+pub(crate) fn describe_index_worker_error(err: &crate::TantivyError) -> String {
+    format!("{err} [{err:?}]")
+}
+
+/// Renders the payload of a panicking worker thread as readable text.
+pub(crate) fn describe_worker_panic(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&'static str>() {
+        format!("indexing worker thread panicked: {text}")
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        format!("indexing worker thread panicked: {text}")
+    } else {
+        "indexing worker thread panicked with a non-string payload".to_string()
+    }
+}
 
 // Batch of documents.
 // Most of the time, users will send operation one-by-one, but it can be useful to

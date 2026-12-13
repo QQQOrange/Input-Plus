@@ -211,15 +211,10 @@ internal static class QbarSearchCli
         if (QbarIndex.Problem.Length > 0) sb.AppendLine("问题: " + QbarIndex.Problem);
         if (QbarIndex.RecoveryNote.Length > 0) sb.AppendLine("问题: " + QbarIndex.RecoveryNote);
         /* ★ QA ③（2026-12-12）：降级报告也带丢条与补回。这两个都是 `Interlocked` 读，
-         * 原生层卡死时照样读得到 —— 它们恰恰是"这一轮到底缺没缺"最要紧的两个数。 */
-        if (QbarIndex.DroppedDocs > 0 || QbarIndex.WriteFaultNote.Length > 0 || QbarIndex.ReplayedBackDocs > 0)
-            sb.AppendLine("写入异常: " + (QbarIndex.DroppedDocs > 0
-                ? "本轮丢条 " + QbarIndex.DroppedDocs.ToString("N0") + " 条"
-                : "本轮未丢条")
-                + (QbarIndex.ReplayedBackDocs > 0
-                    ? "（另有 " + QbarIndex.ReplayedBackDocs.ToString("N0") + " 条重放进索引：整份幂等重放，含重放前已在盘上的）"
-                    : "")
-                + (QbarIndex.WriteFaultNote.Length > 0 ? " · 首次失败：" + QbarIndex.WriteFaultNote : ""));
+         * 原生层卡死时照样读得到 —— 它们恰恰是"这一轮到底缺没缺"最要紧的两个数。
+         * ★ 2026-12-13：叙述改走 `DescribeWriteFault`（纯函数，一个原生调用都不做），
+         * 与正常报告**同一份措辞**：同一件事在两条路径上说两套话，排障时最容易被带偏。 */
+        AppendWriteVerdict(sb);
         /* ★ 1.9.4：删除失败留下的是"多"，跟丢条**方向相反**，所以单列一行、也不并进丢条：
          * 并进去会让 `Done` 与退出码在这条毛病上说谎（见 `StaleLeftDocs` 的注释）。
          * 这一行同时也是"它会自己好"的承诺：排进队列的会在下一次写入前重试删掉。 */
@@ -240,6 +235,39 @@ internal static class QbarSearchCli
         sb.AppendLine("  2) 索引所在磁盘被拔出或进入睡眠，写句柄一直等不回来。");
         sb.AppendLine("可以试：关掉占用该目录的程序，然后 InputPlus.exe --index-status --rebuild。");
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// 把"这一轮写入到底怎么了"的**结论**写进报告；正常报告与降级报告共用这一份措辞。
+    ///
+    /// ## 为什么抽成一个方法
+    ///
+    /// 同一次故障会在两条路径上被读：完整报告（原生层活着）与降级报告（原生层卡死）。
+    /// 以前两边各写一段拼串，措辞还不一样 —— 排障时同一件事两套说法，最容易被带偏。
+    /// 现在两处都调它，判据与措辞只有一个来源（`QbarIndex.DescribeWriteFault`）。
+    ///
+    /// ## 为什么原话单列一行
+    ///
+    /// 失败原话本身**必然**含"失败"二字（原文就是 `写入索引失败：写入文档失败：…`）。
+    /// 2026-12-13 那一行把它拼在结论后头，于是"一条没丢、全部自愈"的轮次读起来
+    /// 仍然是"写入异常 … 失败"。分开之后：结论行说结局，原话行给排障，
+    /// 两边都不必为对方的措辞让步。
+    ///
+    /// 只读 `Interlocked` / `Volatile` 字段 + 纯函数，**一个原生调用都没有** ——
+    /// 降级报告（原生层卡死那一刻）也能安全地打这一行。
+    /// </summary>
+    private static void AppendWriteVerdict(StringBuilder sb)
+    {
+        string verdict = QbarIndex.DescribeWriteFault(
+            QbarIndex.DroppedDocs, QbarIndex.ReplayedBackDocs, QbarIndex.HealCount,
+            QbarIndex.CurrentPhase, QbarIndex.WriteFaultNote, QbarIndex.LastHealText);
+        if (verdict.Length == 0) return;
+        sb.AppendLine(verdict);
+
+        if (QbarIndex.WriteFaultNote.Length == 0) return;
+        bool realLoss = QbarIndex.WriteFaultIsRealLoss(QbarIndex.DroppedDocs, QbarIndex.CurrentPhase);
+        sb.AppendLine((realLoss ? "首次报错原话: " : "首次报错原话（已自愈，仅供排查）: ")
+                      + QbarIndex.WriteFaultNote);
     }
 
     /// <summary>体检的正文（原 <c>RunIndexStatus</c> 全部逻辑）。</summary>
@@ -266,25 +294,24 @@ internal static class QbarSearchCli
         /* 自愈过的话必须单独说一句：否则用户看到的是"索引已就绪"，而索引其实是空的
          * （正在重建）—— 那会被当成"搜索功能坏了"。 */
         if (QbarIndex.RecoveryNote.Length > 0) sb.AppendLine("问题: " + QbarIndex.RecoveryNote);
-        /* ★ QA ②（2026-12-12）：自愈过几次必须单列一行。`问题` 只记"本轮第一次失败的
-         * 原话"，只看它用户会以为索引一直是坏的；而事实可能是"坏过两次、两次都自己
-         * 救回来了"—— 这两种局面的处置完全不同（要不要重建、要不要查杀软）。 */
-        if (QbarIndex.HealNote.Length > 0) sb.AppendLine(QbarIndex.HealNote);
+        /* ★ 2026-12-13：这一行以前是"写入异常: 本轮未丢条（另有 7,284 条重放进索引…）·
+         * 首次失败：写入索引失败：…'An index writer was killed.'" —— 而那一轮一条都没丢、
+         * 26 次自愈全部成功、索引就绪。用户读开头"写入异常"和结尾"失败"，
+         * 得出的结论是"索引坏了"，要做的其实是"什么都不用做"。
+         * 现在按**结局**分类：没丢条 + 可搜 → 只报自愈；真丢了 / 不可搜 → 异常叙述
+         * 且丢条数打头。判定逻辑全在纯函数 `QbarIndex.DescribeWriteFault` 里（自检钉住）。 */
+        AppendWriteVerdict(sb);
+        /* ★ QA ②（2026-12-12）：自愈过几次必须单列一行 —— 这一职责已经从
+         * `HealNote` 那行挪进上面的结论行（两行都在念自愈次数，读起来像两件事）。 */
         /* ★ QA ①：「就绪」与「这一轮建成了没有」是两件事，一行摘要同时说清
          * （盘上还有 N 条可搜 + 本轮没建完的失败原话）。 */
         sb.AppendLine("摘要: " + QbarIndex.Describe());
-        /* 本轮丢过条就单列一行：`问题` 会被后来成功的 commit 清空，
+        /* 本轮真的丢过条就单列一行：`问题` 会被后来成功的 commit 清空，
          * 而"这一轮少了一截"是**不可逆**的事实，必须在报告里留到进程结束。
-         * ★ QA ③（2026-12-12）：补回多少也要写在同一行 —— 丢条与补回是互斥的两本账，
-         * 只写丢条会让"坏过但都救回来了"和"一路顺利"看着一模一样。 */
-        if (QbarIndex.DroppedDocs > 0 || QbarIndex.WriteFaultNote.Length > 0 || QbarIndex.ReplayedBackDocs > 0)
-            sb.AppendLine("写入异常: " + (QbarIndex.DroppedDocs > 0
-                ? "本轮丢条 " + QbarIndex.DroppedDocs.ToString("N0") + " 条"
-                : "本轮未丢条")
-                + (QbarIndex.ReplayedBackDocs > 0
-                    ? "（另有 " + QbarIndex.ReplayedBackDocs.ToString("N0") + " 条重放进索引：整份幂等重放，含重放前已在盘上的）"
-                    : "")
-                + (QbarIndex.WriteFaultNote.Length > 0 ? " · 首次失败：" + QbarIndex.WriteFaultNote : ""));
+         * ★ 2026-12-13：这段和上面那句现在合成**同一行结论**（`AppendWriteVerdict`）——
+         * 以前这里判断"丢过条 / 有过原话 / 重放过"，然后把三者拼成"写入异常: 本轮未丢条（…）"，
+         * 于是"报过错但一条没丢"的轮次被打上了"异常"标签。行数少一行不丢信息：
+         * 丢条数、自愈次数、重放条数、原话都还在，只是分到了该在的那一行。 */
         /* ★ 1.9.4：删除失败留下的是"多"，跟丢条**方向相反**，所以单列一行、也不并进丢条：
          * 并进去会让 `Done` 与退出码在这条毛病上说谎（见 `StaleLeftDocs` 的注释）。
          * 这一行同时也是"它会自己好"的承诺：排进队列的会在下一次写入前重试删掉。 */

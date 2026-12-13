@@ -533,6 +533,17 @@ public static partial class SelfTest
         T(nameof(TestQbarIndexQuery), TestQbarIndexQuery);
         T(nameof(TestQbarIndexLifecycle), TestQbarIndexLifecycle);
 
+        /* 2026-12-13：这一轮索引**该怎么叙述**。现场是"26 次自愈、一条没丢、
+         * 419,319 条、索引就绪"，而报告写着"写入异常 … 失败" —— 判定一直是对的，
+         * 错的是措辞。措辞没有任何东西会自己变红，所以必须被断言钉住
+         * （`--only=QbarWriteFault` 可单跑）。 */
+        Section("索引叙述（自愈 vs 真失败）");
+        T(nameof(TestQbarWriteFaultNarrative), TestQbarWriteFaultNarrative);
+        T(nameof(TestQbarWriteFaultLoss), TestQbarWriteFaultLoss);
+        /* 摘要那一行单独一条：它是用户唯一会读的那一句，"自愈且 Done=true 却说没建完"
+         * 是这里最容易退回去的毛病（`--only=QbarSummaryLine` 可单跑）。 */
+        T(nameof(TestQbarSummaryLine), TestQbarSummaryLine);
+
         /* 2026-12-12：正文抽取的格式覆盖 + "支持哪些"与"默认抽哪些"并成同一个真源
          * （`--only=QbarContent`）。抽不出字**不会报错**，只会静默搜不到内容，
          * 所以这一组必须是"造夹具 → 真抽一遍"的实跑，不能只看名单长度。 */

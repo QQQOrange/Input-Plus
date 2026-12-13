@@ -233,6 +233,9 @@ pub use crate::index::{
     Segment, SegmentMeta, SegmentReader,
 };
 pub use crate::indexer::{IndexWriter, SingleSegmentIndexWriter};
+// vendored patch (Input-Plus): exposes the death cause of an indexing worker
+// thread, which upstream discards in `impl Drop for IndexWriter`.
+pub use crate::indexer::take_last_index_worker_error;
 pub use crate::plugin::{PluginMergeContext, PluginWriter, PluginWriterContext, SegmentPlugin};
 pub use crate::schema::{Document, TantivyDocument, Term};
 

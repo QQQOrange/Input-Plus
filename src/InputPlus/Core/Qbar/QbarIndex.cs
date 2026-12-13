@@ -711,6 +711,191 @@ internal static class QbarIndex
     /// <summary>本轮第一次写入/提交失败的原话（整轮不清；没有失败就是空串）。</summary>
     internal static string WriteFaultNote => _writeFault;
 
+    /// <summary>最后一次自愈的摘要（`第 26 次重开+重放成功（重放 187 条）`；没自愈过就是空串）。</summary>
+    internal static string LastHealText => _lastHealText;
+
+    /// <summary>
+    /// 这个状态算不算"索引**可搜**"族（<see cref="WriteFaultIsRealLoss"/> 的一半判据）。
+    ///
+    /// ## 为什么不能只认 <see cref="QbarPhase.Ready"/>
+    ///
+    /// 2026-12-13 真机现场（`--index-status` 原文，逐字）：
+    ///
+    /// ```text
+    /// 状态: 索引已就绪（已达上限，索引不全） · 250,000 个文件、169,319 个目录
+    /// 本轮自愈: 26 次 · 最后一次 第 26 次重开+重放成功（重放 187 条）
+    /// 写入异常: 本轮未丢条（另有 7,284 条重放进索引…） · 首次失败：写入索引失败：…
+    ///           An error occurred in a thread: 'An index writer was killed..'
+    /// 文档总数: 419319
+    /// ```
+    ///
+    /// 那一轮**一条都没丢**（`Done=true`、419,319 条、26 次自愈全部成功），
+    /// 只是文件数撞了配额上限所以状态停在 `ReadyCapped`。把"可搜族"窄化成
+    /// `Ready` 一个值，就会把这种完全成功的轮次重新叙述成故障 —— 用户读到的
+    /// 观感是"索引有问题"，而他要做的事其实一件都没有。
+    ///
+    /// `Reused`（本次没重扫、沿用上次建好的索引）同理：索引能搜，只是这一轮没动它。
+    /// `ReadyPartial`（本轮没建完但盘上已有内容、已恢复可搜）也归这一族 ——
+    /// 那种轮次里"丢没丢条"由 <see cref="DroppedDocs"/> 说，不靠状态串说；
+    /// 状态串只负责"能不能搜"。两件事分开判，才不会又出现"用叙述代替判定"的老毛病。
+    /// </summary>
+    internal static bool SearchablePhase(QbarPhase phase) => phase switch
+    {
+        QbarPhase.Ready => true,
+        QbarPhase.ReadyCapped => true,
+        QbarPhase.Reused => true,
+        QbarPhase.ReadyPartial => true,
+        _ => false,
+    };
+
+    /// <summary>
+    /// 这个状态是不是"这一轮**出了结论**，而且结论是不好的"（失败族）。
+    ///
+    /// ## 为什么不写成"不在可搜族里就算失败"
+    ///
+    /// 那会把**正在干活**的那些状态一起算进去：`Building` / `Rescan` / `Rebuilding`
+    /// 三条都不在可搜族里，可它们的意思是"还没跑完"，不是"坏了"。
+    /// `--index-status` 正好会在建索引当中被跑（等待索引那一行就是为它准备的），
+    /// 按"不可搜=失败"判，报告会在**完全正常**的建索引途中打出
+    /// `写入异常: 本轮写入失败（正在建立索引）` —— 又是一个"把没事说成出事"。
+    ///
+    /// 所以失败族是**枚举出来的**，不靠补集推。以后谁加了新状态没想清楚归哪边，
+    /// 会落在"既不是失败、也不可搜"这一档里（叙述层保持沉默，除非真的丢过条），
+    /// 而不是被静默当成故障 —— 两种错法里，沉默比诬告安全。
+    /// </summary>
+    internal static bool FailurePhase(QbarPhase phase) => phase switch
+    {
+        QbarPhase.StartFailed => true,
+        QbarPhase.OpenFailed => true,
+        QbarPhase.ClearBlocked => true,
+        QbarPhase.Interrupted => true,
+        QbarPhase.Failed => true,
+        QbarPhase.WriteFailed => true,
+        QbarPhase.RescanFailed => true,
+        _ => false,
+    };
+
+    /// <summary>
+    /// 这一轮**真的亏了没有** —— 报告措辞的唯一分流判据（纯函数，`--selftest` 钉住）。
+    ///
+    /// ## 为什么判据是这两条，而不是"有没有发生过报错"
+    ///
+    /// 2026-12-13 那一轮报错 **26 次**，但每一次都被"关掉 writer → 换新的 → 整份重放"
+    /// 完整救回，`DroppedDocs == 0`。把"发生过报错"当失败，等于把
+    /// **一次完全成功的建索引**判成故障 —— 这正是要修的那件事。
+    ///
+    /// 反过来，判据也不能只看 `DroppedDocs == 0`：Phase 2 ① 的现场里 writer 死在
+    /// 第一批之后，后续批次**一条都没进过 writer**，`DroppedDocs` 是 0 而索引里
+    /// 只剩 6 万条（应有 30 万）—— 那种轮次停在 `Failed` / `OpenFailed`，
+    /// 一条都不能算成功。所以：
+    ///
+    ///   · `droppedDocs &gt; 0` → 真的少了文档，账是单调的（见 <see cref="DroppedDocs"/>）；
+    ///   · 状态落在失败族（见 <see cref="FailurePhase"/>）→ 这一轮没跑出好结论。
+    ///
+    /// **故意不看 <see cref="HealCount"/>**：自愈次数是"出过几次事"的证据，不是
+    /// "亏没亏"的证据。自愈过 26 次且一条没丢，与自愈 0 次且一条没丢，
+    /// 对用户是同一个结论（可以放心搜），差别只在排障时要不要看原话。
+    ///
+    /// **这是叙述判据，不是判定**：`Done=true` 能不能写仍然只由
+    /// <see cref="RoundIncomplete"/> 决定，两边故意不共用同一套条件 ——
+    /// 叙述判错了顶多让报告难看，判定判错了会让下一轮启动跳过整盘重扫。
+    /// </summary>
+    internal static bool WriteFaultIsRealLoss(long droppedDocs, QbarPhase phase)
+        => droppedDocs > 0 || FailurePhase(phase);
+
+    /// <summary>
+    /// 这一轮该怎么**叙述**写入这件事（纯函数，输入只有计数/状态/原话，`--selftest` 钉住）。
+    ///
+    /// ## 为什么要有它
+    ///
+    /// 2026-12-13 现场那一行（逐字）：
+    ///
+    /// ```text
+    /// 写入异常: 本轮未丢条（另有 7,284 条重放进索引：整份幂等重放，含重放前已在盘上的） · 首次失败：写入索引失败：写入文档失败：An error occurred in a thread: 'An index writer was killed..'
+    /// ```
+    ///
+    /// 这一轮事实上**建成功了、一条都没丢**（26 次自愈、最后一次成功、419,319 条、
+    /// `索引已就绪`）。可这一行的开头是"写入异常"，结尾是"失败" —— 用户只会读开头
+    /// 和结尾，读到的结论是"索引出问题了"。而它真正要说的是"中途坏过 26 次，
+    /// 每次都被自己救回来了，一条没丢"。
+    ///
+    /// 所以叙述**按结局分类**，不按"有没有发生过报错"分类：
+    ///
+    ///   · 结局是好的（没丢条 + 状态可搜）→ 一行"本轮自愈: N 次（已全部重放补回，
+    ///     未丢条）"，**一个字都不许出现"异常"/"失败"**。用户要做的事是"什么都不用做"，
+    ///     文案就不该让他去查杀软。
+    ///   · 结局是坏的（丢过条 / 状态不可搜）→ 保留"异常"叙述，且**丢条数写在最前面**。
+    ///     2026-12-11 那次 58% 文档静默丢失的教训是"真故障被藏起来"，
+    ///     这条分支绝不许因为上一条而变温柔。
+    ///
+    /// ## 为什么原话不在这个函数里
+    ///
+    /// 失败原话本身**必然**含"失败"二字（原文就是 `写入索引失败：写入文档失败：…`）。
+    /// 把它拼进"结局是好的"那一行，等于把刚分好的类又糊回去 —— 自检里那条
+    /// "自愈且未丢条的行不许含失败"就永远过不去。所以这里只出**结论**，
+    /// 原话由调用方（`--index-status` / 设置页）单独一行/单独提示呈现，
+    /// 排障信息一条不少，结论行干干净净。
+    ///
+    /// 返回空串 = 什么都不用说（既没报错、也没自愈、也没丢条）：健康轮次的报告
+    /// 不该多出一行"什么都没发生"。
+    /// </summary>
+    /// <param name="droppedDocs">本轮丢条数（<see cref="DroppedDocs"/>，单调）。</param>
+    /// <param name="replayedBack">本轮重放补回条数（<see cref="ReplayedBackDocs"/>，是上界）。</param>
+    /// <param name="healCount">本轮自愈成功次数（<see cref="HealCount"/>）。</param>
+    /// <param name="phase">当前状态（<see cref="CurrentPhase"/>）。</param>
+    /// <param name="writeFault">本轮第一次报错的原话（<see cref="WriteFaultNote"/>，整轮不清）。</param>
+    /// <param name="lastHeal">最后一次自愈的摘要（<see cref="LastHealText"/>；纯展示，可省）。</param>
+    internal static string DescribeWriteFault(long droppedDocs, long replayedBack, int healCount,
+                                             QbarPhase phase, string writeFault,
+                                             string lastHeal = "")
+    {
+        writeFault ??= "";
+        lastHeal ??= "";
+        bool lost = droppedDocs > 0;
+        bool badEnd = lost || FailurePhase(phase);
+        bool hasFault = writeFault.Length > 0;
+
+        /* 什么都没发生过：健康轮次、以及"正在建、还没结论"的轮次都不许多一行。
+         * `replayedBack` 也进这个判据：理论上它一定伴随 `healCount > 0`，但万一某条
+         * 记账路径只加了补回、没加自愈次数，"有 7,284 条被重放"这件事不能被吞掉。 */
+        if (!badEnd && healCount <= 0 && !hasFault && replayedBack <= 0) return "";
+
+        if (!badEnd)
+        {
+            /* ── 结局是好的 ────────────────────────────────────────────────
+             * 只用"自愈/恢复/未丢条"这类词。**不许**出现"异常"/"失败"
+             * （`--selftest` 的 `TestQbarWriteFaultNarrative` 逐字钉住）。 */
+            string good = healCount > 0
+                ? "本轮自愈: " + healCount + " 次（已全部重放补回，未丢条）"
+                : "本轮自愈: 写入报过一次错，已自行恢复（未丢条）";
+            if (healCount > 0 && lastHeal.Length > 0) good += " · 最后一次 " + lastHeal;
+            if (replayedBack > 0)
+            {
+                /* ★ 1.9.3 的口径：整份幂等重放，重放前已经在盘上的也会被算进这个数，
+                 * 所以它是**上界**而不是"救回了这么多"。宁可啰嗦，也不许把上界读成实测。 */
+                good += " · 另有 " + replayedBack.ToString("N0")
+                        + " 条已重放进索引（整份幂等重放，含重放前已在盘上的）";
+            }
+            if (hasFault) good += " · 首次报错原话已留档（仅供排查，不影响本轮结论）";
+            return good;
+        }
+
+        /* ── 结局是坏的 ────────────────────────────────────────────────────
+         * 保留"异常"叙述，并且**丢条数写在最前面**：这一行要能在报告里第一眼看见，
+         * 而不是被埋在"整份幂等重放"那段解释后面（2026-12-11 的 58% 静默丢失
+         * 就是被"最后一次提交成功"这类温和措辞藏掉的）。 */
+        string bad = lost
+            ? "写入异常: 本轮丢条 " + droppedDocs.ToString("N0") + " 条（写入通道失败过，这部分补不回来）"
+            : "写入异常: 本轮写入失败（" + StatusZh(phase) + "），本轮未丢条";
+        if (!lost && !SearchablePhase(phase) && !hasFault)
+            bad += " · 索引现在不可搜，下面的条数是盘上残留的那一份";
+        if (healCount > 0) bad += " · 中途自愈 " + healCount + " 次（换 writer + 整份重放）";
+        if (replayedBack > 0)
+            bad += " · 重放进索引 " + replayedBack.ToString("N0") + " 条（含重放前已在盘上的）";
+        if (lost) bad += " · 丢掉的文档不会自己回来，下次启动会重扫";
+        return bad;
+    }
+
     /// <summary>记下本轮**第一次**写入/提交失败的现场（只认第一次，后面的不再覆盖）。</summary>
     private static void NoteWriteFault(string text)
     {
@@ -4223,27 +4408,84 @@ internal static class QbarIndex
          * 只看它的话用户会以为索引一直是坏的（见 HealNote）。 */
         string heal = HealNote;
 
+        /* ★ 2026-12-13：叙述一律走 <see cref="DescribeWriteFault"/>（纯函数，自检钉住）。
+         * 以前这里 `unfinished = Problem.Length > 0 ? Problem : WriteFaultNote;` ——
+         * 只要**报过一次错**就说"本轮没建完"，而 2026-12-13 那一轮报错 26 次、
+         * 每次都自愈、一条没丢、`Done=true`：摘要里却写着
+         * `（本轮没建完：写入索引失败：… An index writer was killed.）`。
+         * 那一句话是假的，而且它和状态行"索引已就绪"直接打架。 */
+        string verdict = DescribeWriteFault(DroppedDocs, ReplayedBackDocs, HealCount,
+                                           CurrentPhase, WriteFaultNote, LastHealText);
+
         if (!Ready)
             return _status + (Problem.Length == 0 ? "" : "（" + Problem + "）")
-                   + (heal.Length == 0 ? "" : " · " + heal);
+                   + (heal.Length == 0 ? "" : " · " + heal)
+                   + (verdict.Length == 0 ? "" : " · " + verdict);
 
-        string counts = $"{FileCount:N0} 个文件 / {DirCount:N0} 个目录 · {IndexBytes / 1024.0 / 1024.0:0.0} MB · "
-                        + "建索引于 " + BuiltAt.ToString("yyyy-MM-dd HH:mm:ss");
+        /* 正文交给纯函数：那一行是"用户读到的唯一一句总结"，自检要能拿固定输入钉住它，
+         * 不能只能靠"跑一遍真索引再看"来验（那验不出措辞回退）。 */
+        return DescribeSummary(FileCount, DirCount, IndexBytes, BuiltAt,
+                               DroppedDocs, ReplayedBackDocs, HealCount, CurrentPhase,
+                               Problem, WriteFaultNote, LastHealText);
+    }
+
+    /// <summary>
+    /// 索引摘要那一行的**纯函数**部分（`--index-status` 的 `摘要:` / 自检钉住的那一句）。
+    ///
+    /// ## 为什么必须拆成纯函数
+    ///
+    /// ★ 2026-12-13（team-lead 复述的隐患）：这一行最容易在两个方向退回去 ——
+    ///   · 自愈且 `Done=true` 的轮次又被写成"本轮没建完"（08:50 现场就是这样，
+    ///     一边"索引已就绪"一边"本轮没建完：索引已达上限…"，自相矛盾）；
+    ///   · 真丢条/真没建成时反过来被抹平成"索引可用"（2026-12-11 的 58% 静默丢失）。
+    /// 两种退化的共同点是**只有跑真索引才看得见**，而真索引要等 100 秒、还要撞配额、
+    /// 还要看杀软脸色 —— 靠人眼守不住。所以把这一行变成"输入 → 文本"的纯函数，
+    /// 自检拿现场那批数字直接钉（见 `TestQbarSummaryLine`）。
+    ///
+    /// ## 措辞的两条硬规矩
+    ///
+    /// 1. "本轮没建完"这三个字**只给真的没建成**（丢过条 / 状态在失败族）。`Done=true`
+    ///    已经写下去的轮次，哪怕中途自愈 26 次、哪怕撞了配额，都不许用这三个字 ——
+    ///    撞配额那种"索引不全"如实写在括号里，但不冒充"没建完"。
+    /// 2. 摘要里只放**短结论**（`索引建立失败` / `本轮丢条 N 条`），不搬整段原话：
+    ///    原话已经在 `问题:` / `首次报错原话:` 那两行逐字写过了，摘要是"一行读完"的地方，
+    ///    再搬一遍只会让这一行涨到一千多字、谁都不读（2026-12-13 09:06 那份报告就是这样）。
+    /// </summary>
+    internal static string DescribeSummary(long files, long dirs, long bytes, DateTime builtAt,
+                                           long droppedDocs, long replayedBack, int healCount,
+                                           QbarPhase phase, string problem, string writeFault,
+                                           string lastHeal = "")
+    {
+        problem ??= "";
+        string counts = $"{files:N0} 个文件 / {dirs:N0} 个目录 · {bytes / 1024.0 / 1024.0:0.0} MB · "
+                        + "建索引于 " + builtAt.ToString("yyyy-MM-dd HH:mm:ss");
 
         /* ★ QA ①（2026-12-12）：**就绪 ≠ 这一轮建成过**。写坏之后被补开的那一份，
-         * 盘上还有 N 条可搜，但这一轮确实没建完（丢过条 / writer 死过 / 失败原话还挂着）。
+         * 盘上还有 N 条可搜，但这一轮确实没建完（丢过条 / 状态不可搜）。
          * 两件事必须同时出现在一行里：只报"就绪"会让用户以为一切都好（下次启动
-         * 发现又少一截），只报"失败"又会让他以为搜不到了。 */
-        string unfinished = Problem.Length > 0 ? Problem : WriteFaultNote;
-        if (unfinished.Length == 0 && DroppedDocs > 0)
-            unfinished = "本轮丢条 " + DroppedDocs.ToString("N0") + " 条";
-        if (unfinished.Length > 0) counts += "（本轮没建完：" + unfinished + "）";
-        if (heal.Length > 0) counts += " · " + heal;
-        /* ★ QA ③（2026-12-12）：丢条与补回是两本账，必须并排说清 —— 只报"丢条 0 条"
-         * 会让"中途坏过、但每次都救回来了"看起来像"一路顺利"，这两种局面的
-         * 处置完全不同（要不要查杀软、要不要重建索引）。 */
-        long replayedBack = ReplayedBackDocs;
-        if (replayedBack > 0) counts += " · 另有 " + replayedBack.ToString("N0") + " 条已重放补回";
+         * 发现又少一截），只报"失败"又会让他以为搜不到了。
+         *
+         * ★ 2026-12-13：判据从"有没有原话"改成 <see cref="WriteFaultIsRealLoss"/>
+         * ——「报过错」与「真的亏了」是两件事，混用会把完全成功的轮次说成没建完。
+         * `写坏过但补回来了` 那种轮次仍然要说出来，只是交给 `DescribeWriteFault`
+         * 的结论（自愈叙述），不再冒充"没建完"。 */
+        if (WriteFaultIsRealLoss(droppedDocs, phase))
+        {
+            string why = droppedDocs > 0
+                ? "本轮丢条 " + droppedDocs.ToString("N0") + " 条"
+                : StatusZh(phase);
+            counts += "（本轮没建完：" + why + "）";
+        }
+        else if (problem.Length > 0)
+        {
+            /* 撞配额 / 索引不全：提示照旧出现，但**不许**套"本轮没建完"——
+             * 这一轮 `Done=true` 确实写下去了，说自己没建完就是假话。 */
+            counts += "（" + problem + "）";
+        }
+
+        string verdict = DescribeWriteFault(droppedDocs, replayedBack, healCount, phase,
+                                           writeFault, lastHeal);
+        if (verdict.Length > 0) counts += " · " + verdict;
         return counts;
     }
 

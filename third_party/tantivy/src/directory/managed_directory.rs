@@ -283,8 +283,23 @@ impl Directory for ManagedDirectory {
     }
 
     fn open_write(&self, path: &Path) -> result::Result<WritePtr, OpenWriteError> {
-        self.register_file_as_managed(path)
-            .map_err(|io_error| OpenWriteError::wrap_io_error(io_error, path.to_path_buf()))?;
+        /* vendored patch (Input-Plus): say which step failed.
+         *
+         * `register_file_as_managed` rewrites `.managed.json` (temp file +
+         * rename) before the segment file is even created. Upstream wraps its
+         * io::Error with `path` — the segment file we were *about to* open — so
+         * a failure while rewriting `.managed.json` used to be reported as
+         * "Failed to open file for write: xxx.pos", which points at the wrong
+         * file. Keep both names in the message. */
+        self.register_file_as_managed(path).map_err(|io_error| {
+            OpenWriteError::wrap_io_error(
+                io::Error::new(
+                    io_error.kind(),
+                    format!("重写 .managed.json 失败（正在打开 {path:?}）：{io_error}"),
+                ),
+                path.to_path_buf(),
+            )
+        })?;
         Ok(io::BufWriter::new(Box::new(FooterProxy::new(
             self.directory
                 .open_write(path)?
