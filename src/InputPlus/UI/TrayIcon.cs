@@ -170,9 +170,14 @@ public sealed class TrayIcon : IDisposable
     {
         _menuTitle.Text = AppInfo.ProductName;
 
-        string qKey = Loc.T("Q");
         _openItem.Text = Loc.T("打开设置…");
-        _qbarItem.Text = Loc.F("打开 Qbar  (Caps+{0})", qKey);
+        /* 这一项只表示"能打开 Qbar"，**不报快捷键**。
+         *
+         * 以前写的是 Loc.F("打开 Qbar  (Caps+{0})", Loc.T("Q"))：出厂 Q 已经改成
+         * 「打开设置」（2026-12-13），Qbar 一颗键都没占 —— 括号里那个 Caps+Q
+         * 按下去弹出的是设置页。托盘菜单是给"懒得翻设置"的人看的，最不该说假话。
+         * 想按一下开 Qbar 的用户，去「按键映射」自己绑「Qbar 快速启动」。 */
+        _qbarItem.Text = Loc.T("打开 Qbar");
         _mathItem.Text = Loc.T("计算器  (Caps+F2)");
         _aliasesItem.Text = Loc.T("别名替换");
         _helpItem.Text = Loc.T("使用帮助");
