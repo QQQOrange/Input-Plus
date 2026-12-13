@@ -918,6 +918,7 @@ public static partial class SelfTest
 
         Section("密码库进备份载荷");
         T(nameof(TestVaultInBackup), TestVaultInBackup);
+        T(nameof(TestVaultMachineMoveDrill), TestVaultMachineMoveDrill);
 
         Section("宏可绑定");
         T(nameof(TestMacroIsBindable), TestMacroIsBindable);
