@@ -166,6 +166,24 @@ public static partial class SelfTest
 
     private static void TestMacroPointPlayback()
     {
+        Section("鼠标位置：取点窗口");
+
+        /* 只**建**不**显示**：XAML 的解析与资源查找都在构造函数里完成，
+         * 所以缺一个 StaticResource 键、或者 x:Name 与代码对不上，这里就会抛。
+         * 为什么要这一条：取点窗口是全程序里最少被打开的窗口之一，
+         * 它坏了不会有任何日常路径暴露出来 —— 等用户点「记录鼠标位置」那一刻才发现，
+         * 而我们连"是不是我们的锅"都判断不了。 */
+        try
+        {
+            var picker = new InputPlus.UI.Windows.PointPickerWindow();
+            Check("取点窗口能建出来（XAML 与资源齐全）", true);
+            Check("取点窗口刚建出来时是「未确认」", !picker.Confirmed);
+        }
+        catch (Exception ex)
+        {
+            Check("取点窗口能建出来（XAML 与资源齐全）", false, ex.GetType().Name + "：" + ex.Message);
+        }
+
         Section("鼠标位置：播放时落到哪");
 
         var g = MacroPoint.Current();
