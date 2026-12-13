@@ -98,3 +98,27 @@
 **怎么修**：如果确认要统一，给 `KeysView.BuildCategoryBox` 也插第 0 项「全部分类」，
 并把 `BuildActionBox` 的默认分类从「基础」改成它；同时补一条"新建绑定后
 `ActionId` 不为第一条可见动作"的断言。
+
+---
+
+## TD-06 宏动作面板的"不写配置"链路，自检只能覆盖一半（P1）
+
+**现象**：宏动作面板有两条铁律——① 写配置的入口第一行必须 `SelectedStepOrNull()`
+（`_suppress` 期间返回 null）；② 切分类绝不写 `step.ActionId`。这两条一旦破，
+表现是"用户只是看了看别的分类，步骤里的动作就被换成第一条"（按键映射页历史上踩过）。
+
+**为什么自检覆盖不了**：`MacrosView` 的宿主类型是具体的 `AppHost`，构造它会起钩子、
+读设置、连 Qbar，不是自检里能随手造的替身。没有宿主时 `SelectedStepOrNull()` 恒为 null，
+所有写配置的处理器都提前 return —— 断言等于测空气。所以今天能测的只有
+**纯函数部分**（`CategoryItemsFor` / `ActionItemsFor` 的组成），装填与事件链只能靠代码结构保证。
+
+**怎么修**（按性价比排序）：
+1. 把 `MacrosView` 对宿主的依赖抽成一个窄接口（`SaveSettings()` / `Actions` / `EditingMacros` /
+   `MacroRecorder` 四个成员），`AppHost` 实现它，自检造一个内存替身 —— 之后就能真跑
+   "点切分类 → `ActionId` 不变"这条断言。**这是根治**，但要动 20 多处 `_host.`。
+2. 退一步：在 `SelfTest` 里加一条**源码级**检查（读 `MacrosView.xaml.cs` 文本，
+   断言 `step.ActionId =` 只出现一次且所在方法是 `OnActionStepChanged`）。便宜、能防新增写入口，
+   但防不住"有人改了 `_suppress` 的作用范围"。
+3. 最便宜：不改代码，只在 PR 模板 / 评审清单里写明"改宏动作面板必须手验：切分类后
+   配置里的动作不变"。
+
