@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using InputPlus.Core.Settings;
 using InputPlus.Core.Sync;
 
@@ -337,5 +338,219 @@ public static partial class SelfTest
         return "{\"clpVault\":1,\"alg\":\"aes-256-gcm\",\"nonce\":\"" +
                Convert.ToBase64String(nonce) + "\",\"tag\":\"" + Convert.ToBase64String(tag) +
                "\",\"data\":\"" + Convert.ToBase64String(cipher) + "\"}";
+    }
+
+    /// <summary>
+    /// 密码库（vault.json）进备份载荷（v6.0 云同步 / 换机恢复）。
+    ///
+    /// 三组用例，各钉一个真事故形状：
+    ///   1. **校验**（<see cref="Core.Settings.DataVault.ValidateVaultText"/>）：
+    ///      正确密码过、错密码不过、坏 iter / 坏 check 不过、**带 BOM 仍然过**。
+    ///      最后那条是专门钉坑的：vault.json 带 UTF-8 BOM，而 `TrimStart()`
+    ///      只剥空白不剥 `U+FEFF`，`JsonNode.Parse` 会把 BOM 判成非法起始字节。
+    ///   2. **载荷往返**：`SnapshotJson(includeUsage, includeVault)` 里的 `"Vault"`
+    ///      必须就是 vault.json 的原始字节；不传 includeVault 时**不许多出这个键**
+    ///      （否则所有既有调用点都会带上密码库，备份判据也跟着变）。
+    ///   3. **恢复逐字节**：本机换成另一份 vault（同密码、不同 salt）后，用带
+    ///      `"Vault"` 的载荷覆盖恢复 → vault.json 必须与载荷里那份**逐字节相等**，
+    ///      且旧 salt 的 `vault.cache` 不能留着。反向再验两条：密码不一致不采纳、
+    ///      合并模式不换钥、默认（includeVault=false）一条字节都不动。
+    ///
+    /// ⚠ 全部在当次的数据目录里跑，finally 里把 vault.json / vault.cache /
+    /// vault.pending.json 以及本次新生成的 vault-before-restore-*.json 全部还原 ——
+    /// 跑一次 --selftest 绝不能改变用户的加密状态。
+    /// </summary>
+    private static void TestVaultInBackup()
+    {
+        string vaultFile = Core.Settings.DataVault.VaultFile;
+        string cacheFile = Core.Settings.DataVault.CachePath;
+        string pendingFile = Core.Settings.VaultRecovery.PendingPath;
+        string dir = Core.AppPaths.DataDir;
+
+        static byte[]? SavedOrNull(string path) => File.Exists(path) ? File.ReadAllBytes(path) : null;
+        static void RestoreOrDelete(string path, byte[]? bytes)
+        {
+            if (bytes == null) { if (File.Exists(path)) File.Delete(path); }
+            else File.WriteAllBytes(path, bytes);
+        }
+        static bool SameBytes(byte[] a, byte[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+        static JsonObject VaultJson(string text) => JsonNode.Parse(text.TrimStart('\uFEFF'))!.AsObject();
+
+        // 现场拍照（不存在记 null），finally 里逐字节还原
+        byte[]? savedVault = SavedOrNull(vaultFile);
+        byte[]? savedCache = SavedOrNull(cacheFile);
+        byte[]? savedPending = SavedOrNull(pendingFile);
+
+        string[] snapshotsBefore = Directory.Exists(dir)
+            ? Directory.GetFiles(dir, "vault-before-restore-*.json")
+            : Array.Empty<string>();
+
+        try
+        {
+            Directory.CreateDirectory(dir);
+
+            if (File.Exists(vaultFile)) File.Delete(vaultFile);
+            if (File.Exists(cacheFile)) File.Delete(cacheFile);
+
+            // ---------------- 造一份真 vault ----------------
+            Core.Settings.DataVault.Enable("vault-pass");
+            Core.Settings.DataVault.CommitKeyChange();       // 收掉 Enable 留下的 pending
+            byte[] backupVaultBytes = File.ReadAllBytes(vaultFile);
+            string vaultText = File.ReadAllText(vaultFile, System.Text.Encoding.UTF8);
+
+            Check("密码库：vault.json 确实带 UTF-8 BOM（下面那条 BOM 用例才有意义）",
+                backupVaultBytes.Length > 3
+                && backupVaultBytes[0] == 0xEF && backupVaultBytes[1] == 0xBB
+                && backupVaultBytes[2] == 0xBF,
+                $"len={backupVaultBytes.Length} 首字节={backupVaultBytes[0]:X2}");
+
+            /* ---- 1. ValidateVaultText ---- */
+            Check("密码库校验：正确密码通过",
+                Core.Settings.DataVault.ValidateVaultText(vaultText, "vault-pass", out string okErr), okErr);
+            Check("密码库校验：错密码不通过",
+                !Core.Settings.DataVault.ValidateVaultText(vaultText, "wrong-pass", out _));
+            Check("密码库校验：空密码不通过",
+                !Core.Settings.DataVault.ValidateVaultText(vaultText, "", out _));
+            Check("密码库校验：空文本不通过",
+                !Core.Settings.DataVault.ValidateVaultText("", "vault-pass", out _));
+
+            var badIter = VaultJson(vaultText);
+            badIter["iter"] = 999;
+            Check("密码库校验：iter=999（荒谬 KDF 参数）被拒",
+                !Core.Settings.DataVault.ValidateVaultText(badIter.ToJsonString(), "vault-pass", out _));
+
+            var badCheck = VaultJson(vaultText);
+            byte[] realCheck = Convert.FromBase64String(badCheck["check"]!.GetValue<string>());
+            realCheck[0] ^= 0xFF;
+            badCheck["check"] = Convert.ToBase64String(realCheck);
+            Check("密码库校验：check 被改坏 → 不通过",
+                !Core.Settings.DataVault.ValidateVaultText(badCheck.ToJsonString(), "vault-pass", out _));
+
+            var badVersion = VaultJson(vaultText);
+            badVersion["v"] = 2;
+            Check("密码库校验：v 不是 1 被拒",
+                !Core.Settings.DataVault.ValidateVaultText(badVersion.ToJsonString(), "vault-pass", out _));
+
+            /* 这条专钉 BOM 坑：File.ReadAllText 已经把 BOM 剥掉了，
+             * 这里再故意补回去 —— 校验必须照样过。 */
+            Check("密码库校验：带 BOM 的文本仍然通过",
+                Core.Settings.DataVault.ValidateVaultText("\uFEFF" + vaultText, "vault-pass", out _));
+
+            /* ---- 2. 载荷往返 ---- */
+            var payloadSettings = DefaultSettings.Create();
+            var exporter = new Core.Sync.SyncService(() => payloadSettings);
+
+            string withVault = exporter.SnapshotJson(includeUsage: true, includeVault: true);
+            var withNode = VaultJson(withVault);
+            string expectedBase64 = Convert.ToBase64String(File.ReadAllBytes(vaultFile));
+
+            CheckEqual("密码库载荷：\"Vault\" 就是 vault.json 的原始字节（base64）",
+                withNode["Vault"]?.GetValue<string>() ?? "", expectedBase64);
+            Check("密码库载荷：\"Usage\" 也还在（两个增量互不覆盖）", withNode.ContainsKey("Usage"));
+
+            string withoutVault = exporter.SnapshotJson(includeUsage: true);
+            Check("密码库载荷：不传 includeVault 时没有 \"Vault\" 键",
+                !VaultJson(withoutVault).ContainsKey("Vault"));
+            Check("密码库载荷：默认参数（指纹判据）一个键都不多",
+                !VaultJson(exporter.SnapshotJson()).ContainsKey("Vault"));
+
+            string encryptedPayload = Core.Sync.CryptoBox.Encrypt(withVault, "vault-pass");
+            string decryptedPayload = Core.Sync.CryptoBox.Decrypt(encryptedPayload, "vault-pass");
+            CheckEqual("密码库载荷：加密 → 解密后 \"Vault\" 原样还在",
+                VaultJson(decryptedPayload)["Vault"]?.GetValue<string>() ?? "", expectedBase64);
+
+            /* ---- 3. 恢复后逐字节 ---- */
+
+            // 先让本机换成另一把（同一个密码、不同 salt），这样"恢复回去"才是真替换
+            Core.Settings.DataVault.Enable("vault-pass");
+            Core.Settings.DataVault.CommitKeyChange();
+            byte[] localVaultBytes = File.ReadAllBytes(vaultFile);
+            Check("密码库恢复：换钥后本机 vault 与备份里那份不同（判据不是空转）",
+                !SameBytes(localVaultBytes, backupVaultBytes));
+            byte[]? cacheBefore = SavedOrNull(cacheFile);
+
+            var target = DefaultSettings.Create();
+            target.Sync.BackupPassword = "vault-pass";
+            var restorer = new Core.Sync.SyncService(() => target);
+            var outcome = restorer.RestoreFromText(encryptedPayload,
+                Core.Sync.RestoreMode.Overwrite, "vault-pass", includeVault: true);
+
+            Check("密码库恢复：标记为已采纳", outcome.VaultAdopted);
+            Check("密码库恢复：摘要里写明密码库已一并恢复",
+                outcome.Summary.Contains("密码库已一并恢复"), outcome.Summary);
+            Check("密码库恢复：vault.json 与载荷里的字节逐字节相等",
+                SameBytes(File.ReadAllBytes(vaultFile), backupVaultBytes),
+                $"len={new FileInfo(vaultFile).Length}");
+            Check("密码库恢复：vault.cache 不再是旧 salt 的缓存",
+                !File.Exists(cacheFile) || cacheBefore == null
+                || !SameBytes(File.ReadAllBytes(cacheFile), cacheBefore));
+            Check("密码库恢复：同一个备份密码能解锁恢复后的 vault",
+                Core.Settings.DataVault.VerifyPassword("vault-pass"));
+            Check("密码库恢复：恢复前那份 vault 被另存了（可回滚）",
+                restorer.LastVaultSnapshotPath != null
+                && File.Exists(restorer.LastVaultSnapshotPath)
+                && SameBytes(File.ReadAllBytes(restorer.LastVaultSnapshotPath), localVaultBytes),
+                restorer.LastVaultSnapshotPath ?? "(null)");
+
+            byte[] afterRestore = File.ReadAllBytes(vaultFile);
+
+            /* 反向①：载荷能解开（密码对），但本机备份密码是另一个 →
+             * 这条是"别把用户锁在外面"的硬判据，必须跳过。 */
+            byte[] beforeMismatch = File.ReadAllBytes(vaultFile);
+            var mismatched = DefaultSettings.Create();
+            mismatched.Sync.BackupPassword = "another-pass";
+            var mismatchOutcome = new Core.Sync.SyncService(() => mismatched)
+                .RestoreFromText(encryptedPayload, Core.Sync.RestoreMode.Overwrite,
+                    "vault-pass", includeVault: true);
+            Check("密码库恢复：备份密码与本机不同 → 不采纳", !mismatchOutcome.VaultAdopted);
+            Check("密码库恢复：不采纳时摘要说清是密码不同",
+                mismatchOutcome.Summary.Contains("密码库没有恢复"), mismatchOutcome.Summary);
+            Check("密码库恢复：不采纳时 vault.json 一个字节都没动",
+                SameBytes(File.ReadAllBytes(vaultFile), beforeMismatch));
+
+            /* 反向②：合并模式不换钥（合并是"取并集"，换钥没有意义） */
+            var mergeTarget = DefaultSettings.Create();
+            mergeTarget.Sync.BackupPassword = "vault-pass";
+            var mergeOutcome = new Core.Sync.SyncService(() => mergeTarget)
+                .RestoreFromText(encryptedPayload, Core.Sync.RestoreMode.Merge,
+                    "vault-pass", includeVault: true);
+            Check("密码库恢复：合并模式不换钥",
+                !mergeOutcome.VaultAdopted && SameBytes(File.ReadAllBytes(vaultFile), afterRestore));
+
+            /* 反向③：既有调用点（默认 includeVault=false）行为零变化 */
+            var plainTarget = DefaultSettings.Create();
+            plainTarget.Sync.BackupPassword = "vault-pass";
+            var plainOutcome = new Core.Sync.SyncService(() => plainTarget)
+                .RestoreFromText(encryptedPayload, Core.Sync.RestoreMode.Overwrite, "vault-pass");
+            Check("密码库恢复：不传 includeVault 时既不采纳也不动文件",
+                !plainOutcome.VaultAdopted && SameBytes(File.ReadAllBytes(vaultFile), afterRestore));
+            Check("密码库恢复：不传 includeVault 时摘要里也不提密码库",
+                !plainOutcome.Summary.Contains("密码库"), plainOutcome.Summary);
+        }
+        finally
+        {
+            RestoreOrDelete(vaultFile, savedVault);
+            RestoreOrDelete(cacheFile, savedCache);
+            RestoreOrDelete(pendingFile, savedPending);
+            Core.Settings.VaultRecovery.ClearPending();
+            Core.Settings.DataVault.ForgetKeyForTest();
+
+            try
+            {
+                foreach (string path in Directory.Exists(dir)
+                             ? Directory.GetFiles(dir, "vault-before-restore-*.json")
+                             : Array.Empty<string>())
+                {
+                    if (Array.IndexOf(snapshotsBefore, path) >= 0) continue;   // 本来就有，别动
+                    File.Delete(path);
+                }
+            }
+            catch { /* 临时目录里的副本，删不掉不影响结论 */ }
+        }
     }
 }

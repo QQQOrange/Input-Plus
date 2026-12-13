@@ -30,8 +30,15 @@ public enum RestoreMode
 /// GitHub 令牌是不是从备份里带过来的。界面上用它决定要不要提醒
 /// "你的令牌被换了"—— 覆盖恢复可能来自别人的机器，这属于要让人知情的变化。
 /// </param>
+/// <param name="VaultAdopted">
+/// 密码库（vault.json）是不是也一并恢复进本机了。
+///
+/// 界面必须看这个值决定"怎么落盘"：vault 一换，磁盘上的密钥就变了，
+/// 这时只能走**同步**保存（<see cref="SettingsStore.Save"/>）并在失败时回滚，
+/// 用 400ms 防抖的保存等于把"vault 新、配置旧"的空窗留给崩溃。
+/// </param>
 public sealed record RestoreOutcome(RestoreMode Mode, int Added, int Replaced, string Summary,
-    bool TokenAdopted = false);
+    bool TokenAdopted = false, bool VaultAdopted = false);
 
 /// <summary>本地备份文件。</summary>
 public sealed record LocalBackup(string Path, string Name, DateTime Time, long Size, bool Encrypted)
@@ -113,26 +120,84 @@ public sealed class SyncService
     /// 备份/导出要带上使用统计；配置指纹不能带 —— usage 每次按键都会变，
     /// 带上它会让“配置没变化就跳过自动备份”彻底失效。
     /// </param>
-    private string SnapshotJson(bool includeUsage = false)
+    /// <param name="includeVault">
+    /// 备份要带上密码库（vault.json 的原始字节，base64）。
+    ///
+    /// 为什么必须带：vault.json 是"磁盘上这份配置的钥匙"。换台机器恢复时，
+    /// 配置能恢复、钥匙没跟过来，用户看到的是一台"配置回来了但永远要输密码、
+    /// 输了也不对"的机器 —— 那份配置在本地根本无法解密。
+    ///
+    /// 为什么不带 `vault.cache` / `vault.pending.json`：
+    ///   * cache 是 DPAPI 绑**本机本用户**的，换机必然失效，带过去只是一坨垃圾；
+    ///   * pending 是"换钥中途崩溃"的现场，它里面装着**旧的** vault 全文，
+    ///     被恢复到新机器上以后，下次启动的 <see cref="VaultRecovery.Recover"/>
+    ///     可能把刚恢复好的 vault 回滚掉。
+    /// </param>
+    internal string SnapshotJson(bool includeUsage = false, bool includeVault = false)
     {
         string json = _snapshotJson != null
             ? _snapshotJson()
             : JsonSerializer.Serialize(_settings(), SettingsStore.JsonOptions);
 
-        if (!includeUsage) return json;
+        // ⚠ 新加的参数必须在这里一起判：只加参数不改这一行 = 白改
+        if (!includeUsage && !includeVault) return json;
 
         try
         {
             if (JsonNode.Parse(json) is not JsonObject node)
                 return json;
 
-            node["Usage"] = JsonNode.Parse(Core.UsageStats.ExportJson());
+            if (includeUsage)
+                node["Usage"] = JsonNode.Parse(Core.UsageStats.ExportJson());
+
+            if (includeVault)
+            {
+                string? vaultBase64 = TryReadVaultBase64();
+                if (vaultBase64 != null)
+                    node["Vault"] = JsonValue.Create(vaultBase64);
+            }
+
             return node.ToJsonString(SettingsStore.JsonOptions);
         }
         catch (Exception ex)
         {
-            CoreLog.Warn("把使用统计并入备份失败：" + ex.Message);
+            CoreLog.Warn("把使用统计 / 密码库并入备份失败：" + ex.Message);
             return json;
+        }
+    }
+
+    /// <summary>
+    /// 读出本机 vault.json 的**原始字节**并转成 base64；读不到返回 null。
+    ///
+    /// 三条边界都是有意的：
+    ///   * 文件不存在（没设备份密码 / 没启用加密）→ 正常情况，返回 null，不记日志；
+    ///   * 体积不在 `1..MaxVaultBytes` → 记 Warn 并跳过（真实文件只有 130 字节）；
+    ///   * 任何 IO 异常 → 记 Warn 并跳过。
+    ///
+    /// **绝不能让 vault 读失败导致整次备份失败**：<see cref="BuildBackupPayload"/> 的
+    /// 契约是"有密码就一定能出载荷"。一台机器上 vault.json 被占用 / 权限坏了，
+    /// 不该连带把用户唯一的一次自动备份也弄丢。
+    /// </summary>
+    private static string? TryReadVaultBase64()
+    {
+        try
+        {
+            string path = DataVault.VaultFile;
+            if (!File.Exists(path)) return null;
+
+            long length = new FileInfo(path).Length;
+            if (length < 1 || length > DataVault.MaxVaultBytes)
+            {
+                CoreLog.Warn($"[备份] vault.json 体积异常（{length} 字节），这次备份不带密码库");
+                return null;
+            }
+
+            return Convert.ToBase64String(File.ReadAllBytes(path));
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("[备份] 读取 vault.json 失败，这次备份不带密码库：" + ex.Message);
+            return null;
         }
     }
 
@@ -517,7 +582,8 @@ public sealed class SyncService
                 "还没设备份密码。备份一律加密，请先在「备份密码」里设一个再备份。");
 
         encrypted = true;
-        return CryptoBox.Encrypt(SnapshotJson(includeUsage: true), password);
+        // 备份要带密码库：换机恢复时"配置 + 钥匙"必须一起到，否则那份配置在本地解不开
+        return CryptoBox.Encrypt(SnapshotJson(includeUsage: true, includeVault: true), password);
     }
 
     /// <summary>不抛异常版本，供自动备份这类"失败就算了"的场景用。</summary>
@@ -543,8 +609,15 @@ public sealed class SyncService
     /// <param name="text">备份文件内容。</param>
     /// <param name="mode">覆盖 or 合并。</param>
     /// <param name="password">解密口令；null = 用当前设置里的备份密码。</param>
+    /// <param name="includeVault">
+    /// 要不要采纳备份里的密码库（`"Vault"` 字段）。
+    ///
+    /// **默认 false**，所以所有既有调用点（云同步、启动同步、自检、
+    /// WebDAV 自检）行为零变化。只有"用户在恢复对话框里明确选了覆盖恢复"
+    /// 这条路径才传 true —— 它会在校验通过后真的替换本机 vault.json。
+    /// </param>
     public RestoreOutcome RestoreFromText(string text, RestoreMode mode = RestoreMode.Overwrite,
-        string? password = null)
+        string? password = null, bool includeVault = false)
     {
         var s = _settings();
         string pass = password ?? s.Sync.BackupPassword ?? "";
@@ -660,9 +733,195 @@ public sealed class SyncService
             ? "；GitHub 令牌已换成备份里的"
             : (localToken.Length > 0 ? "；GitHub 令牌保留本机的" : "");
 
-        CoreLog.Info("已从备份恢复配置（覆盖，同步与加密设置保留本机）" + tokenSummary);
+        /* ---- 密码库（vault.json）：备份里带了才考虑采纳 ----
+         *
+         * 只在覆盖恢复里做。合并恢复是"取并集"，把**密钥**并进来没有意义
+         * （而且合并分支已经提前 return 了）。
+         *
+         * 字段必须从 `root`（JsonNode）取，不能从 `parsed`（AppSettings）取：
+         * AppSettings 没有 [JsonExtensionData]，反序列化时未知字段会被静默丢掉，
+         * 从 parsed 里永远拿不到 "Vault"。
+         *
+         * 采纳判据见 TryAdoptVault()。任何一条不满足就**跳过**并在摘要里说清原因，
+         * 绝不报错 —— 配置已经恢复好了，因为钥匙对不上而整次失败是最糟的用户体验。 */
+        string vaultNote = "";
+        bool vaultAdopted = false;
+        bool hasVaultField = false;
+        string? vaultBase64 = null;
+
+        if (includeVault && root is JsonObject vaultRoot
+            && vaultRoot.TryGetPropertyValue("Vault", out var vaultNode))
+        {
+            hasVaultField = true;
+            try { vaultBase64 = vaultNode?.GetValue<string>(); }
+            catch (Exception ex) { CoreLog.Warn("[恢复] 备份里的密码库字段读不出来：" + ex.Message); }
+        }
+
+        if (hasVaultField)
+        {
+            var adoption = TryAdoptVault(vaultBase64, pass, localSync.BackupPassword ?? "");
+            vaultAdopted = adoption.Adopted;
+            LastVaultSnapshotPath = adoption.SnapshotPath;
+
+            vaultNote = adoption.Adopted
+                ? "；密码库已一并恢复"
+                : (adoption.PasswordMismatch
+                    ? "；密码库没有恢复（备份是用另一个密码加密的）"
+                    : "；密码库没有恢复（" + adoption.Reason + "）");
+        }
+
+        CoreLog.Info("已从备份恢复配置（覆盖，同步与加密设置保留本机）" + tokenSummary + vaultNote);
         return new RestoreOutcome(mode, 0, 0,
-            "已整份恢复（覆盖，网盘与备份密码保留本机）" + tokenSummary, tokenAdopted);
+            "已整份恢复（覆盖，网盘与备份密码保留本机）" + tokenSummary + vaultNote,
+            tokenAdopted, vaultAdopted);
+    }
+
+    /// <summary>
+    /// 最近一次采纳密码库时留下的"恢复前 vault.json"副本路径。
+    ///
+    /// 界面在同步保存失败后要用它把 vault 退回去 —— 那份副本是这次采纳**之前**
+    /// 逐字节的全部真相，回滚它等于"这次恢复没发生过"。
+    /// null 表示恢复前本机没有 vault.json（回滚时要删掉刚写进去的那份）。
+    /// </summary>
+    public string? LastVaultSnapshotPath { get; private set; }
+
+    /// <summary>采纳密码库的结论（内部用）。</summary>
+    /// <param name="Adopted">是否已经写盘并解锁成功。</param>
+    /// <param name="Reason">没采纳时的人话原因（写进恢复摘要）。</param>
+    /// <param name="PasswordMismatch">原因是"备份的密码与本机不同"（要单独措辞）。</param>
+    /// <param name="SnapshotPath">恢复前 vault.json 的副本路径（可能为 null）。</param>
+    private readonly record struct VaultAdoption(
+        bool Adopted, string Reason, bool PasswordMismatch, string? SnapshotPath);
+
+    /// <summary>
+    /// 尝试把备份里那份 vault.json 采纳到本机。
+    ///
+    /// 四条判据（全部满足才写盘）：
+    ///   1. 是一段长度合理、能解成字节的 base64；
+    ///   2. <paramref name="pass"/> 非空，且**与本机备份密码逐字相等**；
+    ///   3. <see cref="DataVault.ValidateVaultText"/> 通过（同一套 KDF 重算 check）；
+    ///   4. 采纳前能留下恢复前副本（留不下来就不动 —— 没有退路的写盘不做）。
+    ///
+    /// 第 2 条是硬判据，不能放宽：本机 vault 的钥匙永远由本机 BackupPassword 派生
+    /// （备份密码一改，vault.json 跟着重写），采纳一份用别的密码加密的 vault，
+    /// 会让"用户按界面上显示的那个密码去解锁"永远失败 —— 加载路径直接进永久只读。
+    /// </summary>
+    private VaultAdoption TryAdoptVault(string? vaultBase64, string pass, string localPassword)
+    {
+        // ① base64 与体积
+        if (string.IsNullOrWhiteSpace(vaultBase64))
+            return new VaultAdoption(false, "备份里这一段是空的", false, null);
+
+        byte[] vaultBytes;
+        try
+        {
+            vaultBytes = Convert.FromBase64String(vaultBase64);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("[恢复] 备份里的密码库不是有效 base64：" + ex.Message);
+            return new VaultAdoption(false, "内容读不出来（base64 坏了）", false, null);
+        }
+
+        if (vaultBytes.Length < 1 || vaultBytes.Length > DataVault.MaxVaultBytes)
+            return new VaultAdoption(false, $"体积异常（{vaultBytes.Length} 字节）", false, null);
+
+        // ② 密码必须与本机备份密码一致
+        if (string.IsNullOrWhiteSpace(pass))
+            return new VaultAdoption(false, "本机没有备份密码", true, null);
+
+        if (!string.Equals(pass, localPassword, StringComparison.Ordinal))
+        {
+            CoreLog.Info("[恢复] 备份的密码与本机备份密码不同，跳过密码库（配置照常恢复）");
+            return new VaultAdoption(false, "备份是用另一个密码加密的", true, null);
+        }
+
+        // ③ 内容校验：证明"这份 vault 的钥匙就是本机这把"
+        string vaultText = System.Text.Encoding.UTF8.GetString(vaultBytes);   // 带 BOM 也没关系，校验函数会剥
+        if (!DataVault.ValidateVaultText(vaultText, pass, out string error))
+        {
+            CoreLog.Warn("[恢复] 备份里的密码库校验没通过，跳过：" + error);
+            return new VaultAdoption(false, "校验没通过：" + error, false, null);
+        }
+
+        // ④ 恢复前副本：没有退路的写盘不做
+        string? snapshot = null;
+        try
+        {
+            // 先把"上一次换钥中途崩溃"的现场清掉，免得它把刚采纳的 vault 回滚掉
+            VaultRecovery.ClearPending();
+            snapshot = TrySnapshotCurrentVault();
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("[恢复] 清理/另存 vault 现场失败，跳过密码库：" + ex.Message);
+            return new VaultAdoption(false, "本机 vault 没能另存", false, null);
+        }
+
+        bool hadVault = File.Exists(DataVault.VaultFile);
+        if (hadVault && snapshot == null)
+        {
+            /* 恢复前有 vault 却存不出副本 → 一旦保存失败就没法回滚，
+             * 宁可不动。这条判定是"绝不把用户锁在外面"的最后一道闸。 */
+            return new VaultAdoption(false, "本机 vault 没能另存", false, null);
+        }
+
+        try
+        {
+            if (!DataVault.AdoptVault(vaultBytes, pass))
+            {
+                // 极罕见：校验过了却解不开（磁盘写入被截断等）→ 立刻退回
+                DataVault.RollbackVaultSnapshot(snapshot, localPassword);
+                CoreLog.Error("[恢复] 采纳密码库后无法解锁，已退回恢复前的 vault");
+                return new VaultAdoption(false, "写进去以后解不开，已退回原状", false, null);
+            }
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("[恢复] 采纳密码库失败，已尝试退回原状", ex);
+            try { DataVault.RollbackVaultSnapshot(snapshot, localPassword); } catch { /* 已尽力 */ }
+            return new VaultAdoption(false, "写入失败，已退回原状", false, null);
+        }
+
+        CoreLog.Info($"[恢复] 已采纳备份里的密码库（{vaultBytes.Length} 字节，" +
+                     $"恢复前的副本：{(snapshot == null ? "无（本机原本没启用加密）" : Path.GetFileName(snapshot))}）");
+        return new VaultAdoption(true, "", false, snapshot);
+    }
+
+    /// <summary>
+    /// 把当前 vault.json 原样另存一份 `vault-before-restore-&lt;时间戳&gt;.json`，
+    /// 只留最近 5 份。写不出来返回 null。
+    ///
+    /// 与 <see cref="TrySnapshotCurrentSettings"/> 同一套思路：`.bak` 那种"只保一代"
+    /// 的轮换在这里不够用 —— 恢复一旦出错，用户要的是"恢复前那一刻"的钥匙。
+    /// </summary>
+    private static string? TrySnapshotCurrentVault()
+    {
+        try
+        {
+            if (!File.Exists(DataVault.VaultFile)) return null;
+
+            const string pattern = "vault-before-restore-";
+            string path = Path.Combine(AppPaths.DataDir,
+                $"{pattern}{DateTime.Now:yyyyMMdd-HHmmss}.json");
+            File.Copy(DataVault.VaultFile, path, true);
+            CoreLog.Info("恢复密码库前已另存本机 vault.json：" + Path.GetFileName(path));
+
+            var olds = Directory.GetFiles(AppPaths.DataDir, pattern + "*.json")
+                .OrderByDescending(f => f, StringComparer.OrdinalIgnoreCase)
+                .Skip(5);
+            foreach (string old in olds)
+            {
+                try { File.Delete(old); } catch { /* 预期内：占用时下次再清 */ }
+            }
+
+            return path;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("另存恢复前密码库失败：" + ex.Message);
+            return null;
+        }
     }
 
     /// <summary>这份备份能不能用这个口令解开（只试解密，不动任何设置）。</summary>

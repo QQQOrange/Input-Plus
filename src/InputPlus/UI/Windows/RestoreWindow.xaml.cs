@@ -266,10 +266,59 @@ public partial class RestoreWindow : Window
             }
 
             StatusText.Text = mode == RestoreMode.Merge ? Loc.T("正在合并…") : Loc.T("正在恢复…");
-            var outcome = _host.Sync.RestoreFromText(text, mode, password);
+            var outcome = _host.Sync.RestoreFromText(text, mode, password, includeVault: true);
 
-            // 立刻落盘：恢复完不保存等于白恢复
-            _host.SaveSettings();
+            /* ---- 落盘 ----
+             *
+             * `_host.SaveSettings()` 是 400ms 防抖（SettingsStore.RequestSave），拿不到成败。
+             * 配置恢复时用它没问题；但**密码库被采纳**的时候不行：
+             *
+             * 采纳意味着 vault.json 已经换成备份里那份密钥，而磁盘上的 settings.json
+             * 还是**旧密钥**的密文。这个中间态必须立刻用新钥重写一遍；交给防抖就等于
+             * 把窗口留给崩溃/断电，而"新 vault + 旧密文"一旦落定，下次启动会进永久只读
+             * （SettingsStore 解不开 → _dataLocked → 之后每次保存静默跳过），
+             * 用户看到的是"软件还能开，但改什么都没反应"。
+             *
+             * 所以：换过钥匙 → 同步保存并检查返回值；没换 → 照旧走防抖。 */
+            if (outcome.VaultAdopted)
+            {
+                bool saved = InputPlus.Core.Settings.SettingsStore.Save(_host.Settings);
+
+                /* 保存成功 = "新钥 + 新密文"已经在磁盘上一致了，
+                 * 采纳时写的断电保护现场必须立刻撤掉。
+                 *
+                 * 不撤会有一个很难查的坑：下一次启动若 DPAPI 缓存刚好写失败
+                 * （cached == null），VaultRecovery.Recover 会把 vault 回滚成
+                 * 恢复前那份旧钥，而这时的 settings.json 是**新钥**密文 ——
+                 * 两个密码都打不开，直接进永久只读。 */
+                if (saved) InputPlus.Core.Settings.DataVault.CommitKeyChange();
+
+                if (!saved)
+                {
+                    /* 保存失败 → 把 vault 退回恢复前的样子，让"旧钥 + 旧密文"
+                     * 重新一致。绝不报告成功：用户要的是"配置回来了"，不是
+                     * "配置回来了但从此打不开"。 */
+                    InputPlus.Core.Settings.DataVault.RollbackVaultSnapshot(
+                        _host.Sync.LastVaultSnapshotPath, _host.Settings.Sync.BackupPassword);
+
+                    _host.ReloadAll();      // 内存也回到磁盘上那份（= 恢复前的配置）
+
+                    string failed = Loc.T("✗ 密码库没能恢复，配置也没保存 —— 已退回恢复前的状态。");
+                    StatusText.Text = failed;
+                    AppDialog.Error(this,
+                        Loc.T("这次恢复没有生效。\n\n") +
+                        Loc.T("密码库（vault.json）已经还原成恢复前的样子，本机配置保持原样。\n") +
+                        Loc.T("请确认磁盘可写、备份密码正确后再试一次。"),
+                        Loc.T("恢复未完成"));
+                    return;
+                }
+            }
+            else
+            {
+                // 没换钥匙：沿用一直以来的防抖保存（恢复完不保存等于白恢复）
+                _host.SaveSettings();
+            }
+
             _host.ReloadAll();
 
             Result = outcome;

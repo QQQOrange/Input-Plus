@@ -892,6 +892,7 @@ public static partial class SelfTest
         T(nameof(TestOsdIconAnimates), TestOsdIconAnimates);
         T(nameof(TestOsdAboveShellMenu), TestOsdAboveShellMenu);
         T(nameof(TestOsdScalesAcrossDisplays), TestOsdScalesAcrossDisplays);
+        T(nameof(TestOsdGlassBackdrop), TestOsdGlassBackdrop);
 
         Section("托盘");
         T(nameof(TestTrayDoubleClick), TestTrayDoubleClick);
@@ -914,6 +915,9 @@ public static partial class SelfTest
         Section("本地文件加密");
         T(nameof(TestLocalEncryption), TestLocalEncryption);
         T(nameof(TestVaultRecovery), TestVaultRecovery);
+
+        Section("密码库进备份载荷");
+        T(nameof(TestVaultInBackup), TestVaultInBackup);
 
         Section("宏可绑定");
         T(nameof(TestMacroIsBindable), TestMacroIsBindable);
