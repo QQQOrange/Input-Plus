@@ -1306,7 +1306,7 @@ public partial class MacrosView : UserControl
     }
 
     /// <summary>
-    /// 功能下拉的项：当前分类 ∩ 命中词，外加"必须挂得住"的那一条。
+    /// 功能下拉的项：当前分类 ∩ 命中词，外加（可选）"必须挂得住"的那一条。
     ///
     /// <paramref name="mustInclude"/> 的用法抄 <c>KeysView.BuildActionBox</c>：
     /// 老配置里存的动作可能已被隐藏、或者不在当前分类 / 不命中当前关键词。
@@ -1315,17 +1315,26 @@ public partial class MacrosView : UserControl
     /// （表现是"以前能用，现在按了没反应"）。所以这里不写"旧功能"之类的字样，
     /// 插的就是它原本的标题（目录里查不到才退回 Id）。
     ///
+    /// <paramref name="injectKeep"/> 决定这条"救命"的注入要不要发生，只有两种调用场景：
+    ///   · **回填**（<c>BindStepEditor</c>）→ true。列表必须能显示配置里的动作；
+    ///   · **用户主动筛选**（切分类 / 改搜索词）→ false。用户要看的是"这一类里有什么"，
+    ///     把「贴左」硬塞进「文本编辑」的列表里正是被投诉的那个现象。
+    /// 不注入之后配置里的动作就不在列表里，此时由 <see cref="SelectAction"/> 清空选中
+    /// 并亮出 <c>ActionStepNotice</c> 说明"重新选一个才会替换它"。
+    ///
     /// 静态的理由同 <see cref="CategoryItemsFor"/>：自检可以直接验
     /// "隐藏动作不在列表里"与"老配置的隐藏动作仍能挂住"。
     /// </summary>
     internal static List<ComboBoxItem> ActionItemsFor(
-        IReadOnlyList<ActionInfo> items, string? category, string? keyword, string? mustInclude)
+        IReadOnlyList<ActionInfo> items, string? category, string? keyword, string? mustInclude,
+        bool injectKeep = true)
     {
         var list = new List<ComboBoxItem>();
 
         foreach (var action in items.Where(a => ActionCatalog.Matches(a, category, keyword)))
             list.Add(new ComboBoxItem { Content = action.Title, Tag = action.Id });
 
+        if (!injectKeep) return list;
         if (string.IsNullOrWhiteSpace(mustInclude)) return list;
 
         string keep = mustInclude!;   // 上面已排除空白
@@ -1336,6 +1345,18 @@ public partial class MacrosView : UserControl
         list.Insert(0, new ComboBoxItem { Content = info?.Title ?? keep, Tag = info?.Id ?? keep });
         return list;
     }
+
+    /// <summary>
+    /// 「当前功能不在这个分类里」那行提示的文案。
+    ///
+    /// 拿动作自己的标题（不是 Id）：用户认的是「贴左半屏」，不是 <c>winSnapLeft</c>。
+    /// 目录里查不到（被删掉的脚本等）才退回 Id。
+    ///
+    /// 静态是为了让自检能验占位符与回退，不用真宿主。
+    /// </summary>
+    internal static string StepNoticeText(string? actionId)
+        => Loc.F("当前功能「{0}」不在这个分类里；重新选一个才会替换它",
+            ActionCatalog.TitleOf(actionId) ?? (actionId ?? ""));
 
     /// <summary>
     /// 当前选的分类（中文原文；「全部分类」是 <see cref="ActionCatalog.AllCategories"/> = 空串）。
@@ -1406,7 +1427,7 @@ public partial class MacrosView : UserControl
     /// 装填期一律 <c>_suppress</c>：<c>Items.Clear()</c> 会发一次
     /// SelectionChanged(null)，不挡的话落盘处理器会先被叫一次。
     /// </summary>
-    private void FillActionItems(string? mustInclude = null)
+    private void FillActionItems(string? mustInclude = null, bool injectKeep = true)
     {
         if (_host == null) return;
 
@@ -1416,42 +1437,54 @@ public partial class MacrosView : UserControl
         {
             ActionStepBox.Items.Clear();
             foreach (var item in ActionItemsFor(
-                         _host.Actions.Items, SelectedActionCategory, ActionSearchBox.SearchText, mustInclude))
+                         _host.Actions.Items, SelectedActionCategory, ActionSearchBox.SearchText,
+                         mustInclude, injectKeep))
                 ActionStepBox.Items.Add(item);
         }
         finally { _suppress = was; }
     }
 
     /// <summary>
-    /// 重建功能下拉并让 <paramref name="keepId"/> 继续是选中项（搜索 / 换分类走这里）。
+    /// 重建功能下拉并让 <paramref name="keepId"/> 继续是选中项。
     ///
     /// 全程抑制事件：不写配置，也不允许"清空 → 补选"这一下被当成用户改了功能。
+    ///
+    /// <paramref name="injectKeep"/> 的含义见 <see cref="ActionItemsFor"/>：
+    /// 回填注入（救老配置），用户主动筛选不注入（列表严格是"这一类里有什么"）。
     /// </summary>
-    private void RebuildActionItems(string? keepId)
+    private void RebuildActionItems(string? keepId, bool injectKeep = true)
     {
         bool was = _suppress;
         _suppress = true;
         try
         {
-            FillActionItems(keepId);
-            SelectAction(keepId);
+            FillActionItems(keepId, injectKeep);
+            SelectAction(keepId, !injectKeep);
         }
         finally { _suppress = was; }
     }
 
     /// <summary>
-    /// 按 ActionId 选中功能下拉。
+    /// 按 ActionId 选中功能下拉，并顺手清掉"当前功能不在这个分类里"那行提示。
     ///
     /// <paramref name="id"/> 为空（新建的动作步骤还没选功能）= 留空，别假装选中了第一条，
     /// 否则"下拉显示的"和"配置里存的"一开始就不一致。
-    /// 找不到（理论上被 <see cref="ActionItemsFor"/> 的 mustInclude 兜住了）= 第 0 项。
+    ///
+    /// 找不到（<paramref name="noticeWhenMissing"/>=true 也就是"用户主动筛选"那条路）
+    /// = **清空选中**（<c>SelectedIndex = -1</c>）+ 亮提示。不能落到第 0 项：
+    /// 那等于把选中视觉换成了另一个动作，用户会以为配置被改了（其实没写，但更糟 ——
+    /// 他看到的和配置里的不是一件事）。
+    /// 回填那条路（<paramref name="noticeWhenMissing"/>=false）不会走到这里：
+    /// <see cref="ActionItemsFor"/> 的 <c>injectKeep</c> 已经把配置里的动作插进去了。
     /// </summary>
-    private void SelectAction(string? id)
+    private void SelectAction(string? id, bool noticeWhenMissing = false)
     {
         bool was = _suppress;
         _suppress = true;
         try
         {
+            ActionStepNotice.Visibility = Visibility.Collapsed;
+
             if (string.IsNullOrWhiteSpace(id))
             {
                 ActionStepBox.SelectedIndex = -1;
@@ -1468,7 +1501,11 @@ public partial class MacrosView : UserControl
                 }
             }
 
-            ActionStepBox.SelectedIndex = ActionStepBox.Items.Count > 0 ? 0 : -1;
+            ActionStepBox.SelectedIndex = -1;
+            if (!noticeWhenMissing) return;
+
+            ActionStepNotice.Text = StepNoticeText(id);
+            ActionStepNotice.Visibility = Visibility.Visible;
         }
         finally { _suppress = was; }
     }
@@ -1476,19 +1513,23 @@ public partial class MacrosView : UserControl
     /// <summary>
     /// 用户换了「分类」（框内那个下拉）。
     ///
-    /// **只重建功能下拉，一个字都不写进配置**（见本节铁律 2）。当前动作在新分类里
-    /// 也要继续挂住并保持选中 —— 用户可能只是来看一眼这一类有什么，看完了不改主意。
+    /// **只重建功能下拉，一个字都不写进配置**（见本节铁律 2）。
+    ///
+    /// <c>injectKeep: false</c>：用户主动筛选时列表严格是「这一类里有什么」。
+    /// 早前这里注入了当前动作，于是「贴左半屏」会跟着躺在「文本编辑」的列表里 ——
+    /// 用户报的就是这个。当前动作因此不在列表里，<see cref="SelectAction"/> 会清空选中
+    /// 并亮出提示，告诉他"重新选一个才会替换它"。
     ///
     /// 换分类时 <see cref="SearchField"/> 会连发两个事件（先 CategoryChanged、再
-    /// SearchChanged，见它 <c>OnCategorySelectionChanged</c>），两次都走重建，
-    /// 第二次的 keepId 取的是配置里的 ActionId（幂等），所以不用去重。
+    /// SearchChanged，见它 <c>OnCategorySelectionChanged</c>），两次都走不注入的重建，
+    /// 结果一致（幂等），所以不用去重。
     /// </summary>
     private void OnActionCategoryChanged(object sender, RoutedEventArgs e)
     {
         var step = SelectedStepOrNull();
         if (step == null || step.Kind != "action") return;
 
-        RebuildActionItems(step.ActionId);
+        RebuildActionItems(step.ActionId, injectKeep: false);
     }
 
     /// <summary>
@@ -1498,6 +1539,8 @@ public partial class MacrosView : UserControl
     /// 收到事件（切语言重建等），那时没有选中步骤也要能重算。
     /// 再加上 <c>_suppress</c>：程序化装填（<see cref="FillActionCategories"/>
     /// 换分类时顺带发的 SearchChanged）不该反过来重建一遍列表。
+    ///
+    /// 同样 <c>injectKeep: false</c>：搜"贴左"时结果里不该混进一个不匹配的当前动作。
     /// </summary>
     private void OnActionSearchChanged(object sender, RoutedEventArgs e)
     {
@@ -1505,7 +1548,7 @@ public partial class MacrosView : UserControl
 
         string? keepId = SelectedStepOrNull()?.ActionId
                          ?? (ActionStepBox.SelectedItem as ComboBoxItem)?.Tag as string;
-        RebuildActionItems(keepId);
+        RebuildActionItems(keepId, injectKeep: false);
     }
 
     private void OnActionStepChanged(object sender, SelectionChangedEventArgs e)
@@ -1514,12 +1557,16 @@ public partial class MacrosView : UserControl
         if (step == null || step.Kind != "action") return;
         if (ActionStepBox.SelectedItem is not ComboBoxItem item || item.Tag is not string id) return;
 
+        /* 先记下换之前是什么：ClearStaleArg 要靠它判断"这次换动作有没有跨过 customKey"。
+         * 用户重新选了功能就说明他接受了替换 —— ActionStepNotice 会在下面
+         * RefreshSteps → BindStepEditor → SelectAction 里自动收起来。 */
+        string previous = step.ActionId;
         step.ActionId = id;
 
         /* 换功能就丢掉上一个功能留下的参数：从「打开网址」换成「窗口置顶」之后，
          * 那个网址字符串没人读、却会在下次回填时显示得像用户填过。
          * 只在这一刻清 —— 点开一个老步骤看看不算"用户换了动作"，不该动它的配置。 */
-        ClearStaleArg(step, id);
+        ClearStaleArg(step, id, previous);
         _host!.SaveSettings();
 
         /* 换了功能先把参数格摆正（要不要参数、要不要露提示行）。
@@ -1533,13 +1580,60 @@ public partial class MacrosView : UserControl
         var step = SelectedStepOrNull();
         if (step == null || step.Kind != "action") return;
 
+        /* 「自定义按键」的框里放的是**键名**（如 ctrl+c），step.ActionArg 里放的是整串
+         * JSON（Key / AppPath / RunAsAdmin / BringFront / WaitAfterLaunchMs）。
+         * 把显示文本写回 arg 就是拿 "ctrl+c" 覆盖 JSON —— 除 Key 之外全部丢失，
+         * 一条动作当场废掉。这会毁数据的分支必须挡在最前面。 */
+        if (ShowsCaptureButton(_host!.Actions.Get(step.ActionId))) return;
+
         step.ActionArg = ActionArgBox.Text ?? "";
         _host!.SaveSettings();
         RefreshSteps(keepSelection: true);
     }
 
     /// <summary>
-    /// 这个动作要不要参数框。
+    /// 「自定义按键」的录制按钮：抓一个组合键写进 arg 的 JSON。
+    ///
+    /// 形状抄手势页 <c>GesturesView.OnCaptureArgKey</c>（那边还兼管 sendKeys，
+    /// 宏这边没有那个动作，所以只有 customKey 一条路）。
+    ///
+    /// 回调里重新查一次当前步骤：取键窗口是非模态的，等键期间用户可能已经切走，
+    /// 那时把键写到另一个步骤上是他完全没预期的事。
+    /// </summary>
+    private void OnCaptureActionArgKey(object sender, RoutedEventArgs e)
+    {
+        var step = SelectedStepOrNull();
+        if (step == null || step.Kind != "action") return;
+        if (!ShowsCaptureButton(_host!.Actions.Get(step.ActionId))) return;
+
+        string actionId = step.ActionId;
+        string? stepTag = _editing?.Id;
+
+        // 非模态：窗口没弹出来也不会卡死（同 InsertKey）
+        KeyCaptureWindow.Capture(r =>
+        {
+            if (string.IsNullOrWhiteSpace(r.Combo)) return;
+
+            var current = SelectedStepOrNull();
+            if (current == null || current.Kind != "action") return;
+            if (!string.Equals(_editing?.Id, stepTag, StringComparison.Ordinal)) return;
+            if (!string.Equals(current.ActionId, actionId, StringComparison.OrdinalIgnoreCase)) return;
+
+            var spec = CustomKeySpec.FromArg(current.ActionArg);
+            spec.Key = CustomKeyRunner.Canonical(r.Combo);
+            current.ActionArg = spec.ToArg();
+
+            _host!.SaveSettings();
+            /* BindStepEditor 自己会置 _suppress，所以框里文本从 "ctrl+c" 变成
+             * ComboDisplay(...) 不会经 OnActionArgChanged 写回配置。
+             * 再 RefreshSteps 一次：让列表里那一步的描述跟着变。 */
+            BindStepEditor();
+            RefreshSteps(keepSelection: true);
+        }, null, Loc.T("录制按键"));
+    }
+
+    /// <summary>
+    /// 这个动作要不要参数格。
     ///
     /// <c>customKey</c> 是唯一的例外：它的 <see cref="ActionInfo.NeedsArg"/> 是 false，
     /// 但 <c>Arg</c> 里装的是"键 + 应用 + 两个开关"的序列化结果（见 ActionCatalog 里
@@ -1549,7 +1643,40 @@ public partial class MacrosView : UserControl
     /// 静态是为了让自检能直接验，不用真宿主。
     /// </summary>
     internal static bool ArgNeeded(ActionInfo? info)
-        => info is { NeedsArg: true } || info is { Id: "customKey" };
+        => info is { NeedsArg: true } || ShowsCaptureButton(info);
+
+    /// <summary>
+    /// 这个动作的参数格里要不要出现「录制按键」那颗按钮。
+    ///
+    /// 只有 <c>customKey</c>：它的 Arg 是一串 JSON，让用户直接编辑等于让他改配置格式。
+    /// 手势页那边还兼管 <c>sendKeys</c>（要录"按顺序发哪几个键"），宏页没有那个动作，
+    /// 所以这里只有一个条件 —— 别为了"对称"把 sendKeys 拉进来。
+    /// </summary>
+    internal static bool ShowsCaptureButton(ActionInfo? info)
+        => string.Equals(info?.Id, "customKey", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 录制按钮上的字：录过键 = 「重新录制」，没录过 = 「录制按键」。
+    ///
+    /// 判据是 spec 里的 <see cref="CustomKeySpec.IsReady"/>（Key 非空），
+    /// **不是 arg 字符串非空** —— 空 spec 序列化出来也是一串非空 JSON
+    /// （<c>{"Key":"","AppPath":"",...}</c>），拿它判断会让"从没录过"显示成"重新录制"。
+    /// </summary>
+    internal static string CaptureButtonText(string? arg)
+        => CustomKeySpec.FromArg(arg).IsReady ? Loc.T("重新录制") : Loc.T("录制按键");
+
+    /// <summary>
+    /// 换动作有没有跨过「自定义按键」这条边。
+    ///
+    /// <c>customKey</c> 的 Arg 是 JSON，别的动作的 Arg 是普通文本，两个方向互相都是垃圾：
+    /// 从「打开网址」换过来，那串网址会被 <see cref="CustomKeySpec.FromArg"/> 当成键名
+    /// 显示出来；换出去则把整串 JSON 交给「运行命令」去执行。所以跨过这条边就重置。
+    ///
+    /// 静态是为了让自检能直接验（这是本轮修的那个"只读框没复位"的邻居问题）。
+    /// </summary>
+    internal static bool CrossesCustomKey(ActionInfo? next, string? previousId)
+        => ShowsCaptureButton(next)
+           || string.Equals(previousId, "customKey", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 按当前动作决定参数格的样子（照按键映射页 <c>ShowArgPanelFor</c> 的形状）。
@@ -1564,16 +1691,60 @@ public partial class MacrosView : UserControl
     /// <paramref name="step"/> 不在这里用 <see cref="SelectedStepOrNull"/>，
     /// 因为回填期（<c>_suppress</c>）它返回 null，而显隐恰恰必须按配置里的动作算。
     /// </summary>
+    /// <summary>
+    /// 参数输入框的两种形态。
+    ///
+    /// 「自定义按键」那一格显示的是**键名**（<see cref="CustomKeyRunner.ComboDisplay"/>），
+    /// 不是那串 JSON；而且**只读** —— 手打的文本没法验证，也容易被误当成"直接写进 Arg"。
+    /// 改键只有一条路：「录制按键」。别的动作就是普通可编辑输入框。
+    ///
+    /// 把 <paramref name="box"/> 当参数传进来是为了让自检能拿一个真 TextBox
+    /// 反复切换两种形态、断言**复位真的发生了**（"我加了一句 IsReadOnly = false"不算证据）。
+    /// 复位这件事故意写在这一个函数里：分散在两处迟早会漏掉一处，
+    /// 而漏掉的后果是"选过自定义按键之后，其它动作的参数框永远打不进字"。
+    /// </summary>
+    internal static void ApplyArgBoxMode(TextBox box, ActionInfo? info)
+    {
+        bool capture = ShowsCaptureButton(info);
+
+        box.IsReadOnly = capture;
+        box.IsTabStop = !capture;
+        box.SetResourceReference(
+            Control.ForegroundProperty, capture ? "Brush.TextSecondary" : "Brush.TextPrimary");
+        box.ToolTip = capture
+            ? Loc.T("点「录制按键」抓一个键；这里的键名是只读的，要改键请重新录制")
+            : Loc.T("多数动作不需要参数；需要时填（如网址、文件夹）");
+    }
+
     private void UpdateArgVisibility(MacroStep? step, string? actionId)
     {
         var info = _host == null || string.IsNullOrWhiteSpace(actionId) ? null : _host.Actions.Get(actionId!);
         bool needed = ArgNeeded(info);
+        bool capture = ShowsCaptureButton(info);
 
         ActionArgPanel.Visibility = needed ? Visibility.Visible : Visibility.Collapsed;
 
-        string hint = needed && !string.IsNullOrWhiteSpace(info?.ArgHint) ? Loc.T(info!.ArgHint) : "";
+        string hint = needed && !capture && !string.IsNullOrWhiteSpace(info?.ArgHint) ? Loc.T(info!.ArgHint) : "";
         ActionArgHint.Text = hint;
         ActionArgHint.Visibility = hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        ActionArgCaptureButton.Visibility = capture ? Visibility.Visible : Visibility.Collapsed;
+        ApplyArgBoxMode(ActionArgBox, info);
+
+        if (capture)
+        {
+            ActionArgCaptureButton.Content = CaptureButtonText(step?.ActionArg);
+
+            string key = CustomKeyRunner.ComboDisplay(CustomKeySpec.FromArg(step?.ActionArg).Key);
+            if (!string.Equals(ActionArgBox.Text, key, StringComparison.Ordinal))
+                ActionArgBox.Text = key;
+        }
+        else
+        {
+            string text = step?.ActionArg ?? "";
+            if (!string.Equals(ActionArgBox.Text, text, StringComparison.Ordinal))
+                ActionArgBox.Text = text;
+        }
     }
 
     /// <summary>
@@ -1583,17 +1754,19 @@ public partial class MacrosView : UserControl
     /// 老配置里换过动作的步骤会带着上一个动作的参数字符串（从「打开网址」换成「窗口置顶」），
     /// 播放时没人读它，但下次回填又会显示出来，像用户填过什么。
     ///
-    /// 两种情况下**不清**：
-    ///   · <c>info == null</c>（目录里查不到，可能是动态消失的脚本动作）——
-    ///     不知道它要不要参数，清了就是毁数据；
-    ///   · <c>customKey</c> —— <see cref="ArgNeeded"/> 已经把它算成"要参数"，走不到这里。
+    /// 清的条件是「新动作不需要参数」**或**「换动作跨过了 customKey 这条边」
+    /// （见 <see cref="CrossesCustomKey"/>：一边是 JSON、一边是普通文本）。
+    ///
+    /// 只有 <c>info == null</c>（目录里查不到，可能是动态消失的脚本动作）时不清 ——
+    /// 不知道它要不要参数，清了就是毁数据。
     /// </summary>
-    private void ClearStaleArg(MacroStep? step, string? actionId)
+    private void ClearStaleArg(MacroStep? step, string? actionId, string? previousId = null)
     {
         if (step == null || step.Kind != "action" || string.IsNullOrEmpty(step.ActionArg)) return;
 
         var info = _host == null || string.IsNullOrWhiteSpace(actionId) ? null : _host.Actions.Get(actionId!);
-        if (info == null || ArgNeeded(info)) return;
+        if (info == null) return;
+        if (ArgNeeded(info) && !CrossesCustomKey(info, previousId)) return;
 
         /* 清内存 + 清框都在 _suppress 里：清框会发 TextChanged，
          * 不挡的话 OnActionArgChanged 会再存一次盘、再重建一遍列表。 */

@@ -2216,4 +2216,88 @@ public static partial class SelfTest
         Check("鼠标位置：取点方法不再吐出字符串（没有 note 这个出口）", !hasStringOut,
             pick == null ? "(方法找不到)" : string.Join(", ", pick.GetParameters().Select(p => p.Name)));
     }
+
+    /// <summary>
+    /// 宏里的「自定义按键」（v1.9.25）：录制出来的键怎么进 Arg、怎么显示。
+    ///
+    /// 这三件事一旦错一条，用户的配置就会被悄悄改坏，所以在数据层全钉一遍：
+    ///   · 归一化：<c>CTRL+C</c> / <c>lctrl+c</c> / <c>ctrl+c</c> 必须存成同一个值；
+    ///   · 认不出来的键要报出"坏在哪"，不能原样写进配置（写进去等于存了个永远不会被按下的键）；
+    ///   · **录一个键不能把 AppPath 冲掉** —— <c>CustomKeySpec</c> 里除了 Key 还有
+    ///     绑定的应用和两个开关，只改 Key 才算"改键"。
+    ///
+    /// 「点录制按钮」那一下本身测不了（要 _host + 非模态取键窗口）。宏面板这一格是
+    /// **只读**的，所以没有"用户手打键名"那条路 —— 这里测的是它背后那句
+    /// <c>CustomKeyRunner.Canonical</c>，也就是录制回调真正调用的那一个。
+    /// </summary>
+    private static void TestMacroCustomKeyArg()
+    {
+        Section("自定义按键：录制进 Arg");
+
+        // ---- 归一化 ----
+        Check("自定义按键：ctrl+c 认得出来",
+            CustomKeyRunner.TryNormalize("ctrl+c", out string c1, out string b1) && c1 == "ctrl+c",
+            $"{c1} / bad={b1}");
+        /* ⚠ 用 "CTRL+C" 而不是 "CTRL + C"：空格在 SplitCombos 里是**段分隔符**
+         * （"ctrl+v enter" 靠它表达两段），所以带空格的加号写法会被拆成
+         * ["CTRL", "+", "C"]，中间那段单独一个 "+" 认不出键码 → 整条失败。
+         * 这不是缺陷：录制器（KeyCaptureWindow.BuildCombo）产出的永远是
+         * 无空格的 ctrl+shift+k 形态，带空格的写法进不到配置里。
+         * 下面那条 [观测] 把这条边界写进日志，免得下次有人又按"空格不敏感"来测。 */
+        Check("自定义按键：CTRL+C 与 ctrl+c 存成同一个值（大小写不敏感）",
+            CustomKeyRunner.TryNormalize("CTRL+C", out string c2, out _) && c2 == c1, $"{c2} vs {c1}");
+        Log.AppendLine(
+            $"[观测] 带空格的 \"CTRL + C\" 归一化结果 = \"{CustomKeyRunner.Canonical("CTRL + C")}\""
+            + "（空格是段分隔符，录制器不产出这种写法，故不支持）");
+        Check("自定义按键：左右修饰键归并成 ctrl（lctrl+c == ctrl+c）",
+            CustomKeyRunner.TryNormalize("lctrl+c", out string c3, out _) && c3 == c1, $"{c3} vs {c1}");
+        Check("自定义按键：多段序列（ctrl+v enter）按空格分段",
+            CustomKeyRunner.TryNormalize("ctrl+v enter", out string c4, out _) && c4.Contains(' '), c4);
+
+        Check("自定义按键：认不出来的键必须失败（不能原样存进配置）",
+            !CustomKeyRunner.TryNormalize("抓不到的东西", out string badCanonical, out string badPart)
+            && badCanonical.Length == 0 && badPart.Length > 0,
+            $"canonical={badCanonical} / bad={badPart}");
+
+        Check("自定义按键：空串算「没填」，不是错",
+            CustomKeyRunner.TryNormalize("", out string c5, out _) && c5.Length == 0);
+
+        CheckEqual("自定义按键：Canonical 把习惯写法归一化", CustomKeyRunner.Canonical("CTRL+C"), "ctrl+c");
+        CheckEqual("自定义按键：Canonical 对认不出的东西尽力而为（原样保留）",
+            CustomKeyRunner.Canonical("抓不到的东西"), "抓不到的东西");
+
+        // ---- 显示 ----
+        CheckEqual("自定义按键：空键名显示为空（框里不留怪字）", CustomKeyRunner.ComboDisplay(""), "");
+        Check("自定义按键：框里显示的是人话（不是 ctrl+c 这种存储写法）",
+            CustomKeyRunner.ComboDisplay("ctrl+c").Length > 0
+            && CustomKeyRunner.ComboDisplay("ctrl+c") != "ctrl+c",
+            CustomKeyRunner.ComboDisplay("ctrl+c"));
+
+        // ---- 录一个键不能冲掉别的字段 ----
+        var spec = new CustomKeySpec { Key = "ctrl+c", AppPath = "notepad.exe", BringFront = true, WaitAfterLaunchMs = 1500 };
+        var parsed = CustomKeySpec.FromArg(spec.ToArg());
+        CheckEqual("自定义按键：录过的键能原样读回来", parsed.Key, "ctrl+c");
+        CheckEqual("自定义按键：改键不影响绑定的应用", parsed.AppPath, "notepad.exe");
+        Check("自定义按键：改键不影响 BringFront", parsed.BringFront);
+        CheckEqual("自定义按键：改键不影响额外等待", parsed.WaitAfterLaunchMs, 1500);
+
+        /* 只改 Key 再序列化 —— 这就是录制回调干的事（spec.Key = canonical; arg = spec.ToArg()）。 */
+        var edited = CustomKeySpec.FromArg(spec.ToArg());
+        edited.Key = CustomKeyRunner.Canonical("ctrl+shift+k");
+        var afterEdit = CustomKeySpec.FromArg(edited.ToArg());
+        CheckEqual("自定义按键：录新键后 Key 换了", afterEdit.Key, "ctrl+shift+k");
+        CheckEqual("自定义按键：录新键后 AppPath 仍在（这是「不能毁数据」的核心）",
+            afterEdit.AppPath, "notepad.exe");
+
+        // ---- 老配置的两种写法 ----
+        Check("自定义按键：老配置里是纯键名（不是 JSON）也能读，按「只设了 Key」处理",
+            CustomKeySpec.FromArg("ctrl+v") is { Key: "ctrl+v", IsReady: true });
+        Check("自定义按键：坏 JSON 退化成空 spec，不抛异常",
+            CustomKeySpec.FromArg("{ not json").Key == "");
+
+        /* 空 spec 序列化出来是非空 JSON —— 这就是「录制按键 / 重新录制」必须看
+         * IsReady 而不是看 arg 长度的原因（面板那边的断言在 SelfTest.ActionFilter 里）。 */
+        Check("自定义按键：空 spec 的 arg 非空但 IsReady 是 false",
+            new CustomKeySpec().ToArg().Length > 0 && !new CustomKeySpec().IsReady);
+    }
 }

@@ -489,6 +489,11 @@
                                             （功能下拉直接占满整行）。只有 NeedsArg 的动作才露出来，
                                             并在框下显示该动作的 ArgHint —— 照按键映射页
                                             ShowArgPanelFor 的形状做（KeysView.Layers.cs:664）。
+
+                                            「自定义按键」是个特例：它的 Arg 是一串 JSON
+                                            （Key / AppPath / RunAsAdmin / BringFront / WaitAfterLaunchMs），
+                                            给用户看整串等于什么都没说。所以那一格改成"只读的键名 +
+                                            一颗录制按钮"，形状抄手势页（GesturesView.UpdateArgVisibility）。
                                         -->
                                         <StackPanel Grid.Column="1" x:Name="ActionArgPanel" Width="200"
                                                     Margin="8,0,0,0" VerticalAlignment="Top"
@@ -498,11 +503,27 @@
                                                      TextChanged="OnActionArgChanged"
                                                      ToolTip="{loc:T '多数动作不需要参数；需要时填（如网址、文件夹）'}" />
 
+                                            <!-- 只有「自定义按键」才出现：抓一个键写进 Arg 里 -->
+                                            <Button x:Name="ActionArgCaptureButton" Content="{loc:T '录制按键'}"
+                                                    Style="{StaticResource Button.Base}"
+                                                    Padding="10,4" Margin="0,6,0,0"
+                                                    HorizontalAlignment="Left"
+                                                    Visibility="Collapsed"
+                                                    Click="OnCaptureActionArgKey" />
+
                                             <TextBlock x:Name="ActionArgHint" Style="{StaticResource Text.Tertiary}"
                                                        FontSize="11" Margin="0,4,0,0"
                                                        TextWrapping="Wrap" Visibility="Collapsed" />
                                         </StackPanel>
                                     </Grid>
+
+                                    <!--
+                                        当前配置的动作用户看不见时（切了分类 / 改了搜索词），这里说明一句：
+                                        没说这句话的话，下拉会停在别的功能上，用户会以为"配置被改了"。
+                                    -->
+                                    <TextBlock x:Name="ActionStepNotice" Style="{StaticResource Text.Tertiary}"
+                                               FontSize="11" Margin="0,6,0,0"
+                                               TextWrapping="Wrap" Visibility="Collapsed" />
 
                                     <TextBlock Text="{loc:T '动作失败会被外层「重试」块接手。'}"
                                                Style="{StaticResource Text.Tertiary}"

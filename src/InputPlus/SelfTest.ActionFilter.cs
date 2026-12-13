@@ -254,6 +254,8 @@ public static partial class SelfTest
         var argBox = view.FindName("ActionArgBox") as TextBox;
         var argPanel = view.FindName("ActionArgPanel") as FrameworkElement;
         var argHint = view.FindName("ActionArgHint") as TextBlock;
+        var captureButton = view.FindName("ActionArgCaptureButton") as Button;
+        var notice = view.FindName("ActionStepNotice") as TextBlock;
 
         /* 外置分类框必须消失：v1.9.24 之前这里是"150px 分类下拉 + 搜索框"并排，
          * 与全软件其它 12 处 SearchField 的观感不一致，用户认不出那是搜索框。
@@ -273,12 +275,25 @@ public static partial class SelfTest
             argHint != null && argHint.Visibility == Visibility.Collapsed);
         Check("宏动作面板：参数提示会折行", argHint?.TextWrapping == TextWrapping.Wrap);
 
+        /* 「录制按键」按钮与"当前功能不在这一分类里"那行提示：都必须在、都默认收起。
+         * 常驻出现会让"不需要参数的动作"也顶着两个空控件。 */
+        Check("宏动作面板：录制按键按钮在", captureButton != null);
+        Check("宏动作面板：录制按键按钮默认收起",
+            captureButton?.Visibility == Visibility.Collapsed, captureButton?.Visibility.ToString());
+        Check("宏动作面板：动作不在分类里的提示在", notice != null);
+        Check("宏动作面板：动作不在分类里的提示默认收起",
+            notice?.Visibility == Visibility.Collapsed, notice?.Visibility.ToString());
+        Check("宏动作面板：动作不在分类里的提示会折行",
+            notice?.TextWrapping == TextWrapping.Wrap);
+
         Check("宏动作面板：默认收起（没选中动作步骤时不占位置）",
             panel?.Visibility == Visibility.Collapsed);
 
         if (panel is System.Windows.Controls.Panel rows)
         {
-            var hint = rows.Children.OfType<TextBlock>().FirstOrDefault();
+            /* 说明文字是**最后**一个 TextBlock：中间夹了 ActionStepNotice，
+             * 用 FirstOrDefault 会拿错对象（两条都 Wrap，断言会假通过）。 */
+            var hint = rows.Children.OfType<TextBlock>().LastOrDefault();
             var grids = rows.Children.OfType<Grid>().ToList();
 
             /* Collapsed 的元素 Measure 出来恒为 0，量之前先临时显示；
@@ -304,9 +319,9 @@ public static partial class SelfTest
             panel.Visibility = Visibility.Collapsed;
 
             /* 结构上的证据：第一行**就是**搜索框本身，不是"分类下拉 + 搜索框"并排。
-             * 直接子元素 = [SearchField, Grid(功能+参数), TextBlock(说明)]。 */
+             * 直接子元素 = [SearchField, Grid(功能+参数), ActionStepNotice, TextBlock(说明)]。 */
             Check("宏动作面板：第一行就是搜索框本身（左边没有并排的分类框）",
-                rows.Children.Count == 3 && ReferenceEquals(rows.Children[0], search),
+                rows.Children.Count == 4 && ReferenceEquals(rows.Children[0], search),
                 $"{rows.Children.Count} 个直接子元素");
 
             CheckEqual("宏动作面板：只剩一行 Grid（功能 + 参数），分类那行是搜索框本身", grids.Count, 1);
@@ -398,6 +413,68 @@ public static partial class SelfTest
         Check("参数格：customKey 仍然要参数格（它的 Arg 是序列化配置）",
             UI.Views.MacrosView.ArgNeeded(customKey));
 
+        // ---- 「录制按键」按钮（纯函数）----
+        Check("录制按钮：customKey → 露", UI.Views.MacrosView.ShowsCaptureButton(customKey));
+        Check("录制按钮：普通动作 → 不露",
+            !UI.Views.MacrosView.ShowsCaptureButton(needsArg));
+        Check("录制按钮：查不到的动作（null）→ 不露",
+            !UI.Views.MacrosView.ShowsCaptureButton(null));
+
+        /* 按钮文字按 spec 里的 Key 判，而不是"arg 字符串非空"：
+         * 空 spec 序列化出来也是一串非空 JSON，拿它判会把"从没录过"显示成"重新录制"。 */
+        string emptySpecArg = new CustomKeySpec().ToArg();
+        Check("录制按钮：空 spec 的 arg 仍然是非空 JSON（所以不能拿它判）",
+            emptySpecArg.Length > 0, emptySpecArg);
+        CheckEqual("录制按钮：没录过键 → 显示「录制按键」",
+            UI.Views.MacrosView.CaptureButtonText(emptySpecArg), Loc.T("录制按键"));
+        CheckEqual("录制按钮：arg 是空串 → 也是「录制按键」",
+            UI.Views.MacrosView.CaptureButtonText(""), Loc.T("录制按键"));
+
+        var recordedSpec = new CustomKeySpec { Key = "ctrl+c" };
+        CheckEqual("录制按钮：录过键 → 显示「重新录制」",
+            UI.Views.MacrosView.CaptureButtonText(recordedSpec.ToArg()), Loc.T("重新录制"));
+
+        /* 手填纯键名的老 arg（CustomKeySpec.FromArg 兼容那条路）也算"录过" */
+        CheckEqual("录制按钮：arg 是纯键名（老配置）→ 也算录过，显示「重新录制」",
+            UI.Views.MacrosView.CaptureButtonText("ctrl+v"), Loc.T("重新录制"));
+
+        // ---- 参数框在「只读」与「可编辑」之间必须切换得回来 ----
+        /* 这条是本轮最容易漏的：只加了 IsReadOnly = true，却没在别的动作上复位，
+         * 结果"选过自定义按键之后，其它动作的参数框再也打不进字"。
+         * 证据不是"我写了那一行"，而是拿一个真 TextBox 走一遍来回。 */
+        var probeBox = new TextBox();
+        UI.Views.MacrosView.ApplyArgBoxMode(probeBox, customKey);
+        Check("参数框：customKey → 只读、不进 Tab 序列",
+            probeBox.IsReadOnly && !probeBox.IsTabStop, $"只读={probeBox.IsReadOnly} TabStop={probeBox.IsTabStop}");
+
+        UI.Views.MacrosView.ApplyArgBoxMode(probeBox, needsArg);
+        Check("参数框：换成需要参数的普通动作 → **复位成可编辑**（这条专治「只加不复位」）",
+            !probeBox.IsReadOnly && probeBox.IsTabStop,
+            $"只读={probeBox.IsReadOnly} TabStop={probeBox.IsTabStop}");
+
+        UI.Views.MacrosView.ApplyArgBoxMode(probeBox, customKey);
+        UI.Views.MacrosView.ApplyArgBoxMode(probeBox, null);
+        Check("参数框：从 customKey 换到查不到的动作 → 也复位成可编辑",
+            !probeBox.IsReadOnly && probeBox.IsTabStop,
+            $"只读={probeBox.IsReadOnly} TabStop={probeBox.IsTabStop}");
+
+        // ---- 换动作跨过 customKey 这条边要重置 arg ----
+        Check("换动作：换到 customKey → 跨边界（要重置 arg）",
+            UI.Views.MacrosView.CrossesCustomKey(customKey, "openUrl"));
+        Check("换动作：从 customKey 换走 → 也跨边界",
+            UI.Views.MacrosView.CrossesCustomKey(needsArg, "customKey"));
+        Check("换动作：普通动作之间 → 不跨边界",
+            !UI.Views.MacrosView.CrossesCustomKey(needsArg, "winPin"));
+
+        // ---- 「当前功能不在这一分类里」的文案 ----
+        string noticeText = UI.Views.MacrosView.StepNoticeText("winSnapLeft");
+        Check("提示文案：占位符被替换掉了", !noticeText.Contains("{0}"), noticeText);
+        Check("提示文案：不是空话", noticeText.Length > Loc.T("当前功能「{0}」不在这个分类里；重新选一个才会替换它").Length / 2,
+            noticeText);
+        Check("提示文案：目录里没有的动作退回 Id（不显示空白）",
+            UI.Views.MacrosView.StepNoticeText("不存在的动作").Contains("不存在的动作"),
+            UI.Views.MacrosView.StepNoticeText("不存在的动作"));
+
         // ---- 功能下拉的组成 ----
         var all = UI.Views.MacrosView.ActionItemsFor(sample, ActionCatalog.AllCategories, "", null);
         var visibleIds = sample.Where(a => !a.Hidden).Select(a => a.Id).ToList();
@@ -431,5 +508,30 @@ public static partial class SelfTest
 
         var keepExisting = UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "", "winPin");
         Check("宏动作面板：已经在列表里的动作不会被重复插入", keepExisting.Count == 2);
+
+        // ---- injectKeep：回填注入 vs 用户主动筛选不注入 ----
+        /* 用户报的 bug：切到「文本编辑」，下拉里还躺着当前那一条「贴左半屏」。
+         * 根因就是 mustInclude 用错了地方 —— 它是给**回填**救老配置的，
+         * 不是给"用户主动筛"用的。两条断言必须成对：不注入要真的没有，
+         * 注入要真的还在（否则修 bug 顺手把回填那条救命的路拆了）。 */
+        var filterNoInject = UI.Views.MacrosView.ActionItemsFor(
+            sample, "文本编辑", "", "winSnapLeft", injectKeep: false);
+        Check("切分类（不注入）：当前动作不在这一类里 → 列表里没有它（用户报的 bug）",
+            filterNoInject.Count == 2 && filterNoInject.All(i => (i.Tag as string) != "winSnapLeft"),
+            string.Join(",", filterNoInject.Select(i => i.Tag as string)));
+
+        var filterWithInject = UI.Views.MacrosView.ActionItemsFor(
+            sample, "文本编辑", "", "winSnapLeft", injectKeep: true);
+        Check("回填（注入）：当前动作不在这一类里 → 仍然插在第 0 位（老配置救命）",
+            filterWithInject.Count == 3 && (filterWithInject[0].Tag as string) == "winSnapLeft",
+            string.Join(",", filterWithInject.Select(i => i.Tag as string)));
+
+        Check("切分类（不注入）：当前动作本来就在这一类里 → 它还在、且不重复",
+            UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "", "winPin", injectKeep: false)
+                .Count(i => (i.Tag as string) == "winPin") == 1);
+
+        Check("切分类（不注入）+ 关键词不命中 → 不会被塞回列表",
+            UI.Views.MacrosView.ActionItemsFor(sample, "窗口功能", "贴左", "winPin", injectKeep: false)
+                .All(i => (i.Tag as string) != "winPin"));
     }
 }

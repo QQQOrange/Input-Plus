@@ -5622,5 +5622,7 @@
   "全部分类": "All categories",
   "搜索页面/功能/动作/别名": "Search pages, features, actions or aliases",
   "先选分类再在这一类里搜索": "Pick a category first, then search within it",
-  "例如 ipconfig 或 notepad.exe D:\\笔记.txt": "e.g. ipconfig or notepad.exe D:\\notes.txt"
+  "例如 ipconfig 或 notepad.exe D:\\笔记.txt": "e.g. ipconfig or notepad.exe D:\\notes.txt",
+  "当前功能「{0}」不在这个分类里；重新选一个才会替换它": "The current action \"{0}\" is not in this category; pick one to replace it",
+  "点「录制按键」抓一个键；这里的键名是只读的，要改键请重新录制": "Click \"Record keys\" to capture a key. The key name here is read-only; record again to change it"
 }

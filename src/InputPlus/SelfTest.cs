@@ -852,6 +852,10 @@ public static partial class SelfTest
         /* 备注默认留空：取点按钮就在本软件里，"取点前的前台窗口标题"永远是 Input Plus 自己。 */
         T(nameof(TestMacroPointNoteDefault), TestMacroPointNoteDefault);
 
+        Section("自定义按键录制（v1.9.25）");
+        /* 录出来的键怎么归一化、怎么进 Arg、改键为什么不会冲掉绑定的应用。 */
+        T(nameof(TestMacroCustomKeyArg), TestMacroCustomKeyArg);
+
         Section("全局面板的退出方式（v1.9.24）");
         /* 无边框浮层没有系统 ✕；失活即退出靠 _autoClose，出图时必须关掉它否则截空图。 */
         T(nameof(TestSearchPaletteShell), TestSearchPaletteShell);
