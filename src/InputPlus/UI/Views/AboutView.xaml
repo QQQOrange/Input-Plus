@@ -292,7 +292,7 @@
                 <StackPanel>
                     <TextBlock Text="{loc:T '关于这个程序'}" Style="{StaticResource Text.H3}" Margin="0,0,0,8" />
                     <TextBlock Style="{StaticResource Text.Secondary}" TextWrapping="Wrap"
-                               Text="{loc:T 'Input Plus 是一个 Windows 键盘增强工具：按住一个触发键进入功能层，就能把任意按键变成快捷键 —— 光标移动、文字选择、窗口切换、打开网页、播放宏，全部可以自己配。'}" />
+                               Text="{loc:T 'Input Plus 是一个 Windows 键盘增强工具：按住一个触发键进入功能层，就能把任意按键变成快捷键 —— 光标移动、文字选择、窗口切换、打开网页、运行工作流，全部可以自己配。'}" />
                     <TextBlock Style="{StaticResource Text.Secondary}" TextWrapping="Wrap" Margin="0,8,0,0"
                                Text="{loc:T '支持 10 个独立图层，每层可以有自己的触发键和整套按键绑定。所有配置都在图形界面里完成，也支持 WebDAV 同步与导入导出。'}" />
                     <!-- 手势是后来的大功能，关于页只给一句话定位 + 指路，

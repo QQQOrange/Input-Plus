@@ -1097,9 +1097,10 @@ public sealed class SubLayerDef
 public sealed class MacroStep
 {
     /// <summary>
-    /// 步骤类型：keyDown / keyUp / delay / delayRandom / text / setVar，
+    /// 步骤类型：keyDown / keyUp / delay / delayRandom / text / setVar / capture，
     /// 以及流程控制 if / else / endIf / loop / endLoop / waitFor / retry / endRetry，
-    /// 和执行内置动作的 action。
+    /// 执行内置动作的 action、调用另一个工作流的 call，
+    /// 和鼠标位置的 pointClick / pointMove。
     ///
     /// 流程控制是**成对标记**而不是嵌套结构：宏仍然是一条平铺的列表，
     /// 靠 <c>Core.Macro.MacroFlow</c> 在播放前算出配对关系。
@@ -1168,13 +1169,68 @@ public sealed class MacroStep
     /// </summary>
     public string VarValue { get; set; } = "";
 
+    /// <summary>
+    /// Kind 为 capture 时的取值来源：<c>clipboard</c>（剪贴板文本）/
+    /// <c>selection</c>（最近一次 Ctrl+C 捕获的选区）/ <c>history</c>（剪贴板历史第
+    /// <see cref="Count"/> 条）/ <c>windowTitle</c> / <c>process</c> / <c>path</c> /
+    /// <c>date</c> / <c>time</c> / <c>now</c>。
+    ///
+    /// 存字符串 id 而不是枚举：老配置文件里没有这个键时反序列化出来是空串，
+    /// 天然等于"没配"；用枚举反而要多写一次迁移，而且新加来源会让旧版本读不懂。
+    /// </summary>
+    public string Source { get; set; } = "";
+
+    /* ---- 鼠标位置（Kind 为 pointClick / pointMove）----
+     *
+     * 存的是**记录那一刻的屏幕绝对坐标**，不是"相对某个窗口"的坐标。
+     * 取舍写在 <c>Core.Macro.MacroPoint</c> 顶部：窗口会动、会被重建，
+     * 相对坐标反而更容易飘；而屏幕坐标是用户按下确认时的真实所见。
+     *
+     * 另外四个字段（ScreenX/Y/W/H）是**记录时的虚拟桌面几何**。
+     * 它们唯一的用途是"后来换了分辨率 / 插了副屏 / 拔了副屏"时，
+     * 把老坐标按比例搬到新桌面上 —— 没有这组数，换分辨率后所有点都会偏。
+     * 老配置里没有这组字段时是 0，<see cref="Core.Macro.MacroPoint"/> 按"几何未知"
+     * 处理（原样使用，绝不瞎缩放）。 */
+
+    /// <summary>目标点 X（虚拟桌面坐标，可为负 —— 副屏在主屏左边时是负数）。</summary>
+    public int X { get; set; }
+
+    /// <summary>目标点 Y（虚拟桌面坐标）。</summary>
+    public int Y { get; set; }
+
+    /// <summary>记录时虚拟桌面左上角 X（SM_XVIRTUALSCREEN）。</summary>
+    public int ScreenX { get; set; }
+
+    /// <summary>记录时虚拟桌面左上角 Y（SM_YVIRTUALSCREEN）。</summary>
+    public int ScreenY { get; set; }
+
+    /// <summary>记录时虚拟桌面宽度（SM_CXVIRTUALSCREEN）。0 = 未知。</summary>
+    public int ScreenW { get; set; }
+
+    /// <summary>记录时虚拟桌面高度（SM_CYVIRTUALSCREEN）。0 = 未知。</summary>
+    public int ScreenH { get; set; }
+
+    /// <summary>
+    /// Kind 为 pointClick 时按哪个键：<c>left</c> / <c>right</c> / <c>middle</c> / <c>double</c>。
+    ///
+    /// 存字符串而不是枚举：与 <see cref="Source"/> 同一个理由 —— 老配置反序列化出来是空串，
+    /// 天然等于"没配"，读取方用 <c>MacroPoint.MouseVkOf</c> 统一兜到左键。
+    /// </summary>
+    public string PointAction { get; set; } = "left";
+
+    /// <summary>给人看的备注（例如「登录按钮 — Chrome」）。播放不读它，只用于列表显示。</summary>
+    public string PointNote { get; set; } = "";
+
     public MacroStep Clone() => new()
     {
         Kind = Kind, Key = Key, Text = Text,
         DelayMs = DelayMs, MinMs = MinMs, MaxMs = MaxMs,
         Cond = Cond, CondValue = CondValue, Not = Not, Count = Count,
         TimeoutMs = TimeoutMs, ActionId = ActionId, ActionArg = ActionArg,
-        VarName = VarName, VarValue = VarValue,
+        VarName = VarName, VarValue = VarValue, Source = Source,
+        X = X, Y = Y,
+        ScreenX = ScreenX, ScreenY = ScreenY, ScreenW = ScreenW, ScreenH = ScreenH,
+        PointAction = PointAction, PointNote = PointNote,
     };
 }
 
@@ -1186,7 +1242,7 @@ public sealed class MacroStep
 public sealed class Macro
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
-    public string Name { get; set; } = "新宏";
+    public string Name { get; set; } = "新工作流";
     public List<MacroStep> Steps { get; set; } = new();
 
     /// <summary>循环播放次数（1 = 播放一次；0 = 一直循环直到用户中断）。</summary>
@@ -1202,6 +1258,17 @@ public sealed class Macro
     };
 
     /// <summary>
+    /// 全量宏列表（子宏解析用）。
+    ///
+    /// 为什么是静态：<c>call</c> 步骤要按 id / 名字找到"另一个宏"，时长估算也要递归进去；
+    /// 而 <see cref="Macro"/> 是纯数据对象，没有回指设置的指针（有的话 JSON 会多一环、
+    /// 克隆与序列化都要跟着改）。宿主在 <c>SettingsStore.Normalize</c> 里接一次即可 ——
+    /// 那里的宏列表对象之后一直复用，用户增删宏它看得见。
+    /// 为 null 时一切 <c>call</c> 按"子宏不存在"处理，绝不猜。
+    /// </summary>
+    public static Func<IReadOnlyList<Macro>>? Catalog { get; set; }
+
+    /// <summary>
     /// 估算总时长（用于界面显示）。
     ///
     /// 循环体按次数放大：不算这一项的话，"循环 50 次 + 每次等 200ms"会显示成几百毫秒，
@@ -1212,47 +1279,90 @@ public sealed class Macro
     {
         get
         {
-            int total = 0;
-            var stack = new Stack<(int Outer, int Count)>();
-
-            foreach (var s in Steps)
-            {
-                switch (s.Kind)
-                {
-                    case "loop":
-                    {
-                        int count = s.Count <= 0 ? 1 : Math.Min(s.Count, 1000);
-                        stack.Push((total, count));
-                        total = 0;
-                        break;
-                    }
-                    case "endLoop":
-                        if (stack.Count > 0)
-                        {
-                            var (outer, count) = stack.Pop();
-                            total = outer + total * count;
-                        }
-                        break;
-
-                    /* 流程标记本身不耗时，别当成一次按键。
-                     * waitFor 的时长取决于条件什么时候成立，无法预估，按 0 算。 */
-                    case "if":
-                    case "else":
-                    case "endIf":
-                    case "retry":
-                    case "endRetry":
-                    case "waitFor":
-                        break;
-
-                    case "delay": total += s.DelayMs; break;
-                    case "delayRandom": total += (s.MinMs + s.MaxMs) / 2; break;
-                    case "text": total += s.Text.Length * 12; break;
-                    default: total += 8; break;   // 一次按键的按下+抬起
-                }
-            }
-
-            return total;
+            /* visiting 从"自己"开始：A→B→A 这种配置在编辑期就能存在（用户还没播过），
+             * 不算进来就会在界面刷新时递归爆栈 —— 而爆栈的现场是"点开宏页面直接闪退"，
+             * 用户根本联想不到是循环引用。 */
+            var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(Id)) visiting.Add(Id);
+            return EstimateMs(visiting);
         }
+    }
+
+    /// <summary>
+    /// 估算实现（带"正在估哪些宏"的集合，挡住循环引用）。
+    /// </summary>
+    internal int EstimateMs(HashSet<string> visiting)
+    {
+        int total = 0;
+        var stack = new Stack<(int Outer, int Count)>();
+
+        foreach (var s in Steps)
+        {
+            switch (s.Kind)
+            {
+                case "loop":
+                {
+                    int count = s.Count <= 0 ? 1 : Math.Min(s.Count, 1000);
+                    stack.Push((total, count));
+                    total = 0;
+                    break;
+                }
+                case "endLoop":
+                    if (stack.Count > 0)
+                    {
+                        var (outer, count) = stack.Pop();
+                        total = outer + total * count;
+                    }
+                    break;
+
+                /* 流程标记本身不耗时，别当成一次按键。
+                 * waitFor 的时长取决于条件什么时候成立，无法预估，按 0 算。 */
+                case "if":
+                case "else":
+                case "endIf":
+                case "retry":
+                case "endRetry":
+                case "waitFor":
+                    break;
+
+                /* 取值是内存里拷一段字符串，耗时可忽略：按 0 算才对，
+                 * 按默认的 8ms 会让人以为"取 10 个值"就慢了一截。 */
+                case "capture":
+                    break;
+
+                /* 子宏：按它自己的估算值算。估算不到（没接线 / 已被删 / 循环引用）就按 0 ——
+                 * 宁可显示偏短，也不能在界面刷新时陷进递归。 */
+                case "call":
+                {
+                    /* 深度也照播放的规矩卡住：一条 100 层的配置本来就播不出来（展开阶段就拒），
+                     * 这里再往下估只会把界面线程的栈吃掉。 */
+                    if (visiting.Count >= Core.Macro.MacroCalls.MaxDepth) break;
+
+                    var callee = Core.Macro.MacroCalls.Resolve(Catalog?.Invoke(), s.Text);
+                    if (callee == null) break;
+
+                    string key = callee.Id ?? "";
+                    if (key.Length == 0 || !visiting.Add(key)) break;
+
+                    total += callee.EstimateMs(visiting);
+                    visiting.Remove(key);
+                    break;
+                }
+
+                case "delay": total += s.DelayMs; break;
+                case "delayRandom": total += (s.MinMs + s.MaxMs) / 2; break;
+                case "text": total += s.Text.Length * 12; break;
+                /* 一次点到位置：绝对移动（一帧）+ 按住 40ms + 抬起，
+                 * 连着点两下的双击再翻一倍。按 8ms 算会让人以为"十次点击几乎不花时间"。 */
+                case "pointClick":
+                    total += s.PointAction == "double" ? 100 : 50;
+                    break;
+                case "pointMove": total += 4; break;
+                default: total += 8; break;   // 一次按键的按下+抬起
+            }
+        }
+
+        return total;
     }
 
     /// <summary>
@@ -1262,7 +1372,7 @@ public sealed class Macro
     /// 直接绑 Name 会在列表里出现一行空白，动作下拉里变成「播放宏：」。
     /// </summary>
     [JsonIgnore]
-    public string DisplayName => string.IsNullOrWhiteSpace(Name) ? "（未命名宏）" : Name;
+    public string DisplayName => string.IsNullOrWhiteSpace(Name) ? "（未命名工作流）" : Name;
 
     /// <summary>列表副标题：步数与循环次数。
     ///

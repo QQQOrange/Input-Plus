@@ -33,7 +33,7 @@ public static class CliFlags
         "--shell-probe", "--dialogprobe", "--filedialog-e2e", "--dialog-search", "--suggestions-probe", "--scroll-probe",
         "--foreground-file", "--reveal-file", "--office-recent",
         "--gesture-overlay-diag", "--capture-test", "--menu-diag","--menu-live-test",
-        "--glass-diag", "--macro-e2e",
+        "--glass-diag", "--macro-e2e", "--point-probe",
     };
 
     /// <summary>
@@ -65,6 +65,7 @@ public static class CliFlags
          "  --menu-diag                     实测附加菜单有没有真的画到屏幕上（自己采屏数墨迹像素，写 %TEMP%\\inputplus-menu-diag）\n" +
          "  --menu-live-test                实机验收：真弹菜单 → 点卡片外必须收、中键再按必须关（含无引擎钩子，报告同上）\n" +
          "  --macro-e2e [毫秒]              真机验收「宏录制」：正常启动后自己录一次宏，把录到的写进设置并打印事件数（默认 3000，上限 60000；只允许隔离数据目录）\n" +
+         "  --point-probe                   真机验收「鼠标落点」：真的移动光标到九处再读回来比对，跑完还原位置（写数据目录 logs\\point-probe.txt）\n" +
         "  --gesture-import <文件> [--keep]  把手势表整表换成 WGestures 2 的配置（.wg28bw 或 gestures.json）\n" +
         "  --gesture-prefs <路径> [--dry]   只搬 WGestures 2 的外观/时序偏好（线宽、颜色、标签位置、收尾节奏），一条手势都不动\n" +
         "  --hwtest                        硬件测试：真的调一次音量与亮度（会出声/变亮）\n" +

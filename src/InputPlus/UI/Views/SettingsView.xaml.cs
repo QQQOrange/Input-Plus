@@ -1668,7 +1668,7 @@ public partial class SettingsView : UserControl
 
             string counts = Loc.F("即将导入：按键 {0} 项 / 搜索 {1} 条 / 程序 {2} 个 / 网址 {3} 个 / 文字替换 {4} 条。",
                 result.Keys, result.Search, result.Run, result.Web, result.HotStrings);
-            string warn = Loc.T("注意：导入会整份替换当前的按键、搜索、程序、网址与热字串（宏、层和触发键不受影响），且不能撤销。确定继续吗？");
+            string warn = Loc.T("注意：导入会整份替换当前的按键、搜索、程序、网址与热字串（工作流、层和触发键不受影响），且不能撤销。确定继续吗？");
             if (!AppDialog.Confirm(Window.GetWindow(this), counts + warn, Loc.T("导入旧版设置"),
                     okText: Loc.T("导入")))
                 return;

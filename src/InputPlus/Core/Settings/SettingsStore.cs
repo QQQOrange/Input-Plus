@@ -811,7 +811,7 @@ public static class SettingsStore
             var candidate = JsonSerializer.Deserialize<AppSettings>(raw, JsonOptions);
             if (candidate == null) throw new InvalidOperationException("内容为空");
             if (IsStructurallyEmpty(candidate))
-                throw new InvalidOperationException("里面没有任何按键、层或宏");
+                throw new InvalidOperationException("里面没有任何按键、层或工作流");
 
             Normalize(candidate);
             MigrateBuiltinEngines(candidate);
@@ -1797,6 +1797,13 @@ public static class SettingsStore
         s.Triggers ??= new List<TriggerKey>();
         s.Layers ??= new List<LayerOptions>();
         s.Macros ??= new List<Macro>();
+
+        /* 「调用工作流」步骤要按 id / 名字找到另一个宏，主界面也要按时长估算递归进子宏。
+         * 接在这里而不是让 Macro 回指设置：宏列表本身在整份设置的生命周期里是同一个
+         * List 对象，用户增删宏它看得见，不需要每次改动再通知一次。
+         * 闭包捕获 s 而不是 s.Macros：导入/恢复设置会把整个列表换掉。 */
+        Macro.Catalog = () => s.Macros;
+
         s.Global.MouseSpeed = Math.Clamp(s.Global.MouseSpeed, 1, 20);
         // 步进允许 1~50：太小没感觉，太大一下到底
         s.Global.VolumeStep = Math.Clamp(s.Global.VolumeStep, 1, 50);

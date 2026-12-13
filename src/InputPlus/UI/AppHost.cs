@@ -218,7 +218,7 @@ public sealed partial class AppHost : IDisposable
          * 复用动作失败那条出口（同一个 Toast、同一个 ✗ 前缀），
          * 否则用户看到的是"按了快捷键，一点动静都没有"。 */
         Context.MacroPlayer.Failed += reason =>
-            NotifyTranslated(UiText.FailLine(UiText.FailedAt(Loc.T("播放宏"), reason, DateTime.Now)));
+            NotifyTranslated(UiText.FailLine(UiText.FailedAt(Loc.T("运行工作流"), reason, DateTime.Now)));
 
         /* 宏里的「执行动作」步骤：转发到同一个 InvokeAction，
          * 于是失败通知、使用统计、按应用层这些既有语义全部自动生效。 */
@@ -883,6 +883,21 @@ public sealed partial class AppHost : IDisposable
         {
             _selectionWatcher ??= new Core.Text.SelectionWatcher();
             Context.SelectionWatcher = _selectionWatcher;
+
+            /* ★ 1.9.21：把宿主**这唯一一个** SelectionWatcher 交给宏播放器。
+             *
+             * 宏里的 `capture`（取值步骤）与 `selection` 条件都要读「用户最近选中的文字」。
+             * 播放器自己 new 一个是不行的：它会在播放线程里再装一套钩子/监听，
+             * 而 SelectionWatcher 顶部那条实测结论写得很清楚 —— 第二个低级钩子会把整条输入链拖住。
+             * 未接线时播放器的兜底是「主动取词」（UIA / WM_COPY / SendInput 探查），
+             * 在 Chromium / Electron 系里基本拿不到字（Edge 拒绝 UIA、Chromium 过滤合成输入），
+             * 于是 capture=selection 会静默空着 —— 功能看起来"能用"，实际永远取不到值。
+             *
+             * 剪贴板历史同理：播放器不持有 ClipboardService（那个类自己会装剪贴板监听），
+             * 只接一个"按需读"的函数，读的是宿主那份已经跑着的实例。 */
+            Context.MacroPlayer.SelectionWatcher = _selectionWatcher;
+            Context.MacroPlayer.ClipboardHistorySource = () => Clipboard.History;
+
             if (Environment.GetEnvironmentVariable("CLP_NO_SELECTION") != "1") _selectionWatcher.Start();
         }
         catch (Exception ex) { CoreLog.Warn("选区监听启动失败：" + ex.Message); }

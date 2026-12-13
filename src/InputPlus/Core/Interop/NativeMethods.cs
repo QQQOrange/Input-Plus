@@ -39,6 +39,11 @@ public static class NativeMethods
     public const uint KEYEVENTF_SCANCODE = 0x0008;
 
     public const uint MOUSEEVENTF_MOVE = 0x0001;
+    /* 绝对坐标：dx/dy 变成 0..65535 的定点数，0 = 屏幕最左/最上，65535 = 最右/最下。 */
+    public const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+    /* 与 ABSOLUTE 一起用：坐标相对**整个虚拟桌面**（多显示器），
+     * 不加这个就只相对主屏 —— 副屏上的点会整块落回主屏。 */
+    public const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
     public const uint MOUSEEVENTF_WHEEL = 0x0800;
     public const uint MOUSEEVENTF_HWHEEL = 0x1000;
     public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;

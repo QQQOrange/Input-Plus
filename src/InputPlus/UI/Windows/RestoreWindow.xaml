@@ -151,7 +151,7 @@
                         <TextBlock Text="{loc:T '合并恢复（推荐）'}" FontWeight="SemiBold"
                                    Foreground="{DynamicResource Brush.TextPrimary}" />
                         <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap"
-                                   Text="{loc:T '按主键对齐：同一个按键 / 宏 / 搜索项以备份里的为准，本地独有的内容保留。全局设置、网盘与备份密码不动。'}" />
+                                   Text="{loc:T '按主键对齐：同一个按键 / 工作流 / 搜索项以备份里的为准，本地独有的内容保留。全局设置、网盘与备份密码不动。'}" />
                     </StackPanel>
                 </RadioButton>
 

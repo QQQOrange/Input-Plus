@@ -1614,15 +1614,15 @@ public static partial class SelfTest
         // ---------- 其余动作：备注优先于"动作说明 + 参数" ----------
         //
         // 宏最典型：参数是 macro:3 / 重复次数这类机器串，拼出来是
-        // 「播放宏：每日备份（参数 3）」，用户自己写的备注反而看不到。
+        // 「运行工作流：每日备份（参数 3）」，用户自己写的备注反而看不到。
         // 用户明确要求：只要写了备注，速查表就优先显示备注。
         var macroInfo = new Core.Actions.ActionInfo(
-            "macro:3", "宏", "播放宏：每日备份",
-            "播放宏：每日备份", NeedsArg: true);
+            "macro:3", "宏", "运行工作流：每日备份",
+            "运行工作流：每日备份", NeedsArg: true);
 
         string macroNoNote = UI.Views.HelpView.DescribeBinding(
             new KeyBinding { Action = "macro:3", Arg = "3" }, macroInfo);
-        Check("宏没备注时仍显示动作说明与参数", macroNoNote.Contains("播放宏：每日备份"),
+        Check("宏没备注时仍显示动作说明与参数", macroNoNote.Contains("运行工作流：每日备份"),
             macroNoNote);
 
         string macroNote = UI.Views.HelpView.DescribeBinding(

@@ -216,7 +216,10 @@ public sealed class MacroVars
         foreach (var s in steps)
         {
             if (s == null) continue;
-            if (s.Kind is "setVar" or "loop" && !string.IsNullOrWhiteSpace(s.VarName))
+            /* capture 也算定义：它是"从这里往下就有这个变量了"的唯一来源之一，
+             * 不认识它的话，用户刚加的取值步骤反倒会让后面所有引用被误报成
+             * "宏里没有任何地方定义它" —— 一加新功能就先报错，比不检查还糟。 */
+            if (s.Kind is "setVar" or "loop" or "capture" && !string.IsNullOrWhiteSpace(s.VarName))
                 defined.Add(s.VarName.Trim());
         }
 
@@ -227,14 +230,15 @@ public sealed class MacroVars
             int no = i + 1;
 
             // ---- 定义侧：名字本身写错 ----
-            if (s.Kind is "setVar" or "loop")
+            if (s.Kind is "setVar" or "loop" or "capture")
             {
                 string name = (s.VarName ?? "").Trim();
 
-                if (s.Kind == "setVar" && name.Length == 0)
+                if (s.Kind is "setVar" or "capture" && name.Length == 0)
                 {
-                    problems.Add(Loc.F(
-                        "第 {0} 步的「设置变量」还没填变量名，这一步不会生效。", no));
+                    problems.Add(s.Kind == "capture"
+                        ? Loc.F("第 {0} 步的「取值」还没填变量名，这一步不会生效。", no)
+                        : Loc.F("第 {0} 步的「设置变量」还没填变量名，这一步不会生效。", no));
                 }
                 else if (name.Length > 0 && !IsValidName(name))
                 {
@@ -294,6 +298,12 @@ public sealed class MacroVars
                     }
                     if (expr.Length > 0 && expr.IndexOfAny(new[] { '>', '<', '=', '!' }) < 0)
                         yield return "{" + expr + "}";
+                }
+                else if (!string.IsNullOrEmpty(s.CondValue))
+                {
+                    /* 其它条件（路径 / 正则 / 进程名）里的 `{var}` 求值前也会展开，
+                     * 拼错了同样会静默变成一段字面量 —— 引用检查要一起管。 */
+                    yield return s.CondValue;
                 }
                 break;
         }

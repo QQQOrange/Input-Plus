@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using InputPlus.Core.App;
 using InputPlus.Core.Interop;
+using InputPlus.Core.Macro;
 using static InputPlus.Core.Interop.NativeMethods;
 
 namespace InputPlus.Core.Input;
@@ -1090,6 +1091,109 @@ public static class InputSender
     }
 
     /// <summary>
+    /// 自检用：拦在"真的要发鼠标位置事件"之前。三个参数是（屏幕 X，屏幕 Y，鼠标键 vk）。
+    ///
+    /// 与 <see cref="SenderForTest"/> 同一个待遇。为什么必须留这个口子：
+    /// "点到了屏幕上的哪里"在自检里完全观察不到，只能在这里把坐标截下来断言；
+    /// 否则坐标换算写错了（比如副屏原点没加），自检也只能验出"没抛异常"。
+    /// </summary>
+    internal static Action<int, int, int>? MouseAtForTest { get; set; }
+
+    /// <summary>
+    /// 把光标移到指定的**屏幕坐标**（虚拟桌面坐标，副屏在主屏左边时为负）。
+    ///
+    /// 与 <see cref="TapMouseWithHold"/> 那类"补发"不同，这是给宏工作流用的**落点**移动：
+    /// 坐标由用户记下来，播放时按虚拟桌面归一化后发一条绝对移动。
+    /// 返回 false 表示桌面几何取不到（不会把光标留在原处乱发一个相对位移）。
+    /// </summary>
+    public static bool MoveToScreen(int screenX, int screenY)
+    {
+        if (MouseAtForTest is { } spy) { spy(screenX, screenY, 0); return true; }
+
+        var g = MacroPoint.Current();
+        var (dx, dy) = MacroPoint.ToAbsolute(screenX, screenY, g);
+        if (dx < 0) return false;
+
+        return SendCount(new[] { AbsoluteMove(dx, dy) }) > 0;
+    }
+
+    /// <summary>
+    /// 在指定的**屏幕坐标**上点一下（先移过去，再按下、抬起）。
+    ///
+    /// 三条事件**共用同一份绝对坐标**，理由与 <see cref="TapMouseWithHold"/> 完全一样：
+    /// 按键消息是发给"消息到达那一刻光标下的窗口"的，中间隔了 <paramref name="holdMs"/>，
+    /// 若两条各自取当前光标，贴边点/动画中的窗口会让抬起落到另一个窗口上，
+    /// 前一个窗口便永远等不到抬起（右键菜单不弹、东西粘在光标上）。
+    ///
+    /// <paramref name="vk"/> 是鼠标键：1 左 / 2 右 / 4 中（见 <c>MacroPoint.MouseVkOf</c>）。
+    /// </summary>
+    public static bool ClickAtScreen(int screenX, int screenY, int vk, int holdMs = 40)
+    {
+        if (MouseAtForTest is { } spy) { spy(screenX, screenY, vk); return true; }
+
+        var g = MacroPoint.Current();
+        var (dx, dy) = MacroPoint.ToAbsolute(screenX, screenY, g);
+        if (dx < 0) return false;
+
+        uint position = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+
+        /* 先单独发一条移动：目标程序在 DOWN 之前就能收到"光标进到我这里"，
+         * 悬停效果（菜单展开、提示气泡）与真人操作的时序一致。
+         * 抑制发不出去也无所谓 —— 下面的 DOWN/UP 自带坐标，落点靠它们保证。 */
+        SendCount(new[] { AbsoluteMove(dx, dy) });
+
+        /* 记账要早于 Send：低级钩子会在 SendInput 内部同步回调（见 MouseDown 那段），
+         * 这本账让"我们注入的点击"能被钩子认出来、不被当成用户的手势起点。 */
+        NoteInjected(vk);
+        uint flag = vk switch
+        {
+            0x02 => MOUSEEVENTF_RIGHTDOWN,
+            0x04 => MOUSEEVENTF_MIDDLEDOWN,
+            _ => MOUSEEVENTF_LEFTDOWN,
+        };
+        SendCount(new[]
+        {
+            MouseInput(dx, dy, flag | position, vk),
+        });
+
+        try
+        {
+            int wait = Math.Clamp(holdMs, 0, 200);
+            if (wait > 0) Thread.Sleep(wait);
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "宏落点点击：按住时间"); }
+
+        uint up = vk switch
+        {
+            0x02 => MOUSEEVENTF_RIGHTUP,
+            0x04 => MOUSEEVENTF_MIDDLEUP,
+            _ => MOUSEEVENTF_LEFTUP,
+        };
+        return SendCount(new[] { MouseInput(dx, dy, up | position, vk) }) > 0;
+    }
+
+    /// <summary>一条"把我送到这个绝对坐标"的移动事件（不带任何键）。</summary>
+    private static INPUT AbsoluteMove(int dx, int dy) => MouseInput(dx, dy,
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 0);
+
+    /// <summary>构造一条带绝对坐标的鼠标事件。侧键的 mouseData 一起带上（见 SendMouseAt）。</summary>
+    private static INPUT MouseInput(int dx, int dy, uint flags, int vk) => new()
+    {
+        type = INPUT_MOUSE,
+        U = new InputUnion
+        {
+            mi = new MOUSEINPUT
+            {
+                dx = dx,
+                dy = dy,
+                mouseData = vk switch { 0x05 => 1u, 0x06 => 2u, _ => 0u },
+                dwFlags = flags,
+                dwExtraInfo = TagOf(SendLevel),
+            },
+        },
+    };
+
+    /// <summary>
     /// 光标当前位置 → <c>SendInput</c> 要的绝对坐标（整个虚拟桌面）。
     ///
     /// 单独抽出来是为了让"补发一次点击"的按下与抬起**共用同一份坐标**
@@ -1098,20 +1202,20 @@ public static class InputSender
     ///
     /// 换算按虚拟桌面做：多显示器时只用主屏尺寸会把右屏的点击落回左屏。
     /// 取不到位置时返回 (0,0,0) —— 不带坐标的裸事件，行为与老版本一致。
+    ///
+    /// ★ 1.9.21：换算本体搬到了 <see cref="MacroPoint.ToAbsolute"/>（宏落点也要用同一套），
+    /// 这里只负责"取当前光标 + 读桌面几何"。一个公式只有一个实现，
+    /// 免得"补发点击"和"宏点位置"在副屏上算出两种结果。
     /// </summary>
     private static (int dx, int dy, uint position) CursorAsAbsolute()
     {
         try
         {
             if (!NativeMethods.GetCursorPos(out NativeMethods.POINT pt)) return (0, 0, 0);
-            int vx = NativeMethods.GetSystemMetrics(76);   // SM_XVIRTUALSCREEN
-            int vy = NativeMethods.GetSystemMetrics(77);   // SM_YVIRTUALSCREEN
-            int vw = NativeMethods.GetSystemMetrics(78);   // SM_CXVIRTUALSCREEN
-            int vh = NativeMethods.GetSystemMetrics(79);   // SM_CYVIRTUALSCREEN
-            if (vw <= 1 || vh <= 1) return (0, 0, 0);
-            return ((int)Math.Round((pt.X - vx) * 65535.0 / (vw - 1)),
-                    (int)Math.Round((pt.Y - vy) * 65535.0 / (vh - 1)),
-                    0x0001u /*MOVE*/ | 0x8000u /*ABSOLUTE*/ | 0x4000u /*VIRTUALDESK*/);
+            var (dx, dy) = MacroPoint.ToAbsolute(pt.X, pt.Y, MacroPoint.Current());
+            if (dx < 0) return (0, 0, 0);
+            return (dx, dy,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
         }
         catch (Exception ex)
         {

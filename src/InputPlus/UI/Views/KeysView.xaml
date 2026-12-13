@@ -64,7 +64,7 @@
                 <Button Grid.Column="4" Content="&#xE7A7;" Style="{StaticResource Button.Icon}"
                         Margin="12,0,0,0" Click="OnResetClick"
                         AutomationProperties.Name="{loc:T '恢复本页默认设置'}"
-                        ToolTip="{loc:T '只把「按键映射」这一页的基础层绑定恢复成默认；层、触发键、宏、别名都不动'}" />
+                        ToolTip="{loc:T '只把「按键映射」这一页的基础层绑定恢复成默认；层、触发键、工作流、别名都不动'}" />
 
                 <Popup x:Name="DevicePopup" PlacementTarget="{Binding ElementName=DeviceCapsuleButton}"
                        Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"

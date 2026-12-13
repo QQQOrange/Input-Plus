@@ -124,7 +124,7 @@ public partial class MacrosView : UserControl
             NameBox.Text = "";
             RepeatBox.Text = "1";
             RefreshSteps();
-            StatusText.Text = Loc.T("选一个宏，或新建一个");
+            StatusText.Text = Loc.T("选一个工作流，或新建一个");
         }
     }
 
@@ -139,7 +139,7 @@ public partial class MacrosView : UserControl
         RepeatBox.Text = (m?.Repeat ?? 1).ToString();
         _selectedStep = -1;
         RefreshSteps();
-        StatusText.Text = m == null ? Loc.T("选一个宏，或新建一个") : Loc.F("{0} 步 · 时长约 {1}", m.Steps.Count, m.DurationText);
+        StatusText.Text = m == null ? Loc.T("选一个工作流，或新建一个") : Loc.F("{0} 步 · 时长约 {1}", m.Steps.Count, m.DurationText);
     }
 
     private void RefreshSteps(bool keepSelection = false)
@@ -180,7 +180,7 @@ public partial class MacrosView : UserControl
         }
     }
 
-    private static string Describe(MacroStep s) => s.Kind switch
+    private string Describe(MacroStep s) => s.Kind switch
     {
         "keyDown" => Loc.F("按下 {0}", KeyName.Display(s.Key)),
         "keyUp" => Loc.F("抬起 {0}", KeyName.Display(s.Key)),
@@ -205,8 +205,32 @@ public partial class MacrosView : UserControl
             : Loc.F("设置 {0} = 「{1}」", s.VarName, Truncate(s.VarValue, 18)),
         "endRetry" => Loc.T("结束重试"),
 
+        /* 鼠标位置的文案由 MacroPoint 出（和取点窗口、播放器共用一份说辞），
+         * 这里再拼一遍只会让"界面上写的"和"播放时做的"说法不一致。 */
+        MacroPoint.KindClick or MacroPoint.KindMove => MacroPoint.Describe(s),
+
+        "capture" => Loc.F("取值 {0} → {1}", CaptureSourceLabel(s.Source),
+            string.IsNullOrWhiteSpace(s.VarName) ? "?" : s.VarName),
+
+        MacroCalls.Kind => CallText(s),
+
         _ => s.Kind,
     };
+
+    /// <summary>
+    /// 「调用」那一行。
+    ///
+    /// 目标被删掉 / 名字改过时把**存的原文**写出来：这一行是用户唯一能看出"哪一步要改"的地方，
+    /// 统一显示成「未选择」的话，他就得一步步点开找。
+    /// </summary>
+    private string CallText(MacroStep s)
+    {
+        string key = (s.Text ?? "").Trim();
+        if (key.Length == 0) return Loc.T("调用工作流（未选择）");
+
+        var target = MacroCalls.Resolve(_host?.Settings.Macros, key);
+        return Loc.F("调用 {0}", target?.DisplayName ?? key);
+    }
 
     /// <summary>循环步骤的一行描述：次数 + 计数变量（填了才显示）。</summary>
     private static string LoopText(MacroStep s)
@@ -222,6 +246,27 @@ public partial class MacrosView : UserControl
 
     private static string Truncate(string s, int n) =>
         string.IsNullOrEmpty(s) ? "" : (s.Length <= n ? s : s[..n] + "…");
+
+    /// <summary>
+    /// 取值来源 id → 界面文字。
+    ///
+    /// 清单本身读 <see cref="MacroPlayer.CaptureSources"/>（不另抄一份，免得"能选的"和"播放器认识的"漂开），
+    /// 标签在这里给：id 是机器名，用户看到 "windowTitle" 只会更糊涂。
+    /// 认不出的 id 原样显示 —— 以后加来源时旧界面至少还能看出是哪一条，而不是一片空白。
+    /// </summary>
+    private static string CaptureSourceLabel(string? id) => id switch
+    {
+        "clipboard" => Loc.T("剪贴板文本"),
+        "selection" => Loc.T("最近选中的文字"),
+        "history" => Loc.T("剪贴板历史第 N 条"),
+        "windowTitle" => Loc.T("前台窗口标题"),
+        "process" => Loc.T("前台进程名"),
+        "path" => Loc.T("资源管理器当前路径"),
+        "date" => Loc.T("今天日期"),
+        "time" => Loc.T("当前时间"),
+        "now" => Loc.T("当前日期时间"),
+        _ => id ?? "",
+    };
 
     // ---------------- 录制 ----------------
 
@@ -268,14 +313,14 @@ public partial class MacrosView : UserControl
                 StopTick();
                 RecordingHudWindow.HideHud();
                 ApplyIdleUi();
-                RecordStatus.Text = Loc.T("这次没有录到按键，没有生成宏");
-                _host.Notify(Loc.T("这次没有录到按键，没有生成宏"));
+                RecordStatus.Text = Loc.T("这次没有录到按键，没有生成工作流");
+                _host.Notify(Loc.T("这次没有录到按键，没有生成工作流"));
                 Focus();
                 return;
             }
 
             // 停止录制 -> 生成宏（如果当前正在编辑某个宏，就追加到它，而不是另建一条）
-            var recorded = rec.Stop(Loc.T("新宏 ") + Loc.FormatTime(DateTime.Now), FixedDelayMs);
+            var recorded = rec.Stop(Loc.T("新工作流 ") + Loc.FormatTime(DateTime.Now), FixedDelayMs);
 
             /* 这条对照日志是给"录不到按键"准备的定位信息：
              *   钩子增加 > 0、录制 0 个 → 事件没进录制器（挂载/实例问题）；
@@ -321,14 +366,14 @@ public partial class MacrosView : UserControl
                 Reload();
                 RecordStatus.Text = Loc.F("已生成「{0}」· {1} 步 · {2}",
                     recorded.Name, recorded.Steps.Count, recorded.DurationText);
-                _host.Notify(Loc.F("宏已录制：{0} 步", recorded.Steps.Count));
+                _host.Notify(Loc.F("工作流已录制：{0} 步", recorded.Steps.Count));
             }
 
             bool hasModifier = recorded.Steps.Any(s => s.Kind == "keyDown");
             bool hasLetter = recorded.Steps.Any(s => s.Kind == "keyDown" &&
                 !ModifierKeyNames.Contains(s.Key));
             if (hasModifier && !hasLetter)
-                _host.Notify(Loc.T("这个宏只录到了 Ctrl/Alt/Shift，没有字母键；快捷键宏请把最后一个字母也录进去"));
+                _host.Notify(Loc.T("这个工作流只录到了 Ctrl/Alt/Shift，没有字母键；快捷键工作流请把最后一个字母也录进去"));
 
             _recordTargetId = null;
             StopTick();
@@ -525,6 +570,9 @@ public partial class MacrosView : UserControl
         ListActions.IsEnabled = false;
         MacroList.IsHitTestVisible = false;
         MacroList.Opacity = 0.55;
+
+        // 录制中取点会把用户的注意力从键盘上带走，而且取点期间按的键会被录进去
+        PickPointButton.IsEnabled = false;
     }
 
     private void ApplyIdleUi()
@@ -536,7 +584,7 @@ public partial class MacrosView : UserControl
         RecDotRec.Visibility = Visibility.Collapsed;
         RecBadgeIdle.Visibility = Visibility.Visible;
         RecBadgeRec.Visibility = Visibility.Collapsed;
-        RecTitle.Text = Loc.T("录制宏");
+        RecTitle.Text = Loc.T("录制工作流");
         RecHint.Text = Loc.T("点「开始录制」后照常操作键盘，按键会立刻出现在下面。录制期间不影响正常输入。");
         StopPulse();
         LivePanel.Visibility = Visibility.Collapsed;
@@ -544,6 +592,7 @@ public partial class MacrosView : UserControl
         ListActions.IsEnabled = true;
         MacroList.IsHitTestVisible = true;
         MacroList.Opacity = 1;
+        PickPointButton.IsEnabled = true;
     }
 
     private void StartPulse()
@@ -581,7 +630,7 @@ public partial class MacrosView : UserControl
     private void OnNewClick(object sender, RoutedEventArgs e)
     {
         if (_host == null) return;
-        var m = new Macro { Name = Loc.T("新宏"), Repeat = 1 };
+        var m = new Macro { Name = Loc.T("新工作流"), Repeat = 1 };
         _host.Settings.Macros.Add(m);
         _editing = m;
         SaveAndRebuild();
@@ -596,27 +645,27 @@ public partial class MacrosView : UserControl
         string name = _editing.Name;
 
         if (!AppDialog.ConfirmDanger(Window.GetWindow(this),
-                Loc.F("确定删除宏「{0}」吗？\n\n这一步无法撤销。", name),
-                Loc.T("删除宏"), Loc.T("删除")))
+                Loc.F("确定删除工作流「{0}」吗？\n\n这一步无法撤销。", name),
+                Loc.T("删除工作流"), Loc.T("删除")))
             return;
 
         _host.Settings.Macros.RemoveAll(m => m.Id == _editing.Id);
         _editing = null;
         SaveAndRebuild();
         Reload();
-        _host.Notify(Loc.F("已删除宏「{0}」", name));
+        _host.Notify(Loc.F("已删除工作流「{0}」", name));
     }
 
     private async void OnTestClick(object sender, RoutedEventArgs e)
     {
         if (_host == null || _editing == null)
         {
-            StatusText.Text = Loc.T("先选一个宏");
+            StatusText.Text = Loc.T("先选一个工作流");
             return;
         }
         if (_editing.Steps.Count == 0)
         {
-            StatusText.Text = Loc.T("这个宏还没有步骤");
+            StatusText.Text = Loc.T("这个工作流还没有步骤");
             return;
         }
         if (_playing || _playStarting) return;
@@ -641,7 +690,7 @@ public partial class MacrosView : UserControl
             var macro = _host.Settings.Macros.FirstOrDefault(m => m.Id == macroId) ?? _editing;
             if (macro == null || macro.Steps.Count == 0)
             {
-                StatusText.Text = Loc.T("这个宏已经被删除了");
+                StatusText.Text = Loc.T("这个工作流已经被删除了");
                 return;
             }
 
@@ -799,6 +848,10 @@ public partial class MacrosView : UserControl
         RetryEditPanel.Visibility = step.Kind == "retry" ? Visibility.Visible : Visibility.Collapsed;
         ActionEditPanel.Visibility = step.Kind == "action" ? Visibility.Visible : Visibility.Collapsed;
         VarEditPanel.Visibility = step.Kind == "setVar" ? Visibility.Visible : Visibility.Collapsed;
+        PointEditPanel.Visibility = step.Kind is MacroPoint.KindClick or MacroPoint.KindMove
+            ? Visibility.Visible : Visibility.Collapsed;
+        CaptureEditPanel.Visibility = step.Kind == "capture" ? Visibility.Visible : Visibility.Collapsed;
+        CallEditPanel.Visibility = step.Kind == MacroCalls.Kind ? Visibility.Visible : Visibility.Collapsed;
 
         switch (step.Kind)
         {
@@ -865,6 +918,33 @@ public partial class MacrosView : UserControl
                 CondValueBox.ToolTip = CondValueHint(step.Cond);
                 CondNotBox.IsChecked = step.Not;
                 TimeoutEditBox.Text = step.TimeoutMs.ToString();
+                break;
+
+            case MacroPoint.KindClick:
+            case MacroPoint.KindMove:
+                PointCoordText.Text = $"({step.X}, {step.Y})";
+                EnsurePointActions();
+                int actionIndex = Array.IndexOf(MacroPoint.Actions, step.PointAction);
+                PointActionBox.SelectedIndex = actionIndex >= 0 ? actionIndex : 0;
+                // 移动步骤没有"按哪个键"，动作下拉藏起来；备注两种步骤都用得上
+                PointActionBox.Visibility = step.Kind == MacroPoint.KindClick
+                    ? Visibility.Visible : Visibility.Collapsed;
+                PointNoteBox.Text = step.PointNote;
+                break;
+
+            case "capture":
+                EnsureCaptureSources();
+                int sourceIndex = Array.IndexOf(MacroPlayer.CaptureSources, step.Source);
+                CaptureSourceBox.SelectedIndex = sourceIndex >= 0 ? sourceIndex : 0;
+                CaptureVarBox.Text = step.VarName;
+                CaptureCountBox.Text = step.Count.ToString();
+                CaptureCountPanel.Visibility = IsHistorySource(step.Source)
+                    ? Visibility.Visible : Visibility.Collapsed;
+                break;
+
+            case MacroCalls.Kind:
+                EnsureCallTargets();
+                CallTargetBox.SelectedIndex = CallTargetIndex(step.Text);
                 break;
         }
 
@@ -1262,6 +1342,248 @@ public partial class MacrosView : UserControl
             if (string.IsNullOrEmpty(r.Combo)) return;
             AddStep(new MacroStep { Kind = kind, Key = r.Combo! });
         });
+    }
+
+    // ---------------- 鼠标位置 / 取值 / 调用子工作流 ----------------
+
+    /// <summary>
+    /// 弹出取点窗口拿一个屏幕点；用户取消返回 false。
+    ///
+    /// 备注要**在弹窗之前**读前台窗口标题：取点窗口一弹出来自己就成了前台，
+    /// 弹完再问只会拿到它自己的标题 —— 而备注的用处正是"我当时是在哪个窗口里点的"。
+    /// 标题读不到（桌面 / 没有激活窗口）就留空：少一行备注而已，不该让取点失败。
+    /// </summary>
+    private bool TryPickPoint(out int x, out int y, out ScreenGeometry geometry, out string note)
+    {
+        note = ForegroundTitleForNote();
+        return PointPickerWindow.TryPick(Window.GetWindow(this), out x, out y, out geometry);
+    }
+
+    /// <summary>取点前的前台窗口标题（给「鼠标位置」步骤当备注）。</summary>
+    private static string ForegroundTitleForNote()
+    {
+        try
+        {
+            return InputPlus.Core.Windows.ForegroundWatcher.TitleOf(
+                InputPlus.Core.Windows.ForegroundWatcher.ForegroundWindow()) ?? "";
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "读前台窗口标题（鼠标位置备注）");
+            return "";
+        }
+    }
+
+    /// <summary>录制条上的「记录鼠标位置」：取一个点插到当前选中步骤之后。</summary>
+    private void OnPickPointClick(object sender, RoutedEventArgs e)
+    {
+        if (_editing == null)
+        {
+            StatusText.Text = Loc.T("先选一个工作流");
+            return;
+        }
+        InsertPoint(MacroPoint.KindClick);
+    }
+
+    private void OnInsertPointClick(object sender, RoutedEventArgs e) => InsertPoint(MacroPoint.KindClick);
+
+    private void OnInsertPointMove(object sender, RoutedEventArgs e) => InsertPoint(MacroPoint.KindMove);
+
+    /// <summary>
+    /// 取点 → 插入一步。
+    ///
+    /// 用户取消时**什么都不插**：先插一步 (0,0) 再让他自己去改，等于把"取消"变成"留个坑"，
+    /// 而那个点会真的在播放时点到桌面左上角。
+    /// </summary>
+    private void InsertPoint(string kind)
+    {
+        if (_editing == null) return;
+        if (!TryPickPoint(out int x, out int y, out var geometry, out string note)) return;
+
+        var step = new MacroStep
+        {
+            Kind = kind,
+            // 新步骤一律先当左键单击：右键 / 双击到编辑面板里换，取点窗口不打断用户去选
+            PointAction = MacroPoint.ActionLeft,
+            PointNote = note,
+        };
+        MacroPoint.Record(step, x, y, geometry);
+        AddStep(step);
+    }
+
+    /// <summary>选中步骤的「重新取点」：只改坐标，动作与已有的备注保留。</summary>
+    private void OnRepickPoint(object sender, RoutedEventArgs e)
+    {
+        var step = SelectedStepOrNull();
+        if (step == null || step.Kind is not (MacroPoint.KindClick or MacroPoint.KindMove)) return;
+        if (!TryPickPoint(out int x, out int y, out var geometry, out string note)) return;
+
+        MacroPoint.Record(step, x, y, geometry);
+        /* 用户重新取点通常只是"刚才点偏了"，原来的备注（那一步是干什么的）仍然有效；
+         * 只有他从没写过备注时才用这回的窗口标题补上，别覆盖他起好的名字。 */
+        if (string.IsNullOrWhiteSpace(step.PointNote)) step.PointNote = note;
+
+        _host!.SaveSettings();
+        BindStepEditor();
+        RefreshSteps(keepSelection: true);
+    }
+
+    private bool _pointActionsBuilt;
+
+    /// <summary>动作下拉只建一次：四条固定的动作，重建没有意义。</summary>
+    private void EnsurePointActions()
+    {
+        if (_pointActionsBuilt) return;
+
+        PointActionBox.Items.Clear();
+        foreach (string action in MacroPoint.Actions)
+            PointActionBox.Items.Add(new ComboBoxItem { Content = MacroPoint.ActionLabel(action), Tag = action });
+
+        _pointActionsBuilt = true;
+    }
+
+    private void OnPointActionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var step = SelectedStepOrNull();
+        if (step == null || step.Kind != MacroPoint.KindClick) return;
+        if (PointActionBox.SelectedItem is not ComboBoxItem item || item.Tag is not string action) return;
+
+        step.PointAction = action;
+        _host!.SaveSettings();
+        RefreshSteps(keepSelection: true);
+    }
+
+    private void OnPointNoteChanged(object sender, TextChangedEventArgs e)
+    {
+        var step = SelectedStepOrNull();
+        if (step == null || step.Kind is not (MacroPoint.KindClick or MacroPoint.KindMove)) return;
+
+        step.PointNote = PointNoteBox.Text ?? "";
+        _host!.SaveSettings();
+        RefreshSteps(keepSelection: true);
+    }
+
+    private bool _captureSourcesBuilt;
+
+    /// <summary>来源下拉：清单读播放器那一份，标签用 <see cref="CaptureSourceLabel"/>。</summary>
+    private void EnsureCaptureSources()
+    {
+        if (_captureSourcesBuilt) return;
+
+        CaptureSourceBox.Items.Clear();
+        foreach (string id in MacroPlayer.CaptureSources)
+            CaptureSourceBox.Items.Add(new ComboBoxItem { Content = CaptureSourceLabel(id), Tag = id });
+
+        _captureSourcesBuilt = true;
+    }
+
+    private static bool IsHistorySource(string? source)
+        => string.Equals((source ?? "").Trim(), "history", StringComparison.OrdinalIgnoreCase);
+
+    private void OnInsertCapture(object sender, RoutedEventArgs e)
+        => AddStep(new MacroStep { Kind = "capture", Source = "clipboard", VarName = "text", Count = 1 });
+
+    private void OnCaptureSourceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var step = SelectedStepOrNull();
+        if (step == null || step.Kind != "capture") return;
+        if (CaptureSourceBox.SelectedItem is not ComboBoxItem item || item.Tag is not string source) return;
+
+        step.Source = source;
+
+        // 切到「历史」时把序号兜到合法值：Count 的默认值是 3，"取第 3 条"不是用户刚说的意思
+        if (IsHistorySource(source) && step.Count < 1) step.Count = 1;
+
+        // 「第几条」跟着来源显隐：留在旁边不动，用户会以为换了来源也还能填
+        CaptureCountPanel.Visibility = IsHistorySource(source) ? Visibility.Visible : Visibility.Collapsed;
+        _host!.SaveSettings();
+        RefreshSteps(keepSelection: true);
+    }
+
+    private void OnCaptureVarChanged(object sender, TextChangedEventArgs e)
+    {
+        var step = SelectedStepOrNull();
+        if (step == null || step.Kind != "capture") return;
+
+        string name = (CaptureVarBox.Text ?? "").Trim();
+        // 非法名字先不落盘（播放时这一步会直接判失败），等用户在输入框里改对
+        if (name.Length > 0 && !MacroVars.IsValidName(name)) return;
+
+        step.VarName = name;
+        _host!.SaveSettings();
+        RefreshSteps(keepSelection: true);
+    }
+
+    private void OnCaptureCountChanged(object sender, TextChangedEventArgs e)
+    {
+        var step = SelectedStepOrNull();
+        if (step == null || step.Kind != "capture") return;
+        if (!int.TryParse(CaptureCountBox.Text, out int n)) return;
+
+        step.Count = Math.Clamp(n, 1, 500);   // 第 0 条没有意义，上限只是防手滑
+        _host!.SaveSettings();
+        RefreshSteps(keepSelection: true);
+    }
+
+    /// <summary>
+    /// 「目标工作流」下拉。
+    ///
+    /// 每次绑定都重建、不缓存：工作流随时会被新建 / 改名 / 删除，
+    /// 缓存一份就会列出已经不存在的目标，选中它等于让这一步播放时必然失败。
+    /// 工作流数量是个位到几十条，重建的代价可以忽略。
+    /// </summary>
+    private void EnsureCallTargets()
+    {
+        if (_host == null) return;
+
+        CallTargetBox.Items.Clear();
+        // 第 0 项是"清空"：选了子工作流又想变回没选时，否则只能删掉这一步重插
+        CallTargetBox.Items.Add(new ComboBoxItem { Content = Loc.T("（未选择）"), Tag = "" });
+        foreach (var m in _host.Settings.Macros)
+            CallTargetBox.Items.Add(new ComboBoxItem { Content = m.DisplayName, Tag = m.Id });
+    }
+
+    /// <summary>
+    /// 目标在存盘里可能写的是 id，也可能是**名字**（手写 JSON / 早期配置过）。
+    /// <see cref="MacroCalls.Resolve"/> 两种都认，这里跟着它走 ——
+    /// 只按 id 找的话，界面上会显示"未选择"，可播放时其实找得到那个工作流。
+    /// 目标已经不在了就退回第 0 项，别让下拉显示成另一个工作流。
+    /// </summary>
+    private int CallTargetIndex(string? target)
+    {
+        string key = (target ?? "").Trim();
+        if (key.Length == 0) return 0;
+
+        for (int i = 0; i < CallTargetBox.Items.Count; i++)
+        {
+            if (CallTargetBox.Items[i] is ComboBoxItem it && (it.Tag as string) == key) return i;
+        }
+
+        var resolved = MacroCalls.Resolve(_host?.Settings.Macros, key);
+        if (resolved != null)
+        {
+            for (int i = 0; i < CallTargetBox.Items.Count; i++)
+            {
+                if (CallTargetBox.Items[i] is ComboBoxItem it && (it.Tag as string) == resolved.Id) return i;
+            }
+        }
+
+        return 0;
+    }
+
+    private void OnInsertCall(object sender, RoutedEventArgs e)
+        => AddStep(new MacroStep { Kind = MacroCalls.Kind, Text = "" });
+
+    private void OnCallTargetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var step = SelectedStepOrNull();
+        if (step == null || step.Kind != MacroCalls.Kind) return;
+        if (CallTargetBox.SelectedItem is not ComboBoxItem item || item.Tag is not string id) return;
+
+        // 存 id 而不是下拉里那个名字：用户之后给子工作流改名，这一步还得指向它
+        step.Text = id;
+        _host!.SaveSettings();
+        RefreshSteps(keepSelection: true);
     }
 
     // ---------------- 简单输入框 ----------------

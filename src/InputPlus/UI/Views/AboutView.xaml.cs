@@ -428,7 +428,7 @@ public partial class AboutView : UserControl
             foreach (var layer in s.Layers) foreach (var k in layer.Keys) if (k.IsBound) bound++;
             sb.AppendLine("配置: " + s.Layers.Count + " 层 · " +
                           s.Triggers.Count(t => t.Enabled) + " 个触发键 · " +
-                          bound + " 条绑定 · " + s.Macros.Count + " 个宏");
+                          bound + " 条绑定 · " + s.Macros.Count + " 个工作流");
         }
 
         try

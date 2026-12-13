@@ -28,7 +28,7 @@
                 </Grid.RowDefinitions>
 
                 <StackPanel Grid.Row="0" Margin="4,0,4,10">
-                    <TextBlock Text="{loc:T '宏'}" Style="{StaticResource Text.H2}" />
+                    <TextBlock Text="{loc:T '宏工作流'}" Style="{StaticResource Text.H2}" />
                     <TextBlock Style="{StaticResource Text.Tertiary}" Margin="0,4,0,0"
                                TextWrapping="Wrap"
                                Text="{loc:T '录一段操作，绑到任意按键上。'}" />
@@ -75,7 +75,7 @@
                                Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                TextAlignment="Center" Margin="12,0"
-                               Text="{loc:T '还没有宏&#x0a;点「开始录制」，或点下面「+ 新建」'}" />
+                               Text="{loc:T '还没有工作流&#x0a;点「开始录制」，或点下面「+ 新建」'}" />
                 </Grid>
 
                 <StackPanel Grid.Row="2" Margin="0,10,0,0">
@@ -83,12 +83,12 @@
                         <!-- 图标化（m01050）：这一排原来全是文字，宏名列表被压得很窄 -->
                         <Button Content="&#xE710;" Style="{StaticResource Button.Icon}" Margin="0,0,4,6"
                                 Foreground="{DynamicResource Brush.Accent}" Click="OnNewClick"
-                                AutomationProperties.Name="{loc:T '新建宏'}"
-                                ToolTip="{loc:T '新建宏'}" />
+                                AutomationProperties.Name="{loc:T '新建工作流'}"
+                                ToolTip="{loc:T '新建工作流'}" />
                         <Button Content="&#xE74D;" Style="{StaticResource Button.Icon}" Margin="0,0,4,6"
                                 Foreground="{DynamicResource Brush.Danger}" Click="OnDeleteClick"
                                 AutomationProperties.Name="{loc:T '删除'}"
-                                ToolTip="{loc:T '删除选中的宏'}" />
+                                ToolTip="{loc:T '删除选中的工作流'}" />
                         <Button Content="&#xE768;" Style="{StaticResource Button.Icon}" Margin="0,0,4,6"
                                 Click="OnTestClick"
                                 AutomationProperties.Name="{loc:T '测试播放'}"
@@ -97,13 +97,13 @@
                         <Button x:Name="StopPlayButton" Content="&#xE71A;" Style="{StaticResource Button.Icon}"
                                 Margin="0,0,4,6" Click="OnStopPlayClick" Visibility="Collapsed"
                                 AutomationProperties.Name="{loc:T '停止'}"
-                                ToolTip="{loc:T '停止正在播放的宏（按 Esc 也可以）'}" />
+                                ToolTip="{loc:T '停止正在播放的工作流（按 Esc 也可以）'}" />
                     </WrapPanel>
                     <TextBlock x:Name="StatusText" Style="{StaticResource Text.Tertiary}"
                                TextWrapping="Wrap" Margin="2,2,0,0" />
                     <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="2,8,0,0"
                                Opacity="0.8"
-                               Text="{loc:T '绑定：按键映射 → 功能 → 宏 → 播放宏：xxx。参数栏填数字可临时覆盖重复次数。'}" />
+                               Text="{loc:T '绑定：按键映射 → 功能 → 宏工作流 → 运行工作流：xxx。参数栏填数字可临时覆盖重复次数。'}" />
                 </StackPanel>
             </Grid>
         </Border>
@@ -141,7 +141,7 @@
                         </Grid>
 
                         <StackPanel Grid.Column="1" Margin="10,0,12,0">
-                            <TextBlock x:Name="RecTitle" Text="{loc:T '录制宏'}" Style="{StaticResource Text.H3}" />
+                            <TextBlock x:Name="RecTitle" Text="{loc:T '录制工作流'}" Style="{StaticResource Text.H3}" />
                             <TextBlock x:Name="RecHint" Style="{StaticResource Text.Tertiary}"
                                        TextWrapping="Wrap" Margin="0,3,0,0"
                                        Text="{loc:T '点「开始录制」后照常操作键盘，按键会立刻出现在下面。录制期间不影响正常输入。'}" />
@@ -167,7 +167,13 @@
                         <Button x:Name="CancelRecordButton" Content="{loc:T '取消录制'}"
                                 Style="{StaticResource Button.Ghost}" Margin="8,0,0,0"
                                 Visibility="Collapsed" Click="OnCancelRecordClick"
-                                ToolTip="{loc:T '丢掉这次录制，不生成宏'}" />
+                                ToolTip="{loc:T '丢掉这次录制，不生成工作流'}" />
+                        <!-- 取点和录制是两件事：录不进去的"点某个按钮"靠它补，
+                             所以放在录制条上（这里才是用户找"怎么记一步"的地方） -->
+                        <Button x:Name="PickPointButton" Content="{loc:T '记录鼠标位置'}"
+                                Style="{StaticResource Button.Ghost}" Margin="8,0,0,0"
+                                Click="OnPickPointClick"
+                                ToolTip="{loc:T '光标移到目标位置，左键单击或按 Enter 就记下这一点'}" />
                         <TextBlock x:Name="RecordStatus" Style="{StaticResource Text.Tertiary}"
                                    VerticalAlignment="Center" Margin="12,0,0,0"
                                    TextWrapping="Wrap" />
@@ -471,6 +477,70 @@
                                                VerticalAlignment="Center"
                                                Style="{StaticResource Text.Tertiary}" />
                                 </StackPanel>
+
+                                <!-- 鼠标位置（按一下 / 只移过去） -->
+                                <StackPanel x:Name="PointEditPanel" Visibility="Collapsed">
+                                    <WrapPanel>
+                                        <!-- 坐标是只读的：能改的只有"重新取点"，
+                                             手填一个数字没有任何意义，用户想要的是屏幕上那个点 -->
+                                        <TextBlock x:Name="PointCoordText" VerticalAlignment="Center"
+                                                   Style="{StaticResource Text.Mono}" FontSize="12" />
+                                        <Button Content="{loc:T '重新取点'}" Style="{StaticResource Button.Base}"
+                                                Padding="12,5" Margin="10,0,0,0" Click="OnRepickPoint" />
+                                        <ComboBox x:Name="PointActionBox" Width="130" Margin="10,0,0,0"
+                                                  Style="{StaticResource ComboBox.Base}"
+                                                  SelectionChanged="OnPointActionChanged" />
+                                    </WrapPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                        <TextBlock Text="{loc:T '备注'}" VerticalAlignment="Center"
+                                                   Style="{StaticResource Text.Secondary}" />
+                                        <TextBox x:Name="PointNoteBox" MinWidth="240" Margin="8,0,0,0"
+                                                 Style="{StaticResource TextBox.Base}" MinHeight="30"
+                                                 TextChanged="OnPointNoteChanged"
+                                                 ToolTip="{loc:T '只用于列表显示，播放时不读它'}" />
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <!-- 取值 -->
+                                <StackPanel x:Name="CaptureEditPanel" Visibility="Collapsed">
+                                    <WrapPanel>
+                                        <TextBlock Text="{loc:T '来源'}" VerticalAlignment="Center"
+                                                   Style="{StaticResource Text.Secondary}" />
+                                        <ComboBox x:Name="CaptureSourceBox" Width="190" Margin="8,0,10,0"
+                                                  Style="{StaticResource ComboBox.Base}"
+                                                  SelectionChanged="OnCaptureSourceChanged" />
+                                        <TextBlock Text="{loc:T '变量名'}" VerticalAlignment="Center"
+                                                   Style="{StaticResource Text.Secondary}" />
+                                        <TextBox x:Name="CaptureVarBox" Width="110" Margin="8,0,10,0"
+                                                 Style="{StaticResource TextBox.Base}" MinHeight="30"
+                                                 TextChanged="OnCaptureVarChanged"
+                                                 ToolTip="{loc:T '取到的内容写进这个变量，后面用花括号引用'}" />
+                                        <!-- 「第几条」只对剪贴板历史有意义 -->
+                                        <StackPanel x:Name="CaptureCountPanel" Orientation="Horizontal"
+                                                    Visibility="Collapsed">
+                                            <TextBlock Text="{loc:T '第几条'}" VerticalAlignment="Center"
+                                                       Style="{StaticResource Text.Secondary}" />
+                                            <TextBox x:Name="CaptureCountBox" Width="64" Margin="8,0,0,0"
+                                                     Style="{StaticResource TextBox.Base}" MinHeight="30"
+                                                     TextChanged="OnCaptureCountChanged"
+                                                     ToolTip="{loc:T '1 = 最近一条。历史里没这么多条时取到空文本。'}" />
+                                        </StackPanel>
+                                    </WrapPanel>
+                                </StackPanel>
+
+                                <!-- 调用另一个工作流 -->
+                                <StackPanel x:Name="CallEditPanel" Visibility="Collapsed">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{loc:T '目标工作流'}" VerticalAlignment="Center"
+                                                   Style="{StaticResource Text.Secondary}" />
+                                        <ComboBox x:Name="CallTargetBox" Width="240" Margin="8,0,0,0"
+                                                  Style="{StaticResource ComboBox.Base}"
+                                                  SelectionChanged="OnCallTargetChanged" />
+                                    </StackPanel>
+                                    <TextBlock Text="{loc:T '子工作流的内容在播放时展开，最多嵌套 8 层。'}"
+                                               Style="{StaticResource Text.Tertiary}"
+                                               Margin="0,6,0,0" TextWrapping="Wrap" />
+                                </StackPanel>
                             </StackPanel>
                         </Border>
 
@@ -517,6 +587,14 @@
                                     Margin="0,0,8,6" Click="OnInsertAction" />
                             <Button Content="{loc:T '设置变量'}" Style="{StaticResource Button.Base}" Padding="11,5"
                                     Margin="0,0,8,6" Click="OnInsertVar" />
+                            <Button Content="{loc:T '插入鼠标位置'}" Style="{StaticResource Button.Base}" Padding="11,5"
+                                    Margin="0,0,8,6" Click="OnInsertPointClick" />
+                            <Button Content="{loc:T '插入移动步骤'}" Style="{StaticResource Button.Base}" Padding="11,5"
+                                    Margin="0,0,8,6" Click="OnInsertPointMove" />
+                            <Button Content="{loc:T '插入取值'}" Style="{StaticResource Button.Base}" Padding="11,5"
+                                    Margin="0,0,8,6" Click="OnInsertCapture" />
+                            <Button Content="{loc:T '插入子工作流'}" Style="{StaticResource Button.Base}" Padding="11,5"
+                                    Margin="0,0,8,6" Click="OnInsertCall" />
                         </WrapPanel>
                     </StackPanel>
                 </Grid>

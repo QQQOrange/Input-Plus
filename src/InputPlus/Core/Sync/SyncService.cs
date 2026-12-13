@@ -524,7 +524,7 @@ public sealed class SyncService
         if (remote.Aliases < local.Aliases || remote.Keys < local.Keys || remote.Macros < local.Macros)
         {
             return (false, Loc.F(
-                "云端那份比本机少（别名 {0}/{1}、按键 {2}/{3}、宏 {4}/{5}），判断是旧副本，已拒绝自动覆盖",
+                "云端那份比本机少（别名 {0}/{1}、按键 {2}/{3}、工作流 {4}/{5}），判断是旧副本，已拒绝自动覆盖",
                 remote.Aliases, local.Aliases, remote.Keys, local.Keys, remote.Macros, local.Macros));
         }
 
@@ -671,7 +671,7 @@ public sealed class SyncService
         if (SettingsStore.IsStructurallyEmpty(parsed))
         {
             throw new InvalidOperationException(Loc.T(
-                "这不是一份Input Plus的备份：里面没有任何按键、层、宏或搜索项。"
+                "这不是一份Input Plus的备份：里面没有任何按键、层、工作流或搜索项。"
                 + "请确认选的是 .inputplus 备份文件（旧版 .keyboardenhance / .clpbak 也可以）。"));
         }
 

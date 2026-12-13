@@ -300,8 +300,8 @@ public partial class KeysView : UserControl
         if (id.StartsWith("macro:", StringComparison.OrdinalIgnoreCase))
         {
             string t = _host?.Actions.Get(id)?.Title ?? id;
-            return t.StartsWith("播放宏：", StringComparison.OrdinalIgnoreCase)
-                ? "▶ " + t[Loc.T("播放宏：").Length..]
+            return t.StartsWith("运行工作流：", StringComparison.OrdinalIgnoreCase)
+                ? "▶ " + t[Loc.T("运行工作流：").Length..]
                 : t;
         }
 

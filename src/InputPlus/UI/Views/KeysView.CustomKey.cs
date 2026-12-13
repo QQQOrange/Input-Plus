@@ -443,7 +443,7 @@ public partial class KeysView : UserControl
 
             string ask = Loc.F("把原键替换层里的 {0} 条设置清空？\n", n) +
                          Loc.T("· 清空后这些键恢复成原来的输入；\n") +
-                         Loc.T("· 层、触发键、宏、基础改键都不动；\n") +
+                         Loc.T("· 层、触发键、工作流、基础改键都不动；\n") +
                          Loc.T("· 这一步不能撤销。");
             if (!AppDialog.ConfirmDanger(Window.GetWindow(this), ask,
                     Loc.T("清空原键替换层"), okText: Loc.T("清空"))) return;
@@ -465,11 +465,11 @@ public partial class KeysView : UserControl
         string text = _layerId == 1
             ? Loc.F("把第 {0} 层「{1}」恢复成默认设置？\n", _layerId, layerName) +
               Loc.T("· 这一层的绑定会被覆盖（功能、参数、网址、文本、程序、备注）；\n") +
-              Loc.T("· 你自己新增的组合键会保留；其它 9 层、触发键、宏、别名替换都不动；\n") +
+              Loc.T("· 你自己新增的组合键会保留；其它 9 层、触发键、工作流、别名替换都不动；\n") +
               Loc.T("· 这一步不能撤销。")
             : Loc.F("把第 {0} 层「{1}」恢复成默认设置？\n", _layerId, layerName) +
               Loc.T("· 这一层默认是空的，所以这一层里你配的绑定会被清空；\n") +
-              Loc.T("· 其它层、触发键、宏、别名替换都不动；\n") +
+              Loc.T("· 其它层、触发键、工作流、别名替换都不动；\n") +
               Loc.T("· 这一步不能撤销。");
 
         if (!AppDialog.ConfirmDanger(Window.GetWindow(this), text,

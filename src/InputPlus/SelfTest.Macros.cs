@@ -5,6 +5,7 @@ using System.Windows.Media;
 using InputPlus.Core;
 using InputPlus.Core.Actions;
 using InputPlus.Core.Icons;
+using InputPlus.Core.Macro;
 using InputPlus.Core.Input;
 using InputPlus.Core.Interop;
 using InputPlus.Core.Qbar;
@@ -1303,7 +1304,7 @@ public static partial class SelfTest
         settings.Macros[0].Name = "";
         var blank = Core.Actions.ActionCatalog.Create(ctx);
         var blankAction = blank.Items.FirstOrDefault(i => i.Id == "macro:m123");
-        Check("空名字的宏有占位名", blankAction?.Title == "播放宏：（未命名宏）",
+        Check("空名字的宏有占位名", blankAction?.Title == "运行工作流：（未命名工作流）",
             blankAction?.Title ?? "");
         settings.Macros[0].Name = "我的宏";
 
@@ -1330,8 +1331,8 @@ public static partial class SelfTest
         /* 注意：`macro:<id>` 这个动作只对**已存在**的宏注册，所以"宏不存在"这条
          * 得直接测 PlayMacro（真实场景是"动作表建好后宏被删了"这种时间差）。 */
         Check("PlayMacro：不存在的宏 → 返回失败", !probe.PlayMacro("no_such_macro", ""));
-        Check("并给出「宏不存在」的提示",
-            calls.Any(c => c.Contains("宏不存在")), string.Join(" | ", calls));
+        Check("并给出「工作流不存在」的提示",
+            calls.Any(c => c.Contains("工作流不存在")), string.Join(" | ", calls));
 
         // 空宏（一步都没有）也不能假装播放成功
         settings.Macros.Add(new Core.Settings.Macro { Id = "empty", Name = "空宏" });
@@ -1470,5 +1471,624 @@ public static partial class SelfTest
         bool hasVar = box != null && box.Items.OfType<System.Windows.Controls.ComboBoxItem>()
             .Any(i => (i.Tag as string) == Core.Macro.MacroCondition.Var);
         Check("宏变量界面：条件下拉有「变量满足」", hasVar);
+    }
+
+    /// <summary>
+    /// 工作流步骤：取值（capture）与调用子宏（call），以及它们带出来的条件类型。
+    ///
+    /// 为什么几乎全部走脚本化：
+    ///   · capture 的来源分别要真剪贴板、真 Ctrl+C 捕获、真前台窗口、真进程表 ——
+    ///     真读一次，断言就跟着"机器上别的东西"飘；
+    ///   · call 的深度上限 / 循环引用 / 变量共享只能靠**构造宏图**来验，
+    ///     真播一遍既慢又看不出"到底是展开错了还是执行错了"。
+    /// 所以取值用 <c>CaptureProvider</c> 脚本化、子宏用纯函数 <c>MacroCalls.TryExpand</c> 直接调。
+    /// </summary>
+    private static void TestMacroWorkflowSteps()
+    {
+        Section("工作流：取值步骤");
+        TestWorkflowCapture();
+
+        Section("工作流：调用子宏");
+        TestWorkflowCall();
+
+        Section("工作流：新条件类型");
+        TestWorkflowConditions();
+
+        Section("工作流：与既有检查对齐");
+        TestWorkflowConsistency();
+    }
+
+    /// <summary>取值步骤：九个来源、名字校验、截断与空值语义。</summary>
+    private static void TestWorkflowCapture()
+    {
+        // ---- 数据层：来源清单与克隆 ----
+        Check("工作流：取值来源共 9 个", MacroPlayer.CaptureSources.Length == 9,
+            string.Join(",", MacroPlayer.CaptureSources));
+        foreach (string need in new[] { "clipboard", "selection", "history", "windowTitle",
+                                        "process", "path", "date", "time", "now" })
+        {
+            Check($"工作流：来源清单含 {need}", MacroPlayer.CaptureSources.Contains(need));
+        }
+
+        var captureSrc = new MacroStep { Kind = "capture", Source = "history", VarName = "clip", Count = 2 };
+        var captureCopy = captureSrc.Clone();
+        Check("工作流：克隆保留取值来源", captureCopy.Source == "history", captureCopy.Source);
+        Check("工作流：克隆保留取值的序号", captureCopy.Count == 2, captureCopy.Count.ToString());
+
+        /* 来源是字符串 id 才写得进 JSON：换成枚举的话老配置反序列化会撞默认值，
+         * 而且新加来源时旧版本读不懂。这条钉住"存的是可读的 id"。 */
+        string json = System.Text.Json.JsonSerializer.Serialize(captureSrc);
+        Check("工作流：取值来源能写进 JSON", json.Contains("\"Source\":\"history\""), json);
+
+        // ---- 脚本化取值：每个来源各来一次 ----
+        var scripted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["clipboard"] = "剪贴板内容",
+            ["selection"] = "选中的一段",
+            ["windowTitle"] = "记事本 - 未命名",
+            ["process"] = "notepad.exe",
+            ["path"] = @"C:\tmp\报告.docx",
+        };
+
+        Func<MacroStep, string?>? provider = step =>
+            scripted.TryGetValue((step.Source ?? "").Trim(), out string? v) ? v : "";
+        Func<IReadOnlyList<string>>? history = null;
+
+        /* 每次取值都**新建一个播放器**。
+         *
+         * 复用同一个实例时：播放线程在 onCompleted 之后还要走收尾（补抬起、清状态），
+         * 紧接着的 TryPlay 会被"已有宏在播放"挡掉 —— 于是 done 永远不置位，
+         * 表现为随机一条断言"超时"变红（2026-12-13 就是这么闪了一次 date）。
+         * 新实例天然 !IsPlaying，把这条竞态从用例里彻底摘掉。 */
+        string Run(string source, string varName = "v", int count = 1)
+        {
+            var m = new Macro
+            {
+                Name = "自检-取值 " + source,
+                Steps = { new MacroStep { Kind = "capture", Source = source, VarName = varName, Count = count } },
+            };
+            var done = new System.Threading.ManualResetEventSlim(false);
+            string got = "\u0000未完成";
+
+            using var p = new MacroPlayer { CaptureProvider = provider, ClipboardHistorySource = history };
+            if (!p.TryPlay(m, onCompleted: () =>
+                {
+                    got = p.LastVars?.Get(varName) ?? "\u0000缺失";
+                    done.Set();
+                }))
+            {
+                return "\u0000没播起来：" + (p.LastError ?? "");
+            }
+            return done.Wait(8000) ? got : "\u0000超时";
+        }
+
+        CheckEqual("工作流：clipboard 取值", Run("clipboard"), "剪贴板内容");
+        CheckEqual("工作流：selection 取值", Run("selection"), "选中的一段");
+        CheckEqual("工作流：windowTitle 取值", Run("windowTitle"), "记事本 - 未命名");
+        CheckEqual("工作流：process 取值", Run("process"), "notepad.exe");
+        CheckEqual("工作流：path 取值", Run("path"), @"C:\tmp\报告.docx");
+
+        /* 时间三类走真实实现（不碰任何外部状态，也就没有"飘"的问题）：
+         * 只钉格式，不钉具体时刻。 */
+        provider = null;
+
+        bool Matches(string text, string pattern)
+            => System.Text.RegularExpressions.Regex.IsMatch(text, pattern);
+
+        string dateText = Run("date");
+        string timeText = Run("time");
+        string nowText = Run("now");
+        Check("工作流：date 形如 yyyy-MM-dd", Matches(dateText, @"^\d{4}-\d{2}-\d{2}$"), dateText);
+        Check("工作流：time 形如 HH:mm:ss", Matches(timeText, @"^\d{2}:\d{2}:\d{2}$"), timeText);
+        Check("工作流：now 形如 yyyy-MM-dd HH:mm:ss",
+            Matches(nowText, @"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$"), nowText);
+
+        // 历史：第 N 条，1 = 最近；越界给空串（不是失败）
+        history = () => new[] { "最近一条", "第二条", "第三条" };
+        CheckEqual("工作流：history 取第 1 条（最近）", Run("history", count: 1), "最近一条");
+        CheckEqual("工作流：history 取第 2 条", Run("history", count: 2), "第二条");
+        CheckEqual("工作流：history 越界给空串", Run("history", count: 9), "");
+        CheckEqual("工作流：history 序号 0 给空串", Run("history", count: 0), "");
+        history = null;
+        CheckEqual("工作流：没接历史来源时给空串", Run("history", count: 1), "");
+
+        // ---- 变量名非法 → 失败并说明原因（绝不静默跳过）----
+        {
+            using var bad = new MacroPlayer { CaptureProvider = _ => "x" };
+            string? reason = null;
+            var failed = new System.Threading.ManualResetEventSlim(false);
+            var done = new System.Threading.ManualResetEventSlim(false);
+            bad.Failed += r => { reason = r; failed.Set(); };
+
+            var m = new Macro
+            {
+                Name = "自检-取值名字非法",
+                Steps = { new MacroStep { Kind = "capture", Source = "clipboard", VarName = "a b" } },
+            };
+            bool started = bad.TryPlay(m, onCompleted: () => done.Set());
+            Check("工作流：名字非法时仍然开始播放（失败在执行期报）", started, bad.LastError ?? "");
+            Check("工作流：名字非法会中止", done.Wait(8000));
+            Check("工作流：名字非法发出失败通知", failed.Wait(4000), reason ?? "无");
+            Check("工作流：名字非法的原因说清是变量名",
+                (reason ?? "").Contains("变量名"), reason ?? "");
+            Check("工作流：名字非法时变量没被写入", bad.LastVars?.Has("a b") != true);
+        }
+
+        // ---- 来源不认识 / 没选来源 → 同样明确失败 ----
+        {
+            using var bad = new MacroPlayer { CaptureProvider = _ => "x" };
+            var done = new System.Threading.ManualResetEventSlim(false);
+            var m = new Macro
+            {
+                Name = "自检-取值来源错",
+                Steps = { new MacroStep { Kind = "capture", Source = "bogus", VarName = "v" } },
+            };
+            bad.TryPlay(m, onCompleted: () => done.Set());
+            Check("工作流：不认识的来源会结束播放", done.Wait(8000));
+            Check("工作流：不认识的来源给出原因",
+                (bad.LastError ?? "").Contains("不认识"), bad.LastError ?? "");
+        }
+        {
+            using var bad = new MacroPlayer { CaptureProvider = _ => "x" };
+            var done = new System.Threading.ManualResetEventSlim(false);
+            var m = new Macro
+            {
+                Name = "自检-取值没选来源",
+                Steps = { new MacroStep { Kind = "capture", Source = "", VarName = "v" } },
+            };
+            bad.TryPlay(m, onCompleted: () => done.Set());
+            Check("工作流：没选来源时结束播放", done.Wait(8000));
+            Check("工作流：没选来源的原因提到来源",
+                (bad.LastError ?? "").Contains("来源"), bad.LastError ?? "");
+        }
+
+        // ---- 空值不算失败；超长要截断 ----
+        {
+            using var p = new MacroPlayer { CaptureProvider = _ => null };
+            var done = new System.Threading.ManualResetEventSlim(false);
+            var m = new Macro
+            {
+                Name = "自检-取值空内容",
+                Steps = { new MacroStep { Kind = "capture", Source = "selection", VarName = "sel" } },
+            };
+            p.TryPlay(m, onCompleted: () => done.Set());
+            Check("工作流：取到空内容也能播完", done.Wait(8000));
+            Check("工作流：取到空内容不算失败", p.LastError == null, p.LastError ?? "");
+            Check("工作流：空内容也把变量定义上（后面能判空）",
+                p.LastVars?.Has("sel") == true && p.LastVars?.Get("sel") == "");
+        }
+        {
+            string huge = new string('x', MacroVars.MaxValueLength + 50);
+            using var p = new MacroPlayer { CaptureProvider = _ => huge };
+            var done = new System.Threading.ManualResetEventSlim(false);
+            var m = new Macro
+            {
+                Name = "自检-取值超长",
+                Steps = { new MacroStep { Kind = "capture", Source = "clipboard", VarName = "big" } },
+            };
+            p.TryPlay(m, onCompleted: () => done.Set());
+            Check("工作流：超长内容能播完", done.Wait(8000));
+            CheckEqual("工作流：超长内容被截断到上限",
+                p.LastVars?.Get("big").Length ?? -1, MacroVars.MaxValueLength);
+        }
+    }
+
+    /// <summary>调用子宏：展开的纯函数、深度/循环引用/不存在的拒绝、变量共享。</summary>
+    private static void TestWorkflowCall()
+    {
+        static MacroStep S(string kind, string text = "", string varName = "", string varValue = "")
+            => new() { Kind = kind, Text = text, VarName = varName, VarValue = varValue };
+
+        var savedCatalog = Macro.Catalog;
+
+        try
+        {
+            // ---- 基本展开：步数、顺序、深拷贝 ----
+            var child = new Macro
+            {
+                Id = "child1",
+                Name = "子工作流",
+                Steps = { S("text", "来自子"), S("delay") },
+            };
+            var parent = new Macro
+            {
+                Id = "parent",
+                Name = "父工作流",
+                Steps = { S("text", "前"), S("call", "child1"), S("text", "后") },
+            };
+            var catalog = new List<Macro> { parent, child };
+
+            Check("工作流：能展开", MacroCalls.TryExpand(catalog, parent, out var flat, out string? err), err ?? "");
+            CheckEqual("工作流：展开后步数 = 前后各一步 + 子两步", flat.Count, 4);
+            CheckEqual("工作流：顺序保持（前）", flat[0].Text, "前");
+            CheckEqual("工作流：子工作流步骤插在原位", flat[1].Text, "来自子");
+            CheckEqual("工作流：子工作流第二步也在", flat[2].Kind, "delay");
+            CheckEqual("工作流：后续步骤接在后面", flat[3].Text, "后");
+            Check("工作流：展开结果是深拷贝（不引用设置里的对象）",
+                !ReferenceEquals(flat[1], child.Steps[0]));
+
+            // 按名字匹配（忽略大小写）也要能找
+            var byName = new Macro { Id = "p2", Name = "父2", Steps = { S("call", "子工作流") } };
+            Check("工作流：可以按名字调用", MacroCalls.TryExpand(new List<Macro> { byName, child }, byName,
+                out var byNameFlat, out string? nameErr) && byNameFlat.Count == 2, nameErr ?? "");
+            CheckEqual("工作流：按名字调用挑对子工作流", byNameFlat.Count > 0 ? byNameFlat[0].Text : "", "来自子");
+
+            var upper = new Macro { Id = "p3", Name = "父3", Steps = { S("call", "子工作流".ToUpperInvariant()) } };
+            Check("工作流：名字匹配忽略大小写",
+                MacroCalls.TryExpand(new List<Macro> { upper, child }, upper, out _, out _));
+
+            // ---- 子工作流不存在 / 没选目标 ----
+            var missing = new Macro { Id = "p4", Name = "父4", Steps = { S("call", "被删掉的") } };
+            Check("工作流：子工作流不存在时拒绝展开",
+                !MacroCalls.TryExpand(catalog, missing, out _, out string? missErr));
+            Check("工作流：不存在的原因点名了那个工作流",
+                (missErr ?? "").Contains("被删掉的"), missErr ?? "");
+
+            var noTarget = new Macro { Id = "p5", Name = "父5", Steps = { S("call", "") } };
+            Check("工作流：没选目标时拒绝展开", !MacroCalls.TryExpand(catalog, noTarget, out _, out _));
+
+            Check("工作流：没有宏列表时一律按不存在处理",
+                !MacroCalls.TryExpand(null, parent, out _, out _));
+
+            // ---- 嵌套：多层 call 也要摊平 ----
+            var grand = new Macro { Id = "g", Name = "孙", Steps = { S("text", "孙内容") } };
+            var mid = new Macro { Id = "m", Name = "子", Steps = { S("call", "g"), S("text", "子内容") } };
+            var top = new Macro { Id = "t", Name = "父", Steps = { S("call", "m"), S("text", "父内容") } };
+            Check("工作流：多层调用能展开",
+                MacroCalls.TryExpand(new List<Macro> { top, mid, grand }, top, out var deep, out string? deepErr),
+                deepErr ?? "");
+            CheckEqual("工作流：多层展开后步数", deep.Count, 3);
+            CheckEqual("工作流：最内层在最前面", deep.Count > 0 ? deep[0].Text : "", "孙内容");
+            CheckEqual("工作流：中间层紧随其后", deep.Count > 1 ? deep[1].Text : "", "子内容");
+            CheckEqual("工作流：调用者最后", deep.Count > 2 ? deep[2].Text : "", "父内容");
+
+            // ---- 深度上限 8 ----
+            var chain = new List<Macro>();
+            for (int i = 1; i <= 8; i++)
+            {
+                var m = new Macro { Id = "d" + i, Name = "层" + i };
+                if (i < 8) m.Steps.Add(S("call", "d" + (i + 1)));
+                else m.Steps.Add(S("text", "底"));
+                chain.Add(m);
+            }
+            Check("工作流：8 层允许",
+                MacroCalls.TryExpand(chain, chain[0], out var depth8, out string? d8Err), d8Err ?? "");
+            CheckEqual("工作流：8 层展开后只剩底层那一步", depth8.Count, 1);
+
+            var chain9 = new List<Macro>();
+            for (int i = 1; i <= 9; i++)
+            {
+                var m = new Macro { Id = "n" + i, Name = "深" + i };
+                if (i < 9) m.Steps.Add(S("call", "n" + (i + 1)));
+                else m.Steps.Add(S("text", "底"));
+                chain9.Add(m);
+            }
+            Check("工作流：9 层被拒", !MacroCalls.TryExpand(chain9, chain9[0], out _, out string? d9Err));
+            Check("工作流：太深的原因提到嵌套",
+                (d9Err ?? "").Contains("嵌套"), d9Err ?? "");
+
+            // ---- 循环引用 A→B→A ----
+            var a = new Macro { Id = "A", Name = "甲", Steps = { S("call", "B") } };
+            var b = new Macro { Id = "B", Name = "乙", Steps = { S("call", "A") } };
+            Check("工作流：A→B→A 被拒", !MacroCalls.TryExpand(new List<Macro> { a, b }, a, out _, out string? cycErr));
+            Check("工作流：循环引用的原因列出链条",
+                (cycErr ?? "").Contains("A") && (cycErr ?? "").Contains("B"), cycErr ?? "");
+            Check("工作流：自己调自己也被拒",
+                !MacroCalls.TryExpand(new List<Macro> { a }, a, out _, out _));
+
+            // ---- 子工作流自己配对错误 → 在展开时就报 ----
+            var brokenChild = new Macro { Id = "bc", Name = "坏子", Steps = { S("if", "x") } };
+            var callsBroken = new Macro { Id = "cb", Name = "调用坏子", Steps = { S("call", "bc") } };
+            Check("工作流：子工作流配对错误时拒绝展开",
+                !MacroCalls.TryExpand(new List<Macro> { callsBroken, brokenChild }, callsBroken,
+                    out _, out string? brokenErr));
+            Check("工作流：配对错误的原因说明是子工作流自己的问题",
+                (brokenErr ?? "").Contains("配对"), brokenErr ?? "");
+
+            // ---- 子工作流里的 loop 展开后配对仍正确 ----
+            var looper = new Macro
+            {
+                Id = "looper",
+                Name = "带循环的子",
+                Steps = { S("loop", varName: "i"), S("text", "{i}"), S("endLoop") },
+            };
+            var callLooper = new Macro { Id = "cl", Name = "调循环", Steps = { S("call", "looper"), S("text", "尾") } };
+            Check("工作流：带循环的子工作流能展开",
+                MacroCalls.TryExpand(new List<Macro> { callLooper, looper }, callLooper,
+                    out var loopFlat, out string? loopErr), loopErr ?? "");
+            CheckEqual("工作流：展开后步数", loopFlat.Count, 4);
+
+            /* 配对表必须**在展开之后**算：先算再展开的话，子工作流的 loop 在调用者的表里没有配对，
+             * 播放时 endLoop 找不到 loop，循环体一步都不会重复。 */
+            var loopFlow = MacroFlow.Compile(loopFlat);
+            Check("工作流：展开后配对仍然成立", loopFlow.Ok, loopFlow.Error ?? "");
+            CheckEqual("工作流：endLoop 认回了 loop", loopFlow.LoopOf(2), 0);
+
+            // ---- 播放：变量表共享（子宏当函数用的关键）----
+            var childVars = new Macro
+            {
+                Id = "childVars",
+                Name = "读写变量的子",
+                Steps =
+                {
+                    new MacroStep { Kind = "setVar", VarName = "echo", VarValue = "{who}-子" },
+                    new MacroStep { Kind = "setVar", VarName = "who", VarValue = "子改过" },
+                },
+            };
+            var parentCall = new Macro
+            {
+                Id = "parentCall",
+                Name = "调用者",
+                Steps =
+                {
+                    new MacroStep { Kind = "setVar", VarName = "who", VarValue = "父值" },
+                    new MacroStep { Kind = "call", Text = "childVars" },
+                    new MacroStep { Kind = "setVar", VarName = "tail", VarValue = "{echo}!" },
+                },
+            };
+
+            Macro.Catalog = () => new List<Macro> { parentCall, childVars };
+            var done = new System.Threading.ManualResetEventSlim(false);
+            using (var player = new MacroPlayer())
+            {
+                Check("工作流：含 call 的宏能播", player.TryPlay(parentCall, onCompleted: () => done.Set()),
+                    player.LastError ?? "");
+                Check("工作流：call 播完", done.Wait(8000));
+                Check("工作流：call 播放没有失败", player.LastError == null, player.LastError ?? "");
+                CheckEqual("工作流：子工作流能读父工作流的变量",
+                    player.LastVars?.Get("echo"), "父值-子");
+                CheckEqual("工作流：子工作流写回的变量父工作流看得见",
+                    player.LastVars?.Get("who"), "子改过");
+                CheckEqual("工作流：调用之后父工作流继续用子写下的值",
+                    player.LastVars?.Get("tail"), "父值-子!");
+            }
+
+            // ---- 播放：子工作流的 loop 真的会重复（配对重算的证据）----
+            var looper2 = new Macro
+            {
+                Id = "looper2",
+                Name = "带循环的子",
+                Steps =
+                {
+                    new MacroStep { Kind = "loop", Count = 3, VarName = "n" },
+                    new MacroStep { Kind = "setVar", VarName = "seen", VarValue = "{n}" },
+                    new MacroStep { Kind = "endLoop" },
+                },
+            };
+            var callLooper2 = new Macro
+            {
+                Id = "callLooper2",
+                Name = "调循环的子",
+                Steps = { new MacroStep { Kind = "call", Text = "looper2" } },
+            };
+
+            Macro.Catalog = () => new List<Macro> { callLooper2, looper2 };
+            var loopDone = new System.Threading.ManualResetEventSlim(false);
+            using (var player = new MacroPlayer())
+            {
+                player.TryPlay(callLooper2, onCompleted: () => loopDone.Set());
+                Check("工作流：子工作流的循环能播完", loopDone.Wait(8000));
+                CheckEqual("工作流：子工作流的循环真的转到第 3 轮",
+                    player.LastVars?.Get("n"), "3");
+            }
+
+            // ---- 播放：不存在 / 循环引用 / 太深一律不播 ----
+            Macro.Catalog = () => new List<Macro> { missing };
+            using (var player = new MacroPlayer())
+            {
+                Check("工作流：子工作流不存在时不播", !player.TryPlay(missing));
+                Check("工作流：不播时给出原因",
+                    (player.LastError ?? "").Contains("不存在"), player.LastError ?? "");
+            }
+
+            Macro.Catalog = () => new List<Macro> { a, b };
+            using (var player = new MacroPlayer())
+            {
+                Check("工作流：循环引用时不播", !player.TryPlay(a));
+                Check("工作流：循环引用时说明原因",
+                    (player.LastError ?? "").Contains("循环"), player.LastError ?? "");
+            }
+
+            Macro.Catalog = () => chain9;
+            using (var player = new MacroPlayer())
+            {
+                Check("工作流：嵌套太深时不播", !player.TryPlay(chain9[0]));
+                Check("工作流：太深时说明原因",
+                    (player.LastError ?? "").Contains("嵌套"), player.LastError ?? "");
+            }
+
+            // ---- 播放：展开后的总步数仍受 StepBudget 约束 ----
+            /* 子工作流里一个"无限循环 + 空循环体"：展开后就是顶层的 loop/endLoop，
+             * 步数上限照旧生效，播放会**自己停下来**（停不下来就是预算被展开重置了）。 */
+            var foreverChild = new Macro
+            {
+                Id = "forever",
+                Name = "无限",
+                Steps = { new MacroStep { Kind = "loop", Count = 0, VarName = "k" } ,
+                          new MacroStep { Kind = "endLoop" } },
+            };
+            var callForever = new Macro { Id = "cf", Name = "调无限", Steps = { new MacroStep { Kind = "call", Text = "forever" } } };
+            Macro.Catalog = () => new List<Macro> { callForever, foreverChild };
+
+            var budgetDone = new System.Threading.ManualResetEventSlim(false);
+            using (var player = new MacroPlayer())
+            {
+                player.TryPlay(callForever, onCompleted: () => budgetDone.Set());
+                Check("工作流：无体循环被步数上限拦下（不会挂死）", budgetDone.Wait(20000));
+            }
+        }
+        finally
+        {
+            Macro.Catalog = savedCatalog;
+        }
+    }
+
+    /// <summary>新条件类型：{var} 展开、正则、文件/文件夹存在、进程在跑。</summary>
+    private static void TestWorkflowConditions()
+    {
+        Check("工作流：条件类型清单含 regex", MacroCondition.Kinds.Contains(MacroCondition.Regex));
+        Check("工作流：条件类型清单含 fileExists", MacroCondition.Kinds.Contains(MacroCondition.FileExists));
+        Check("工作流：条件类型清单含 folderExists", MacroCondition.Kinds.Contains(MacroCondition.FolderExists));
+        Check("工作流：条件类型清单含 processRunning",
+            MacroCondition.Kinds.Contains(MacroCondition.ProcessRunning));
+
+        // ---- {var} 先展开 ----
+        var vars = new MacroVars();
+        vars.Set("where", @"C:\some\dir");
+
+        bool Hit(string kind, string value, string title = "", string process = "",
+            MacroVars? table = null, bool not = false)
+            => MacroCondition.Matches(kind, value, not, process, title, "", table);
+
+        Check("工作流：条件值里的 {var} 会展开",
+            !Hit(MacroCondition.FileExists, @"{where}\x.txt", table: vars));
+
+        // ---- regex ----
+        Check("工作流：正则命中标题",
+            Hit(MacroCondition.Regex, "^记事本", title: "记事本 - 无标题"));
+        Check("工作流：正则不命中时假",
+            !Hit(MacroCondition.Regex, "^记事本", title: "Firefox"));
+        Check("工作流：正则取反生效",
+            Hit(MacroCondition.Regex, "^记事本", title: "Firefox", not: true));
+        Check("工作流：非法正则判假且不抛",
+            !Hit(MacroCondition.Regex, "([", title: "记事本"));
+        Check("工作流：非法正则再次求值仍然是假（不重复刷日志）",
+            !Hit(MacroCondition.Regex, "([", title: "记事本"));
+        Check("工作流：空正则恒为假", !Hit(MacroCondition.Regex, "", title: "记事本"));
+        Check("工作流：正则的说明文字可读",
+            MacroCondition.Describe(MacroCondition.Regex, "abc", false).Contains("abc"),
+            MacroCondition.Describe(MacroCondition.Regex, "abc", false));
+
+        // ---- 文件 / 文件夹存在 ----
+        string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "inputplus-selftest-" + Guid.NewGuid().ToString("N")[..8]);
+        string file = System.IO.Path.Combine(dir, "在工作流里判断.txt");
+        try
+        {
+            System.IO.Directory.CreateDirectory(dir);
+            System.IO.File.WriteAllText(file, "x");
+
+            Check("工作流：fileExists 命中临时文件", Hit(MacroCondition.FileExists, file));
+            Check("工作流：fileExists 对不存在的文件为假",
+                !Hit(MacroCondition.FileExists, file + ".nope"));
+            Check("工作流：folderExists 命中临时目录", Hit(MacroCondition.FolderExists, dir));
+            Check("工作流：folderExists 对文件路径为假", !Hit(MacroCondition.FolderExists, file));
+            Check("工作流：空路径恒为假", !Hit(MacroCondition.FileExists, ""));
+
+            /* {var} 展开要能落到真实路径上：capture path → if fileExists "{p}" 是
+             * "工作流"最常见的用法（当前文档旁边有没有配置文件）。 */
+            var pathVars = new MacroVars();
+            pathVars.Set("p", file);
+            Check("工作流：展开后能判断变量里的路径存在",
+                Hit(MacroCondition.FileExists, "{p}", table: pathVars));
+            Check("工作流：变量拼路径也成立",
+                Hit(MacroCondition.FolderExists, "{d}", table: SetVar("d", dir)));
+
+            MacroVars SetVar(string name, string value)
+            {
+                var v = new MacroVars();
+                v.Set(name, value);
+                return v;
+            }
+        }
+        finally
+        {
+            try { System.IO.File.Delete(file); } catch { }
+            try { System.IO.Directory.Delete(dir, true); } catch { }
+        }
+
+        // ---- 进程在跑 ----
+        string self = System.IO.Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? "InputPlus");
+        Check("工作流：processRunning 认得自己（不带 .exe）", Hit(MacroCondition.ProcessRunning, self));
+        Check("工作流：processRunning 带 .exe 也认",
+            Hit(MacroCondition.ProcessRunning, self + ".exe"));
+        Check("工作流：processRunning 对不存在的进程为假",
+            !Hit(MacroCondition.ProcessRunning, "inputplus-selftest-no-such-process"));
+        Check("工作流：processRunning 空值为假", !Hit(MacroCondition.ProcessRunning, ""));
+        Check("工作流：前台进程名直接成全（不必枚举进程表）",
+            Hit(MacroCondition.ProcessRunning, "whatever.exe", process: "whatever.exe"));
+
+        // ---- 既有条件的行为不能变 ----
+        Check("工作流：既有条件 app 仍然按包含匹配",
+            MacroCondition.Matches(MacroCondition.App, "note", false, "notepad.exe", "", ""));
+        Check("工作流：既有条件 clipboardEmpty 仍然成立",
+            MacroCondition.Matches(MacroCondition.ClipboardEmpty, "", false, "", "", ""));
+        Check("工作流：既有条件 app 的空值为假",
+            !MacroCondition.Matches(MacroCondition.App, "", false, "notepad.exe", "", ""));
+    }
+
+    /// <summary>静态检查与时长估算要认识新步骤（否则用户一加就误报 / 一评就爆栈）。</summary>
+    private static void TestWorkflowConsistency()
+    {
+        // ---- Audit 认得 capture 定义的变量 ----
+        var ok = MacroVars.Audit(new List<MacroStep>
+        {
+            new() { Kind = "capture", Source = "clipboard", VarName = "clip" },
+            new() { Kind = "if", Cond = MacroCondition.Var, CondValue = "clip != " },
+            new() { Kind = "text", Text = "{clip}" },
+            new() { Kind = "endIf" },
+        });
+        Check("工作流：Audit 认得取值步骤定义的变量", ok.Count == 0, string.Join(" | ", ok));
+
+        var noName = MacroVars.Audit(new List<MacroStep>
+        {
+            new() { Kind = "capture", Source = "clipboard", VarName = "" },
+        });
+        Check("工作流：Audit 报「取值没填变量名」", noName.Count == 1, string.Join(" | ", noName));
+        Check("工作流：提示里写的是「取值」",
+            noName.Count == 1 && noName[0].Contains("取值"), noName.Count == 1 ? noName[0] : "");
+
+        var badName = MacroVars.Audit(new List<MacroStep>
+        {
+            new() { Kind = "capture", Source = "clipboard", VarName = "a b" },
+        });
+        Check("工作流：Audit 报取值变量名非法", badName.Count == 1, string.Join(" | ", badName));
+
+        var refInPath = MacroVars.Audit(new List<MacroStep>
+        {
+            new() { Kind = "if", Cond = MacroCondition.FileExists, CondValue = @"{nope}\a.txt" },
+        });
+        Check("工作流：Audit 会检查路径条件里的变量引用",
+            refInPath.Count == 1, string.Join(" | ", refInPath));
+
+        // ---- EstimatedMs ----
+        var captureOnly = new Macro
+        {
+            Name = "自检-取值时长",
+            Steps = { new MacroStep { Kind = "capture", Source = "date", VarName = "d" } },
+        };
+        CheckEqual("工作流：取值步骤按 0 计（不假造耗时）", captureOnly.EstimatedMs, 0);
+
+        var savedCatalog = Macro.Catalog;
+        try
+        {
+            var leaf = new Macro
+            {
+                Id = "leaf",
+                Name = "叶",
+                Steps = { new MacroStep { Kind = "delay", DelayMs = 100 } },
+            };
+            var caller = new Macro
+            {
+                Id = "caller",
+                Name = "调用者",
+                Steps = { new MacroStep { Kind = "call", Text = "leaf" } },
+            };
+            Macro.Catalog = () => new List<Macro> { caller, leaf };
+            CheckEqual("工作流：调用子宏按子宏的估算值计", caller.EstimatedMs, 100);
+
+            // 循环引用：必须**不死循环**、也不爆栈
+            var ca = new Macro { Id = "ca", Name = "甲", Steps = { new MacroStep { Kind = "call", Text = "cb" } } };
+            var cb = new Macro { Id = "cb", Name = "乙", Steps = { new MacroStep { Kind = "call", Text = "ca" } } };
+            Macro.Catalog = () => new List<Macro> { ca, cb };
+            CheckEqual("工作流：估算遇到循环引用就停（不死循环）", ca.EstimatedMs, 0);
+            CheckEqual("工作流：反向估算同样不死循环", cb.EstimatedMs, 0);
+
+            Macro.Catalog = () => new List<Macro> { caller };
+            CheckEqual("工作流：子工作流找不到时按 0 计", caller.EstimatedMs, 0);
+        }
+        finally
+        {
+            Macro.Catalog = savedCatalog;
+        }
     }
 }

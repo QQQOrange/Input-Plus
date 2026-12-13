@@ -262,7 +262,7 @@ public partial class BackupView : UserControl
 
             ShowVaultStatus(firstTime
                 ? Loc.Cat(
-                    Loc.T("已启用本地加密：设置、宏、按键绑定、窗口绑定全部改为 AES-256-GCM 密文存储，"),
+                    Loc.T("已启用本地加密：设置、工作流、按键绑定、窗口绑定全部改为 AES-256-GCM 密文存储，"),
                     Loc.T("文件拷到别的电脑也打不开。日常启动不需要输密码（密钥用 Windows DPAPI 缓存）。"))
                 : Loc.T("密码已更新，本地数据已用新密钥重新加密。"), ok: true);
         }
@@ -299,7 +299,7 @@ public partial class BackupView : UserControl
     private void UpdateVaultStatus()
     {
         if (DataVault.IsEnabled)
-            ShowVaultStatus(Loc.T("本地数据已加密（AES-256-GCM）：设置、宏、按键绑定、窗口绑定都以密文存储。"), ok: true);
+            ShowVaultStatus(Loc.T("本地数据已加密（AES-256-GCM）：设置、工作流、按键绑定、窗口绑定都以密文存储。"), ok: true);
         else
             VaultStatusBar.Visibility = Visibility.Collapsed;
     }
@@ -843,12 +843,12 @@ public partial class BackupView : UserControl
             if (dangling > 0)
             {
                 result += "\n\n" + Loc.F(
-                    "⚠ 有 {0} 个按键指向本机没有的宏（大概是没勾「宏」那一组）："
-                    + "按下去会提示「宏不存在」。", dangling);
+                    "⚠ 有 {0} 个按键指向本机没有的工作流（大概是没勾「宏工作流」那一组）："
+                    + "按下去会提示「工作流不存在」。", dangling);
             }
             ShowImportResult(result, true);
             _host.Notify(dangling > 0
-                ? Loc.F("已导入 {0} 个分组；{1} 个按键指向缺失的宏", names.Count, dangling)
+                ? Loc.F("已导入 {0} 个分组；{1} 个按键指向缺失的工作流", names.Count, dangling)
                 : Loc.F("已导入 {0} 个分组的配置", names.Count));
         }
         catch (Exception ex)
@@ -877,7 +877,7 @@ public partial class BackupView : UserControl
 
             string counts = Loc.F("即将导入：按键 {0} 项 / 搜索 {1} 条 / 程序 {2} 个 / 网址 {3} 个 / 文字替换 {4} 条。",
                 result.Keys, result.Search, result.Run, result.Web, result.HotStrings);
-            string warn = Loc.T("注意：导入会整份替换当前的按键、搜索、程序、网址与热字串（宏、层和触发键不受影响），且不能撤销。确定继续吗？");
+            string warn = Loc.T("注意：导入会整份替换当前的按键、搜索、程序、网址与热字串（工作流、层和触发键不受影响），且不能撤销。确定继续吗？");
             if (!AppDialog.Confirm(Window.GetWindow(this), counts + warn, Loc.T("导入旧版设置"),
                     okText: Loc.T("导入")))
                 return;

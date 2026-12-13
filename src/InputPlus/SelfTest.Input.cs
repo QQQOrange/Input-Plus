@@ -2078,7 +2078,7 @@ public static partial class SelfTest
 
             var hits2 = InputPlus.Core.Search.GlobalSearch.Build(s, x => x, actionSamples);
             Check("搜索：手势进索引", hits2.Any(h => h.Kind == "手势" && h.Title == "贴边收起"), "");
-            Check("搜索：宏进索引", hits2.Any(h => h.Kind == "宏" && h.Title == "一键三连"), "");
+            Check("搜索：工作流进索引", hits2.Any(h => h.Kind == "工作流" && h.Title == "一键三连"), "");
             Check("搜索：Lua 脚本进索引", hits2.Any(h => h.Kind == "脚本" && h.Title == "整理剪贴板"), "");
             Check("搜索：手势菜单进索引", hits2.Any(h => h.Kind == "菜单" && h.Title == "窗口菜单"), "");
             Check("搜索：搜手势名能定位到手势页",

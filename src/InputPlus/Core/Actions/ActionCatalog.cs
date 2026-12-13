@@ -767,11 +767,11 @@ public sealed class ActionCatalog
             string id = macro.Id;
             string name = macro.DisplayName;
             int estMs = macro.EstimatedMs;
-            c.Add("macro:" + id, "宏", Loc.F("播放宏：{0}", name),
+            c.Add("macro:" + id, "宏", Loc.F("运行工作流：{0}", name),
                 Loc.F("共 {0} 步，约 {1}ms", macro.Steps.Count, estMs),
                 a => ctx.PlayMacro(id, a));
         }
-        c.Add("macroManager", "宏", "打开宏管理", "录制 / 编辑 / 绑定宏", _ => { ctx.RequestOpenMacros(); return true; });
+        c.Add("macroManager", "宏", "打开宏工作流", "录制 / 编辑 / 绑定工作流", _ => { ctx.RequestOpenMacros(); return true; });
 
         // ---------------- Lua 脚本（v1.5.0） ----------------
         /* 一条脚本一个动作：ID 形如 lua:<脚本ID>。

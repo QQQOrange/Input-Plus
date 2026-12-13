@@ -1126,7 +1126,7 @@ public sealed partial class AppHost
     {
         if (_silentWhileInstalledNotified) return;
         _silentWhileInstalledNotified = true;
-        Notify(Loc.T("键盘钩子还在，但系统不再把按键投递给它（多半是安全软件或链上更前面的钩子拦了投递）：已改用 Raw Input —— 热键与宏录制正常，吞键和长按抑制暂时用不了"));
+        Notify(Loc.T("键盘钩子还在，但系统不再把按键投递给它（多半是安全软件或链上更前面的钩子拦了投递）：已改用 Raw Input —— 热键与工作流录制正常，吞键和长按抑制暂时用不了"));
     }
 
     private void ProbeHookOnce(string why, bool verbose = false)

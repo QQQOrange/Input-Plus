@@ -145,7 +145,7 @@
                             <TextBlock Text="&#xE945;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                        FontSize="15" VerticalAlignment="Center"
                                        Foreground="{DynamicResource Brush.TextSecondary}" />
-                            <TextBlock Text="{loc:T '宏'}" Margin="11,0,0,0" VerticalAlignment="Center"
+                            <TextBlock Text="{loc:T '宏工作流'}" Margin="11,0,0,0" VerticalAlignment="Center"
                                        Style="{StaticResource Text.Body}" />
                         </StackPanel>
                     </ListBoxItem>

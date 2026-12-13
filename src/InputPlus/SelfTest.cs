@@ -672,6 +672,12 @@ public static partial class SelfTest
         T(nameof(TestMacroVars), TestMacroVars);
         Section("宏的动作步骤");
         T(nameof(TestMacroActionStep), TestMacroActionStep);
+        Section("宏的工作流步骤");
+        T(nameof(TestMacroWorkflowSteps), TestMacroWorkflowSteps);
+
+        Section("鼠标位置的坐标换算");
+        T(nameof(TestMacroPointMath), TestMacroPointMath);
+        T(nameof(TestMacroPointPlayback), TestMacroPointPlayback);
 
 
         Section("键盘设备");

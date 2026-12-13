@@ -1,6 +1,9 @@
+using System.Globalization;
 using InputPlus.Core.Input;
 using InputPlus.Core.Localization;
 using InputPlus.Core.Settings;
+using InputPlus.Core.Text;
+using InputPlus.Core.Windows;
 
 namespace InputPlus.Core.Macro;
 
@@ -112,6 +115,35 @@ public sealed class MacroPlayer : IDisposable
     internal static Func<Core.Settings.MacroStep, MacroContext, bool>? ConditionForTest { get; set; }
 
     /// <summary>
+    /// 自检用：替换取值步骤（Kind = <c>capture</c>）的"取值"动作；null = 用真实实现。
+    ///
+    /// 为什么抽成委托：取值来源里有剪贴板、选区、剪贴板历史 ——
+    /// 真读就要真复制、真等 Ctrl+C（<c>SelectionWatcher</c> 有 180ms + 1s 的等待窗口），
+    /// 那种断言既慢又会因为机器上别人动了剪贴板而飘。脚本化一个返回值，
+    /// 就能把"取值 → 写变量 → 后续条件判断"整条链路测干净。
+    /// </summary>
+    internal Func<Core.Settings.MacroStep, string?>? CaptureProvider { get; set; }
+
+    /// <summary>
+    /// 剪贴板历史（第 N 条取值，见 <c>capture</c> 的 <c>history</c> 来源）。
+    ///
+    /// 历史存在 <c>Actions.ClipboardService</c>（Core）里，但播放器拿不到它 ——
+    /// 由宿主接线；没接线时 history 一律取到空串（不是失败：
+    /// "历史还没攒到东西"与"用户关了历史"对宏都是同一个结果）。
+    /// </summary>
+    public Func<IReadOnlyList<string>>? ClipboardHistorySource { get; set; }
+
+    /// <summary>
+    /// 选区监听器（取值步骤的 <c>selection</c> 来源用它读"最近一次 Ctrl+C"）。
+    ///
+    /// 由宿主接线（它有且只有一个 <c>SelectionWatcher</c>；播放器自己 new 一个
+    /// 既收不到键、也不该多装一份状态）。没接线时退回主动取词，行为仍可用。
+    /// </summary>
+    public SelectionWatcher? SelectionWatcher { get; set; }
+
+
+
+    /// <summary>
     /// 播放一个宏（兼容旧调用：忽略结果）。
     /// 需要知道"有没有播起来"时用 <see cref="TryPlay"/>。
     /// </summary>
@@ -132,25 +164,42 @@ public sealed class MacroPlayer : IDisposable
 
         if (macro == null || macro.Steps.Count == 0)
         {
-            LastError = Loc.T("宏里还没有步骤");
+            LastError = Loc.T("工作流里还没有步骤");
             return false;
         }
         if (IsPlaying)
         {
             CoreLog.Info("宏播放请求被忽略：已有宏在播放");
-            LastError = Loc.T("已有宏在播放");
+            LastError = Loc.T("已有工作流在播放");
             return false;
         }
 
         // 复制一份，避免播放时用户在界面上改步骤导致索引错乱
         var snapshot = macro.Clone();
+
+        /* 子宏在**这一拍**就展开成平铺步骤（见 MacroCalls 的说明）：
+         * 执行仍是单线程顺序，配对表在展开之后重算 —— 子宏里带 if/loop 也能正确配对。
+         * 展开失败（不存在 / 循环引用 / 太深）就直接不播：播到一半才发现，
+         * 用户看到的是"做了一半的工作流"，比不播更难收拾。 */
+        if (MacroCalls.HasCall(snapshot.Steps))
+        {
+            if (!MacroCalls.TryExpand(Core.Settings.Macro.Catalog?.Invoke(), snapshot,
+                    out var expanded, out string? expandError))
+            {
+                LastError = expandError ?? Loc.T("工作流里的子工作流调用无法展开");
+                CoreLog.Error($"宏「{snapshot.Name}」无法播放：{LastError}");
+                return false;
+            }
+            snapshot.Steps = expanded;
+        }
+
         var flow = MacroFlow.Compile(snapshot.Steps);
 
         /* 配对错误就**不播**：半播出去的按键（已经按下 Ctrl 但没抬起）比不播更糟。
          * 把原因留在 LastError 上，由调用方决定怎么提示。 */
         if (!flow.Ok)
         {
-            LastError = flow.Error ?? Loc.T("宏的流程控制配对有误");
+            LastError = flow.Error ?? Loc.T("工作流的流程控制配对有误");
             CoreLog.Error($"宏「{snapshot.Name}」无法播放：{LastError}");
             return false;
         }
@@ -299,6 +348,25 @@ public sealed class MacroPlayer : IDisposable
                                     CoreLog.Warn($"宏里的变量名无效，已跳过：{step.VarName}");
                                 break;
 
+                            /* 把环境里的一个值取进变量。
+                             *
+                             * 这是"宏 → 工作流"的分界线：后面的 if 有东西可判、call 有东西可传，
+                             * 全靠这一步先把剪贴板 / 选区 / 前台窗口这些外部状态搬进变量表。
+                             *
+                             * 失败要**停下来**（不像 setVar 那样静默跳过）：变量名写错或来源不认识时，
+                             * 后面所有 `{名字}` 都会原样打出去，用户只看到一串花括号，
+                             * 完全不知道是第几步坏了 —— 而这恰恰是配置错误里最常见的一种。 */
+                            case "capture":
+                            {
+                                if (!TryCapture(step, vars, out string? why))
+                                {
+                                    abort = true;
+                                    failReason = why;
+                                    break;
+                                }
+                                break;
+                            }
+
                             case "delay":
                                 Wait(PlaybackDelay(step.DelayMs));
                                 break;
@@ -381,10 +449,39 @@ public sealed class MacroPlayer : IDisposable
                                 break;
                             }
 
+                            /* ---- 鼠标位置（记录下来的点）----
+                             *
+                             * 目标点是"记录那一刻的屏幕坐标"，播放时先搬到现在的桌面上
+                             * （见 MacroPoint.Replay），所以换了分辨率、插拔了副屏也不会点偏。
+                             *
+                             * 落点失败要**算失败**并交给重试块：注入被 UIPI 拦住、
+                             * 桌面几何取不到、禁用了鼠标输入，这些都是"这一步没做到"，
+                             * 静默跳过会让后面的步骤点在一堆错误的位置上。
+                             * 用户能做的处置正是给这一步套一个重试块。 */
+                            case "pointClick":
+                            case "pointMove":
+                            {
+                                if (!RunPointStep(step, out string? why))
+                                {
+                                    if (_cancelRequested) { abort = true; break; }
+
+                                    int target = ResolveRetry(flow, snapshot.Steps, retries, pc);
+                                    if (target < 0)
+                                    {
+                                        abort = true;
+                                        failReason = why;
+                                        break;
+                                    }
+
+                                    pc = target;
+                                    continue;
+                                }
+                                break;
+                            }
+
                             case "retry":
                                 retries[pc] = 1;      // 第 1 次尝试
                                 break;
-
                             case "endRetry":
                             {
                                 // 正常走完：清掉计数，免得下次进这个块还带着旧账
@@ -503,6 +600,284 @@ public sealed class MacroPlayer : IDisposable
         {
             CoreLog.Warn($"宏执行动作 {step.ActionId} 出错：{ex.Message}");
             return false;
+        }
+    }
+
+    // ---------------- 鼠标位置步骤（pointClick / pointMove） ----------------
+
+    /// <summary>
+    /// 执行一步"回到记下来的那个位置"。
+    ///
+    /// 成功返回 true；失败时 <paramref name="why"/> 是给用户看的原因。
+    /// 三个会失败的点都在这里收口：UIPI 拦注入、桌面几何取不到、注入条数没落地。
+    ///
+    /// 双击不是新键，就是同一个左键点两下（系统靠时间间隔认双击）：
+    /// 两次之间留 <see cref="MacroPoint.DoubleGapMs"/>，短于系统的双击间隔，
+    /// 也短到不会被当成"两次独立操作"。
+    /// </summary>
+    private bool RunPointStep(Core.Settings.MacroStep step, out string? why)
+    {
+        why = null;
+
+        /* 目标点按"记录时的桌面 → 现在的桌面"搬一次。几何没变时是原样返回，
+         * 不引入任何浮点误差（见 MacroPoint.Remap）。 */
+        var now = MacroPoint.Current();
+        var (x, y) = MacroPoint.Resolve(step, now);
+
+        if (x != step.X || y != step.Y)
+        {
+            /* 搬过了就记一笔：用户换过分辨率之后如果发现"点偏了"，
+             * 这条日志能立刻分清是"我们搬错了"还是"窗口本来就不在那儿"。 */
+            CoreLog.Info($"[宏] 落点按桌面变化换算：({step.X}, {step.Y}) → ({x}, {y})");
+        }
+
+        if (step.Kind == MacroPoint.KindMove)
+        {
+            if (!InputSender.MoveToScreen(x, y))
+            {
+                why = Loc.F("没法把光标移到 ({0}, {1})：系统没有报告桌面尺寸", x, y);
+                return false;
+            }
+            return true;
+        }
+
+        /* 点击要打给目标窗口，它可能以管理员身份运行 —— 那 SendInput 会被 UIPI 拒。
+         * 与按键步骤用同一个判定和同一句提示，用户不需要学两套说法。 */
+        if (InputSender.IsForegroundHigherIntegrity())
+        {
+            why = UipiMessage;
+            return false;
+        }
+
+        bool ok;
+        if (step.PointAction == MacroPoint.ActionDouble)
+        {
+            ok = InputSender.ClickAtScreen(x, y, 0x01, MacroPoint.ClickHoldMs);
+            if (ok)
+            {
+                Wait(MacroPoint.DoubleGapMs);
+                ok = InputSender.ClickAtScreen(x, y, 0x01, MacroPoint.ClickHoldMs);
+            }
+        }
+        else
+        {
+            ok = InputSender.ClickAtScreen(x, y, MacroPoint.MouseVkOf(step.PointAction),
+                MacroPoint.ClickHoldMs);
+        }
+
+        if (!ok)
+        {
+            why = InputSender.LastInjectError == 5
+                ? UipiMessage
+                : Loc.F("在 ({0}, {1}) 上的点击没有落到系统里", x, y);
+            return false;
+        }
+        return true;
+    }
+
+    // ---------------- 取值步骤（capture） ----------------
+
+    /// <summary>
+    /// 取值来源 id（与 <c>MacroStep.Source</c> 一一对应；界面下拉也读这一份，
+    /// 免得"能存进 JSON"和"播放器认识"两份清单各自漂）。
+    /// </summary>
+    public static readonly string[] CaptureSources =
+    {
+        "clipboard", "selection", "history",
+        "windowTitle", "process", "path",
+        "date", "time", "now",
+    };
+
+    /// <summary>
+    /// 执行一个取值步骤：按 <c>Source</c> 取值 → 写进 <c>VarName</c>。
+    ///
+    /// 返回 false 表示**宏配错了**（变量名非法 / 来源不认识），<paramref name="why"/>
+    /// 是给用户看的原因；读不到内容（剪贴板空、没有选区、路径识别不出）**不算失败**，
+    /// 写空串继续 —— "用户这会儿没选中东西"是常见情况，靠后面的 if 判空处理。
+    /// </summary>
+    private bool TryCapture(Core.Settings.MacroStep step, MacroVars vars, out string? why)
+    {
+        why = null;
+
+        if (!MacroVars.IsValidName(step.VarName))
+        {
+            why = Loc.F("「取值」步骤的变量名「{0}」不能用（不能为空、不能含空格或花括号）",
+                step.VarName ?? "");
+            return false;
+        }
+
+        string source = (step.Source ?? "").Trim();
+        if (source.Length == 0)
+        {
+            why = Loc.T("「取值」步骤还没选来源");
+            return false;
+        }
+        if (!IsCaptureSource(source))
+        {
+            why = Loc.F("「取值」步骤的来源「{0}」不认识", source);
+            return false;
+        }
+
+        string? raw;
+        try
+        {
+            var provider = CaptureProvider;
+            raw = provider != null ? provider(step) : CaptureReal(step, source.ToLowerInvariant());
+        }
+        catch (Exception ex)
+        {
+            /* 环境问题（剪贴板被别的程序锁住、目标进程刚好退出）：
+             * 记一条日志、按空串继续。播放线程上抛出去会让整条宏中止，
+             * 而用户真正想做的是"取不到就跳过"。 */
+            CoreLog.Warn($"[宏] 取值步骤读取「{source}」失败：{ex.Message}");
+            raw = "";
+        }
+
+        string value = raw ?? "";
+
+        /* 截断要自己来（而不是交给 MacroVars.TrySet 静默截）：
+         * 抄进来的是整篇文档时，用户看到的只是"变量内容不对"，
+         * 日志里留下一句才解释得清。 */
+        if (value.Length > MacroVars.MaxValueLength)
+        {
+            CoreLog.Warn($"[宏] 取值「{source}」的内容超过 {MacroVars.MaxValueLength} 字，已截断");
+            value = value[..MacroVars.MaxValueLength];
+        }
+
+        if (!vars.TrySet(step.VarName, value))
+        {
+            why = Loc.F("「取值」步骤的变量名「{0}」不能用", step.VarName ?? "");
+            return false;
+        }
+        return true;
+    }
+
+    private static bool IsCaptureSource(string source)
+    {
+        foreach (string id in CaptureSources)
+        {
+            if (string.Equals(id, source, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>真实取值。<paramref name="source"/> 已规范成小写。</summary>
+    private string CaptureReal(Core.Settings.MacroStep step, string source)
+    {
+        switch (source)
+        {
+            case "clipboard":
+                return ReadClipboardText();
+
+            case "selection":
+                return ReadSelection();
+
+            case "history":
+            {
+                /* 第 1 条 = 最近一条。越界给空串而不是报错：
+                 * 用户写"取第 3 条"时历史里可能只有 2 条，这属于正常时序，不是配置错。 */
+                var history = ClipboardHistorySource;
+                if (history == null) return "";
+
+                var list = history();
+                int n = step.Count;
+                if (list == null || n < 1 || n > list.Count) return "";
+                return list[n - 1] ?? "";
+            }
+
+            case "windowtitle":
+                return ForegroundWatcher.TitleOf(ForegroundWatcher.ForegroundWindow());
+
+            case "process":
+                return ForegroundWatcher.ProcessNameOf(ForegroundWatcher.ForegroundWindow());
+
+            case "path":
+                return ForegroundPath();
+
+            /* 时间三类分开写而不是一个 "datetime" 加格式串：
+             * 格式串要进 JSON 就得多一个字段，而用户要的永远只是这三种之一。 */
+            case "date":
+                return DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            case "time":
+                return DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+            case "now":
+                return DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+            default:
+                return "";
+        }
+    }
+
+    /// <summary>
+    /// 读剪贴板文本。
+    ///
+    /// 必须是 STA：WPF 的 <c>Clipboard</c> 是 OLE 组件，MTA 线程上直接抛。
+    /// 播放线程本来就是 STA（见 <see cref="TryPlay"/>），这里再判一次是防以后有人换线程。
+    /// </summary>
+    private static string ReadClipboardText()
+    {
+        try
+        {
+            if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA) return "";
+            return ClipboardAccess.ContainsText() ? ClipboardAccess.GetText() ?? "" : "";
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("[宏] 读取剪贴板失败：" + ex.Message);
+            return "";
+        }
+    }
+
+    /// <summary>
+    /// 最近一次 Ctrl+C 捕获的选区；没有就主动问一次前台窗口。
+    ///
+    /// 先查"用户真的复制过"的那份：<see cref="SelectionProxy.TryGetSelectedText"/>
+    /// 在 Chromium 系里可能花几百毫秒还拿不到（见 SelectionWatcher 顶部的实测结论）。
+    /// 两份都空 → 空串，**不是失败**。
+    /// </summary>
+    private string ReadSelection()
+    {
+        try
+        {
+            string? recent = SelectionWatcher?.LastSelectionWithin(TimeSpan.FromMinutes(5));
+            if (!string.IsNullOrWhiteSpace(recent)) return recent;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "宏读取最近选区");
+        }
+
+        try { return SelectionProxy.TryGetSelectedText() ?? ""; }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "宏主动取词");
+            return "";
+        }
+    }
+
+    /// <summary>
+    /// 前台程序当前打开的文件路径。
+    ///
+    /// 先吃缓存（800ms 内有效），没有再**限时**扫一次：完整的识别要遍历对方句柄表，
+    /// 浏览器那种几千个句柄的进程能扫满 800ms —— 播放线程上不能这么等。
+    /// </summary>
+    private static string ForegroundPath()
+    {
+        try
+        {
+            var cached = ForegroundFiles.Cached;
+            if (cached != null) return cached.Path ?? "";
+
+            IntPtr hwnd = ForegroundWatcher.ForegroundWindow();
+            if (hwnd == IntPtr.Zero) return "";
+
+            var result = ForegroundFileProbe.Scan(hwnd, budgetMs: 250);
+            return result.File?.Path ?? "";
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "宏读取前台文件路径");
+            return "";
         }
     }
 

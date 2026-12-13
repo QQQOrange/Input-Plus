@@ -134,7 +134,7 @@ public sealed partial class ActionContext
         var macro = Settings().Macros.FirstOrDefault(m => m.Id == macroId);
         if (macro == null)
         {
-            Notify("宏不存在，可能已被删除");
+            Notify("工作流不存在，可能已被删除");
             return false;
         }
         int? repeat = int.TryParse(arg, out int n) && n > 0 ? n : null;
@@ -143,10 +143,10 @@ public sealed partial class ActionContext
          * 直接 Play 的话表现是"按了快捷键什么都不发生"，用户只会以为程序坏了。 */
         if (!MacroPlayer.TryPlay(macro, repeat))
         {
-            Notify(Loc.F("没能播放宏「{0}」：{1}", macro.Name, MacroPlayer.LastError ?? Loc.T("未知原因")));
+            Notify(Loc.F("没能运行工作流「{0}」：{1}", macro.Name, MacroPlayer.LastError ?? Loc.T("未知原因")));
             return false;
         }
-        Notify(Loc.F("播放宏：{0}", macro.Name));
+        Notify(Loc.F("运行工作流：{0}", macro.Name));
         return true;
     }
 

@@ -356,7 +356,7 @@ public partial class MainWindow : Window
             "hotstrings" => (Loc.T("别名替换"), Loc.T("别名 · 空格展开")),
             "qbar" => (Loc.T("Qbar 面板"), Loc.T("搜索 · 启动 · 计算")),
             "clipboard" => (Loc.T("剪贴板"), Loc.T("独立剪贴板")),
-            "macros" => (Loc.T("宏"), Loc.T("录制并绑定")),
+            "macros" => (Loc.T("宏工作流"), Loc.T("录制并绑定")),
             "layers" => (Loc.T("触发键与层"), Loc.T("多触发键 · 10 层")),
             "gestures" => (Loc.T("鼠标手势"), Loc.T("画一笔 · 执行一个动作")),
             "scroll" => (Loc.T("平滑滚动"), Loc.T("滚轮 · 缓动曲线")),

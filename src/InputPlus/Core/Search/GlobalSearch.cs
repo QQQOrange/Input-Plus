@@ -46,7 +46,7 @@ public static class GlobalSearch
         ("hotstrings", "别名替换", "alias snippet 别名 缩写 展开 文本片段"),
         ("qbar", "Qbar 面板", "qbar launcher 面板 搜索 启动 计算"),
         ("clipboard", "剪贴板", "clipboard 剪贴板 历史 粘贴"),
-        ("macros", "宏", "macro 宏 录制 回放 循环"),
+        ("macros", "宏工作流", "macro 宏 录制 回放 循环"),
         ("layers", "触发键与层", "layer trigger 触发键 层 切换"),
         ("gestures", "鼠标手势", "gesture 手势 鼠标 画 笔画"),
         ("scroll", "平滑滚动", "scroll smooth 滚动 滚轮 缓动"),
@@ -87,7 +87,7 @@ public static class GlobalSearch
         ("clipboard", "固定常用条目", "剪贴板 · 固定", "pin 固定 收藏 常用"),
 
         // ---- 宏 ----
-        ("macros", "宏：录制、编辑、回放", "宏", "macro 宏 录制 回放 循环 步骤"),
+        ("macros", "工作流：录制、编辑、回放", "工作流", "macro 宏 录制 回放 循环 步骤"),
 
         // ---- 触发键与层 ----
         ("layers", "触发键：按住进第 N 层", "触发键与层", "trigger 触发键 层 按住 松开"),
@@ -182,9 +182,9 @@ public static class GlobalSearch
         /* 宏。 */
         foreach (var macro in settings.Macros)
         {
-            string name = string.IsNullOrWhiteSpace(macro.Name) ? Loc.T("未命名宏") : macro.Name.Trim();
-            string detail = Loc.F("宏 · {0} 步 · 循环 {1}", macro.Steps.Count, macro.Repeat <= 0 ? Loc.T("无限") : macro.Repeat.ToString());
-            hits.Add(new GlobalHit("宏", name, detail, Page: "macros", Keywords: macro.Comment));
+            string name = string.IsNullOrWhiteSpace(macro.Name) ? Loc.T("未命名工作流") : macro.Name.Trim();
+            string detail = Loc.F("工作流 · {0} 步 · 循环 {1}", macro.Steps.Count, macro.Repeat <= 0 ? Loc.T("无限") : macro.Repeat.ToString());
+            hits.Add(new GlobalHit("工作流", name, detail, Page: "macros", Keywords: macro.Comment));
         }
 
         /* Lua 脚本。 */

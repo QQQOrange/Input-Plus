@@ -37,7 +37,12 @@ internal static class CliOutput
     /// <param name="title">窗口标题</param>
     /// <param name="fileName">报告文件名（logs 目录下）</param>
     /// <param name="text">报告正文</param>
-    public static void Report(string title, string fileName, string text)
+    /// <param name="showDialog">
+    /// 是否弹窗（默认弹，双击运行时那是唯一能看见结果的出口）。
+    /// 自动化 / 脚本里必须传 false：模态框会把进程挂在那里等人点确定，
+    /// 从命令行调用的一方永远等不到退出码。
+    /// </param>
+    public static void Report(string title, string fileName, string text, bool showDialog = true)
     {
         bool hasConsole = false;
 
@@ -66,14 +71,17 @@ internal static class CliOutput
         catch { /* 写不了就只弹窗 */ }
 
         // ③ 弹窗：双击运行 / PowerShell 不等 GUI 时，这是唯一能看见的出口
-        try
+        if (showDialog)
         {
-            string body = text;
-            try { if (File.Exists(path)) body += Environment.NewLine + "报告已保存：" + path; } catch { }
-            System.Windows.MessageBox.Show(body, title,
-                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+            try
+            {
+                string body = text;
+                try { if (File.Exists(path)) body += Environment.NewLine + "报告已保存：" + path; } catch { }
+                System.Windows.MessageBox.Show(body, title,
+                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+            }
+            catch { /* 无界面环境（如服务）时忽略 */ }
         }
-        catch { /* 无界面环境（如服务）时忽略 */ }
 
         if (hasConsole)
         {

@@ -61,7 +61,7 @@ public static class ExportImport
     /// </summary>
     public static readonly ExportGroup[] Groups =
     {
-        new("keys", "按键映射", "所有层的按键绑定（含自定义组合键与宏绑定、每只键盘/鼠标各自的方案）",
+        new("keys", "按键映射", "所有层的按键绑定（含自定义组合键与工作流绑定、每只键盘/鼠标各自的方案）",
             new[] { nameof(AppSettings.Keys), nameof(AppSettings.Layers), nameof(AppSettings.Profiles) },
             Private: false, DefaultChecked: true),
 
@@ -82,7 +82,7 @@ public static class ExportImport
             new[] { nameof(AppSettings.Scroll), nameof(AppSettings.ScrollApps) },
             Private: false, DefaultChecked: true),
 
-        new("macros", "宏", "录制好的宏与步骤（不含按键绑定）",
+        new("macros", "宏工作流", "录制好的工作流与步骤（不含按键绑定）",
             new[] { nameof(AppSettings.Macros) },
             Private: false, DefaultChecked: true),
 

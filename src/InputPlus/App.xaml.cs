@@ -445,6 +445,15 @@ public partial class App : Application
             return;
         }
 
+        /* `--point-probe`：真机验收「鼠标落点」。
+         * 自检里的坐标断言全拦在注入之前，只能证明"打算落到哪"；
+         * 系统到底有没有把光标放到那个像素上，只有发出去再读回来才知道。 */
+        if (Core.CliFlags.Has(e.Args, "--point-probe"))
+        {
+            Environment.Exit(Core.PointProbe.Run(e.Args));
+            return;
+        }
+
         /* 只读检查：当前配置里有哪些改键规则。 */
         if (Core.CliFlags.Has(e.Args, "--check-remaps"))
         {
