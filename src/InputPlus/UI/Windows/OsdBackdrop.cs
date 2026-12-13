@@ -153,9 +153,15 @@ internal static class OsdBackdrop
 
     /* ---------------- 亮度层（自检直接读这两个，不抄数字） ---------------- */
 
-    /// <summary>当前明暗下亮度层的**不透明度**：暗色压黑 0.64、亮色压白 0.44。</summary>
-    internal static double VeilOpacityForTest(bool dark) =>
-        dark ? ThinAcrylic.DarkLuminosity : ThinAcrylic.LightLuminosity;
+    /// <summary>
+    /// 当前明暗下亮度层的**不透明度**：取 Windows 自己「瞬态表面」亚克力的那一组
+    /// （浅 0.85 / 深 0.966，见 <see cref="ThinAcrylic.TransientVeilOpacity"/>）。
+    ///
+    /// 这里以前取的是 Files 的**薄亚克力**（亮 0.44 / 暗 0.64），那是应用内导航栏的配方，
+    /// 比系统浮出层透得多 —— 2026-12-13 用户报「亮度横条跟音量横条颜色、透明度都不一致」，
+    /// 根因就是拿错了配方。音量横条和亮度横条在 Windows 里属于同一类：瞬态浮出层。
+    /// </summary>
+    internal static double VeilOpacityForTest(bool dark) => ThinAcrylic.TransientVeilOpacity(dark);
 
     /// <summary>当前明暗下亮度层的 alpha 字节（0~255）。</summary>
     internal static byte VeilAlphaForTest(bool dark) =>
@@ -229,7 +235,7 @@ internal static class OsdBackdrop
             dc.PushClip(new RectangleGeometry(new Rect(0, 0, wPx, hPx), rPx, rPx));
             dc.DrawImage(blurred, new Rect(0, 0, wPx, hPx));
 
-            Color veil = ThinAcrylic.LuminosityColor(dark);
+            Color veil = ThinAcrylic.TransientVeilColor(dark);
             byte alpha = VeilAlphaForTest(dark);
             var brush = new SolidColorBrush(Color.FromArgb(alpha, veil.R, veil.G, veil.B));
             brush.Freeze();

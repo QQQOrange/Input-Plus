@@ -83,30 +83,42 @@ public static partial class SelfTest
     }
 
     /// <summary>
-    /// 自检 2：亮度层的取值来自 <see cref="ThinAcrylic"/> 的常量（0.44 / 0.64），
-    /// 不是这里另写的一串魔数 —— 横条和 Qbar 面板必须是同一个材质定义。
+    /// 自检 2：亮度层的取值来自 <see cref="ThinAcrylic"/> 的**瞬态表面**亚克力配方
+    /// （浅 #FCFCFC/0.85、深 #2C2C2C/0.966），不是这里另写的一串魔数 ——
+    /// 这就是 Windows 音量横条那一组数，横条必须和它对齐。
     ///
     /// 断言分两层：
     ///   ① 常数关系（alpha = 浓度 × 255）；
     ///   ② 真拿一张纯白抓屏跑一遍，量输出中心像素的灰度
-    ///      —— 纯白上叠亮度层之后正好是 255×(1−浓度)，能反过来证明
+    ///      —— 纯白上叠亮度层之后正好是 255×(1−浓度) + 底色×浓度，能反过来证明
     ///      "这一层真的画进去了"，而不只是"字段算对了"。
     /// </summary>
     private static void TestBackdropLuminosity()
     {
-        Check("亮度层浓度取自 ThinAcrylic（暗 0.64 / 亮 0.44，不另写魔数）",
-            OsdBackdrop.VeilOpacityForTest(true) == ThinAcrylic.DarkLuminosity
-            && OsdBackdrop.VeilOpacityForTest(false) == ThinAcrylic.LightLuminosity,
-            $"暗 {OsdBackdrop.VeilOpacityForTest(true)}、亮 {OsdBackdrop.VeilOpacityForTest(false)}");
+        double aDark = ThinAcrylic.TransientVeilOpacity(true);
+        double aLight = ThinAcrylic.TransientVeilOpacity(false);
 
-        double darkAlpha = ThinAcrylic.DarkLuminosity * 255.0;
-        double lightAlpha = ThinAcrylic.LightLuminosity * 255.0;
+        Check("亮度层浓度取自 ThinAcrylic 的瞬态表面配方（深 0.966 / 浅 0.85，不另写魔数）",
+            OsdBackdrop.VeilOpacityForTest(true) == aDark
+            && OsdBackdrop.VeilOpacityForTest(false) == aLight,
+            $"深 {OsdBackdrop.VeilOpacityForTest(true):F4}、浅 {OsdBackdrop.VeilOpacityForTest(false):F4}");
 
-        Check("暗色亮度层 alpha ≈ DarkLuminosity×255（±2）",
+        Check("瞬态表面配方就是音量横条那一组（浅 TintLuminosityOpacity 0.85、深 0.96 + TintOpacity 0.15）",
+            Math.Abs(ThinAcrylic.TransientLightLuminosity - 0.85) < 1e-9
+            && Math.Abs(ThinAcrylic.TransientDarkLuminosity - 0.96) < 1e-9
+            && Math.Abs(ThinAcrylic.TransientDarkTintOpacity - 0.15) < 1e-9
+            && ThinAcrylic.TransientLightTint == System.Windows.Media.Color.FromRgb(0xFC, 0xFC, 0xFC)
+            && ThinAcrylic.TransientDarkTint == System.Windows.Media.Color.FromRgb(0x2C, 0x2C, 0x2C),
+            $"浅 {ThinAcrylic.TransientLightLuminosity}、深 {ThinAcrylic.TransientDarkLuminosity}/{ThinAcrylic.TransientDarkTintOpacity}");
+
+        double darkAlpha = aDark * 255.0;
+        double lightAlpha = aLight * 255.0;
+
+        Check("深色亮度层 alpha ≈ 等效浓度×255（±2）",
             Math.Abs(OsdBackdrop.VeilAlphaForTest(true) - darkAlpha) <= 2.0,
             $"期望 {darkAlpha:F1}，实际 {OsdBackdrop.VeilAlphaForTest(true)}");
 
-        Check("亮色亮度层 alpha ≈ LightLuminosity×255（±2）",
+        Check("亮色亮度层 alpha ≈ 等效浓度×255（±2）",
             Math.Abs(OsdBackdrop.VeilAlphaForTest(false) - lightAlpha) <= 2.0,
             $"期望 {lightAlpha:F1}，实际 {OsdBackdrop.VeilAlphaForTest(false)}");
 
@@ -118,18 +130,18 @@ public static partial class SelfTest
         OsdBackdrop.Bust();
         int lightLum = CenterLuma(OsdBackdrop.TryRender(0, 0, 96, 48, 8, dark: false));
 
-        Check("纯白抓屏上叠亮度层：暗色比亮色暗（压黑 0.64 vs 压白 0.44）",
+        Check("纯白抓屏上叠亮度层：暗色比亮色暗（压 #2C2C2C 0.966 vs 压 #FCFCFC 0.85）",
             darkLum >= 0 && lightLum >= 0 && darkLum < lightLum,
             $"{darkLum} vs {lightLum}");
 
-        /* 亮度层的颜色是**黑或白**，所以要看它真的画进去了，必须挑能看出差别的底：
-         *   · 暗色层（黑 0.64）压**白**底 → 255×(1−0.64) = 92；
-         *   · 亮色层（白 0.44）压**黑**底 → 255×0.44 = 112。
-         * 反过来测（暗压黑、亮压白）永远得到 0 和 255，什么都证明不了。 */
-        int expectDark = (int)Math.Round(255.0 * (1.0 - ThinAcrylic.DarkLuminosity));
-        int expectLight = (int)Math.Round(255.0 * ThinAcrylic.LightLuminosity);
+        /* 亮度层的颜色**不再是纯黑纯白**，所以期望值要按"底色 × 浓度 + 背景 × (1−浓度)"算：
+         *   · 暗色层（#2C2C2C 0.966）压**白**底 → 255×0.034 + 44×0.966 ≈ 52；
+         *   · 亮色层（#FCFCFC 0.85）压**黑**底 → 0×0.15 + 252×0.85 ≈ 214。
+         * 反过来测（暗压黑、亮压白）永远得到接近底色和接近 255 的两个数，什么都证明不了。 */
+        int expectDark = (int)Math.Round(255.0 * (1.0 - aDark) + 0x2C * aDark);
+        int expectLight = (int)Math.Round(0xFC * aLight);
 
-        Check("暗色磨砂压白底后的灰度 ≈ 255×(1−0.64)（±3）",
+        Check("暗色磨砂压白底后的灰度 ≈ 255×0.034 + 44×0.966（±3）",
             Math.Abs(darkLum - expectDark) <= 3,
             $"期望 {expectDark}，实际 {darkLum}");
 
@@ -137,7 +149,7 @@ public static partial class SelfTest
         OsdBackdrop.Bust();
         int lightOnBlack = CenterLuma(OsdBackdrop.TryRender(0, 0, 96, 48, 8, dark: false));
 
-        Check("亮色磨砂压黑底后的灰度 ≈ 255×0.44（±3）",
+        Check("亮色磨砂压黑底后的灰度 ≈ 252×0.85（±3）",
             Math.Abs(lightOnBlack - expectLight) <= 3,
             $"期望 {expectLight}，实际 {lightOnBlack}");
     }

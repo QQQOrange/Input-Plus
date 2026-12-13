@@ -44,6 +44,63 @@ internal static class ThinAcrylic
     /// <summary>暗色主题 FallbackColor #FF202020。</summary>
     public static readonly Color DarkFallback = Color.FromArgb(0xFF, 0x20, 0x20, 0x20);
 
+    /* ---------------- Windows 自己的「瞬态表面」亚克力 ---------------- */
+
+    /*
+     * 上面那组 0.44 / 0.64 是 Files 的**薄亚克力**，那是给应用内导航栏用的，透得多。
+     * Windows 自己的浮出层 —— 音量横条、亮度横条、右键菜单 —— **不是这个配方**，而是
+     * SystemControlTransientBackgroundBrush（microsoft-ui-xaml issue #3478
+     * 「Update acrylic theme resources」里列出的提案表，19H1 起生效）：
+     *
+     *     主题  TintColor  TintOpacity  TintLuminosityOpacity  FallbackColor
+     *     浅    #FCFCFC    0.00         0.85                   #FCFCFC
+     *     深    #2C2C2C    0.15         0.96                   #2C2C2C
+     *
+     * 两件事一起错了，所以亮度横条和音量横条看起来"既不是同一个颜色、也不是同一个透明度"：
+     *   ① 底色：我们用的是**纯白 / 纯黑**，系统用的是 #FCFCFC / #2C2C2C（灰）；
+     *   ② 浓度：我们用的是薄亚克力的 0.44 / 0.64，系统浮出层是 0.85 / 0.96，实得多。
+     * 2026-12-13 用户报的就是这一条，改动只作用于亮度横条 —— Qbar 面板继续用上面那组，
+     * 不动它（那边用户已经认过了）。
+     *
+     * 两层怎么合成：先按 TintOpacity 压一遍染色，再按 TintLuminosityOpacity 压一遍亮度层。
+     * 两层用的是同一个颜色，所以能折成一个等效 alpha：
+     *     a = 1 − (1 − TintOpacity) × (1 − TintLuminosityOpacity)
+     * 浅色 = 1 − 1 × 0.15 = 0.85；深色 = 1 − 0.85 × 0.04 = 0.966。
+     */
+
+    /// <summary>瞬态表面：亮色 TintColor #FCFCFC。</summary>
+    public static readonly Color TransientLightTint = Color.FromRgb(0xFC, 0xFC, 0xFC);
+
+    /// <summary>瞬态表面：暗色 TintColor #2C2C2C。</summary>
+    public static readonly Color TransientDarkTint = Color.FromRgb(0x2C, 0x2C, 0x2C);
+
+    /// <summary>瞬态表面：亮色 TintOpacity 0.00（浅色不做染色，只有亮度层）。</summary>
+    public const double TransientLightTintOpacity = 0.00;
+
+    /// <summary>瞬态表面：暗色 TintOpacity 0.15。</summary>
+    public const double TransientDarkTintOpacity = 0.15;
+
+    /// <summary>瞬态表面：亮色 TintLuminosityOpacity 0.85。</summary>
+    public const double TransientLightLuminosity = 0.85;
+
+    /// <summary>瞬态表面：暗色 TintLuminosityOpacity 0.96。</summary>
+    public const double TransientDarkLuminosity = 0.96;
+
+    /// <summary>瞬态表面那一层的颜色：浅 #FCFCFC、深 #2C2C2C。</summary>
+    public static Color TransientVeilColor(bool dark) => dark ? TransientDarkTint : TransientLightTint;
+
+    /// <summary>
+    /// 瞬态表面那一层的等效不透明度：把染色层和亮度层折成一个 alpha
+    /// （<c>1 − (1−TintOpacity)(1−TintLuminosityOpacity)</c>）。
+    /// 浅色 0.85、深色 0.966 —— 这就是系统音量横条实际的不透明度。
+    /// </summary>
+    public static double TransientVeilOpacity(bool dark)
+    {
+        double tint = dark ? TransientDarkTintOpacity : TransientLightTintOpacity;
+        double luminosity = dark ? TransientDarkLuminosity : TransientLightLuminosity;
+        return 1.0 - (1.0 - tint) * (1.0 - luminosity);
+    }
+
     private const int WcaAccentPolicy = 19;
     private const int AccentDisabled = 0;
     private const int AccentEnableAcrylicBlurBehind = 4;
