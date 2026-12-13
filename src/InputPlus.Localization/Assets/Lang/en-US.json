@@ -1591,8 +1591,6 @@
   "填文件、文件夹、网址或程序路径，例如 D:\\\\项目 或 C:\\\\Windows\\\\notepad.exe；输入名称就能在 Qbar 里直接打开。": "A file, folder, URL or program path, e.g. D:\\\\Project or C:\\\\Windows\\\\notepad.exe; type its name to open it from Qbar.",
   "填程序路径或命令，例如 C:\\Windows\\notepad.exe 或 notepad.exe。": "Enter a program path or command, e.g. C:\\Windows\\notepad.exe or notepad.exe.",
   "填程序路径或命令，例如 C:\\Windows\\notepad.exe 或 notepad.exe；参数写在下方“参数”里，{q} 代表 Qbar 中输入的内容。": "Enter a program path or command, e.g. C:\\Windows\\notepad.exe or notepad.exe; put arguments in the \"Arguments\" field below, {q} stands for what is typed in Qbar.",
-  "填程序路径或命令，例如 C:\\\\Windows\\\notepad.exe 或 notepad.exe。": "Enter a program path or command, e.g. C://Windows//notepad.exe or notepad.exe.",
-  "填程序路径或命令，例如 C:\\\\Windows\\\\notepad.exe 或 notepad.exe；参数写在下方“参数”里，{q} 代表 Qbar 中输入的内容。": "A program path or command, e.g. C:\\\\Windows\\\\notepad.exe or notepad.exe; put arguments in \"Arguments\" below, {q} stands for what you typed in Qbar.",
   "壁纸": "Wallpaper",
   "声音": "Sound",
   "声音设置": "Sound settings",
@@ -4243,7 +4241,7 @@
   "还没有本地备份。点「现在就备份一次」会生成一份 {0} 文件。": "No local backup yet. Click \"Back up now\" to create a {0} file.",
   "还没有步骤\n点上面「开始录制」，或用下面的按钮手动插入": "No steps yet\nClick \"Start recording\" above, or insert steps with the buttons below",
   "还没有步骤 —— 下面挑一种往里加，停一下再做下一步。": "No steps yet — pick one below to add, pause, then do the next step.",
-  "还没有步骤，先录制或插入": "No steps yet\nClick \"Start recording\" above, or insert steps with the buttons below",
+  "还没有步骤，先录制或插入": "No steps yet — record or insert steps first",
   "还没有添加双击动作。": "No double-tap actions yet.",
   "还没有片段。上面填一个触发词（例如 ;mail）和内容，点「添加」。": "No snippets yet. Fill in a trigger (e.g. ;mail) and the text above, then click Add.",
   "还没有片段。点下面的「新增」建一条。": "No snippets yet. Click \"New\" below.",
@@ -5557,5 +5555,7 @@
   "这次恢复没有生效。\n\n": "This restore did not take effect.\n\n",
   "密码库（vault.json）已经还原成恢复前的样子，本机配置保持原样。\n": "The vault (vault.json) is back to how it was before the restore; the local settings were left as they were.\n",
   "请确认磁盘可写、备份密码正确后再试一次。": "Make sure the disk is writable and the backup password is correct, then try again.",
-  "恢复未完成": "Restore not completed"
+  "恢复未完成": "Restore not completed",
+  "计算器  ({0})": "Calculator  ({0})",
+  "重新加载配置  ({0})": "Reload settings  ({0})"
 }

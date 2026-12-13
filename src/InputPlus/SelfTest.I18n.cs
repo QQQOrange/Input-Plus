@@ -114,6 +114,26 @@ public static partial class SelfTest
             if (!a.SequenceEqual(b)) bad.Add($"{kv.Key} → {kv.Value}");
         }
         Check("英文包占位符与原文一致", bad.Count == 0, string.Join(" / ", bad.Take(5)));
+
+        /* 换行必须一一对应 —— 键是"运行期那句中文原文"，值是英文。
+         *
+         * `\n` 在两边都表示**真正的断行**（C# 里 `"\n"`、XAML 里 `&#x0a;`），
+         * 所以三个方向都会出事：
+         *   · 值多一个 `\n` —— 一行字被撑成两行（2026-12-13 实测：
+         *     状态栏「还没有步骤，先录制或插入」被抄成了另一条键的整句 + 换行）；
+         *   · 值少一个 `\n` —— 两行挤成一坨，长句子在对话框里横着冲出边界；
+         *   · **键**多一个 `\n` —— 源码里那句根本没有换行，键永远匹配不上，
+         *     译文白写（v1.0.0 有一条把源码里的 `\\notepad` 当成了 `\n` 转义，
+         *     整整躺到 2026-12-13 才发现，靠的就是这条断言）。
+         *
+         * 报错时把换行画成 `⏎`：否则日志里两条几乎一样的句子，肉眼看不出差在哪。 */
+        var newline = pack
+            .Where(kv => !kv.Key.StartsWith("__")
+                         && kv.Key.Count(c => c == '\n') != (kv.Value ?? "").Count(c => c == '\n'))
+            .Select(kv => $"{kv.Key.Replace("\n", "⏎")} ⇄ {(kv.Value ?? "").Replace("\n", "⏎")}")
+            .ToList();
+        Check("英文包每条译文的换行数与原文一致", newline.Count == 0,
+            string.Join(" / ", newline.Take(5)));
     }
 
     /// <summary>切语言后：译文、Culture、日期时间格式都要跟着走。</summary>

@@ -178,14 +178,22 @@ public sealed class TrayIcon : IDisposable
          * 按下去弹出的是设置页。托盘菜单是给"懒得翻设置"的人看的，最不该说假话。
          * 想按一下开 Qbar 的用户，去「按键映射」自己绑「Qbar 快速启动」。 */
         _qbarItem.Text = Loc.T("打开 Qbar");
-        _mathItem.Text = Loc.T("计算器  (Caps+F2)");
         _aliasesItem.Text = Loc.T("别名替换");
         _helpItem.Text = Loc.T("使用帮助");
         _githubItem.Text = Loc.T("访问 GitHub 页面");
-        _reloadItem.Text = Loc.T("重新加载配置  (Caps+F5)");
         _exitItem.Text = Loc.T("退出");
 
-        // 这两项的文字还取决于引擎/大写状态，交给 UpdateCapsState 统一算
+        /* 计算器 / 重新加载配置 这两项**带键位**，括号里那半句必须现算 ——
+         * 2026-12-13 之前写死 "Caps+F2" / "Caps+F5"：用户把触发键换成 F13、
+         * 或者把 mathBoard 改绑到别的键，托盘照旧报 Caps+F2（和上一条
+         * "打开 Qbar (Caps+Q)" 是同一种病）。键位算不出来就整个括号都不写，
+         * 宁可少说一句，也不指一颗按不出东西的键。
+         *
+         * 放在 UpdateCapsState 那条路上（菜单每次打开都会跑），
+         * 所以改完绑定不用重启，下次右键就是对的。 */
+        UpdateShortcutLabels();
+
+        // 这几项的文字还取决于引擎/大写/手势开关等运行状态，交给 UpdateCapsState 统一算
         UpdateCapsState();
     }
 
@@ -367,8 +375,81 @@ public sealed class TrayIcon : IDisposable
         }
     }
 
+    /// <summary>
+    /// 菜单里两句带键位的文案（「计算器」「重新加载配置」）按**当前配置**重算。
+    ///
+    /// 括号里那半句是用户在**他自己机器上**要按的组合键：触发键取自第 1 层的实际触发键
+    /// （用户把 CapsLock 换成 F13 就写 F13），键名取自第 1 层里绑这个动作的那颗键。
+    /// 算不出来（第 1 层没触发键 / 这个动作没绑在任何键上）就整句去掉括号 ——
+    /// 见 <see cref="ShortcutLabelOf"/>。
+    /// </summary>
+    private void UpdateShortcutLabels()
+    {
+        try
+        {
+            var s = _host.Settings;
+
+            string math = ShortcutLabelOf(s, "mathBoard");
+            _mathItem.Text = math.Length == 0
+                ? Loc.T("计算器")
+                : Loc.F("计算器  ({0})", math);
+
+            string reload = ShortcutLabelOf(s, "reload");
+            _reloadItem.Text = reload.Length == 0
+                ? Loc.T("重新加载配置")
+                : Loc.F("重新加载配置  ({0})", reload);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("刷新托盘菜单键位失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// "这个动作在用户配置里怎么按" —— 例如 <c>Caps+F2</c>、<c>F13+F5</c>、<c>Caps+Ctrl+K</c>。
+    ///
+    /// 返回空串表示**说不准**：第 1 层没有启用的触发键（没有触发键就没有"按住 X"这层前缀），
+    /// 或者这个动作压根没绑在第 1 层的任何一颗键上。调用方据此把整个括号去掉 ——
+    /// 宁可少说，也不能像以前那样写死一个 `Caps+F2` 骗人。
+    ///
+    /// 纯函数（只吃 <see cref="AppSettings"/>），自检可以直接构造配置验，不必驱动托盘。
+    /// </summary>
+    internal static string ShortcutLabelOf(AppSettings? s, string actionId)
+    {
+        if (s == null || string.IsNullOrWhiteSpace(actionId)) return "";
+
+        try
+        {
+            /* 触发键取法照 StartupTip / GuideView.TriggerLabelOf：
+             * 第 1 层里优先"启用的"那一颗，没有启用就看同一层有没有配了键（只是被停用）。
+             * 两者都没有 → 这一层根本没有触发键，任何 "X+键" 的说法都是编的。 */
+            var trigger = s.Triggers?.FirstOrDefault(t => t.LayerId == 1 && t.Enabled)
+                          ?? s.Triggers?.FirstOrDefault(t => t.LayerId == 1);
+            string triggerKey = (trigger?.Key ?? "").Trim();
+            if (triggerKey.Length == 0) return "";
+
+            /* 键帽文字复用「快速上手」那一套查找（含无修饰键 / 带修饰键的写法），
+             * 保证托盘说的和那一页显示的**是同一颗键**。 */
+            var keys = s.Layers?.FirstOrDefault(l => l.Id == 1)?.Keys;
+            string? keycap = Core.Actions.QuickKeyHints.FindKeycap(
+                keys, a => string.Equals((a ?? "").Trim(), actionId, StringComparison.OrdinalIgnoreCase));
+            if (string.IsNullOrWhiteSpace(keycap)) return "";
+
+            string triggerLabel = string.Equals(triggerKey, "capslock", StringComparison.OrdinalIgnoreCase)
+                ? "Caps"
+                : KeyName.Display(triggerKey);
+
+            return triggerLabel + "+" + keycap!.Trim();
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
     private void UpdateCapsState()
     {
+        UpdateShortcutLabels();     // 键位跟着配置走，菜单每次打开都要重算
         _enabledItem.Text = _host.Engine.Enabled
             ? Loc.F("暂停 {0}", AppInfo.ShortName)
             : Loc.F("恢复 {0}", AppInfo.ShortName);

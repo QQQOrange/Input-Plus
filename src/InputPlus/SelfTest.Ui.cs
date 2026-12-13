@@ -1270,6 +1270,36 @@ public static partial class SelfTest
         layer1.Keys.Clear();
         tip = UI.TrayIcon.StartupTip(s);
         Check("一条绑定都没有时给通用提示", tip.Contains("层内绑定"), tip);
+
+        /* 托盘菜单里「计算器」「重新加载配置」括号中的键位也必须现算。
+         *
+         * 以前写死 "Caps+F2" / "Caps+F5"：用户把触发键换成 F13、或者把 mathBoard
+         * 改绑到别的键，托盘照样报 Caps+F2 —— 托盘是"懒得翻设置"的人的第一入口，
+         * 说错一句就等于指一颗按不出东西的键。 */
+        var tray = DefaultSettings.Create();
+        CheckEqual("托盘：默认配置里「计算器」键位是 Caps+F2",
+            UI.TrayIcon.ShortcutLabelOf(tray, "mathBoard"), "Caps+F2");
+        CheckEqual("托盘：默认配置里「重新加载配置」键位是 Caps+F5",
+            UI.TrayIcon.ShortcutLabelOf(tray, "reload"), "Caps+F5");
+
+        // 触发键换成 F13：括号里的前缀跟着变（这才是"说真话"的那一半）
+        tray.Triggers.First(t => t.LayerId == 1).Key = "f13";
+        CheckEqual("托盘：触发键换 F13 后写 F13+F2",
+            UI.TrayIcon.ShortcutLabelOf(tray, "mathBoard"), "F13+F2");
+
+        // 那颗键被人改绑成别的动作：这个动作就没有"怎么按"可说了
+        var trayLayer1 = tray.Layers.First(l => l.Id == 1);
+        trayLayer1.Keys.RemoveAll(k => k.Action == "mathBoard");
+        CheckEqual("托盘：动作没绑键时不报键位",
+            UI.TrayIcon.ShortcutLabelOf(tray, "mathBoard"), "");
+
+        // 连触发键都没了：一切 "X+键" 的说法都是编的，一律空串
+        tray.Triggers.Clear();
+        CheckEqual("托盘：没有触发键时不报键位",
+            UI.TrayIcon.ShortcutLabelOf(tray, "reload"), "");
+
+        CheckEqual("托盘：动作 ID 为空时不报键位", UI.TrayIcon.ShortcutLabelOf(tray, ""), "");
+        CheckEqual("托盘：配置为 null 时不崩也不报键位", UI.TrayIcon.ShortcutLabelOf(null, "reload"), "");
     }
 
     private static void TestKeyboardLayoutGeometry()    {
