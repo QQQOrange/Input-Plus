@@ -15,9 +15,15 @@
         IsHitTestVisible="False"
         SnapsToDevicePixels="True">
     <!--
-        全屏透明覆盖层：只负责"看见"，不接任何输入。
+        透明覆盖层：只负责"看见"，不接任何输入。
         点击穿透靠 WS_EX_TRANSPARENT（见 code-behind），IsHitTestVisible 只挡住
         WPF 内部的命中测试，挡不住窗口本身。
+
+        ★ TD-08：**每台显示器一个这样的窗口**（由 GestureOverlayHost 建），
+        所以这里的 Canvas 只需要铺满**一块屏** —— 坐标换算用的是这台屏自己的
+        缩放比（NearestMonitor 那套见 GestureOverlayHost.LocalizePoint）。
+        以前一个窗口铺满整个虚拟屏，混合 DPI 下只能拿到一个缩放比，
+        另一台屏上的轨迹粗细与落点会偏。
 
         轨迹三层画法照 WGestures 2 的 A/U.cs：阴影 → 描边 → 主线，
         三层共用同一条几何（Path.Data 是同一个对象），只是粗细和透明度不同。

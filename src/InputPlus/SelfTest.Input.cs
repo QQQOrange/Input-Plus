@@ -820,6 +820,23 @@ public static partial class SelfTest
 
             string got = gotFromSta;
 
+            /* ★ 2026-12-14：`preClip` 那道闸只挡得住"取词从没改过剪贴板"。
+             * 挡不住另一种真实情形：**自检跑的这几十秒里用户复制了别的东西**
+             * （这个软件是常驻的，用户就在同一台机器上干活）。那一次运行取到的是
+             * 用户刚复制的文字，它既不等于期望值、也不等于测试前的 `preClip`，
+             * 于是掉进下面的 `else` 被报成"内容不正确" —— 一条假失败。
+             *
+             * 判据很直接：取词跑完之后前台**还是不是我们那个窗口**。不是，
+             * 就说明测试期间有人把前台抢走了，内容比对不成立（跳过，不算失败；
+             * 但把取到的东西打进 detail，下次真出问题还能看见）。 */
+            bool stillOurs = WindowService.Foreground == winHandle;
+            if (!stillOurs && !string.IsNullOrEmpty(got) && got != "选区测试ABC")
+            {
+                Check("读取选区：取词期间前台被别的程序抢走，跳过内容比对", true,
+                    $"got={got}");
+                return;
+            }
+
             if (string.IsNullOrEmpty(got))
             {
                 /* 第三次尝试。
@@ -3202,22 +3219,37 @@ public static partial class SelfTest
             for (int i = 0; i < 40; i++) keys.Add((0x41 + i % 26, false));
 
             InputSender.DryRunLandingForTest = n => n;
-            bool allOk = InputSender.TypeKeyPlanForTest(keys, out int landedAll, out int totalAll);
+            bool allOk = InputSender.TypeKeyPlanForTest(keys, out int landedAll, out int totalAll, out int charsAll);
             Check("真实按键：全部落地时返回 true", allOk, $"{landedAll}/{totalAll}");
             Check("真实按键：40 颗键 = 80 条事件", totalAll == 80, totalAll.ToString());
+            Check("真实按键：全部落地时交回 40 个字（调用方据此不再补打）",
+                charsAll == 40, charsAll.ToString());
 
             int batch = 0;
             InputSender.DryRunLandingForTest = n => ++batch == 1 ? n : 0;
-            bool partial = InputSender.TypeKeyPlanForTest(keys, out int landedPart, out int totalPart);
+            bool partial = InputSender.TypeKeyPlanForTest(keys, out int landedPart, out int totalPart, out int charsPart);
             Check("真实按键：第 2 批起全被挡（部分落地）必须返回 false —— 以前这里恒 true",
                 !partial, $"{landedPart}/{totalPart}");
             Check("真实按键：部分落地只算第 1 批那 64 条",
                 landedPart == 64 && totalPart == 80, $"{landedPart}/{totalPart}");
+            Check("真实按键：部分落地交回第 1 批那 32 个字（不是 0，也不是 40）",
+                charsPart == 32, charsPart.ToString());
+
+            /* 停在**批中间**：`n / 2` 让每批只进去一半。第 1 批 64 条只进去 32 条，
+             * 每个字 2 条事件，所以正好是 16 个字打全 —— 这个数必须精确，
+             * 否则 `Text()` 补打的起点会偏，用户看到重字或缺字。 */
+            InputSender.DryRunLandingForTest = n => n / 2;
+            InputSender.TypeKeyPlanForTest(keys, out int landedHalf, out int totalHalf, out int charsHalf);
+            Check("真实按键：停在批中间时交回的字数精确到「打全的那几个」",
+                charsHalf == 16 && landedHalf == 32 && totalHalf == 80,
+                $"{charsHalf} 个字 / {landedHalf} 条 / 共 {totalHalf} 条");
 
             InputSender.DryRunLandingForTest = _ => 0;
-            bool none = InputSender.TypeKeyPlanForTest(keys, out int landedNone, out int totalNone);
+            bool none = InputSender.TypeKeyPlanForTest(keys, out int landedNone, out int totalNone, out int charsNone);
             Check("真实按键：一条都没发必须返回 false（否则 Unicode 兜底被跳过）",
                 !none, $"{landedNone}/{totalNone}");
+            Check("真实按键：一条都没发时交回 0 个字（整段交给 Unicode）",
+                charsNone == 0, charsNone.ToString());
         }
         finally
         {

@@ -1,6 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using System.Threading;
 using InputPlus.Core.Qbar;
+using InputPlus.Core.Qbar.Search;
 
 namespace InputPlus;
 
@@ -296,5 +300,225 @@ public static partial class SelfTest
         Check("目录监视：距上次正好 500ms 的溢出照常重扫（边界含等号）",
             QbarIndexWatcher.ShouldRescanNow(QbarIndexWatcher.WatcherRecovery.Rescan, 10_500, 10_000));
         CheckEqual("目录监视：重扫限速间隔就是 500ms", QbarIndexWatcher.RescanMinIntervalMs, 500);
+    }
+
+    /// <summary>
+    /// 自检：**按目录前缀删除**（TD-10）。
+    ///
+    /// ## 缺陷现场
+    ///
+    /// 把一个文件夹改名（或者删掉一个非空目录）之后，`ReadDirectoryChangesW` 只报**目录那一条**
+    /// 记录，里面的文件一条都不报。旧代码想在旧路径上枚举子树把它补齐 —— 而那条路径在记录到手时
+    /// **已经不存在了**，`Directory.Exists` 恒为假、枚举恒为空。结果：目录自己那条记录被删掉，
+    /// 底下**所有文件**的记录留在索引里、路径还是旧的。用户搜得到这些文件，点开是"文件不存在"，
+    /// 直到 6 小时校准或整根重扫。
+    ///
+    /// ## 这一组断言守的是什么
+    ///
+    ///   ① 前缀归一化 / 紧上界 / "是否在某棵子树下" —— 判据本身，逐格钉。
+    ///      这几格写错的后果是"改名之后旧文件还搜得到"或者"隔壁目录整棵消失"，
+    ///      两种都不会红任何别的断言。
+    ///   ② 真索引上删一棵子树：**条数必须精确减少**（多删 = 上界没收住，少删 = 区间漏了东西），
+    ///      且相邻前缀（`ab` 之于 `a`）一条都不许牵连。
+    ///   ③ 改名之后旧路径下一条都不剩 —— 也就是这条缺陷的症状本身。
+    ///   ④ 前缀删除失败时走专属的重试账，并且**不并进**「可能残留」那本按条计数的账。
+    ///
+    /// ## 为什么批次是"手工拼"的
+    ///
+    /// 自检进程拿不到真实的目录句柄事件（`ReadDirectoryChangesW` 那条路要真的改盘上的东西、
+    /// 还要等内核把记录写进 64KB 缓冲）。所以这里用**生产代码的判据** <see cref="QbarIndexWatcher.Plan"/>
+    /// 决定"这一档动作该落哪几个列表"，再喂给**生产代码的处理入口**
+    /// <see cref="QbarIndex.OnWatcherBatchForTest"/>。跳过的只有"把内核缓冲区解析成记录"那一步 ——
+    /// 而这一步的判据（动作码 → 处置）恰好就是 `Plan` 本身，已经被钉住了。
+    /// </summary>
+    private static void TestQbarIndexPrefixDelete()
+    {
+        if (!TantivyApi.IsAvailable)
+        {
+            Skip("前缀删除（TD-10）", "native 库不可用：" + TantivyApi.StatusText);
+            return;
+        }
+
+        /* ── ① 判据：前缀归一化 ────────────────────────────────────────
+         *
+         * `pathid` 存的是**小写全路径**，所以前缀必须是小写 + 以分隔符结尾。
+         * 少补一个分隔符，改 `D:\a` 的名就会把 `D:\ab\...` 整棵树一起删掉。 */
+        CheckEqual("前缀删除：前缀补上尾部反斜杠（不补就会误删相邻前缀）",
+            QbarIndex.NormalizePrefix("D:\\a"), "d:\\a\\");
+        CheckEqual("前缀删除：已经带反斜杠的前缀原样保留",
+            QbarIndex.NormalizePrefix("D:\\a\\"), "d:\\a\\");
+        CheckEqual("前缀删除：多个尾部分隔符收敛成一个",
+            QbarIndex.NormalizePrefix("D:\\a\\\\"), "d:\\a\\");
+        CheckEqual("前缀删除：正斜杠统一成反斜杠",
+            QbarIndex.NormalizePrefix("D:/a"), "d:\\a\\");
+        CheckEqual("前缀删除：大小写混写归一成小写（pathid 是小写全路径）",
+            QbarIndex.NormalizePrefix("d:\\A\\B"), "d:\\a\\b\\");
+        CheckEqual("前缀删除：前后空白不算路径的一部分",
+            QbarIndex.NormalizePrefix("  D:\\A  "), "d:\\a\\");
+        Check("前缀删除：空串不做前缀删除（空前缀等于整个索引）",
+            QbarIndex.NormalizePrefix("") == null);
+        Check("前缀删除：null 不做前缀删除", QbarIndex.NormalizePrefix(null) == null);
+        Check("前缀删除：只有分隔符也不做（同空串）",
+            QbarIndex.NormalizePrefix("\\\\\\") == null);
+        Check("前缀删除：盘根被拒（一次能删掉几十万条，而 watcher 永远报不出盘根本身）",
+            QbarIndex.NormalizePrefix("D:\\") == null && QbarIndex.NormalizePrefix("c:") == null);
+
+        /* 相邻前缀必须是两个不同的键：这一格就是"改名误删隔壁"的最小复现。 */
+        Check("前缀删除：`a` 与 `ab` 归一化之后仍是两个不同的键",
+            QbarIndex.NormalizePrefix("D:\\a") != QbarIndex.NormalizePrefix("D:\\ab"));
+
+        /* ── ①' 判据：紧上界（Rust 侧 RangeQuery 的 Excluded 边界）──────
+         *
+         * 归一化保证结尾是 `\`(U+005C)，+1 得到 `]`(U+005D)。这个上界是**紧**的：
+         * 以 prefix 开头的字符串一定小于它，其余一定不小于它。 */
+        CheckEqual("前缀删除：上界 = 前缀末位分隔符 +1（得到 ']'，紧得不能再紧）",
+            QbarIndex.PrefixUpperBound("d:\\a\\"), "d:\\a]");
+        Check("前缀删除：以该前缀开头的字符串都落在区间里",
+            string.CompareOrdinal("d:\\a\\b.txt", "d:\\a]") < 0
+            && string.CompareOrdinal("d:\\a\\", "d:\\a\\") >= 0);
+        Check("前缀删除：相邻前缀（d:\\ab\\x）不在区间里（上界没收住就会误删它）",
+            string.CompareOrdinal("d:\\ab\\x.txt", "d:\\a]") > 0);
+        Check("前缀删除：目录自己那条记录（d:\\a，不带尾分隔符）也不在区间里 —— 所以必须两条都发",
+            string.CompareOrdinal("d:\\a", "d:\\a\\") < 0);
+        CheckEqual("前缀删除：空前缀的上界是空串（不抛异常，也不返回一个比下界还小的值）",
+            QbarIndex.PrefixUpperBound(""), "");
+
+        /* ── ①'' 判据：是否在某棵子树下（不含目录自己那条记录）───────── */
+        Check("前缀删除：子树里的文件算在区间里",
+            QbarIndex.IsUnderPrefix("d:\\a\\b.txt", "d:\\a\\"));
+        Check("前缀删除：目录**自己**不算在区间里（它不带尾分隔符，必须精确删）",
+            !QbarIndex.IsUnderPrefix("d:\\a", "d:\\a\\"));
+        Check("前缀删除：相邻前缀不算（`d:\\ab\\x` 不在 `d:\\a\\` 下）",
+            !QbarIndex.IsUnderPrefix("d:\\ab\\x.txt", "d:\\a\\"));
+        Check("前缀删除：大小写不同也认（Windows 路径不分大小写）",
+            QbarIndex.IsUnderPrefix("D:\\A\\B.TXT", "d:\\a\\"));
+
+        /* ── ② 真索引：删一棵子树，条数精确减少 ───────────────────────── */
+        string root = NewFixtureRoot("inputplus-qbar-prefixfix");
+        try
+        {
+            /* 专门为"相邻前缀"造的树：`a` 与 `ab` 只差一个字符，正是"不补分隔符会误删"的那一格。
+             * `c` 用来走 `FILE_ACTION_REMOVED` 那一档（删除时拿不到 isDir）。 */
+            Directory.CreateDirectory(root);
+            string dirA = Path.Combine(root, "a");
+            string dirSub = Path.Combine(dirA, "sub");
+            string dirAb = Path.Combine(root, "ab");
+            string dirC = Path.Combine(root, "c");
+            Directory.CreateDirectory(dirSub);
+            Directory.CreateDirectory(dirAb);
+            Directory.CreateDirectory(dirC);
+            for (int i = 0; i < 40; i++)
+                File.WriteAllText(Path.Combine(dirSub, "rain-" + i.ToString("000") + ".txt"), "x", Encoding.UTF8);
+            for (int i = 0; i < 5; i++)
+                File.WriteAllText(Path.Combine(dirAb, "rab-" + i.ToString("000") + ".txt"), "x", Encoding.UTF8);
+            for (int i = 0; i < 10; i++)
+                File.WriteAllText(Path.Combine(dirC, "rc-" + i.ToString("000") + ".txt"), "x", Encoding.UTF8);
+
+            int files = QbarIndex.PublishForTest(root);
+            Check("前缀删除：夹具树建索引成功", files >= 55, "写入 " + files + " 个文件");
+            /* 夹具索引里的条数 = 4 个目录 + 55 个文件 = 59。用原生 stats 读，
+             * 那才是"盘上到底有几条"，不受 _docs 这本缓存账的影响。 */
+            long docs = TantivyApi.Stats().Docs;
+            CheckEqual("前缀删除：夹具索引条数对得上（4 个目录 + 55 个文件）", docs, 59L);
+
+            /* ②-a 直接调前缀删除入口：`a\` 下面有 `sub` 与 40 个文件 = 41 条。
+             * **必须精确**：多删说明上界没收住（吃到 ab），少删说明区间漏了东西 ——
+             * 后者正是 TD-10 的症状。 */
+            CheckEqual("前缀删除：一条前缀被接受", QbarIndex.DeletePrefixForTest(dirA), 1);
+            QbarIndex.Flush(true);
+            long afterA = TantivyApi.Stats().Docs;
+            CheckEqual("前缀删除：子树条目精确减少 41 条（40 个文件 + 子目录 sub）", afterA, docs - 41);
+
+            var rainLeft = SearchFixture(Spec(new List<string> { "rain" }));
+            CheckEqual("前缀删除：旧子树里的文件一条都搜不到", rainLeft.Count, 0);
+
+            var rabLeft = SearchFixture(Spec(new List<string> { "rab" }));
+            Check("前缀删除：相邻前缀（ab）一条都不许牵连", rabLeft.Count == 5,
+                "命中 " + rabLeft.Count + " 条 · " + DescribeHits(rabLeft));
+
+            var rcLeft = SearchFixture(Spec(new List<string> { "rc" }));
+            Check("前缀删除：不相干的目录（c）同样一条不少", rcLeft.Count == 10,
+                "命中 " + rcLeft.Count + " 条 · " + DescribeHits(rcLeft));
+
+            /* ②-b `FILE_ACTION_REMOVED`（删掉一个非空目录）：这一档拿不到 isDir
+             * （事件到手时路径已经没了），所以处置是"精确删 + 前缀删"都发。
+             * 批次条目由生产判据 `Plan` 生成，处理走生产入口 `OnWatcherBatch`。 */
+            Directory.Delete(dirC, recursive: true);
+            var removedBatch = new WatcherBatch();
+            (bool upsert, bool delExact, bool delPrefix, bool expand) = QbarIndexWatcher.Plan(2);
+            Check("前缀删除：删除这一档不需要枚举子树（旧路径已经不在了，枚举恒为空）",
+                !upsert && delExact && delPrefix && !expand);
+            if (delExact) removedBatch.Deleted.Add(dirC);
+            if (delPrefix) removedBatch.DeletedPrefixes.Add(dirC);
+            QbarIndex.OnWatcherBatchForTest(removedBatch);
+            QbarIndex.Flush(true);
+            long afterC = TantivyApi.Stats().Docs;
+            CheckEqual("前缀删除：删掉一个非空目录之后整棵子树消失（10 个文件 + 目录自己）",
+                afterC, afterA - 11);
+            var rcGone = SearchFixture(Spec(new List<string> { "rc" }));
+            CheckEqual("前缀删除：被删目录里的文件搜不到了（TD-10 第二个入口）", rcGone.Count, 0);
+
+            /* ②-c `FILE_ACTION_RENAMED_OLD_NAME`（把一个目录改名）：这是缺陷的原始现场。 */
+            string dirAbNew = dirAb + "-renamed";
+            Directory.Move(dirAb, dirAbNew);
+            var renamedBatch = new WatcherBatch();
+            (bool rsUp, bool rsDel, bool rsPrefix, bool rsExpand) =
+                QbarIndexWatcher.Plan(QbarIndexWatcher.FileActionRenamedOldName);
+            Check("前缀删除：改名（旧名）这一档是「精确删 + 前缀删」，不补全子树",
+                !rsUp && rsDel && rsPrefix && !rsExpand);
+            if (rsDel) renamedBatch.Deleted.Add(dirAb);
+            if (rsPrefix) renamedBatch.DeletedPrefixes.Add(dirAb);
+            QbarIndex.OnWatcherBatchForTest(renamedBatch);
+            QbarIndex.Flush(true);
+            long afterRename = TantivyApi.Stats().Docs;
+            CheckEqual("前缀删除：改名之后整棵旧子树消失（5 个文件 + 目录自己）", afterRename, afterC - 6);
+            var rabGone = SearchFixture(Spec(new List<string> { "rab" }));
+            CheckEqual("前缀删除：改名之后旧路径下一条都不剩（TD-10 的症状就是这个）", rabGone.Count, 0);
+
+            /* 新增/改名的新名那一档必须仍然补全子树：整棵目录被搬进来时，里面的文件
+             * 一条都不会单独报。这一格守的是"别把 ExpandChildren 一起删掉了"。 */
+            (bool upUp, bool upDel, bool upPrefix, bool upExpand) = QbarIndexWatcher.Plan(1);
+            Check("前缀删除：新增这一档仍然要补全子树（整棵目录搬进来时只有目录那一条记录）",
+                upUp && !upDel && !upPrefix && upExpand);
+            (bool nwUp, bool nwDel, bool nwPrefix, bool nwExpand) =
+                QbarIndexWatcher.Plan(QbarIndexWatcher.FileActionRenamedNewName);
+            Check("前缀删除：改名（新名）这一档同样要补全子树", nwUp && !nwDel && !nwPrefix && nwExpand);
+            /* 修改（mtime 变了）**不能**变成删除：它是"这个路径现在是这个样子"的
+             * 重新声明。`ExpandChildren` 保持 true 是**沿旧行为**——旧代码 `case 1/3/5`
+             * 是同一支，都补全子树；TD-10 只动删除那两条路，没顺手改这一档的语义。
+             * 这里钉的是"别把修改误升级成前缀删除"（那会一改 mtime 就删掉整棵子树）。 */
+            (bool mdUp, bool mdDel, bool mdPrefix, bool mdExpand) =
+                QbarIndexWatcher.Plan(QbarIndexWatcher.FileActionModified);
+            Check("前缀删除：修改这一档只写不删，且不改动前缀删除",
+                mdUp && !mdDel && !mdPrefix && mdExpand);
+            (bool okUp, bool okDel, bool okPrefix, bool okExpand) = QbarIndexWatcher.Plan(99);
+            Check("前缀删除：没见过的动作码什么都不做（比猜一个处置安全）",
+                !okUp && !okDel && !okPrefix && !okExpand);
+
+            /* ── ④ 删不掉 → 走专属重试账 → 下一次写入前补删 ───────────── */
+            long staleBefore = QbarIndex.StaleLeftDocs;
+            QbarIndex.SetDeleteFaultForTest(2);           // TryDeletePrefix 的 attempts 默认 2 次
+            int faulted = QbarIndex.DeletePrefixForTest(dirAbNew);
+            QbarIndex.SetDeleteFaultForTest(0);
+            CheckEqual("前缀删除：删不掉时返回 0（绝不假装成功）", faulted, 0);
+            CheckEqual("前缀删除：删不掉的前缀进专属重试账", QbarIndex.PrefixRetriesPendingForTest, 1);
+            /* 为什么**不**并进「可能残留」那本账：那里计的是"可能残留 N 条旧条目"，
+             * 而一条前缀背后是未知条数（一次改名可能几千条）。写 +1 会把几千条报成 1 条。 */
+            Check("前缀删除：前缀删除不并进「可能残留」那本按条计数的账",
+                QbarIndex.StaleLeftDocs == staleBefore,
+                "可能残留 " + staleBefore + " → " + QbarIndex.StaleLeftDocs);
+
+            /* 任意一次写入都会先补删一次（DrainRetryPrefixes 在 ApplyAndCommitLocked 的最前面）。 */
+            QbarIndex.UpsertForTest(new[] { Path.Combine(dirSub, "rain-000.txt") });
+            CheckEqual("前缀删除：下一次写入前补删成功，账清零", QbarIndex.PrefixRetriesPendingForTest, 0);
+        }
+        finally
+        {
+            /* 收尾：把索引从全局状态摘掉（下一条用例要重新 Open），
+             * 并把注入计数 / 两本重试账都清干净 —— 留着会让下一条用例的第一次删除无辜失败。 */
+            QbarIndex.SetDeleteFaultForTest(0);
+            QbarIndex.ResetForTest();
+            try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
+        }
     }
 }

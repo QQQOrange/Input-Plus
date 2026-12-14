@@ -156,7 +156,7 @@
 
 ---
 
-## TD-08 混合 DPI 下 `GestureOverlayWindow` 只有一个缩放比（P0）
+## TD-08 混合 DPI 下 `GestureOverlayWindow` 只有一个缩放比（P0）— ✅ **已修 v1.9.30**
 
 **现象**：`UI/Windows/GestureOverlayWindow` 是一个**覆盖整个虚拟桌面**的窗口，
 内部画轨迹时用**单一** `scale`（来自 `VisualTreeHelper.GetDpi(this)`）。
@@ -182,9 +182,38 @@
 4. 自检补：`OverlayHost` 的"点 → 窗口"分派是纯函数（`PickWindow(monitors, pt)`），
    可以喂假显示器直接断言（照 `CornerIn`/`EdgeIn` 的做法）。
 
+### ✅ v1.9.30 怎么修的
+
+四条全做了，纯函数名定为 `PickMonitor` / `LocalizePoint`（`GestureOverlayHost.cs:377` / `:401`）：
+
+1. **`GestureOverlayWindow` 只管一台屏**：新增 `GestureOverlayWindow(Rect monitorBounds, double dpiScale)`；
+   四个 `SM_*VIRTUALSCREEN` 常量与 `GetSystemMetrics` 一并删掉。DPI 在**建窗之前**
+   由 `GetDpiForMonitor(MDT_EFFECTIVE_DPI)` 取定 —— 不能用 `GetDpiForWindow` 兜底，
+   窗口还没摆到目标屏时它会答成主屏的值（这正是缺陷本身的形状）。
+   无参构造保留"全桌面模式"，只给 `GestureOverlayDiag` / `RenderTools` / 两个自检当画布用。
+2. **`GestureOverlayHost` 持有 N 个窗口**：`ProbeMonitors()`（`EnumDisplayMonitors`）→
+   每屏一个 `Slot{Bounds,Scale,Surface}`；`DisplaySettingsChanged` /
+   `UserPreferenceChanged` / `Window.DpiChanged` 三条事件都进 `PostRebuild()`。
+   重建有三条护栏，缺一条就出事故：**正在画不重建**（记欠账，下一笔 `Begin` 补）、
+   `DpiChanged` 先比 `|NewDpi - slot.Scale| >= 0.01`（否则 WPF 首次显示落在异 DPI 屏上
+   必然发的那次 WM_DPICHANGED 会跟重建互相触发成死循环）、**500ms 节流**。
+3. **12 处 `_overlay` 改投 `_overlayHost`**，含 `ApplyPreviewStep` / `OnOverlayGuard` /
+   `ShowToast` / `SettleOverlay` / `HideOverlayFading` / `Dispose`。
+4. **自检 26 条**（`TestGestureOverlayPerMonitor`）：判据 22 条 + **接线 4 条**。
+
+**跨屏那一拍的补点顺序是这一条最容易写反的地方**：切屏时必须
+**新窗口先收上一个点 → 旧窗口再收当前点**，两个窗口各多收 1 个、画到自己屏外的
+部分被窗口边界裁掉。反过来的话新窗口画的是一条"从屏内往外走"的线，接缝那头缺一截。
+第一版就写反过，是断言「跨屏：右屏窗口的起点是左屏最后一个点」把它反推出来的。
+
+**顺带修的悬空引用**：`GestureOverlayDiag.cs:178` 反射 `_overlay` 私有字段做诊断③。
+字段改名后这条会静默降级成"反射没找到，跳过"——不崩但诊断失效，已改成
+`_overlayHost` + "任何一台屏可见"（`AnyVisible(host)`），判据跟着缺陷一起改了：
+只问单数窗口会漏掉"名称框只画在副屏上"的情形。
+
 ---
 
-## TD-09 `ipglass` 的 D3D11 设备丢失之后**不会重建**（P1）
+## TD-09 `ipglass` 的 D3D11 设备丢失之后**不会重建**（P1）— ✅ **已修 v1.9.30**
 
 **现象**：`src/ipglass/src/lib.rs:1486` 是全文件唯一一处 `D3D11CreateDevice`，
 之后 `self.dev` 再也不重新赋值。设备丢失（`DXGI_ERROR_DEVICE_REMOVED` /
@@ -211,9 +240,44 @@ swapchain、再放 context、最后放 device）。在没有真机复现的前�
    让托管侧那条 30 帧兜底真的能增长（现在它是死代码）；
 4. 自检/诊断：`--glass-diag` 增加一行"设备代次 + 最近一次丢失原因"。
 
+### ✅ v1.9.30 怎么修的
+
+1. **`DeviceCtx` 拆出来了**：29 个由 `ID3D11Device` 生出来、或生命周期不能跨设备的成员
+   整块搬进去（纹理/视图/着色器/采样器/管线状态/`ctx`/`dev`），
+   `Glass` 只留设备无关的部分（`LayeredSurface`、参数、回读缓冲）。
+   **`layered` 故意不重建** —— 它是 GDI 分层窗口面，与 D3D 设备无关，
+   重建它会在设备丢失那一刻把面板黑一下。
+   `DeviceCtx::create(gen)` 是全文件唯一的 `D3D11CreateDevice`；`rebuild()` 是
+   **先建后换**（`let next = create()?; *self = next;`）：建失败时手里仍是一个
+   "死了但结构完整"的上下文，调用方据此回 `-5`；反过来会出现"设备没了而且手里是空"。
+   `Drop` 五步有序：`ClearState+Flush` → `dupl` → 视图+纹理 → 着色器/状态 → `ctx`/`dev`
+   （靠字段声明顺序保证 `ctx` 先于 `dev` 死）。
+2. **返回码分三档，且旧码一个都没重排**：`0 = 只有合成出新帧`（语义**收窄**，
+   这就是缺陷根源）、`1 = 这一拍不需要合成`（新增）、负数 = 失败；
+   新增 `-5 = 设备丢失且重建失败`、`-6 = 抓不到桌面`。
+   设备丢失时先 `rebuild()` 再重试**一次**；每帧都重建会变成"渲染线程上不停建 D3D 设备"。
+   另加 `GetDeviceRemovedReason()` 每帧查一次 —— D3D11 设备丢失后大部分调用是
+   **静默 no-op**，靠失败反推会白跑好几帧，那正是"日志一片安静"的来源。
+3. **30 帧兜底原来为什么永不触发**（三个环节缺一不可，全在一条链上）：
+   旧 `capture() -> bool` 把 `Idle`（正常没新帧）和 `Failed`（抓不到）压成同一个
+   `false` → `needs_compose` 不置位 → `if !needs_compose { return 0 }` 回 0 →
+   托管侧 `if (rc >= 0) { _glassFailures = 0; }` **每帧清零**。
+   所以 `>= 30` 在数学上不可达。现在 `GlassFailureTracker`：`Composed` 清零、
+   `Failed` +1（封顶 30，到 30 → `StopGlass()`）、**`Skipped` 既不清零也不累加**
+   （面板收起 / 玻璃没显示 / 鼠标忙，本来就不是"玻璃活着"的证据 —— 这一条是新旧
+   行为差异里最要紧的一条，写错了就退化成"隐藏一会儿就撤层"）。
+4. **诊断**：`--glass-diag` 多打「设备代次 + 最近一次丢失原因」，`gen > 1` 时额外给结论。
+
+**自检 30 条**（`TestGlassRenderVerdict` 及三个子测试）：返回码表 9 条、
+30 帧兜底 12 条（含"29 失败 + Skipped + 1 失败 = 30"这一对 —— 它正是原缺陷现场的反证：
+旧代码在这里得 1 不触发，新代码得 30 触发）、接线 5 条。Rust 侧 2 条常量断言。
+
+**已知用户可见变化**（写进 CHANGELOG 了）：锁屏 / 远程桌面接管现在会**真的**在
+1 秒后撤掉玻璃层（以前是永久留一块没背景的空玻璃）；`-6` 从静默成功改成算失败。
+
 ---
 
-## TD-10 索引没有「按前缀删除」，目录改名/删除会留下整棵脏子树（P1）
+## TD-10 索引没有「按前缀删除」，目录改名/删除会留下整棵脏子树（P1）— ✅ **已修 v1.9.30**
 
 **现象**：`QbarIndexWatcher.Parse` 收到 `FILE_ACTION_RENAMED_OLD_NAME`（`case 4`）时
 执行 `_deleted.Add(full); _deleted.AddRange(ExpandChildren(full));`，
@@ -242,9 +306,51 @@ swapchain、再放 context、最后放 device）。在没有真机复现的前�
    已消失目录上枚举）；
 4. 自检：`--only=QbarIndex` 加一组"改名一个 200 文件的目录 → 旧路径搜不到任何一条"。
 
+### ✅ v1.9.30 怎么修的
+
+导出名定为 `ipidx_delete_prefix`（不是清单里写的 `ipidx_delete_query` —— 归一化与上界
+应该在**原生侧**做一次，托管侧再算一遍就会有两份可能走偏的判据）。
+`delete_query(Box<dyn Query>)` 在 vendored tantivy 里确实可用（`index_writer.rs:721`），
+所以不需要 collect + `delete_term` 的退路 —— 后者要把每条命中的 `pathid` 读出来、
+再发几千次 `delete_term`，一次目录改名就是几千次。`RangeQuery` 的 weight 直接对着
+词条字典求值，一次就完，全程不碰 stored。
+
+**归一化 `prefix_key` 有两个坑，都在自检里钉住了：**
+
+- **必须补尾部分隔符**。`pathid` 存的是小写全路径，`d:\foo` 既是目录 `foo` 自己那条记录、
+  又是 `d:\foobar\x` 的字面前缀。不补 `\` 的区间会把**相邻前缀整棵树**删掉 ——
+  这就是清单里描述的"改 `D:\a` 的名 → `D:\ab\...` 全消失"。
+- **必须拒绝空串与盘根**。空前缀在词条字典上等于整个索引，一次误传就是清库；
+  盘根同理，而 watcher 永远报不出盘根本身。
+- 还有一条是**删一个目录要发两条**：目录自己那条记录不带尾部分隔符，
+  **不落在** `d:\a\` 区间里。所以「精确删 + 前缀删」缺一不可，缺了正好留下一条
+  指向旧路径的目录记录。
+
+**上界选紧的那一个**：`lower = prefix`，`upper = prefix[..^1] + (last+1)`，
+`\`(U+005C) + 1 = ]`(U+005D)。不用 `prefix + "\u{10FFFF}"` —— 那个对
+"名字里真含 U+10FFFF"的路径会漏删。
+
+**watcher 那一侧多了一道压风暴的闸**：`rm -rf node_modules` 会来 3 万条 `REMOVED`。
+`Flush` 先按归一化 key 去重、再**收敛到最上层前缀**（只留不被任何已保留前缀覆盖的），
+3 万条塌成 1 条删除操作；被删子树下欠着的 `_upsert` 也一并剔掉
+（否则"删了又加"的乱序会留下幽灵）。这是本次改动里唯一有算法味的地方。
+
+**诚实的局限（没假装解决，写进代码注释了）**：
+1. `case 2`（`FILE_ACTION_REMOVED`）win32 只报一条、且事后拿不到任何属性，
+   **watcher 无法区分文件还是目录**。选择"两个都发"——多发的那个前缀查询命中为空，
+   代价是微秒级一次空区间求值。理论上会误伤"恰好以这个文件名为父目录"的路径，
+   但 Windows 下同名文件与目录不能共存，实际到不了。
+2. **content 索引没有同步前缀删**：它只认精确路径，改名后旧路径的正文块
+   要等 6 小时校准或整根重扫。要做需要另开 `ipidx_content_delete_prefix`，不在本次边界内。
+
+**自检**：Rust 4 条（含"206 篇文档：`d:\a\` 前缀删后剩 5 篇、`f123` 搜不到、`g1` 仍能搜到、
+再灌空/盘根前缀返回 0 且文档数不变"）+ C# 41 条（`TestQbarIndexPrefixDelete`，
+含"递归删目录后残留清零"与"改名后残留清零"两个原症状的直证，以及
+"前缀删除失败进独立重试账、不冒充少一条"）。
+
 ---
 
-## TD-11 `TryTextAsKeys` 部分落地时，`Text()` 会把已打出的前缀**再打一遍**（P1）
+## TD-11 `TryTextAsKeys` 部分落地时，`Text()` 会把已打出的前缀**再打一遍**（P1）— ✅ **已修 v1.9.30**
 
 **现象**：`InputSender.TryTextAsKeys` 以前无条件 `return true`，本轮改成按
 "落地条数"判定（`LandingComplete`）。这修掉了"全部被 UIPI 挡住时静默无字"，
@@ -267,9 +373,24 @@ swapchain、再放 context、最后放 device）。在没有真机复现的前�
 3. 自检：`DryRunLandingForTest` 已经有"假装落地几条"的缝，补一条
    "落地 1.5 批 → 只补打后半段"的断言（字符数与补打起点都要钉）。
 
+**已修（v1.9.30）**：三步全做了，另加一条原清单没想到的。
+
+1. 契约换成 `TryTextAsKeys(string text, out int charsTyped)`（`bool` 重载保留，只是转发）；
+   `charsTyped` 是"**从第一个字开始连续打全**的字符数"——不是"总共打出去几个"，
+   因为中间断掉之后第 N+1 个之后的都没落地，重打必须从断点开始。
+2. `TypePlanAsKeys` 内部按 `costs[]`（每个字 2 或 4 条事件，看是否需要 Shift）
+   反推出"第几个字刚好用完已发事件数"，落到字级。**原清单漏的那一条**：
+   断在字中间时那个字可能已经按下去了、抬起没发出去 —— 补打之前必须先补一对
+   `KeyDown(vk) + KeyUp(Shift)`，否则那个字会在前台**卡住不放**（粘键）。
+3. `Text()` 三分支：`== len` 直接返回；`0 < n < len` 只补 `text[n..]`（走 Unicode，
+   不再走按键）；`== 0` 整段 Unicode（强制 Keys 但整条不可用时也走这里 ——
+   什么都不输入比输入得"不够完美"更糟）。
+4. 自检 4 条（`SelfTest.Input.cs`）：全落地交回 40、部分落地交回 32、
+   停在批中间时精确到 16 且 `landed==32 && total==80`、一条都没发时交回 0。
+
 ---
 
-## TD-12 三套钩子拓扑共用一套生命周期字段（P1）
+## TD-12 三套钩子拓扑共用一套生命周期字段（P1）— 🔶 **已修一半 v1.9.30**
 
 **现象**：`Core/Input/KeyboardHook.cs` 一个类里跑三种互斥的钩子拓扑
 （原生 `iphook.dll` / 托管专用线程 / `CLP_HOOK_UI_THREAD` 界面线程实验路），
@@ -288,5 +409,38 @@ swapchain、再放 context、最后放 device）。在没有真机复现的前�
 2. `KeyboardHook` 只留"选一个 backend + 转发"和鼠标钩子；
 3. `SwallowTable` 收成一个对象（`Push` 之后调 `AssertMatchesNative()` 断言三份副本一致）；
 4. 自检：`--only=HookHygiene` 加"换 backend 之后 `IsAlive` 与 `ThreadId` 语义不变"。
+
+### 🔶 v1.9.30 修了哪一半
+
+**做了第 3 条（`SwallowTable`）**，因为它是四条里唯一**每天都在漏**的一条 ——
+另外三条（代次、`IHookBackend` 拆分）在上一轮已经有闸了，`SwallowTable` 没有。
+
+三份副本原来是：
+① `HotkeyEngine` 算的期望值（散在它的字典里）；
+② `NativeHook.LastMask[256]` 差分缓存；
+③ iphook `SWALLOW_MODS[64]` 真正生效的那一份。
+
+现在 ①② 收进 `Core/Input/SwallowTable.cs` 一个对象，③ 仍在原生侧，
+并且"该写哪几个 vk"变成**纯函数** `PendingWrites()`（自检直接喂假表断言，
+不需要装钩子）。四条硬约束：
+
+- `WantAll()` **不在表里的 vk 一律清零**（退层时上一层的键要写回掩码 0；
+  漏掉这一步就是"退出层了快捷键还没了"）；
+- `PushSwallowTable` **写成功才 `MarkPushed`**（先记后写会留下"缓存说推了、
+  原生没推"——那正是本类要根治的脱节）；
+- `ResetPushed()` 连总闸一起清（原生 `iphook_swallow_clear()` 之后缓存若还留着
+  "已对齐"，全量推表一条都不写 → 界面显示层已生效、实际一个键都不吞）；
+- 掩码截到 16 位（原生是 `uint`，只认 Ctrl/Shift/Alt/Win 四位；高位漏下去
+  同样造成"缓存记着 0x1FFFF、原生当未知位忽略"）。
+
+自检 `TestSwallowTable` 31 条，含两条**接线**断言（`SwallowMaskWriterForTest`
+探针走 `SetSwallowMaskNow` 真实入口，证明期望值与已推值是**一起**更新的）。
+
+**没做第 1、2 条**（`IHookBackend` 三实现拆分）：那不是"漏了"，是**故意留**——
+本轮同时有 TD-08 在改 `GestureService` 的 12 处窗口引用、TD-09 在改 Rust 设备层，
+再叠一次"钩子拓扑整体重排"，出了问题三种改动混在一起没法二分。
+**下一步**（建议单独一轮，不动别的）：按上面第 1 条抽 `IHookBackend`，
+把 `KeyboardHook` 里三套拓扑的 `_running/_threadId/_hook` 写成各自的字段，
+`KeyboardHook` 只留"选一个 + 转发"；`Stop()` 的 `Join` 超时语义一并搬进去。
 
 

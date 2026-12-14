@@ -149,6 +149,62 @@ internal static class LiquidGlass
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern uint ipglass_debug_pixel(IntPtr g);
 
+    /// <summary>设备代次（每次 create / rebuild 各 +1）。</summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int ipglass_device_generation(IntPtr g);
+
+    /// <summary>最近一次设备丢失的 HRESULT（0 = 这一代设备从未丢过）。</summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int ipglass_device_lost_reason(IntPtr g);
+
+    /* ── 以下三个 DXGI 码抄自 dxgi.h（DllImport 拿不到常量，只能写字面量）── */
+    private const int DxgiErrorDeviceRemoved = unchecked((int)0x887A0005);
+    private const int DxgiErrorDeviceReset   = unchecked((int)0x887A0007);
+    private const int DxgiErrorDeviceHung    = unchecked((int)0x887A0006);
+    private const int DxgiErrorDriverInternalError = unchecked((int)0x887A0020);
+
+    /// <summary>
+    /// 设备代次：每次 `D3D11CreateDevice` 成功都 +1。
+    ///
+    /// 为什么要看它（TD-09）：设备丢失之后画面会**自己恢复** —— 日志里除了一条 note
+    /// 没有任何可见变化，"玻璃刚才黑了一下又好了"和"玻璃一直是好的"在观感上分不出来。
+    /// 代次 &gt; 1 就说明这台机器上设备被重建过，也就是图形栈确实不稳
+    /// （驱动升级 / TDR / 远程桌面接管）。返回 -1 = 句柄无效 / 导出不存在。
+    /// </summary>
+    public static int DeviceGeneration(IntPtr g)
+    {
+        if (g == IntPtr.Zero) return -1;
+        try { return ipglass_device_generation(g); }
+        catch (EntryPointNotFoundException) { return -1; }   // 旧版 dll 没这个导出
+        catch (Exception ex) { CoreLog.Swallow(ex, "液态磨砂：读设备代次"); return -1; }
+    }
+
+    /// <summary>
+    /// 最近一次设备丢失的 HRESULT（0 = 从未丢过）。
+    ///
+    /// 与 <see cref="LastError"/> 的区别：`LastError` 是"最近一条 note"，会被后面任何
+    /// 一条 note 覆盖（诊断时经常已经被别的话顶掉）；这个值是**只写一次、不会被覆盖**的，
+    /// 专门回答"这一代设备为什么被换掉"。
+    /// </summary>
+    public static int DeviceLostReason(IntPtr g)
+    {
+        if (g == IntPtr.Zero) return 0;
+        try { return ipglass_device_lost_reason(g); }
+        catch (EntryPointNotFoundException) { return 0; }
+        catch (Exception ex) { CoreLog.Swallow(ex, "液态磨砂：读设备丢失原因"); return 0; }
+    }
+
+    /// <summary>把设备丢失的 HRESULT 翻成人话（诊断输出用）。</summary>
+    public static string DescribeDeviceLost(int hr) => hr switch
+    {
+        0 => "无",
+        DxgiErrorDeviceRemoved => $"DEVICE_REMOVED (0x{hr:X8}) —— 驱动升级/休眠唤醒/TDR/切显卡",
+        DxgiErrorDeviceReset => $"DEVICE_RESET (0x{hr:X8}) —— 驱动被重置",
+        DxgiErrorDeviceHung => $"DEVICE_HUNG (0x{hr:X8}) —— GPU 挂起（通常是 TDR）",
+        DxgiErrorDriverInternalError => $"DRIVER_INTERNAL_ERROR (0x{hr:X8}) —— 驱动内部错误",
+        _ => $"0x{hr:X8}",
+    };
+
     public static uint DebugPixel(IntPtr g)
     {
         if (g == IntPtr.Zero) return 0;
@@ -237,29 +293,94 @@ internal static class LiquidGlass
         catch (Exception ex) { CoreLog.Swallow(ex, "液态磨砂：设置材质"); }
     }
 
-    /// <returns>
-    /// 0 成功；负数是原生侧的失败码：
-    /// <list type="bullet">
-    /// <item><c>-1</c> 句柄为空（原生侧）；<c>-1</c> 也是本方法自己的早退值。</item>
-    /// <item><c>-2</c> 还没等到第一帧。</item>
-    /// <item><c>-3</c> present 失败（出图失败）。</item>
-    /// <item><c>-4</c> **原生侧 panic** —— 架构 2.4（2026-12-04）起 <c>extern "C"</c>
-    ///       导出都包了 <c>catch_unwind</c>，panic 不再 abort 整个进程，而是回这个码
-    ///       （<c>lib.rs:1433 IPGLASS_ERR_PANIC</c> / <c>:1728</c>）。</item>
+    /// <summary>
+    /// 一帧的判定：**合成的结果**分成三档（TD-09，2026-12-05）。
+    ///
+    /// 为什么必须分三档：原生侧 `ipglass_render` 以前只有"0 = 成功"和"负数 = 失败"。
+    /// 于是"这一拍不需要合成"（画面本来就是对的）也只能回 0 —— 而 0 在调用方那里
+    /// 会被当成成功并**重置**失败计数。设备丢失之后 `capture()` 每拍都失败、
+    /// `needs_compose` 永远是 false，于是每拍都回 0（"成功"）：
+    /// 面板**永久**没有背景，而那条"连续 30 帧失败就退回默认材质"的兜底
+    /// 一次也数不到失败 —— 它是死代码。用户看到的就是
+    /// 「液态磨砂突然没了，日志一片安静，重开程序才好」。
+    /// </summary>
+    public enum GlassFrameVerdict
+    {
+        /// <summary>`rc == 0`：**真的画出了新帧**。可以重置失败计数、可以认为玻璃是活的。</summary>
+        Composed,
+
+        /// <summary>
+        /// `rc == 1`：这一拍**不需要合成**（`needs_compose == false` / 不可见）。
+        /// 没做事、也没出错 —— 既不能重置失败计数，也不能累加。
+        /// </summary>
+        Skipped,
+
+        /// <summary>负数码 / 未知值：失败。累加失败计数，到阈值就整层退回默认材质。</summary>
+        Failed,
+    }
+
+    /// <summary>
+    /// 把 <see cref="Render"/> 的返回码翻成 <see cref="GlassFrameVerdict"/>。
+    ///
+    /// 抽成**纯函数**的理由：这是"原生侧返回码 ↔ 托管侧动作"的唯一判据，
+    /// 而它以前是散在 `QbarWindow.GlassLoop` 里的一个 `if (rc >= 0)` ——
+    /// 那正是本缺陷的所在地（"没干活"被判成了"成功"）。纯函数才断言得动，
+    /// 断言在 `SelfTest.GlassRender.cs`（`TestGlassRenderVerdict`）。
+    ///
+    /// 返回码表（原生侧 `src/ipglass/src/lib.rs`）：
+    /// <list type="table">
+    /// <item><term>0</term><description>合成了新帧 → <see cref="GlassFrameVerdict.Composed"/></description></item>
+    /// <item><term>1</term><description>不需要合成 → <see cref="GlassFrameVerdict.Skipped"/></description></item>
+    /// <item><term>-1</term><description>句柄为空 → Failed</description></item>
+    /// <item><term>-2</term><description>还没等到第一帧（桌面复制一次都没成功）→ Failed</description></item>
+    /// <item><term>-3</term><description>present 失败（合成完了贴不上去）→ Failed</description></item>
+    /// <item><term>-4</term><description>原生侧 panic（`catch_unwind` 拦下）→ Failed</description></item>
+    /// <item><term>-5</term><description>设备丢失且**重建失败** → Failed</description></item>
+    /// <item><term>-6</term><description>**抓不到桌面**（锁屏 / 远程桌面 / 别的进程占着输出）→ Failed</description></item>
+    /// <item><term>其它</term><description>未知值（包括 2 以上的正数）一律按 Failed —— 宁可多撤一层，也不要拿未知码当成功</description></item>
     /// </list>
+    /// </summary>
+    internal static GlassFrameVerdict Classify(int rc) => rc switch
+    {
+        0 => GlassFrameVerdict.Composed,
+        1 => GlassFrameVerdict.Skipped,
+        _ => GlassFrameVerdict.Failed,
+    };
+
+    /// <summary>
+    /// 渲染一帧，并把返回值翻成三档判定。
+    ///
+    /// 用法与 <see cref="Render"/> 完全一样，只是**不再允许**调用方自己写 `rc >= 0` ——
+    /// 那个判据在 TD-09 里是错的（把"没干活"算成"成功"）。
+    /// </summary>
+    public static GlassFrameVerdict RenderVerdict(IntPtr g) => Classify(Render(g));
+
+    /// <summary>这一拍**真的画出了新帧**吗（`rc == 0`）。</summary>
+    /// <remarks>
+    /// 给不方便写枚举名的调用点（`QbarWindow.GlassLoop` 里那段首帧逻辑）留的糖。
+    /// 注意它和"成功"不完全等价：`1`（不需要合成）返回 <c>false</c> —— 这正是要的，
+    /// 首帧判定必须等一次**真的合成**。
+    /// </remarks>
+    public static bool IsComposed(int rc) => Classify(rc) == GlassFrameVerdict.Composed;
+
+    /// <returns>
+    /// 三档返回码：<c>0</c> 合成了新帧 / <c>1</c> 这一拍不需要合成 / 负数码 = 失败。
+    /// 负数码的逐条含义见 <see cref="Classify"/> 的表格。
     /// </returns>
     /// <remarks>
-    /// <c>-4</c> 的行为是安全的：调用方（<c>QbarWindow</c> 的 <c>GlassLoop</c>）判
-    /// <c>rc &gt;= 0</c>，<c>-4</c> 落失败分支 —— 连续 30 次才整层撤掉玻璃。也就是说
-    /// 单次原生 panic 只会让玻璃晚一帧，比"进程没了"轻几个数量级。
-    ///
-    /// 但排障时注意：<c>-4</c> 目前**只可能来自 <c>ipglass_render</c>**。其余 6 个
-    /// unit 导出（<c>set_rect</c> / <c>set_params</c> / <c>set_material</c> /
-    /// <c>set_visible</c> / <c>attach_qbar</c> / <c>destroy</c>）走的是
-    /// <c>ffi_guard_unit</c>，panic 只 <c>eprintln!</c> 到 stderr —— 而本进程是
-    /// <c>WinExe</c>（无控制台），那行输出不进 <see cref="CoreLog"/>、也不进自检日志。
-    /// 所以那 6 个若 panic 是**静默失败**（用户表现是"玻璃参数不生效"），
-    /// 这里拿不到 <c>-4</c>，也读不到任何线索。
+    /// ★ 2026-12-05（TD-09）语义变更，调用方必须一起改：
+    /// <list type="bullet">
+    /// <item>以前只判 <c>rc &gt;= 0</c> 是不够的 —— <c>1</c>（"不需要合成"）不属于成功，
+    /// 它**不能**重置失败计数。请改用 <see cref="Classify"/> 或 <see cref="RenderVerdict"/>。</item>
+    /// <item><c>-4</c> 仍然是"原生侧 panic"；<c>-5</c>（设备丢失且重建失败）与
+    /// <c>-6</c>（抓不到桌面）是**新增**的码，既有码一个都没有重新编号。</item>
+    /// <item><c>-4</c> 只能来自 <c>ipglass_render</c>：其余 6 个 unit 导出
+    /// （<c>set_rect</c> / <c>set_params</c> / <c>set_material</c> / <c>set_visible</c> /
+    /// <c>attach_qbar</c> / <c>destroy</c>）走的是 <c>ffi_guard_unit</c>，panic 只
+    /// <c>eprintln!</c> 到 stderr —— 而本进程是 <c>WinExe</c>（无控制台），那行输出
+    /// 不进 <see cref="CoreLog"/>、也不进自检日志。所以那 6 个若 panic 是**静默失败**
+    /// （用户表现是"玻璃参数不生效"），这里拿不到 <c>-4</c>，也读不到任何线索。</item>
+    /// </list>
     /// </remarks>
     public static int Render(IntPtr g)
     {

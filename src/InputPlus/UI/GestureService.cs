@@ -37,7 +37,15 @@ public sealed partial class GestureService : IDisposable
     private readonly AppHost _host;
     private readonly object _gate = new();
 
-    private GestureOverlayWindow? _overlay;
+    /// <summary>
+    /// 手势轨迹覆盖层：**每台显示器一个窗口**（TD-08）。见 <see cref="GestureOverlayHost"/>。
+    ///
+    /// 以前这里是单个 <c>GestureOverlayWindow</c>，一张窗口铺满整个虚拟屏幕、
+    /// 全窗口只有一个缩放比 —— 混合 DPI（笔记本 150% + 外接 100%）下另一台屏的
+    /// 轨迹粗细与落点必然错。改成 host 之后：点按它落在哪台屏分派给那个窗口，
+    /// 跨屏那一笔在两台窗口里各画自己那半截（接缝处各补一个点）。
+    /// </summary>
+    private GestureOverlayHost? _overlayHost;
     private DispatcherTimer? _poll;
 
     /* ── 覆盖层的空闲关闭 ────────────────────────────────────────────
@@ -800,9 +808,13 @@ public sealed partial class GestureService : IDisposable
          * 换来"第一笔手势省 30ms"。代价是整场会话常驻三块 4K 位图 —— 实测
          * 提交 +64 MB、专用工作集 +45 MB，而用户可能一整天只划两三笔。
          *
-         * 现在改为：第一次真的起手时由 EnsureOverlay() 懒建（30–60 ms，只付一次），
+         * 现在改为：第一次真的起手时由 EnsureOverlayHost() 懒建（30–60 ms，只付一次），
          * 隐藏 3 分钟后由 IdleReclaimer 关闭并回收（见字段注释）。
-         * 绘制与识别路径与上游 WGestures 2 完全一致，改的只是窗口生命周期。 */
+         * 绘制与识别路径与上游 WGestures 2 完全一致，改的只是窗口生命周期。
+         *
+         * ★ TD-08：现在是"每台显示器一个窗口"，所以第一次起手建的是**一组**窗口
+         * （每块屏各一块整屏位图）。总量与修复前"一张铺满整个虚拟屏的窗口"相当，
+         * 但每块屏都能拿到自己的 DPI（这正是那次修复要的）。 */
 
 
         /* 看门狗从起手那一刻就该在跑：它要能兜住"抬起丢了"和"收尾漏了一次"这两种情况。 */
@@ -911,9 +923,11 @@ public sealed partial class GestureService : IDisposable
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "注销手势热键"); }
         /* 先撤倒计时再关窗：否则定时器可能已经排在队列里，
-         * 服务都 Dispose 了还回来摸一次 _overlay（会把整个服务钉在内存里）。 */
+         * 服务都 Dispose 了还回来摸一次 _overlayHost（会把整个服务钉在内存里）。 */
         try { _overlayIdle.CancelAll(); } catch (Exception ex) { CoreLog.Swallow(ex, "停覆盖层空闲倒计时"); }
-        try { _overlay?.Close(); } catch (Exception ex) { CoreLog.Swallow(ex, "关闭手势覆盖层"); }
+        var host = _overlayHost;
+        _overlayHost = null;
+        try { host?.Close(); } catch (Exception ex) { CoreLog.Swallow(ex, "关闭手势覆盖层"); }
     }
 
     // ───────────────────────── 录制 ─────────────────────────
@@ -1613,10 +1627,10 @@ public sealed partial class GestureService : IDisposable
             BeginStrokeVisual();
             Ui(() =>
             {
-                var overlay = EnsureOverlay();
-                overlay.Begin(o, GestureButtons.FromVk(vk));
-                overlay.ShowPassive();
-                overlay.AddPoint(px, py);
+                var host = EnsureOverlayHost();
+                host.Begin(o, GestureButtons.FromVk(vk));
+                host.ShowPassive();
+                host.AddPoint(px, py);
                 StartPoll(o);
             });
 
@@ -2117,10 +2131,10 @@ public sealed partial class GestureService : IDisposable
             BeginStrokeVisual();
             Ui(() =>
             {
-                var overlay = EnsureOverlay();
-                overlay.Begin(opts, GestureButtons.FromVk(vk));
-                overlay.ShowPassive();
-                overlay.AddPoint(px, py);
+                var host = EnsureOverlayHost();
+                host.Begin(opts, GestureButtons.FromVk(vk));
+                host.ShowPassive();
+                host.AddPoint(px, py);
                 StartPoll(opts);
             });
             return true;
@@ -3261,7 +3275,7 @@ public sealed partial class GestureService : IDisposable
             }
 
             /* 前台切换会让别的窗口重新置顶一次，刚抬起来的轨迹窗可能又沉下去。 */
-            Ui(() => _overlay?.ShowPassive());
+            Ui(() => _overlayHost?.ShowPassive());
 
             CoreLog.Info($"[手势] 收起浮层后改认目标：{app}");
         }
@@ -3361,8 +3375,8 @@ public sealed partial class GestureService : IDisposable
                 return;
             }
 
-            var overlay = _overlay;
-            if (overlay == null || !overlay.IsVisible) return;
+            var host = _overlayHost;
+            if (host == null || !host.AnyVisible) return;
 
             /* 这一屏可能是"故意留给人看"的：热角/贴边/滚轮手势的名字、手势太频繁的
              * 提示、起始超时的红点都会在**没有跟踪**的状态下挂在屏幕上，各自由
@@ -3372,7 +3386,7 @@ public sealed partial class GestureService : IDisposable
             if (OverlayHoldActive(Environment.TickCount64, holdUntil)) return;
 
             AttachDiag("guard: 收掉残留的轨迹/名称框");
-            overlay.HideWhenBlank();
+            host.HideWhenBlank();
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "覆盖层看门狗"); }
     }
@@ -3597,11 +3611,11 @@ public sealed partial class GestureService : IDisposable
         if (raiseNow - _lastRaiseAt >= RaiseIntervalMs)
         {
             _lastRaiseAt = raiseNow;
-            _overlay?.ShowPassive();
+            _overlayHost?.ShowPassive();
         }
 
         if (Settings().GestureOptions.ShowPath)
-            _overlay?.AddPoint(px, py);
+            _overlayHost?.AddPoint(px, py);
 
         /* G1（2026-12-03）：预判（"现在最像哪条" + "够不够立即执行"）搬到后台线程。
          * 见 QueuePreview —— 这里只投递，不在界面线程上跑 DP。
@@ -3718,12 +3732,12 @@ public sealed partial class GestureService : IDisposable
              * 上游同样会退 —— 只有 intent 非空才用 c()。 */
             case PreviewTitleStep.RevertToPending:
                 _previewTitle = "";
-                if (_overlay != null) ApplyPreviewStep(_overlay, PreviewTitleStep.RevertToPending, null, showName, px, py);
+                if (_overlayHost != null) ApplyPreviewStep(_overlayHost, PreviewTitleStep.RevertToPending, null, showName, px, py);
                 return;
 
             default:
                 _previewTitle = title!;
-                ApplyPreviewStep(EnsureOverlay(), PreviewTitleStep.Show, title, showName, px, py);
+                ApplyPreviewStep(EnsureOverlayHost(), PreviewTitleStep.Show, title, showName, px, py);
                 return;
         }
     }
@@ -3752,25 +3766,35 @@ public sealed partial class GestureService : IDisposable
     /// 单独抽成静态方法，是为了让自检能直接喂一个真覆盖层实例、断言颜色真的变了 ——
     /// 这一行（<c>MarkRecognized</c>）2026-12-04 被当成"起手就红"的元凶删过一次，
     /// 结果 v1.7.112 变成"从头到尾都灰"，两次都是**没人能测到这条接线**。
+    ///
+    /// ★ TD-08：参数从"一个窗口"改成 <see cref="GestureOverlayHost"/>。为什么不是
+    /// "对当前窗口操作"：这一步要做**两件互不相同的事** ——
+    ///   · 换色必须落到**所有**窗口（轨迹横跨两台屏时，整条线要一起变色）；
+    ///   · 摆名字必须只落到**点所在那台屏**的窗口（一块屏上不能出现两个名字）。
+    /// 只传一个窗口的话，调用方就得先在外面算出"这是哪台屏"，那正是
+    /// <see cref="GestureOverlayHost.PickMonitor"/> 的活；让 host 自己分派，
+    /// 判据与落地在同一个地方，不会出现"算对了但传错了窗口"。
+    /// 自检里用 <see cref="GestureOverlayHost.ForTest(IOverlaySurface)"/> 把单个真窗口
+    /// 包成单屏 host，这条接线照样能被钉住。
     /// </summary>
     internal static void ApplyPreviewStep(
-        GestureOverlayWindow overlay, PreviewTitleStep step, string? title, bool showName, double px, double py)
+        GestureOverlayHost host, PreviewTitleStep step, string? title, bool showName, double px, double py)
     {
         switch (step)
         {
             case PreviewTitleStep.RevertToPending:
-                overlay.HideLabelOnly();
-                overlay.MarkUnrecognized();
+                host.HideLabelOnly();
+                host.MarkUnrecognized();
                 break;
 
             case PreviewTitleStep.Show:
-                overlay.ShowPassive();
+                host.ShowPassive();
                 /* 先换色再摆名字：ShowLabel 只重算名称框的尺寸与位置，不动轨迹笔刷。 */
-                overlay.MarkRecognized();
+                host.MarkRecognized();
                 /* 名称可以被「显示手势名称」/ 手势自己的「不显示名称」关掉，但**颜色不受影响** ——
                  * 上游 A/T.cs:506 的换色在 if 外面。 */
-                if (showName) overlay.ShowLabel(title!, px, py, keepTrail: true);
-                else overlay.HideLabelOnly();
+                if (showName) host.ShowLabel(title!, px, py, keepTrail: true);
+                else host.HideLabelOnly();
                 break;
         }
     }
@@ -3930,13 +3954,20 @@ public sealed partial class GestureService : IDisposable
              * 用户看到的是"划完凭空消失"，而 WG2 会先灰一下。 */
             Ui(() =>
             {
-                _overlay?.MarkUnrecognized();
+                _overlayHost?.MarkUnrecognized();
                 if (string.IsNullOrWhiteSpace(keepOverlayFor))
                 {
-                    /* 投到 Render 优先级：同一拍里改色 + 隐藏，WPF 只会提交最终状态。 */
-                    _overlay?.Dispatcher.BeginInvoke(
-                        System.Windows.Threading.DispatcherPriority.Render,
-                        new Action(() => HideOverlay(0)));
+                    /* 投到 Render 优先级：同一拍里改色 + 隐藏，WPF 只会提交最终状态。
+                     *
+                     * ★ TD-08：以前这里拿的是 `_overlay.Dispatcher` —— 每台屏一个窗口
+                     * 之后"那一个 Dispatcher"不再存在（所有覆盖窗口都建在界面线程的
+                     * 同一个 Dispatcher 上），直接投界面线程即可；分派到哪台屏由 host 决定。 */
+                    if (Application.Current is { } app)
+                    {
+                        app.Dispatcher.BeginInvoke(
+                            System.Windows.Threading.DispatcherPriority.Render,
+                            new Action(() => HideOverlay(0)));
+                    }
                 }
                 else
                 {
@@ -5115,46 +5146,58 @@ public sealed partial class GestureService : IDisposable
         catch (Exception ex) { CoreLog.Swallow(ex, "手势界面调度"); }
     }
 
-    private GestureOverlayWindow EnsureOverlay()
+    /// <summary>
+    /// 懒建覆盖层（**每台显示器一个窗口**，见 <see cref="GestureOverlayHost"/>）。
+    ///
+    /// 建窗时机仍然是"第一次真的起手"：4K 上每块整屏位图 31.64 MB，托盘常驻一整天
+    /// 只划两三笔的用法不该为它常驻；空闲 3 分钟没有新轨迹会整批关掉（见
+    /// <see cref="CloseIdleOverlay"/>）。
+    /// </summary>
+    private GestureOverlayHost EnsureOverlayHost()
     {
-        if (_overlay != null) return _overlay;
+        if (_overlayHost != null) return _overlayHost;
 
         /* 只能在界面线程上建：WPF 对象绑定在创建它的 Dispatcher 上。从钩子线程
          * new 出来的窗口，之后每次 Show() 都会抛线程亲和性异常，而那条异常会被
          * Ui() 吞掉 —— 表现就是"从此以后每笔手势都画得出来、但一个像素都不显示"。
-         * 现在所有调用点都在 Ui() 里；这里留一道闸，越界就记日志并放弃这一次。 */
+         * 现在所有调用点都在 Ui() 里；这里留一道闸，越界就记日志并放弃这一次
+         * （host 内部也有一道同样的闸，见 GestureOverlayHost.AssertUiThread）。 */
         if (Application.Current is { } app && !app.Dispatcher.CheckAccess())
         {
             CoreLog.Warn("[手势] 覆盖层被非界面线程创建，已忽略（轨迹这一笔不会显示）");
-            throw new InvalidOperationException("GestureOverlayWindow 必须在界面线程创建");
+            throw new InvalidOperationException("GestureOverlayHost 必须在界面线程创建");
         }
 
-        _overlay = new GestureOverlayWindow();
+        var host = new GestureOverlayHost();
 
-        /* Closed 一定要把字段置空：EnsureOverlay 靠它判断"要不要重建"。
-         * 空闲关闭走的就是 Close()，不置空的话下一次起手会拿到一个已销毁的窗口
-         * （Show 抛 ObjectDisposedException，而它会被 Ui() 吞掉 —— 表现是"手势从此不显示"）。 */
-        _overlay.Closed += (_, _) =>
+        /* Closed 一定要把字段置空：EnsureOverlayHost 靠它判断"要不要重建"。
+         * 空闲关闭走的就是 Close()，不置空的话下一次起手会拿到一组已销毁的窗口
+         * （Show 抛 ObjectDisposedException，而它会被 Ui() 吞掉 —— 表现是"手势从此不显示"）。
+         * host 在**第一块**表面关闭时把整组一起收，所以这里只需要处理一次。 */
+        host.Closed += (_, _) =>
         {
             _overlayIdle.Cancel(OverlayIdleKey);
-            _overlay = null;
+            if (ReferenceEquals(_overlayHost, host)) _overlayHost = null;
         };
 
         /* 可见性就是"用没用"的信号：
-         *   · 显示 → 取消倒计时（正在用，别关）；
-         *   · 隐藏 → 重新开始 3 分钟倒计时（一笔画完，等下一笔）。
+         *   · 任意一台屏显示 → 取消倒计时（正在用，别关）；
+         *   · 全部隐藏 → 重新开始 3 分钟倒计时（一笔画完，等下一笔）。
          * 覆盖层内部的"空一帧再藏"、淡出、看门狗补藏都会落到 Hide()，
-         * 所以在这里挂一次就能覆盖全部收起路径，不用逐个 Show/Hide 调用点去改。 */
-        _overlay.IsVisibleChanged += (_, e) =>
+         * 而每台窗口的 IsVisibleChanged 都由 host 汇总成这一次事件，
+         * 所以在这里挂一次就能覆盖全部收起路径。 */
+        host.VisibilityChanged += (_, _) =>
         {
             try
             {
-                if (e.NewValue is true) _overlayIdle.Cancel(OverlayIdleKey);
+                if (host.AnyVisible) _overlayIdle.Cancel(OverlayIdleKey);
                 else ArmOverlayIdle();
             }
             catch (Exception ex) { CoreLog.Swallow(ex, "覆盖层空闲计时"); }
         };
-        return _overlay;
+
+        _overlayHost = host;
+        return host;
     }
 
     /// <summary>开始/重置"覆盖层空闲倒计时"（隐藏后调用）。</summary>
@@ -5162,23 +5205,27 @@ public sealed partial class GestureService : IDisposable
         => _overlayIdle.Arm(OverlayIdleKey, OverlayIdleTimeout, CloseIdleOverlay);
 
     /// <summary>
-    /// 空闲到点：把覆盖层关掉，把 3 块整屏位图还给系统。
+    /// 空闲到点：把覆盖层关掉，把整屏位图还给系统。
     ///
     /// 安全阀：正在画（<see cref="IsTracking"/>）就不关 —— 倒计时理论上不会在
     /// 显示期间跑到（显示时就 Cancel 了），但"抬起丢了"这类异常路径下
     /// 窗口可能一直留着可见，宁可不关也不能把用户正在画的一笔打断。
-    /// 这种情况下不重新 Arm：等这一笔真正收起时 IsVisibleChanged 会再 Arm 一次。
+    /// 这种情况下不重新 Arm：等这一笔真正收起时 VisibilityChanged 会再 Arm 一次。
     /// </summary>
     private void CloseIdleOverlay()
     {
         if (IsTracking) return;
 
-        GestureOverlayWindow? overlay = _overlay;
-        if (overlay == null) return;
+        GestureOverlayHost? host = _overlayHost;
+        if (host == null) return;
 
+        /* 先把字段置空再关窗：host.Close() 会触发 Closed，那条回调里还会再置一次空
+         * （看到 ReferenceEquals 失败就跳过）。置空在前还有个好处 ——
+         * 关闭过程中万一有新的起手路径进来，它建的是**新** host，而不是撞上这只正在关的。 */
+        _overlayHost = null;
         try
         {
-            overlay.Close();                         // Closed 里会把 _overlay 置空
+            host.Close();
             MemoryTrimmer.AfterHeavyWindowClosed("手势覆盖层");
         }
         catch (Exception ex)
@@ -5191,7 +5238,7 @@ public sealed partial class GestureService : IDisposable
     private void ShowLabelOnly(MouseGesture g, double px, double py)
     {
         if (g.HideLabel) { HideOverlay(0); return; }
-        /* 建窗与显示都交给 ShowLabel 里的 Ui()：这里原来先 EnsureOverlay() 再 ShowLabel，
+        /* 建窗与显示都交给 ShowLabel 里的 Ui()：这里原来先 EnsureOverlayHost() 再 ShowLabel，
          * 而 OnWheel 跑在钩子线程上 —— 第一次走这条路会把覆盖层建在钩子线程上。 */
         ShowLabel(g.Title(ActionCatalogTitle(g)), px, py);
     }
@@ -5206,9 +5253,9 @@ public sealed partial class GestureService : IDisposable
         }
         Ui(() =>
         {
-            var overlay = EnsureOverlay();
-            overlay.ShowPassive();
-            overlay.ShowTimeoutDot(px, py);
+            var host = EnsureOverlayHost();
+            host.ShowPassive();
+            host.ShowTimeoutDot(px, py);
             /* 红点没有"下一拍收起"的定时器：它就是让人看清"起手超时了"。
              * 给它 1.5 秒的排期，到点由看门狗兜底收掉 —— 既不遮屏幕太久，
              * 也不会像以前那样 100ms 就被看门狗擦掉（等于没显示）。 */
@@ -5220,9 +5267,9 @@ public sealed partial class GestureService : IDisposable
     {
         Ui(() =>
         {
-            var overlay = EnsureOverlay();
-            overlay.ShowPassive();
-            overlay.ShowLabel(text, px, py);
+            var host = EnsureOverlayHost();
+            host.ShowPassive();
+            host.ShowLabel(text, px, py);
             HideOverlay(1600);
         });
         CoreLog.Info($"显示手势提示：{text}");
@@ -5238,16 +5285,16 @@ public sealed partial class GestureService : IDisposable
         Ui(() =>
         {
             /* 兜底创建：立即执行/特殊路径可能还没建过覆盖层；
-             * ShowLabel 以前只在 _overlay 非空时显示，导致日志有名字但屏幕没有。 */
-            var overlay = EnsureOverlay();
+             * ShowLabel 以前只在覆盖层非空时显示，导致日志有名字但屏幕没有。 */
+            var host = EnsureOverlayHost();
             /* 无条件重新置顶：手势动作经常紧接着激活/打开一个窗口
              * （比如 Win+E 打开资源管理器），如果只在“首次显示”时置顶，
              * 新窗口会把胶囊压到下面，用户就只看到轨迹、看不到名字。 */
-            overlay.ShowPassive();
+            host.ShowPassive();
             /* 只留名称框，轨迹一律不留 —— WG2 的轨迹归轨迹、名称归名称：
              * 轨迹在手势结束那一刻就整条清掉（A/T.cs:115-119），
              * 名称框按 FadeOutExecuted / 停留时间自己收。 */
-            overlay.ShowLabel(text, px, py, keepTrail: false);
+            host.ShowLabel(text, px, py, keepTrail: false);
 
             /* 动作打开的窗口可能在这一帧之后才完成激活，160ms 后再顶一次，
              * 防止资源管理器/浏览器把胶囊盖住。只顶一次，不改变窗口状态。
@@ -5266,7 +5313,7 @@ public sealed partial class GestureService : IDisposable
         });
         CoreLog.Info($"显示手势名：{text}");
         /* 这段时长只决定名称框留多久：轨迹在收尾那一帧就已经清掉了
-         * （见 overlay.ShowLabel 的 keepTrail:false），不会再出现
+         * （见 host.ShowLabel 的 keepTrail:false），不会再出现
          * "手势画完了、线还在屏幕上挂着"的尾巴。 */
         HideOverlay(holdMs ?? LabelHoldMs(Settings().GestureOptions));
     }
@@ -5311,9 +5358,9 @@ public sealed partial class GestureService : IDisposable
     {
         Ui(() =>
         {
-            var overlay = EnsureOverlay();
-            overlay.ShowPassive();
-            overlay.ShowUnrecognized(px, py, text);
+            var host = EnsureOverlayHost();
+            host.ShowPassive();
+            host.ShowUnrecognized(px, py, text);
             /* 文字与变灰的轨迹一起留、一起收（同一个定时器，见 HideOverlay）。 */
             HideOverlay(holdMs);
         });
@@ -5415,14 +5462,14 @@ public sealed partial class GestureService : IDisposable
 
         Ui(() =>
         {
-            var overlay = EnsureOverlay();
-            overlay.ShowPassive();
-            overlay.MarkRecognized();
-            overlay.ShowLabel(title, px, py, keepTrail: keepTrail, executed: true);
+            var host = EnsureOverlayHost();
+            host.ShowPassive();
+            host.MarkRecognized();
+            host.ShowLabel(title, px, py, keepTrail: keepTrail, executed: true);
             /* 轨迹留着时**不能**走 HideOverlayFading：它淡完就 HideWhenBlank，
              * 而 HideWhenBlank 先 Clear() —— 会把轨迹一起擦掉（正是要修的那个现象）。
              * 这里只让名称框自己走完淡出（WPF 动画，与定时器无关）。 */
-            if (keepTrail) overlay.FadeOutLabel(immediate);
+            if (keepTrail) host.FadeOutLabel(immediate);
         });
 
         if (keepTrail)
@@ -5477,8 +5524,12 @@ public sealed partial class GestureService : IDisposable
         Ui(() =>
         {
             if (IsTracking) return;            // 新手势已经接手这一屏：不许擦
-            _overlay?.ClearTrail();
-            if (_overlay is { IsLabelVisible: false }) _overlay.HideWhenBlank();
+            /* 每台屏各清自己那一截：跨屏的一笔在收尾时两台窗口都要清，
+             * 否则没被清掉的那台会留着半条线赖在屏幕上。 */
+            var host = _overlayHost;
+            if (host == null) return;
+            host.ClearTrail();
+            if (!host.IsLabelVisible) host.HideWhenBlank();
         });
     }
 
@@ -5526,10 +5577,13 @@ public sealed partial class GestureService : IDisposable
         Ui(() =>
         {
             if (epoch != Volatile.Read(ref _hideEpoch)) return;      // 新手势已经起手，这一笔的回报作废
-            int fade = _overlay?.FadeOutLabel(immediate) ?? 0;
+            /* 每台屏各排各的淡出，取最长的那一段（见 GestureOverlayHost.FadeOutLabel）：
+             * 只有带着名称框的那台屏会返回 >0，其余是 0 —— 定时器按最长的设，
+             * 早收会把还在淡出的那一台屏截断。 */
+            int fade = _overlayHost?.FadeOutLabel(immediate) ?? 0;
             if (fade <= 0)
             {
-                _overlay?.HideWhenBlank();
+                _overlayHost?.HideWhenBlank();
                 return;
             }
 
@@ -5551,7 +5605,7 @@ public sealed partial class GestureService : IDisposable
         {
             /* 号变了 = 新手势已经开始：这一下是上一笔的尾巴，不许碰现在的画面。 */
             if (epoch != Volatile.Read(ref _hideEpoch) || IsTracking) return;
-            _overlay?.HideWhenBlank();
+            _overlayHost?.HideWhenBlank();
         });
     }
 
@@ -5569,7 +5623,7 @@ public sealed partial class GestureService : IDisposable
             Ui(() =>
             {
                 if (epoch != Volatile.Read(ref _hideEpoch) || IsTracking) return;
-                _overlay?.HideWhenBlank();
+                _overlayHost?.HideWhenBlank();
             });
             return;
         }
@@ -5599,7 +5653,7 @@ public sealed partial class GestureService : IDisposable
         Ui(() =>
         {
             if (epoch != Volatile.Read(ref _hideEpoch) || IsTracking) return;
-            _overlay?.HideWhenBlank();
+            _overlayHost?.HideWhenBlank();
         });
     }
 
@@ -5607,8 +5661,8 @@ public sealed partial class GestureService : IDisposable
     private void OnRaiseTick(object? sender, EventArgs e)
     {
         _raise?.Stop();
-        var overlay = _overlay;
-        if (overlay is { IsVisible: true }) overlay.ShowPassive();
+        var host = _overlayHost;
+        if (host is { AnyVisible: true }) host.ShowPassive();
     }
 
     /// <summary>

@@ -652,8 +652,17 @@ public partial class QbarWindow : Window, IComponentConnector
 	/// <summary>原生层不是线程安全的：设置矩形 / 参数 / 渲染 / 销毁 全走这把锁。</summary>
 	private readonly object _glassLock = new();
 
-	/// <summary>连续渲染失败次数：抓屏在锁屏/远程桌面下会失败，连续几次就整层退化成默认材质。</summary>
-	private int _glassFailures;
+	/// <summary>
+	/// 连续渲染失败次数：抓屏在锁屏/远程桌面下会失败，连续几次就整层退化成默认材质。
+	///
+	/// ★ 2026-12-05（TD-09）：从裸 `int` 换成 <see cref="Core.Glass.GlassFailureTracker"/>。
+	/// 原来是 `if (rc &gt;= 0) _glassFailures = 0; else if (++_glassFailures &gt;= 30) …`，
+	/// 而原生侧"这一拍不需要合成"时也回 0 —— 设备丢失之后每一拍都回 0（"成功"），
+	/// 计数被逐帧清零，那条 30 帧兜底是**死代码**。计数逻辑现在在
+	/// `Core/Glass/GlassFailureTracker.cs` 里，能被自检直接断言（判据对但没接线
+	/// 是本缺陷最容易复发的地方）。
+	/// </summary>
+	private readonly Core.Glass.GlassFailureTracker _glassFailures = new();
 
 	private string _styleStamp = "";
 
@@ -2147,7 +2156,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		_glassWantVisible = true;
 		_glassWarmFrames = 3;
 		StartGlassLoop();
-		_glassFailures = 0;
+		_glassFailures.Reset();
 	}
 
 	/// <summary>起出图线程（幂等）。</summary>
@@ -2297,34 +2306,45 @@ public partial class QbarWindow : Window, IComponentConnector
 					 * 注意这里只碰 Win32 + 原生层，用的是缓存的 _glassHwnd ——
 					 * 绝不在这里 new WindowInteropHelper(this)（那是 DispatcherObject 的地盘）。 */
 					SyncGlassRectLocked();
-					/* 忙时也调 Render()：原生侧会因为 needs_compose==false 立刻 return 0，
+					/* 忙时也调 Render()：原生侧会因为 needs_compose==false 立刻回 **1**
+					 * （"这一拍不需要合成"，不是成功、也不是失败），
 					 * 但窗口挪动时 set_rect 置的 needs_compose 仍会让它重新合成 —— 玻璃必须跟着走。 */
 					rc = Core.Glass.LiquidGlass.Render(_glass);
 				}
 
-				if (rc >= 0)
+				/* ★★ TD-09（2026-12-05）：判据从 `if (rc >= 0)` 换成三档判定。
+				 *
+				 * 旧判据把"这一拍不需要合成"（原生侧以前也回 0）算成成功并**清零**失败计数，
+				 * 于是设备丢失之后（capture 每拍都失败 → needs_compose 永远 false → 每拍回 0）
+				 * 计数被逐帧清零，下面那条 30 帧兜底一次都执行不到 —— 面板永久没有背景。
+				 *
+				 * 现在：0 = 真的画出了新帧（清零）；1 = 没干活（不清零、不累加）；
+				 * 负数 = 失败（累加）。计数在 GlassFailureTracker 里，自检直接断言它。 */
+				if (_glassFailures.Record(rc))
 				{
-					_glassFailures = 0;
-
+					/* 抓屏失败（锁屏 / 远程桌面 / 驱动重置 / 设备丢失且重建失败）
+					 * 连着来 30 帧就整层撤掉，面板退回默认材质 ——
+					 * 宁可不好看，也不能是一块没有背景的空玻璃。 */
+					CoreLog.Warn($"液态磨砂：连续 {_glassFailures.Count} 帧抓不到桌面（最后 rc={rc}），退回默认材质");
+					StopGlass();
+					continue;
+				}
+				if (Core.Glass.LiquidGlass.IsComposed(rc))
+				{
 					/* ★ 2026-12-04：玻璃真的出图了 → 通知界面线程把底板让出去
 					 * （见 ApplyPanelTint）。判据用 `_glassWarmFrames == 0` 而不是
-					 * "第一次 rc>=0"：唤起时头 3 帧是**强制真出图**（见上面那段），
+					 * "第一次成功"：唤起时头 3 帧是**强制真出图**（见上面那段），
 					 * 3 帧走完才是"玻璃窗口里确实有内容"。
 					 * 反过来说，若是拿不到桌面（锁屏/远程桌面），这个标记就一直不置，
-					 * 底板会一直顶着一层染色 —— 正好是"没有玻璃时别留一个透明的洞"。 */
+					 * 底板会一直顶着一层染色 —— 正好是"没有玻璃时别留一个透明的洞"。
+					 *
+					 * 注意这里只认 `Composed`（rc == 0）：`Skipped`（rc == 1）意味着这一拍
+					 * 根本没画过，把它当"玻璃出来了"会让底板过早让位，面板闪一下。 */
 					if (!_glassFirstFrame && _glassWarmFrames == 0 && _glassVisibleNow)
 					{
 						_glassFirstFrame = true;
 						try { Dispatcher.BeginInvoke(new Action(OnGlassFirstFrame)); } catch { }
 					}
-				}
-				else if (++_glassFailures >= 30)
-				{
-					/* 抓屏失败（锁屏 / 远程桌面 / 驱动重置）连着来 30 帧就整层撤掉，
-					 * 面板退回默认材质 —— 宁可不好看，也不能是一块黑底。 */
-					CoreLog.Warn($"液态磨砂：连续 {_glassFailures} 帧抓不到桌面，退回默认材质");
-					StopGlass();
-					continue;
 				}
 				/* 30fps。★ T3：忙时不再单独降速 —— 那一拍 Render() 几乎是空转，
 				 * 真正的开销（compose + UpdateLayeredWindow）已经被 Liquid=0 挡掉了。 */

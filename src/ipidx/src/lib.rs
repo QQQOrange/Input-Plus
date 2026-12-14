@@ -30,7 +30,7 @@ use tantivy::collector::{FacetCollector, HistogramCollector, MultiCollector, Top
 use tantivy::directory::MmapDirectory;
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, FastFieldRangeQuery, FuzzyTermQuery, Occur, Query,
-    RegexQuery, TermQuery,
+    RangeQuery, RegexQuery, TermQuery,
 };
 use tantivy::schema::{
     Facet, FacetOptions, Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value,
@@ -1438,6 +1438,147 @@ pub unsafe extern "C" fn ipidx_delete_paths(json_ptr: *const u8, json_len: usize
             engine
                 .writer
                 .delete_term(Term::from_field_text(engine.f.pathid, &p.to_lowercase()));
+            engine.docs_deleted += 1;
+            n += 1;
+        }
+        n
+    })
+}
+
+// ────────────────────── 按目录前缀删除（TD-10）──────────────────────
+//
+// 为什么需要它：`ReadDirectoryChangesW` 对"把一个文件夹改名/删掉"只报**目录那一条**
+// 记录，里面的文件一条都不报。`ipidx_delete_paths` 是精确匹配，删不到子树；
+// 而旧实现靠"在旧路径上枚举子树"来补—— 那时旧路径**已经不存在了**，枚举恒为空，
+// 于是文件名索引里留下一整棵指向旧路径的脏子树（能搜到、点开说文件不存在）。
+//
+// 这里换一条路：`pathid` 是 raw 文本字段、值就是**小写全路径**（:1215 / :2202），
+// 所以"整棵子树"在词条字典上就是一个**字典序区间**，一次 `RangeQuery` 就删干净，
+// 不需要在盘上枚举任何东西。
+
+/// 归一化一个「目录前缀」：去空白 → 小写 → 分隔符统一成 `\` → 尾部补**恰好一个** `\`。
+///
+/// 为什么必须补尾部反斜杠：`pathid` 存的是完整路径，`d:\foo` 既是目录 `foo` 自己那条记录，
+/// 又是 `d:\foobar\x` 的字面前缀。不补分隔符的区间会把**相邻前缀**整棵树一起删掉
+/// （实测：改 `D:\a` 的名，`D:\ab\...` 全部消失）。
+///
+/// 返回 `None` = 这个输入不该删：
+///   · 空串 / 只有分隔符 —— 空前缀在词条字典上等于「整个索引」，一次误传就是清库；
+///   · 盘根（`d:\`）—— 唯一能造出它的场景是"整盘都没了"，那由 6 小时校准与整根重扫
+///     兜底；让一条来自 watcher 的记录有机会在这里删掉几十万条不值得。
+fn prefix_key(raw: &str) -> Option<String> {
+    let mut p = raw.trim().to_lowercase();
+    if p.is_empty() {
+        return None;
+    }
+    p = p.replace('/', "\\");
+    while p.ends_with('\\') {
+        p.pop();
+    }
+    if p.is_empty() {
+        return None;
+    }
+    // 盘根：去掉尾部反斜杠之后正好是 `d:`。
+    let b = p.as_bytes();
+    if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        return None;
+    }
+    p.push('\\');
+    Some(p)
+}
+
+/// 归一化前缀 → `RangeQuery` 的 (lower, upper)。
+///
+/// lower = `Included(prefix)`；upper = `Excluded(prefix 最后一个字符 +1)`。
+///
+/// 为什么是"最后一个字符 +1"而不是常见的 `prefix + "\u{10FFFF}"`：归一化保证了前缀以
+/// 分隔符 `\`(U+005C) 结尾，把它加一得到 `]`(U+005D) —— 这样上界是**紧**的：
+///   · 任何以 prefix 开头的字符串，在第 n 个字节处等于 U+005C < U+005D，所以 `<` upper；
+///   · 任何不以 prefix 开头的字符串，要么 `>=` upper，要么 `<` lower。
+/// 两个方向都没有漏网的，也没有多删的。`+ "\u{10FFFF}"` 那种写法会对
+/// 「名字里真的含 U+10FFFF」的路径漏删（虽然实际到不了），而紧上界不依赖这个假设。
+fn prefix_bounds(prefix: &str) -> Option<(String, String)> {
+    let last = prefix.chars().next_back()?;
+    let head = &prefix[..prefix.len() - last.len_utf8()];
+    match char::from_u32(last as u32 + 1) {
+        Some(bumped) => Some((prefix.to_string(), format!("{head}{bumped}"))),
+        /* 走不到（U+005C + 1 = U+005D 一定成立），留着兜住"将来有人放宽归一化"：
+         * 拿 U+10FFFF 兜底 —— 仅对"名字里含 U+10FFFF 且它后面还有字符"的路径漏删。 */
+        None => Some((prefix.to_string(), format!("{prefix}\u{10FFFF}"))),
+    }
+}
+
+/// 按**目录前缀**删除整棵子树。入参是 JSON 字符串数组（一组目录路径，大小写不敏感）。
+///
+/// 返回**被接受的前缀条数**（与 `ipidx_delete_paths` 同口径：一条前缀算一条，不是
+/// 被删掉的文档数 —— 真实条数要等 commit 时由段更新器对着词条字典求值才知道）；
+/// 负数 = 错误，码值与 `ipidx_delete_paths` 一致：
+/// `-2` 入参读不出来 / `-3` JSON 解析失败 / `-4` 索引未打开，另有 `-5` = 删除被拒
+/// （`delete_paths` 不需要这一格：`delete_term` 把 Err 吞了，而区间查询的 weight
+/// 建不起来时要如实报错，不能假装删过）。
+///
+/// **不 commit**：与 `ipidx_delete_paths` 完全一致，提交由 C# 侧统一决定
+/// （`ShouldCommit` / `Flush(force)`）。
+///
+/// tantivy 的 append-only 语义照旧：`delete_query` 只吃它**之前** add 进去的文档
+/// （`third_party/tantivy/src/indexer/index_writer.rs:100-118` 的
+/// `doc_opstamps.is_deleted(doc, delete_op.opstamp)`）。所以调用顺序必须"先删后加"，
+/// 与 `delete_term` 那条纪律一模一样，不是这一层新增的限制。
+///
+/// 为什么用 `delete_query`（而不是"先 searcher 收集 docid，再逐条 delete_term"）：
+/// 后者要把每条命中的 `pathid` 从 stored 字段读出来再发几千次删除，一次目录改名动辄
+/// 几千条；而 `RangeQuery` 的 weight 在 commit 时由段更新器直接对着词条字典求值
+/// （`index_writer.rs` 的 `for_each_no_score`），一次就完，也不用为了拿 docid 去 reload。
+#[no_mangle]
+pub unsafe extern "C" fn ipidx_delete_prefix(json_ptr: *const u8, json_len: usize) -> i64 {
+    guard("ipidx_delete_prefix", || {
+        let text = match as_str(json_ptr, json_len) {
+            Ok(s) => s,
+            Err(e) => {
+                set_last_error(e);
+                return -2;
+            }
+        };
+        let prefixes: Vec<String> = match serde_json::from_str(text) {
+            Ok(p) => p,
+            Err(e) => {
+                set_last_error(format!("解析前缀删除列表失败：{e}"));
+                return -3;
+            }
+        };
+        let mut g = match ENGINE.lock() {
+            Ok(g) => g,
+            Err(_) => return -4,
+        };
+        let engine = match g.as_mut() {
+            Some(e) => e,
+            None => {
+                set_last_error("索引未打开");
+                return -4;
+            }
+        };
+        let mut n = 0i64;
+        for raw in &prefixes {
+            /* 空串 / 只有分隔符 / 盘根：静默跳过（与 `delete_paths` 跳过空路径同一个口径）。 */
+            let prefix = match prefix_key(raw) {
+                Some(p) => p,
+                None => continue,
+            };
+            let (lower, upper) = match prefix_bounds(&prefix) {
+                Some(v) => v,
+                None => continue,
+            };
+            let query = RangeQuery::new(
+                Bound::Included(Term::from_field_text(engine.f.pathid, &lower)),
+                Bound::Excluded(Term::from_field_text(engine.f.pathid, &upper)),
+            );
+            if let Err(e) = engine.writer.delete_query(Box::new(query)) {
+                set_last_error(format!("按目录前缀删除失败（{prefix}）：{e}"));
+                return -5;
+            }
+            /* 记"一次删除操作"而不是"删掉多少条"：真实条数在 commit 时才知道，
+             * 这里多算只会让 `ipidx_commit` 那条"加了东西却变空"的自检更宽松
+             * （见 :1478），不会让它误报。 */
             engine.docs_deleted += 1;
             n += 1;
         }
@@ -3012,5 +3153,152 @@ mod tests {
         // 池只给 3 个字节，path 长度是 11 → 必须报错而不是读到别人的内存
         let err = unsafe { parse_bin_docs(&buf, 1, b"abc") };
         assert!(err.is_err(), "越界必须被拒绝");
+    }
+
+    /* ---- 按目录前缀删除（TD-10）---- */
+
+    /// 前缀归一化：补分隔符、小写、分隔符统一。写错一格就是"删到隔壁目录去了"。
+    #[test]
+    fn prefix_key_normalizes_separator_and_case() {
+        assert_eq!(prefix_key("D:\\a").as_deref(), Some("d:\\a\\"));
+        assert_eq!(prefix_key("D:\\a\\").as_deref(), Some("d:\\a\\"));
+        assert_eq!(prefix_key("D:\\a\\\\").as_deref(), Some("d:\\a\\"));
+        assert_eq!(prefix_key("D:/a").as_deref(), Some("d:\\a\\"));
+        assert_eq!(prefix_key("  d:\\A\\B  ").as_deref(), Some("d:\\a\\b\\"));
+        // 相邻前缀必须能共存：`d:\a\` 与 `d:\ab\` 是两个不同的键（否则改名会误删隔壁）。
+        assert_ne!(prefix_key("d:\\a").unwrap(), prefix_key("d:\\ab").unwrap());
+    }
+
+    /// 不可删的输入：空串 / 只有分隔符 / 盘根。判据在最前面的那道闸上，
+    /// 放宽一格就等于"一条误传的 watcher 记录可以清掉整个索引"。
+    #[test]
+    fn prefix_key_rejects_empty_and_drive_root() {
+        assert_eq!(prefix_key(""), None);
+        assert_eq!(prefix_key("   "), None);
+        assert_eq!(prefix_key("\\"), None);
+        assert_eq!(prefix_key("\\\\\\"), None);
+        assert_eq!(prefix_key("D:\\"), None);
+        assert_eq!(prefix_key("c:"), None);
+        assert_eq!(prefix_key("c:/"), None);
+    }
+
+    /// 上界必须是"紧"的：以分隔符结尾的前缀 +1 得到 `]`，既不漏删也不越界。
+    #[test]
+    fn prefix_bounds_are_tight() {
+        let (lo, hi) = prefix_bounds("d:\\a\\").unwrap();
+        assert_eq!(lo, "d:\\a\\");
+        assert_eq!(hi, String::from("d:\\a]"));
+        // 以 d:\a\ 开头的都落在区间里（含分隔符本身那条记录）
+        assert!(lo <= String::from("d:\\a\\b.txt") && String::from("d:\\a\\b.txt") < hi);
+        assert!(lo <= String::from("d:\\a\\") && String::from("d:\\a\\") < hi);
+        // 相邻前缀与目录自己那条记录都不在区间里（前者靠紧上界，后者靠"少一个分隔符"）
+        assert!(!(lo <= String::from("d:\\ab\\x.txt") && String::from("d:\\ab\\x.txt") < hi));
+        assert!(!(lo <= String::from("d:\\a") && String::from("d:\\a") < hi));
+    }
+
+    /// TD-10 的主断言：加 200 条 `d:\a\sub\...` + 3 条 `d:\ab\...` → 前缀删 `d:\a\`
+    /// → 只剩那 3 条（外加两条目录记录本身，它们不在前缀区间里，由精确删除负责）。
+    ///
+    /// 这条必须**跑在真索引上**：判据是 tantivy 词条字典的字典序，纯函数测不出来。
+    #[test]
+    fn delete_prefix_removes_subtree_but_spares_sibling_prefix() {
+        let dir = std::env::temp_dir().join(format!(
+            "ipidx-prefix-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir_text = dir.to_string_lossy().to_string();
+
+        assert_eq!(
+            unsafe { ipidx_open(dir_text.as_ptr(), dir_text.len()) },
+            0,
+            "open 失败：{}",
+            take_last_error()
+        );
+
+        /* 200 条子树文件 + 2 条子树目录 + 3 条相邻前缀文件 + 1 条相邻目录。
+         * 目录记录本身（`d:\a`、`d:\ab`）故意都加：前缀区间不含它们，
+         * 所以"删完剩 5 条"同时钉住了"前缀不吃目录自己的那条记录"。 */
+        let mut docs: Vec<serde_json::Value> = Vec::with_capacity(206);
+        docs.push(serde_json::json!({ "p": "D:\\a", "d": 1 }));
+        docs.push(serde_json::json!({ "p": "D:\\a\\sub", "d": 1 }));
+        for i in 0..200 {
+            docs.push(serde_json::json!({ "p": format!("D:\\a\\sub\\f{i:03}.txt") }));
+        }
+        docs.push(serde_json::json!({ "p": "D:\\ab", "d": 1 }));
+        for i in 0..3 {
+            docs.push(serde_json::json!({ "p": format!("D:\\ab\\g{i}.txt") }));
+        }
+        let json = serde_json::to_string(&docs).unwrap();
+        assert_eq!(
+            unsafe { ipidx_add_docs(json.as_ptr(), json.len()) },
+            206,
+            "写入失败：{}",
+            take_last_error()
+        );
+        assert_eq!(unsafe { ipidx_commit() }, 0, "commit 失败：{}", take_last_error());
+
+        let docs_now = || -> u64 {
+            let buf = unsafe { ipidx_stats() };
+            let text = unsafe { std::str::from_utf8(std::slice::from_raw_parts(buf.ptr, buf.len)) }
+                .unwrap_or("")
+                .to_string();
+            unsafe { ipidx_buf_free(buf) };
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            v.get("docs").and_then(|d| d.as_u64()).unwrap_or(u64::MAX)
+        };
+        assert_eq!(docs_now(), 206);
+
+        let prefixes = r#"["d:\\a\\"]"#;
+        assert_eq!(
+            unsafe { ipidx_delete_prefix(prefixes.as_ptr(), prefixes.len()) },
+            1,
+            "前缀删除失败：{}",
+            take_last_error()
+        );
+        assert_eq!(unsafe { ipidx_commit() }, 0, "commit 失败：{}", take_last_error());
+
+        /* 206 - 201（200 个文件 + `d:\a\sub`）= 5：`D:\a` 自己、`D:\ab` 与它的 3 个文件。 */
+        assert_eq!(
+            docs_now(),
+            5,
+            "前缀删除之后应当只剩相邻前缀的 3 个文件 + 2 条目录记录"
+        );
+
+        /* 被删掉的子树真的一条不剩（用"搜不到"再验一次：num_docs 对了但词条没删干净
+         * 是可能的 —— 那正是 append-only 索引最容易出的毛病）。 */
+        let spec = r#"{"terms":["f123"]}"#;
+        let buf = unsafe { ipidx_search(spec.as_ptr(), spec.len(), 10) };
+        let hits = unsafe { std::str::from_utf8(std::slice::from_raw_parts(buf.ptr, buf.len)) }
+            .unwrap_or("")
+            .to_string();
+        unsafe { ipidx_buf_free(buf) };
+        assert!(hits.contains("\"total\":0"), "旧子树里的文件仍能搜到：{hits}");
+
+        let spec2 = r#"{"terms":["g1"]}"#;
+        let buf2 = unsafe { ipidx_search(spec2.as_ptr(), spec2.len(), 10) };
+        let hits2 = unsafe { std::str::from_utf8(std::slice::from_raw_parts(buf2.ptr, buf2.len)) }
+            .unwrap_or("")
+            .to_string();
+        unsafe { ipidx_buf_free(buf2) };
+        assert!(hits2.contains("\"total\":1"), "相邻前缀被牵连了：{hits2}");
+
+        /* 空串 / 盘根必须被拒（返回 0 条被接受，索引原封不动）。
+         * 这条闸放开了，一条误传的记录就能清掉几十万条。 */
+        let bad = r#"["", "   ", "d:\\", "\\\\"]"#;
+        assert_eq!(
+            unsafe { ipidx_delete_prefix(bad.as_ptr(), bad.len()) },
+            0,
+            "空串/盘根前缀必须被静默拒绝"
+        );
+        assert_eq!(unsafe { ipidx_commit() }, 0);
+        assert_eq!(docs_now(), 5, "被拒的前缀不许删掉任何东西");
+
+        assert_eq!(unsafe { ipidx_close() }, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

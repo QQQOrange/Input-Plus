@@ -258,11 +258,28 @@ internal static class QbarIndex
     private static string _deleteError = "";
 
     /// <summary>
+    /// 等待重试的**目录前缀**删除（去重，Windows 路径不分大小写）。只在 <see cref="WriteGate"/> 里增删。
+    ///
+    /// 为什么单独一本账，而不是塞进 <see cref="_retryDeletes"/>：那条账的重试动作是
+    /// `ipidx_delete_paths`（**精确**匹配）。把一个目录前缀当路径发过去只会删掉目录自己那条记录，
+    /// 子树一条不动，然后被当作"删成功"清账 —— 意图（清整棵子树）就静默丢了。
+    ///
+    /// 为什么不并进 <see cref="StaleLeftDocs"/> 的两个计数器：那个数字的含义是"可能残留 N 条旧条目"，
+    /// 而一条前缀背后是**未知条数**（一次改名可能是几千条）。写 +1 会把"几千条残留"报成 1，
+    /// 那是比不报更坏的账。所以前缀残留单独留在日志与 <c>--index-status</c> 的写故障行里，
+    /// 数字上不假装精确。
+    /// </summary>
+    private static readonly HashSet<string> _retryPrefixes = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// 自检注入：接下来还有几次删除会被强制失败（0 = 不注入）。生产路径从不写它。
     ///
     /// 为什么要有它：这一轮修的是"删除失败 ⇒ 同一路径两条"，而**删除失败本身**在健康机器上
     /// 一次都不会发生 —— 没有注入就只能靠杀软偶然捏一下来碰，30 轮碰不到一次。
     /// 有了它，那条不变式（删不掉就不许 add）每次跑自检都被真的走一遍。
+    ///
+    /// 前缀删除共用同一个注入计数器：它要钉的是同一件事（删不掉时的记账与清理），
+    /// 另开一个计数器只会让自检里"到底注入了几次"变成两本账。
     /// </summary>
     private static int _deleteFaultLeft;
 
@@ -1107,6 +1124,17 @@ internal static class QbarIndex
         internal bool IsDelete;
 
         /// <summary>
+        /// 这一条是**按目录前缀删除**（TD-10）：删的是 <see cref="Prefixes"/> 里那些目录的
+        /// 整棵子树，而不是 <see cref="Paths"/> 里那些精确路径。
+        ///
+        /// 为什么不用同一个列表加个标记：两者的"重试"语义完全不同 —— 精确删除重试失败只是
+        /// 一条幽灵，前缀删除失败的后果是**整棵旧子树**留在索引里（正是 TD-10 那个 bug），
+        /// 而且前缀绝不能被当成路径塞进 `_retryDeletes`（那条账只会按精确 `delete_term` 重发，
+        /// 发了也是白发，账还会被清零）。
+        /// </summary>
+        internal bool IsPrefixDelete;
+
+        /// <summary>
         /// 这一批里"没被接收"的条数（`AddDocsBinary` 短收时 &gt; 0）。
         ///
         /// 为什么要单独记：短收的尾巴**没进过 writer**。commit 一次就成时它们确定不在
@@ -1119,8 +1147,11 @@ internal static class QbarIndex
         internal List<IndexDoc> Docs = new();
         internal List<string> Paths = new();
 
+        /// <summary>归一化之后的前缀（见 <see cref="NormalizePrefix"/>），只在 <see cref="IsPrefixDelete"/> 时有值。</summary>
+        internal List<string> Prefixes = new();
+
         /// <summary>这条操作涉及多少条目 —— 预算与"丢条"记账都按这个数。</summary>
-        internal int Count => IsDelete ? Paths.Count : Docs.Count;
+        internal int Count => IsPrefixDelete ? Prefixes.Count : (IsDelete ? Paths.Count : Docs.Count);
     }
 
     /// <summary>
@@ -3827,6 +3858,151 @@ internal static class QbarIndex
         Volatile.Write(ref _staleQueued, 0);
     }
 
+    // ─────────────────── 按目录前缀删除（TD-10）───────────────────
+    //
+    // 缺陷现场：把一个文件夹改名（或者删掉一个非空目录）之后，`ReadDirectoryChangesW` 只报
+    // **目录那一条**记录。旧代码想用"在旧路径上枚举子树"把它补齐 —— 而旧路径那时已经不存在了，
+    // 枚举恒为空。结果：目录自己那条记录被删掉，底下**所有文件**的记录留在索引里、
+    // 路径还是旧的 —— 用户搜得到这些文件，点开是"文件不存在"，直到 6 小时校准或整根重扫。
+    //
+    // 现在换一条不需要磁盘的路：`pathid` 是 raw 文本字段、值就是**小写全路径**
+    // （src/ipidx/src/lib.rs:1215），所以"整棵子树"在词条字典上就是一个字典序区间，
+    // Rust 侧 `ipidx_delete_prefix` 一次 `RangeQuery` 删干净。
+
+    /// <summary>
+    /// 目录前缀的归一化：**去空白 → 分隔符统一成 '\' → 去掉尾部所有 '\' → 补回恰好一个 '\' → 小写**。
+    /// 纯函数，自检逐格钉住（<c>D:\a</c> / <c>D:\a\</c> / <c>D:\a\\</c> / 大小写混写 / 空串）。
+    ///
+    /// 为什么必须补尾部分隔符：`pathid` 存的是完整路径，`d:\a` 既是目录 `a` 自己那条记录，
+    /// 又是 `d:\ab\...` 的字面前缀。不补分隔符，改 `D:\a` 的名会把 `D:\ab\` 整棵树一起删掉。
+    ///
+    /// 返回 null = 这条输入**不该**做前缀删除：
+    ///   · 空串 / 只有分隔符 —— 空前缀在词条字典上等于"整个索引"，一次误传就是清库；
+    ///   · 盘根（<c>D:</c> 归一化之后就是它）—— 一次能删掉几十万条，而 watcher 永远报不出
+    ///     盘根本身（根目录的变更不在自己的监视范围里）。真要整盘清，那是整根重扫的场景。
+    /// Rust 侧 `prefix_key` 有同一道闸（判据是同一份，不是"两边各写一个"）。
+    /// </summary>
+    internal static string? NormalizePrefix(string? dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir)) return null;
+        string p = dir.Trim().Replace('/', '\\').TrimEnd('\\');
+        if (p.Length == 0) return null;
+        if (p.Length == 2 && p[1] == ':' && char.IsLetter(p[0])) return null;   // 盘根
+        return p.ToLowerInvariant() + "\\";
+    }
+
+    /// <summary>
+    /// 归一化前缀的**紧**上界（Rust 侧 `RangeQuery` 的 <c>Bound::Excluded</c>）。纯函数，自检钉格。
+    ///
+    /// 为什么是"最后一个字符 +1"而不是拼一个 <c>'\u{10FFFF}'</c>：归一化保证了前缀以
+    /// <c>'\'</c>(U+005C) 结尾，+1 就是 <c>']'</c>(U+005D)，这个上界**紧得不能再紧** ——
+    /// 以 prefix 开头的字符串一定 `<` 它，不以 prefix 开头的字符串一定 `>=` 它。
+    /// 拼 U+10FFFF 的写法会对"名字里真的含 U+10FFFF"的路径漏删，而紧上界不依赖这个假设。
+    ///
+    /// C# 这一份**不参与生产写入**（生产只把前缀交给 Rust，上界在 Rust 里算）。
+    /// 留在这里是因为它是这条删除的判据本身，必须在自检里逐格可见、可断 ——
+    /// 两边写错任何一格都会表现成"改名之后旧文件搜得到"或"隔壁目录整棵消失"。
+    /// </summary>
+    internal static string PrefixUpperBound(string prefix)
+    {
+        if (string.IsNullOrEmpty(prefix)) return "";
+        char last = prefix[prefix.Length - 1];
+        /* 走不到（归一化保证结尾是 '\'）：留着是为了"万一将来有人放宽归一化"也不抛异常、
+         * 也不返回一个比 lower 还小的上界（那会把区间变成空的，删除静默失效）。 */
+        if (char.IsSurrogate(last) || last == char.MaxValue) return prefix + '\uFFFF';
+        return prefix.Substring(0, prefix.Length - 1) + (char)(last + 1);
+    }
+
+    /// <summary>
+    /// <paramref name="path"/> 是不是在 <paramref name="prefix"/> 这棵子树**里面**（不含目录自己那条记录）。
+    /// <b><paramref name="prefix"/> 必须是 <see cref="NormalizePrefix"/> 的结果。</b>
+    ///
+    /// "不含自己"是刻意的：`d:\a` 这条目录记录不带尾部分隔符，它不落在 `d:\a\` 这个区间里 ——
+    /// 所以删一个目录时**必须"精确删 + 前缀删"两条都发**，缺一条就留下一条指向旧路径的目录记录。
+    /// </summary>
+    internal static bool IsUnderPrefix(string path, string prefix)
+        => path.Length > prefix.Length && path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 按目录前缀删整棵旧子树（唯一出口）。删干净回 true，删不掉回 false（原话留在 <see cref="_deleteError"/>）。
+    ///
+    /// 与 <see cref="TryDeletePaths"/> 同一套纪律：注入也算一次尝试、失败重试
+    /// <paramref name="attempts"/> 次、失败原话进 <see cref="_deleteError"/>。
+    /// 为什么也必须"重试 + 必须被处理"：删不掉的前缀背后是**整棵**幽灵子树，
+    /// 那不是"少一条"，而是用户改完名之后搜出来一堆打不开的文件（TD-10 的症状本身）。
+    /// </summary>
+    private static bool TryDeletePrefix(string prefix, int attempts = 2)
+    {
+        if (string.IsNullOrEmpty(prefix)) return true;
+        int tries = attempts < 1 ? 1 : attempts;
+        byte[] json = System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new[] { prefix }));
+        for (int i = 0; i < tries; i++)
+        {
+            /* 自检注入：与 TryDeletePaths 共用同一个计数器（见 _deleteFaultLeft 的注释）。 */
+            if (Volatile.Read(ref _deleteFaultLeft) > 0)
+            {
+                Interlocked.Decrement(ref _deleteFaultLeft);
+                _deleteError = "注入的删除失败（自检）";
+                continue;
+            }
+            /* 边界情况要挡住：dll 还没跟着换（旧构建里没有 `ipidx_delete_prefix`）时
+             * P/Invoke 会抛 `EntryPointNotFoundException`。那不能让监视线程带着异常走掉，
+             * 也不能假装删成功 —— 记成删除失败，走重试账与日志（下一次换上新 dll 就好了）。 */
+            try
+            {
+                if (NativeDeletePrefix(json, (nuint)json.Length) >= 0)
+                {
+                    _deleteError = "";
+                    return true;
+                }
+                _deleteError = TantivyApi.LastError;
+            }
+            catch (Exception ex)
+            {
+                _deleteError = "ipidx_delete_prefix 调用失败：" + ex.Message;
+                CoreLog.WarnOnce("索引前缀删除不可用", _deleteError);
+            }
+            if (_deleteError.Length == 0) _deleteError = "ipidx_delete_prefix 返回失败但没有原话";
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 把删不掉的目录前缀排进重试队列（下一次写入前**在 add 之前**再删一遍）。
+    /// <b>调用方必须持有 <see cref="WriteGate"/>。</b>
+    ///
+    /// "排在 add 之前"在这里比精确删除更硬：一条迟到的前缀删除会把这期间**新增**到该目录下的
+    /// 文档一起吃掉（`delete_query` 只吃它之前的 add）。所以清账纪律与
+    /// <see cref="DrainRetryDeletes"/> 完全一致：**被 writer 接收就立刻清账**，宁可早、不可晚。
+    /// </summary>
+    private static void QueueRetryPrefix(string prefix)
+    {
+        if (string.IsNullOrEmpty(prefix)) return;
+        if (_retryPrefixes.Contains(prefix)) return;
+        /* 队列必须有上界（与 _retryDeletes 同一条理由：系统性失败时不能跟着次数一直长）。
+         * 溢出的那一条不排队 —— 它有日志与写故障行，剩下的交给 6 小时校准 / 整根重扫。 */
+        if (_retryPrefixes.Count >= RetryDeleteMax) return;
+        _retryPrefixes.Add(prefix);
+    }
+
+    /// <summary>
+    /// 前缀重试队列：把上一次删不掉的前缀再删一遍。成功就清账，失败就原样留着。
+    /// <b>调用方必须持有 <see cref="WriteGate"/>，且必须排在本次写入的任何 add 之前。</b>
+    /// 一次只试一遍（理由同 <see cref="DrainRetryDeletes"/>：这一段在写热路径上）。
+    /// </summary>
+    private static void DrainRetryPrefixes()
+    {
+        if (_retryPrefixes.Count == 0) return;
+        var prefixes = new List<string>(_retryPrefixes);
+        var still = new List<string>(prefixes.Count);
+        foreach (string prefix in prefixes)
+            if (!TryDeletePrefix(prefix, attempts: 1)) still.Add(prefix);
+        /* 只把还删不掉的留下：这一轮删成功的必须清账，否则它们会在**每一次**写入前重发一遍，
+         * 而迟到的前缀删除会吃掉那时候才新增进来的文件（见 QueueRetryPrefix）。 */
+        _retryPrefixes.Clear();
+        foreach (string prefix in still) _retryPrefixes.Add(prefix);
+    }
+
     /// <summary>
     /// 按原顺序把一批写操作重放到**当前** writer 上。任一步失败就停（后面的顺序已经不可信）。
     ///
@@ -3882,6 +4058,8 @@ internal static class QbarIndex
         stop = "";
         /* 上一次删不掉的旧条目先补删 —— 必须排在整个清单之前（见 DrainRetryDeletes）。 */
         DrainRetryDeletes();
+        /* TD-10：前缀重试账同样排在清单之前（见 DrainRetryPrefixes / QueueRetryPrefix）。 */
+        DrainRetryPrefixes();
 
         /* 这份清单里所有 add 的路径。删不掉时**这些路径不许进重试队列** ——
          * 队列只删不加（见 QueueRetryDelete）：upsert 批次里 delete 与 add 是同一批路径，
@@ -3898,6 +4076,21 @@ internal static class QbarIndex
         foreach (PendingWrite op in ops)
         {
             if (op.Count == 0) continue;
+            if (op.IsPrefixDelete)
+            {
+                /* 前缀删除的重放：同样是"删不掉方向为多"。后面没有 add 依赖它（这些前缀
+                 * 底下的文档这一批本来就不该出现），所以不中断清单，排进前缀重试账。 */
+                foreach (string prefix in op.Prefixes)
+                {
+                    if (TryDeletePrefix(prefix)) continue;
+                    QueueRetryPrefix(prefix);
+                    NoteWriteFault($"重放前缀删除失败（{_deleteError}）：{prefix} 下的旧条目还在索引里，"
+                                   + "已排进重试队列（这些路径可能仍搜得到）");
+                    CoreLog.WarnOnce("索引重放前缀删除失败",
+                        "重放前缀删除失败：" + _deleteError + "，下一次写入前再删一遍");
+                }
+                continue;
+            }
             if (op.IsDelete)
             {
                 /* 删不掉 = 这条旧条目还在索引里（方向是"多"，不是"少"）。
@@ -4030,6 +4223,24 @@ internal static class QbarIndex
         ApplyDelete(paths);
     }
 
+    /// <summary>
+    /// 删掉一个目录**底下所有**已索引条目（TD-10：改名 / 删目录之后清整棵旧子树）。
+    ///
+    /// 谁调它：<see cref="QbarIndexWatcher"/> 见到 `FILE_ACTION_REMOVED` /
+    /// `FILE_ACTION_RENAMED_OLD_NAME` 时。**目录自己那条记录不在这里删** —— 它不带尾部分隔符，
+    /// 不落在前缀区间里（见 <see cref="IsUnderPrefix"/>），由同批次的精确删除负责。
+    /// 两条必须成对出现，缺一条就留下一堆指向旧路径的条目。
+    ///
+    /// 休眠/未启动时直接跳过，与 <see cref="Delete"/> 同一条纪律：那时 watcher 已经停了，
+    /// 这些条目会在下一次唤醒的目录快照 diff / 整根重扫里被处理掉。
+    /// </summary>
+    internal static void DeletePrefix(string dir)
+    {
+        Touch();
+        if (Volatile.Read(ref _lazy) == 1 && Volatile.Read(ref _started) == 0) return;
+        ApplyDeletePrefix(dir);
+    }
+
     internal static void Upsert(IReadOnlyList<string> paths)
     {
         Touch();
@@ -4131,6 +4342,102 @@ internal static class QbarIndex
     }
 
     /// <summary>
+    /// 前缀删除的入口层：归一化 → 在同一次 <see cref="WriteGate"/> 里删完（**不一定**当场提交，
+    /// 判据与 <see cref="ApplyDelete"/> 一样交给 <see cref="ShouldCommit"/>）。
+    ///
+    /// 返回 1 = 这条前缀被接受、0 = 归一化拒了它 / 删除失败（原话已经进 <see cref="_problem"/> 与日志）。
+    /// 为什么返回值这么粗：前缀删除删掉多少条在 commit 之前根本不可知（见 Rust 侧注释），
+    /// 编一个数字出来只会让上层错以为它有精确的条数。
+    /// </summary>
+    private static int ApplyDeletePrefix(string dir)
+    {
+        string? prefix = NormalizePrefix(dir);
+        if (prefix == null) return 0;
+
+        bool ok;
+        lock (WriteGate) { ok = ApplyDeletePrefixLocked(prefix); }
+        if (!ok)
+        {
+            _problem = "按目录前缀删除失败：" + _deleteError;
+            CoreLog.WarnOnce("索引按目录前缀删除失败", _problem);
+            return 0;
+        }
+        /* 正文索引这一侧**不动**：它按路径精确删除（ContentIndex.NotifyDeleted 的队列形状），
+         * 没有前缀删除能力。这是本轮修完之后仍然存在的残留缺口，已写进交付说明 ——
+         * 不在这里假装通知它一条"前缀"（那会被当成一个文件路径，什么也删不掉）。 */
+        return 1;
+    }
+
+    /// <summary>
+    /// 在**已经持有** <see cref="WriteGate"/> 的前提下删掉一棵旧子树。
+    ///
+    /// 顺序与 <see cref="ApplyAndCommitLocked"/> 严格一致，三处都必须一样：
+    ///   1. 熔断期内直接放弃（这一段跑在写线程上，撞同一堵墙只会烧 CPU）；
+    ///   2. 先看索引还在不在（`EnsureOpenLocked`），watcher 的批次是最容易碰上
+    ///      "上一轮写坏、索引停在未打开"的那条路；
+    ///   3. **两个重试账都排在这次删除之前**（它们都是删除，没有依赖后面 add 的东西）。
+    ///
+    /// 失败时的处置与纯删除一样（不是 upsert 那种"不写"）：排进前缀重试队列 + 记写故障。
+    /// 理由同 <see cref="QueueRetryDelete"/>：这里没有 add 要保护，"不写"什么都保护不了，
+    /// 而留着不删的后果正是 TD-10 那个症状（整棵幽灵子树）。
+    /// </summary>
+    private static bool ApplyDeletePrefixLocked(string prefix)
+    {
+        if (Environment.TickCount64 < Volatile.Read(ref _commitBlockedUntil)) return false;
+
+        EnsureOpenLocked("按目录前缀删除前");
+
+        /* ★ tantivy 的 opstamp 语义：`delete_query` 只吃它**之前**的 add。
+         * 两个重试账里都是删除，把它们排在这里不会误伤谁；
+         * 而排到本次写入之后就会被这一批新加的文档吃掉。 */
+        DrainRetryDeletes();
+        DrainRetryPrefixes();
+
+        if (!TryDeletePrefix(prefix))
+        {
+            NoteWriteFault($"按目录前缀删除失败（{_deleteError}）：{prefix} 下的旧条目还在索引里，已排进重试队列");
+            QueueRetryPrefix(prefix);
+            return false;
+        }
+
+        /* 留底：重开重放时这条前缀删除必须跟着重放。不留的话，一次 commit 失败换 writer
+         * 就会把这次清理整份丢掉 —— 旧子树在索引里复活，而账上一切正常。 */
+        RetainPrefixForReplayLocked(prefix);
+
+        int pending = Interlocked.Add(ref _pendingSinceCommit, 1);
+        if (!ShouldCommit(pending, incremental: true)) return true;
+        return CommitLocked();
+    }
+
+    /// <summary>
+    /// 把一条前缀删除记进留底清单。<b>调用方必须持有 <see cref="WriteGate"/>。</b>
+    ///
+    /// 预算口径与 <see cref="RetainForReplayLocked"/> 同一套（<see cref="ReplayBudgetExceeded"/>）：
+    /// 超预算就如实记一笔写故障，不硬塞。**不记"丢条"**：前缀删除没留底最坏的后果是
+    /// "旧子树还在索引里"（方向是"多"），不是"少了一条文档" —— 记进丢条会让
+    /// `盘上 + 丢条 <= 计划` 这条恒等式与 `Done` 一起说谎。
+    /// </summary>
+    private static void RetainPrefixForReplayLocked(string prefix)
+    {
+        int retained = 0;
+        foreach (PendingWrite op in _pendingOps) retained += op.Count;
+        if (ReplayBudgetExceeded(retained, 1))
+        {
+            NoteWriteFault($"索引重放缓冲已满（{retained:N0}/{PendingDocsMax:N0}）："
+                           + $"前缀删除「{prefix}」没留底，重开重放时这条清理会丢（旧子树可能还在索引里）");
+            CoreLog.WarnOnce("索引重放缓冲已满",
+                $"重放缓冲已满（{retained:N0}/{PendingDocsMax:N0} 条），前缀删除不再留底："
+                + "若这一批走上重开重放，旧子树可能留在索引里，等下一次校准 / 重扫清理");
+            return;
+        }
+        _pendingOps.Add(new PendingWrite
+        {
+            IsPrefixDelete = true,
+            Prefixes = new List<string> { prefix },
+        });
+    }
+
+    /// <summary>
     /// 已经有文档在手（不必再 stat 一遍）时的幂等写入：按路径删旧条目 + 加新文档 + 提交。
     /// 整根重扫走这条；全量重建不走（索引目录刚清空，删是白费）。
     /// </summary>
@@ -4197,6 +4504,9 @@ internal static class QbarIndex
         /* ★ 1.9.4：上一次删不掉的旧条目先补删。必须排在下面所有 add 之前 ——
          * tantivy 的 `delete_term` 只吃它之前的 add，排到后面会把这一批刚加的一起删掉。 */
         DrainRetryDeletes();
+        /* ★ TD-10：前缀删除的重试账同理，而且更硬 —— 一条迟到的前缀删除会吃掉这期间
+         * 新增到该目录下的**所有**文档（见 QueueRetryPrefix）。位置一样：所有 add 之前。 */
+        DrainRetryPrefixes();
 
         if (stale.Count > 0 && !TryDeletePaths(stale))
         {
@@ -4584,9 +4894,14 @@ internal static class QbarIndex
         {
             /* 顺序是"先加后删"：两批里出现同一路径时，以删为准 ——
              * watcher 的 Flush 已经把这类冲突从 Upserted 里剔掉了，这里再保一道，
-             * 免得别的调用方（diagnostics / 未来的重放工具）拿一份没洗过的批次进来。 */
+             * 免得别的调用方（diagnostics / 未来的重放工具）拿一份没洗过的批次进来。
+             *
+             * ★ TD-10：前缀删除排在**最后**。它与精确删除删的是不相交的两组条目
+             * （目录自己那条 vs 它底下所有条目），顺序其实不影响结果；放在最后只是让
+             * "先精确、再子树"这个阅读顺序和 Unlock 之外的心智模型对齐。 */
             if (batch.Upserted.Count > 0) Upsert(batch.Upserted);
             if (batch.Deleted.Count > 0) Delete(batch.Deleted);
+            foreach (string prefix in batch.DeletedPrefixes) DeletePrefix(prefix);
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "处理目录变更"); }
     }
@@ -5307,6 +5622,15 @@ internal static class QbarIndex
     /// <summary>自检专用：走一次唯一的删除入口（不依赖 watcher，也不看空闲状态）。</summary>
     internal static int DeleteForTest(IReadOnlyList<string> paths) => ApplyDelete(paths);
 
+    /// <summary>自检专用：走一次前缀删除入口（TD-10，不依赖 watcher，也不看空闲状态）。</summary>
+    internal static int DeletePrefixForTest(string dir) => ApplyDeletePrefix(dir);
+
+    /// <summary>自检专用：前缀重试账上还有几个待补删的前缀（0 = 干净）。</summary>
+    internal static int PrefixRetriesPendingForTest
+    {
+        get { lock (WriteGate) return _retryPrefixes.Count; }
+    }
+
     /// <summary>
     /// 自检专用：接下来 <paramref name="count"/> 次删除强制失败（0 = 关掉）。
     ///
@@ -5414,6 +5738,9 @@ internal static class QbarIndex
             Interlocked.Exchange(ref _staleOverflow, 0);
             Interlocked.Exchange(ref _deleteFaultLeft, 0);
             _deleteError = "";
+            /* TD-10：前缀重试账同理 —— 留着会让下一条用例的第一次写入顺手补删一条
+             * 它根本没准备过的目录前缀（那等于删掉别人的夹具子树）。 */
+            _retryPrefixes.Clear();
             Interlocked.Exchange(ref _ready, 0);
             Interlocked.Exchange(ref _docs, 0);
             Interlocked.Exchange(ref _files, 0);
@@ -5711,6 +6038,20 @@ internal static class QbarIndex
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "删除旧索引快照"); }
     }
+
+    // ─────────────────────────── P/Invoke ───────────────────────────
+
+    /// <summary>
+    /// `ipidx_delete_prefix` 的原始导入（TD-10）。
+    ///
+    /// 为什么这条导入在这里，而不是在 `TantivyApi`（那一层的规矩是所有 FFI 都在它一个文件里）：
+    /// 它只有**这一个**调用点（<see cref="TryDeletePrefix"/>），参数形状也与 `DeletePaths`
+    /// 不同（一组**目录前缀**，不是一组路径）。放这里，读到前缀删除的人在同一屏里就能看到
+    /// ABI 边界在哪；`TantivyApi` 那边也就不用为一个方法开一个新形状。
+    /// </summary>
+    [System.Runtime.InteropServices.DllImport("ipidx", EntryPoint = "ipidx_delete_prefix",
+        CallingConvention = System.Runtime.InteropServices.CallingConvention.Cdecl)]
+    private static extern long NativeDeletePrefix(byte[] json, nuint len);
 }
 
 /// <summary>一次目录变更批次。</summary>
@@ -5718,6 +6059,19 @@ internal sealed class WatcherBatch
 {
     public List<string> Deleted { get; } = new();
     public List<string> Upserted { get; } = new();
+
+    /// <summary>
+    /// 要**按目录前缀**删整棵子树的路径（TD-10）。
+    ///
+    /// 为什么单开一个列表而不是混进 <see cref="Deleted"/>：两条列表的下游语义不同 ——
+    /// <see cref="Deleted"/> 是"这些精确路径的条目该没了"（走 `ipidx_delete_paths`，
+    /// 还带一本精确删除的重试账），而这里每一项是"这棵子树里的条目都该没了"
+    /// （走 `ipidx_delete_prefix`）。混在一起就得在下游每次都判"这一项到底是路径还是前缀"，
+    /// 而判错的代价是"要么删不掉子树、要么把一整棵误删"。
+    ///
+    /// 同一个路径**两条都要有**：目录自己那条记录不带尾部分隔符，不在前缀区间里。
+    /// </summary>
+    public List<string> DeletedPrefixes { get; } = new();
 }
 
 internal static class FileInfoExtensions

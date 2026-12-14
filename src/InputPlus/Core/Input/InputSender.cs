@@ -1549,10 +1549,28 @@ public static class InputSender
          *     里挑"，能不能真敲出来取决于输入法状态（敲不出来就退回 Unicode）。 */
         if (mode == TextMode.Keys || (mode == TextMode.Auto && LooksLikePlainAscii(text)))
         {
-            if (TryTextAsKeys(text)) return;
+            TryTextAsKeys(text, out int typed);
 
-            /* 按键模拟不可用（输入法开着 / 布局映射不出来 / 没有前台窗口）时退回 Unicode。
-             * 强制 Keys 也一样退回 —— 什么都不输入比输入得"不够完美"更糟。 */
+            /* ★ 2026-12-14：已经完整打出去的那一截**不再重打**。
+             *
+             * `typed` 是"从第一个字开始连续打全的字符数"。以前这里只有一个 bool：
+             * 部分落地时返回 false → 下面那行 `TextUnicode(整段)` 把已经打上去的
+             * 几十个字**再来一遍**（用户看到 "abc" 变成 "abcabc"）；全失败时又是
+             * 一个字都不打。两种都不对，而区别只在于"打到第几个字"，那个数
+             * `TypePlanAsKeys` 一直算得出来，缺的只是这个契约。
+             *
+             * 尾巴交给 Unicode 补：它不经过布局与输入法，与前面那截真实按键
+             * 落在同一个控件里，前后文一致（不用担心中间被输入法吃掉）。 */
+            if (typed >= text.Length) return;
+            if (typed > 0)
+            {
+                CoreLog.Warn($"[注入] 真实按键打出前 {typed} 个字后中断：只补打剩下的 {text.Length - typed} 个");
+                TextUnicode(text[typed..]);
+                return;
+            }
+            /* typed == 0：一个字都没出去，整段交给下面的 Unicode。
+             * 按键模拟整条不可用（输入法开着 / 布局映射不出来 / 没有前台窗口）
+             * 也走这里 —— 强制 Keys 同样退回：什么都不输入比输入得"不够完美"更糟。 */
         }
 
         TextUnicode(text);
@@ -1654,8 +1672,18 @@ public static class InputSender
     /// 敲完再切回来。切换是异步的，目标程序一不理会（或切回失败），
     /// 用户就被永久留在英文布局上 —— 用户的原话是"input plus 不应该能够自己换输入法"。
     /// </summary>
-    public static bool TryTextAsKeys(string text)
+    public static bool TryTextAsKeys(string text) => TryTextAsKeys(text, out _);
+
+    /// <summary>
+    /// 同 <see cref="TryTextAsKeys(string)"/>，另外交回"从头开始连续打全了几个字"。
+    ///
+    /// 为什么需要这个数：部分落地时调用方要知道**从哪儿接着打**。只有一个 bool 时
+    /// 只有两种烂选择 —— 整段重打（前缀重复）或整段不打（前面白打）。
+    /// 返回值仍然是"是不是全部打完了"，`charsTyped` 在返回 false 时也可能大于 0。
+    /// </summary>
+    public static bool TryTextAsKeys(string text, out int charsTyped)
     {
+        charsTyped = 0;
         if (string.IsNullOrEmpty(text)) return false;
         if (!LooksLikePlainAscii(text)) return false;
 
@@ -1717,16 +1745,17 @@ public static class InputSender
          *     按下/抬起是**跨批**配对的 —— 停在 `[Shift↓, vk↓, vk↑, Shift↑]`
          *     中间就是"Shift↓ 已发、Shift↑ 没发"，修饰键在前台程序里卡住。
          *
-         * ⚠ 已知副作用（本轮**不**修，要改调用契约）：部分落地时返回 false 会让
-         * `Text()` 走 `TextUnicode(整段)` —— 已经打上去的那几十个字会**再来一遍**。
-         * 正确的做法是让本方法把"完整落地的字符数"交回去，由 `Text()` 只补剩下的尾巴
-         * （`TypePlanAsKeys` 已经把 `charsLanded` 算出来了，缺的只是调用方契约）。
-         * 之所以先按现状收口：原来的"报成功"会让**全部失败**也静默无字，
-         * 那一种连一个字符都没有、退回是纯赚；部分落地这一种至少日志如实。 */
+         * ★ 2026-12-14（第二轮）：`charsLanded` 现在**交回调用方**。
+         * 上一轮只做到"如实报失败"，副作用是部分落地时 `Text()` 走
+         * `TextUnicode(整段)` 把已经打上去的前缀重打一遍。现在 `Text()` 只补尾巴。
+         * `charsLanded` 是"从头开始**连续**打全的字数"：`TypePlanAsKeys` 遇到第一个
+         * 没打全的批就停下（继续发只会把后面的字打到前面缺字的文本上，错位比缺字难查），
+         * 所以它一定是个真前缀。 */
+        charsTyped = charsLanded;
         if (!LandingComplete(landed, total))
         {
             CoreLog.Warn($"[注入] 真实按键只落地 {landed}/{total} 条（完整字符 {charsLanded}/{plan.Count}）：" +
-                         $"退回 Unicode 注入（{plan.Count} 个字，已完整打出的前缀可能重打一遍）");
+                         $"只补打剩下的 {plan.Count - charsLanded} 个字（不再整段重打）");
             return false;
         }
         return true;
@@ -1752,6 +1781,12 @@ public static class InputSender
             int len = Math.Min(Batch, plan.Count - start);
             var arr = new List<INPUT>(len * 4);
 
+            /* 每个字占几条事件（2 = 裸键，4 = 带 Shift）。
+             * 部分落地时要靠它精确算出"停在第几个字"，所以边建边记 ——
+             * 以前只有 `sent == requests` 这一个判断，停在批中间时**不知道**
+             * 是哪几个字进去了，只能按"这批没打全"算，于是调用方只能整段重打。 */
+            var costs = new int[len];
+
             /* 每批读一次大写锁定。
              *
              * 为什么必须读：布局给的 Shift 是"大写锁定关着"时的答案。
@@ -1772,21 +1807,61 @@ public static class InputSender
                 var (vk, shiftFromLayout, capsSensitive) = plan[i];
                 bool shift = NeedsShift(shiftFromLayout, capsSensitive, capsOn);
 
-                if (shift) { arr.Add(KeyInput(VK.Shift, false)); requests++; }
-                arr.Add(KeyInput(vk, false)); requests++;
-                arr.Add(KeyInput(vk, true)); requests++;
-                if (shift) { arr.Add(KeyInput(VK.Shift, true)); requests++; }
+                int cost = 0;
+                if (shift) { arr.Add(KeyInput(VK.Shift, false)); cost++; }
+                arr.Add(KeyInput(vk, false)); cost++;
+                arr.Add(KeyInput(vk, true)); cost++;
+                if (shift) { arr.Add(KeyInput(VK.Shift, true)); cost++; }
+                costs[i - start] = cost;
+                requests += cost;
             }
 
             /* 不看返回值的 `Send` 就是这条缺陷的源头：它把"全部落地"和
              * "只落地一部分"压成同一个 bool，而这里需要的是**条数**。 */
             int sent = SendCount(arr.ToArray());
             landed += sent;
+
+            if (sent >= requests)
+            {
+                total += requests;
+                charsLanded += len;
+                if (start + len < plan.Count) Thread.Sleep(6);
+                continue;
+            }
+
+            /* 这一批没打全 —— 位置在这里就断了，往后**不再尝试**。
+             * 继续发只会把后面的字打到"前面缺一段"的文本上，结果是一段错位的
+             * 乱码，比"少打一截"难查得多；而 `charsLanded` 也就不能保证是前缀了。 */
+            int acc = 0, done = 0;
+            for (int k = 0; k < costs.Length; k++)
+            {
+                if (acc + costs[k] > sent) break;
+                acc += costs[k];
+                done++;
+            }
+
+            /* 停在"某个字"中间：它可能发了 `vk↓` 却没发 `vk↑`（按键卡住 → 目标程序
+             * 收到连发），也可能发了 `Shift↓` 却没发 `Shift↑`（整机每个键都变快捷键）。
+             * 这里只补**抬起**，绝不补按下 —— 补按下就是凭空多敲一个字。
+             * 对一个本来就抬着的键再发一次抬起是无害的，所以不必判断是哪一半丢了。 */
+            if (done < costs.Length)
+            {
+                int vk = plan[start + done].Vk;
+                try
+                {
+                    SendCount(new[] { KeyInput(vk, true), KeyInput(VK.Shift, true) });
+                }
+                catch (Exception ex) { CoreLog.Swallow(ex, "补齐抬起"); }
+            }
+
             total += requests;
-            /* 整批都进去了才算这些字打全了：停在批中间时不知道是哪几个字，
-             * 只能按"这批没打全"算 —— 日志里给出的数字宁可保守。 */
-            if (sent == requests) charsLanded += len;
-            if (start + len < plan.Count) Thread.Sleep(6);
+            charsLanded += done;
+            /* 剩下没尝试的字仍在"计划"里：不加进去的话，`landed >= total`
+             * 会在"最后一批部分落地"时误判成完整成功。每个字至少 2 条事件，
+             * 用 2 做下界 —— 只会让 total 偏小，而 landed 已严格小于本批 requests，
+             * 所以判定仍然是"没打全"。 */
+            total += 2 * (plan.Count - (start + len));
+            return (landed, total, charsLanded);
         }
         return (landed, total, charsLanded);
     }
@@ -1799,11 +1874,11 @@ public static class InputSender
     /// 要验的只是"部分落地会不会被当成成功"，那件事全在 <see cref="TypePlanAsKeys"/> 里。
     /// </summary>
     internal static bool TypeKeyPlanForTest(IReadOnlyList<(int Vk, bool Shift)> keys,
-        out int landed, out int total)
+        out int landed, out int total, out int charsLanded)
     {
         var plan = new List<(int Vk, bool Shift, bool CapsSensitive)>(keys.Count);
         foreach (var (vk, shift) in keys) plan.Add((vk, shift, false));
-        (landed, total, _) = TypePlanAsKeys(plan);
+        (landed, total, charsLanded) = TypePlanAsKeys(plan);
         return LandingComplete(landed, total);
     }
 

@@ -478,6 +478,10 @@ public static partial class SelfTest
 
         Section("鼠标手势");
         T(nameof(TestGestures), TestGestures);
+        /* 混合 DPI：每台显示器一个覆盖窗口（TD-08）。判据 `PickMonitor`/`LocalizePoint`
+           是纯函数，另有 4 条**接线**断言（`SurfaceFactoryForTest` 造两块假表面，
+           证明点真的进了对应那一块、跨屏那一拍两边的补点顺序对）。 */
+        T(nameof(TestGestureOverlayPerMonitor), TestGestureOverlayPerMonitor);
         T(nameof(TestCornerSingleBinding), TestCornerSingleBinding);
         T(nameof(TestGestureHold), TestGestureHold);
         T(nameof(TestGestureChordIdentity), TestGestureChordIdentity);
@@ -535,6 +539,10 @@ public static partial class SelfTest
         /* 读变更失败之后该怎么处置：溢出（1022）不许让监视线程退出、句柄失效要重开、
            说不清的错误退避 1s→30s、连续 5 次才认输（以前溢出一次就 return，状态还写"全部实时"）。 */
         T(nameof(TestQbarWatcherRecovery), TestQbarWatcherRecovery);
+        /* 索引「按前缀删除」（TD-10）：目录改名/递归删除之后，旧路径底下的整棵子树
+           必须一次清掉。以前 `case 4` 靠 `ExpandChildren` —— 而旧路径已经不在磁盘上，
+           `Directory.Exists` 恒假、恒返回空表，于是"改名一个文件夹"留下一整棵脏子树。 */
+        T(nameof(TestQbarIndexPrefixDelete), TestQbarIndexPrefixDelete);
 
         /* 2026-12-13：这一轮索引**该怎么叙述**。现场是"26 次自愈、一条没丢、
          * 419,319 条、索引就绪"，而报告写着"写入异常 … 失败" —— 判定一直是对的，
@@ -924,6 +932,10 @@ public static partial class SelfTest
         T(nameof(TestOsdAboveShellMenu), TestOsdAboveShellMenu);
         T(nameof(TestOsdScalesAcrossDisplays), TestOsdScalesAcrossDisplays);
         T(nameof(TestOsdGlassBackdrop), TestOsdGlassBackdrop);
+        /* 液态磨砂返回码的判据 + 30 帧兜底接线（TD-09）：`0` 收窄成"**只有**合成了
+           新帧"，多出一个 `1 = 这一拍不需要合成`。旧写法把 1 也算成功并**逐帧清零**
+           失败计数，于是"设备丢失后永久没有背景"时计数器恒 0、兜底永不触发。 */
+        T(nameof(TestGlassRenderVerdict), TestGlassRenderVerdict);
 
         Section("托盘");
         T(nameof(TestTrayDoubleClick), TestTrayDoubleClick);
@@ -1066,6 +1078,10 @@ public static partial class SelfTest
         /* 物理修饰键位图：原生 PHYS_MODS 与托管 `_physMods` **必须**同一套位布局
            （分叉那天"Ctrl+滚轮放行"会在两条拓扑上给出不同答案）。 */
         T(nameof(TestPhysicalModifierBits), TestPhysicalModifierBits);
+        /* 吞键表三份副本的对账：期望值 / 已推值 / 原生表。脱节的表现是「某个键
+           有时候吞有时候不吞」而界面与日志全绿（`iphook_swallow_clear` 之后缓存
+           还留着「已对齐」，全量推表就一条都不写）。 */
+        T(nameof(TestSwallowTable), TestSwallowTable);
         /* 录键只认手按的键：注入键（宏回放 / 第三方 SendInput）与自检探针不许顶掉刚录的组合
            （2026-12-15 现场 `ctrl+alt+z` 被另一条脚本敲的 5 顶成 `ctrl+alt+5`）。 */
         T(nameof(TestCaptureKeyHygiene), TestCaptureKeyHygiene);

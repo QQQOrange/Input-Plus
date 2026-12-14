@@ -1500,29 +1500,33 @@ public static partial class SelfTest
         try
         {
             var wireOverlay = new InputPlus.UI.Windows.GestureOverlayWindow();
+            /* ★ TD-08：ApplyPreviewStep 的参数从"一个窗口"改成了覆盖层宿主
+             * （换色要落到所有屏、名字只落到点所在那台屏）。这里把它包成单屏 host，
+             * 断言的东西一个字没变：颜色真的跟着识别结果跳。 */
+            var wireHost = InputPlus.UI.Windows.GestureOverlayHost.ForTest(wireOverlay);
             var wireOpts = new GestureOptions { PathColorNormal = "#00000030", PathColorRecognized = "#FF0000FF" };
             wireOverlay.Begin(wireOpts);
             var wirePending = wireOverlay.TrailColorForTest;
             Check("预览换色：起手是灰（R=G=B）",
                 wirePending.R == wirePending.G && wirePending.G == wirePending.B, wirePending.ToString());
 
-            GestureService.ApplyPreviewStep(wireOverlay, GestureService.PreviewTitleStep.Show, "右", showName: true, 300, 300);
+            GestureService.ApplyPreviewStep(wireHost, GestureService.PreviewTitleStep.Show, "右", showName: true, 300, 300);
             var wireHit = wireOverlay.TrailColorForTest;
             Check("预览换色：认出来的那一刻换成正红（配置的「轨迹色」）",
                 wireHit.R == 0xFF && wireHit.G == 0 && wireHit.B == 0, wireHit.ToString());
             CheckEqual("预览换色：名字也摆出来了", wireOverlay.LabelTextForTest, "右");
 
-            GestureService.ApplyPreviewStep(wireOverlay, GestureService.PreviewTitleStep.RevertToPending, null, showName: true, 300, 300);
+            GestureService.ApplyPreviewStep(wireHost, GestureService.PreviewTitleStep.RevertToPending, null, showName: true, 300, 300);
             var wireReverted = wireOverlay.TrailColorForTest;
             Check("预览换色：认出来又不像了，颜色跟着退回灰",
                 wireReverted.R == wireReverted.G && wireReverted.G == wireReverted.B, wireReverted.ToString());
 
             /* 关掉「显示手势名称」只挡名字，不挡颜色 —— 上游换色那一行在 if 外面。 */
-            GestureService.ApplyPreviewStep(wireOverlay, GestureService.PreviewTitleStep.Show, "右", showName: false, 300, 300);
+            GestureService.ApplyPreviewStep(wireHost, GestureService.PreviewTitleStep.Show, "右", showName: false, 300, 300);
             var wireNoName = wireOverlay.TrailColorForTest;
             Check("预览换色：关掉名称不影响换色", wireNoName.R == 0xFF && wireNoName.G == 0, wireNoName.ToString());
             Check("预览换色：关掉名称时名称框不显示", !wireOverlay.LabelVisibleForTest);
-            try { wireOverlay.Close(); } catch { }
+            try { wireHost.Close(); } catch { }
         }
         catch (Exception ex)
         {
@@ -1879,5 +1883,195 @@ public static partial class SelfTest
          * 不掺任何"全局第几块屏"的隐含状态。 */
         CheckEqual("几何：同一坐标在左屏里是右下角 4",
             GestureService.CornerIn(0, 0, 1920, 1080, 1915, 1075, 20), 4);
+    }
+
+    /// <summary>
+    /// 自检：混合 DPI 下**每台显示器一个覆盖窗口**（TD-08）。
+    ///
+    /// 现场（用户）：笔记本 150% + 外接 100%，"手势拖影和鼠标不是一条线"。
+    /// 根因：`app.manifest` 声明 PerMonitorV2（"窗口跟着它所在那台显示器缩放"），
+    /// 而覆盖层**一个窗口铺满整个虚拟屏幕** —— 平台层面不存在"一个窗口两个 DPI"，
+    /// 于是窗口只拿到其中一台屏的缩放比：另一台屏上轨迹粗细/圆角/光晕按错误的
+    /// 比例画，落点圆环与指针还有系统性像素偏移。
+    ///
+    /// 修法：每台屏一个窗口（<see cref="InputPlus.UI.Windows.GestureOverlayHost"/>），
+    /// 点按它落在哪台屏分派。这里钉三层：
+    /// <list type="number">
+    /// <item>**判据**：<c>PickMonitor</c> / <c>LocalizePoint</c> 在混合 DPI、
+    ///       上下排列（原点为负）、虚拟桌面外、接缝这几种情况下的答案；</item>
+    /// <item>**接线**：<c>AddPoint</c> 真的把点喂给了"点所在那台屏"的窗口 ——
+    ///       上一轮的 P0 就是"判据对但没接线"，只断言纯函数不够；</item>
+    /// <item>**跨屏那一笔**：两台窗口各画自己那半截（接缝处各补一个点），
+    ///       而不是把整条轨迹灌进两个窗口（那会看到两条线）。</item>
+    /// </list>
+    /// </summary>
+    private static void TestGestureOverlayPerMonitor()
+    {
+        Section("手势覆盖层：混合 DPI 每屏一个窗口");
+
+        System.Windows.Rect R(double l, double t, double w, double h)
+            => new System.Windows.Rect(l, t, w, h);
+
+        /* 最常见的组合：左屏 1920×1080 @150%（笔记本），右屏 1920×1080 @100%（外接）。 */
+        var left = R(0, 0, 1920, 1080);
+        var right = R(1920, 0, 1920, 1080);
+        var monitors = new[] { left, right };
+
+        // ---- ① 判据：点在左屏 / 点在右屏 ----
+        CheckEqual("混合 DPI：点在左屏 → 选中第 0 台",
+            InputPlus.UI.Windows.GestureOverlayHost.PickMonitor(monitors, 100, 500), 0);
+        CheckEqual("混合 DPI：点在右屏 → 选中第 1 台",
+            InputPlus.UI.Windows.GestureOverlayHost.PickMonitor(monitors, 1925, 500), 1);
+
+        var (lx, ly) = InputPlus.UI.Windows.GestureOverlayHost.LocalizePoint(left, 1.5, 100, 500);
+        Check("混合 DPI：左屏（150%）的局部坐标按 1.5 折算",
+            Math.Abs(lx - 100.0 / 1.5) < 1e-6 && Math.Abs(ly - 500.0 / 1.5) < 1e-6,
+            $"{lx:0.###},{ly:0.###} 期望 {(100.0 / 1.5):0.###},{(500.0 / 1.5):0.###}");
+
+        /* ★ 这条就是这次修复的核心：同一个物理点 (1925,500) 在右屏窗口里必须
+         * 按**右屏自己的 1.0** 折算并且减掉右屏原点 1920 —— 除以 1.5 的话
+         * 线会整段偏离指针（屏越大偏得越多），那正是用户看到的"拖影和鼠标不在一条线"。 */
+        var (rx, ry) = InputPlus.UI.Windows.GestureOverlayHost.LocalizePoint(right, 1.0, 1925, 500);
+        Check("混合 DPI：右屏（100%）的局部坐标 = 5,500（减掉右屏原点，不按 1.5 折算）",
+            Math.Abs(rx - 5) < 1e-6 && Math.Abs(ry - 500) < 1e-6,
+            $"{rx:0.###},{ry:0.###}");
+        Check("混合 DPI：右屏的局部坐标不是「按 1.5 折算」的那个错值",
+            Math.Abs(rx - (1925 - 1920) / 1.5) > 1e-3, $"{rx:0.###}");
+
+        // ---- ② 接缝与虚拟桌面外：必须有明确答案，且不抛异常 ----
+        CheckEqual("接缝：两块屏的交界 x=1920 归右边那台（半边开区间，只有一个答案）",
+            InputPlus.UI.Windows.GestureOverlayHost.PickMonitor(monitors, 1920, 500), 1);
+        CheckEqual("虚拟桌面外：右边沿之外（x=5000）→ -1",
+            InputPlus.UI.Windows.GestureOverlayHost.PickMonitor(monitors, 5000, 500), -1);
+        CheckEqual("虚拟桌面外：左边沿之外（x=-10）→ -1",
+            InputPlus.UI.Windows.GestureOverlayHost.PickMonitor(monitors, -10, 500), -1);
+        CheckEqual("虚拟桌面外：下边沿之外（y=2000）→ -1",
+            InputPlus.UI.Windows.GestureOverlayHost.PickMonitor(monitors, 100, 2000), -1);
+        CheckEqual("没有显示器（空表）→ -1",
+            InputPlus.UI.Windows.GestureOverlayHost.PickMonitor(Array.Empty<System.Windows.Rect>(), 100, 500), -1);
+
+        /* 显示器热插拔/分辨率切换的那一两拍里，系统可能报出宽或高为 0 的矩形。
+         * 这种矩形不能参与分派：否则一个点在"宽 0"的屏上也会被认领，
+         * 窗口却根本没有可画的面积（画面消失几帧）。 */
+        CheckEqual("退化矩形（高 0）不参与分派 → 落进它的点没有归属（-1）",
+            InputPlus.UI.Windows.GestureOverlayHost.PickMonitor(
+                new[] { R(0, 0, 1920, 1080), R(1920, 0, 1920, 0) }, 1925, 500), -1);
+
+        // ---- ③ 上下排列：副屏在上，原点 y 为负 ----
+        /* 副屏是 1920×1080 整块屏，只是**挂在上面**，所以 Top = -1080、Bottom = 0。
+         * 上下排列的接缝就是 y = 0（下屏 Top）；原点为负正是"别把虚拟屏原点当 0"的考点。 */
+        var main = R(0, 0, 1920, 1080);
+        var above = R(0, -1080, 1920, 1080);
+        var stacked = new[] { main, above };
+        CheckEqual("上下排列：点在副屏（原点 y=-1080）→ 选中第 1 台",
+            InputPlus.UI.Windows.GestureOverlayHost.PickMonitor(stacked, 100, -100), 1);
+        CheckEqual("上下排列：横缝 y=0 归下面那台（上屏 Bottom == 下屏 Top）",
+            InputPlus.UI.Windows.GestureOverlayHost.PickMonitor(stacked, 100, 0), 0);
+
+        var (ax, ay) = InputPlus.UI.Windows.GestureOverlayHost.LocalizePoint(above, 1.25, 100, -100);
+        Check("上下排列：局部坐标先减掉负原点再按 1.25 折算（80,784）",
+            Math.Abs(ax - 80) < 1e-6 && Math.Abs(ay - 784) < 1e-6,
+            $"{ax:0.###},{ay:0.###} 期望 80,784");
+
+        // ---- ④ 接线：AddPoint 真的按"点所在那台屏"分派 ----
+        /* 纯函数对不等于接了线 —— 上一轮的 P0 就是栽在这里。这里用两块假表面
+         * 建一个双屏 host，直接调 AddPoint 看它落进了哪一块。 */
+        var leftSurface = new FakeOverlaySurface();
+        var rightSurface = new FakeOverlaySurface();
+        var host = InputPlus.UI.Windows.GestureOverlayHost.ForTest(
+            new[] { (Bounds: left, Scale: 1.5), (Bounds: right, Scale: 1.0) },
+            (bounds, _) => bounds.Left < 1 ? leftSurface : rightSurface);
+
+        CheckEqual("接线：两台显示器 → 建两块表面", host.SurfaceCount, 2);
+
+        host.AddPoint(100, 500);
+        CheckEqual("接线：左屏的点只进左屏窗口", leftSurface.Points.Count, 1);
+        CheckEqual("接线：右屏窗口一个点都没收到（不是两边都画）", rightSurface.Points.Count, 0);
+        CheckEqual("接线：左屏收到的就是那个物理点",
+            $"{(int)leftSurface.Points[0].X},{(int)leftSurface.Points[0].Y}", "100,500");
+
+        host.AddPoint(200, 500);            // 左屏第二个点
+        host.AddPoint(1925, 500);           // 划到右屏：接缝那一拍
+
+        /* 接缝：右屏窗口先补上"左屏的最后一个点"，再收当前点 —— 那段跨缝的线
+         * 才能在右屏窗口里画出来（窗口会裁掉画在自己外面的部分）。 */
+        CheckEqual("跨屏：右屏窗口收了两个点（先补上一台屏的最后一个点，再收当前点）",
+            rightSurface.Points.Count, 2);
+        CheckEqual("跨屏：右屏窗口的起点是左屏最后一个点",
+            $"{(int)rightSurface.Points[0].X},{(int)rightSurface.Points[0].Y}", "200,500");
+        CheckEqual("跨屏：右屏窗口的终点就是刚划到的那一点",
+            $"{(int)rightSurface.Points[^1].X},{(int)rightSurface.Points[^1].Y}", "1925,500");
+        CheckEqual("跨屏：左屏窗口的线头顶到接缝（多收一个点）",
+            $"{(int)leftSurface.Points[^1].X},{(int)leftSurface.Points[^1].Y}", "1925,500");
+        CheckEqual("跨屏：左屏窗口的采样点没被整条重灌（3 个点，不是右屏的全部）",
+            leftSurface.Points.Count, 3);
+
+        // ---- ⑤ 名称框只出现在点所在那台屏 ----
+        /* 先让左屏也拿到一个名字，这样下面那条"另一台屏不显示"才是真的断言，
+         * 而不是"启动时本来就空"。 */
+        host.ShowLabel("左", 100, 500);
+        CheckEqual("名称框：先摆到点所在那台屏（左）", leftSurface.LabelText, "左");
+
+        host.ShowLabel("右", 1925, 500);
+        CheckEqual("名称框：摆到点所在那台屏的窗口里", rightSurface.LabelText, "右");
+        CheckEqual("名称框：另一台屏不显示（一块屏上不该出现两个名字）", leftSurface.LabelText, null);
+
+        try { host.Close(); } catch { }
+    }
+
+    /// <summary>
+    /// 自检用的假表面：只记"收到了哪些点 / 被要求显示什么"，一个 WPF 对象都不建。
+    /// 有了它，<c>GestureOverlayHost</c> 的分派逻辑能在**不需要真实显示器**的前提下被钉住。
+    /// </summary>
+    private sealed class FakeOverlaySurface : InputPlus.UI.Windows.IOverlaySurface
+    {
+        internal readonly List<(double X, double Y)> Points = new();
+        internal string? LabelText;
+
+        public bool IsVisible { get; private set; }
+
+        public bool IsLabelVisible => LabelText != null;
+
+        public void Begin(GestureOptions opts, string? button = null)
+        {
+            Points.Clear();
+            LabelText = null;
+            IsVisible = false;
+        }
+
+        public void AddPoint(double px, double py) => Points.Add((px, py));
+
+        public void ShowPassive() => IsVisible = true;
+
+        public void MarkRecognized() { }
+
+        public void MarkUnrecognized() { }
+
+        public void HideLabelOnly() => LabelText = null;
+
+        public void ShowLabel(string text, double px, double py, bool keepTrail = false, bool executed = false)
+            => LabelText = text;
+
+        public void ShowUnrecognized(double px, double py, string? text = null)
+            => LabelText = text ?? "未识别";
+
+        public void ShowTimeoutDot(double px, double py) { }
+
+        public int FadeOutLabel(bool immediate = false) => 0;
+
+        public void ClearTrail() => Points.Clear();
+
+        public void Clear()
+        {
+            Points.Clear();
+            LabelText = null;
+            IsVisible = false;
+        }
+
+        public void HideWhenBlank() => IsVisible = false;
+
+        public void CancelPendingHide() { }
+
+        public void Close() => IsVisible = false;
     }
 }

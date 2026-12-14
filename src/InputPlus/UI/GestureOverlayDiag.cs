@@ -162,6 +162,34 @@ internal static class GestureOverlayDiag
     }
 
     /// <summary>
+    /// 覆盖层"还有没有画面"（TD-08 之后是一个宿主带 N 个窗口）。
+    ///
+    /// 以前这里是 `((GestureOverlayWindow?)field.GetValue(svc))?.IsVisible` ——
+    /// 只有一个窗口时它等于"屏幕上有没有画面"。拆成每屏一窗之后那个等式不成立了：
+    /// 名称框只画在点所在那台屏上，问单数窗口会漏。这里统一问"任何一台可见"。
+    /// 保留旧形态的兜底只是为了诊断本身在改动中途也能跑（它不该因此崩）。
+    /// </summary>
+    private static bool AnyVisible(object? hostValue) => hostValue switch
+    {
+        GestureOverlayHost host => host.AnyVisible,
+        System.Windows.Window w => w.IsVisible,
+        IOverlaySurface s => s.IsVisible,
+        _ => false,
+    };
+
+    /// <summary>
+    /// 拿"第一个点会落上去的那块表面"来画假轨迹。诊断画的坐标都在 (400,700) 附近，
+    /// 落在第 0 块（主屏）上。故意返回接口而不是具体窗口：诊断只用到
+    /// `Begin`/`ShowPassive`/`AddPoint`/`IsVisible`，这些全在接口上。
+    /// </summary>
+    private static IOverlaySurface? SurfaceOf(object? hostValue) => hostValue switch
+    {
+        GestureOverlayHost host => host.SurfaceAt(0),
+        IOverlaySurface s => s,
+        _ => null,
+    };
+
+    /// <summary>
     /// ③ 连划两下：上一笔 SettleOverlay 排的淡出（默认 131ms）会不会把下一笔的覆盖层
     /// Clear()+Hide() 掉。走的是**真的 GestureService**（反射调私有方法），
     /// 不是另写一份模拟 —— 修之前这里必然 IsVisible=False。
@@ -175,7 +203,11 @@ internal static class GestureOverlayDiag
 
         var settle = type.GetMethod("SettleOverlay", Priv);
         var beginVisual = type.GetMethod("BeginStrokeVisual", Priv);
-        var overlayField = type.GetField("_overlay", Priv);
+        /* ★ TD-08：字段从 `_overlay`（单个铺满虚拟屏的窗口）改成了 `_overlayHost`
+         * （每台显示器一个窗口）。诊断要问的问题没变 —— "这时候屏幕上还有没有
+         * 覆盖层" —— 所以判据从"那一个窗口 IsVisible"换成"任何一台屏的窗口可见"。
+         * 拿单数窗口来问现在是错的：副屏上的名称框会让答案漏掉。 */
+        var overlayField = type.GetField("_overlayHost", Priv);
         /* 这一条测的是"淡出定时器会不会把下一笔吃掉"。看门狗在 100ms 时也会收，
          * 分不清是谁收的 —— 所以把 _active 假装成 true（=正在跟踪），让看门狗让路。 */
         var activeField = type.GetField("_active", Priv);
@@ -188,17 +220,16 @@ internal static class GestureOverlayDiag
 
         var previous = new MouseGesture { Kind = "stroke", Name = "上一笔" };
         settle.Invoke(svc, new object[] { previous, 500.0, 500.0 });
-        var overlay = (GestureOverlayWindow?)overlayField.GetValue(svc);
-        Log.AppendLine($"③ 上一笔结算完：IsVisible={overlay?.IsVisible}（淡出 131ms 后按设计该收）");
+        Log.AppendLine($"③ 上一笔结算完：IsVisible={AnyVisible(overlayField.GetValue(svc))}（淡出 131ms 后按设计该收）");
 
         /* 对照组：不开始新手势，淡出到点就该收 —— 证明这条定时器真的会 Hide。 */
         var control = new DispatcherTimer(DispatcherPriority.Send) { Interval = TimeSpan.FromMilliseconds(320) };
         control.Tick += (_, _) =>
         {
             control.Stop();
-            var after = (GestureOverlayWindow?)overlayField.GetValue(svc);
-            Log.AppendLine($"③ 对照（不接新手势）：320ms 后 IsVisible={after?.IsVisible}"
-                           + (after?.IsVisible == false ? " ← 淡出确实会 Hide" : " ← 淡出没生效，后面这条测不出东西"));
+            bool after = AnyVisible(overlayField.GetValue(svc));
+            Log.AppendLine($"③ 对照（不接新手势）：320ms 后 IsVisible={after}"
+                           + (!after ? " ← 淡出确实会 Hide" : " ← 淡出没生效，后面这条测不出东西"));
             RunRaceStep();
         };
         control.Start();
@@ -212,7 +243,7 @@ internal static class GestureOverlayDiag
                 begin.Stop();
                 beginVisual.Invoke(svc, null);         // 新手势起手：作废上一笔的收起排期
                 activeField?.SetValue(svc, true);      // 假装这一笔还在跟踪：让看门狗让路
-                var live = (GestureOverlayWindow?)overlayField.GetValue(svc);
+                var live = SurfaceOf(overlayField.GetValue(svc));
                 live?.Begin(Opts, "right");
                 live?.ShowPassive();
                 for (int i = 0; i <= 40; i++) live?.AddPoint(400 + i * 8, 700);
@@ -222,10 +253,10 @@ internal static class GestureOverlayDiag
                 {
                     check.Stop();
                     activeField?.SetValue(svc, false);
-                    var now = (GestureOverlayWindow?)overlayField.GetValue(svc);
+                    bool now = AnyVisible(overlayField.GetValue(svc));
                     long px = CountPixels(380, 660, 400, 80);
-                    Log.AppendLine($"③ 连划两下（新手势起手 320ms 后、看门狗已让路）：IsVisible={now?.IsVisible}，"
-                                   + $"{px} 像素 → " + (now?.IsVisible == true ? "没被吃掉" : "被上一笔的淡出 Hide 掉了"));
+                    Log.AppendLine($"③ 连划两下（新手势起手 320ms 后、看门狗已让路）：IsVisible={now}，"
+                                   + $"{px} 像素 → " + (now ? "没被吃掉" : "被上一笔的淡出 Hide 掉了"));
                     TestStaleSurface();
                 };
                 check.Start();

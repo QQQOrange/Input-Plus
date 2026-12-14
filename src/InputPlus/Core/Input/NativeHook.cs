@@ -203,7 +203,7 @@ internal static class NativeHook
                 }
                 _started = true;
                 Interlocked.Exchange(ref _refs, 1);   // 首启：记第一份引用
-                Array.Clear(LastMask);
+                Swallow.ResetPushed();
                 /* 显式把"按时间强拆修饰键"关掉：默认值必须是关的（Rust 侧也是 0）。
                  * 按时间猜"人手松了"必然误伤长按修饰键的操作（按住 Shift 拖鼠标选字、
                  * 按住 Alt 悬停菜单），2026-12-02 现场就是"一用鼠标选区就断"。 */
@@ -258,7 +258,7 @@ internal static class NativeHook
         try
         {
             iphook_swallow_clear();
-            Array.Clear(LastMask);
+            Swallow.ResetPushed();
             iphook_stop();
         }
         catch (Exception ex)
@@ -374,20 +374,25 @@ internal static class NativeHook
         }
         try
         {
-            for (int vk = 0; vk < 256; vk++)
+            /* 期望值先整体替换（不在表里的 vk 一律清零 —— 退层之后要恢复成"不吞"），
+             * 再只写差分。差分由 SwallowTable 算，是纯函数，自检逐格钉住。 */
+            Swallow.WantAll(vkMasks);
+            foreach (var (vk, mask) in Swallow.PendingWrites())
             {
-                int want = vkMasks.TryGetValue(vk, out int m) ? (m & 0xFFFF) : 0;
-                if (want == LastMask[vk]) continue;
-                SetMask(vk, want);
-                LastMask[vk] = want;
+                SetMask(vk, mask);
+                /* 写成功才记账：先记后写的话，写失败会留下"缓存说推了、原生没推"
+                 * 的脱节，而那种脱节正是本类要根治的东西。 */
+                Swallow.MarkPushed(vk, mask);
             }
+            Swallow.SetEnabled(enable);
             iphook_swallow_enabled(enable ? 1 : 0);
         }
         catch (Exception ex)
         {
             CoreLog.Swallow(ex, "下发吞键表");
-            /* 下发失败就 fail-open：宁可少吞一个键，也不能让键盘卡住。 */
-            try { iphook_swallow_clear(); Array.Clear(LastMask); } catch { /* 预期内 */ }
+            /* 下发失败就 fail-open：宁可少吞一个键，也不能让键盘卡住。
+             * 缓存一起清掉 —— 原生表已经空了，缓存不能还写着"已对齐"。 */
+            try { iphook_swallow_clear(); Swallow.ResetPushed(); } catch { /* 预期内 */ }
         }
     }
 
@@ -415,8 +420,22 @@ internal static class NativeHook
 
     private static bool _modsUnsupported;
 
-    /// <summary>上一次真正推下去的掩码（做差分用）。</summary>
-    private static readonly int[] LastMask = new int[256];
+    /// <summary>
+    /// 吞键表的唯一一份账（期望值 + 已推值 + 总闸）。
+    ///
+    /// 以前这里是裸的 `LastMask[256]`，只管"已推值"；期望值散在
+    /// `HotkeyEngine` 的字典里，两边没有对账（见 <see cref="SwallowTable"/> 的注释）。
+    /// </summary>
+    private static readonly SwallowTable Swallow = new();
+
+    /// <summary>诊断：吞键表里"期望与已推不一致"的 vk 个数（正常恒为 0）。</summary>
+    internal static int SwallowDrift => Swallow.DriftCount;
+
+    /// <summary>自检用：当前期望的掩码。</summary>
+    internal static int SwallowWantedMaskOf(int vk) => Swallow.WantedMaskOf(vk);
+
+    /// <summary>自检用：当前记着"已推下去"的掩码。</summary>
+    internal static int SwallowPushedMaskOf(int vk) => Swallow.PushedMaskOf(vk);
 
     /// <summary>
     /// 只开关总闸，不动表内容（层内切子层时用）。
@@ -427,6 +446,7 @@ internal static class NativeHook
         {
             return;
         }
+        Swallow.SetEnabled(enable);
         try { iphook_swallow_enabled(enable ? 1 : 0); }
         catch (Exception ex) { CoreLog.Swallow(ex, "切换吞键总闸"); }
     }
@@ -444,7 +464,7 @@ internal static class NativeHook
     /// 于是这颗空格漏到前台，展开后屏幕上就多一个空格。
     ///
     /// `iphook_swallow_set_mods` 只是一次原子写，代价可以忽略。
-    /// 差分表 <see cref="LastMask"/> 一起更新：全量推表时就不会把它当"已对齐"而漏写回来。
+    /// 差分表 <see cref="SwallowTable"/> 一起更新：全量推表时就不会把它当"已对齐"而漏写回来。
     ///
     /// 返回 false = 原生库没启动（或写失败）。调用方据此决定要不要留痕。
     /// </summary>
@@ -457,6 +477,10 @@ internal static class NativeHook
         if (SwallowMaskWriterForTest is { } spy)
         {
             if (vk is >= 0 and <= 255) spy(vk, want);
+            /* 探针也要记账：否则"预装吞空格"在自检里改完表，下一次全量推表会
+             * 以为它还没推过而重复写一遍 —— 断言数就对不上了。 */
+            Swallow.Want(vk, want);
+            Swallow.MarkPushed(vk, want);
             return true;
         }
 
@@ -464,7 +488,8 @@ internal static class NativeHook
         try
         {
             SetMask(vk, want);
-            LastMask[vk] = want;
+            Swallow.Want(vk, want);
+            Swallow.MarkPushed(vk, want);
             return true;
         }
         catch (Exception ex)

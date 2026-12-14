@@ -16,7 +16,15 @@ using InputPlus.UI.Theme;
 namespace InputPlus.UI.Windows;
 
 /// <summary>
-/// 手势轨迹覆盖层：铺满整个虚拟屏幕的一张透明画布。
+/// 手势轨迹覆盖层：铺满**一台显示器**的一张透明画布。
+///
+/// ★ TD-08（混合 DPI）：以前它铺满整个虚拟屏幕，靠 <c>GetSystemMetrics(SM_*VIRTUALSCREEN)</c>
+/// 算尺寸、靠一个 <c>_scale</c> 换算坐标 —— 而 <c>app.manifest</c> 声明的是
+/// PerMonitorV2，平台层面**不存在"一个窗口两个 DPI"**。笔记本 150% + 外接 100%
+/// 时窗口只拿到其中一台屏的缩放比，另一台屏上的轨迹粗细/圆角/光晕全按错误的比例画，
+/// 落点圆环与指针还有系统性像素偏移（用户："手势拖影和鼠标不是一条线"）。
+/// 现在由 <see cref="GestureOverlayHost"/> 每台显示器建一个窗口，
+/// 构造时把**这台屏的物理像素矩形与它自己的缩放比**传进来。
 ///
 /// 三条硬约束（少一条就会毁掉手感）：
 /// <list type="number">
@@ -40,21 +48,34 @@ namespace InputPlus.UI.Windows;
 /// 没勾→停 250ms 后 250ms CubicEaseIn 淡出），位置由 GestureLabelStyle.Position 决定
 /// （<c>A/T.cs:387-393</c>：y = area.Top + (area.Height - labelH) × (1 - pos)，水平居中）。
 /// </summary>
-public sealed partial class GestureOverlayWindow : Window
+public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
 {
     private const int GWL_EXSTYLE = -20;
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
     private const int WS_EX_NOACTIVATE = 0x08000000;
 
-    /* 虚拟屏幕矩形（物理像素）。和 SystemParameters 那组 DIP 值不是一回事，
-     * 见 SyncBounds 的注释。 */
-    private const int SM_XVIRTUALSCREEN = 76;
-    private const int SM_YVIRTUALSCREEN = 77;
-    private const int SM_CXVIRTUALSCREEN = 78;
-    private const int SM_CYVIRTUALSCREEN = 79;
+    /// <summary>
+    /// 这台显示器在虚拟屏里的矩形（**物理像素**，见 <see cref="GestureOverlayHost.ProbeMonitors"/>）。
+    ///
+    /// <c>Rect.Empty</c> = 「全桌面模式」：没有指定显示器时退化成修复之前的
+    /// 一张铺满虚拟屏幕的窗口。这条路径只给**诊断 / 渲染截图 / 自检**用
+    /// （它们要的是一个能当画布使的窗口，不参与真实手势绘制）。
+    /// </summary>
+    private readonly Rect _monitorBounds;
+    private readonly bool _oneMonitor;
 
-    private double _scale = 1;
+    /// <summary>
+    /// 这台显示器的缩放比。**0 = 不知道**，<see cref="Scale"/> 会现场问视觉树
+    /// （全桌面模式就是这样，与修复前一致）。
+    ///
+    /// 每台屏一个窗口之后这个值由构造方（host）按 <c>GetDpiForMonitor</c> 给定：
+    /// 窗口还没 Show 出来时 <c>GetDpiForWindow</c> / 视觉树给不出它所在那台屏的
+    /// 真实 DPI（会退回系统主屏的值），而坐标换算当场就要用 —— 所以必须以
+    /// 构造时传进来的值为准。
+    /// </summary>
+    private double _scale;
+
     private GestureOptions _opts = new();
     private string? _button;
     private bool _labelExecuted;
@@ -106,14 +127,53 @@ public sealed partial class GestureOverlayWindow : Window
     private const int BlankHideFallbackMs = 160;
 
 
-    public GestureOverlayWindow()
+    /// <summary>
+    /// 全桌面模式：一张铺满虚拟屏幕的窗口（**诊断 / 渲染截图 / 自检**用）。
+    ///
+    /// 生产路径不用这个构造 —— 真实手势走
+    /// <see cref="GestureOverlayWindow(Rect, double)"/>，每台显示器一个窗口。
+    /// 保留它是因为 <c>GestureOverlayDiag</c> / <c>RenderTools</c> / 若干自检
+    /// 需要"一个能当画布使的窗口"，它们不关心多屏分派。
+    /// 行为与 TD-08 之前**逐像素相同**：位置尺寸取 <see cref="SystemParameters"/>
+    /// 那组 DIP，缩放比现场问视觉树。
+    /// </summary>
+    public GestureOverlayWindow() : this(Rect.Empty, 0)
+    {
+    }
+
+    /// <summary>
+    /// 一台显示器一个窗口（生产路径）。
+    /// </summary>
+    /// <param name="monitorBounds">
+    /// 这台屏在虚拟屏里的矩形，**物理像素**（负坐标的副屏也照给）。
+    /// </param>
+    /// <param name="dpiScale">
+    /// 这台屏的缩放比（1.0 / 1.25 / 1.5 / 2.0…），来自 <c>GetDpiForMonitor</c>。
+    /// ≤ 0.1 表示没拿到 —— 那时 <see cref="Scale"/> 会退回问视觉树。
+    /// </param>
+    public GestureOverlayWindow(Rect monitorBounds, double dpiScale)
     {
         InitializeComponent();
+
+        _oneMonitor = monitorBounds.Width > 0.5 && monitorBounds.Height > 0.5;
+        _monitorBounds = _oneMonitor ? monitorBounds : Rect.Empty;
+        if (dpiScale > 0.1 && dpiScale <= 8) _scale = dpiScale;
+
         SourceInitialized += OnSourceInitialized;
-        Left = SystemParameters.VirtualScreenLeft;
-        Top = SystemParameters.VirtualScreenTop;
-        Width = SystemParameters.VirtualScreenWidth;
-        Height = SystemParameters.VirtualScreenHeight;
+        if (_oneMonitor)
+        {
+            /* 位置/尺寸当场按这台屏算好：坐标换算在这一拍之后就会被调用
+             * （AddPoint / ShowLabel），不能等 Show 出来的那一刻。 */
+            ApplyBounds(_monitorBounds, Scale);
+        }
+        else
+        {
+            Left = SystemParameters.VirtualScreenLeft;
+            Top = SystemParameters.VirtualScreenTop;
+            Width = SystemParameters.VirtualScreenWidth;
+            Height = SystemParameters.VirtualScreenHeight;
+        }
+
         /* 关窗时把还没跑完的"空帧后隐藏"作废：CompositionTarget.Rendering 是静态事件，
          * 漏一个订阅就等于把整个窗口（和它整屏的视觉树）钉在内存里。 */
         Closed += (_, _) =>
@@ -133,19 +193,32 @@ public sealed partial class GestureOverlayWindow : Window
         int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
         SetWindowLong(hwnd, GWL_EXSTYLE,
             ex | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
-        _scale = GetDpiForWindow(hwnd) / 96.0;
-        if (_scale <= 0.1) _scale = 1;
-        /* HWND 有了才知道真实 DPI：按它把窗口摆到整个虚拟屏幕上。 */
+
+        /* 只有"没拿到缩放比"时才现问：每台屏一个窗口之后，host 传进来的值来自
+         * GetDpiForMonitor（问的是**这块屏**），比窗口自己的 GetDpiForWindow 更可靠 ——
+         * 后者在窗口刚建、还没摆到目标屏上时会答成主屏的 DPI。 */
+        if (_scale <= 0.1)
+        {
+            _scale = GetDpiForWindow(hwnd) / 96.0;
+            if (_scale <= 0.1) _scale = 1;
+        }
+
+        /* HWND 有了才知道真实 DPI：按它把窗口摆到这台显示器上。 */
         SyncBounds();
     }
 
-    /* DPI 比例不能只靠 SourceInitialized 那次取：窗口没显示时
-     * GetDpiForWindow 可能返回 0，于是 _scale 落到 1，
-     * 200% 缩放下轨迹会画到两倍远的地方。每帧按当前视觉树再问一次最稳。 */
+    /// <summary>
+    /// 本次绘制用的缩放比。
+    ///
+    /// 优先用构造时给定的（这台屏的）值 —— 窗口没显示出来时视觉树还答不出
+    /// 它所在那台屏的 DPI。没给定值（全桌面模式）才现问视觉树，这与修复前
+    /// <c>VisualTreeHelper.GetDpi(this)</c> 那条路完全一致。
+    /// </summary>
     private double Scale
     {
         get
         {
+            if (_scale > 0.1) return _scale;
             try
             {
                 double s = VisualTreeHelper.GetDpi(this).DpiScaleX;
@@ -155,12 +228,21 @@ public sealed partial class GestureOverlayWindow : Window
         }
     }
 
-    /// <summary>物理像素 → 画布坐标（DIP，相对窗口左上角）。</summary>
+    /// <summary>物理像素 → 画布坐标（DIP，相对**这台屏**窗口的左上角）。</summary>
     private Point ToCanvas(double px, double py)
     {
-        /* 用窗口自己的 Left/Top 当归一化原点，而不是 SystemParameters 里那组
-         * 按主屏 DPI 折算的虚拟屏 DIP 值：多屏不同缩放时两者不等，轨迹会整体偏移。 */
         double scale = Scale;
+        if (_oneMonitor)
+        {
+            /* 每台屏一个窗口：归一化原点就是这台屏自己的左上角，算式收敛到
+             * GestureOverlayHost.LocalizePoint 这一个位置（自检钉的就是它）。
+             * 不能再用 SystemParameters 那组"按主屏 DPI 折算"的虚拟屏 DIP 值：
+             * 混合 DPI 下两者不等，轨迹会整体偏移。 */
+            var (x, y) = GestureOverlayHost.LocalizePoint(_monitorBounds, scale, px, py);
+            return new Point(x, y);
+        }
+
+        /* 全桌面模式：用窗口自己的 Left/Top 当归一化原点（与修复前一致）。 */
         return new(px / scale - Left, py / scale - Top);
     }
 
@@ -461,37 +543,48 @@ public sealed partial class GestureOverlayWindow : Window
     }
 
     /// <summary>
-    /// 覆盖层铺满整个虚拟屏幕，但尺寸只在建窗时取过一次。换分辨率、插拔显示器、
-    /// 远程桌面改尺寸之后窗口还是旧大小 —— 画到外面去的轨迹会被裁掉。
-    /// 每一笔起手对一次，代价只是四次比较。
+    /// 把窗口摆到它该在的位置上。
     ///
-    /// 尺寸按**物理像素**的虚拟屏算再除以窗口 DPI，不直接用 SystemParameters 的
-    /// 那组 DIP：混合 DPI（主屏 100% + 副屏 200%）下它是按主屏折算的，拿它当
-    /// 窗口的 DIP 尺寸会让窗口只覆盖到副屏的一半，副屏上的轨迹被裁掉。
+    /// **每台屏一个窗口**之后这里不再查系统值：矩形与缩放比在构造时就定下来了，
+    /// 显示器拓扑 / 分辨率 / 缩放变了由 <see cref="GestureOverlayHost"/> 重建窗口
+    /// （见它的 <c>Rebuild</c>）—— 修复前那种"一个窗口铺满整个虚拟屏、每笔起手
+    /// 现查一次 <c>SM_*VIRTUALSCREEN</c>"本身就是 TD-08 的病根，删掉它才不会
+    /// 有人再把它接回来。
+    ///
+    /// 留这个方法是因为 <see cref="Begin"/> 每笔起手都会调一次（幂等、只比四个数），
+    /// 顺手把窗口位置夹回正轨 —— 窗口被别的程序挪动过（任务栏自愈、
+    /// 显示器热插拔留下的残影）时能自己回来。
     /// </summary>
     private void SyncBounds()
     {
-        double scale = Scale;
-        double left = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        double top = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        double width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        double height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-
-        if (width < 1 || height < 1)
+        if (_oneMonitor)
         {
-            /* 拿不到物理尺寸（极少见）：退回 SYSTEM 那组 DIP，至少能画在主屏上。 */
-            left = SystemParameters.VirtualScreenLeft;
-            top = SystemParameters.VirtualScreenTop;
-            width = SystemParameters.VirtualScreenWidth;
-            height = SystemParameters.VirtualScreenHeight;
-            scale = 1.0;
+            ApplyBounds(_monitorBounds, Scale);
+            return;
         }
 
-        left /= scale;
-        top /= scale;
-        width /= scale;
-        height /= scale;
+        /* 全桌面模式（诊断/截图/自检）：用 SystemParameters 那组 DIP，不做缩放换算。
+         * 单显示器下这与修复前"虚拟屏物理尺寸 ÷ 窗口 DPI"是同一个数；
+         * 多显示器下这条路径本来就不准 —— 它只是给"不参与真实手势绘制"的
+         * 那几个调用方一个能用的画布，真手势走的是每台屏一个窗口。 */
+        double left = SystemParameters.VirtualScreenLeft;
+        double top = SystemParameters.VirtualScreenTop;
+        double width = SystemParameters.VirtualScreenWidth;
+        double height = SystemParameters.VirtualScreenHeight;
+        SetBounds(left, top, width, height);
+    }
 
+    /// <summary>按**物理像素**矩形 + 这台屏的缩放比摆窗口（DIP = 物理 ÷ 缩放）。</summary>
+    private void ApplyBounds(Rect boundsPx, double scale)
+    {
+        double s = scale > 0.1 ? scale : 1.0;
+        SetBounds(boundsPx.Left / s, boundsPx.Top / s, boundsPx.Width / s, boundsPx.Height / s);
+    }
+
+    /// <summary>四个比较加四个赋值：值没变就不动（避免无谓的重排 / 重定位）。</summary>
+    private void SetBounds(double left, double top, double width, double height)
+    {
+        if (width < 1 || height < 1) return;
         if (Math.Abs(Left - left) > 0.5) Left = left;
         if (Math.Abs(Top - top) > 0.5) Top = top;
         if (Math.Abs(Width - width) > 0.5) Width = width;
@@ -851,7 +944,10 @@ public sealed partial class GestureOverlayWindow : Window
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
-    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    /* ★ TD-08：`GetSystemMetrics` 的 P/Invoke 与 SM_*VIRTUALSCREEN 四个常量已删 ——
+     * 那是"一个窗口铺满虚拟屏幕 + 一个缩放比"的入口，每台屏一个窗口之后
+     * 不再需要（显示器矩形的来源是 GestureOverlayHost.ProbeMonitors）。
+     * 别再加回来：多屏不同缩放时它答不对任何一台屏的 DIP 尺寸。 */
     [DllImport("user32.dll")] private static extern bool SetWindowPos(
         IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
 }

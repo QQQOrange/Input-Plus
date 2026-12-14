@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using InputPlus.Core.Input;
 
 namespace InputPlus;
@@ -326,5 +327,153 @@ public static partial class SelfTest
             && !KeyboardHook.BitsDown(0x40, VkRWin));
         Check("修饰键位：非修饰键一律不认",
             KeyboardHook.ModMaskOf(0x41) == 0 && !KeyboardHook.BitsDown(0xFF, 0x41));
+    }
+
+    /// <summary>
+    /// 吞键表对账（TD-12）。
+    ///
+    /// ## 这一组为什么必须存在
+    ///
+    /// 同一张「哪些键要吞」的表现在有三份副本：
+    ///   ① <see cref="SwallowTable"/> 里的**期望值**（HotkeyEngine 按层/绑定算出来）；
+    ///   ② <see cref="SwallowTable"/> 里的**已推值**（上一次真写进原生库的差分缓存）；
+    ///   ③ iphook `SWALLOW_MODS[64]` 里真正生效的那一份。
+    ///
+    /// ② 与 ③ 一旦脱节，故障形态极其隐蔽：下一次全量推表会把那个 vk 当成
+    /// 「已经对齐」而**跳过**，于是某个键永远不再被吞 —— 而界面、日志、自检全绿。
+    /// 用户那侧的描述只有一句「层里这个键有时候能用有时候不能用」。
+    ///
+    /// 所以这里钉住四个入口，任何一个被改回去都会立刻红：
+    ///   · 第一次推 N 条、第二次推 0 条（差分真的在算）；
+    ///   · 退层时上一层的键必须写回**掩码 0**（不是不写 —— 不写就是「退层了键还没了」）；
+    ///   · <see cref="SwallowTable.ResetPushed"/> 之后 256 个全要重写（这是原生
+    ///     `iphook_swallow_clear` 之后唯一正确的状态）；
+    ///   · 写失败绝不能先记账（先记后写 = 缓存说推了、原生没推）。
+    ///
+    /// 最后两条是**接线**断言：<see cref="NativeHook.SetSwallowMaskNow"/> 走真实入口，
+    /// 证明它真的同时更新了期望值与已推值，而不是只改了一半。
+    /// </summary>
+    private static void TestSwallowTable()
+    {
+        const int VkA = 0x41;   // 层里绑了 A
+        const int VkB = 0x42;   // 层里绑了 B
+        const int VkC = 0x43;   // 层里没绑
+
+        /* ── 1. 新表：0 条待写、总闸关 ── */
+        var t = new SwallowTable();
+        Check("吞键表：新表 0 条待写", t.PendingWrites().Count == 0);
+        Check("吞键表：新表总闸是关的", !t.Enabled);
+        Check("吞键表：新表漂移为 0", t.DriftCount == 0);
+
+        /* ── 2. 首次填表：只为真正想要的 vk 记账 ── */
+        var layer = new Dictionary<int, int> { [VkA] = 0xFFFF, [VkB] = 0x0002 };
+        t.WantAll(layer);
+        var pending = t.PendingWrites();
+        Check("吞键表：第一次推表要写 2 条", pending.Count == 2);
+        /* 升序是契约的一部分：调用方边写边 MarkPushed，顺序错了不会崩，
+         * 但"第一条是哪个"就没法断言了，而且日志里的人肉比对会变得没意义。 */
+        Check("吞键表：待写按 vk 升序", pending.Count == 2 && pending[0].Vk == VkA && pending[1].Vk == VkB);
+        Check("吞键表：待写带上期望掩码",
+            pending.Count == 2 && pending[0].Mask == 0xFFFF && pending[1].Mask == 0x0002);
+
+        /* ── 3. 写完记账 → 再推 0 条（差分生效，不是每次全量重写） ── */
+        foreach (var (vk, mask) in t.PendingWrites()) t.MarkPushed(vk, mask);
+        Check("吞键表：写完再推是 0 条", t.PendingWrites().Count == 0);
+        Check("吞键表：对账之后漂移为 0", t.DriftCount == 0);
+        Check("吞键表：期望值留在表里（供诊断）",
+            t.WantedMaskOf(VkA) == 0xFFFF && t.WantedMaskOf(VkB) == 0x0002);
+
+        /* ── 4. 同一个层再推一次：还是 0 条（差分不是"每次都写"） ── */
+        t.WantAll(layer);
+        Check("吞键表：同一张表重复推是 0 条", t.PendingWrites().Count == 0);
+
+        /* ── 5. 退层：上一层的键必须写回掩码 0 ── */
+        /* 这条是「退出层了快捷键还没了」的直接护栏：只清期望值、不清原生表，
+         * 原生那边会一直吞着 A。所以 A 必须出现在待写里，且掩码是 0。 */
+        t.WantAll(new Dictionary<int, int> { [VkB] = 0x0002 });
+        var retreat = t.PendingWrites();
+        Check("吞键表：退层要写回 1 条（把 A 恢复成不吞）", retreat.Count == 1);
+        Check("吞键表：退层写回的掩码是 0", retreat.Count == 1 && retreat[0].Vk == VkA && retreat[0].Mask == 0);
+        Check("吞键表：退层后 B 不受影响", t.WantedMaskOf(VkB) == 0x0002);
+
+        /* ── 6. 空表 / null：全部清零 ── */
+        t.WantAll(null);
+        Check("吞键表：null 表等于全不吞", t.WantedMaskOf(VkA) == 0 && t.WantedMaskOf(VkB) == 0);
+
+        /* ── 7. 掩码截断 ── */
+        /* 原生侧是 `uint mask`，但我们只认低 16 位（Ctrl/Shift/Alt/Win 各一位，
+         * 见 iphook `SWALLOW_MODS`）。高位若漏下去，iphook 会把它当未知位忽略，
+         * 缓存却记着"0x1FFFF 已推" —— 又是一次脱节。 */
+        t.Want(VkC, 0x1FFFF);
+        Check("吞键表：掩码高位被截断到 16 位", t.WantedMaskOf(VkC) == 0xFFFF);
+        t.MarkPushed(VkC, 0x1FFFF);
+        Check("吞键表：已推值同样截断", t.PushedMaskOf(VkC) == 0xFFFF);
+
+        /* ── 8. vk 越界不抛 ── */
+        int before = t.PendingWrites().Count;
+        t.Want(-1, 0xFFFF);
+        t.Want(256, 0xFFFF);
+        t.Want(int.MinValue, 0xFFFF);
+        t.MarkPushed(300, 0xFFFF);
+        Check("吞键表：越界 vk 不抛也不记账", t.PendingWrites().Count == before);
+        Check("吞键表：越界 vk 读出来是 0", t.WantedMaskOf(-1) == 0 && t.PushedMaskOf(256) == 0);
+
+        /* ── 9. ResetPushed：认账全丢，下次全量重写 ── */
+        /* 这是本类存在的**核心理由**。原生 `iphook_swallow_clear()` 之后原生表是空的，
+         * 缓存若还留着"已对齐"，全量推表会一条都不写 —— 界面显示层已生效，实际一个键都不吞。
+         * 所以这里必须断言"清完之后待写条数 = 期望值非零的 vk 个数"，而不是"0 条"。 */
+        var full = new Dictionary<int, int> { [VkA] = 0xFFFF, [VkB] = 0x0001, [VkC] = 0x0004 };
+        t.WantAll(full);
+        foreach (var (vk, mask) in t.PendingWrites()) t.MarkPushed(vk, mask);
+        t.SetEnabled(true);
+        Check("吞键表：清账前 0 条待写", t.PendingWrites().Count == 0);
+        t.ResetPushed();
+        Check("吞键表：ResetPushed 连总闸一起关", !t.Enabled);
+        Check("吞键表：ResetPushed 之后 3 个 vk 全要重写", t.PendingWrites().Count == 3);
+        Check("吞键表：ResetPushed 不动期望值", t.WantedMaskOf(VkA) == 0xFFFF);
+        Check("吞键表：ResetPushed 之后漂移数就是待写数", t.DriftCount == 3);
+
+        /* 重写完 → 漂移归零（证明 MarkPushed 是真能消账的） */
+        foreach (var (vk, mask) in t.PendingWrites()) t.MarkPushed(vk, mask);
+        Check("吞键表：重写之后漂移归零", t.DriftCount == 0);
+
+        /* ── 10. 只记账不写 = 漂移（诊断口径） ── */
+        t.Want(VkA, 0x0002);
+        Check("吞键表：期望改了但没写，漂移记 1", t.DriftCount == 1);
+        t.MarkPushed(VkA, 0x0002);
+        Check("吞键表：补写之后漂移归零", t.DriftCount == 0);
+
+        /* ── 11. 接线：SetSwallowMaskNow 必须同时改期望值与已推值 ── */
+        /* 走到真实入口（探针分支），断言的是"预装吞空格 / arm / disarm 这几条
+         * 直写路径有没有把账记全"。只改一半的话，下一次全量推表会重复写一遍
+         * （无害但日志对不上），或者更糟：以为对齐了而漏写。 */
+        var seen = new List<(int Vk, int Mask)>();
+        Action<int, int> spy = (vk, mask) => seen.Add((vk, mask));
+        NativeHook.SwallowMaskWriterForTest = spy;
+        try
+        {
+            const int VkSpace = 0x20;
+            bool ok = NativeHook.SetSwallowMaskNow(VkSpace, 0xFFFF);
+            Check("吞键表接线：直写返回成功", ok);
+            Check("吞键表接线：直写真的落到了探针",
+                seen.Count == 1 && seen[0].Vk == VkSpace && seen[0].Mask == 0xFFFF);
+            Check("吞键表接线：直写同时更新了期望值",
+                NativeHook.SwallowWantedMaskOf(VkSpace) == 0xFFFF);
+            Check("吞键表接线：直写同时更新了已推值",
+                NativeHook.SwallowPushedMaskOf(VkSpace) == 0xFFFF);
+
+            /* 关掉（写 0）也要记账 —— 否则下次推表会把"已经关过了"再写一遍，
+             * 更麻烦的是 disarm 之后的那次全量推表会以为它还开着。 */
+            seen.Clear();
+            _ = NativeHook.SetSwallowMaskNow(VkSpace, 0);
+            Check("吞键表接线：写 0 同样落到探针并记两笔",
+                seen.Count == 1 && seen[0].Mask == 0
+                && NativeHook.SwallowWantedMaskOf(VkSpace) == 0
+                && NativeHook.SwallowPushedMaskOf(VkSpace) == 0);
+        }
+        finally
+        {
+            NativeHook.SwallowMaskWriterForTest = null;
+        }
     }
 }

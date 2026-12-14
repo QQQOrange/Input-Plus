@@ -117,6 +117,55 @@ internal static class QbarIndexWatcher
         return (int)Math.Min(ms, BackoffCapMs);
     }
 
+    /// <summary>
+    /// 一条 <c>ReadDirectoryChangesW</c> 记录该怎么落进批次。纯函数，自检逐格钉住。
+    ///
+    /// 字段含义：
+    ///   · <c>Upsert</c> —— 这条路径要（重新）写进索引（它现在存在）；
+    ///   · <c>DeleteExact</c> —— 这条路径**自己**那条记录要删掉；
+    ///   · <c>DeletePrefix</c> —— 这条路径**底下所有条目**要删掉；
+    ///   · <c>ExpandChildren</c> —— 还在盘上、可以枚举子树来补齐（只有"新增/改名的新名"能这么做）。
+    ///
+    /// ★ TD-10：`RENAMED_OLD_NAME` / `REMOVED` 两档改成"精确删 + 前缀删"，**不再**枚举子树。
+    /// 旧代码在旧路径上调 `ExpandChildren` 想补齐旧子树 —— 而那条路径在记录到手时**已经不存在了**
+    /// （改名/删除已经发生），`Directory.Exists` 恒为假，于是恒返回空：目录那条记录被删掉，
+    /// 底下所有文件的记录留在索引里、路径还是旧的。用户搜得到、点开是"文件不存在"。
+    ///
+    /// 为什么 `REMOVED` 也一律按"可能是个目录"处理：这一档里拿不到 isDir
+    /// （事件到手时路径已经没了，`GetFileAttributes` 也问不出来），而无条件多发一次前缀删除的
+    /// 代价只是**一次空区间查询**（词条字典上 seek 一下，微秒级）；反过来的代价是
+    /// "删掉一个非空目录之后整棵子树留在索引里"，也就是这条缺陷本身。
+    /// 局限写在这里，不藏起来：
+    ///   · 删掉/改名一个普通**文件**时，我们也会发一条 `d:\dir\file.txt\` 的前缀删除 ——
+    ///     它只会命中"有人在这个文件名下建了目录"这种极端交错，那时那个目录里的文件
+    ///     本来也该由它自己的 ADDED 记录补回来；
+    ///   · 目录**自己**那条记录不在前缀区间里（它不带尾部分隔符），所以两条必须成对发。
+    /// </summary>
+    internal static (bool Upsert, bool DeleteExact, bool DeletePrefix, bool ExpandChildren) Plan(int action)
+    {
+        switch (action)
+        {
+            case FileActionAdded:
+            case FileActionModified:
+            case FileActionRenamedNewName:
+                return (true, false, false, true);
+            case FileActionRemoved:
+            case FileActionRenamedOldName:
+                return (false, true, true, false);
+            default:
+                /* 没见过的动作码（内核将来加档 / 缓冲区错位）：什么都不做，
+                 * 比"猜一个处置"安全 —— 猜错就是静默删掉或静默写脏。 */
+                return (false, false, false, false);
+        }
+    }
+
+    /// <summary>FILE_ACTION_* 的数值（缓冲区里读出来的就是这几格，故意不引枚举）。</summary>
+    internal const int FileActionAdded = 1;
+    internal const int FileActionRemoved = 2;
+    internal const int FileActionModified = 3;
+    internal const int FileActionRenamedOldName = 4;
+    internal const int FileActionRenamedNewName = 5;
+
     private static readonly List<Watcher> Watchers = new();
     private static readonly object Gate = new();
     private static volatile string _status = "未启动";
@@ -205,6 +254,16 @@ internal static class QbarIndexWatcher
         private readonly ManualResetEventSlim _stop = new(false);
         private readonly List<string> _upsert = new();
         private readonly List<string> _deleted = new();
+
+        /// <summary>
+        /// 要按**目录前缀**删整棵子树的路径（TD-10）。
+        ///
+        /// 为什么单开一个列表：它与 <see cref="_deleted"/> 是两个不同的删除动作
+        /// （精确一条 vs 一整棵），混在一起下游每次都得判"这一项是路径还是前缀"，
+        /// 判错的代价是"删不掉子树"或"误删一整棵树"。判据在 <see cref="Plan"/>（纯函数）。
+        /// </summary>
+        private readonly List<string> _deletedPrefixes = new();
+
         private DateTime _lastFlush = DateTime.UtcNow;
         private volatile bool _polling;
 
@@ -420,7 +479,7 @@ internal static class QbarIndexWatcher
 
                     Parse(buffer, bytes);
                     if (DateTime.UtcNow - _lastFlush >= TimeSpan.FromMilliseconds(DebounceMs)
-                        || _upsert.Count + _deleted.Count >= MaxBatch)
+                        || _upsert.Count + _deleted.Count + _deletedPrefixes.Count >= MaxBatch)
                         Flush();
                 }
             }
@@ -458,21 +517,23 @@ internal static class QbarIndexWatcher
                  * "写索引"本身会立刻变成"要写索引"，每 2 秒一轮，CPU 永久打满
                  * （实测主进程常驻 ~1.8 个核）。 */
                 if (!QbarRoots.IsOwnData(full))
-                switch (action)
                 {
-                    case 2: // FILE_ACTION_REMOVED
-                        _deleted.Add(full);
-                        break;
-                    case 4: // FILE_ACTION_RENAMED_OLD_NAME
-                        _deleted.Add(full);
-                        _deleted.AddRange(ExpandChildren(full));
-                        break;
-                    case 1: // ADDED
-                    case 3: // MODIFIED
-                    case 5: // RENAMED_NEW_NAME
+                    (bool upsert, bool deleteExact, bool deletePrefix, bool expandChildren) = Plan(action);
+
+                    /* ★ TD-10：`REMOVED` / `RENAMED_OLD_NAME` 走"精确删 + 前缀删"。
+                     * 前缀删不需要盘上还能枚举 —— 它删的是索引里以这个目录为前缀的词条
+                     * （见 QbarIndex.DeletePrefix）。旧代码在这里 ExpandChildren，
+                     * 而那时旧路径已经不存在了，枚举恒为空。 */
+                    if (deleteExact) _deleted.Add(full);
+                    if (deletePrefix) _deletedPrefixes.Add(full);
+
+                    if (upsert)
+                    {
                         _upsert.Add(full);
-                        _upsert.AddRange(ExpandChildren(full));
-                        break;
+                        /* 只有这条路可以枚举：ADDED / RENAMED_NEW_NAME 时路径真的存在
+                         * （整棵目录被搬进来/改名成它时，里面的文件一条都不会单独报）。 */
+                        if (expandChildren) _upsert.AddRange(ExpandChildren(full));
+                    }
                 }
                 if (next == 0) break;
                 offset += next;
@@ -481,7 +542,12 @@ internal static class QbarIndexWatcher
 
         /// <summary>
         /// 目录被整棵搬进来/改名时，只有一条目录记录，里面的文件一条都不会报；
-        /// 所以见到目录变更就把它的子树补齐（有上限，超了交给整根重扫）。
+        /// 所以见到**还在盘上**的目录变更就把它的子树补齐（有上限，超了交给整根重扫）。
+        ///
+        /// ★ TD-10：只对"路径真的还在"的那几档调用（ADDED / MODIFIED / RENAMED_NEW_NAME）。
+        /// 删除与改名的旧名**不能**走这里：那时路径已经不存在，`Directory.Exists` 恒为假、
+        /// 这个方法恒返回空列表 —— 旧代码就是这么让整棵旧子树留在索引里的。
+        /// 旧子树改用 `_deletedPrefixes`（前缀删除，不需要磁盘上还能枚举）。
         /// </summary>
         private List<string> ExpandChildren(string path)
         {
@@ -509,7 +575,7 @@ internal static class QbarIndexWatcher
 
         private void Flush()
         {
-            if (_upsert.Count == 0 && _deleted.Count == 0)
+            if (_upsert.Count == 0 && _deleted.Count == 0 && _deletedPrefixes.Count == 0)
             {
                 _lastFlush = DateTime.UtcNow;
                 return;
@@ -524,11 +590,58 @@ internal static class QbarIndexWatcher
              * 文件已经不在了，把它加进索引是错的（下一次查询会给出一条不存在的路径）。 */
             var upsertSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var deletedSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var deleted = new List<string>(deletedSeen.Count);
+            var deleted = new List<string>(_deleted.Count);
             foreach (string path in _deleted)
             {
                 if (string.IsNullOrEmpty(path)) continue;
                 if (deletedSeen.Add(path)) deleted.Add(path);
+            }
+
+            /* ★ TD-10：前缀先去重、**收敛**，再拿它把 `_upsert` 里落在旧子树下的条目剔掉。
+             *
+             * 剔掉不是为了"正确"，是为了不做无用功：下游 `OnWatcherBatch` 本来就把
+             * Upserted 排在 Deleted/DeletedPrefixes 之前，而 tantivy 的删除只吃它之前的 add ——
+             * 所以那些条目加了也会被同一批的删除吃掉。这里剔掉只是省一次白写。
+             *
+             * 局限（诚实写在代码里，不靠注释掩盖）：如果同一批里"删掉一个目录又立刻重建它、
+             * 里面还塞了文件"，那些文件会被这一刀剔掉（删优先是既有语义），要等下一次
+             * 校准 / 重扫才回来。1.5 秒窗口内"删了又建同名目录"在真实机器上极少见，
+             * 而另一种选择（增优先）会让"改名之后旧文件还搜得到"复活 —— 那是这条缺陷本身。 */
+            var rawPrefixes = new List<string>(_deletedPrefixes.Count);
+            var keys = new List<string>(_deletedPrefixes.Count);
+            var keySeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string dir in _deletedPrefixes)
+            {
+                if (string.IsNullOrEmpty(dir)) continue;
+                /* 归一化必须在这里做一次：下面要按"是不是在这棵子树下面"判重合，
+                 * 拿没归一化的原文是判不对的（大小写、尾部反斜杠都不一样）。
+                 * 下游 QbarIndex 还会再归一化一次 —— 它不只 watcher 一个调用方。 */
+                string? key = QbarIndex.NormalizePrefix(dir);
+                if (key == null) continue;
+                if (!keySeen.Add(key)) continue;            // 同一条前缀在一批里出现多次
+                rawPrefixes.Add(dir);
+                keys.Add(key);
+            }
+
+            /* 收敛：按长度从短到长，只留**最上层**那些前缀。
+             *
+             * 为什么必须做（不只是优化）：删一棵大树（`rm -rf node_modules`）时内核会给
+             * **每一个**被删条目各报一条 REMOVED，三万条文件就带三万条"不可能有子树"的前缀。
+             * 每条前缀在 Rust 侧是一次删除操作，而每条删除在 commit 时都要对每个段求值一次
+             * （vendored tantivy `index_writer.rs:95-122` 的 `advance_deletes`），
+             * 那是三万 × 段数 次词条字典 seek —— 而这一整批的正确性只需要那几个上层目录。
+             * 丢掉的全是冗余：被丢的每一条要么已被上层前缀覆盖，要么它自己的那条记录
+             * 在 `_deleted`（精确删除）里，本来就会被处理。 */
+            var order = new List<int>(keys.Count);
+            for (int i = 0; i < keys.Count; i++) order.Add(i);
+            order.Sort((a, b) => keys[a].Length.CompareTo(keys[b].Length));
+            var prefixes = new List<string>(keys.Count);
+            var keptKeys = new List<string>(keys.Count);
+            foreach (int i in order)
+            {
+                if (UnderAnyPrefix(keys[i], keptKeys)) continue;
+                keptKeys.Add(keys[i]);
+                prefixes.Add(rawPrefixes[i]);
             }
 
             var upserted = new List<string>(_upsert.Count);
@@ -536,20 +649,31 @@ internal static class QbarIndexWatcher
             {
                 if (string.IsNullOrEmpty(path)) continue;
                 if (deletedSeen.Contains(path)) continue;   // 同一批里既增又删 → 删优先
+                if (UnderAnyPrefix(path, keptKeys)) continue;   // 落在被删的旧子树里 → 删优先
                 if (upsertSeen.Add(path)) upserted.Add(path);
             }
 
             _upsert.Clear();
             _deleted.Clear();
+            _deletedPrefixes.Clear();
             _lastFlush = DateTime.UtcNow;
 
-            if (upserted.Count == 0 && deleted.Count == 0) return;
+            if (upserted.Count == 0 && deleted.Count == 0 && prefixes.Count == 0) return;
 
             var batch = new WatcherBatch();
             batch.Upserted.AddRange(upserted);
             batch.Deleted.AddRange(deleted);
+            batch.DeletedPrefixes.AddRange(prefixes);
             try { _onBatch(batch); }
             catch (Exception ex) { CoreLog.Swallow(ex, "处理目录变更批次"); }
+        }
+
+        /// <summary>这条路径是否落在被删的某一棵旧子树里（判据本身在 <see cref="QbarIndex.IsUnderPrefix"/>）。</summary>
+        private static bool UnderAnyPrefix(string path, List<string> prefixes)
+        {
+            for (int i = 0; i < prefixes.Count; i++)
+                if (QbarIndex.IsUnderPrefix(path, prefixes[i])) return true;
+            return false;
         }
 
         // ── 退化路径：30 秒 mtime / 条数对比 ──

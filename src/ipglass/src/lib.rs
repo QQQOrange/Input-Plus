@@ -469,6 +469,357 @@ impl Target {
     }
 }
 
+/// 一次抓帧尝试的结果。
+///
+/// ★ TD-09：以前 `capture()` 只有 `bool`，于是"**这一拍没有新画面**"（正常，桌面静止）
+/// 和"**抓不到桌面**"（异常：锁屏 / 远程桌面接管 / 别的进程占着输出）**完全分不出来**。
+/// 两者都返回 `false`，上层于是既不报失败也不合成，最后 `ipglass_render` 回 `0`（成功）——
+/// 这就是托管侧那条"连续 30 帧失败就退回默认材质"的兜底永远数不到失败的原因。
+/// 拆成三种结果之后，"异常"才能变成负数返回码，兜底才真的会触发。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureOutcome {
+    /// 拿到新画面（`CopyResource` 已完成，模糊链该跑了）。
+    Frame,
+    /// 这一拍桌面没有变化（指针移动也会走到这里）。正常，不该算失败。
+    Idle,
+    /// 抓不到桌面：设备/复制会话层面的硬失败。**必须**让上层知道。
+    Failed,
+}
+
+// ---------- D3D11 设备上下文（可重建，TD-09） ----------
+
+/// 建（或重建）设备上下文时，**哪一步**失败了。
+///
+/// 存在的意义只有一个：让"设备没了"这件事能一路进到 `ipglass_last_error` 与
+/// `--glass-diag` 的输出里。以前设备创建失败只 `eprintln!`（本进程是 WinExe，
+/// stderr 没人看得到），托管侧能观察到的只有"玻璃层是空的"。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DeviceError {
+    /// 失败所在的阶段（纯粹给日志读的）。
+    stage: &'static str,
+    /// 原始 HRESULT；0 = 这一步不是 HRESULT 型失败（例如着色器编译不过）。
+    hr: u32,
+}
+
+impl DeviceError {
+    /// 没有 HRESULT 的失败（着色器编译 / 返回值缺失）。
+    fn stage(stage: &'static str) -> Self {
+        Self { stage, hr: 0 }
+    }
+
+    /// `windows` crate 的 `Error` → 本类型。
+    fn from_win(stage: &'static str, e: &windows::core::Error) -> Self {
+        Self { stage, hr: e.code().0 as u32 }
+    }
+
+    fn message(&self) -> String {
+        if self.hr == 0 {
+            format!("{} 失败", self.stage)
+        } else {
+            format!("{} 失败（HRESULT 0x{:08X}）", self.stage, self.hr)
+        }
+    }
+}
+
+/// 这个 HRESULT 是不是"设备已经废了，除了重建没别的办法"。
+///
+/// 任务点名的是 `DXGI_ERROR_DEVICE_REMOVED`(0x887A0005) 与
+/// `DXGI_ERROR_DEVICE_RESET`(0x887A0007)；这里把 `DXGI_ERROR_DEVICE_HUNG`(0x887A0006)
+/// 和 `DXGI_ERROR_DRIVER_INTERNAL_ERROR`(0x887A0020) 也算进来 ——
+/// 它们的语义同样是"这个 `ID3D11Device` 不可再用"。
+/// 现场（驱动升级、休眠唤醒、TDR、切独显/集显、远程桌面接管）报的并不总是同一个码，
+/// 只认前两个会漏掉一部分，而漏掉的后果正是本缺陷：**永久没有背景、日志一片安静**。
+fn is_device_lost(code: u32) -> bool {
+    // `DXGI_ERROR_*` 在 windows crate 里是 `WIN32_ERROR`（`.0` 是 `i32`，值是负数），
+    // 而我们从 `Error::code().0` 拿到的是同一串位的 `u32`，所以统一 `as u32` 比较。
+    code == DXGI_ERROR_DEVICE_REMOVED.0 as u32
+        || code == DXGI_ERROR_DEVICE_RESET.0 as u32
+        || code == DXGI_ERROR_DEVICE_HUNG.0 as u32
+        || code == DXGI_ERROR_DRIVER_INTERNAL_ERROR.0 as u32
+}
+
+/// 一代 D3D11 设备 + 挂在它上面的**全部**资源。
+///
+/// ★ 为什么要把这一大块从 `Glass` 里拆出来（TD-09）：
+/// `D3D11CreateDevice` 全文件只有一处，`dev` 之后再也不重新赋值。设备被系统回收
+/// （驱动升级 / 休眠唤醒 / TDR / 切独显集显 / 远程桌面接管）之后，每一次合成都失败，
+/// 面板就**永久**没有背景 —— 薄/常规/厚三档看起来一模一样，重开程序才好。
+/// 拆出来之后 `rebuild()` 能把整代资源一次性换掉，而 `Glass` 里与设备无关的东西
+/// （窗口坐标、材质参数、回读缓冲、诊断信息）原样留着。
+///
+/// ★ 字段顺序 = 释放顺序（见 `Drop`）：资源 → `ctx` → `dev`。
+struct DeviceCtx {
+    /* ── 挂在设备上的资源（先放） ── */
+    desktop: Target,               // 抓到的整屏（源）
+    down: Vec<Target>,             // 降采样链
+    up: Vec<Target>,               // 升采样链
+    blurred: Target,               // 模糊结果（重糊那一档，对应参考的 heavy_）
+    soft: Target,                  // 轻糊那一档（对应参考的 soft_）：原图采一次 8 邻域
+    final_tex: Target,             // 合成结果（窗口大小）
+    staging: Option<ID3D11Texture2D>,
+    dupl: Option<IDXGIOutputDuplication>,
+    vs_full: Option<ID3D11VertexShader>,
+    ps_down: Option<ID3D11PixelShader>,
+    ps_up: Option<ID3D11PixelShader>,
+    ps_compose: Option<ID3D11PixelShader>,
+    cb: Option<ID3D11Buffer>,
+    /// 模糊强度（spread）用的小常量缓冲，down/up 两个着色器都读它。
+    cb_blur: Option<ID3D11Buffer>,
+    sampler: Option<ID3D11SamplerState>,
+    raster: Option<ID3D11RasterizerState>,
+    blend_none: Option<ID3D11BlendState>,
+    depth_off: Option<ID3D11DepthStencilState>,
+    /// 复制会话所在输出的桌面矩形（`compose` 算 uv 要用）。
+    output_rect: RECT,
+    /// 桌面复制源的格式（L2）。`desktop` 按它建，取帧时发现变化就重建。
+    desktop_fmt: DXGI_FORMAT,
+    /// 设备代次：每 `create` / `rebuild` 各 +1（`ipglass_device_generation` 导出它）。
+    generation: u32,
+
+    /* ── 上下文与设备（**最后**放：`Drop` 之后字段按声明顺序析构，ctx 必须早于 dev） ── */
+    ctx: ID3D11DeviceContext,
+    dev: ID3D11Device,
+}
+
+impl DeviceCtx {
+    /// 建一代新的设备 + 上下文 + 着色器 + 固定管线状态。
+    ///
+    /// `generation` 由调用方给：初次创建传 1，`rebuild()` 传上一代 +1。
+    /// 返回 `Err` 时**没有**任何东西被创建出来（调用方手里的旧一代仍然有效）。
+    fn create(generation: u32) -> Result<Self, DeviceError> {
+        let mut dev: Option<ID3D11Device> = None;
+        let mut ctx: Option<ID3D11DeviceContext> = None;
+        let mut fl = D3D_FEATURE_LEVEL_11_0;
+        let hr = unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut dev),
+                Some(&mut fl),
+                Some(&mut ctx),
+            )
+        };
+        if let Err(e) = hr {
+            return Err(DeviceError::from_win("D3D11CreateDevice", &e));
+        }
+        let dev = match dev {
+            Some(d) => d,
+            None => return Err(DeviceError::stage("D3D11CreateDevice: device 为空")),
+        };
+        let ctx = match ctx {
+            Some(c) => c,
+            None => return Err(DeviceError::stage("D3D11CreateDevice: context 为空")),
+        };
+        let _ = fl;
+        let mut s = Self {
+            desktop: Target::empty(),
+            down: Vec::new(),
+            up: Vec::new(),
+            blurred: Target::empty(),
+            soft: Target::empty(),
+            final_tex: Target::empty(),
+            staging: None,
+            dupl: None,
+            vs_full: None,
+            ps_down: None,
+            ps_up: None,
+            ps_compose: None,
+            cb: None,
+            cb_blur: None,
+            sampler: None,
+            raster: None,
+            blend_none: None,
+            depth_off: None,
+            output_rect: RECT::default(),
+            desktop_fmt: DXGI_FORMAT_UNKNOWN,
+            generation,
+            ctx,
+            dev,
+        };
+        s.compile_shaders()?;
+        Ok(s)
+    }
+
+    /// 换一代设备上下文：**先建好新一代，再换掉旧的**。
+    ///
+    /// 顺序是有意的。新一代建起来之前不碰旧一代，于是：
+    ///   · 建失败（驱动彻底掉了、连 WARP 都没起来）时旧的那一代原样留着，
+    ///     调用方拿到 `Err`，可以把它当成"这一帧失败"，而不是手里连设备都没有；
+    ///   · 建成功时赋值语句 `*self = next` 才会析构旧一代，析构顺序见 `Drop`。
+    ///
+    /// 注意 `desktop` / 模糊链 / `final_tex` 都是空的（`Target::empty()`）——
+    /// 它们由 `Glass` 那侧原来的懒建逻辑（`ensure_final` / `capture` 里的 `need_rebuild`）
+    /// 在随后一帧里自然补回来，**不需要在这里重复一遍建资源的代码**。
+    fn rebuild(&mut self) -> Result<(), DeviceError> {
+        let next_gen = self.generation.saturating_add(1);
+        let next = Self::create(next_gen)?;
+        *self = next;
+        Ok(())
+    }
+
+    /// 设备是不是已经没了。`Some(code)` = 没了，`code` 是 `GetDeviceRemovedReason` 的原始 HRESULT。
+    ///
+    /// ★ 为什么不靠"某次调用返回失败"来判断：D3D11 在设备丢失之后**大部分调用是静默
+    /// no-op**（`Draw` 什么都不画、`CopyResource` 什么都不拷，都不返回错误）。
+    /// 这正是本缺陷"日志一片安静"的来源。`GetDeviceRemovedReason` 是唯一权威的问法。
+    fn device_lost_reason(&self) -> Option<u32> {
+        match unsafe { self.dev.GetDeviceRemovedReason() } {
+            // S_OK = 设备健康（这是正常路径）。
+            Ok(()) => None,
+            /* 任何非 0 的失败码都意味着这一代设备不可再用（MSDN：这个 API 只在设备
+             * 出问题时才返回失败）。不按 `is_device_lost` 过滤 —— 过滤掉的那些码
+             * 会变成"永远不重建"，也就是回到本缺陷的原始行为。 */
+            Err(e) => {
+                let code = e.code().0 as u32;
+                if code == 0 { None } else { Some(code) }
+            }
+        }
+    }
+
+    /// 编译 4 个着色器 + 建常量缓冲 / 采样器 / 光栅化·混合·深度状态。
+    ///
+    /// 抽到 `DeviceCtx` 里的原因很直接：**这些东西全都是设备的子对象**，
+    /// 换设备就必须全部重来一遍。以前它挂在 `Glass` 上、只在 `ipglass_create` 里调过一次。
+    fn compile_shaders(&mut self) -> Result<(), DeviceError> {
+        unsafe {
+            let (mut vs, mut psd, mut psu, mut psc) = (None, None, None, None);
+            if !shaders::compile(&self.dev, &mut vs, &mut psd, &mut psu, &mut psc) {
+                return Err(DeviceError::stage("shader compile"));
+            }
+            self.vs_full = vs;
+            self.ps_down = psd;
+            self.ps_up = psu;
+            self.ps_compose = psc;
+
+            // 常量缓冲
+            let cb_desc = D3D11_BUFFER_DESC {
+                ByteWidth: std::mem::size_of::<ComposeParams>() as u32,
+                Usage: D3D11_USAGE_DYNAMIC,
+                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                MiscFlags: 0,
+                StructureByteStride: 0,
+            };
+            let mut cb: Option<ID3D11Buffer> = None;
+            if let Err(e) = self.dev.CreateBuffer(&cb_desc, None, Some(&mut cb)) {
+                return Err(DeviceError::from_win("CreateBuffer(constant)", &e));
+            }
+            self.cb = cb;
+
+            /* 模糊强度用一条独立的小常量缓冲：down/up 两个着色器各读一个 spread，
+             * 乘在半个纹素的偏移上 —— 3.0 就是"糊得更开"，0.5 就是"轻薄"。 */
+            let cb2_desc = D3D11_BUFFER_DESC {
+                ByteWidth: 16,
+                Usage: D3D11_USAGE_DYNAMIC,
+                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                MiscFlags: 0,
+                StructureByteStride: 0,
+            };
+            let mut cb2: Option<ID3D11Buffer> = None;
+            let _ = self.dev.CreateBuffer(&cb2_desc, None, Some(&mut cb2));
+            self.cb_blur = cb2;
+
+            let samp_desc = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                MipLODBias: 0.0,
+                MaxAnisotropy: 1,
+                ComparisonFunc: D3D11_COMPARISON_ALWAYS,
+                BorderColor: [0.0; 4],
+                MinLOD: 0.0,
+                MaxLOD: 0.0,
+            };
+            let mut samp: Option<ID3D11SamplerState> = None;
+            let _ = self.dev.CreateSamplerState(&samp_desc, Some(&mut samp));
+            self.sampler = samp;
+
+            let rs = D3D11_RASTERIZER_DESC {
+                FillMode: D3D11_FILL_SOLID,
+                CullMode: D3D11_CULL_NONE,
+                FrontCounterClockwise: false.into(),
+                DepthBias: 0,
+                DepthBiasClamp: 0.0,
+                SlopeScaledDepthBias: 0.0,
+                DepthClipEnable: true.into(),
+                ScissorEnable: false.into(),
+                MultisampleEnable: false.into(),
+                AntialiasedLineEnable: false.into(),
+            };
+            let mut rast: Option<ID3D11RasterizerState> = None;
+            let _ = self.dev.CreateRasterizerState(&rs, Some(&mut rast));
+            self.raster = rast;
+
+            let mut blend: Option<ID3D11BlendState> = None;
+            let _ = self.dev.CreateBlendState(&D3D11_BLEND_DESC::default(), Some(&mut blend));
+            self.blend_none = blend;
+
+            let ds = D3D11_DEPTH_STENCIL_DESC {
+                DepthEnable: false.into(),
+                DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ZERO,
+                DepthFunc: D3D11_COMPARISON_ALWAYS,
+                StencilEnable: false.into(),
+                ..Default::default()
+            };
+            let mut dss: Option<ID3D11DepthStencilState> = None;
+            let _ = self.dev.CreateDepthStencilState(&ds, Some(&mut dss));
+            self.depth_off = dss;
+        }
+        Ok(())
+    }
+}
+
+/// ★ 释放顺序是**硬要求**，不能只靠字段声明顺序碰运气（虽然这里也留了兜底）。
+///
+/// D3D11 的规矩：视图（RTV / SRV）必须先解绑，否则 immediate context 还攥着对纹理的引用；
+/// 释放时的正确顺序是：
+///   1. 解绑视图 / 着色器 / 常量缓冲；
+///   2. 放"系统那侧"的对象（桌面复制会话 —— 它同时持有 device 与 output 的引用）；
+///   3. 放纹理与它们的视图；
+///   4. 放 immediate context；
+///   5. 最后放 device。
+///
+/// 顺序错了不会当场崩，但在"重建"这条路上会留下野引用：轻则重建后第一帧又
+/// `DEVICE_REMOVED`，重则某一代 device 永远不真正释放（显存泄漏，重建几次就爆）。
+impl Drop for DeviceCtx {
+    fn drop(&mut self) {
+        unsafe {
+            // 1) 解绑：context 不再持有任何 RTV / SRV / 着色器 / 常量缓冲的引用。
+            self.ctx.ClearState();
+            self.ctx.Flush();
+        }
+        // 2) 系统侧对象先走：桌面复制会话（持有 device + output 的引用）。
+        self.dupl = None;
+        // 3) 视图 → 纹理：`Target` 内部就是 tex / rtv / srv 三件套，整块换掉即可。
+        self.desktop = Target::empty();
+        self.down.clear();
+        self.up.clear();
+        self.blurred = Target::empty();
+        self.soft = Target::empty();
+        self.final_tex = Target::empty();
+        self.staging = None;
+        // 4) 着色器 / 常量缓冲 / 采样器 / 光栅化·混合·深度状态。
+        self.vs_full = None;
+        self.ps_down = None;
+        self.ps_up = None;
+        self.ps_compose = None;
+        self.cb = None;
+        self.cb_blur = None;
+        self.sampler = None;
+        self.raster = None;
+        self.blend_none = None;
+        self.depth_off = None;
+        /* 5) `ctx` / `dev` 没有 `Option` 包着，这里拿不走 —— 交给字段声明顺序：
+         * `ctx` 声明在 `dev` 之前，所以一定先于 `dev` 析构。 */
+    }
+}
+
 struct Glass {
     hwnd: HWND,
     qbar: HWND,
@@ -482,30 +833,8 @@ struct Glass {
     panel_w: u32,
     panel_h: u32,
 
-    dev: ID3D11Device,
-    ctx: ID3D11DeviceContext,
-    dupl: Option<IDXGIOutputDuplication>,
-    output_rect: RECT,
-
-    desktop: Target,               // 抓到的整屏（源）
-    down: Vec<Target>,             // 降采样链
-    up: Vec<Target>,               // 升采样链
-    blurred: Target,               // 模糊结果（重糊那一档，对应参考的 heavy_）
-    soft: Target,                  // 轻糊那一档（对应参考的 soft_）：原图采一次 8 邻域
-    final_tex: Target,             // 合成结果（窗口大小）
-    staging: Option<ID3D11Texture2D>,
-
-    vs_full: Option<ID3D11VertexShader>,
-    ps_down: Option<ID3D11PixelShader>,
-    ps_up: Option<ID3D11PixelShader>,
-    ps_compose: Option<ID3D11PixelShader>,
-    cb: Option<ID3D11Buffer>,
-    /// 模糊强度（spread）用的小常量缓冲，down/up 两个着色器都读它。
-    cb_blur: Option<ID3D11Buffer>,
-    sampler: Option<ID3D11SamplerState>,
-    raster: Option<ID3D11RasterizerState>,
-    blend_none: Option<ID3D11BlendState>,
-    depth_off: Option<ID3D11DepthStencilState>,
+    /// 一代 D3D11 设备 + 它上面的全部资源（见 `DeviceCtx`；设备丢失时整体换掉）。
+    dctx: DeviceCtx,
 
     /// 材质：染色 / 折射 / 色散 / 磨砂 / 边缘光 / 整体透明度 全在这一份里。
     /// 几何字段（uv、rect、radius）每帧由 compose() 现填，托管侧只写材质。
@@ -518,8 +847,6 @@ struct Glass {
     /// 已经把半径顶死了，滑杆拖到底也只差 1.4/255（探针实测）。
     blur_amt: f32,
     have_frame: bool,
-    /// 桌面复制源的格式（L2）。`desktop` 按它建，变化时重建。
-    desktop_fmt: DXGI_FORMAT,
     /// 连续"没有新画面"的拍数（L3）。用来把抓帧降频，见 `ipglass_render`。
     idle_ticks: u32,
     /// 输出旋转（L1）：`DXGI_OUTDUPL_DESC.Rotation` 的原始值（1..4）。
@@ -539,6 +866,11 @@ struct Glass {
     /// UpdateLayeredWindow"的判断 —— ULW 每调一次都会让 DWM 重新合成那块区域，
     /// 鼠标正好压在上面时就能感觉到"光标慢半拍"（2026-12-02 现场）。
     last_blit: Vec<u8>,
+    /// 最近一次"设备丢失"的 HRESULT（0 = 从未丢过）。
+    ///
+    /// 单独留一份、不塞进 `last_error`：`last_error` 是"最近一条 note"，会被后面任何
+    /// 一条 note 覆盖掉，而诊断要回答的是"这代设备为什么被换掉"—— 这条**不能**被覆盖。
+    last_lost: u32,
     last_error: Mutex<String>,
     /// 给托管的诊断串（NUL 结尾，见 ipglass_last_error）。
     last_error_c: Mutex<std::ffi::CString>,
@@ -612,7 +944,7 @@ impl Glass {
         };
         let mut tex: Option<ID3D11Texture2D> = None;
         unsafe {
-            if self.dev.CreateTexture2D(&desc, None, Some(&mut tex)).is_err() {
+            if self.dctx.dev.CreateTexture2D(&desc, None, Some(&mut tex)).is_err() {
                 return t;
             }
         }
@@ -623,14 +955,14 @@ impl Glass {
         if want_rtv {
             let mut rtv: Option<ID3D11RenderTargetView> = None;
             unsafe {
-                let _ = self.dev.CreateRenderTargetView(&tex, None, Some(&mut rtv));
+                let _ = self.dctx.dev.CreateRenderTargetView(&tex, None, Some(&mut rtv));
             }
             t.rtv = rtv;
         }
         if want_srv {
             let mut srv: Option<ID3D11ShaderResourceView> = None;
             unsafe {
-                let _ = self.dev.CreateShaderResourceView(&tex, None, Some(&mut srv));
+                let _ = self.dctx.dev.CreateShaderResourceView(&tex, None, Some(&mut srv));
             }
             t.srv = srv;
         }
@@ -642,25 +974,25 @@ impl Glass {
 
     fn ensure_chain(&mut self) {
         // 降采样链：每次减半，最短边不小于 8；升采样链回到 desktop 尺寸
-        let (dw, dh) = (self.desktop.w, self.desktop.h);
+        let (dw, dh) = (self.dctx.desktop.w, self.dctx.desktop.h);
         if dw == 0 || dh == 0 {
             return;
         }
-        self.down.clear();
+        self.dctx.down.clear();
         let mut w = dw;
         let mut h = dh;
         for _ in 0..DOWN_LEVELS {
             w = (w / 2).max(8);
             h = (h / 2).max(8);
-            self.down.push(self.make_target(w, h, true, true));
+            self.dctx.down.push(self.make_target(w, h, true, true));
         }
-        self.up.clear();
+        self.dctx.up.clear();
         for i in (0..UP_LEVELS).rev() {
-            let (uw, uh) = (self.down[i].w, self.down[i].h);
-            self.up.push(self.make_target(uw, uh, true, true));
+            let (uw, uh) = (self.dctx.down[i].w, self.dctx.down[i].h);
+            self.dctx.up.push(self.make_target(uw, uh, true, true));
         }
-        self.blurred = self.make_target(dw, dh, true, true);
-        self.soft = self.make_target(dw, dh, true, true);
+        self.dctx.blurred = self.make_target(dw, dh, true, true);
+        self.dctx.soft = self.make_target(dw, dh, true, true);
 
         /* ★ 建完立刻清成中性灰（0.5）。
          *
@@ -677,21 +1009,21 @@ impl Glass {
     fn clear_targets_grey(&self) {
         let grey = [0.5f32, 0.5, 0.5, 1.0];
         unsafe {
-            for t in self.down.iter().chain(self.up.iter())
-                .chain(std::iter::once(&self.blurred))
-                .chain(std::iter::once(&self.soft)) {
+            for t in self.dctx.down.iter().chain(self.dctx.up.iter())
+                .chain(std::iter::once(&self.dctx.blurred))
+                .chain(std::iter::once(&self.dctx.soft)) {
                 if let Some(rtv) = t.rtv.as_ref() {
-                    self.ctx.ClearRenderTargetView(rtv, &grey);
+                    self.dctx.ctx.ClearRenderTargetView(rtv, &grey);
                 }
             }
         }
     }
 
     fn ensure_final(&mut self) {
-        if self.final_tex.w == self.w && self.final_tex.h == self.h && self.final_tex.tex.is_some() {
+        if self.dctx.final_tex.w == self.w && self.dctx.final_tex.h == self.h && self.dctx.final_tex.tex.is_some() {
             return;
         }
-        self.final_tex = self.make_target(self.w.max(1), self.h.max(1), true, false);
+        self.dctx.final_tex = self.make_target(self.w.max(1), self.h.max(1), true, false);
         // staging：CPU 可读，用于回读到 GDI
         let desc = D3D11_TEXTURE2D_DESC {
             Width: self.w.max(1),
@@ -707,110 +1039,26 @@ impl Glass {
         };
         let mut st: Option<ID3D11Texture2D> = None;
         unsafe {
-            let _ = self.dev.CreateTexture2D(&desc, None, Some(&mut st));
+            let _ = self.dctx.dev.CreateTexture2D(&desc, None, Some(&mut st));
         }
-        self.staging = st;
+        self.dctx.staging = st;
     }
 
-    fn compile_shaders(&mut self) -> bool {
-        unsafe {
-            let (mut vs, mut psd, mut psu, mut psc) = (None, None, None, None);
-            if !shaders::compile(self, &mut vs, &mut psd, &mut psu, &mut psc) {
-                return false;
-            }
-            self.vs_full = vs;
-            self.ps_down = psd;
-            self.ps_up = psu;
-            self.ps_compose = psc;
-
-            // 常量缓冲
-            let cb_desc = D3D11_BUFFER_DESC {
-                ByteWidth: std::mem::size_of::<ComposeParams>() as u32,
-                Usage: D3D11_USAGE_DYNAMIC,
-                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
-                MiscFlags: 0,
-                StructureByteStride: 0,
-            };
-            let mut cb: Option<ID3D11Buffer> = None;
-            if self.dev.CreateBuffer(&cb_desc, None, Some(&mut cb)).is_err() {
-                self.note("CreateBuffer(constant) failed");
-                return false;
-            }
-            self.cb = cb;
-
-            /* 模糊强度用一条独立的小常量缓冲：down/up 两个着色器各读一个 spread，
-             * 乘在半个纹素的偏移上 —— 3.0 就是"糊得更开"，0.5 就是"轻薄"。 */
-            let cb2_desc = D3D11_BUFFER_DESC {
-                ByteWidth: 16,
-                Usage: D3D11_USAGE_DYNAMIC,
-                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
-                MiscFlags: 0,
-                StructureByteStride: 0,
-            };
-            let mut cb2: Option<ID3D11Buffer> = None;
-            let _ = self.dev.CreateBuffer(&cb2_desc, None, Some(&mut cb2));
-            self.cb_blur = cb2;
-
-            let samp_desc = D3D11_SAMPLER_DESC {
-                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
-                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
-                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
-                MipLODBias: 0.0,
-                MaxAnisotropy: 1,
-                ComparisonFunc: D3D11_COMPARISON_ALWAYS,
-                BorderColor: [0.0; 4],
-                MinLOD: 0.0,
-                MaxLOD: 0.0,
-            };
-            let mut samp: Option<ID3D11SamplerState> = None;
-            let _ = self.dev.CreateSamplerState(&samp_desc, Some(&mut samp));
-            self.sampler = samp;
-
-            let rs = D3D11_RASTERIZER_DESC {
-                FillMode: D3D11_FILL_SOLID,
-                CullMode: D3D11_CULL_NONE,
-                FrontCounterClockwise: false.into(),
-                DepthBias: 0,
-                DepthBiasClamp: 0.0,
-                SlopeScaledDepthBias: 0.0,
-                DepthClipEnable: true.into(),
-                ScissorEnable: false.into(),
-                MultisampleEnable: false.into(),
-                AntialiasedLineEnable: false.into(),
-            };
-            let mut rast: Option<ID3D11RasterizerState> = None;
-            let _ = self.dev.CreateRasterizerState(&rs, Some(&mut rast));
-            self.raster = rast;
-
-            let mut blend: Option<ID3D11BlendState> = None;
-            let _ = self.dev.CreateBlendState(&D3D11_BLEND_DESC::default(), Some(&mut blend));
-            self.blend_none = blend;
-
-            let ds = D3D11_DEPTH_STENCIL_DESC {
-                DepthEnable: false.into(),
-                DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ZERO,
-                DepthFunc: D3D11_COMPARISON_ALWAYS,
-                StencilEnable: false.into(),
-                ..Default::default()
-            };
-            let mut dss: Option<ID3D11DepthStencilState> = None;
-            let _ = self.dev.CreateDepthStencilState(&ds, Some(&mut dss));
-            self.depth_off = dss;
-        }
-        true
-    }
+    /* 着色器编译 / 常量缓冲 / 固定管线状态已经搬到 `DeviceCtx::compile_shaders`。
+     *
+     * 为什么搬走（TD-09）：这些东西**全是设备的子对象**，换设备就必须整套重来一遍。
+     * 留在 `Glass` 上、只在 `ipglass_create` 里编译一次，等于"设备重建之后着色器
+     * 还是上一代的"——那比没有重建更糟：Draw 会静默失败，画面永远不出来。
+     * 留两份实现一定会不同步，所以这里直接不留。 */
 
     // ---------- 捕获 ----------
 
     fn ensure_duplication(&mut self) -> bool {
-        if self.dupl.is_some() {
+        if self.dctx.dupl.is_some() {
             return true;
         }
         unsafe {
-            let dxgi_dev: IDXGIDevice = match self.dev.cast() {
+            let dxgi_dev: IDXGIDevice = match self.dctx.dev.cast() {
                 Ok(d) => d,
                 Err(_) => {
                     self.note("device.cast<IDXGIDevice> failed");
@@ -873,7 +1121,7 @@ impl Glass {
 
             let mut last_err: u32 = 0;
             for (out1, r) in hits {
-                match out1.DuplicateOutput(&self.dev) {
+                match out1.DuplicateOutput(&self.dctx.dev) {
                     Ok(d) => {
                         /* L1：记下输出旋转。1 = 恒等，2/3/4 = 90/180/270。
                          * 旋转屏上复制回来的帧是**未旋转**的，合成时要自己转回来
@@ -883,8 +1131,8 @@ impl Glass {
                         if self.rotation != 1 {
                             self.note(&format!("output rotation = {}", self.rotation));
                         }
-                        self.dupl = Some(d);
-                        self.output_rect = r;
+                        self.dctx.dupl = Some(d);
+                        self.dctx.output_rect = r;
                         return true;
                     }
                     Err(e) => {
@@ -893,6 +1141,12 @@ impl Glass {
                 }
             }
             if last_err != 0 {
+                /* `DuplicateOutput` 在设备丢失之后必定失败 —— 这是设备丢失最早期、
+                 * 也是最常见的报法（锁屏恢复 / 驱动升级之后的第一拍）。
+                 * 记下原因，让"设备代次 + 最近一次丢失原因"能对得上。 */
+                if is_device_lost(last_err) {
+                    self.last_lost = last_err;
+                }
                 self.note(&format!("DuplicateOutput failed on all outputs: 0x{last_err:08X}"));
             } else {
                 self.note("no DXGI output contains the glass rect");
@@ -901,26 +1155,47 @@ impl Glass {
         false
     }
 
-    fn capture(&mut self) -> bool {
+    /// 抓一帧桌面。
+    ///
+    /// 返回三种结果（见 `CaptureOutcome`）——"没有新画面"与"抓不到桌面"必须分得开，
+    /// 否则上层无法把后者报成失败（TD-09）。
+    fn capture(&mut self) -> CaptureOutcome {
         if !self.ensure_duplication() {
-            return false;
+            return CaptureOutcome::Failed;
         }
         unsafe {
-            let dupl = self.dupl.clone().unwrap();
+            /* 不 `unwrap()`：`ensure_duplication()` 返回 true 时它一定是 `Some`，
+             * 但这一层是 `extern "C"` 的 panic 兜底路径，能不用 panic 就不用 ——
+             * 万一以后有人改了 `ensure_duplication` 的返回契约，代价不该是"整个进程没了"。 */
+            let dupl = match self.dctx.dupl.clone() {
+                Some(d) => d,
+                None => return CaptureOutcome::Failed,
+            };
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
             let first = !self.have_frame;
             let timeout = if self.have_frame { 0 } else { 250 };
             let hr = dupl.AcquireNextFrame(timeout, &mut info, &mut res);
-            if hr.is_err() {
-                let code = hr.err().unwrap().code().0 as u32;
+            if let Err(e) = hr {
+                let code = e.code().0 as u32;
                 // WAIT_TIMEOUT(0x887A0027) = 这一拍没有新帧；ACCESS_LOST = 需要重建
                 if code == 0x887A0027 {
-                    return false; // 这一拍没有新帧
+                    return CaptureOutcome::Idle; // 这一拍没有新帧（正常）
                 }
-                self.dupl = None;
-                self.note(&format!("AcquireNextFrame failed: 0x{:08X}", code));
-                return false;
+                self.dctx.dupl = None;
+                /* ★ TD-09：设备丢失在这里**必须留痕**。
+                 * 以前只写一条 note 就返回 false，上层 `render_frame` 于是既不合成、
+                 * 也没失败，最后 return 0（"成功"）—— 设备丢失就这么被吃掉，
+                 * 日志里唯一一条线索还是会被下一拍的 note 覆盖掉的。 */
+                if is_device_lost(code) {
+                    self.last_lost = code;
+                    self.note(&format!(
+                        "设备丢失：AcquireNextFrame 返回 0x{code:08X}（等下一拍重建设备）"
+                    ));
+                } else {
+                    self.note(&format!("AcquireNextFrame failed: 0x{code:08X}"));
+                }
+                return CaptureOutcome::Failed;
             }
             /* ★ 只跟着鼠标动的那一帧**没有新画面**（2026-12-03）。
              *
@@ -938,27 +1213,27 @@ impl Glass {
              * 布局（needs_compose）没变，画面本来就是对的。 */
             if !first && info.LastPresentTime == 0 {
                 let _ = dupl.ReleaseFrame();
-                return false;
+                return CaptureOutcome::Idle;
             }
             let res = match res {
                 Some(r) => r,
                 None => {
                     let _ = dupl.ReleaseFrame();
-                    return false;
+                    return CaptureOutcome::Failed;
                 }
             };
             let tex: ID3D11Texture2D = match res.cast() {
                 Ok(t) => t,
                 Err(_) => {
                     let _ = dupl.ReleaseFrame();
-                    return false;
+                    return CaptureOutcome::Failed;
                 }
             };
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             tex.GetDesc(&mut desc);
             /* 桌面复制的源格式不一定是 B8G8R8A8（HDR 是 R16G16B16A16_FLOAT）。
              * 只在不常见时记一条 —— 现在目标按源格式建，不会再静默失败。 */
-            if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && self.desktop_fmt != desc.Format {
+            if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && self.dctx.desktop_fmt != desc.Format {
                 self.note(&format!(
                     "desktop dup format {} != B8G8R8A8 ({}x{})",
                     desc.Format.0, desc.Width, desc.Height));
@@ -970,25 +1245,25 @@ impl Glass {
              * 合成出来整片品红/灰板。现在按**源格式**建 desktop，
              * 由模糊链第一次采样时做格式转换（见 make_target_fmt 的注释）。
              * 只在格式真的变化时才重建。 */
-            let need_rebuild = self.desktop.w != desc.Width
-                || self.desktop.h != desc.Height
-                || self.desktop.tex.is_none()
-                || self.desktop_fmt != desc.Format;
+            let need_rebuild = self.dctx.desktop.w != desc.Width
+                || self.dctx.desktop.h != desc.Height
+                || self.dctx.desktop.tex.is_none()
+                || self.dctx.desktop_fmt != desc.Format;
             if need_rebuild {
-                self.desktop_fmt = desc.Format;
-                self.desktop = self.make_target_fmt(desc.Width, desc.Height, true, true, desc.Format);
-                if let Some(rtv) = self.desktop.rtv.as_ref() {
-                    self.ctx.ClearRenderTargetView(rtv, &[0.5f32, 0.5, 0.5, 1.0]);
+                self.dctx.desktop_fmt = desc.Format;
+                self.dctx.desktop = self.make_target_fmt(desc.Width, desc.Height, true, true, desc.Format);
+                if let Some(rtv) = self.dctx.desktop.rtv.as_ref() {
+                    self.dctx.ctx.ClearRenderTargetView(rtv, &[0.5f32, 0.5, 0.5, 1.0]);
                 }
                 self.ensure_chain();
             }
-            if let Some(dst) = &self.desktop.tex {
-                self.ctx.CopyResource(dst, &tex);
+            if let Some(dst) = &self.dctx.desktop.tex {
+                self.dctx.ctx.CopyResource(dst, &tex);
                 self.have_frame = true;
             }
             let _ = dupl.ReleaseFrame();
         }
-        true
+        CaptureOutcome::Frame
     }
 
     // ---------- 渲染 ----------
@@ -1000,30 +1275,30 @@ impl Glass {
         };
         unsafe {
             if let Some(p) = params {
-                if let Some(cb) = &self.cb {
+                if let Some(cb) = &self.dctx.cb {
                     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                    if self.ctx.Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped)).is_ok() {
+                    if self.dctx.ctx.Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped)).is_ok() {
                         std::ptr::copy_nonoverlapping(p as *const ComposeParams as *const u8, mapped.pData as *mut u8, std::mem::size_of::<ComposeParams>());
-                        self.ctx.Unmap(cb, 0);
+                        self.dctx.ctx.Unmap(cb, 0);
                     }
                 }
             }
-            self.ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+            self.dctx.ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
             let vp = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: w as f32, Height: h as f32, MinDepth: 0.0, MaxDepth: 1.0 };
-            self.ctx.RSSetViewports(Some(&[vp]));
-            self.ctx.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.ctx.VSSetShader(self.vs_full.as_ref(), None);
-            self.ctx.PSSetShader(Some(ps), None);
-            self.ctx.PSSetSamplers(0, Some(&[self.sampler.clone()]));
-            if let Some(cb) = &self.cb {
-                self.ctx.PSSetConstantBuffers(0, Some(&[Some(cb.clone())]));
-                if let Some(cb2) = &self.cb_blur {
-                    self.ctx.PSSetConstantBuffers(1, Some(&[Some(cb2.clone())]));
+            self.dctx.ctx.RSSetViewports(Some(&[vp]));
+            self.dctx.ctx.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.dctx.ctx.VSSetShader(self.dctx.vs_full.as_ref(), None);
+            self.dctx.ctx.PSSetShader(Some(ps), None);
+            self.dctx.ctx.PSSetSamplers(0, Some(&[self.dctx.sampler.clone()]));
+            if let Some(cb) = &self.dctx.cb {
+                self.dctx.ctx.PSSetConstantBuffers(0, Some(&[Some(cb.clone())]));
+                if let Some(cb2) = &self.dctx.cb_blur {
+                    self.dctx.ctx.PSSetConstantBuffers(1, Some(&[Some(cb2.clone())]));
                 }
             }
-            self.ctx.PSSetShaderResources(0, Some(&[src.clone()]));
-            self.ctx.Draw(6, 0);
-            self.ctx.PSSetShaderResources(0, Some(&[None]));
+            self.dctx.ctx.PSSetShaderResources(0, Some(&[src.clone()]));
+            self.dctx.ctx.Draw(6, 0);
+            self.dctx.ctx.PSSetShaderResources(0, Some(&[None]));
         }
     }
 
@@ -1033,19 +1308,19 @@ impl Glass {
     /// 而 soft 那一张固定用 1.0（对齐参考实现的 `RunBlur`：`blur_spread_ = 1.0f`）。
     fn write_blur_spread(&self, spread: f32) {
         unsafe {
-            if let Some(cb2) = &self.cb_blur {
+            if let Some(cb2) = &self.dctx.cb_blur {
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                if self.ctx.Map(cb2, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped)).is_ok() {
+                if self.dctx.ctx.Map(cb2, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped)).is_ok() {
                     let data: [f32; 4] = [spread, 0.0, 0.0, 0.0];
                     std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, mapped.pData as *mut u8, 16);
-                    self.ctx.Unmap(cb2, 0);
+                    self.dctx.ctx.Unmap(cb2, 0);
                 }
             }
         }
     }
 
     fn blur(&self) {
-        if self.desktop.srv.is_none() || self.down.is_empty() {
+        if self.dctx.desktop.srv.is_none() || self.dctx.down.is_empty() {
             return;
         }
         self.write_blur_spread(self.blur_strength);
@@ -1055,20 +1330,20 @@ impl Glass {
          * "模糊强度"滑杆拖到底和拖到顶几乎同一个画面（探针：1.38/255）。
          * 现在 0.3 → 2 级、1.0 → 4 级、3.0 → 6 级，半径整整 16 倍差。 */
         let levels = self.blur_levels();
-        let mut src = self.desktop.srv.clone();
+        let mut src = self.dctx.desktop.srv.clone();
         for i in 0..levels {
-            self.draw_fullscreen(&src, &self.down[i], self.ps_down.as_ref(), None);
-            src = self.down[i].srv.clone();
+            self.draw_fullscreen(&src, &self.dctx.down[i], self.dctx.ps_down.as_ref(), None);
+            src = self.dctx.down[i].srv.clone();
         }
         // 升采样：从用到的最粗一级往上，叠加上一级的 down
-        let mut prev = self.down[levels - 1].srv.clone();
+        let mut prev = self.dctx.down[levels - 1].srv.clone();
         for j in (0..levels - 1).rev() {
             // up[idx] 的尺寸正好等于 down[j]（见 ensure_chain 的构建顺序）
             let idx = UP_LEVELS - 1 - j;
-            self.draw_fullscreen(&prev, &self.up[idx], self.ps_up.as_ref(), None);
-            prev = self.up[idx].srv.clone();
+            self.draw_fullscreen(&prev, &self.dctx.up[idx], self.dctx.ps_up.as_ref(), None);
+            prev = self.dctx.up[idx].srv.clone();
         }
-        self.draw_fullscreen(&prev, &self.blurred, self.ps_up.as_ref(), None);
+        self.draw_fullscreen(&prev, &self.dctx.blurred, self.dctx.ps_up.as_ref(), None);
 
         /* soft：对**原图**做一次 8 邻域采样（半个纹素偏移），几乎是"没糊、只柔化了一点点"。
          *
@@ -1077,7 +1352,7 @@ impl Glass {
          * 以前我们只有 heavy，blur_mix 只能靠抖动采样假装"粗磨砂"，
          * 观感是"一张糊图加了噪点"；现在两档之间是真插值。 */
         self.write_blur_spread(1.0);
-        self.draw_fullscreen(&self.desktop.srv, &self.soft, self.ps_up.as_ref(), None);
+        self.draw_fullscreen(&self.dctx.desktop.srv, &self.dctx.soft, self.dctx.ps_up.as_ref(), None);
     }
 
     /// 模糊倍率 → 金字塔层数。
@@ -1104,11 +1379,11 @@ impl Glass {
          * 以前除的是 desktop.w/h —— 不旋转时两者相等（结果逐位不变），
          * 但旋转屏上 desktop 的宽高是"未旋转"的那一对（90° 时正好互换），
          * 除下去整块内容就错位了。 */
-        let out_w = (self.output_rect.right - self.output_rect.left).max(1) as f32;
-        let out_h = (self.output_rect.bottom - self.output_rect.top).max(1) as f32;
+        let out_w = (self.dctx.output_rect.right - self.dctx.output_rect.left).max(1) as f32;
+        let out_h = (self.dctx.output_rect.bottom - self.dctx.output_rect.top).max(1) as f32;
         p.uv_origin = [
-            (self.x - SHADOW_PAD - self.output_rect.left).max(0) as f32 / out_w,
-            (self.y - SHADOW_PAD - self.output_rect.top).max(0) as f32 / out_h,
+            (self.x - SHADOW_PAD - self.dctx.output_rect.left).max(0) as f32 / out_w,
+            (self.y - SHADOW_PAD - self.dctx.output_rect.top).max(0) as f32 / out_h,
         ];
         p.uv_scale = [win_w / out_w, win_h / out_h];
         /* 旋转代码：1 = 恒等（DXGI_MODE_ROTATION_IDENTITY），2..4 → 0..3。 */
@@ -1135,49 +1410,49 @@ impl Glass {
 
     /// 合成这一趟要同时绑两张图：t0 = 模糊、t1 = 原图（圆角外露原图）。
     fn draw_compose(&self, p: &ComposeParams) {
-        let (rtv, ps, w, h) = match (self.final_tex.rtv.as_ref(), self.ps_compose.as_ref(), self.final_tex.w, self.final_tex.h) {
+        let (rtv, ps, w, h) = match (self.dctx.final_tex.rtv.as_ref(), self.dctx.ps_compose.as_ref(), self.dctx.final_tex.w, self.dctx.final_tex.h) {
             (Some(r), Some(p), w, h) => (r, p, w, h),
             _ => return,
         };
         unsafe {
-            if let Some(cb) = &self.cb {
+            if let Some(cb) = &self.dctx.cb {
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                if self.ctx.Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped)).is_ok() {
+                if self.dctx.ctx.Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped)).is_ok() {
                     std::ptr::copy_nonoverlapping(
                         p as *const ComposeParams as *const u8,
                         mapped.pData as *mut u8,
                         std::mem::size_of::<ComposeParams>(),
                     );
-                    self.ctx.Unmap(cb, 0);
+                    self.dctx.ctx.Unmap(cb, 0);
                 }
             }
-            self.ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+            self.dctx.ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
             let vp = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: w as f32, Height: h as f32, MinDepth: 0.0, MaxDepth: 1.0 };
-            self.ctx.RSSetViewports(Some(&[vp]));
-            self.ctx.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.ctx.VSSetShader(self.vs_full.as_ref(), None);
-            self.ctx.PSSetShader(Some(ps), None);
-            self.ctx.PSSetSamplers(0, Some(&[self.sampler.clone()]));
-            if let Some(cb) = &self.cb {
-                self.ctx.PSSetConstantBuffers(0, Some(&[Some(cb.clone())]));
-                if let Some(cb2) = &self.cb_blur {
-                    self.ctx.PSSetConstantBuffers(1, Some(&[Some(cb2.clone())]));
+            self.dctx.ctx.RSSetViewports(Some(&[vp]));
+            self.dctx.ctx.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.dctx.ctx.VSSetShader(self.dctx.vs_full.as_ref(), None);
+            self.dctx.ctx.PSSetShader(Some(ps), None);
+            self.dctx.ctx.PSSetSamplers(0, Some(&[self.dctx.sampler.clone()]));
+            if let Some(cb) = &self.dctx.cb {
+                self.dctx.ctx.PSSetConstantBuffers(0, Some(&[Some(cb.clone())]));
+                if let Some(cb2) = &self.dctx.cb_blur {
+                    self.dctx.ctx.PSSetConstantBuffers(1, Some(&[Some(cb2.clone())]));
                 }
             }
             /* t0 = 重糊（heavy）、t1 = 轻糊（soft）、t2 = 原图（圆角外/兜底用）。
              * 合成时按 blur_mix 在 heavy 与 soft 之间插值 —— 这才是参考实现的磨砂观感。 */
-            self.ctx.PSSetShaderResources(0, Some(&[
-                self.blurred.srv.clone(),
-                self.soft.srv.clone(),
-                self.desktop.srv.clone(),
+            self.dctx.ctx.PSSetShaderResources(0, Some(&[
+                self.dctx.blurred.srv.clone(),
+                self.dctx.soft.srv.clone(),
+                self.dctx.desktop.srv.clone(),
             ]));
-            self.ctx.Draw(6, 0);
-            self.ctx.PSSetShaderResources(0, Some(&[None, None, None]));
+            self.dctx.ctx.Draw(6, 0);
+            self.dctx.ctx.PSSetShaderResources(0, Some(&[None, None, None]));
         }
     }
 
     fn present(&mut self) -> bool {
-        let (final_tex, staging) = match (&self.final_tex.tex, &self.staging) {
+        let (final_tex, staging) = match (&self.dctx.final_tex.tex, &self.dctx.staging) {
             (Some(f), Some(s)) => (f.clone(), s.clone()),
             _ => return false,
         };
@@ -1187,9 +1462,16 @@ impl Glass {
             self.blit.resize(row_bytes * h, 0);
         }
         unsafe {
-            self.ctx.CopyResource(&staging, &final_tex);
+            self.dctx.ctx.CopyResource(&staging, &final_tex);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            if self.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).is_err() {
+            if self.dctx.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).is_err() {
+                /* 设备丢失的第二个现场：`Map` 是少数**会**返回失败的调用之一
+                 * （其余如 `CopyResource` / `Draw` 在设备丢失后是静默 no-op）。
+                 * 记下原因，`ipglass_render_impl` 随后就能认出来并重建。 */
+                if let Some(code) = self.device_lost_reason() {
+                    self.last_lost = code;
+                    self.note(&format!("贴图失败：设备丢失 0x{code:08X}"));
+                }
                 return false;
             }
             /* 逐行拷到紧凑缓冲：mapped.RowPitch 通常按 256 字节对齐
@@ -1202,7 +1484,7 @@ impl Glass {
                 let dst = self.blit.as_mut_ptr().add(y * row_bytes);
                 std::ptr::copy_nonoverlapping(src, dst, row_bytes);
             }
-            self.ctx.Unmap(&staging, 0);
+            self.dctx.ctx.Unmap(&staging, 0);
 
             /* ★ 画面和上一帧一模一样时**不要**再调 UpdateLayeredWindow。
              *
@@ -1363,8 +1645,13 @@ impl Glass {
 // 为什么需要：Rust 1.81 起 `extern "C"` 函数里的 panic 默认就是 abort（"panic in a
 // function that cannot unwind"），再加上 `Cargo.toml` 以前写的 `panic = "abort"`，
 // 12 个导出里**任何一处** panic 都会把整个 WPF 进程带走 —— 用户的输入法跟着一起没。
-// 现有 5 处 `unwrap()`（:908 / :915 / :1434 / :1435 / :1469）目前都有前置守卫，
-// 所以这是**风险而非已发缺陷**；但"守卫以后不会被改坏"没有任何机制保证。
+// 剩下的 `unwrap()`（`ipglass_create` 里的窗口/类名构造，以及 `GetModuleHandleW` 的
+// `unwrap_or_default`）都有前置守卫，所以这是**风险而非已发缺陷**；但"守卫以后不会被
+// 改坏"没有任何机制保证。
+//
+// ★ 2026-12-05（TD-09）：`capture()` 里原本那两处 `unwrap()`（`dupl.clone().unwrap()`
+// 与 `hr.err().unwrap()`）已经改成 `match` / `if let` —— 设备重建之后这两条路径的
+// 不变量最容易被改坏，不值得留 panic 点。
 //
 // 做法与 iphook / ipidx 一致：导出函数只做一层薄壳，函数体搬到 `*_impl`，
 // 薄壳里 `catch_unwind(AssertUnwindSafe(..))`，panic 变成一个明确的失败返回值。
@@ -1428,9 +1715,56 @@ fn ffi_guard_cstr<F: FnOnce() -> *const u8>(what: &str, f: F) -> *const u8 {
     }
 }
 
-/// `-4` = "这次调用内部 panic 了"。与既有错误码不冲突：
-/// `-1` 句柄为空 / `-2` 还没等到第一帧 / `-3` present 失败。
+// ---------- `ipglass_render` 的返回码（托管侧 `LiquidGlass.Classify` 按这张表解析） ----------
+//
+// ★ TD-09（2026-12-05）：以前只有"0 = 成功"和"负数 = 失败"两档，于是
+// "这一拍不需要合成"（`needs_compose == false`）也只能 `return 0`。
+// 托管侧把 `rc >= 0` 一律当成功并**重置**失败计数，后果是：
+// 设备丢失之后 `capture()` 每拍都失败 → `needs_compose` 永远是 false →
+// `ipglass_render` 每拍都回 0（"成功"）→ 那条"连续 30 帧失败就退回默认材质"的
+// 兜底**永远不会触发**（死代码）。用户看到的就是"液态磨砂突然没了、日志一片安静"。
+//
+// 现在分成三档：
+//   · `0`  = **成功合成了新帧**（含"设备丢失→重建→重试"成功这一路）；
+//   · `1`  = **这一拍不需要合成**，画面本来就是对的。没做事、也没出错 ——
+//            托管侧既不能拿它重置失败计数，也不能拿它累加失败计数；
+//   · `<0` = 失败。既有码**一个都不重新编号**（托管侧日志、自检、历史工单都按它们对）。
+
+/// 成功合成了新帧。
+pub const IPGLASS_OK_COMPOSED: i32 = 0;
+
+/// 这一拍不需要合成（`needs_compose == false` / 不可见）。
+pub const IPGLASS_OK_SKIPPED: i32 = 1;
+
+/// 句柄为空（原生侧）。
+pub const IPGLASS_ERR_NULL: i32 = -1;
+
+/// 还没等到第一帧（桌面复制一次都没成功过）。
+pub const IPGLASS_ERR_NO_FRAME: i32 = -2;
+
+/// present 失败（合成算完了，但贴不到分层窗口上）。
+pub const IPGLASS_ERR_PRESENT: i32 = -3;
+
+/// 这次调用内部 panic 了（见 `ffi_guard*`）。
 pub const IPGLASS_ERR_PANIC: i32 = -4;
+
+/// 设备丢失（`DXGI_ERROR_DEVICE_REMOVED` / `RESET` …）且**重建也失败**。
+///
+/// 新增的这一档是为了让"这台机器的图形栈彻底坏了"和"这一帧运气不好"在日志里分得开：
+/// 前者每帧都会回这个码，30 帧兜底一定会把玻璃整层撤掉（退回默认材质）；
+/// 后者只会零星出现，画面自己就恢复了。
+pub const IPGLASS_ERR_DEVICE_LOST: i32 = -5;
+
+/// **抓不到桌面**（设备是健康的，是桌面复制这一层不行）。
+///
+/// 典型现场：锁屏、远程桌面接管、别的进程正占着同一个 output（`ACCESS_LOST` 之后
+/// 重试仍失败）、HDR 源格式反复变化。
+///
+/// 新增这一档的理由与 `-5` 相同：以前这种"我一直抓不到帧"的状态在导出层看起来
+/// 是 `0`（成功），托管侧于是永远不撤玻璃 —— 面板是一块**没有背景的空玻璃**，
+/// 用户以为功能坏了，日志一片安静。现在它会稳定回负数，30 帧兜底就会把整层撤掉、
+/// 退回默认材质（宁可不好看，也不能是一块空洞）。
+pub const IPGLASS_ERR_CAPTURE: i32 = -6;
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     DefWindowProcW(hwnd, msg, wp, lp)
@@ -1479,28 +1813,18 @@ fn ipglass_create_impl() -> *mut Glass {
             let _ = SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(WDA_EXCLUDEFROMCAPTURE));
         }
 
-        // D3D11 设备
-        let mut dev: Option<ID3D11Device> = None;
-        let mut ctx: Option<ID3D11DeviceContext> = None;
-        let mut fl = D3D_FEATURE_LEVEL_11_0;
-        let hr = D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            Some(&[D3D_FEATURE_LEVEL_11_0]),
-            D3D11_SDK_VERSION,
-            Some(&mut dev),
-            Some(&mut fl),
-            Some(&mut ctx),
-        );
-        if hr.is_err() || dev.is_none() || ctx.is_none() {
-            eprintln!("[ipglass] D3D11CreateDevice failed: {:?}", hr);
-            let _ = DestroyWindow(hwnd);
-            return std::ptr::null_mut();
-        }
+        /* 第 1 代设备上下文：设备 + 上下文 + 着色器 + 固定管线状态，全部封在 `DeviceCtx` 里
+         * （见那里的注释）。设备丢失之后 `rebuild()` 会再建第 2、3…代。 */
+        let dctx = match DeviceCtx::create(1) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[ipglass] 设备上下文创建失败: {}", e.message());
+                let _ = DestroyWindow(hwnd);
+                return std::ptr::null_mut();
+            }
+        };
 
-        let mut g = Box::new(Glass {
+        let g = Box::new(Glass {
             hwnd,
             qbar: HWND::default(),
             visible: false,
@@ -1510,32 +1834,11 @@ fn ipglass_create_impl() -> *mut Glass {
             h: 100,
             panel_w: 100,
             panel_h: 100,
-            dev: dev.unwrap(),
-            ctx: ctx.unwrap(),
-            dupl: None,
-            output_rect: RECT::default(),
-            desktop: Target::empty(),
-            down: Vec::new(),
-            up: Vec::new(),
-            blurred: Target::empty(),
-            soft: Target::empty(),
-            final_tex: Target::empty(),
-            staging: None,
-            vs_full: None,
-            ps_down: None,
-            ps_up: None,
-            ps_compose: None,
-            cb: None,
-            cb_blur: None,
-            sampler: None,
-            raster: None,
-            blend_none: None,
-            depth_off: None,
+            dctx,
             mat: ComposeParams::default(),
             blur_strength: 1.0,
             blur_amt: 1.0,
             have_frame: false,
-            desktop_fmt: DXGI_FORMAT_UNKNOWN,
             idle_ticks: 0,
             rotation: 1,
             layered: LayeredSurface::empty(),
@@ -1544,14 +1847,10 @@ fn ipglass_create_impl() -> *mut Glass {
             pending_show: false,
             blit: Vec::new(),
             last_blit: Vec::new(),
+            last_lost: 0,
             last_error: Mutex::new(String::new()),
             last_error_c: Mutex::new(std::ffi::CString::new("").unwrap()),
         });
-        if !g.compile_shaders() {
-            eprintln!("[ipglass] shader compile failed: {}", g.last_error.lock().map(|s| s.clone()).unwrap_or_default());
-            let _ = DestroyWindow(hwnd);
-            return std::ptr::null_mut();
-        }
         Box::into_raw(g)
     }
 }
@@ -1609,8 +1908,8 @@ fn ipglass_set_rect_impl(g: *mut Glass, x: i32, y: i32, w: u32, h: u32) {
          * Qbar 的高度会随搜索结果条数变化，每次重建 DuplicateOutput
          * 要几十毫秒，打字时会明显卡。 */
         if size_changed {
-            gl.final_tex = Target::empty();
-            gl.staging = None;
+            gl.dctx.final_tex = Target::empty();
+            gl.dctx.staging = None;
             gl.blit.clear();
         }
         gl.needs_compose = true;
@@ -1640,7 +1939,7 @@ fn ipglass_set_visible_impl(g: *mut Glass, visible: i32) {
                  * 下次显示时 ensure_duplication 会重建（几十毫秒，面板本来就是渐入）。
                  * have_frame / last_blit 一起清掉：让下一次显示走完整的"抓帧 → 合成 →
                  * 贴图"，否则会拿上一轮的旧画面去比"有没有变化"。 */
-                gl.dupl = None;
+                gl.dctx.dupl = None;
                 gl.have_frame = false;
                 gl.last_blit.clear();
                 let _ = ShowWindow(gl.hwnd, SW_HIDE);
@@ -1731,62 +2030,181 @@ pub extern "C" fn ipglass_render(g: *mut Glass) -> i32 {
 fn ipglass_render_impl(g: *mut Glass) -> i32 {
     let gl = match unsafe { g.as_mut() } {
         Some(x) => x,
-        None => return -1,
+        None => return IPGLASS_ERR_NULL,
     };
+    /* 不可见 = 这一拍什么都不做。**这不等于成功**（回 1，见返回码表）：
+     * 托管侧靠"成功"重置失败计数，把"没干活"报成成功正是本缺陷的一半原因 ——
+     * 面板收起 / 玻璃还没显示的那些拍，全都在悄悄给失败计数清零。 */
     if !gl.visible {
-        return 0;
+        return IPGLASS_OK_SKIPPED;
     }
-    gl.ensure_final();
-    /* 只在"真的需要重画"的时候干活：
-     *   · 桌面来了新帧 → 跑一遍模糊；
-     *   · 窗口挪了 / 参数变了 → 用已有的模糊图重新合成。
-     * 两样都没有就直接返回 —— 这是 Qbar 打开着但背后静止时 CPU 接近 0 的原因
-     * （以前每拍都跑 6+5 级 Kawase，实测吃掉约 3 个核）。 */
-    /* L3（2026-12-03）：静止时把**抓帧**也降频。
-     *
-     * `AcquireNextFrame(0)` 本身不贵，但它是每拍一次内核调用，宿主会按渲染帧率
-     * 一直调进来；桌面静止时 60 次/秒全是白问。连续 8 拍没有新画面之后，
-     * 改成每 8 拍问一次（≈8Hz）—— 有变化最多晚 125ms 发现，而"静止"这个前提
-     * 下 125ms 完全够（人眼要的是面板出现时是新的，不是静止时每帧都问一遍）。 */
-    let idle = gl.idle_ticks;
-    let probe = idle < 8 || idle % 8 == 0;
-    if probe && gl.capture() {
-        gl.blur();
-        gl.needs_compose = true;
-        gl.idle_ticks = 0;
-    } else {
-        if gl.idle_ticks < 1000 {
-            gl.idle_ticks += 1;
+    /* 设备健康检查放在最前面：D3D11 在设备丢失之后**大部分调用是静默 no-op**，
+     * 等"某次调用返回失败"往往已经白跑好几帧（而且失败的那次不一定是设备引起的）。
+     * `GetDeviceRemovedReason` 是唯一权威的问法 —— 这一句就是"设备丢了也能自己好"的入口。 */
+    if let Some(code) = gl.device_lost_reason() {
+        return render_after_device_lost(gl, code);
+    }
+    let rc = gl.render_frame();
+    /* 这一帧失败了，再问一次设备 —— 抓帧 / 贴图失败常常**正是**设备丢失的第一现场
+     * （`AcquireNextFrame` 返回 DEVICE_REMOVED、`Map` 返回 DEVICE_REMOVED）。
+     * 是设备问题就地重建 + 重试一次；不是的话按原语义把负数码交回去。 */
+    if rc < 0 {
+        if let Some(code) = gl.device_lost_reason() {
+            return render_after_device_lost(gl, code);
         }
     }
-    /* 液态波动是**时间函数**：背后不动也得重画，否则那个 sin/cos 永远不会重新求值
-     * （`needs_compose` 只会被"新帧/参数变化/窗口移动"置位）。
-     * 以前这一项是死的：打开"液态波动"看不出任何动静。 */
-    if gl.mat.mat4[1] > 0.001 {
-        gl.needs_compose = true;
-    }
-    /* 一帧桌面都没抓到过：**不要出图**。
-     *
-     * 以前这里会继续拿未初始化的纹理去合成，实测整片糊成品红（#FF00FF）——
-     * 因为 D3D11 的纹理初始内容未定义，采样到的是随机位模式。
-     * 现在模糊链虽然清成了灰，但"一块灰板盖住桌面"同样像坏了；
-     * 返回 -2 让上层知道"还在等第一帧"，它只会记一次失败、下一拍再来。 */
-    if !gl.have_frame {
-        return -2;
-    }
-    if !gl.needs_compose {
-        return 0;
-    }
-    gl.compose();
-    if gl.present() {
-        gl.needs_compose = false;
-        if gl.pending_show {
-            gl.pending_show = false;
-            place_glass_window(gl, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    rc
+}
+
+/// 设备丢了之后：重建设备上下文，成功后**重试一次本帧**。
+///
+/// 为什么是"重试一次"而不是"等下一拍"：Qbar 是弹出式窗口，一次只显示几秒；
+/// 驱动升级 / 休眠唤醒 / TDR 恰好落在这几秒里时，用户要么看到玻璃、要么看到没有玻璃。
+/// 重建一次的成本是 `D3D11CreateDevice`（硬件路径，几毫秒）+ 4 个 HLSL 编译，
+/// 在这一帧里做完画面就是连续的；留给下一拍的话这一帧一定是空的。
+///
+/// 只重试**一次**：重建之后设备还是不可用（驱动彻底坏了、显卡被禁用了），
+/// 那就不是"这一帧"的问题，把 `IPGLASS_ERR_DEVICE_LOST` 交回去让托管侧的
+/// 30 帧兜底把整层撤掉 —— 每帧都重建会变成一条在渲染线程上不停建 D3D 设备的死循环。
+fn render_after_device_lost(gl: &mut Glass, code: u32) -> i32 {
+    /* 记下来（不会被后续 note 覆盖，见 `Glass::last_lost`），
+     * 再写一条人能读的 note 给 `ipglass_last_error` / `--glass-diag`。 */
+    gl.last_lost = code;
+    gl.note(&format!("设备丢失 0x{code:08X}，正在重建设备上下文"));
+    match gl.rebuild_device() {
+        Ok(()) => {
+            let gen = gl.generation();
+            let rc = gl.render_frame();
+            if rc < 0 {
+                gl.note(&format!(
+                    "设备丢失 0x{code:08X}：已重建为第 {gen} 代设备，但重试本帧仍失败 (rc={rc})"
+                ));
+            } else {
+                gl.note(&format!("设备丢失 0x{code:08X}：已重建为第 {gen} 代设备，本帧已恢复"));
+            }
+            rc
         }
-        0
-    } else {
-        -3
+        Err(e) => {
+            gl.note(&format!("设备丢失 0x{code:08X}：重建失败 —— {}", e.message()));
+            IPGLASS_ERR_DEVICE_LOST
+        }
+    }
+}
+
+/// 设备丢失之后要用到的几个跨代操作（都挂在这里，`DeviceCtx` 只管它自己那一代）。
+impl Glass {
+    /// 设备是不是已经没了（转发给 `DeviceCtx`，见那里的注释）。
+    fn device_lost_reason(&self) -> Option<u32> {
+        self.dctx.device_lost_reason()
+    }
+
+    /// 当前设备代次（`ipglass_device_generation` 导出它）。
+    fn generation(&self) -> u32 {
+        self.dctx.generation
+    }
+
+    /// 换一代设备上下文，并把**依赖上一代设备的所有状态**复位。
+    ///
+    /// 除了 `DeviceCtx` 自己那些资源（它在 `Drop` 里按 D3D 的严格顺序放掉），
+    /// 还要清三样跨代状态，缺一样都会留下"重建了但画面还是坏的"：
+    ///   · `have_frame` —— 上一代的桌面图像没了。不清的话 `render_frame` 会以为
+    ///     "已经有帧了"，拿一张空的 `desktop` 去合成（症状：重建后第一帧灰板/黑块）；
+    ///   · `idle_ticks` —— 不清的话可能正好落在"降频"的那几拍上，
+    ///     重建后的第一帧根本不试抓屏，直接回 `-2`；
+    ///   · `last_blit` —— 贴图去重缓冲。不清的话"新画面 == 旧画面"会把第一次
+    ///     `UpdateLayeredWindow` 省掉，窗口在 DWM 重新合成之前停在上一个驱动的旧内容上。
+    fn rebuild_device(&mut self) -> Result<(), DeviceError> {
+        self.dctx.rebuild()?;
+        self.have_frame = false;
+        self.idle_ticks = 0;
+        self.last_blit.clear();
+        self.needs_compose = true;
+        Ok(())
+    }
+
+    /// 一帧：抓帧（必要时）→ 模糊 → 合成 → 贴图。
+    ///
+    /// 返回值就是导出层的返回码，语义见文件里那张返回码表：
+    /// `0` 合成了新帧 / `1` 不需要合成 / 负数码失败。
+    /// **本函数不碰设备重建** —— 那是 `ipglass_render_impl` 的事（见
+    /// `render_after_device_lost`），这样"重试一次"就是简单地再调一次本函数。
+    fn render_frame(&mut self) -> i32 {
+        /* 出图那一半（final_tex / staging）放在这里而不是写在调用方：
+         * 设备重建之后它们是空的（`Target::empty()`），必须**每一帧**都确认一次。
+         * `ensure_final` 自己会比对尺寸短路，存在时不花任何代价。 */
+        self.ensure_final();
+        /* 只在"真的需要重画"的时候干活：
+         *   · 桌面来了新帧 → 跑一遍模糊；
+         *   · 窗口挪了 / 参数变了 → 用已有的模糊图重新合成。
+         * 两样都没有就直接返回 —— 这是 Qbar 打开着但背后静止时 CPU 接近 0 的原因
+         * （以前每拍都跑 6+5 级 Kawase，实测吃掉约 3 个核）。 */
+        /* L3（2026-12-03）：静止时把**抓帧**也降频。
+         *
+         * `AcquireNextFrame(0)` 本身不贵，但它是每拍一次内核调用，宿主会按渲染帧率
+         * 一直调进来；桌面静止时 60 次/秒全是白问。连续 8 拍没有新画面之后，
+         * 改成每 8 拍问一次（≈8Hz）—— 有变化最多晚 125ms 发现，而"静止"这个前提
+         * 下 125ms 完全够（人眼要的是面板出现时是新的，不是静止时每帧都问一遍）。 */
+        let idle = self.idle_ticks;
+        let probe = idle < 8 || idle % 8 == 0;
+        if probe {
+            /* ★ TD-09：三种结果分开处理。
+             *   · Frame  → 跑模糊、标脏，随后合成（0）；
+             *   · Idle   → 这一拍桌面没变，什么都不用做（后续会走 1 = 不需要合成）；
+             *   · Failed → **抓不到桌面**，直接报失败（-6）。以前这一支同样返回"成功"，
+             *     于是"设备还好、但永远抓不到帧"的机器（锁屏 / 远程桌面接管 /
+             *     别的进程占着输出）上，30 帧兜底永远数不到失败 —— 面板一辈子是空玻璃。 */
+            match self.capture() {
+                CaptureOutcome::Frame => {
+                    self.blur();
+                    self.needs_compose = true;
+                    self.idle_ticks = 0;
+                }
+                CaptureOutcome::Idle => {
+                    if self.idle_ticks < 1000 {
+                        self.idle_ticks += 1;
+                    }
+                }
+                CaptureOutcome::Failed => {
+                    if self.idle_ticks < 1000 {
+                        self.idle_ticks += 1;
+                    }
+                    return IPGLASS_ERR_CAPTURE;
+                }
+            }
+        } else if self.idle_ticks < 1000 {
+            self.idle_ticks += 1;
+        }
+        /* 液态波动是**时间函数**：背后不动也得重画，否则那个 sin/cos 永远不会重新求值
+         * （`needs_compose` 只会被"新帧/参数变化/窗口移动"置位）。
+         * 以前这一项是死的：打开"液态波动"看不出任何动静。 */
+        if self.mat.mat4[1] > 0.001 {
+            self.needs_compose = true;
+        }
+        /* 一帧桌面都没抓到过：**不要出图**。
+         *
+         * 以前这里会继续拿未初始化的纹理去合成，实测整片糊成品红（#FF00FF）——
+         * 因为 D3D11 的纹理初始内容未定义，采样到的是随机位模式。
+         * 现在模糊链虽然清成了灰，但"一块灰板盖住桌面"同样像坏了；
+         * 返回 -2 让上层知道"还在等第一帧"，它只会记一次失败、下一拍再来。 */
+        if !self.have_frame {
+            return IPGLASS_ERR_NO_FRAME;
+        }
+        /* ★ TD-09：这里以前是 `return 0`（"成功"）。现在回 1（"不需要合成"）——
+         * 托管侧据此区分"真的画了一帧"和"这一拍什么都没干"，那条 30 帧兜底才数得到失败。 */
+        if !self.needs_compose {
+            return IPGLASS_OK_SKIPPED;
+        }
+        self.compose();
+        if self.present() {
+            self.needs_compose = false;
+            if self.pending_show {
+                self.pending_show = false;
+                place_glass_window(self, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+            IPGLASS_OK_COMPOSED
+        } else {
+            IPGLASS_ERR_PRESENT
+        }
     }
 }
 
@@ -1845,15 +2263,15 @@ pub extern "C" fn ipglass_debug_mask(g: *mut Glass) -> i32 {
 
 fn ipglass_debug_mask_impl(g: *mut Glass) -> i32 {    let gl = match unsafe { g.as_mut() } { Some(x) => x, None => return -1 };
     let mut m = 0i32;
-    if gl.desktop.tex.is_some() { m |= 1; }
-    if gl.desktop.srv.is_some() { m |= 2; }
-    m |= (gl.down.len() as i32) << 4;
-    m |= (gl.up.len() as i32) << 8;
-    if gl.blurred.srv.is_some() { m |= 4; }
-    if gl.final_tex.rtv.is_some() { m |= 8; }
-    if gl.ps_down.is_some() { m |= 1 << 16; }
-    if gl.ps_up.is_some() { m |= 1 << 17; }
-    if gl.ps_compose.is_some() { m |= 1 << 18; }
+    if gl.dctx.desktop.tex.is_some() { m |= 1; }
+    if gl.dctx.desktop.srv.is_some() { m |= 2; }
+    m |= (gl.dctx.down.len() as i32) << 4;
+    m |= (gl.dctx.up.len() as i32) << 8;
+    if gl.dctx.blurred.srv.is_some() { m |= 4; }
+    if gl.dctx.final_tex.rtv.is_some() { m |= 8; }
+    if gl.dctx.ps_down.is_some() { m |= 1 << 16; }
+    if gl.dctx.ps_up.is_some() { m |= 1 << 17; }
+    if gl.dctx.ps_compose.is_some() { m |= 1 << 18; }
     m
 }
 
@@ -1926,5 +2344,93 @@ fn ipglass_last_error_impl(g: *mut Glass) -> *const u8 {    if g.is_null() {
     match gl.last_error_c.lock() {
         Ok(s) => s.as_ptr() as *const u8,
         Err(_) => std::ptr::null(),
+    }
+}
+
+/// 设备代次：每次 `D3D11CreateDevice` 成功（初次创建 / 设备丢失后重建）都 +1。
+///
+/// ★ 为什么托管侧需要它（TD-09 的诊断要求）：设备丢失之后画面会**自己恢复**，
+/// 日志里除了一条 note 没有任何可见变化 —— "玻璃刚才黑了一下又好了"和
+/// "玻璃一直是好的"在观感上分不出来。把代次暴露出来之后，`--glass-diag` 就能回答
+/// "这台机器上跑一次诊断，设备被重建过几次"：代次 > 1 说明这台机器的图形栈确实不稳
+/// （驱动升级 / TDR / 远程桌面接管），值得写进报告而不是当成偶发。
+///
+/// 返回 `-1` = 句柄为空。
+#[no_mangle]
+pub extern "C" fn ipglass_device_generation(g: *mut Glass) -> i32 {
+    ffi_guard_i32("ipglass_device_generation", -1, || {
+        match unsafe { g.as_ref() } {
+            Some(gl) => gl.dctx.generation as i32,
+            None => -1,
+        }
+    })
+}
+
+/// 最近一次设备丢失的 HRESULT（`0` = 这一代设备从未丢过）。
+///
+/// 单独一个导出而不是并进 `ipglass_last_error`：`last_error` 是"最近一条 note"，
+/// 会被任何后续 note 覆盖，而"这代设备为什么被换掉"必须能稳定读到。
+/// 托管侧拿它去查 `DXGI_ERROR_DEVICE_REMOVED` / `RESET` / `HUNG` / `DRIVER_INTERNAL_ERROR`
+/// 这几个人话名字（`--glass-diag` 输出的"最近一次丢失原因"就是它）。
+#[no_mangle]
+pub extern "C" fn ipglass_device_lost_reason(g: *mut Glass) -> i32 {
+    ffi_guard_i32("ipglass_device_lost_reason", 0, || {
+        match unsafe { g.as_ref() } {
+            Some(gl) => gl.last_lost as i32,
+            None => 0,
+        }
+    })
+}
+
+// ---------- 单元测试（`cargo test`，不依赖 D3D 设备） ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 返回码表自证。
+    ///
+    /// 为什么值得写：这张表是**跨语言契约**（原生侧 `ipglass_render` ↔ 托管侧
+    /// `LiquidGlass.Classify`）。TD-09 的要害就是"0 同时表示成功与没干活"，
+    /// 谁把这个区分改回去，这里会立刻红。
+    #[test]
+    fn render_codes_keep_their_meaning() {
+        assert_eq!(IPGLASS_OK_COMPOSED, 0);
+        assert_eq!(IPGLASS_OK_SKIPPED, 1);
+        assert_eq!(IPGLASS_ERR_NULL, -1);
+        assert_eq!(IPGLASS_ERR_NO_FRAME, -2);
+        assert_eq!(IPGLASS_ERR_PRESENT, -3);
+        assert_eq!(IPGLASS_ERR_PANIC, -4);
+        assert_eq!(IPGLASS_ERR_DEVICE_LOST, -5);
+        assert_eq!(IPGLASS_ERR_CAPTURE, -6);
+        /* "这一拍不需要合成"必须严格区别于"合成成功" —— 这一个 assert 就是本缺陷的
+         * 全部要害：两者一旦相等，托管侧那条 30 帧兜底立刻退化成死代码。 */
+        assert_ne!(IPGLASS_OK_COMPOSED, IPGLASS_OK_SKIPPED);
+        /* 托管侧既有判据是 `rc < 0` = 失败，新码不能破它。 */
+        for code in [
+            IPGLASS_ERR_NULL,
+            IPGLASS_ERR_NO_FRAME,
+            IPGLASS_ERR_PRESENT,
+            IPGLASS_ERR_PANIC,
+            IPGLASS_ERR_DEVICE_LOST,
+            IPGLASS_ERR_CAPTURE,
+        ] {
+            assert!(code < 0, "失败码必须是负数：{code}");
+        }
+    }
+
+    #[test]
+    fn device_lost_codes_are_recognised() {
+        assert!(is_device_lost(0x887A0005)); // DXGI_ERROR_DEVICE_REMOVED
+        assert!(is_device_lost(0x887A0007)); // DXGI_ERROR_DEVICE_RESET
+        assert!(is_device_lost(0x887A0006)); // DXGI_ERROR_DEVICE_HUNG
+        assert!(is_device_lost(0x887A0020)); // DXGI_ERROR_DRIVER_INTERNAL_ERROR
+        /* 下面这三个**绝对不能**算设备丢失：
+         *   · 0x887A0027 WAIT_TIMEOUT —— 桌面静止时的正常返回，算错就是每帧重建设备；
+         *   · 0x887A0022 ACCESS_LOST —— 另一个进程接管了输出，放掉复制会话重取即可；
+         *   · 0 —— S_OK。 */
+        assert!(!is_device_lost(0x887A0027));
+        assert!(!is_device_lost(0x887A0022));
+        assert!(!is_device_lost(0));
     }
 }

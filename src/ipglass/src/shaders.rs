@@ -12,10 +12,8 @@
 use windows::core::PCSTR;
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
-use windows::Win32::Graphics::Direct3D11::{ID3D11PixelShader, ID3D11VertexShader};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11PixelShader, ID3D11VertexShader};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCOMPILE_OPTIMIZATION_LEVEL3;
-
-use crate::Glass;
 
 // 全屏 **四边形**（两个三角形）。
 //
@@ -487,8 +485,13 @@ unsafe fn compile_one(src: &str, entry: &str, target: &str) -> Option<ID3DBlob> 
     blob
 }
 
+/// 编译 4 个着色器并写回调用方给的槽位。
+///
+/// ★ TD-09（2026-12-05）：入参从 `&Glass` 改成 `&ID3D11Device`。
+/// 着色器对象是**设备的子对象**，设备丢失之后整代设备连同着色器一起作废、
+/// 由 `DeviceCtx::rebuild()` 重新建 —— 所以这里只需要设备，不需要整个 `Glass`。
 pub fn compile(
-    g: &Glass,
+    dev: &ID3D11Device,
     vs: &mut Option<ID3D11VertexShader>,
     ps_down: &mut Option<ID3D11PixelShader>,
     ps_up: &mut Option<ID3D11PixelShader>,
@@ -501,7 +504,7 @@ pub fn compile(
         };
         let buf = std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize());
         let mut sh: Option<ID3D11VertexShader> = None;
-        if g.dev.CreateVertexShader(buf, None, Some(&mut sh)).is_err() {
+        if dev.CreateVertexShader(buf, None, Some(&mut sh)).is_err() {
             return false;
         }
         *vs = sh;
@@ -517,7 +520,7 @@ pub fn compile(
             };
             let buf = std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize());
             let mut sh: Option<ID3D11PixelShader> = None;
-            if g.dev.CreatePixelShader(buf, None, Some(&mut sh)).is_err() {
+            if dev.CreatePixelShader(buf, None, Some(&mut sh)).is_err() {
                 return false;
             }
             *dst = sh;
