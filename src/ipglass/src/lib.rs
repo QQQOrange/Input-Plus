@@ -42,12 +42,13 @@ const CLASS_NAME: &str = "InputPlus.LiquidGlass";
 const DOWN_LEVELS: usize = 6;
 const UP_LEVELS: usize = 5;
 
-/// 面板四周留给投影的边距（物理像素）。
+/// 面板四周留给投影的**基准**边距（逻辑像素）：物理值 = `round(SHADOW_PAD × dpi)`，
+/// 见 `Glass::pad_px`。
 ///
 /// 玻璃窗口比 Qbar 面板**大一圈**：阴影要画在面板外面，而窗口就是我们的画布。
-/// 64 是按参考实现里**最大那套**留的（Thick 材质 `shadow_radius=52 + offset_y=20`）；
-/// 之前写的 40 只够 Thin（28+9），换到 Regular（46+16）就会被窗口边缘切掉。
-const SHADOW_PAD: i32 = 64;
+/// 80 而不是 64：Thick 档 `shadow_radius=52 + offset_y=20 = 72`，旧的 64 本来就已经
+/// 把投影下沿切掉约 8px（基准值按 100% 缩放算，所以旧值在小 DPI 上也偏小）。
+const SHADOW_PAD: i32 = 80;
 
 /// 合成常量缓冲。
 ///
@@ -245,6 +246,11 @@ pub struct MaterialDesc {
     pub cursor_size: f32,
     /// 折射平滑（参考 `smooth_refraction` 0 = 关）。
     pub smooth_refr: f32,
+    /// DPI 缩放因子（1.0 = 96 DPI；0 / 负数 = **没填**，按 1.0 处理）。
+    ///
+    /// 只能加在**末尾**：前面每个字段的偏移都不能变（老托管侧 / 老 dll 混用时，
+    /// 多出来的字段被忽略而不是错位）。所有"逻辑像素"字段都由 `apply_to` 乘上它。
+    pub dpi_scale: f32,
 }
 
 impl Default for MaterialDesc {
@@ -320,19 +326,36 @@ impl Default for MaterialDesc {
             lens_b: d.mat14[1],
             lens_c: d.mat14[2],
             lens_d: d.mat14[3],
+            /* 1.0 = 96 DPI（"没填"也走这里，见 `dpi()`）。 */
+            dpi_scale: 1.0,
         }
     }
 }
 
 impl MaterialDesc {
+    /// DPI 缩放因子。0 / 负数 = **没填**（老托管侧、`GlassCli`）→ 当作 1.0
+    /// （旧行为一个字节不变）。
+    ///
+    /// `> 0.01` 这个判据让 `0.01` 也落到 1.0 —— 这是有意的"没填"哨兵：
+    /// 托管侧永远填真实 DPI（≥ 1.0），0.01 这种值只可能是老结构体里的垃圾/默认 0 附近。
+    fn dpi(&self) -> f32 {
+        if self.dpi_scale > 0.01 { self.dpi_scale.clamp(0.5, 4.0) } else { 1.0 }
+    }
+
+    /// 把材质写进合成参数。★ v1.9.39：**这里是"逻辑像素 → 物理像素"唯一的换算 choke point**：
+    /// 托管侧一律只填逻辑值（96 DPI 下看到的那一套），乘 dpi 只在这里做一次。
+    /// 两处都乘就是平方 —— 所以 C# 那边绝不能再乘。
     fn apply_to(&self, p: &mut ComposeParams) {
+        /* 长度量统一乘它；比例 / 角度 / 强度（bevel、grain、exponent…）一个都不乘。 */
+        let dpi = self.dpi();
         p.tint = [
             self.tint_rgb[0],
             self.tint_rgb[1],
             self.tint_rgb[2],
             self.tint_opacity.clamp(0.0, 1.0),
         ];
-        p.radius_px = self.radius_px.clamp(0.0, 64.0);
+        /* 长度量：圆角半径（px） */
+        p.radius_px = self.radius_px.clamp(0.0, 64.0) * dpi;
         /* 磨砂增益（乘在 erUse 上），不再是"整块均匀的模糊量"。 */
         p.blur_mix = self.frost.clamp(0.0, 1.0);
         p.mat0 = [
@@ -341,18 +364,22 @@ impl MaterialDesc {
             self.contrast.clamp(0.5, 2.0),
             self.grain.clamp(0.0, 0.12),
         ];
-        /* chroma 上限从 12 放到 32：参考运行期是 30，原来那道上限让它永远追不上。 */
+        /* chroma 上限从 12 放到 32：参考运行期是 30，原来那道上限让它永远追不上。
+         * x/y/z 是长度量（折射位移 px / 边缘带宽 px / 色散位移 px）→ 乘 dpi；
+         * w（highlight）是强度，不乘。 */
         p.mat1 = [
-            self.refr_strength.clamp(0.0, 80.0),
-            self.refr_band.clamp(1.0, 80.0),
-            self.chroma.clamp(0.0, 32.0),
+            self.refr_strength.clamp(0.0, 80.0) * dpi,
+            self.refr_band.clamp(1.0, 80.0) * dpi,
+            self.chroma.clamp(0.0, 32.0) * dpi,
             self.highlight.clamp(0.0, 2.0),
         ];
         p.mat2 = [
             self.inner_shadow.clamp(0.0, 1.0),
             self.border_intensity.clamp(0.0, 1.0),
-            self.border_width.clamp(0.5, 8.0),
-            /* bevel_scale 参考运行期是 1.0（结构体默认 0.6），上限放到 1.5 */
+            /* 长度量：边框线宽（px） */
+            self.border_width.clamp(0.5, 8.0) * dpi,
+            /* bevel_scale 参考运行期是 1.0（结构体默认 0.6），上限放到 1.5。
+             * **比例**，不是长度量：不乘 dpi。 */
             self.bevel.clamp(0.02, 1.5),
         ];
         p.mat3 = [
@@ -376,13 +403,15 @@ impl MaterialDesc {
         ];
         p.mat6 = [
             self.shadow_strength.clamp(0.0, 1.0),
-            self.shadow_radius.clamp(0.0, 80.0),
-            self.shadow_offset_y.clamp(-40.0, 40.0),
+            /* 长度量：投影半径 / 纵向偏移（px） */
+            self.shadow_radius.clamp(0.0, 80.0) * dpi,
+            self.shadow_offset_y.clamp(-40.0, 40.0) * dpi,
             self.lens_amount.clamp(0.0, 1.0),
         ];
         /* mat7.y/z/w：shadow_off_x / bevel_tilt / sat_pop。
          * mat7.x 留给 base_mix（compose 时按模糊滑杆算），这里不碰。 */
-        p.mat7[1] = self.shadow_offset_x.clamp(-40.0, 40.0);
+        /* 长度量：投影横向偏移（px） */
+        p.mat7[1] = self.shadow_offset_x.clamp(-40.0, 40.0) * dpi;
         p.mat7[2] = self.bevel_tilt.clamp(0.0, 6.0);
         p.mat7[3] = self.sat_pop.clamp(0.0, 4.0);
         p.mat8 = [
@@ -428,7 +457,8 @@ impl MaterialDesc {
         p.mat13 = [
             self.tbl_fill.clamp(0.0, 4.0),
             self.lens_power.clamp(0.1, 12.0),
-            self.cursor_size.clamp(2.0, 400.0),
+            /* 长度量：鼠标高光半径（px） */
+            self.cursor_size.clamp(2.0, 400.0) * dpi,
             self.smooth_refr.clamp(0.0, 1.0),
         ];
         p.mat14 = [
@@ -547,6 +577,12 @@ struct Glass {
     /// **面板**尺寸（托管侧传进来那个，不含投影边距）。
     panel_w: u32,
     panel_h: u32,
+    /// 缩放因子（来自 `MaterialDesc.dpi_scale`；1.0 = 96 DPI）。
+    ///
+    /// 只影响**几何**（投影边距 → 窗口尺寸）；材质里的长度量由 `apply_to` 自己乘。
+    /// 它必须留在 `Glass` 上：`ipglass_set_rect` 每次都要用它算窗口尺寸，
+    /// 而那条路径拿不到 `MaterialDesc`。
+    dpi: f32,
 
     /// 一代 D3D11 设备 + 它上面的全部资源（见 `DeviceCtx`；设备丢失时整体换掉）。
     dctx: DeviceCtx,
@@ -648,6 +684,15 @@ impl Glass {
     /// 拿到的是 `&Diag`，两边语义本来就是同一个。
     fn note(&self, msg: &str) {
         self.diag.note(msg);
+    }
+
+    /// 投影边距（**物理像素**）= 基准（逻辑像素）× dpi。
+    ///
+    /// 全文件**唯一**允许从 `SHADOW_PAD` 算边距的地方：`compose` / `set_rect` /
+    /// `place_glass_window` 都必须走它，否则窗口尺寸和着色器里的 `PAD` 会对不上
+    /// （症状：投影被窗口边缘切掉、uv_origin 整体偏移）。
+    fn pad_px(&self) -> i32 {
+        ((SHADOW_PAD as f32) * self.dpi).round().max(0.0) as i32
     }
 
     // ---------- 资源 ----------
@@ -826,7 +871,10 @@ impl Glass {
          * 注意坐标系：窗口比面板大 SHADOW_PAD 一圈，所以 uv_origin/uv_scale 说的是
          * **窗口**在桌面上的位置和尺寸，rect_px 说的是**面板**尺寸 ——两者别混。 */
         let mut p = self.mat;
-        let pad = SHADOW_PAD as f32;
+        /* 投影边距是**物理像素**：基准 × dpi（见 `pad_px`）。着色器里 mat5.zw 和
+         * 窗口尺寸必须是同一个数，否则整块内容会按比例错位。 */
+        let pad_i = self.pad_px();
+        let pad = pad_i as f32;
         let win_w = self.w.max(1) as f32;
         let win_h = self.h.max(1) as f32;
         /* L1（2026-12-03）：uv 一律在**输出矩形**的归一化坐标里算，再交给着色器旋转。
@@ -836,12 +884,15 @@ impl Glass {
         let out_w = (self.duplicator.output_rect.right - self.duplicator.output_rect.left).max(1) as f32;
         let out_h = (self.duplicator.output_rect.bottom - self.duplicator.output_rect.top).max(1) as f32;
         p.uv_origin = [
-            (self.x - SHADOW_PAD - self.duplicator.output_rect.left).max(0) as f32 / out_w,
-            (self.y - SHADOW_PAD - self.duplicator.output_rect.top).max(0) as f32 / out_h,
+            (self.x - pad_i - self.duplicator.output_rect.left).max(0) as f32 / out_w,
+            (self.y - pad_i - self.duplicator.output_rect.top).max(0) as f32 / out_h,
         ];
         p.uv_scale = [win_w / out_w, win_h / out_h];
         /* 旋转代码：1 = 恒等（DXGI_MODE_ROTATION_IDENTITY），2..4 → 0..3。 */
         p.mat15[0] = self.rotation.saturating_sub(1).min(3) as f32;
+        /* DPI 缩放：着色器里那些"内置像素常量"（44 / 6 / 5 / 24 / 25 / 90 …）要乘它，
+         * 否则 150% 屏上整块玻璃的折射/斜切/边缘带都只有 2/3 宽。 */
+        p.mat15[1] = self.dpi;
         p.rect_px = [self.panel_w.max(1) as f32, self.panel_h.max(1) as f32];
         p.mat5[2] = pad;
         p.mat5[3] = pad;
@@ -855,8 +906,8 @@ impl Glass {
         unsafe {
             let mut pt = POINT::default();
             if GetCursorPos(&mut pt).is_ok() {
-                p.cursor[0] = (pt.x - (self.x - SHADOW_PAD)) as f32;
-                p.cursor[1] = (pt.y - (self.y - SHADOW_PAD)) as f32;
+                p.cursor[0] = (pt.x - (self.x - pad_i)) as f32;
+                p.cursor[1] = (pt.y - (self.y - pad_i)) as f32;
             }
         }
         self.draw_compose(&p);
@@ -1163,6 +1214,7 @@ fn ipglass_create_impl() -> *mut Glass {
             h: 100,
             panel_w: 100,
             panel_h: 100,
+            dpi: 1.0,
             dctx,
             duplicator: Duplicator::empty(),
             mat: ComposeParams::default(),
@@ -1218,19 +1270,32 @@ fn ipglass_set_rect_impl(g: *mut Glass, x: i32, y: i32, w: u32, h: u32) {
     if let Some(gl) = unsafe { g.as_mut() } {
         let pw = w.max(1);
         let ph = h.max(1);
-        if gl.panel_w == pw && gl.panel_h == ph && gl.x == x && gl.y == y {
+        /* 窗口尺寸 = 面板 + 两侧投影边距，边距本身随 dpi 变。所以**先把边距和
+         * 目标窗口尺寸算出来**，提前返回的判据必须把它们一起比：
+         * 只比面板矩形的话，换到另一台不同 DPI 的显示器时面板没变、
+         * 边距就永远不会更新（画面整体偏移 + 投影被切）。 */
+        let pad = gl.pad_px() as u32;
+        let win_w = pw + pad * 2;
+        let win_h = ph + pad * 2;
+        if gl.panel_w == pw
+            && gl.panel_h == ph
+            && gl.x == x
+            && gl.y == y
+            && gl.w == win_w
+            && gl.h == win_h
+        {
             return;
         }
         /* 只有**尺寸**变了才需要重建出图那一半（final_tex / staging / blit）。
          * 纯移动（拖 Qbar、贴边换位置）时尺寸没变，重建等于每帧丢一张 824×447 的
          * 纹理再分配一张 —— 拖动时白白抖内存，还让"上一帧"的比较永远失效。 */
-        let size_changed = gl.panel_w != pw || gl.panel_h != ph;
+        let size_changed = gl.panel_w != pw || gl.panel_h != ph || gl.w != win_w || gl.h != win_h;
         gl.panel_w = pw;
         gl.panel_h = ph;
         gl.x = x;                                   // 面板左上角（桌面坐标）
         gl.y = y;
-        gl.w = pw + SHADOW_PAD as u32 * 2;          // 窗口 = 面板 + 两侧投影边距
-        gl.h = ph + SHADOW_PAD as u32 * 2;
+        gl.w = win_w;                               // 窗口 = 面板 + 两侧投影边距
+        gl.h = win_h;
         place_glass_window(gl, SWP_NOACTIVATE);
         /* 尺寸变了才重建"出图那一半"：桌面复制的会话**必须留着** ——
          * Qbar 的高度会随搜索结果条数变化，每次重建 DuplicateOutput
@@ -1342,9 +1407,24 @@ fn ipglass_set_material_impl(g: *mut Glass, desc: *const MaterialDesc) {
     }
     let gl = unsafe { &mut *g };
     let d = unsafe { *desc };
+    let new_dpi = d.dpi();
+    let dpi_changed = (gl.dpi - new_dpi).abs() > 1e-4;
+    gl.dpi = new_dpi;
     gl.blur_amt = d.blur;
     gl.blur_strength = spread_of(d.blur);
     d.apply_to(&mut gl.mat);
+    /* 投影边距 = 基准 × dpi，所以 dpi 一变窗口尺寸就变（拖到另一台不同缩放的显示器
+     * 就是这条路）。处置照 `set_rect` 的 `size_changed`：重算窗口、摆位置，
+     * 并把"出图那一半"（final_tex / staging / blit）作废 —— 它们的尺寸必须是窗口尺寸。 */
+    if dpi_changed && gl.panel_w > 0 {
+        let pad = gl.pad_px() as u32;
+        gl.w = gl.panel_w + pad * 2;
+        gl.h = gl.panel_h + pad * 2;
+        place_glass_window(gl, SWP_NOACTIVATE);
+        gl.dctx.final_tex = Target::empty();
+        gl.duplicator.drop_staging();
+        gl.blit.clear();
+    }
     gl.needs_compose = true;
 }
 
@@ -1552,18 +1632,22 @@ impl Glass {
 /// ★ 2026-12-03 修：**全文件只有这一处允许算窗口坐标**。
 ///
 /// 以前 `set_rect` 和 `pending_show` 各写了一遍 SetWindowPos，而后者漏了
-/// `- SHADOW_PAD` —— 首次显示时玻璃窗口比面板整整右下偏 64px（SHADOW_PAD=64）。
+/// `- SHADOW_PAD` —— 首次显示时玻璃窗口比面板整整右下偏一整圈边距。
 /// 更糟的是它不会被下一帧纠正：`set_rect` 在"宽高与坐标都没变"时提前返回，
 /// 所以这个偏移会一直留着，直到窗口尺寸变化（打字、结果条数变了）才被顺手带回
 /// 正确位置 —— 这正是用户报的"弹出来不完整/两个 Qbar 错位，一打字就正常"。
+///
+/// 边距也必须走 `pad_px()`（基准 × dpi）：这里和 `set_rect` 里算窗口尺寸用的是
+/// 同一个数，否则 150% 屏上窗口和内容会差一圈。
 fn place_glass_window(gl: &Glass, flags: SET_WINDOW_POS_FLAGS) {
     let insert_after = if gl.qbar.is_invalid() { HWND::default() } else { gl.qbar };
+    let pad = gl.pad_px();
     unsafe {
         let _ = SetWindowPos(
             gl.hwnd,
             Some(insert_after),
-            gl.x - SHADOW_PAD,
-            gl.y - SHADOW_PAD,
+            gl.x - pad,
+            gl.y - pad,
             gl.w as i32,
             gl.h as i32,
             flags,
@@ -1715,6 +1799,55 @@ pub extern "C" fn ipglass_device_lost_reason(g: *mut Glass) -> i32 {
             Some(gl) => gl.last_lost as i32,
             None => 0,
         }
+    })
+}
+
+/// 两侧结构体大小（字节）—— C# 自检拿 `Marshal.SizeOf` 对。
+///
+/// 为什么需要它：`MaterialDesc` 是裸 `#[repr(C)]` / `Sequential` 的 f32 序列，
+/// 字段增删不同步时**不报错**，症状是花屏 / 越界 / 某个滑杆拖到底才有变化。
+/// 只有这个数能当哨兵（`--selftest` 里那条"结构体大小一致"）。
+#[no_mangle]
+pub extern "C" fn ipglass_material_size() -> u32 {
+    std::mem::size_of::<MaterialDesc>() as u32
+}
+
+/// 诊断：把 `desc` 做一次 `apply_to`（纯栈上计算，不碰设备、不碰任何 `Glass`），
+/// 按固定顺序写 float 到 `out`：
+/// `[radius_px, refr_strength, refr_band, chroma, border_width,
+///   shadow_radius, shadow_offset_y, cursor_size]`
+/// —— 全是 `ComposeParams` 里**已经乘过 dpi 之后**的值。
+///
+/// 返回**实际写入个数**：最多 8 个（`n > 8` 按 8 算，多出来的槽位不碰）。
+/// `desc` / `out` 为空返回 -1（一个都不写）；`n == 0` 返回 0。
+///
+/// 存在的理由：DPI 换算只有一个 choke point（`apply_to`），这里就是它唯一
+/// 可被托管侧断言到的出口 —— 否则"逻辑像素乘了几次"只能靠肉眼比截图。
+#[no_mangle]
+pub extern "C" fn ipglass_dpi_probe(desc: *const MaterialDesc, out: *mut f32, n: u32) -> i32 {
+    ffi_guard_i32("ipglass_dpi_probe", -1, || {
+        if desc.is_null() || out.is_null() {
+            return -1;
+        }
+        let count = n.min(8) as usize;
+        if count == 0 {
+            return 0;
+        }
+        let d = unsafe { *desc };
+        let mut p = ComposeParams::default();
+        d.apply_to(&mut p);
+        let vals = [
+            p.radius_px,
+            p.mat1[0],
+            p.mat1[1],
+            p.mat1[2],
+            p.mat2[2],
+            p.mat6[1],
+            p.mat6[2],
+            p.mat13[2],
+        ];
+        unsafe { std::ptr::copy_nonoverlapping(vals.as_ptr(), out, count) };
+        count as i32
     })
 }
 

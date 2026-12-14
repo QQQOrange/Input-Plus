@@ -111,7 +111,8 @@ cbuffer Params : register(b0) {
     float4 mat12;       // x=light1_amt y=light_height z=grain_amt w=sheen_amt
     float4 mat13;       // x=tbl_fill y=lens_power z=cursor_size w=smooth_refraction
     float4 mat14;       // x=lens_a y=lens_b z=lens_c w=lens_d
-    /* L1（2026-12-03）：x = 输出旋转代码（0 = 不旋转 / 1 = 90° / 2 = 180° / 3 = 270°）。
+    /* L1（2026-12-03）：x = 输出旋转代码（0 = 不旋转 / 1 = 90° / 2 = 180° / 3 = 270°），
+     * y = DPI 缩放（1.0 = 96 DPI）。
      * 只加在**末尾**，前面每一个 float4 的偏移都不变 —— 加在中间会让所有 #define 错位。 */
     float4 mat15;
 };
@@ -190,6 +191,13 @@ SamplerState s0 : register(s0);
 /* L1：输出旋转（0 = 恒等，1..3 = 90/180/270）。见 main() 里的 rotUv。 */
 #define ROT         mat15.x
 
+/* ★ v1.9.39：DPI 缩放（1.0 = 96 DPI）。着色器里那些**表示长度的内置常量**都要乘它：
+ * 44 / 6（参考尺寸）、5 / 24（斜切带宽）、25 / 90 / 16 / 70（大面板判据）、
+ * 6 / 5（磨砂采样步长）、1（带宽/投影/高光半径下限）、0.011（液态波动频率）。
+ * 托管侧只填逻辑值，乘 dpi 在 Rust 的 `apply_to` / 这里各做一次、各管一半 ——
+ * 所以**物理像素量（d / hs / sizeMin / client / fwidth）绝不能再乘**，否则平方。 */
+#define DPI         mat15.y
+
 /* 显示空间 uv → 桌面纹理 uv。
  *
  * 只有当显示器被旋转（竖屏 / 平板模式）时才不等于恒等 —— 那时 Desktop Duplication
@@ -237,7 +245,8 @@ float3 sampleGlass(float2 uv, float frost, float rblur, float2 pxToUv) {
     float mixv = BASEMIX + frost * 0.6 + rblur;
     float3 c = sampleBackdrop(uv, mixv);
     if (frost > 0.001 || rblur > 0.001) {
-        float  tpx = 1.0 + frost * 6.0 + rblur * 5.0;
+        /* 6 / 5 是**逻辑像素**的采样步长 → 乘 DPI（4 次额外采样的距离）。 */
+        float  tpx = (1.0 + frost * 6.0 + rblur * 5.0) * DPI;
         float2 tuv = float2(tpx, tpx) * pxToUv;
         float  m2  = BASEMIX + frost + rblur;
         float3 ft = sampleBackdrop(uv + float2( tuv.x,  tuv.y), m2)
@@ -285,7 +294,8 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     // ---- 投影：面板整体朝下偏移一点，做一圈柔和的黑影
     float2 pS = p - float2(SHADOW_OX, SHADOW_OY);
     float  dS = sdRoundRect(pS, hs, r);
-    float  saf = 1.0 - smoothstep(0.0, max(SHADOW_R, 1.0), dS);
+    /* 投影半径是物理像素（Rust 乘过 dpi），只有那个 1 物理像素的下限还要乘 DPI。 */
+    float  saf = 1.0 - smoothstep(0.0, max(SHADOW_R, DPI), dS);
     float  shadowA = saf * saf * SHADOW_S;
 
     float shape = 1.0 - smoothstep(-aa, aa, d);
@@ -308,17 +318,20 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float dy = sdRoundRect(p + float2(0.0, e), hs, r) - d;
     float2 nrm = normalize(float2(dx, dy) + 1e-5);
 
-    float refScale = clamp(44.0 / max(sizeMin, 6.0), 0.35, 1.7);
+    /* 44 / 6 是**逻辑像素**的参考尺寸，sizeMin 是物理像素 → 先除回逻辑尺寸再比。 */
+    float refScale = clamp(44.0 / max(sizeMin / max(DPI, 0.01), 6.0), 0.35, 1.7);
 
     // ---- 斜切 + Fresnel
-    float bevelW = clamp(sizeMin * max(BEVEL, 0.02), 5.0, 24.0);
+    /* 上下界 5 / 24 是逻辑像素的长度量 → 乘 DPI。 */
+    float bevelW = clamp(sizeMin * max(BEVEL, 0.02), 5.0 * DPI, 24.0 * DPI);
     float rimT   = saturate(1.0 - smoothstep(0.0, bevelW, -d));
     float slope  = rimT * rimT;
     float3 N3    = normalize(float3(nrm * slope * max(BEVEL_TILT, 0.01), 1.0));
     float fresR  = pow(saturate(1.0 - N3.z), max(FRESNEL_E, 0.5));
 
     // ---- 边缘带
-    float band = max(REFR_BAND, 1.0);
+    /* REFR_BAND 已是物理像素（Rust 乘过 dpi），下限 1 改成 1 逻辑像素。 */
+    float band = max(REFR_BAND, DPI);
     float edge = saturate(1.0 - smoothstep(0.0, band, -d));
     float erUse = edge * edge;
     /* smooth_refraction：参考 edge_p7.w，0 = 关；开了就把 erUse 的过渡做成 smoothstep
@@ -351,11 +364,13 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     uvOff -= lensBase * pxToUv;
 
     if (LIQUID > 0.001) {
-        float2 q = client * 0.011;
+        /* 0.011 是"每逻辑像素的相位步长"→ 物理像素要除回 DPI（频率与 DPI 无关）。 */
+        float2 q = client * (0.011 / max(DPI, 0.01));
         float2 warp = float2(
             sin(q.y + TIME * 0.55) + 0.6 * sin(q.y * 2.3 - TIME * 0.37),
             cos(q.x + TIME * 0.48) + 0.6 * cos(q.x * 2.1 + TIME * 0.31));
-        uvOff += warp * LIQUID * pxToUv;
+        /* 液态偏移的**幅度**是长度量（px）→ 乘 DPI。 */
+        uvOff += warp * (LIQUID * DPI) * pxToUv;
     }
     float2 maxOff = uv_scale * 0.12;
     uvOff = clamp(uvOff, -maxOff, maxOff);
@@ -409,11 +424,13 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float2 np   = p / max(hs, float2(1.0, 1.0));
     float2 Ld1  = normalize(LIGHT_DIR);
     float2 Ld2  = normalize(float2(cos(radians(LIGHT2_DEG)), sin(radians(LIGHT2_DEG))));
-    float  rimBand = saturate(1.0 - smoothstep(0.0, max(BORDER_W, 1.0) * 3.0, -d));
+    /* BORDER_W 已是物理像素（Rust 乘过 dpi），下限 1 改成 1 逻辑像素。 */
+    float  rimBand = saturate(1.0 - smoothstep(0.0, max(BORDER_W, DPI) * 3.0, -d));
 
     float dcov = max(abs(dot(nrm, Ld1)), abs(dot(nrm, Ld2)));
-    float bigf = smoothstep(25.0, 90.0, min(hs.x, hs.y));
-    float pbf  = smoothstep(16.0, 70.0, max(hs.x, hs.y));
+    /* 这两对判据（大面板 / 投影跟随尺寸）说的是**逻辑像素**的尺寸阈值 → 乘 DPI。 */
+    float bigf = smoothstep(25.0 * DPI, 90.0 * DPI, min(hs.x, hs.y));
+    float pbf  = smoothstep(16.0 * DPI, 70.0 * DPI, max(hs.x, hs.y));
 
     float2 BR   = float2(cos(radians(PANEL_DEG)), sin(radians(PANEL_DEG)));
     float  sP    = saturate(dot(np, BR));
@@ -436,7 +453,8 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
     // ---- 鼠标跟随高光（参考 cursor_glow / cursor_size，默认关）
     float cdist = length(client - cursor.xy);
-    float cspec = exp(-cdist * cdist / max(CURSOR_SIZE * CURSOR_SIZE, 1.0));
+    /* CURSOR_SIZE 已是物理像素（Rust 乘过 dpi），只有分母下限还是 1 物理像素 → DPI²。 */
+    float cspec = exp(-cdist * cdist / max(CURSOR_SIZE * CURSOR_SIZE, DPI * DPI));
     glass += cspec * (0.07 + 0.13 * rimBand) * CURSOR_GLOW;
 
     // ---- glow 谐波（参考最后那一小段）：沿面板角度的正弦调制

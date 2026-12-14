@@ -957,6 +957,11 @@ public static partial class SelfTest
            失败计数，于是"设备丢失后永久没有背景"时计数器恒 0、兜底永不触发。 */
         T(nameof(TestGlassRenderVerdict), TestGlassRenderVerdict);
 
+        /* 液态磨砂的高 DPI 归一（v1.9.39）：圆角/折射/边框/投影/鼠标高光 + 着色器里的像素常量
+           统一在原生 `apply_to` 乘一次 dpi。1x 必须逐字节不变（老基线），其余按倍率线性。 */
+        Section("液态磨砂：DPI 归一");
+        T(nameof(TestGlassDpi), TestGlassDpi);
+
         /* TD-03：按键映射页顶部搜索的范围必须跟分类下拉是同一个真值
          * （v1.9.31 之前是两个分类下拉各管各的，选着这一类能搜出那一类）。 */
         T(nameof(TestKeysSearchFollowsCategory), TestKeysSearchFollowsCategory);

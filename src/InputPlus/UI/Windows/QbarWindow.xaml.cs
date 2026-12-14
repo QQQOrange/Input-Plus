@@ -2409,7 +2409,8 @@ public partial class QbarWindow : Window, IComponentConnector
 	{
 		var q = _host.Settings.Qbar;
 		double dpi = 1.0;
-		/* DPI 只能在这里问（VisualTreeHelper 是 UI 线程的活），算成半径一起带走。 */
+		/* DPI 只能在这里问（VisualTreeHelper 是 UI 线程的活），原样交给原生侧
+		 * （`DpiScale`）：所有"逻辑像素"的量都在那边乘一次。 */
 		try { dpi = VisualTreeHelper.GetDpi(this).DpiScaleX; } catch { }
 
 		Color tint = _panelColor;
@@ -2452,7 +2453,10 @@ public partial class QbarWindow : Window, IComponentConnector
 			Blur = (float)Math.Clamp(q.LiquidBlur, 0.3, 3.0),
 			/* 磨砂 = 乘在 erUse 上的**增益**（1.0 = 整条边缘带都霜），不再是整块均匀的模糊量 */
 			Frost = (float)Math.Clamp(q.LiquidFrost / 100.0, 0.0, 1.0),
-			RadiusPx = (float)(8.0 * dpi),
+			/* 8 是**逻辑像素**（96 DPI 下看到的那一圈圆角）：乘 dpi 归原生侧做
+			 * （`MaterialDesc::apply_to` 的 choke point），**别在这里乘** ——
+			 * 两个地方都乘就是平方（150% 屏上圆角会大 1.5 倍、看起来像被削掉一块）。 */
+			RadiusPx = 8.0f,
 
 			Saturation = (float)(preset.Saturation / 100.0),
 			Brightness = look.Brightness,
@@ -2484,7 +2488,7 @@ public partial class QbarWindow : Window, IComponentConnector
 			AdaptTh = 0.60f,
 			AdaptW = 0.30f,
 
-			/* 投影：玻璃窗口四周各留了 64px 边距专门画它。 */
+			/* 投影：玻璃窗口四周各留一圈投影边距（80 逻辑像素 × DPI，见原生 SHADOW_PAD）。 */
 			ShadowStrength = (float)Core.Glass.LiquidRuntime.FromPercent(q.LiquidShadow, 0.6),
 			ShadowRadius = (float)preset.ShadowRadius,
 			ShadowOffsetY = (float)preset.ShadowOffsetY,
@@ -2535,6 +2539,9 @@ public partial class QbarWindow : Window, IComponentConnector
 			LensD = (float)Core.Glass.LiquidRuntime.LensD,
 			CursorSize = (float)Core.Glass.LiquidRuntime.CursorSize,
 			SmoothRefr = 0f,
+			/* 缩放因子：必须是最后一个字段（结构体末尾），值 = 本窗口在此显示器上的 DPI。
+			 * 原生侧把它乘到圆角/折射/边框/投影/鼠标高光以及着色器像素常量上。 */
+			DpiScale = (float)dpi,
 		};
 
 		var box = new Core.Glass.LiquidGlass.MaterialDesc[1];

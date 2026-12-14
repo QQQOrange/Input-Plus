@@ -45,7 +45,7 @@ internal static class GlassCli
         int code = 0;
         try
         {
-            /* 位置随便挑一块屏幕中间；面板 600×180，四周 64px 是投影边距。 */
+            /* 位置随便挑一块屏幕中间；面板 600×180，四周是投影边距（80 逻辑像素 × DPI）。 */
             LiquidGlass.SetRect(g, 260, 300, 600, 180);
             LiquidGlass.SetVisible(g, true);
 
@@ -141,6 +141,8 @@ internal static class GlassCli
         Lip = 0.16f, AmbientRim = 0.55f, Light2AngleDeg = 161f, Light2Amt = 0f,
         PanelRimAngle = 135f, PanelBrSpread = 1f, PanelBrSmooth = 1f, CursorGlow = 0f,
         GlowWeight = 0f, GlowPhase = 0.5f, GlowEdge0 = 0.5f, GlowEdge1 = -0.5f, GlowBias = 0f, GlowAnim = 0f,
+        /* 体检按 1x 跑：探针数值与改 DPI 归一之前逐字节相同（回归基线不能动）。 */
+        DpiScale = 1f,
     };
 
     private static void Write(StringBuilder sb)

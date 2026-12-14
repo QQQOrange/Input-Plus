@@ -134,6 +134,16 @@ internal static class LiquidGlass
         public float CursorSize;
         /// <summary>折射平滑（参考 smooth_refraction 0 = 关）。</summary>
         public float SmoothRefr;
+
+        /// <summary>
+        /// ★ v1.9.39：DPI 缩放（1.0 = 96 DPI；0 / 负 = <b>没填</b>，原生侧按 1.0 处理 ——
+        /// 老托管侧 / 老 dll 混用不会变样）。
+        ///
+        /// 原生侧把它乘到所有"逻辑像素"字段上（圆角 / 折射 / 边框 / 投影 / 鼠标高光），
+        /// 着色器里的像素常量也乘它。<b>托管侧只能填逻辑值</b>：两边都乘就是平方。
+        /// **必须是最后一个字段**（见 `SelfTest.GlassDpi`）。
+        /// </summary>
+        public float DpiScale;
     }
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
@@ -156,6 +166,18 @@ internal static class LiquidGlass
     /// <summary>最近一次设备丢失的 HRESULT（0 = 这一代设备从未丢过）。</summary>
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern int ipglass_device_lost_reason(IntPtr g);
+
+    /// <summary>原生侧 `MaterialDesc` 的字节数（结构体字段增删不同步的哨兵）。</summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint ipglass_material_size();
+
+    /// <summary>
+    /// 诊断：原生侧把 `desc` 做一次 `apply_to`，按固定顺序写
+    /// `[圆角, 折射强度, 折射带宽, 色散, 边框宽度, 投影半径, 投影纵向偏移, 鼠标高光半径]`
+    /// —— 全是**已经乘过 dpi** 的值。返回实际写入个数（最多 8）。
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int ipglass_dpi_probe(ref MaterialDesc desc, float[] outValues, uint count);
 
     /* ── 以下三个 DXGI 码抄自 dxgi.h（DllImport 拿不到常量，只能写字面量）── */
     private const int DxgiErrorDeviceRemoved = unchecked((int)0x887A0005);
@@ -192,6 +214,36 @@ internal static class LiquidGlass
         try { return ipglass_device_lost_reason(g); }
         catch (EntryPointNotFoundException) { return 0; }
         catch (Exception ex) { CoreLog.Swallow(ex, "液态磨砂：读设备丢失原因"); return 0; }
+    }
+
+    /// <summary>
+    /// 原生侧 `MaterialDesc` 的字节数（0 = dll 没有这个导出 / 原生层不可用）。
+    ///
+    /// 自检拿它和 `Marshal.SizeOf&lt;MaterialDesc&gt;()` 对：两边字段增删不同步时**不会报错**，
+    /// 症状是花屏 / 越界 / "某个滑杆拖到底才有一点点变化"，只有这个数能当哨兵。
+    /// </summary>
+    internal static uint MaterialStructSize()
+    {
+        try { return ipglass_material_size(); }
+        catch (EntryPointNotFoundException) { return 0; }   // 旧版 dll 没这个导出
+        catch (Exception) { return 0; }
+    }
+
+    /// <summary>
+    /// 诊断用：让原生侧把 <paramref name="desc"/> 做一次 `apply_to`，按固定顺序回填
+    /// `[圆角, 折射强度, 折射带宽, 色散, 边框宽度, 投影半径, 投影纵向偏移, 鼠标高光半径]`
+    /// —— 全是**已经乘过 dpi** 的值。返回实际写入个数；失败返回 0。
+    ///
+    /// 存在的理由：DPI 换算只有一个 choke point（原生 `apply_to`），这里就是它唯一
+    /// 可被托管侧断言到的出口 —— 否则"逻辑像素到底乘了几次"只能靠肉眼比截图。
+    /// </summary>
+    internal static int DpiProbe(in MaterialDesc desc, float[] outValues)
+    {
+        if (outValues == null || outValues.Length == 0) return 0;
+        var copy = desc;   // in 参数不能直接按 ref 传
+        try { return ipglass_dpi_probe(ref copy, outValues, (uint)Math.Min(outValues.Length, 8)); }
+        catch (EntryPointNotFoundException) { return 0; }   // 旧版 dll 没这个导出
+        catch (Exception) { return 0; }
     }
 
     /// <summary>把设备丢失的 HRESULT 翻成人话（诊断输出用）。</summary>
