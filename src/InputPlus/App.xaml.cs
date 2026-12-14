@@ -277,6 +277,17 @@ public partial class App : Application
             return;
         }
 
+        /* `--reset-opacity`：把被「窗口透明度切换」压暗过的窗口恢复成不透明。
+         *
+         * 那个动作作用的是**当时的前台窗口**，误触发之后用户不知道该去哪个窗口
+         * 把档位按回来（循环档位按过头又会变暗），窗口一关更是没有任何线索。
+         * 这里按窗口自身的分层属性反推，不看进程内缓存。 */
+        if (Core.CliFlags.Has(e.Args, "--reset-opacity"))
+        {
+            Environment.Exit(Core.OpacityReset.Run(e.Args));
+            return;
+        }
+
         /* `--devices`：打印 Raw Input 看到的键盘/鼠标与它们的物理父设备（排查"设备列表里怎么这么多"）。 */
         if (Core.CliFlags.Has(e.Args, "--devices"))
         {

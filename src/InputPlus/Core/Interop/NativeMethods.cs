@@ -388,6 +388,18 @@ public static class NativeMethods
     [DllImport("user32.dll")]
     public static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 
+    /// <summary>
+    /// 读窗口当前的分层属性（透明度 / 色键 / 用的是哪一种）。
+    ///
+    /// 为什么需要：`--reset-opacity` 要判断"这个窗口的 alpha 是不是**我们**压下去的"。
+    /// 只认我们自己那几档（见 <c>WindowService.IsOurOpacityStep</c>），
+    /// 不能看到 layered 就动 —— 浏览器、播放器、WPF 弹层都合法地用着 layered，
+    /// 把它们的 alpha 拉回 255 会直接把人家画花。
+    /// </summary>
+    /// <returns>窗口不是 layered、或属性读不出来时返回 false。</returns>
+    [DllImport("user32.dll")]
+    public static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint pcrKey, out byte pbAlpha, out uint pdwFlags);
+
     [DllImport("user32.dll")]
     public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
 

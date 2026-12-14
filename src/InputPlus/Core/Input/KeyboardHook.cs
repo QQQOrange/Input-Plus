@@ -1089,8 +1089,14 @@ public sealed class KeyboardHook : IDisposable
                 try
                 {
                     /* 托管钩子这条路的吞键由**返回值**执行（下面 `if (swallow) return 1`），
-                     * 没有"原生层已经先吞了"这回事 → nativeFlags 恒传 0。 */
-                    swallow = KeyEvent?.Invoke((int)data.vkCode, isDown, injectLevel, 0u) ?? false;
+                     * 没有"原生层已经先吞了"这回事 → bit31 恒为 0。
+                     *
+                     * ★ 2026-12-14：但 `data.flags` 里还有 **LLKHF_INJECTED(0x10)**，
+                     * 以前这里传的是常量 `0u`，把它一起扔掉了。原生那条路一直带着它，
+                     * 托管这条路却丢 —— 于是"这颗键是不是别的程序注入的"在两条路上
+                     * 答案不一样，排查"没人按却触发了功能"时完全没法对齐。
+                     * flags 传下去不影响吞键：`SwallowedByNativeFlag` 只看 bit31。 */
+                    swallow = KeyEvent?.Invoke((int)data.vkCode, isDown, injectLevel, data.flags) ?? false;
                 }
                 catch (Exception ex)
                 {

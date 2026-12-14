@@ -70,8 +70,15 @@ internal static class CliOutput
         }
         catch { /* 写不了就只弹窗 */ }
 
-        // ③ 弹窗：双击运行 / PowerShell 不等 GUI 时，这是唯一能看见的出口
-        if (showDialog)
+        // ③ 弹窗：**只在没有控制台**时弹（双击运行 = 父进程是 explorer，没有控制台）
+        /* 2026-12-14 现场（真 bug）：`--dump-bindings` 从命令行/脚本里跑，报告文件是全的，
+         * 但进程一直不退出 —— 因为这里弹了一个**看不见的 MessageBox** 在等人点确定。
+         * 自动化侧读起来就是"诊断命令卡死"，`--dump-bindings` 实测被 timeout 在 45 秒
+         * 处杀掉，另一次后台跑则挂了 19 分 31 秒。
+         *
+         * 有了控制台就说明调用方看得见文字，再弹窗只有害处：
+         * 脚本永远等不到退出码，双击运行又本来就没有控制台 —— 所以判据就是 hasConsole。 */
+        if (showDialog && !hasConsole)
         {
             try
             {

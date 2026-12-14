@@ -33,7 +33,7 @@ public static class CliFlags
         "--shell-probe", "--dialogprobe", "--filedialog-e2e", "--dialog-search", "--suggestions-probe", "--scroll-probe",
         "--foreground-file", "--reveal-file", "--office-recent",
         "--gesture-overlay-diag", "--capture-test", "--menu-diag","--menu-live-test",
-        "--glass-diag", "--macro-e2e", "--point-probe",
+        "--glass-diag", "--macro-e2e", "--point-probe", "--reset-opacity",
     };
 
     /// <summary>
@@ -105,6 +105,8 @@ public static class CliFlags
         "  --reveal-file <路径>             走一次「打开文件所在位置」：父目录 + 选中该文件（写 %TEMP%\\clp-reveal-file.txt）\n" +
         "  --tray                          启动但不显示主窗口（只驻留托盘）\n" +
         "  --trace                         启动并记录每个按键（明文写进 logs\\keys-trace.log）\n" +
+        "  --export-log [文件]             把加密日志（app.log / hookhost.log / diagnose.log）导出成一份明文，方便发出来排查\n" +
+        "  --reset-opacity                 把所有被「窗口透明度切换」压暗过的窗口恢复成不透明（误触发之后用这个救）\n" +
         "  --updated                       上一次是自动更新拉起的（用于提示「已更新到 x.y.z」）\n" +
         "\n" +
         "数据目录：默认在程序旁边的 InputPlus Data，可用环境变量 INPUTPLUS_DATA 改。\n";

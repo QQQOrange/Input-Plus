@@ -72,6 +72,13 @@ public sealed partial class HotkeyEngine
             if (vk <= 0) continue;
             try
             {
+                /* ★ 2026-12-14：补喂也要进 trace（明文 keys-trace.log）。
+                 *
+                 * 这条路径喂进来的键带 `injectLevel = -1`（"按物理键处理"），
+                 * 会走**完整**判定链 —— 也就是说它能真的执行层内绑定。而 trace
+                 * 原来只记钩子回调看到的事件，补喂的键在日志里**一颗都看不到**。
+                 * 排查"没按这个键却执行了它的功能"时，这恰好是最需要看见的一段。 */
+                KeyboardHook.TraceNote($"raw-replay  vk=0x{vk:X2} down={down} seq={seq}（{reason}）");
                 /* 与 Raw Input 兜底同一条入口：injectLevel = -1 表示"按物理按键处理"。
                  * 这些键确实没有经过钩子，所以不会被重复消费一次。
                  * seq 一路带到录制器（同一颗物理键的第三次投喂必须被认出是同一次）。 */

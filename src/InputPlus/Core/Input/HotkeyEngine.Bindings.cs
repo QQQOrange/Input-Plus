@@ -1122,19 +1122,22 @@ public sealed partial class HotkeyEngine
          * 走的是下面的 comboId，不受这条影响。 */
         string comboId = KeyName.BuildComboEx(mods, keyName);
 
+        /* 真正拿去查表的那一个 id（带子层前缀时和 comboId 不同）。
+         * 单独留一个变量：下面的自检缝与诊断日志写的都是**查表的那个字符串**，
+         * 而不是"按到的键拼出来的字符串" —— 前者才是能对上配置的那一个。 */
+        string lookupId = string.IsNullOrEmpty(_subLayerKeyDown)
+            ? comboId
+            : ComboForSubLayer(_subLayerKeyDown, mods, keyName);
+
         /* 仅供自检：记下"这一颗键到底按哪个 combo 去查了"。
          *
          * 用户报「右 Alt 当触发键、层里按 W 什么都没发生，反而打出了 w」时，
          * 唯一能分辨的判据就是这里拼出来的字符串是 `caps_w` 还是
          * `caps_lalt_w` —— 外面看两个现象一模一样（都是"没执行 + 漏了字符"）。
          * 没有这个缝，自检只能断言"动作执行了没"，一旦出现回归还要靠人肉猜。 */
-        LastLayerComboForTest = string.IsNullOrEmpty(_subLayerKeyDown)
-            ? comboId
-            : ComboForSubLayer(_subLayerKeyDown, mods, keyName);
+        LastLayerComboForTest = lookupId;
 
-        KeyBinding? binding = string.IsNullOrEmpty(_subLayerKeyDown)
-            ? FindInLayer(settings, _activeLayer, comboId, device)
-            : FindInLayer(settings, _activeLayer, ComboForSubLayer(_subLayerKeyDown, mods, keyName), device);
+        KeyBinding? binding = FindInLayer(settings, _activeLayer, lookupId, device);
 
         if (binding == null || !binding.IsBound)
         {
@@ -1155,6 +1158,27 @@ public sealed partial class HotkeyEngine
             OweUp(vk);
             return true;
         }
+
+        /* ---- 诊断：这一条功能是被**哪个 combo / 哪颗键**点着的 ----
+         *
+         * 为什么必须有这一行：`AppHost.InvokeAction` 的 `动作：winTransparent`
+         * 只说了"执行了什么"，没说"拿哪个组合键查到的"。用户报
+         * 「我根本没按 F4，窗口却变透明了」时，能分辨
+         *   · 真的按到了 F4（vk=0x73），还是
+         *   · 别的键被拼成了 caps_f4（修饰键状态脏、子层前缀残留……）
+         * 的信息**只有**这里拼出来的字符串和 vk。
+         *
+         * 2026-12-14 现场就是卡在这一步：日志里只有
+         *   `触发键 capslock 期间按了其它键，立即进入第 1 层`
+         *   `动作：winTransparent`
+         * 两条连在一起，看不出那颗键的 vk 是多少，只能靠猜。
+         *
+         * 只在**真的命中绑定**时写（层里没绑的键是常态、不进日志），
+         * 用户平时几乎看不到，出事时是一条就能定案的证据。 */
+        CoreLog.Info($"[层] 第 {_activeLayer} 层 {lookupId} → {binding.Action}" +
+                     $"（vk=0x{vk:X2} {keyName}{(wasPhysicallyDown ? " 自动重复" : "")}" +
+                     $"{(_foreignInjectThisEvent ? " 外部注入" : "")}" +
+                     $"{(string.IsNullOrEmpty(_subLayerKeyDown) ? "" : $" 子层={_subLayerKeyDown}")}）");
 
         return ExecuteBinding(binding, vk, oweUp: !wasPhysicallyDown);
     }

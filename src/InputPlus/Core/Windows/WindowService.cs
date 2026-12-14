@@ -498,6 +498,75 @@ public static class WindowService
     }
 
     /// <summary>
+    /// 本程序会把窗口压到这几档（见 <see cref="NextOpacity"/>）。
+    ///
+    /// 这不是"好看的档位表"，而是 <c>--reset-opacity</c> 唯一的安全依据：
+    /// alpha 正好等于其中之一，才认为"是我们干的"。别的程序自己用 layered 做
+    /// 半透明（浏览器、播放器、WPF 弹层）时的 alpha 是任意值，基本不会撞上这四档；
+    /// 撞上了也只是把人家恢复成不透明 —— 比把用户真正的窗口留在 35% 灰要轻得多。
+    /// </summary>
+    private static readonly byte[] OurOpacitySteps = { 215, 175, 135, 90 };
+
+    /// <summary>这个 alpha 是不是本程序压下去的那几档之一。</summary>
+    public static bool IsOurOpacityStep(byte alpha) => Array.IndexOf(OurOpacitySteps, alpha) >= 0;
+
+    /// <summary>一条"已恢复"的记录（窗口句柄、原来被压到多少、进程名、标题）。</summary>
+    public readonly record struct OpacityRestore(IntPtr Hwnd, byte From, string Proc, string Title);
+
+    /// <summary>
+    /// 把所有"被本程序压暗过的"窗口恢复成 100% 不透明，并把 WS_EX_LAYERED 摘掉。
+    ///
+    /// 为什么需要它：`winTransparent` 作用的是**当时的前台窗口**（`Target =&gt; Foreground`），
+    /// 用户误触发之后既不知道该去哪个窗口把档位按回来，窗口一关连进程内的
+    /// <see cref="OpacityOf"/> 都跟着丢了。这里反过来从窗口自身的分层属性判定，
+    /// 不依赖任何进程内缓存 —— 重启过、窗口换过、档位正在第二档，都能救回来。
+    ///
+    /// 判据只有一条：alpha 命中 <see cref="OurOpacitySteps"/>。看到 layered 就动是绝对不行的。
+    /// </summary>
+    public static List<OpacityRestore> RestoreAllOpacity()
+    {
+        var done = new List<OpacityRestore>();
+        try
+        {
+            /* 参数名不能写 `_`：EnumWindows 的 lambda 第二个参数就叫 `_`（nint），
+             * `out _` 会被绑到那个变量上，编译期报"无法从 out nint 转换"。 */
+            EnumWindows((hwnd, param) =>
+            {
+                try
+                {
+                    if ((GetWindowLong(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) == 0) return true;
+                    if (!GetLayeredWindowAttributes(hwnd, out uint colorKey, out byte alpha, out uint flags))
+                        return true;
+                    _ = colorKey;
+                    if ((flags & 0x2 /*LWA_ALPHA*/) == 0) return true;
+                    if (!IsOurOpacityStep(alpha)) return true;
+
+                    /* 顺序：先把 alpha 拉回 255，再摘 layered。
+                     * 反过来的话，`SetLayeredWindowAttributes` 作用在一个已经不带
+                     * WS_EX_LAYERED 的窗口上会直接失败，留下的窗口虽然不透明，
+                     * 但重绘路径和"从没被改过"的窗口不一样（远程桌面 / 录屏会变慢）。 */
+                    SetLayeredWindowAttributes(hwnd, 0, 255, 0x2 /*LWA_ALPHA*/);
+                    int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
+                    SetWindowLong(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+                    OpacityOf.Remove(hwnd);
+
+                    var title = new StringBuilder(512);
+                    GetWindowText(hwnd, title, title.Capacity);
+                    done.Add(new OpacityRestore(hwnd, alpha,
+                        ForegroundWatcher.ProcessNameOf(hwnd), title.ToString()));
+                }
+                catch { /* 单个窗口失败不能中断整轮：剩下的还得救 */ }
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("恢复窗口透明度失败：" + ex.Message);
+        }
+        return done;
+    }
+
+    /// <summary>
     /// 清理已关闭窗口的透明度记录。
     /// 窗口句柄会被系统复用，字典如果只增不减，长期运行会一直涨；
     /// 这里把已经不存在的句柄清掉，同时也避免复用句柄带来的档位错乱。

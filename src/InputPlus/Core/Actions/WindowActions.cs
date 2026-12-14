@@ -21,7 +21,23 @@ public sealed class WindowActions
 
     public bool CycleOpacity()
     {
-        byte a = WindowService.NextOpacity(Target);
+        /* 改的是**执行这一刻的前台窗口**（`Target =&gt; Foreground`），
+         * 所以这里必须把"到底改的是谁"写进日志。
+         *
+         * 2026-12-14 现场：用户报"我没按 F4，窗口却变透明了"，
+         * `动作：winTransparent` 那条日志里既没有 hwnd 也没有进程名 ——
+         * 事后完全无法判断被改的是哪个窗口，只能靠用户回忆。
+         * 现在一行就够：hwnd + 进程 + 档位。
+         */
+        IntPtr target = Target;
+        byte a = WindowService.NextOpacity(target);
+        try
+        {
+            CoreLog.Info(a == 255
+                ? $"窗口透明度：0x{target.ToInt64():X}（{ForegroundWatcher.ProcessNameOf(target)}）恢复 255"
+                : $"窗口透明度：0x{target.ToInt64():X}（{ForegroundWatcher.ProcessNameOf(target)}）→ {a}");
+        }
+        catch { /* 日志失败绝不影响动作 */ }
         return true;
     }
 

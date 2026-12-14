@@ -84,12 +84,33 @@ public sealed partial class HotkeyEngine
             && injectLevel >= InputSender.AcceptInjectedLevel
             && InputSender.AcceptInjectedLevel > 0;
 
-        bool swallowed = OnKeyEventCore(vk, down, injected && !syntheticPhysical,
-                                        SwallowedByNativeFlag(nativeFlags),
-                                        packetId, macroSource);
-        LogMouseEvent(vk, down, injected, swallowed ? LastDecision : null, _echoNote);
-        return injected ? false : swallowed;
+        /* 「别人注入的」——LLKHF_INJECTED 置位，但没有我们的标记。
+         *
+         * 判定上它和物理键**故意**没有区别：触摸键盘、屏幕键盘、远程桌面、
+         * 各种自动化工具注入的键，用户都期望它们能触发热键。所以这里只做标注，
+         * 不改变任何行为 —— 但出事时必须能一眼看出"这颗不是人的手按的"。
+         *
+         * 2026-12-14 现场（"没按 F4 却触发了窗口透明"）就分不清这一条：
+         * 源码里自己写着 Razer/罗技那套常驻软件会复制事件、抹掉 dwExtraInfo，
+         * 而键盘这条路**没有**鼠标那种"注入回声副本"兜底。 */
+        _foreignInjectThisEvent = injectLevel < 0 && (nativeFlags & NativeFlagInjected) != 0;
+        try
+        {
+            bool swallowed = OnKeyEventCore(vk, down, injected && !syntheticPhysical,
+                                            SwallowedByNativeFlag(nativeFlags),
+                                            packetId, macroSource);
+            LogMouseEvent(vk, down, injected, swallowed ? LastDecision : null, _echoNote);
+            return injected ? false : swallowed;
+        }
+        finally
+        {
+            /* 一颗事件一条命：绝不能把"上一颗是外部注入"的标注带到下一颗上。 */
+            _foreignInjectThisEvent = false;
+        }
     }
+
+    /// <summary>当前这颗事件是不是"别人注入的"（只用于诊断日志，不参与判定）。</summary>
+    private bool _foreignInjectThisEvent;
 
     /// <summary>本次事件被判定成"注入回声"时的日志备注（只在诊断日志里用）。</summary>
     private string? _echoNote;
@@ -111,6 +132,15 @@ public sealed partial class HotkeyEngine
     /// 带过来，判定侧才可能知道"刚才那颗空格到底有没有被吞"。
     /// </summary>
     internal const uint NativeFlagSwallowed = 0x8000_0000u;
+
+    /// <summary>
+    /// LLKHF_INJECTED：这一条是**注入**的（可能是我们，也可能是别的程序 / 驱动）。
+    ///
+    /// 与 <see cref="NativeFlagSwallowed"/> 共用同一个 flags 字段，两位互不冲突
+    /// （原生层只额外占 bit31，低 8 位是 KBDLLHOOKSTRUCT 自己的）。
+    /// 只用于诊断标注和"是不是外部注入"的判断，**不参与吞键决策**。
+    /// </summary>
+    internal const uint NativeFlagInjected = 0x10u;
 
     /// <summary>事件标志里那一位是不是"已被原生吞掉"（纯函数，自检钉住）。</summary>
     internal static bool SwallowedByNativeFlag(uint nativeFlags)
@@ -498,8 +528,18 @@ public sealed partial class HotkeyEngine
                 {
                     _layerActive = true;
                     _tapHandled = true;      // 已经不算"干净短按"了
+                    /* ★ 2026-12-14：把**进层的那一颗键**的 vk / 键名一起写进日志。
+                     *
+                     * 原来这一行只有"按了其它键"，于是现场出现
+                     *   `触发键 capslock 期间按了其它键，立即进入第 1 层`
+                     *   `动作：winTransparent`
+                     * 时（用户的原话是"我根本没按 F4"），日志里没有任何一个
+                     * 能对上号的东西 —— 是 F4 真的来了，还是别的键被拼成了
+                     * caps_f4，全得靠猜。vk + 键名一写，这一行就能定案。 */
                     CoreLog.Info($"触发键 {_activeTrigger?.Key} 期间按了" +
-                                 $"{(isSubLayerKey ? "子层键" : "其它键")}，立即进入第 {_activeLayer} 层");
+                                 $"{(isSubLayerKey ? "子层键" : "其它键")}" +
+                                 $"（vk=0x{vk:X2} {pressedName}" +
+                                 $"{(_foreignInjectThisEvent ? " 外部注入" : "")}），立即进入第 {_activeLayer} 层");
                 }
             }
         }
