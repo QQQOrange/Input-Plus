@@ -32,14 +32,15 @@ namespace InputPlus.UI;
 ///   · <c>_chordSwallow</c> → 主文件 <c>GestureService.cs</c>（写方在 <c>GestureService.Chord.cs</c>）
 ///   · <c>_cornerFired</c>  → 主文件 <c>GestureService.cs</c>
 /// 新增任何"每笔要复位"的字段时，没有任何机制强制它加进 ResetActive —— 缺陷 D5。
-/// 已知缺陷 D1：2417 那行孤立的 summary 是 ResetActive 的旧文档残留，叠在 MaybeDismissShell
-/// 的两段 summary 上面；本批按裁决 13 原样搬走、不删不改。
+/// 缺陷 D1（已修）：拆分前主文件 2417 那行孤立的 summary 曾是 ResetActive 的旧文档残留，
+/// 叠在 MaybeDismissShell 的两段 summary 上面；本批已删掉该行，并把其中
+/// 「抬起丢了 / 选项被关掉 / 进入录制模式」这三种触发场景并进 ResetActive 自己的 summary。
+/// 原行号 2417 是拆分前的，拆分后落在本文件 :42（本次已删，行号仅作历史定位）。
 /// </summary>
 public sealed partial class GestureService
 {
     // ───────────────────────── 采样与收尾 ─────────────────────────
 
-    /// <summary>丢掉当前这一笔（抬起丢了、选项被关掉、进入录制模式）。</summary>
     /// <summary>
     /// 在开始菜单 / 搜索上起笔时，把浮层收起来再继续画。
     ///
@@ -107,6 +108,7 @@ public sealed partial class GestureService
 
     /// <summary>
     /// 丢掉当前这一笔，把状态机退回"什么都没在画"。
+    /// 触发场景：抬起丢了、选项被关掉、进入录制模式。
     /// </summary>
     /// <param name="hideOverlay">
     /// 收完状态之后要不要**立刻**擦屏。默认 true（挂起/禁用/取消这一笔，这一屏不要了）。
@@ -225,7 +227,11 @@ public sealed partial class GestureService
         _overlayGuard.Start();
     }
 
-    private void StartPoll(GestureOptions opts)
+    /// <summary>
+    /// 启动 8ms 采样定时器。间隔是写死的常量：<see cref="GestureOptions"/> 里没有采样间隔字段，
+    /// 所以这里不接 <c>opts</c>（以前挂过一个从不使用的参数，本批已删）。
+    /// </summary>
+    private void StartPoll()
     {
         _poll ??= new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(8) };
         _poll.Tick -= OnPoll;

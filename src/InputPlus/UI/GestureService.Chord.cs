@@ -395,7 +395,7 @@ public sealed partial class GestureService
                 host.Begin(opts, GestureButtons.FromVk(vk));
                 host.ShowPassive();
                 host.AddPoint(px, py);
-                StartPoll(opts);
+                StartPoll();
             });
             return true;
         }

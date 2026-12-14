@@ -1318,7 +1318,7 @@ public sealed partial class GestureService : IDisposable
                 host.Begin(o, GestureButtons.FromVk(vk));
                 host.ShowPassive();
                 host.AddPoint(px, py);
-                StartPoll(o);
+                StartPoll();
             });
 
             /* 按下必须**吞掉**（WGestures 也是这么做的：按下先接管，松手再决定这一下算什么）。

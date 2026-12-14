@@ -254,8 +254,11 @@ internal static partial class QbarIndex
     /// </summary>
     internal const int RetryDeleteMax = 4096;
 
+    /* volatile：写方在删除 worker / 删除线程（QbarIndex.Delete.cs），读方在界面线程拼错误消息
+     * （QbarIndex.Api.cs）。不加的话界面线程可能读到**上一次**删除留下的旧原话，
+     * 把一条错的失败原因报给用户。 */
     /// <summary>最后一次删除失败的原话（注入的那次也有话说，见 <see cref="SetDeleteFaultForTest"/>）。</summary>
-    private static string _deleteError = "";
+    private static volatile string _deleteError = "";
 
     /// <summary>
     /// 等待重试的**目录前缀**删除（去重，Windows 路径不分大小写）。只在 <see cref="WriteGate"/> 里增删。
