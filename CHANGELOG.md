@@ -2,6 +2,76 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.32 — TD-12 另一半销账：三套钩子拓扑各归各的账（2026-12-14）
+
+> 这一版只做一件事：把 `KeyboardHook`（2157 行）里**三套拓扑共用一套生命周期字段**
+> 这个结构性隐患拆掉。拆的过程中自己踩了一个 P0，也在这一版里修掉了。
+>
+> `KeyboardHook` 2157 → **1612 行**（-855 / +328），新增 6 个文件共 1149 行：
+>
+> | 文件 | 行数 | 是什么 |
+> |---|---|---|
+> | `Core/Input/IHookBackend.cs` | 137 | 拓扑契约 + 宿主契约（`IHookBackendHost`，11 个出口） |
+> | `Backends/HookBackendInterop.cs` | 116 | 三条拓扑唯一一份消息泵 / Win32 出口 |
+> | `Backends/HookRunGeneration.cs` | 55 | 每个 backend 一份代次账本 |
+> | `Backends/HookBackendBase.cs` | 166 | 共用层：自己那份 `Hook/Tid/Running/Carrier` + 泵 + 就地重装 |
+> | `Backends/NativeBackend.cs` | 470 | 拓扑① 原生 iphook + 鼠标专用线程 |
+> | `Backends/ManagedThreadBackend.cs` | 163 | 拓扑② 托管专用线程（必须永远可用） |
+> | `Backends/UiThreadBackend.cs` | 76 | 拓扑③ `CLP_HOOK_UI_THREAD` |
+>
+> 自检：一次性数据目录下 **10292 项通过 / 0 失败 / 1 项按设计跳过**（可重复）。
+> 断言集合与 v1.9.31 同目录状态下的 10299 项逐名比对过：丢失 0。
+
+### ① 拆掉的到底是什么
+
+拆分前 `_nativeMode / _running / _threadId / _hook / _thread / _nativePump / _ownsNative /
+_pumpGen / _runGen / _uiThreadMode` 十个字段横跨三套拓扑共用。后果不是理论上的：
+`Stop()` 的 `Join(3000)` 超时后 `Start()` 照样拉起下一条线程，于是"旧线程还在跑、
+新线程已经装好"是真实状态，旧线程收尾时无条件写 `_running = false` 等于**把新一代打死**
+—— 新泵循环立刻退出、看门狗从此空转，而句柄非零、界面全绿、一个键都收不到。
+
+拆分后每个 backend 实例**只拥有自己那份**状态，"旧线程删掉新线程状态"这件事在结构上
+不再可能。**代次闸（`ShouldClearLifecycle`）没删**：它管的是另一件事（同一条 backend
+内新旧两代），两条闸分工写在 `IHookBackend` 的注释里。
+
+公共 API 一个字没变：`Start/Stop/Restart/Ping/SelfProbe/EnsureNativePump` 与全部事件、
+属性同签名。`IHookBackendHost` 由 `KeyboardHook` **显式实现**，不把内部出口漏成公共 API。
+
+### ② 拆出来的 P0：泵读错了代次账本（`PumpMessages`）
+
+`HookBackendBase.PumpMessages` 硬读 base 的 `Gen` 判断"我还是不是当前代"。
+但 `NativeBackend` 的鼠标钩子线程用的是它**自己的** `_mouseGen` —— 而原生模式从不推进
+base 的 `Gen`，`Gen.Current` 恒为 0，于是 `Gen.IsCurrent(1)` 永远是 false：
+
+```
+鼠标钩子装上了 → 泵循环第一圈就退出 → 线程收尾把自己刚装的句柄卸掉
+```
+
+真机表现是**手势 / 按住拖拽 / 平滑滚动全哑**（原生是默认路径），而 `HookInstalled`
+一度还报绿。自检里就一条：「鼠标钩子安装成功」FAIL，且 `--only=Hook` 能最小复现 ——
+说明它跟"跑久了"无关，是确定性的。
+
+修法不是把 `_mouseGen` 改成 `Gen`（那会让"鼠标线程另起一代"这件事消失，
+`EnsureMouseThread` 补线程时的代次判据跟着失效），而是让 `PumpMessages` 接受账本参数：
+判据必须以"这条线程属于哪本账"为准，不能以"哪本账先被测到"为准。
+
+### ③ 顺手补掉的一个竞态：`Settled`
+
+托管拓扑的 `Install()` 原来等 `Hook != IntPtr.Zero` 就返回。但键盘句柄先写、
+鼠标钩子后装，中间还夹着一条 `CoreLog.Info`（落盘，可能几毫秒）—— `Start()` 返回时
+鼠标钩子**可能还没装**，主实例的手势在开头几十毫秒是死的。
+
+改成等 `Settled`（两个钩子的安装尝试都结束了，成没成都算）：线程体在两条失败日志
+之后置位，所以**装失败也不会白等满 1500ms**。三条拓扑都置位，语义一致。
+
+### ④ 还欠着的
+
+- `QbarIndex.cs`（6085 行）/ `GestureService.cs`（5720 行）的拆分 —— 方案调研中。
+- HoldDrag 三缺口（`MoveTrans` / `WheelResize` / `SnapGap`）—— 实现规格已落
+  `docs/holddrag-gaps-spec.md`，未施工。
+- `Stop` 的 `Join` 超时后两条 C# 键盘钩子仍可能短暂共存。拆分消掉的是"旧代打死新代"，
+  这个共存窗口靠代次闸 + "只卸自己句柄"兜，和拆分前一样。
+
 ## v1.9.31 — TD-01 ~ TD-07 全部销账，另加三处结构收口（2026-12-15）
 
 > 上一轮交付时把七条记成"这轮不动"，用户回了句"怎么还有这些没动呢？赶紧动！"。

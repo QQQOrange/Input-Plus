@@ -390,18 +390,42 @@ swapchain、再放 context、最后放 device）。在没有真机复现的前�
 
 ---
 
-## TD-12 三套钩子拓扑共用一套生命周期字段（P1）— 🔶 **已修一半 v1.9.30**
+## TD-12 三套钩子拓扑共用一套生命周期字段（P1）— ✅ **v1.9.32 已销账**
 
 **现象**：`Core/Input/KeyboardHook.cs` 一个类里跑三种互斥的钩子拓扑
 （原生 `iphook.dll` / 托管专用线程 / `CLP_HOOK_UI_THREAD` 界面线程实验路），
 它们共用 `_running` / `_threadId` / `_hook` / `_mouseHook` 四个字段。
-本轮给"线程代次"（`_runGen` + `ShouldClearLifecycle`）与"泵代次"
+v1.9.30 给"线程代次"（`_runGen` + `ShouldClearLifecycle`）与"泵代次"
 （`_pumpGen`）各加了一道闸，把"旧线程收尾打死新一代"这个 P0 堵住了，
 但**根因是字段共享**：任何一处新写的 `_running = ...` 仍然可能跨拓扑生效。
 
-**为什么没修**：拆 `IHookBackend` 要动 `Start()` / `Stop()` / `RearmHooks()` /
+**v1.9.32 怎么修的**：拆 `IHookBackend`，三条拓扑各成一个类
+（`NativeBackend` / `ManagedThreadBackend` / `UiThreadBackend`），共用层只留
+`HookRunGeneration` + 消息泵 + 就地重装。十个共享字段全部消失，改成"每个 backend
+实例只拥有自己那份"。`KeyboardHook` 2157 → 1612 行，只剩"选一个 backend + 转发"。
+
+**拆出来的两个附带问题**（都在同一版修掉）：
+
+1. **P0 · 泵读错代次账本**。`HookBackendBase.PumpMessages` 硬读 base 的 `Gen`，
+   而 `NativeBackend` 的鼠标钩子线程用的是它自己的 `_mouseGen` —— 原生模式从不推进
+   base 的 `Gen`，`Gen.Current` 恒为 0，循环第一圈就退出，线程收尾把自己刚装的
+   鼠标钩子卸掉。默认路径（原生）上等于**手势 / 拖拽 / 平滑滚动全哑**。
+   修法是让 `PumpMessages` 接受账本参数，不是把 `_mouseGen` 改成 `Gen`。
+2. **竞态**：托管拓扑 `Install()` 等 `Hook != Zero` 就返回，而键盘句柄先写、鼠标钩子后装，
+   中间夹着一条落盘日志 —— `Start()` 返回时鼠标钩子可能还没装。改成等 `Settled`。
+
+**教训**：拆分本身是对的（共享状态确实消掉了），但**判据不能跟着代码搬家就换个主语**。
+`Gen.IsCurrent(myGen)` 在搬之前是对的（同一个类，同一个账本），搬到共用层之后
+"myGen 是谁的"这个问题被丢掉了 —— 而编译器一个字都不会提醒。
+
+**验证**：`--only=Hook` 最小复现 → 修复后 101 项全绿；全量 10292 项 / 0 失败 / 1 跳过，
+断言集合逐名比对无丢失。
+
+~~**为什么没修**~~（历史记录）：拆 `IHookBackend` 要动 `Start()` / `Stop()` / `RearmHooks()` /
 看门狗 / `NativePumpOnce` 与 8 处自检桩，属于纯结构改动，
 一旦动错就是"钩子彻底装不上"——比现在这个"有条件才错"的状态更糟。
+事后看这句判断是对的：拆的过程确实踩出了一个"钩子装上了又被自己卸掉"的 P0，
+只是它被自检的一条老断言当场抓住了。
 
 **怎么修**：
 1. 抽出 `IHookBackend { bool Install(); void Uninstall(); bool IsAlive; uint ThreadId; }`，
@@ -526,9 +550,9 @@ swapchain、再放 context、最后放 device）。在没有真机复现的前�
 
 | 条目 | 为什么这一轮不动 |
 |---|---|
-| TD-12 另一半（`IHookBackend` 三实现拆分） | 要动 `Start/Stop/RearmHooks/看门狗/NativePumpOnce` 与 8 处自检桩。动错就是"钩子彻底装不上"，比现在"有条件才错"更糟 |
+| TD-12 另一半（`IHookBackend` 三实现拆分） | ✅ **v1.9.32 已做** —— 拆的时候自己踩出一个 P0（泵读错代次账本），同一版修掉 |
 | `QbarIndex.cs`(6085) / `GestureService.cs`(5720) 拆 partial | 纯结构改动，零用户可见收益，但 diff 覆盖整个文件。必须**单独一轮、不动别的**才能二分 |
-| `ipglass` 拆 `Duplicator`/`Presenter` | 上一轮试过，中间态 46 个编译错误（`gl.dctx.blurred` 等结构体没搬完），已回滚。要做得先把 `DeviceCtx` 的字段边界定下来 |
+| `ipglass` 拆 `Duplicator`/`Presenter` | ✅ **v1.9.31 已做**（commit `e0595f5`）—— 14 个导出符号逐名比对 IDENTICAL，`cargo test` 6/6 |
 | AltSnap 三件（`Transparency` / 滚轮动作族 / `SnapGap`） | 都会改"拖动别的应用窗口"的路径。`SetLayeredWindowAttributes` 的声明在，但**从未用过**；一旦漏还原不透明度，用户窗口会永久半透明（v1.9.27 已经出过一次 `--reset-opacity` 救场） |
 | `MenuCommand`（一个手势挂 N×M 命令网格） | 新窗口 + 新设置模型 + 新执行路径，是这轮清单里最大的一块，不适合塞在收口批里 |
 | 索引「最近变更」视图 / 手势录制实时匹配预览 / Qbar 每显示器磨砂参数 | 都是纯功能新增，互不依赖，可以并行排 |
@@ -552,3 +576,69 @@ cargo test（src/iphook）
 `演练B1-crash` / `演练B2` 这 9 条会因为拿到上次留下的 vault 状态而失败。
 这不是回归 —— 换一次性目录即全绿。要么让这两组自己清理，要么在文档里写清
 "跑自检别复用数据目录"。
+
+⚠ **断言总数本身也不是幂等的**：`--selftest` 里有一组「设置主文件损坏时从 .bak 回落」
+（7 条），只有在数据目录里已有 `.bak` 时才会跑到。所以跨目录比"10299 vs 10292"
+没有意义 —— **要比就比断言名字集合**（`sed -n 's/^  \[\(PASS\|FAIL\)\] //p'` 后 diff），
+数数只是看有没有突然塌掉。
+
+---
+
+## 六、v1.9.32 销账记录（TD-12 另一半）
+
+### 拆了什么
+
+`KeyboardHook` 2157 → **1612 行**。十条共享生命周期字段（`_nativeMode` / `_running` /
+`_threadId` / `_hook` / `_thread` / `_nativePump` / `_ownsNative` / `_pumpGen` /
+`_runGen` / `_uiThreadMode`）全部消失，改成三条拓扑各一个类：
+
+| 文件 | 行数 | 是什么 |
+|---|---|---|
+| `Core/Input/IHookBackend.cs` | 137 | 拓扑契约 + 宿主契约（11 个出口） |
+| `Backends/HookBackendInterop.cs` | 116 | 三条拓扑唯一一份消息泵 / Win32 出口 |
+| `Backends/HookRunGeneration.cs` | 55 | 每个 backend 一份代次账本 |
+| `Backends/HookBackendBase.cs` | 166 | 共用层：自己那份 `Hook/Tid/Running/Carrier` + 泵 + 就地重装 |
+| `Backends/NativeBackend.cs` | 470 | 拓扑① 原生 iphook + 鼠标专用线程 |
+| `Backends/ManagedThreadBackend.cs` | 163 | 拓扑② 托管专用线程（必须永远可用） |
+| `Backends/UiThreadBackend.cs` | 76 | 拓扑③ `CLP_HOOK_UI_THREAD` |
+
+公共 API 一个字没变。`IHookBackendHost` 由 `KeyboardHook` **显式实现**（不含协变，
+`HotkeyEngine Engine` 那类不会自动满足 `IMacroEngineProbe`）。
+
+### 拆出来的 P0：泵读错了代次账本
+
+`HookBackendBase.PumpMessages` 硬读 base 的 `Gen`。但 `NativeBackend` 的鼠标钩子线程
+用的是它自己的 `_mouseGen`，而原生模式从不推进 base 的 `Gen` → `Gen.Current` 恒为 0 →
+`Gen.IsCurrent(1)` 永远 false → **泵第一圈就退出 → 线程收尾把自己刚装的鼠标钩子卸掉**。
+
+默认路径（原生）上等于手势 / 拖拽 / 平滑滚动全哑，而 `HookInstalled` 一度还报绿。
+自检表现为一条 FAIL：「鼠标钩子安装成功」，且 `--only=Hook` 可最小复现（确定性，不是竞态）。
+
+修法：`PumpMessages(HookRunGeneration gen, int myGen)` 重载，判据跟着线程走。
+**不是**把 `_mouseGen` 改成 `Gen` —— 那会让"鼠标线程另起一代"这件事消失，
+`EnsureMouseThread` 补线程时的代次判据跟着失效。
+
+### 教训（这一条比代码值钱）
+
+拆分本身是对的（共享状态确实消掉了），但**判据不能跟着代码搬家就换个主语**。
+`Gen.IsCurrent(myGen)` 在搬之前是对的 —— 同一个类、同一个账本；搬到共用层之后
+"myGen 是谁的"这个问题被丢掉了，而编译器一个字都不会提醒。
+
+同样的形状在这个项目里出现过三次：原生 vs 托管、旧代 vs 新代、
+虚拟桌面外接矩形 vs 单显示器矩形。**两条各自正确的路径之间的空白**。
+
+### 验证
+
+```
+dotnet build src/InputPlus/InputPlus.csproj -c Release
+  → 0 警告 0 错误
+
+InputPlus.exe --selftest --only=Hook      （新一次性目录）
+  → 101 项通过 / 0 失败   （修复前：FAIL「鼠标钩子安装成功」）
+
+InputPlus.exe --selftest                  （新一次性目录，连跑两次）
+  → 10292 项通过 / 0 失败 / 1 项按设计跳过（可重复）
+    与 v1.9.31 最强日志的 10299 条断言**逐名 diff**：
+      只在旧日志里有的 7 条 = 「主文件损坏时从 .bak 回落」那组（依赖数据目录已有 .bak）
+      只在新日志里有的 0 条 → 无丢失
+```

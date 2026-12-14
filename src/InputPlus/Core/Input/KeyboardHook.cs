@@ -12,7 +12,7 @@ namespace InputPlus.Core.Input;
 /// 只做“判断 + 排队”，任何耗时动作都要通过回调交给动作队列执行，
 /// 否则系统会因为钩子超时把钩子静默移除（上游 AutoHotkey 版本没有这个保护）。
 /// </summary>
-public sealed class KeyboardHook : IDisposable
+public sealed class KeyboardHook : IDisposable, IHookBackendHost
 {
     /* 只装鼠标钩子。
      *
@@ -39,68 +39,39 @@ public sealed class KeyboardHook : IDisposable
 
     private bool _mouseOnly;
 
-    // ── 原生模式（iphook.dll）────────────────────────────────────────────
-    // 原生接管的只有键盘：鼠标钩子仍然由本类装，因为原生库里没有鼠标那套
-    // （手势、滚轮分流、设备识别全在 C# 侧）。
-    private volatile bool _nativeMode;
-
     /// <summary>
-    /// 这条实例是不是**自己**把进程级的 iphook 启起来的。
+    /// 当前**在跑的那一条拓扑**（<see cref="IHookBackend"/>）。null = 没在跑。
     ///
-    /// iphook 是进程级单例，而 KeyboardHook 可以有多个实例（引擎一条、手势模块自建一条）。
-    /// 2026-12-03 现场：手势那条在改"复用引擎鼠标钩子"之后被 Dispose，
-    /// `Stop()` 里无条件的 `NativeHook.Stop()` 把**整个进程**的原生钩子停了，
-    /// 引擎那条 `_nativeMode` 仍为 true、毫不知情 —— 表现为"启动 2 秒后键盘全哑，
-    /// 十几秒后看门狗重装才恢复"，用户看到的正是"一启动就开 Qbar 怎么打都没反应"。
+    /// 为什么是"一个对象"而不是四个字段：这个类原先用
+    /// `_nativeMode` / `_running` / `_threadId` / `_hook` 四个**共享字段**承载三条互斥拓扑
+    /// （原生 iphook / 托管专用线程 / 界面线程）。共享的后果不是难看，而是
+    /// **任何一处新写的 `_running = ...` 都可能跨拓扑生效** —— 旧拓扑的收尾线程把新一代的
+    /// `_running` 清掉，句柄还在、界面全绿、一个键都收不到。上一轮的代次闸
+    /// （<see cref="ShouldClearLifecycle"/>）、泵代次闸是对症的止血；根因是字段共享，
+    /// 所以这里把"跑起来的那一份状态"整体搬进 backend 对象：本类**只留**
+    /// "选一个 backend + 转发"，鼠标钩子（`_mouseHook` / `_mouseProc`）仍归本类。
     ///
-    /// 规矩：谁 TryStart 成功谁负责 Stop，别的实例一律不许替它停。
+    /// `volatile`：读它的有看门狗线程、探针线程、以及 WPF 界面线程。
     /// </summary>
-    private volatile bool _ownsNative;
-
-    /// <summary>
-    /// 原生事件的消费线程。
-    ///
-    /// `volatile`：这条字段被**多个线程**读写 —— 装钩子的线程写，看门狗线程
-    /// （`EnsureNativePump`）与探针线程（`ProbeHookOnce`）读 `IsAlive` 判活。
-    /// 没它的话，读的那一侧可能长期看到旧值（"泵明明活着却被判成死了 → 再起一条
-    /// 抢同一个环形队列"，或反过来"死了却一直当成活着，永远不修"）。
-    /// </summary>
-    private volatile Thread? _nativePump;
-
-    private readonly HookProc _proc;          // 必须保存引用，防止被 GC
-    private IntPtr _hook = IntPtr.Zero;
-    private Thread? _thread;
-    private uint _threadId;
-    private volatile bool _running;
-
-    /// <summary>
-    /// 钩子线程/鼠标钩子线程的**代次**（每次拉起新线程 +1）。
-    ///
-    /// 为什么需要它：`_running` / `_threadId` 是**所有代共享**的字段。
-    /// `Stop()` 的 `Join(3000)` 超时之后 `Start()` 照样会拉起下一条线程，
-    /// 于是"旧线程还在跑、新线程已经装好"是真实状态。旧线程收尾时无条件写
-    /// `_running = false; _threadId = 0;` 等于把新一代打死：句柄还在、界面全绿、
-    /// 一个键都收不到，只能重启。判据见 <see cref="ShouldClearLifecycle"/>。
-    /// </summary>
-    private int _runGen;
+    private volatile IHookBackend? _backend;
 
     /// <summary>
     /// 这条（正在退出的）线程还允不允许改生命周期字段。纯函数，自检逐格钉住。
     ///
     /// `myGen == curGen` 才允许：退出的线程只有在**自己仍是当前代**时才有资格
-    /// 把 `_running` / `_threadId` 清掉。旧代退出不动新一代 —— 新一代的
-    /// `_running = false` 只会由它自己的收尾或 `Stop()` 写。
+    /// 把生命周期字段清掉。旧代退出不动新一代 —— 新一代的"意愿"标志只会由它自己的
+    /// 收尾或 `Stop()` 写。
+    ///
+    /// 拆分之后这条判据**没删**，而且仍然是唯一一份：每条 backend 的代次账本
+    /// （<see cref="HookRunGeneration.ClearIfCurrent"/>）都调它。两层闸各管一件事 ——
+    /// 它管"同一条 backend 内两代线程"，backend 实例隔离管"两条拓扑之间"。
     /// </summary>
     internal static bool ShouldClearLifecycle(int myGen, int curGen) => myGen == curGen;
 
-    /// <summary>这条线程/这个泵还是不是当前这一代。</summary>
-    private bool IsCurrentGen(int myGen) => Volatile.Read(ref _runGen) == myGen;
+    /// <summary>当前拓扑名（没有 backend 时报"未启动"）。诊断/自检用。</summary>
+    internal string BackendName => _backend?.Name ?? "(未启动)";
 
     private System.Threading.Timer? _watchdog;
-
-    /// <summary>看门狗投递给钩子线程的自定义消息（重装钩子）。</summary>
-    private const int WM_APP_REARM = 0x8001;
-    private const int WM_APP_PING = 0x0400 + 0x2A;   // 探活：确认钩子线程还在跑（不是被摘/卡死）
 
     /// <summary>首次巡检延迟：覆盖"装钩失败"这种一开始就不工作的情况。</summary>
     private const int WatchdogFirstDelayMs = 5_000;
@@ -244,23 +215,38 @@ public sealed class KeyboardHook : IDisposable
     private IntPtr _mouseHook = IntPtr.Zero;
 
     /// <summary>
-    /// 钩子是否真正可用。
-    /// 不能只看 _running 这个“意愿”标志 —— 钩子句柄为 0 时说明安装失败或被系统摘掉，
-    /// 此时 _running 仍是 true，自愈监控会一直以为一切正常。
+    /// 键盘低级钩子回调的委托实例。
+    ///
+    /// **必须由本类持有引用**：`SetWindowsHookEx` 只存函数指针，不负责让托管委托活着；
+    /// 委托一旦被 GC 回收，回调就变成野指针 —— 表现是"钩子时灵时不灵，重装也没用"。
+    /// 三条 backend 都通过 <see cref="IHookBackendHost.KeyboardProc"/> 拿它。
     /// </summary>
-    public bool IsRunning => _running
-        && (_nativeMode
-            ? NativeHook.IsActive
-            : (_mouseOnly ? _mouseHook != IntPtr.Zero : _hook != IntPtr.Zero));
+    private readonly HookProc _proc;
+
+    /// <summary>
+    /// 钩子是否真正可用。
+    /// 不能只看"意愿"标志 —— 钩子句柄为 0 时说明安装失败或被系统摘掉，
+    /// 此时意愿仍是 true，自愈监控会一直以为一切正常。
+    ///
+    /// 语义一个字都没改：答案由 backend 的 <see cref="IHookBackend.IsAlive"/> 给
+    /// （原生那条 = 意愿 + `NativeHook.IsActive`；C# 那两条 = 意愿 + 句柄）。
+    /// </summary>
+    public bool IsRunning => _backend is { IsAlive: true };
 
     /// <summary>钩子最近一次异常/失效的时间，用于自愈监控。</summary>
     public DateTime LastErrorTime { get; private set; } = DateTime.MinValue;
 
     /// <summary>已安装的钩子句柄（供自检使用）。</summary>
-    public bool HookInstalled => _nativeMode ? NativeHook.IsActive : _hook != IntPtr.Zero;
+    /// <remarks>
+    /// 原生模式问的是 <see cref="NativeHook.IsActive"/>、C# 模式问的是键盘句柄 ——
+    /// 这个二选一与拆分前逐字一致（`_nativeMode ? NativeHook.IsActive : _hook != 0`），
+    /// 只是那个答案现在由 backend 自己给（<see cref="IHookBackend.HandleInstalled"/>），
+    /// 于是这里不再需要"先判断是哪条拓扑"的第二份知识。
+    /// </remarks>
+    public bool HookInstalled => _backend?.HandleInstalled ?? false;
 
     /// <summary>键盘钩子当前是否由 iphook.dll 接管。上层据此决定要不要预下发吞键表。</summary>
-    public bool NativeMode => _nativeMode;
+    public bool NativeMode => _backend is NativeBackend;
     public bool MouseHookInstalled => _mouseHook != IntPtr.Zero;
 
     /// <summary>
@@ -292,9 +278,13 @@ public sealed class KeyboardHook : IDisposable
             {
                 StartTraceFlush();
                 /* 立刻记下"开启那一刻钩子在不在" —— 排查"trace 一条都没记到"时，
-                 * 第一个要分清的就是"钩子没装"还是"装了但收不到"。 */
-                EnqueueTraceRaw($"trace on: kbHandle={(_hook != IntPtr.Zero ? "set" : "NULL")} " +
-                                $"mouseHandle={(_mouseHook != IntPtr.Zero ? "set" : "NULL")} tid={_threadId}");
+                 * 第一个要分清的就是"钩子没装"还是"装了但收不到"。
+                 * `kbHandle` 现在报 HookInstalled（原生模式下即 `NativeHook.IsActive`）：
+                 * 拆分前这里读的是 C# 字段 `_hook`，在原生模式下恒为 0、永远打 NULL，
+                 * 于是这一行在最常见的拓扑上等于没写。 */
+                EnqueueTraceRaw($"trace on: kbHandle={(HookInstalled ? "set" : "NULL")} " +
+                                $"mouseHandle={(_mouseHook != IntPtr.Zero ? "set" : "NULL")} " +
+                                $"tid={_backend?.ThreadId ?? 0} backend={BackendName}");
             }
         }
     }
@@ -459,7 +449,7 @@ public sealed class KeyboardHook : IDisposable
     /// 这个在涨、那个不涨 ⇒ 钩子明明收到了事件，是**我们的泵**没把事件交出来；
     /// 两个都不涨 ⇒ 钩子真被摘掉了。以前只有后者能被发现，前者只能重启进程。
     /// </summary>
-    public long NativeEventCount => _nativeMode ? unchecked((long)NativeHook.EventCount()) : 0;
+    public long NativeEventCount => _backend is NativeBackend ? unchecked((long)NativeHook.EventCount()) : 0;
 
     /// <summary>
     /// 原生泵线程的"心跳"：每转一圈 +1（`CLP_HOOK_WATCH=1` 诊断用）。
@@ -468,26 +458,22 @@ public sealed class KeyboardHook : IDisposable
     ///   · 泵线程自己卡死/退出（托管侧问题）；还是
     ///   · 泵活着、系统不再把回调投递给它（原生/系统问题）。
     /// 心跳在跑而 `eventCount` 不涨 ⇒ 后者。
+    ///
+    /// 心跳字段本身搬到了 <see cref="NativeBackend"/>（它是泵线程自己的账），
+    /// 这里只是转发 —— 非原生模式恒 0，与拆分前一致。
     /// </summary>
-    private long _pumpBeats;
-
-    /// <summary>泵线程最后一次心跳的时刻（TickCount64；0 = 还没跑过）。</summary>
-    private long _pumpBeatAtMs;
-
-    /// <summary>泵线程累计心跳（每轮循环 +1）。诊断/自检用。</summary>
-    public long NativePumpBeats => Interlocked.Read(ref _pumpBeats);
+    public long NativePumpBeats => (_backend as NativeBackend)?.PumpBeats ?? 0;
 
     /// <summary>
     /// 原生泵线程**还活着**吗。非原生模式恒为 true（这条判据只对原生模式有意义）。
     ///
-    /// ★ 2026-12-14：`IsRunning` / `HookInstalled` 都只看
-    /// `_running` + `NativeHook.IsActive`，而事件是由**泵线程**消费的 ——
-    /// 泵线程一死，那两条判据照样全绿，日志里就是"句柄非零=True、线程=存活、
-    /// 探活=有响应、最长回调=0ms"，而用户一个键都收不到（现场 13:50:44~13:52:08）。
-    /// 这条判据是"消费端"的唯一真话，只给新日志/探针用，
+    /// ★ 2026-12-14：`IsRunning` / `HookInstalled` 都只看意愿标志 + `NativeHook.IsActive`，
+    /// 而事件是由**泵线程**消费的 —— 泵线程一死，那两条判据照样全绿，日志里就是
+    /// "句柄非零=True、线程=存活、探活=有响应、最长回调=0ms"，而用户一个键都收不到
+    /// （现场 13:50:44~13:52:08）。这条判据是"消费端"的唯一真话，只给新日志/探针用，
     /// **不改** `IsHookAlive` 的既有语义（别的地方在用，改了会连带改坏）。
     /// </summary>
-    public bool NativePumpAlive => !_nativeMode || _nativePump is { IsAlive: true };
+    public bool NativePumpAlive => _backend is not NativeBackend nb || nb.PumpAlive;
 
     /// <summary>
     /// 泵心跳停了多少毫秒（0 = 正在动，或压根不是原生模式；-1 = 泵还没跑过第一轮）。
@@ -495,16 +481,7 @@ public sealed class KeyboardHook : IDisposable
     /// 分不清"线程退出"和"线程卡住"就只能瞎修：退出可以重建，卡住重建没用
     /// （还会有两条泵抢同一个环形队列）。
     /// </summary>
-    public long NativePumpStalledMs
-    {
-        get
-        {
-            if (!_nativeMode) return 0;
-            long at = Interlocked.Read(ref _pumpBeatAtMs);
-            if (at == 0) return -1;
-            return Environment.TickCount64 - at;
-        }
-    }
+    public long NativePumpStalledMs => _backend is NativeBackend nb ? nb.PumpStalledMs : 0;
 
 
     /// <summary>累计收到的滚轮事件数（垂直 + 水平，含注入；诊断用）。</summary>
@@ -601,9 +578,10 @@ public sealed class KeyboardHook : IDisposable
          * 于是"Ctrl+滚轮放行"少生效一次。方向是**少放行**（我们自己平滑滚），
          * 不是"永久放行"（滚轮彻底失灵、重启才好）。两个方向的代价不对等，所以选前者。
          * 提权 `--hookhost` 模式下这段跑在提权进程里，那条限制不存在。 */
-        if (_nativeMode && NativeHook.IsActive)
+        if (_backend is NativeBackend { IsAlive: true })
             return BitsDown(NativeHook.PhysicalModifiers(), vk) && InputSender.IsPhysicallyDown(vk);
-        if (_running && _hook != IntPtr.Zero) return BitsDown(Volatile.Read(ref _physMods), vk);
+        if (_backend is { IsStarted: true, HandleInstalled: true })
+            return BitsDown(Volatile.Read(ref _physMods), vk);
         return InputSender.IsPhysicallyDown(vk);
     }
 
@@ -613,9 +591,23 @@ public sealed class KeyboardHook : IDisposable
         _mouseProc = MouseCallback;
     }
 
+    /// <summary>
+    /// 选一条拓扑装钩子 —— **这是本类唯一"决定装哪套"的地方**。
+    ///
+    /// 顺序与拆分前逐字一致：
+    ///   ① 原生 `iphook.dll`（默认；`CLP_NATIVE_HOOK=0` 可强制退回）——
+    ///      失败就是退回，不会变差；
+    ///   ② `CLP_HOOK_UI_THREAD=1` 的界面线程实验路；
+    ///   ③ 托管专用线程（**必须永远可用**：dll 没随程序发布时全靠它）。
+    ///
+    /// 装完之后 <see cref="_backend"/> 就是"在跑的那一份状态"的唯一拥有者：
+    /// 意愿标志、句柄、载体线程、代次、泵全在它自己身上，本类只剩转发与鼠标钩子。
+    /// </summary>
     public void Start(bool mouseOnly = false)
     {
-        if (_running) return;
+        /* 判"已经有一条在跑"：语义与拆分前的 `if (_running) return;` 一致 ——
+         * 重复 Start 绝不会装出第二条钩子（那正是"同一个键被两边各判一次"的来源）。 */
+        if (_backend is { IsStarted: true }) return;
         _mouseOnly = mouseOnly;
 
         /* 新一次安装从干净的修饰键账开始：上一次停止时可能有键正按着、
@@ -630,10 +622,22 @@ public sealed class KeyboardHook : IDisposable
          * 丢掉，系统认为 Alt 一直按着 —— 用户按什么都是 Alt 组合键，就是"键盘失灵"。
          * 原生回调实测 0.3 微秒，跟这个不是一个数量级。
          *
-         * 起不来的话**原样往下走**，下面这套 C# 逻辑一个字都不改。 */
-        if (!mouseOnly && TryStartNative())
+         * 起不来的话**原样往下走**，下面两条路一个字都不改。 */
+        if (!mouseOnly)
         {
-            return;
+            var native = new NativeBackend(this);
+            /* 先把"在跑的那一份"挂上，再让它装：装的过程中泵已经在交付事件，
+             * `IsPhysicalModifierDown` / `HookInstalled` 这类诊断必须已经能报对拓扑
+             * （拆分前的顺序就是 `_nativeMode = true` 在起泵之前）。 */
+            _backend = native;
+            if (native.Install())
+            {
+                StartWatchdog();
+                return;
+            }
+            /* 这条路走不通：退回下面两套。属性跟着回到"没在跑"，
+             * 不能留下一个半装的原生 backend 让 `NativeMode` 继续报 true。 */
+            _backend = null;
         }
 
         /* 实验：CLP_HOOK_UI_THREAD=1 时把钩子装在**调用线程**（界面线程）上。
@@ -642,422 +646,171 @@ public sealed class KeyboardHook : IDisposable
          * 在我们的所有测试里从未失效过；而装在后台线程上的那条链路会时好时坏。 */
         if (Environment.GetEnvironmentVariable("CLP_HOOK_UI_THREAD") == "1")
         {
-            InstallOnCurrentThread();
+            var ui = new UiThreadBackend(this);
+            _backend = ui;
+            ui.Install();
+            StartWatchdog();
             return;
         }
 
-        /* 上一轮线程还没退干净时**等它退出**再装。
-         * 注意：这里**不能**"等不到就放弃安装" —— 那等于把钩子彻底弄没了，
-         * 而调用方（自愈逻辑）以为已经重装成功。 */
-        if (_thread is { IsAlive: true } stale && !stale.Join(3000))
-            CoreLog.Warn("上一条钩子线程 3 秒内没退出，仍继续安装新的（旧线程只卸自己装的句柄）");
-
-        _running = true;
-        /* 代次号：这条线程是第几代。线程体收尾时只许清**自己这一代**的生命周期，
-         * 见 ShouldClearLifecycle。必须先加再起线程 —— 反过来的话旧线程可能
-         * 在"新一代已经加过"之前就把 _running 清掉。 */
-        int myGen = Interlocked.Increment(ref _runGen);
-        _thread = new Thread(() =>
-        {
-            /* tid 必须与 `_threadId` 同类型（uint）：`Interlocked.CompareExchange` 的
-             * 重载按类型选，传 int 会挑到 double 那个重载、编不过。 */
-            uint myTid = GetCurrentThreadId();
-            _threadId = myTid;
-
-            /* 钩子线程提到 TIME_CRITICAL：回调只跑几十微秒，却卡在整机输入路径上。
-             * 机器一忙（建索引、编译、GC）普通优先级会被排到后面，
-             * 用户看到的就是"光标一顿一顿""按键有延迟"。 */
-            try { SetThreadPriority(GetCurrentThread(), ThreadPriorityTimeCritical); }
-            catch (Exception ex) { CoreLog.Swallow(ex, "提升钩子线程优先级"); }
-
-            /* 句柄必须**先用局部变量接着**。
-             *
-             * 以前这里直接写 `_hook = SetWindowsHookEx(...)`，退出时也照 `_hook` 卸 ——
-             * 一旦出现"旧线程还没退、新线程已经装好"（Stop 的 Join 超时就会这样），
-             * 旧线程退出时卸掉的是**新线程的句柄**：新钩子从此不在链上，
-             * 句柄非零、线程还活着、状态全正常，但一个按键都收不到。
-             * 这正好是"钩子时好时坏、重装也救不回来"的成因。 */
-            string desktopText = AlignToInputDesktop();
-            var myHook = _mouseOnly
-                ? IntPtr.Zero
-                : SetWindowsHookEx(WH_KEYBOARD_LL, _proc, GetModuleHandle(null), 0);
-            _hook = myHook;
-            CoreLog.Info($"钩子线程 tid={_threadId} 安装结果=0x{myHook.ToInt64():X}；{desktopText}");
-
-            /* 实验开关：CLP_NO_MOUSE_HOOK=1 时不装鼠标钩子（排查"键盘钩子被摘"用）。 */
-            var myMouseHook = MouseHookDisabledByEnv
-                ? IntPtr.Zero
-                : SetWindowsHookEx(WH_MOUSE_LL, _mouseProc!, GetModuleHandle(null), 0);
-            _mouseHook = myMouseHook;
-
-            /* trace 自证：钩子到底装上没有、句柄是多少。
-             * 排查"trace 一条按键都没记到"时，这一行是分水岭 ——
-             * 没有它就只能猜是"钩子没装"还是"装了收不到"。 */
-            if (_traceFlushTimer != null)
-                EnqueueTraceRaw($"hook installed tid={_threadId} kb=0x{myHook.ToInt64():X} mouse=0x{myMouseHook.ToInt64():X} {desktopText}");
-            if (!_mouseOnly && _hook == IntPtr.Zero)
-            {
-                LastErrorTime = DateTime.Now;
-                CoreLog.Error($"键盘钩子安装失败，错误码 {Marshal.GetLastWin32Error()}");
-            }
-            if (_mouseHook == IntPtr.Zero)
-            {
-                LastErrorTime = DateTime.Now;
-                CoreLog.Error($"鼠标钩子安装失败，错误码 {Marshal.GetLastWin32Error()}");
-            }
-            MSG msg;
-            /* `_running` 还要留着：Stop() 的 WM_QUIT 有可能没投到（线程还没建消息队列），
-             * 那种情况下唯一能退出的路就是这条布尔。代次判据解决的是**另一件事** ——
-             * 旧线程不许改写新一代的状态，见下面的收尾。 */
-            while (_running && IsCurrentGen(myGen) && GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
-            {
-                /* 看门狗的重装请求必须在本线程处理：SetWindowsHookEx 装出来的
-                 * 钩子绑定的是"调用它的线程"，换线程装会得到一个没有消息循环
-                 * 的钩子，等于装了个不会回调的空壳。 */
-                if (msg.message == WM_APP_REARM) { RearmHooks(); continue; }
-                if (msg.message == WM_APP_PING) { Interlocked.Increment(ref _pingAcks); continue; }
-
-                TranslateMessage(ref msg);
-                DispatchMessage(ref msg);
-            }
-            CoreLog.Error($"钩子线程退出（_running={_running} 代次={myGen}/{Volatile.Read(ref _runGen)}）：从此不再收到任何按键");
-            /* ★ 2026-12-16：只清**自己这一代**的生命周期。
-             *
-             * 为什么：`_running` / `_threadId` 是所有代共享的字段，而 `Stop()` 的
-             * `Join(3000)` 超时之后 `Start()` 照样会拉起下一条线程（不能"等不到就
-             * 放弃安装"，见 Start 的注释），于是"旧线程还在跑、新线程已经装好"是
-             * 真实状态。旧线程收尾时无条件写 `_running = false; _threadId = 0;`
-             * 等于**把新一代直接打死**：新线程的泵循环立刻退出、看门狗
-             * `if (!_running) return` 从此空转、`EnsureNativePump` 还报"已重建"，
-             * 而界面上一切正常 —— 只能重启进程。
-             *
-             * 线程没了，管理器里的状态本来就必须跟着清（否则看门狗看到
-             * `_running=true` + `_threadId!=0` 就以为还有救）。区别只在于：
-             * 清的权力归"当前这一代"。 */
-            if (ShouldClearLifecycle(myGen, Volatile.Read(ref _runGen)))
-            {
-                _running = false;
-                /* 只清**自己**那个 tid：同代的线程当然就是自己，但用 CAS 写出来
-                 * 是为了不依赖"同代只有一条线程"这个假设。 */
-                Interlocked.CompareExchange(ref _threadId, 0u, myTid);
-            }
-            else
-            {
-                CoreLog.Warn($"[钩子] 旧线程（代次 {myGen}）退出，当前已是代次 {Volatile.Read(ref _runGen)}：不动新一代的生命周期");
-            }
-
-            /* 只卸**自己装的**那两个句柄；如果字段已经被新线程换掉，不能动它。 */
-            if (myHook != IntPtr.Zero) UnhookWindowsHookEx(myHook);
-            if (myMouseHook != IntPtr.Zero) UnhookWindowsHookEx(myMouseHook);
-            if (_hook == myHook) _hook = IntPtr.Zero;
-            if (_mouseHook == myMouseHook) _mouseHook = IntPtr.Zero;
-        })
-        {
-            IsBackground = true,
-            Name = "InputPlus.KeyboardHook",
-        };
-        _thread.Start();
-        // 等钩子装好，避免界面已经显示但按键还不生效
-        var sw = Stopwatch.StartNew();
-        while (sw.ElapsedMilliseconds < 1500 && _running
-               && (_mouseOnly ? _mouseHook == IntPtr.Zero : _hook == IntPtr.Zero)) Thread.Sleep(10);
+        /* 托管专用线程。这条**必须永远可用**：dll 没随程序发布、或者
+         * `CLP_NATIVE_HOOK=0` 强制退回时，全靠它。 */
+        var managed = new ManagedThreadBackend(this, mouseOnly);
+        _backend = managed;
+        managed.Install();
         StartWatchdog();
     }
 
     /// <summary>
-    /// 试着把键盘钩子交给 iphook.dll。返回 false = 这条路走不通，调用方继续走 C#。
+    /// 键盘钩子句柄（原生模式恒 0 —— 键盘在 iphook 里）。
     ///
-    /// 原生模式下的三个约束：
-    ///   1. <see cref="KeyEvent"/> 的返回值**被忽略** —— 吞不吞由原生按预下发的表决定，
-    ///      C# 要参与就得提前把表推下去（<see cref="NativeHook.PushSwallowTable"/>）。
-    ///   2. 鼠标钩子仍由本类装，原生库不管鼠标。
-    ///   3. 看门狗照跑，但它只会重装鼠标钩子。
+    /// `HookCallback` 的 `CallNextHookEx` 要用它：必须传**装钩子时拿到的那个**句柄，
+    /// 传错会让钩子链从我们这里断掉（排在后面的钩子一个都收不到）。
+    /// 拆分前这里直接读共享字段 `_hook`，原生模式下恒为 0 —— 那条回调本来也不装，
+    /// 所以没有实际后果；现在改成"问当前 backend"是为了让三条拓扑只有一处答案。
     /// </summary>
-    private bool TryStartNative()
+    private IntPtr KeyboardHookHandle => _backend?.HookHandle ?? IntPtr.Zero;
+
+    // ── IHookBackendHost：backend 要宿主代劳的那几件事 ─────────────────────────────
+    // 这些全是"把散在本类里的既有语义搬到知道答案的那一侧"，没有一条是新能力。
+    // 一律**显式实现**：本类是 public，而宿主契约是 internal 的，不该把这些内部出口
+    // 漏成公共 API（`Start` / `Stop` / `Ping` / `Restart` 才是对外的）。
+
+    /// <summary>键盘低级钩子回调的委托实例（必须被本类持有，否则会被 GC 回收导致回调随机失灵）。</summary>
+    HookProc IHookBackendHost.KeyboardProc => _proc;
+
+    /// <summary>`CLP_NO_MOUSE_HOOK=1` 等开关是否压制了鼠标钩子。</summary>
+    bool IHookBackendHost.MouseHookSuppressed => MouseHookDisabledByEnv;
+
+    /// <summary>
+    /// 在**调用线程**上装鼠标钩子：低级钩子的事件只投递给**装它的那条线程**，
+    /// 所以必须由载体线程调（界面线程 / 专用线程）。装好之后写回本类的 `_mouseHook`。
+    /// </summary>
+    /// <returns>句柄；0 = 没装（被开关压制 / `SetWindowsHookEx` 失败）</returns>
+    IntPtr IHookBackendHost.InstallMouseHook()
     {
-        /* 默认启用；`CLP_NATIVE_HOOK=0` 可以强制退回 C# 那套（排查用）。
-         *
-         * 为什么敢默认开：这条路**失败就是退回**，不会变差。
-         *   · dll 不在 / 导出不全 → NativeHook.TryStart 返回 false → 走 C# 钩子
-         *   · 钩子装不上 → 同上
-         *   · 原生起来之后 C# 的 KeyEvent 返回值被忽略，吞不吞看预下发的表 ——
-         *     表在启动、进层、退层、切子层时都会重推（见 PushSwallowTableToNative）。
-         *
-         * 2026-12-02 实测过三条：触发键被吞（physical=0x0000）、表外键放行（0x8001）、
-         * 进层后表从 3 个 vk 扩到 71 个、caps+a 被吞且 moveWordLeft 的 Ctrl+Left 正常发出。 */
-        if (Environment.GetEnvironmentVariable("CLP_NATIVE_HOOK") == "0")
-        {
-            return false;
-        }
+        /* 实验开关的判定放在这里而不是各 backend：三条拓扑必须认同同一个开关，
+         * 分开写迟早有一条忘掉 —— 那种"5 秒后看门狗又把钩子装回去"的假实验
+         * 排查起来比不装还费劲。 */
+        if (MouseHookDisabledByEnv) return IntPtr.Zero;
 
-        if (!NativeHook.TryStart())
-        {
-            return false;
-        }
-
-        _nativeMode = true;
-        _ownsNative = true;      // 记下"是我启的"：只有我能停（见 _ownsNative 的说明）
-        _running = true;
-
-        /* K2：Win 组合键被吞后补一次 Ctrl，别让开始菜单弹出来。
-         * 只在"真的吞掉了 Win 组合"那一刻由原生层注入，没吞就一个事件都不发。 */
-        NativeHook.SetDisguise(true);
-
-        /* ★ 鼠标钩子必须装在**自己的专用线程**上（2026-12-02 二次修）。
-         *
-         * 上一版在这里直接 `SetWindowsHookEx(WH_MOUSE_LL, …)` —— 也就是装在调用
-         * `Start()` 的那条线程上，而那条线程是 WPF 界面线程。三个后果全都实测过：
-         *
-         *   1. 界面线程一旦卡住（建索引时的 GC、打开 Qbar、切设置页），
-         *      鼠标事件就排队等着，超过 LowLevelHooksTimeout(300ms) 系统**静默摘钩**；
-         *   2. 摘掉之后句柄还是非零、`IsRunning` 又只看键盘，没人会发现，也没有任何自愈；
-         *   3. 自愈路径（探针失败 → `RestartHook()`）跑在线程池线程上，
-         *      在那里装出来的钩子没有消息泵，**从那一刻起永远收不到鼠标事件** ——
-         *      手势 / 按住拖拽 / 平滑滚动全哑，只能重启软件。
-         *
-         * 这就是用户报的"鼠标经常失灵"。装到专用线程上之后：
-         *   · `_threadId` 有值了，看门狗和 WM_APP_REARM 才有地方投递；
-         *   · 重装永远发生在这条线程上（`RearmHooks` 的那条 native 分支）；
-         *   · 界面线程再忙，鼠标回调也不受影响。 */
-        StartMouseHookThread();
-
-        StartNativePump();
-        StartWatchdog();
-
-        /* 诊断复现：`CLP_HOOK_STRIP_AFTER=<秒>` 到点把键盘钩子**静默摘掉**
-         * （卸掉、句柄仍非零，和"被系统/安全软件摘钩"完全一样）。
-         * 之后应当能观察到：钩子静默 → Raw Input 兜底触发 → 自动重装 → 恢复。
-         * 正常启动不设这个变量就没有任何行为。 */
-        if (int.TryParse(Environment.GetEnvironmentVariable("CLP_HOOK_STRIP_AFTER"), out int stripAfter)
-            && stripAfter > 0)
-        {
-            CoreLog.Warn($"[诊断] {stripAfter} 秒后强制摘掉键盘钩子（CLP_HOOK_STRIP_AFTER）");
-            _ = System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(stripAfter))
-                .ContinueWith(_ => NativeHook.ForceStrip(), TaskScheduler.Default);
-        }
-
-        CoreLog.Info("[钩子] 已切到原生模式：" + NativeHook.Describe());
-        /* 同时写一份到明文 trace —— CoreLog 是 CLP2 加密块，排查时一条都搜不出来。 */
-        if (_traceFlushTimer != null)
-        {
-            EnqueueTraceRaw("native: " + NativeHook.Describe());
-        }
-        return true;
+        var h = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc!, GetModuleHandle(null), 0);
+        _mouseHook = h;
+        return h;
     }
 
-    /// <summary>起泵的单飞闸（0/1）—— 两条泵抢同一个环形队列会丢事件、乱序。</summary>
-    private int _pumpStarting;
-
-    /// <summary>
-    /// 原生泵线程的代次（每次重建 +1）。
-    ///
-    /// 为什么泵要单独一份而不是共用 `_runGen`：泵和键盘钩子线程是两条命，
-    /// 在原生模式下键盘线程根本不存在，共用一份会让"补泵"顺手把别的东西判成旧代。
-    /// 用途只有一条：`EnsureNativePump` 重建之后，万一旧泵还卡在某一轮里没退，
-    /// 它不许再往引擎里交付事件（两条泵同时消费就是丢事件 + down/up 乱序）。
-    /// </summary>
-    private int _pumpGen;
-
-    /// <summary>这条泵还是不是当前这一代。</summary>
-    private bool IsCurrentPumpGen(int pumpGen) => Volatile.Read(ref _pumpGen) == pumpGen;
-
-    /// <summary>
-    /// 原生事件的消费循环。轮询 `iphook_drain` 而不是等事件 —— 原生库没导出可等待句柄，
-    /// 而 2ms 一次的轮询在空队列上只是几次原子读，代价可以忽略。
-    ///
-    /// ★ 2026-12-14：这条线程是原生模式下**唯一**的事件消费端，所以有三条硬规矩：
-    ///   1. **任何异常都不许把它带走**。泵一死，`IsRunning` / `HookInstalled` / `Ping`
-    ///      照样全报"正常"（它们只看 `_running` + `NativeHook.IsActive`），
-    ///      而实际一个键都收不到 —— 日志里那句"句柄非零=True、线程=存活、探活=有响应、
-    ///      最长回调=0ms"就是这个假绿。
-    ///   2. 允许被重建（<see cref="EnsureNativePump"/>），起泵必须防重入。
-    ///   3. 心跳要能被外面看见（<see cref="NativePumpBeats"/> /
-    ///      <see cref="NativePumpStalledMs"/>），否则分不清"线程退出"和"线程卡住"。
-    ///
-    /// 为什么需要这几条：`NativeHook.Rearm()` 只让 iphook 在**它自己**的线程里
-    /// "卸了再装"，从不重建这条 C# 泵。泵一死 → 探针永远失败 → 每轮重装都白做。
-    /// 现场（2026-12-14 用户报"录制的时候键盘钩子掉了"）就是每 10 秒
-    /// "自检失败 → 正在重装 → 重装后仍然失败"连刷 9 轮，只能重启进程。
-    /// </summary>
-    private void StartNativePump()
+    /// <summary>先装新的鼠标钩子、再卸旧的（无空窗），返回新句柄（0 = 没装成）。</summary>
+    IntPtr IHookBackendHost.ReinstallMouseHook()
     {
-        if (Interlocked.CompareExchange(ref _pumpStarting, 1, 0) != 0)
+        if (MouseHookDisabledByEnv) return IntPtr.Zero;
+
+        var fresh = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc!, GetModuleHandle(null), 0);
+        if (fresh == IntPtr.Zero) return IntPtr.Zero;
+
+        var old = _mouseHook;
+        _mouseHook = fresh;
+        if (old != IntPtr.Zero) UnhookWindowsHookEx(old);
+        return fresh;
+    }
+
+    /// <summary>卸掉指定鼠标钩子句柄；若它仍是宿主的当前句柄则一并清空。</summary>
+    void IHookBackendHost.UninstallMouseHook(IntPtr hook)
+    {
+        if (hook == IntPtr.Zero) return;
+        UnhookWindowsHookEx(hook);
+        if (_mouseHook == hook) _mouseHook = IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// 重装之后通知上层把按键状态表清一遍（<see cref="Rearmed"/>）。
+    ///
+    /// 异常要吞掉：这里在钩子线程里，抛出去会把整条钩子链带崩。
+    /// </summary>
+    void IHookBackendHost.RaiseRearmed()
+    {
+        try { Rearmed?.Invoke(); }
+        catch (Exception ex) { CoreLog.Swallow(ex, "钩子重装后复位"); }
+    }
+
+    /// <summary>应答一次 <c>WM_APP_PING</c> 探活（<see cref="Ping"/> 在另一头等它变）。</summary>
+    void IHookBackendHost.AckPing() => Interlocked.Increment(ref _pingAcks);
+
+    /// <summary>宿主累计交付给引擎的原生按键数（泵重建日志要对账）。</summary>
+    long IHookBackendHost.DeliveredKeyCount => Interlocked.Read(ref _keyEvents);
+
+    /// <summary>记一次钩子安装/重装失败（<see cref="LastErrorTime"/> + 中文错误日志）。</summary>
+    void IHookBackendHost.MarkHookError(string what, int win32Error)
+    {
+        LastErrorTime = DateTime.Now;
+        CoreLog.Error($"{what}，错误码 {win32Error}");
+    }
+
+    /// <summary>
+    /// 原生泵取到一条事件时的交付口：计数、trace、回调打点、<see cref="KeyEvent"/>、<see cref="KeySeen"/>。
+    ///
+    /// 为什么这些留在宿主：它们共用本类的 `_keyEvents` / `_traceKeys` /
+    /// `_callbackStartedTick` —— 而那几样是**两条拓扑共用**的诊断账
+    /// （<see cref="KeyEventCount"/>、<see cref="CallbackStuckMs"/>、`--hooktest` 都读它）。
+    /// backend 只负责"从环形队列里取"，"取到之后算不算一条按键"仍归宿主。
+    /// </summary>
+    void IHookBackendHost.DeliverNativeEvent(NativeHook.HookEvent e)
+    {
+        bool down = e.Down != 0;
+
+        /* ★ 原生模式下**必须在这里自己数**。
+         *
+         * 以前只有 C# 的 HookCallback 会 `_keyEvents++`，而原生模式根本
+         * 不装那条回调 —— 于是这个计数恒为 0。连锁后果有三条，
+         * 全都表现为"钩子好像坏了"：
+         *   1. `SelfProbe()` 等的是这个计数，永远等不到 → 每 60 秒判一次
+         *      "钩子被系统摘掉了"，弹出那个提示（2026-12-02 用户报的"经常提示")；
+         *   2. `CheckHookTraffic` 看它不涨，会把吞键关掉（热键能触发但键漏出去）；
+         *   3. 诊断面板/日志里的"钩子收到 N 个按键"永远是 0。 */
+        Interlocked.Increment(ref _keyEvents);
+
+        /* 原生模式下按键不经过 HookCallback，这里必须自己写 trace，
+         * 否则 `--trace` 在原生模式里是聋的。 */
+        if (_traceKeys)
         {
-            /* ★ 1.9.18（R2）：抢不到闸 ≠ 没起成。
-             *
-             * 另一条线程已经把 `_pumpStarting` 抢走了，但它可能刚执行完
-             * `_nativePump = new Thread(...)` 而**还没来得及 `Start()`** ——
-             * 此刻直接返回，`EnsureNativePump` 会读到 `IsAlive == false` 并返回 false，
-             * 调用方的反应是"泵没建成，去 `NativeHook.Rearm()`"，白造一次钩子链空窗；
-             * 探针那边还会打一句错的"本次没能重建"，把这一轮从"立即复验"退到 30 秒后。
-             *
-             * 所以做**有界等待**：最多 50ms，每 5ms 看一次真实 `IsAlive`，活起来就返回。
-             * 调用方全是后台线程（30 秒看门狗、探针 tick），这 50ms 完全可以接受。 */
-            for (int i = 0; i < 10; i++)
-            {
-                Thread.Sleep(5);
-                if (_nativePump is { IsAlive: true }) return;
-            }
-            return;
+            EnqueueTrace((int)e.Vk, down, e.Level, e.Flags);
         }
+
+        /* ★ 2026-12-14：回调"进行中"打点。原生模式下**这条泵就是回调线程**，
+         * 卡在这里和托管模式里回调卡住等价（用户一样收不到键）。
+         * 记进同一对字段，`CallbackStuckMs` / `StuckVk` 在原生模式下才有意义 ——
+         * 以前它们恒为 0，日志里"回调卡住=0ms"是另一个假绿。
+         * 泵卡死时它是唯一的线索（线程还活着，重建没用，只能把 vk 报出来）。 */
+        Interlocked.Exchange(ref _callbackVk, (int)e.Vk);
+        Interlocked.Exchange(ref _callbackStartedTick, Environment.TickCount64);
         try
         {
-            /* 已经有一条活泵就不要再起第二条 —— 这是重建路径的兜底保险。 */
-            if (_nativePump is { IsAlive: true }) return;
-
-            /* 先加代次再起线程：旧泵即使还卡在某一轮里，下一圈也会看到自己不是当前代。 */
-            int pumpGen = Interlocked.Increment(ref _pumpGen);
-            _nativePump = new Thread(() =>
-            {
-                while (_running && _nativeMode && IsCurrentPumpGen(pumpGen))
-                {
-                    /* 心跳：每轮 +1 并记时刻。外面靠"心跳有没有动"分三种情况：
-                     * 还在消费（泵忙）/ 卡在某次回调 / 线程已经退出。
-                     * 见 <see cref="HookPumpPolicy"/> 与 AppHost.ProbeHookOnce。 */
-                    Interlocked.Increment(ref _pumpBeats);
-                    Interlocked.Exchange(ref _pumpBeatAtMs, Environment.TickCount64);
-
-                    try
-                    {
-                        NativePumpOnce(pumpGen);
-                    }
-                    catch (Exception ex)
-                    {
-                        /* ★ 绝不让异常把线程带走。睡 10ms 是怕坏掉时变成满速刷日志。 */
-                        CoreLog.Error("原生泵线程异常（已忽略并继续，不允许线程退出）", ex);
-                        try { Thread.Sleep(10); } catch { /* 关机中，忽略 */ }
-                    }
-                }
-
-                /* 只有 `_running` / `_nativeMode` 变 false 才会走到这里（正常停止或切模式）。
-                 * 留这条日志是因为"泵悄悄没了"正是这次事故里最难查的一环。 */
-                CoreLog.Info($"[钩子] 原生泵线程退出（_running={_running} nativeMode={_nativeMode}）：" +
-                             $"累计心跳={Interlocked.Read(ref _pumpBeats)}，" +
-                             $"累计交付按键={Interlocked.Read(ref _keyEvents)}");
-            })
-            {
-                IsBackground = true,
-                Name = "iphook-pump",
-            };
-            _nativePump.Start();
+            /* 返回值忽略：吞键在原生层按表执行，这里只做判定与状态更新。
+             *
+             * ★ 2026-12-04（BUG-04）：但"这一条在原生层被吞了"是**事实**，
+             * 必须原样交给引擎 —— 预装吞空格的补发判据只能靠它
+             * （见 HotkeyEngine.OnKeyEventCore 的 spaceSwallowedByTable）。
+             * 以前这里只传 3 个参数，bit31 只进了 trace，判定侧拿不到。 */
+            KeyEvent?.Invoke((int)e.Vk, down, e.Level, e.Flags);
         }
-        finally
+        catch (Exception ex)
         {
-            Interlocked.Exchange(ref _pumpStarting, 0);
+            CoreLog.Error($"原生按键回调异常 vk=0x{e.Vk:X2} down={down}", ex);
         }
+        finally { Interlocked.Exchange(ref _callbackStartedTick, 0); }
 
-        /* 诊断：`CLP_HOOK_WATCH=1` 时每秒把"原生钩子到底还在不在"写进日志。
-         * 排查"钩子静默收不到键"时，这一行能直接分清两件事：
-         *   · iphook 的事件数也不动了 → Windows 把钩子从链上摘了（原生侧问题）；
-         *   · iphook 事件数在涨、C# 计数不涨 → 泵线程没跑（托管侧问题）。 */
-        if (Environment.GetEnvironmentVariable("CLP_HOOK_WATCH") == "1")
-            StartNativeWatch();
-    }
-
-    /// <summary>
-    /// 泵的一轮：取一批事件 → 逐条交付给引擎 → 队列空就等。
-    ///
-    /// 抽成方法只是为了让 <see cref="StartNativePump"/> 里那条"不许死"的兜底一眼看得见。
-    /// 里面的注释全是事故复盘（K1 耗电、G5 多步手势、BUG-04 吞键事实），别删。
-    /// </summary>
-    private void NativePumpOnce(int pumpGen)
-    {
-        NativeHook.HookEvent[] buf = [];
-        int n;
-        try { n = NativeHook.Drain(out buf, 256); }
-        catch (Exception ex) { CoreLog.Swallow(ex, "drain 原生事件"); n = 0; }
-
-        if (n == 0)
+        /* ★ 2026-12-03（G5）：**原生模式也要发 KeySeen**。
+         *
+         * 以前只有 C# 那条 `HookCallback` 会发它，而原生模式根本不装那条回调 ——
+         * 于是 `KeySeen` 一次都不会触发。手势服务的多步手势要靠它记「按了一组键」
+         * 那一步（见 GestureService.OnKeySeen），鼠标钩子又是 `mouseOnly` 起的、
+         * 连键盘句柄都没有 —— 两头都不发，那一步就永远记不到，
+         * 用户看到的是"多步手势里的按键步怎么按都没反应"。
+         *
+         * 放在 KeyEvent 之后：消费方（层/改键）先跑完，旁观者再记账。 */
+        if (KeySeen is { } seen)
         {
-            /* ★ 2026-12-03（K1）：等事件，不再 `Thread.Sleep(2)` 空转。
-             *
-             * 以前这里每秒醒 500 次，托盘常驻一整夜就是 4300 万次唤醒 ——
-             * 全是"队列空、再睡 2ms"的纯空转，笔记本上直接体现为耗电。
-             * 现在原生侧在 `push_event` 里 `SetEvent`，这里阻塞到真有按键。
-             *
-             * 超时 100ms 是兜底：原生 dll 太旧没有 `iphook_wait` 时
-             * （`WaitUnsupported`）退回 2ms，保持原来的响应速度；
-             * 正常路径下超时只用于让 `_running` 的退出能被看见。
-             *
-             * ⚠ 注意 `NativeHook.Drain` 在 `!IsActive` 时直接返回 0，
-             * 所以"钩子被摘"和"没人按键"在这里长得一模一样 ——
-             * 判断时要用 `NativeHook.IsActive` 一起区分（见 HookPumpPolicy 的注释）。 */
-            if (!NativeHook.WaitUnsupported && NativeHook.IsActive)
-            {
-                NativeHook.WaitForEvent(100);
-            }
-            else
-            {
-                /* 原生钩子已经不在（被摘 / 正在重装）：**必须睡**，
-                 * 否则 `WaitForEvent` 立刻返回 → 这个循环变成满速自旋，
-                 * 比原来的 2ms 轮询糟糕一个数量级。 */
-                Thread.Sleep(2);
-            }
-            return;
-        }
-
-        /* 代次判据：这一批取到之后如果泵已经被重建（旧泵还卡在这里没退），
-         * 剩下的条目一律不交付 —— 新泵会从环形队列里取到它们。
-         * 以前只看 `_running`，两条泵同时消费就是丢事件 + down/up 乱序。 */
-        for (int i = 0; i < n && _running && IsCurrentPumpGen(pumpGen); i++)
-        {
-            NativeHook.HookEvent e = buf[i];
-            bool down = e.Down != 0;
-            /* ★ 原生模式下**必须在这里自己数**。
-             *
-             * 以前只有 C# 的 HookCallback 会 `_keyEvents++`，而原生模式根本
-             * 不装那条回调 —— 于是这个计数恒为 0。连锁后果有三条，
-             * 全都表现为"钩子好像坏了"：
-             *   1. `SelfProbe()` 等的是这个计数，永远等不到 → 每 60 秒判一次
-             *      "钩子被系统摘掉了"，弹出那个提示（2026-12-02 用户报的"经常提示")；
-             *   2. `CheckHookTraffic` 看它不涨，会把吞键关掉（热键能触发但键漏出去）；
-             *   3. 诊断面板/日志里的"钩子收到 N 个按键"永远是 0。 */
-            Interlocked.Increment(ref _keyEvents);
-            /* 原生模式下按键不经过 HookCallback，这里必须自己写 trace，
-             * 否则 `--trace` 在原生模式里是聋的。 */
-            if (_traceKeys)
-            {
-                EnqueueTrace((int)e.Vk, down, e.Level, e.Flags);
-            }
-
-            /* ★ 2026-12-14：回调"进行中"打点。原生模式下**这条泵就是回调线程**，
-             * 卡在这里和托管模式里回调卡住等价（用户一样收不到键）。
-             * 记进同一对字段，`CallbackStuckMs` / `StuckVk` 在原生模式下才有意义 ——
-             * 以前它们恒为 0，日志里"回调卡住=0ms"是另一个假绿。
-             * 泵卡死时它是唯一的线索（线程还活着，重建没用，只能把 vk 报出来）。 */
-            Interlocked.Exchange(ref _callbackVk, (int)e.Vk);
-            Interlocked.Exchange(ref _callbackStartedTick, Environment.TickCount64);
-            try
-            {
-                /* 返回值忽略：吞键在原生层按表执行，这里只做判定与状态更新。
-                 *
-                 * ★ 2026-12-04（BUG-04）：但"这一条在原生层被吞了"是**事实**，
-                 * 必须原样交给引擎 —— 预装吞空格的补发判据只能靠它
-                 * （见 HotkeyEngine.OnKeyEventCore 的 spaceSwallowedByTable）。
-                 * 以前这里只传 3 个参数，bit31 只进了 trace，判定侧拿不到。 */
-                KeyEvent?.Invoke((int)e.Vk, down, e.Level, e.Flags);
-            }
-            catch (Exception ex)
-            {
-                CoreLog.Error($"原生按键回调异常 vk=0x{e.Vk:X2} down={down}", ex);
-            }
-            finally { Interlocked.Exchange(ref _callbackStartedTick, 0); }
-
-            /* ★ 2026-12-03（G5）：**原生模式也要发 KeySeen**。
-             *
-             * 以前只有 C# 那条 `HookCallback` 会发它（KeyboardHook.cs:852），
-             * 而原生模式根本不装那条回调 —— 于是 `KeySeen` 一次都不会触发。
-             * 手势服务的多步手势要靠它记「按了一组键」那一步
-             * （见 GestureService.OnKeySeen），鼠标钩子又是 `mouseOnly` 起的、
-             * 连键盘句柄都没有 —— 两头都不发，那一步就永远记不到，
-             * 用户看到的是"多步手势里的按键步怎么按都没反应"。
-             *
-             * 放在 KeyEvent 之后：消费方（层/改键）先跑完，旁观者再记账。 */
-            if (KeySeen is { } seen)
-            {
-                try { seen((int)e.Vk, down, e.Level >= 0); }
-                catch (Exception ex) { CoreLog.Error("按键旁观回调异常（原生）", ex); }
-            }
+            try { seen((int)e.Vk, down, e.Level >= 0); }
+            catch (Exception ex) { CoreLog.Error("按键旁观回调异常（原生）", ex); }
         }
     }
 
@@ -1068,118 +821,11 @@ public sealed class KeyboardHook : IDisposable
     /// 它修的是**钩子链**；而"收不到事件"的另一种坏法是**消费端没了**，
     /// 这种情况 Rearm 一万次也没用（还会在钩子链上白白制造空窗）。
     ///
-    /// 只在 `IsAlive == false` 时重建：线程还活着但卡住时，多起一条泵会让两条线程
-    /// 抢同一个环形队列（丢事件、down/up 乱序），比不修更糟。
+    /// 拆分之后这具身体搬进了 <see cref="NativeBackend"/>（泵、泵代次、心跳都是它自己的账），
+    /// 本方法原样转发 —— 调用点（<c>HotkeyEngine.EnsureHookPump</c>、自检）一个字都不用改。
     /// </summary>
     /// <returns>真的重建了吗</returns>
-    public bool EnsureNativePump(string why)
-    {
-        if (!_nativeMode) return false;
-        if (_nativePump is { IsAlive: true }) return false;
-
-        CoreLog.Warn($"[钩子] 原生泵线程不在了（{why}）：重建泵线程（**不重装钩子**）—— " +
-                     $"钩子侧 IsActive={NativeHook.IsActive}，" +
-                     $"原生累计事件={NativeHook.EventCount()}，C# 累计交付={Interlocked.Read(ref _keyEvents)}，" +
-                     $"累计心跳={Interlocked.Read(ref _pumpBeats)}，最后一次心跳在 " +
-                     $"{(NativePumpStalledMs < 0 ? "从未跑过" : NativePumpStalledMs + "ms 前")}");
-        StartNativePump();
-        return _nativePump is { IsAlive: true };
-    }
-
-    /// <summary>诊断用：每秒记录一次原生钩子与泵线程的计数（`CLP_HOOK_WATCH=1`）。</summary>
-    private static System.Threading.Timer? _nativeWatch;
-
-    private void StartNativeWatch()
-    {
-        _nativeWatch ??= new System.Threading.Timer(_ =>
-        {
-            try
-            {
-                CoreLog.Info($"[钩子看护] nativeRunning={NativeHook.IsActive} " +
-                             $"installed={NativeHook.HookInstalled} eventCount={NativeHook.EventCount()} " +
-                             $"rearms={NativeHook.Rearms()} osStripped={NativeHook.OsStripped()} " +
-                             $"dropped={NativeHook.Dropped()} pumpSeen={Interlocked.Read(ref _keyEvents)} " +
-                             $"pumpBeats={Interlocked.Read(ref _pumpBeats)} " +
-                             $"running={_running} nativeMode={_nativeMode}");
-            }
-            catch (Exception ex) { CoreLog.Swallow(ex, "钩子看护"); }
-        }, null, 0, 1000);
-    }
-
-    /// <summary>
-    /// 专门给鼠标钩子用的线程：装钩子 + 泵消息，别的一概不做。
-    ///
-    /// 为什么单独一条：低级钩子的事件只投递给**装它的那条线程**的消息队列。
-    /// 装在哪条线程上，那条线程就必须一直泵消息 —— 界面线程忙起来（布局、GC、
-    /// 建索引）就不泵了，系统等 300ms 就把钩子摘掉。摘掉之后句柄仍非零，
-    /// 没有任何 API 能查出来，所以只能靠"从一开始就别装错地方"。
-    ///
-    /// 同时这条线程还承担看门狗的重装请求（<see cref="WM_APP_REARM"/>）——
-    /// 重装必须和安装同一条线程，否则装出来的是个没有消息泵的空壳。
-    /// </summary>
-    private void StartMouseHookThread()
-    {
-        if (MouseHookDisabledByEnv) return;
-        if (_thread is { IsAlive: true }) return;
-
-        int myGen = Interlocked.Increment(ref _runGen);
-        _thread = new Thread(() =>
-        {
-            /* tid 必须与 `_threadId` 同类型（uint）：`Interlocked.CompareExchange` 的
-             * 重载按类型选，传 int 会挑到 double 那个重载、编不过。 */
-            uint myTid = GetCurrentThreadId();
-            _threadId = myTid;
-
-            /* 让 Windows 优先调度这条线程。理由和 AutoHotkey 一样
-             * （hook.cpp:3880 的注释）：钩子回调只跑几十微秒，却卡在整机的输入
-             * 路径上；机器一忙（建索引、编译），普通优先级的钩子线程会被挤到后面，
-             * 用户看到的就是"鼠标一顿一顿""点了没反应"。
-             * 提到 TIME_CRITICAL 只影响它被唤醒的那一刻，不会长期占 CPU。 */
-            try { SetThreadPriority(GetCurrentThread(), ThreadPriorityTimeCritical); }
-            catch (Exception ex) { CoreLog.Swallow(ex, "提升鼠标钩子线程优先级"); }
-
-            string desktopText = AlignToInputDesktop();
-            var myMouseHook = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc!, GetModuleHandle(null), 0);
-            _mouseHook = myMouseHook;
-            CoreLog.Info($"鼠标钩子线程 tid={_threadId} 安装结果=0x{myMouseHook.ToInt64():X}；{desktopText}");
-            if (myMouseHook == IntPtr.Zero)
-            {
-                LastErrorTime = DateTime.Now;
-                CoreLog.Error($"鼠标钩子安装失败，错误码 {Marshal.GetLastWin32Error()}");
-            }
-            if (_traceFlushTimer != null)
-                EnqueueTraceRaw($"mouse hook thread tid={_threadId} handle=0x{myMouseHook.ToInt64():X}");
-
-            MSG msg;
-            /* 同 Start() 的线程体：`_running` 留着兜"WM_QUIT 没投到"，代次判据管
-             * "旧线程不许改写新一代"。看门狗在泵死了之后会再起一条鼠标线程
-             * （`StartMouseHookThread`），那时旧线程还没退干净就是同一个坑。 */
-            while (_running && IsCurrentGen(myGen) && GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
-            {
-                if (msg.message == WM_APP_REARM) { RearmHooks(); continue; }
-                if (msg.message == WM_APP_PING) { Interlocked.Increment(ref _pingAcks); continue; }
-                TranslateMessage(ref msg);
-                DispatchMessage(ref msg);
-            }
-
-            /* 只卸自己装的那个句柄：`_mouseHook` 可能已经被 RearmHooks 换成新的，
-             * 那时旧句柄早已在 RearmHooks 里卸掉了。 */
-            if (myMouseHook != IntPtr.Zero) UnhookWindowsHookEx(myMouseHook);
-            if (_mouseHook == myMouseHook) _mouseHook = IntPtr.Zero;
-            /* 只清自己这一代的 tid —— 新一代已经起来时清掉它会让看门狗彻底失去投递目标。 */
-            if (ShouldClearLifecycle(myGen, Volatile.Read(ref _runGen)))
-                Interlocked.CompareExchange(ref _threadId, 0u, myTid);
-            CoreLog.Info($"鼠标钩子线程退出（_running={_running} 代次={myGen}/{Volatile.Read(ref _runGen)}）");
-        })
-        {
-            IsBackground = true,
-            Name = "InputPlus.MouseHook",
-        };
-        _thread.Start();
-
-        var sw = Stopwatch.StartNew();
-        while (sw.ElapsedMilliseconds < 800 && _running && _mouseHook == IntPtr.Zero) Thread.Sleep(5);
-    }
+    public bool EnsureNativePump(string why) => (_backend as NativeBackend)?.EnsurePump(why) ?? false;
 
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
@@ -1191,7 +837,7 @@ public sealed class KeyboardHook : IDisposable
         double gcPauseMs0 = GC.GetTotalPauseDuration().TotalMilliseconds;
         try
         {
-        if (nCode < 0) return CallNextHookEx(_hook, nCode, wParam, lParam);
+        if (nCode < 0) return CallNextHookEx(KeyboardHookHandle, nCode, wParam, lParam);
         try
         {
             var data = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
@@ -1284,7 +930,7 @@ public sealed class KeyboardHook : IDisposable
         {
             CoreLog.Error("键盘钩子回调异常", ex);
         }
-            return CallNextHookEx(_hook, nCode, wParam, lParam);
+            return CallNextHookEx(KeyboardHookHandle, nCode, wParam, lParam);
         }
         finally { ObserveCallbackCost(t0, lParam, gcPauseMs0); }
     }
@@ -1413,7 +1059,7 @@ public sealed class KeyboardHook : IDisposable
     {
         get
         {
-            var t = _thread;
+            var t = _backend?.CarrierThread;
             if (t == null) return "(无线程)";
             return t.IsAlive ? $"存活（{t.ThreadState}）" : $"已退出（{t.ThreadState}）";
         }
@@ -1428,15 +1074,15 @@ public sealed class KeyboardHook : IDisposable
     /// 现在原生模式直接读 iphook 的统计。
     /// </summary>
     public double MaxCallbackCostMs =>
-        _nativeMode ? NativeHook.MaxCallbackNs() / 1_000_000.0 : _maxCallbackCostMs;
+        _backend is NativeBackend ? NativeHook.MaxCallbackNs() / 1_000_000.0 : _maxCallbackCostMs;
 
     private double _maxCallbackCostMs;
 
     /// <summary>原生模式下平均回调耗时（微秒）；C# 模式返回 -1。</summary>
-    public double NativeAvgCallbackUs => _nativeMode ? NativeHook.AvgCallbackNs() / 1000.0 : -1;
+    public double NativeAvgCallbackUs => _backend is NativeBackend ? NativeHook.AvgCallbackNs() / 1000.0 : -1;
 
     /// <summary>原生模式下队列丢弃的事件数；C# 模式返回 -1。</summary>
-    public long NativeDropped => _nativeMode ? (long)NativeHook.Dropped() : -1;
+    public long NativeDropped => _backend is NativeBackend ? (long)NativeHook.Dropped() : -1;
 
     /// <summary>
     /// **鼠标**回调的最长耗时（毫秒）。
@@ -1698,41 +1344,11 @@ public sealed class KeyboardHook : IDisposable
         return true;
     }
 
-    [DllImport("user32.dll")]
-    private static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
-
-    /* 钩子线程优先级（照 AutoHotkey hook.cpp:3880）：TIME_CRITICAL(15)。
-     * AHK 的注释把话说得很直白：钩子线程用这个优先级，别的进程再忙，
-     * 键盘鼠标也不会被挤到后面去 —— 那正是"光标一顿一顿、按键有延迟"的来源。 */
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr GetCurrentThread();
-
-    [DllImport("kernel32.dll")]
-    private static extern bool SetThreadPriority(IntPtr hThread, int nPriority);
-
-    private const int ThreadPriorityTimeCritical = 15;
-
-    [DllImport("user32.dll")]
-    private static extern bool TranslateMessage(ref MSG lpMsg);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr DispatchMessage(ref MSG lpmsg);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MSG
-    {
-        public IntPtr hwnd;
-        public uint message;
-        public IntPtr wParam;
-        public IntPtr lParam;
-        public uint time;
-        public POINT pt;
-    }
-
     public void Dispose()
     {
+        /* Stop 里已经卸掉当前 backend 的钩子并清了引用；这里只把鼠标句柄的字段
+         * 也归零（Stop 的兜底那一步可能已经卸过它了，再写一次是幂等的）。 */
         Stop();
-        _hook = IntPtr.Zero;
         _mouseHook = IntPtr.Zero;
     }
 
@@ -1743,178 +1359,47 @@ public sealed class KeyboardHook : IDisposable
     /// 之后，SetWindowsHookEx 返回的句柄**仍然非零**，没有任何 API 能查出来。
     /// 唯一可靠的兜底就是定期重装 —— 否则一旦被摘，整个程序直到重启
     /// 都不再拦截任何按键，而界面上一切正常。
+    ///
+    /// ★ 2026-12-14：但**先补泵**（原生那条）。看门狗是"这台机器上最后还在跑的东西"，
+    /// 泵停在这儿之外没人会补。而且补过泵就不要再顺手 Rearm ——
+    /// 消费端死了的时候，重装钩子一点用都没有，只会多造一次空窗。
+    ///
+    /// ★ 2026-12-16（TD-12）：巡检的**内容**一个字没变，变的是"问谁"：
+    /// 泵在不在、鼠标线程在不在、重装请求该投给谁 —— 这三个答案只有当前 backend 知道。
+    /// 拆分前这里直接读共享字段，于是原生模式下 `_threadId` 与"键盘线程"根本不是一回事，
+    /// `if (_nativeMode && … && _thread is not { IsAlive: true })` 那半段等于在猜。
     /// </summary>
     private void StartWatchdog()
     {
         _watchdog ??= new System.Threading.Timer(_ =>
         {
-            if (!_running) return;
+            var backend = _backend;
+            if (backend is not { IsStarted: true }) return;
 
             try
             {
-                /* 原生键盘钩子：让 iphook 在**它自己的线程**上原地重装。
-                 * 系统摘钩之后句柄仍非零、没有任何 API 能查出来，定期重装是唯一兜底。
-                 *
-                 * ★ 2026-12-14：但**先补泵**。看门狗是"这台机器上最后还在跑的东西"，
-                 * 泵停在这儿之外没人会补。而且补过泵就不要再顺手 Rearm ——
-                 * 消费端死了的时候，重装钩子一点用都没有，只会多造一次空窗。 */
-                if (_nativeMode)
+                if (backend is NativeBackend native)
                 {
-                    bool pumpWasDead = EnsureNativePump("看门狗巡检");
+                    /* 原生键盘钩子：让 iphook 在**它自己的线程**上原地重装。
+                     * 系统摘钩之后句柄仍非零、没有任何 API 能查出来，定期重装是唯一兜底。 */
+                    bool pumpWasDead = native.EnsurePump("看门狗巡检");
                     if (!pumpWasDead) NativeHook.Rearm();
+
+                    /* 鼠标钩子线程死了就补一条。
+                     * 以前原生模式下 `_threadId` 恒为 0，这里直接跳过 —— 看门狗等于不存在
+                     * （注释却写着"照跑，只重装鼠标钩子"）。 */
+                    native.EnsureMouseThread();
                 }
 
-                /* 鼠标钩子线程死了就补一条。以前 native 模式下 `_threadId` 恒为 0，
-                 * 这里直接 return —— 看门狗等于不存在（注释却写着"照跑，只重装鼠标钩子"）。 */
-                if (_nativeMode && !MouseHookDisabledByEnv && _thread is not { IsAlive: true })
-                {
-                    StartMouseHookThread();
-                }
-
-                if (_threadId != 0)
-                {
-                    PostThreadMessage(_threadId, WM_APP_REARM, IntPtr.Zero, IntPtr.Zero);
-                }
+                /* 重装请求投给**装钩子的那条线程**（换线程装出来是没有消息泵的空壳）。
+                 * `PostRearm` 自己判 tid==0（投不进去），托管/原生两条都走这里统一入口。 */
+                backend.PostRearm();
             }
             catch (Exception ex) { CoreLog.Swallow(ex, "钩子看门狗"); }
         }, null, WatchdogFirstDelayMs, WatchdogIntervalMs);
     }
 
-    /// <summary>
-    /// 重装钩子：**先装新的，再卸旧的**。
-    ///
-    /// Stop() + Start() 的写法中间有 80ms 全放行窗口，若恰好落在切层瞬间，
-    /// 就会表现为"层已经切好，Tab 还是漏出去了"。原子替换没有这个缺口。
-    /// </summary>
-    private void RearmHooks()
-    {
-        /* 原生模式：键盘不归这里管，只确保鼠标钩子还在。
-         * 别顺手把键盘钩子也重装一遍 —— 那会在链上多出一个 C# 钩子，
-         * 同一个键被两边各判一次（重复触发）。 */
-        if (_nativeMode)
-        {
-            /* 键盘在 iphook 里：只能在它自己的线程上重装，所以走原生导出。 */
-            NativeHook.Rearm();
-
-            if (MouseHookDisabledByEnv) return;
-            var freshMouseNative = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc!, GetModuleHandle(null), 0);
-            if (freshMouseNative != IntPtr.Zero)
-            {
-                var oldMouseNative = _mouseHook;
-                _mouseHook = freshMouseNative;
-                if (oldMouseNative != IntPtr.Zero) UnhookWindowsHookEx(oldMouseNative);
-            }
-            return;
-        }
-
-        var fresh = _mouseOnly
-            ? IntPtr.Zero
-            : SetWindowsHookEx(WH_KEYBOARD_LL, _proc, GetModuleHandle(null), 0);
-        if (_mouseOnly) { /* 只装鼠标：键盘句柄留空 */ }
-        else if (fresh != IntPtr.Zero)
-        {
-            var old = _hook;
-            _hook = fresh;
-            if (old != IntPtr.Zero) UnhookWindowsHookEx(old);
-
-            /* 旧钩子已经不在链上了，此刻让上层把按键状态表清一遍（见 Rearmed 的注释）。
-             * 异常要吞掉：这里在钩子线程里，抛出去会把整条钩子链带崩。 */
-            try { Rearmed?.Invoke(); }
-            catch (Exception ex) { CoreLog.Swallow(ex, "钩子重装后复位"); }
-        }
-        else
-        {
-            LastErrorTime = DateTime.Now;
-            CoreLog.Error($"键盘钩子重装失败，错误码 {Marshal.GetLastWin32Error()}");
-        }
-
-        /* 实验开关 CLP_NO_MOUSE_HOOK=1 时 Start 不装鼠标钩子；看门狗也必须认这个开关，
-         * 否则 5 秒后的第一次重装就把它装回去了，排查"键盘钩子被摘"的实验结论被悄悄推翻。 */
-        if (MouseHookDisabledByEnv) return;
-
-        var freshMouse = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc!, GetModuleHandle(null), 0);
-        if (freshMouse != IntPtr.Zero)
-        {
-            var oldMouse = _mouseHook;
-            _mouseHook = freshMouse;
-            if (oldMouse != IntPtr.Zero) UnhookWindowsHookEx(oldMouse);
-        }
-        else
-        {
-            LastErrorTime = DateTime.Now;
-            CoreLog.Error($"鼠标钩子重装失败，错误码 {Marshal.GetLastWin32Error()}");
-        }
-    }
-
-    /// <summary>取桌面对像的名字（Default / Winlogon / …）。</summary>
-    private static string DesktopName(IntPtr h)
-    {
-        if (h == IntPtr.Zero) return "(空)";
-        var sb = new System.Text.StringBuilder(256);
-        return GetUserObjectInformation(h, 2 /*UOI_NAME*/, sb, sb.Capacity, out _) ? sb.ToString() : "(未知)";
-    }
-
-    /// <summary>
-    /// 把当前线程切到**输入桌面**上（如果本来不是）。
-    ///
-    /// 必须在装钩子之前调用：钩子绑定的是线程当时的桌面，装完再切无效。
-    /// 返回一段可直接写进日志的描述。
-    /// </summary>
-    private static string AlignToInputDesktop()
-    {
-        string mine = DesktopName(GetThreadDesktop(GetCurrentThreadId()));
-
-        IntPtr input = OpenInputDesktop(0, false, 0x000F01FF /*DESKTOP_ALL*/);
-        if (input == IntPtr.Zero)
-            return $"钩子桌面={mine}；输入桌面打不开（错误码 {Marshal.GetLastWin32Error()}）";
-
-        try
-        {
-            string theirs = DesktopName(input);
-            if (string.Equals(mine, theirs, StringComparison.Ordinal))
-                return $"钩子桌面={mine}（与输入桌面一致）";
-
-            if (SetThreadDesktop(input))
-                return $"钩子桌面={mine} → 已切到输入桌面={theirs}（原来不在同一桌面，钩子收不到按键）";
-
-            return $"钩子桌面={mine} 输入桌面={theirs}，切换失败（错误码 {Marshal.GetLastWin32Error()}）";
-        }
-        finally { CloseDesktop(input); }
-    }
-
-    /// <summary>在调用线程上安装钩子（该线程必须自己泵消息，界面线程满足）。</summary>
-    private void InstallOnCurrentThread()
-    {
-        _uiThreadMode = true;
-        /* 界面线程模式也算"新的一代"：以前起过又没退干净的钩子线程（Stop 的 Join 超时）
-         * 会在自己收尾时把 `_running` 清掉，界面线程这套钩子就跟着哑了。
-         * 加一次代次让它立刻变成"旧代"，收尾时一个字都不许写。 */
-        Interlocked.Increment(ref _runGen);
-        _threadId = GetCurrentThreadId();
-        string desktopText = AlignToInputDesktop();
-        var h = SetWindowsHookEx(WH_KEYBOARD_LL, _proc, GetModuleHandle(null), 0);
-        _hook = h;
-        if (_traceFlushTimer != null)
-            EnqueueTraceRaw($"hook installed tid={_threadId} handle=0x{h.ToInt64():X}");
-        CoreLog.Info($"钩子装在当前线程 tid={_threadId} 安装结果=0x{h.ToInt64():X}；{desktopText}");
-        if (h == IntPtr.Zero)
-        {
-            LastErrorTime = DateTime.Now;
-            CoreLog.Error($"键盘钩子安装失败，错误码 {Marshal.GetLastWin32Error()}");
-        }
-
-        _mouseHook = MouseHookDisabledByEnv
-            ? IntPtr.Zero
-            : SetWindowsHookEx(WH_MOUSE_LL, _mouseProc!, GetModuleHandle(null), 0);
-
-        _running = true;
-        StartWatchdog();
-    }
-
-    /// <summary>是否工作在"钩子装在调用线程"模式。</summary>
-    private bool _uiThreadMode;
-
-    /// <summary>卸载钩子（可再次 Start 重装，用于自愈）。</summary>
+    /// <summary>探活的应答计数（backend 的泵每处理一次 <c>WM_APP_PING</c> 就 +1）。</summary>
     private long _pingAcks;
 
     /// <summary>
@@ -1951,21 +1436,26 @@ public sealed class KeyboardHook : IDisposable
     public bool Ping(int timeoutMs = 400)
     {
         /* 原生模式：钩子在 iphook.dll 里，本类的线程探活无意义 ——
-         * 改问三件事：句柄、泵线程、泵心跳（见上面的说明）。 */
-        if (_nativeMode)
+         * 改问三件事：句柄、泵线程、泵心跳（见上面的说明）。
+         * 泵与心跳都住在 <see cref="NativeBackend"/> 里（它们是泵线程自己的账）。 */
+        if (_backend is NativeBackend native)
         {
             if (!NativeHook.IsActive) return false;
-            if (!NativePumpAlive) return false;
+            if (!native.PumpAlive) return false;
 
-            long stalled = NativePumpStalledMs;
+            long stalled = native.PumpStalledMs;
             return stalled >= 0 && stalled <= HookSilenceVerdict.PumpStallLimitMs;
         }
 
         if (!IsRunning) return false;
-        if (_uiThreadMode) return true;      // 界面线程在跑，钩子回调就有人处理
-        if (_threadId == 0) return false;
+
+        /* 界面线程在跑，钩子回调就有人处理（WPF 的消息循环顺手就把回调跑了）。 */
+        if (_backend is UiThreadBackend) return true;
+
+        uint tid = _backend?.ThreadId ?? 0;
+        if (tid == 0) return false;
         long before = Interlocked.Read(ref _pingAcks);
-        if (!PostThreadMessage(_threadId, WM_APP_PING, IntPtr.Zero, IntPtr.Zero)) return false;
+        if (!PostThreadMessage(tid, HookBackendInterop.WM_APP_PING, IntPtr.Zero, IntPtr.Zero)) return false;
 
         var sw = Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < timeoutMs)
@@ -1976,78 +1466,32 @@ public sealed class KeyboardHook : IDisposable
         return false;
     }
 
+    /// <summary>卸载钩子（可再次 Start 重装，用于自愈）。</summary>
     public void Stop()
     {
-        if (_nativeMode)
+        var backend = _backend;
+        if (backend == null) return;
+
+        /* "怎么停"的三套写法全在 backend 里（停线程 / 停泵 / 只释放原生引用）。
+         * 拆分前这里是三段互相嵌套的 `if (_nativeMode)` / `if (_uiThreadMode)` 分支，
+         * 每段都得自己记得把**所有**共享字段清干净 —— 漏一处就是"旧代打死新代"。 */
+        try
         {
-            _nativeMode = false;
-            _running = false;
+            backend.Uninstall();
+        }
+        finally
+        {
+            /* 引用必须清掉：`IsRunning` / `HookInstalled` / `NativeMode` 三处都读它，
+             * 留着一个"已经不跑了"的对象会让它们继续报绿。放在 finally 里是为了
+             * "停止过程中抛了异常也不留下一个假在跑的 backend"。 */
+            _backend = null;
 
-            /* 先让鼠标钩子线程自己退：它必须在**自己的线程里**卸钩子，
-             * 否则会留下一个没有消息泵的空钩子（见 StartMouseHookThread 的注释）。 */
-            uint mouseTid = _threadId;
-            if (mouseTid != 0) PostThreadMessage(mouseTid, 0x0012 /*WM_QUIT*/, IntPtr.Zero, IntPtr.Zero);
-            try { if (_thread is { IsAlive: true } mt && !mt.Join(2000)) CoreLog.Warn("鼠标钩子线程 2 秒内没退出"); }
-            catch (Exception ex) { CoreLog.Swallow(ex, "停鼠标钩子线程"); }
-            _thread = null;
-
-            try { _nativePump?.Join(1000); } catch (Exception ex) { CoreLog.Swallow(ex, "停原生泵线程"); }
-            _nativePump = null;
-            /* ★ 只有"启它的人"才能停它。别的实例（例如手势那条自建钩子）走到这里，
-             * 一旦无条件 Stop，就会把引擎正在用的进程级原生钩子一起停掉 —— 见 _ownsNative。 */
-            if (_ownsNative)
-            {
-                _ownsNative = false;
-                NativeHook.Stop();
-            }
             _watchdog?.Dispose();
             _watchdog = null;
-            /* 兜底：线程自己没卸掉的句柄在这里补卸 */
+
+            /* 兜底：线程自己没来得及卸的鼠标句柄在这里补卸（键盘句柄归 backend 自己卸）。 */
             if (_mouseHook != IntPtr.Zero) { UnhookWindowsHookEx(_mouseHook); _mouseHook = IntPtr.Zero; }
-            _threadId = 0;
-            return;
         }
-
-        if (!_running) return;
-
-        if (_uiThreadMode)
-        {
-            _running = false;
-            _watchdog?.Dispose();
-            _watchdog = null;
-            if (_hook != IntPtr.Zero) { UnhookWindowsHookEx(_hook); _hook = IntPtr.Zero; }
-            if (_mouseHook != IntPtr.Zero) { UnhookWindowsHookEx(_mouseHook); _mouseHook = IntPtr.Zero; }
-            _uiThreadMode = false;
-            return;
-        }
-
-        _running = false;
-        _watchdog?.Dispose();
-        _watchdog = null;
-        if (_threadId != 0) PostThreadMessage(_threadId, 0x0012 /*WM_QUIT*/, IntPtr.Zero, IntPtr.Zero);
-
-        /* Join 必须等到线程真的退出。
-         *
-         * 只等一次 1.5 秒是不够的：回调正在跑（比如刚被我们自己的自检注入打断）时
-         * 线程会晚一点退，这时如果直接 Start()，就会出现"两条钩子线程"，
-         * 旧线程退出时把新钩子卸掉 —— 见线程体里的注释。
-         * 这里最多等 3 秒，仍未退出就明确记一条，让日志能看出这次重装是"带病重装"。 */
-        var thread = _thread;
-        if (thread != null && thread.IsAlive)
-        {
-            if (!thread.Join(3000))
-                CoreLog.Warn("钩子线程 3 秒内没有退出（回调可能被卡住），本次重装可能不彻底");
-        }
-        _thread = null;
-        _threadId = 0;
-
-        // 兜底：线程自己没来得及卸的句柄，这里补卸
-        var h = _hook;
-        var mh = _mouseHook;
-        _hook = IntPtr.Zero;
-        _mouseHook = IntPtr.Zero;
-        if (h != IntPtr.Zero) UnhookWindowsHookEx(h);
-        if (mh != IntPtr.Zero) UnhookWindowsHookEx(mh);
     }
 
     /// <summary>重装钩子。</summary>
@@ -2086,28 +1530,38 @@ public sealed class KeyboardHook : IDisposable
     /// <summary>重装的实际逻辑（调用方已持有单飞守卫）。</summary>
     private void RestartCore()
     {
+        var backend = _backend;
+        if (backend == null)
+        {
+            /* 没在跑（上一次 Stop 之后没起来）：直接按上一次的模式起来。
+             * 与拆分前的 `Stop(); Sleep(80); Start(mouseOnly);` 同效，只是不用先空停一次。 */
+            Start(_mouseOnly);
+            return;
+        }
+
         /* 原生模式：键盘在 iphook 的线程里、鼠标在这条专用线程上。
          * 两边都只能"在自己线程上"重装 —— 换线程装出来的是没有消息泵的空壳。
          * 以前这条路会走 Stop()+Start()，而自愈（探针失败）发生在后台线程，
          * 于是鼠标钩子被装到一个不会泵消息的线程池线程上，从此永远收不到事件
          * —— 这就是"鼠标经常失灵"的真凶之一。 */
-        if (_nativeMode)
+        if (backend is NativeBackend native)
         {
             /* ★ 2026-12-14：先确保**泵**活着，再决定要不要重装钩子。
              *
              * 以前这条路只调 `NativeHook.Rearm()`（"卸了再装"由 iphook 自己做），
              * 而它从不动 C# 这条泵 —— 泵死了就永远救不回来，只能重启进程
              * （现场：每 10 秒"自检失败→重装→仍失败"连刷 9 轮）。 */
-            bool pumpWasDead = EnsureNativePump("重装钩子");
+            bool pumpWasDead = native.EnsurePump("重装钩子");
 
-            bool mouseThreadAlive = _threadId != 0 && _thread is { IsAlive: true };
-            if (mouseThreadAlive)
+            /* 载体线程（原生那条就是鼠标钩子线程）还活着就投消息让它原地重装；
+             * 死了就补一条 —— 补线程本身就是"在正确的线程上重新装一次"。 */
+            if (native.ThreadId != 0 && native.CarrierThread is { IsAlive: true })
             {
-                PostThreadMessage(_threadId, WM_APP_REARM, IntPtr.Zero, IntPtr.Zero);
+                backend.PostRearm();
             }
-            else if (!MouseHookDisabledByEnv)
+            else
             {
-                StartMouseHookThread();
+                native.EnsureMouseThread();
             }
 
             if (NativeHook.IsActive)
@@ -2129,30 +1583,30 @@ public sealed class KeyboardHook : IDisposable
          *
          * 以前这里是 Stop()+Start()：Stop 会等线程退出（最多 3 秒），等不到就作废，
          * 于是"重装"变成了"把钩子弄没"。原地重装没有这个问题。 */
-        if (!_uiThreadMode && _running && _threadId != 0 && _thread is { IsAlive: true })
+        if (backend.IsStarted && backend.ThreadId != 0 && backend.CarrierThread is { IsAlive: true })
         {
-            PostThreadMessage(_threadId, WM_APP_REARM, IntPtr.Zero, IntPtr.Zero);
+            backend.PostRearm();
             return;
         }
 
-        if (_uiThreadMode)
+        /* 界面线程那条 backend 没有自己的线程，调用方**就是**界面线程：
+         * 直接原地重装（先装新的再卸旧的，没有空窗）。 */
+        if (backend is UiThreadBackend)
         {
-            /* 已经在界面线程上：直接原地重装（先装新的再卸旧的，没有空窗）。 */
-            RearmHooks();
+            backend.Rearm();
             return;
         }
 
         /* 记住原来的模式再重来。
          *
-         * `Start()` 有一句 `if (_running) return;`，而 `Stop()` 会把 `_running` 清掉；
-         * 但 `mouseOnly` **不传回去** —— 一个 mouse-only 实例（手势/平滑滚动用的那条）
+         * `Start()` 有一句"已经有一条在跑就返回"，而 `Stop()` 会把意愿清掉；
+         * 但 `mouseOnly` **必须传回去** —— 一个 mouse-only 实例（手势/平滑滚动用的那条）
          * 线程死过一次之后就变成"键盘钩子实例"：键盘装上了、鼠标再也不装，
-         * 于是手势和滚动整场失效，而 `IsRunning` 因为 new IsRunning 语义又永远报 false。
+         * 于是手势和滚动整场失效，而 `IsRunning` 又永远报 false。
          * 这一句是 1.6.2 顺手带进来的真 bug，这里补掉。 */
         bool mouseOnly = _mouseOnly;
         Stop();
         Thread.Sleep(80);
         Start(mouseOnly);
     }
-
 }

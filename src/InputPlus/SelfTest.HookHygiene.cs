@@ -269,6 +269,7 @@ public static partial class SelfTest
          * 这条防的是"模式一改就报正常"这类假绿（Ping 原生分支以前就是这个毛病）。 */
         using var hook = new KeyboardHook();
         Check("未启动的钩子探活必须是 false", !hook.Ping(50));
+        Check("未启动的钩子拓扑名报「(未启动)」", hook.BackendName == "(未启动)", hook.BackendName);
         Check("非原生模式：泵判据中性为真（不参与判断）", hook.NativePumpAlive);
         CheckEqual("非原生模式：心跳停滞时间为 0", hook.NativePumpStalledMs, 0);
     }
@@ -295,6 +296,27 @@ public static partial class SelfTest
          * 会以为还有救，`PostThreadMessage(WM_APP_REARM)` 全打进空气。 */
         Check("钩子代次：当前代（2）自己退出时必须清", KeyboardHook.ShouldClearLifecycle(2, 2));
         Check("钩子代次：0/0（从没起过线程）视为同代，无害", KeyboardHook.ShouldClearLifecycle(0, 0));
+
+        /* ★ 2026-12-16（TD-12）：只钉纯函数是不够的 —— v1.9.29 的 P0-4 正是
+         * "判据对、但没接线"。TD-12 把三条拓扑的代次账本收成 <see cref="HookRunGeneration"/>
+         * 一份，这里就在**那本真账**上跑两代出来，断言"旧代收尾一个字都不写"。
+         * 不真装钩子：这一格要验的是"谁有资格写"，不是钩子链。 */
+        var gen = new HookRunGeneration();
+        int first = gen.Next();
+        int second = gen.Next();
+        Check("钩子代次账本：Next 单调递增", second > first);
+        Check("钩子代次账本：旧代（1）已不是当前代", !gen.IsCurrent(first));
+        Check("钩子代次账本：新代（2）就是当前代", gen.IsCurrent(second));
+
+        bool oldWrote = false;
+        Check("钩子代次账本：旧代收尾返回 false",
+            !gen.ClearIfCurrent(first, () => oldWrote = true));
+        Check("钩子代次账本：旧代收尾真的一个字都没写", !oldWrote);
+
+        bool newWrote = false;
+        Check("钩子代次账本：当前代收尾返回 true",
+            gen.ClearIfCurrent(second, () => newWrote = true));
+        Check("钩子代次账本：当前代收尾真的写了", newWrote);
     }
 
     /// <summary>

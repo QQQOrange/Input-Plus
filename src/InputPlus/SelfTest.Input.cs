@@ -2881,6 +2881,12 @@ public static partial class SelfTest
         };
         hook.Start();
         Check("键盘钩子安装成功", hook.HookInstalled);
+        /* ★ 这条必须在 `Start()` 之后**立刻**查，不许中间插探针：
+         * 它钉的是"Start 返回时鼠标钩子已经在链上了"。原生模式下鼠标钩子由
+         * `NativeBackend` 的专用线程装，而那条线程的代次账本是**它自己的**
+         * `_mouseGen` —— 一旦泵循环读错账本，它会在装好之后立刻退出并把自己
+         * 刚装的句柄卸掉，于是这里只能读到 false，同时 `HookInstalled` 还是真。
+         * 2026-12-14 拆分 `IHookBackend` 时就踩过这一个（P0：手势/拖拽/滚动全哑）。 */
         Check("鼠标钩子安装成功", hook.MouseHookInstalled);
 
         /* 原生钩子库是否随程序发布到位。这条不依赖 CLP_NATIVE_HOOK ——
