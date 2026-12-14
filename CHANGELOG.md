@@ -2,6 +2,111 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.37 — 手势录制时实时告诉你「这一笔会认成谁」（2026-12-15）
+
+> 以前录一笔手势，只有在画完、关窗、回填之后才知道它会不会和已有的撞。
+> 现在一边画，录制窗左下角就写着结论。
+
+### ① 为什么不是「把已有预判结果画出来」
+
+我一开始以为这是个显示层的活。查下来不是：**录制时全局预判根本没在跑**。
+
+录制是模态窗 `GestureRecordWindow`，且期间 `_host.Gestures.Suspended = true`
+（`GesturesView.xaml.cs:2522`）；`Suspended` 的 setter 直接 `ResetActive()`
+（`GestureService.cs:471-491`），而 `ResetActive` 里有 `_poll?.Stop()`
+（`GestureService.Sample.cs:150`）—— 8ms 采样定时器停了，`OnPoll` 不再 tick，
+`QueuePreview` 一次都不会被调到。
+
+顺带确认了一件更要紧的事：全局预判那条路上的 `ApplyImmediate`
+（`GestureService.Preview.cs:265-297`）**没有 `IsRecording` 闸**。也就是说，
+谁要是图省事把 `Suspended` 去掉"复用"预判，录制过程中就会**原样执行动作**。
+所以这一版在录制窗里自己算，`Preview.cs` / `GestureOverlayHost` / `ApplyImmediate`
+一行没动。
+
+### ② 界面上一句「像 92%」是假信息，所以没有百分比
+
+仓库里有两套不同口径的距离：引擎的 `Score = 距离 / 阈值`（`GestureEngine.cs:592`，
+1.0 才刚好卡在阈值上），和老的 `GestureMath.Distance`（`GestureMath.cs:112`，0~1，
+界面上按 `(1-score)*100`% 显示）。
+
+把 `d/T = 0.92` 显示成「最像 92%」，听起来很像，实际含义是**刚好还差一点才认得出**。
+用户看到 92% 却在画完之后没反应 —— 那正是这个项目一路在清的那类"代码在说谎"。
+所以界面上一个百分号都没有，改成三档说人话：
+
+- `会认成「X」`
+- `「A」和「B」太像，认不出来`
+- `还不太像「X」` / `没有相似的手势`
+
+### ③ 判据与结算同源，不另发明一套
+
+预览的结论**只认 `GestureEngine.Match`**（`GestureEngine.cs:540`，`immediate:false`），
+排名只用来解释"为什么没中"。`Match` 那条"两条太像时**故意返回 null**"的歧义逻辑
+（`:597`，容差 `WgTieMargin`）也如实反映 —— 歧义时**绝不挑一条说"会认成 A"**。
+
+实现时发现不需要给 `GestureEngine` 加诊断出口：`Match` 里"存在过阈值的候选却返回 null"
+的唯一路径就是那条 tie 分支，所以「null + 排名第一过阈值 + 次佳存在」⟺ 歧义，信息已经够。
+
+### ④ 一处为了不说假话而多做的：通配兜底
+
+结算那边在四轮形状比完之后还有一步 —— 桶里有通配手势就直接算命中
+（`Query.cs:198-211`）。原设计只说"形状不中 → 没有相似的手势"，那样在存在通配时
+**是错的**：用户明明能触发，预览却说没有。所以加了 `Wildcard` 结论，
+文案 `会认成「X」（通配：任何形状都算）`，判定顺序严格照抄结算：
+形状命中 → 歧义 → 通配 → 近/远。
+
+### ⑤ 性能：每条候选只算一次距离，不是 N×整条管线
+
+`GestureEngine.Distance(g, points, ...)`（`:498-507`）**每次调用都会重建一遍 DrawnPath**
+（Decimate + NoiseScale 排序 + Dejitter RDP + `StrokeCanonicalizer.Canonicalize` 里还有
+RDP + 切段 + 两次 `GesturePattern.FromPoints` + Hausdorff 双向偏差 + Normalize + Build
++ 18° 合并）。对着 N 条候选循环调它是 O(N × 整条管线)，这正是
+`Preview.cs:39-40` 那行 banner 里"几十条各跑 2~4 遍、单次几十毫秒"的来源。
+
+`GestureRanking.TopN` 的**入参就是已经建好的 `WgPath`**，从签名上杜绝重复构建：
+drawn path 建一次，每条候选只做一次 `DistanceTo`（模板走既有缓存）。
+节流照全局预判的口径（≥3 个新点 且 ≥20ms，常量 `PreviewIntervalMs`），
+每拍成本固定 2 条管线，与候选条数无关。
+
+### ⑥ 三条已知局限（写在这里，别当成没有）
+
+1. **作用域错配**：候选只取全局手势（`AppPath` 为空）。用户正在某个程序的作用域里录，
+   而那个程序有一条形状更贴近的手势时，预览可能说"没有相似的手势"而结算其实会命中它。
+   要修得把 `_scope` 一起注入并把"应用专属 → 全局"的分层搬进预览 ——
+   搬一半比不搬更会撒谎，所以这一版没搬。
+2. **多步手势不进预览**：多步是另一套触发（按步数配，`Match.cs:354`）。
+   每条多步手势身上的单笔 `Path` 若还在，结算会把它当单笔命中，而预览不会。
+3. **界面没有肉眼验收**：用户机器上跑着实例，这一轮只做了结构性保证
+   （控件存在、初始隐藏、不吃鼠标、字号与右上角角标同一档），没有截图。
+   想看真图需要有人跑一次 `--render`。
+
+### ⑦ 顺手纠正一条我自己定错的纪律
+
+上一批拆分时我给的纪律是"新文件不许叫 `SelfTest.*.cs`"——**记反了**。
+`InputPlus.csproj:167` 的 `<Compile Remove="SelfTest*.cs" />` 是**通配整份排除**，
+注释（`:162-165`）写得很清楚：只排除 `SelfTest.cs` 的话，剩下那些分部文件全都找不到
+`T(...)` / `Configure` / `Run`，`IncludeDiagnostics=false` 那份构建会直接编译不过。
+
+所以新增的自检分部**必须**叫 `SelfTest.xxx.cs`。这一版实跑验证过：
+`dotnet build -c Release -p:IncludeDiagnostics=false` → **0 错误**。
+顺带把注释里"59 个 partial 文件"这个已经漂移的数字改成真实情况（**82 个**，
+且写清"只会更多"），并把"新自检文件必须叫这个名字"这条原先只在我脑子里、
+没写进代码的约束补进注释 —— 否则下一个人换个名字，正常构建一切正常，
+错误只会在打精简包那天出现。
+
+### ⑧ 新发现、本版不修
+
+`IncludeDiagnostics=false` 那份精简构建虽然 0 错误，但有 **18 个 CS0649 警告**
+（`AltDragSink.CursorProbeForTest` / `SelectionElevated.LaunchForTest` 这类自检注入点，
+排除自检后就没有赋值方了）。这是既有问题、不是本版引入，记在这里当待办。
+
+### 验证
+
+- `dotnet build -c Release`：0 警告 0 错误
+- `dotnet build -c Release -p:IncludeDiagnostics=false`：0 错误（18 个既有警告，见第 ⑧ 条）
+- 全量 `--selftest`：**10502 通过 / 0 失败 / 1 按设计跳过**
+- 与 v1.9.36 名字集合比对：**lost 0 / added 72**，72 条全部是本次新增
+  （排名 15 / 同源 13 / 歧义 9 / 候选过滤 9 / 通配 5 / 节流 15 / 界面结构 6）
+
 ## v1.9.36 — 清掉四处「代码在说谎」，其中一个是真的会报错原因给用户（2026-12-15）
 
 > 四件事都是拆分那两批里按纪律「只搬运、不修改」原样留下来的既有缺陷。

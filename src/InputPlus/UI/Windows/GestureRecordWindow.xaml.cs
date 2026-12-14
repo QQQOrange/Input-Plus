@@ -6,8 +6,12 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using InputPlus.Core;
+using InputPlus.Core.Actions;
 using InputPlus.Core.Gestures;
 using InputPlus.Core.Input;
+/* WPF 的 System.Windows.Input 里也有一个 MouseGesture（输入手势绑定用），
+ * 和手势模型的 MouseGesture 撞名（CS0104）—— 这个窗口只指后者。 */
+using MouseGesture = InputPlus.Core.Gestures.MouseGesture;
 
 namespace InputPlus.UI.Windows;
 
@@ -60,8 +64,51 @@ public partial class GestureRecordWindow : Window
     /// <summary>采样参数，由设置页传入当前的 GestureOptions。</summary>
     public GestureOptions Options { get; set; } = new();
 
-    public GestureRecordWindow()
+    /* ── 实时匹配预览（v1.9.37）─────────────────────────────────────────────
+     *
+     * 一边画一边说"这一笔现在会认成哪个手势 / 还差多少 / 认不出来"。
+     *
+     * ★ 为什么必须由录制窗自己算：设置页打开录制窗时会先把手势挂起
+     * （`GesturesView.xaml.cs` 的 `_host.Gestures.Suspended = true`），
+     * 而挂起的第一件事就是 `ResetActive()` → `_poll.Stop()` —— 全局预判那条链
+     * （`GestureService.Preview.cs` 的 `QueuePreview`）整条停摆，一笔都不会算。
+     * 另一条现成的路 `ApplyImmediate` 也不能用：它没有 `IsRecording` 闸门，
+     * 录制途中走它会**真的把动作执行掉**。
+     *
+     * 所以这里只读不写：现成的手势表 + 现成的引擎，算出来的结论只往界面上贴字。
+     *
+     * 候选集由设置页注入（构造参），窗口自己不认识 `AppSettings`；
+     * `null` = 没有候选（离屏渲染、单独开窗时），那时预览恒为空。
+     */
+    private readonly List<MouseGesture>? _candidates;
+
+    /// <summary>节流器：至少 3 个新点、且距上次刷新满 20ms 才跑一遍匹配。</summary>
+    private readonly LivePreviewThrottle _previewThrottle = new();
+
+    /// <summary>这一颗起始键对应的可比候选（起手时按 <c>vk</c> 过滤一次）。</summary>
+    private List<MouseGesture> _liveCandidates = new();
+
+    /// <summary>这一颗起始键对应的通配手势（没有形状，单独兜底）。</summary>
+    private MouseGesture? _liveWildcard;
+
+    /// <summary>排名取几名：只要第一名（说清"会认成谁"）和次名（说清"哪两条太像"）。</summary>
+    private const int PreviewTopN = 3;
+
+    /// <summary>预览抛过一次就记下来，这一笔不再试（免得在鼠标移动里反复抛、反复写日志）；下一笔起手时清掉。</summary>
+    private bool _previewFailed;
+
+    public GestureRecordWindow() : this(null)
     {
+    }
+
+    /// <summary>
+    /// <param name="candidates">
+    /// 拿来比的手势表（设置页传 <c>Settings.Gestures</c>）。这里只存一份快照：
+    /// 录制期间谁都不会改这张表，拿别人的 List 引用反而会在别处增删时读到半截。
+    /// </param>
+    public GestureRecordWindow(IEnumerable<MouseGesture>? candidates)
+    {
+        _candidates = candidates == null ? null : new List<MouseGesture>(candidates);
         InitializeComponent();
         SourceInitialized += OnSourceInitialized;
         Closed += (_, _) => DetachHook();
@@ -268,6 +315,14 @@ public partial class GestureRecordWindow : Window
         _tracker = new GesturePattern.Tracker(opts.ActivationDistance, opts.TurnTolerance, opts.MaxTurnDistance);
         _tracker.Start(p.X, p.Y);
 
+        /* 实时预览的候选：**这时才**知道按的是哪颗键，所以在这里按 vk 过滤一次。
+         * 节流器以"已经有 1 个点"为基准 —— 起手那一下不值得跑一遍匹配。 */
+        _liveCandidates = GestureRanking.CandidatesForStroke(_candidates, vk);
+        _liveWildcard = GestureRanking.WildcardForStroke(_candidates, vk);
+        _previewThrottle.ResetTo(_points.Count);
+        _previewFailed = false;
+        ClearPreview();
+
         TrailLine.Points.Clear();
         TrailLine.Points.Add(p);
         PadHint.Visibility = Visibility.Collapsed;
@@ -335,6 +390,8 @@ public partial class GestureRecordWindow : Window
         /* 形状由画板上那条轨迹自己表达，角标里不再刷箭头 ——
          * 但 _tracker 仍然要喂：没有轨迹的老手势只有方向串可比，兜底还靠它。 */
         _tracker?.Move(p.X, p.Y);
+
+        RunPreviewIfDue();
     }
 
     /// <summary>
@@ -399,6 +456,8 @@ public partial class GestureRecordWindow : Window
             Result = null;
             UseButton.IsEnabled = false;
             StatusText.Text = Loc.T("这一笔太短了（或者只是点了一下）。再画长一点，至少甩出二三十像素。");
+            /* 这一笔本来就不成立，留着"会认成谁"会和上面这句打架。 */
+            ClearPreview();
             return;
         }
 
@@ -411,6 +470,13 @@ public partial class GestureRecordWindow : Window
             : Loc.F("{0} + {1}", ButtonName(_vk), ButtonName(_chordVk));
 
         StatusText.Text = Loc.F("录好了：{0}　——　点「用这一笔」填进手势。", combo);
+
+        /* 最后一笔必须按**最终那份点**重算一次，不能被节流留在"倒数第四个点"的结论上：
+         * 松手那一刻多出来的几个点，恰恰可能是压过阈值的那几个。
+         * 之后**不清掉**：窗口还没关，用户点「用这一笔」之前往往还要看一眼
+         * "这会被认成别的吗"；轨迹也不会再变，所以这句话一直是真的。
+         * 下一笔（StartAt）会先清掉它，重画（OnClearClick）也会清 —— 见那两处。 */
+        UpdatePreview();
     }
 
     // ───────────────────────── 按钮 ─────────────────────────
@@ -430,12 +496,14 @@ public partial class GestureRecordWindow : Window
         LiveChord.Visibility = Visibility.Collapsed;
         PadHint.Visibility = Visibility.Visible;
         UseButton.IsEnabled = false;
+        ClearPreview();
         StatusText.Text = Loc.T("重画：按住鼠标键，在框里再画一笔。");
     }
 
     private void OnCancelClick(object sender, RoutedEventArgs e)
     {
         Result = null;
+        ClearPreview();
         DialogResult = false;
     }
 
@@ -450,6 +518,7 @@ public partial class GestureRecordWindow : Window
         if (e.Key == Key.Escape)
         {
             Result = null;
+            ClearPreview();
             DialogResult = false;
             e.Handled = true;
         }
@@ -458,6 +527,96 @@ public partial class GestureRecordWindow : Window
             DialogResult = true;
             e.Handled = true;
         }
+    }
+
+    // ───────────────────────── 实时匹配预览 ─────────────────────────
+
+    /// <summary>预览那一条藏起来（起手 / 重画 / 取消 / 这一笔不成立时用）。</summary>
+    private void ClearPreview()
+    {
+        PreviewText.Text = "";
+        PreviewBadge.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 鼠标每落一个点都会进来，但真正跑匹配的次数由 <see cref="LivePreviewThrottle"/> 卡住
+    /// （≥3 个新点 **且** 距上次满 20ms —— 与全局预判 `GestureService.Sample.cs` 同一个口径）。
+    /// 不节流会明显掉帧：一条快笔在一个界面拍里能进十几个点。
+    /// </summary>
+    private void RunPreviewIfDue()
+    {
+        if (_liveCandidates.Count == 0 && _liveWildcard == null) return;
+        if (!_previewThrottle.ShouldRun(_points.Count, Environment.TickCount64)) return;
+        UpdatePreview();
+    }
+
+    /// <summary>
+    /// 算这一笔现在的结论，并贴到界面上。
+    ///
+    /// 只有两样东西各算一次，**不是**每条候选各跑一遍整条管线：
+    ///   · <see cref="GestureEngine.Match"/> —— 权威结论（命中 / 歧义），和松手后结算同一个函数；
+    ///   · <see cref="GestureRanking.TopN"/> —— 排名，用来在没命中时说清"是两条太像"还是"不够近"。
+    /// Match 内部自己建一次路径，这里再建一次给排名用（一次刷新共两条管线，而不是 N 条）——
+    /// 这正是 <see cref="GestureRanking"/> 存在的理由。
+    ///
+    /// 界面上**只出结论、不出百分比**：引擎的 <c>Score = 距离/阈值</c>，1.0 才刚卡在阈上，
+    /// 翻成"相似度 92%"会读成"很像"，而它真正的意思是"还差一点，认不出来"。
+    /// </summary>
+    private void UpdatePreview()
+    {
+        if (Options == null || _points.Count < 2)
+        {
+            ClearPreview();
+            return;
+        }
+
+        try
+        {
+            var opts = Options;
+            double threshold = GestureEngine.ThresholdOf(opts, immediate: false);
+            var plain = GestureEngine.DrawnPath(_points);
+            var ranking = GestureRanking.TopN(_liveCandidates, plain, null, threshold, PreviewTopN);
+            var (hit, _) = GestureEngine.Match(_liveCandidates, _points, opts);
+
+            string text = PreviewTextFor(GesturePreview.Decide(hit, ranking, _liveWildcard));
+            PreviewText.Text = text;
+            PreviewBadge.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            /* 预览是"额外加的"，绝不能因为它在鼠标移动里抛一下就录不下去。
+             * 只记一次，然后这一笔后面不再试（下一次起手会重新来过）。 */
+            if (!_previewFailed)
+            {
+                _previewFailed = true;
+                CoreLog.Warn("[手势] 录制窗实时预览失败：" + ex.Message);
+            }
+            ClearPreview();
+        }
+    }
+
+    /// <summary>把结论翻成一句人话。文案里的手势名走 <see cref="GestureTitle"/>。</summary>
+    internal static string PreviewTextFor(in PreviewVerdict verdict) => verdict.Kind switch
+    {
+        PreviewVerdictKind.Recognized =>
+            Loc.F("会认成「{0}」", GestureTitle(verdict.Hit)),
+        PreviewVerdictKind.Ambiguous =>
+            Loc.F("「{0}」和「{1}」太像，认不出来", GestureTitle(verdict.Nearest), GestureTitle(verdict.RunnerUp)),
+        PreviewVerdictKind.Wildcard =>
+            Loc.F("会认成「{0}」（通配：任何形状都算）", GestureTitle(verdict.Wildcard)),
+        PreviewVerdictKind.Close =>
+            Loc.F("还不太像「{0}」", GestureTitle(verdict.Nearest)),
+        PreviewVerdictKind.Dissimilar =>
+            Loc.T("没有相似的手势"),
+        _ => "",
+    };
+
+    /// <summary>手势在界面上的名字：没起名就用动作标题 —— 与手势页里那句提醒同一个写法。</summary>
+    private static string GestureTitle(MouseGesture? g)
+    {
+        if (g == null) return "";
+        if (!string.IsNullOrWhiteSpace(g.Name)) return g.Name.Trim();
+        return (ActionCatalog.TitleOf(g.Action) ?? "").Trim();
     }
 
     // ───────────────────────── 小工具 ─────────────────────────

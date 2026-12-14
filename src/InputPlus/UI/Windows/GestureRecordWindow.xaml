@@ -68,6 +68,17 @@
                                            Visibility="Collapsed" />
                             </StackPanel>
                         </Border>
+
+                        <!-- 实时匹配预览：这一笔现在会认成哪个手势 / 还差多少 / 认不出来。
+                             录制窗自己算（不依赖全局预判），口径与结算同源 —— 见 Core/Gestures/GestureLivePreview.cs。 -->
+                        <Border x:Name="PreviewBadge" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                Margin="12" Padding="10,6" CornerRadius="{DynamicResource Radius.All}"
+                                Background="{DynamicResource Brush.Surface}"
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                                Visibility="Collapsed" IsHitTestVisible="False">
+                            <TextBlock x:Name="PreviewText" Text="" FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.TextSecondary}" VerticalAlignment="Center" />
+                        </Border>
                     </Grid>
                 </Border>
 

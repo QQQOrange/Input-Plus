@@ -2512,7 +2512,10 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
     private void OnRecordClick(object sender, RoutedEventArgs e)
     {
         if (_host == null) return;
-        var dlg = new UI.Windows.GestureRecordWindow
+        /* 候选表**从外面递进去**（构造参），不让录制窗自己去摸 AppSettings：
+         * 它要的只是"拿来比的那份手势表"，权限越小越好测。
+         * 传全表、不在这里预筛 —— 起始键只有窗口里按下去那一刻才知道（vk 过滤在 StartAt）。 */
+        var dlg = new UI.Windows.GestureRecordWindow(_host.Settings.Gestures)
         {
             Owner = Window.GetWindow(this),
             Options = _host.Settings.GestureOptions,
@@ -2618,7 +2621,10 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
     private void OnAddStrokeStep(object sender, RoutedEventArgs e)
     {
         if (_host == null) return;
-        var dlg = new UI.Windows.GestureRecordWindow
+        /* 和上面那条录一整条手势的路**一模一样**：同样的候选表、同样的预览。
+         * 一个窗口只画一步（StartAt 每次清空 _points，Finish 只产出一条 RecordedGesture），
+         * 所以这里比的是"这一步自己"的形状，不会被当成多步序列去和两步模板硬拼。 */
+        var dlg = new UI.Windows.GestureRecordWindow(_host.Settings.Gestures)
         {
             Owner = Window.GetWindow(this),
             Options = _host.Settings.GestureOptions,
