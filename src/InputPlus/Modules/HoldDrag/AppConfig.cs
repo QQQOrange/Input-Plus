@@ -129,6 +129,32 @@ internal sealed class AppConfig
 	/// <summary>[Performance] ResizeRate：缩放时的抽帧，语义同 <see cref="MoveRate"/>。出厂 5，同 AltDrag.ini。</summary>
 	public int ResizeRate { get; set; } = DefaultResizeRate;
 
+	/// <summary>
+	/// 拖动期间滚轮缩放（AltSnap 的 <c>AC_ZOOM</c> / hooks.c:3649-3732）。
+	///
+	/// <para>**必须留一个能关的闸**：上游 <c>DoWheelActions</c> 返回 1 的时候滚轮被我们吞掉，
+	/// 而吞滚轮没有后悔药 —— 用户想顺手滚一下页面就彻底没救。出厂开（上游 `AC_ZOOM`
+	/// 也是绑定表里的一格，绑了才生效；我们默认给用户，但给一个开关）。</para>
+	///
+	/// <para>关掉时这个钩子对滚轮**原样放行**（<c>return false</c>），不是"接住再丢弃"。</para>
+	/// </summary>
+	public bool WheelResize { get; set; } = true;
+
+	/// <summary>
+	/// 滚轮缩放的分母：每滚一格改 <c>尺寸 / ZoomFrac</c> 像素。
+	/// 上游 <c>conf.ZoomFrac</c>（hooks.c:6734，出厂 16 = 每格约 6.25%）。
+	/// </summary>
+	public int ZoomFrac { get; set; } = DefaultZoomFrac;
+
+	/// <summary>按住 Shift 时的分母（上游 <c>conf.ZoomFracShift</c>，出厂 64 = 细调，约 1.5%/格）。</summary>
+	public int ZoomFracShift { get; set; } = DefaultZoomFracShift;
+
+	/// <summary>上游 <c>ZoomFrac</c> 的出厂值（hooks.c:6734）。</summary>
+	internal const int DefaultZoomFrac = 16;
+
+	/// <summary>上游 <c>ZoomFracShift</c> 的出厂值（hooks.c:6735）。</summary>
+	internal const int DefaultZoomFracShift = 64;
+
 	// ---------------- 拖动过程中的刷新节流 ----------------
 	// 上游出处：AltSnap hooks.c:251（`UCHAR RefreshRate;`）、:363（`{ "RefreshRate", 0 }` 出厂值）、
 	// :879 与 :1496（`if (conf.RefreshRate) ASleep(conf.RefreshRate);`）、
@@ -557,6 +583,10 @@ internal sealed class AppConfig
 		// 整个 Performance_uchars 里只有 MoveRate/ResizeRate 被 `max(1,…)`（hooks.c:6745-6746）。
 		// 上限 255 是 UCHAR 的真实边界，不是我们发明的。
 		RefreshRate = Math.Clamp(RefreshRate, 0, RefreshRateMaxMs);
+		// 滚轮缩放的两个分母：上游 hooks.c:6734-6735 的 `max(2, …)`，没有上限 ——
+		// 字段是 UCHAR，天然 ≤255，所以钳到 255 就是上游的物理边界，不是我们发明的。
+		ZoomFrac = Math.Clamp(ZoomFrac, 2, 255);
+		ZoomFracShift = Math.Clamp(ZoomFracShift, 2, 255);
 		// AltSnap 那一组几何参数（hooks.c:350-364 / config.c:2201-2203）。
 		// 范围照原版的范围夹：档位 0..3、阈值 0..200px、两个百分比 0..255、ResizeCenter 0..3。
 		DragThreshold = Math.Clamp(DragThreshold, 0, 3);

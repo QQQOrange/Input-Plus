@@ -135,6 +135,9 @@ internal partial class HoldDragView : UserControl
             SnapThresholdBox.Text = Num(cfg.SnapThreshold);
             SnapGapBox.Text = Num(cfg.SnapGap);
             AeroBox.IsChecked = cfg.AeroSnap;
+            WheelResizeBox.IsChecked = cfg.WheelResize;
+            ZoomFracBox.Text = Num(cfg.ZoomFrac);
+            ZoomFracShiftBox.Text = Num(cfg.ZoomFracShift);
             Select(AutoRemaxBox, Num(cfg.AutoRemaximize));
             AutoFocusBox.IsChecked = cfg.AutoFocus;
             MoveRateBox.Text = Num(cfg.MoveRate);
@@ -503,6 +506,7 @@ internal partial class HoldDragView : UserControl
         switch (box.Tag as string)
         {
             case "AeroSnap": _cfg.AeroSnap = on; break;
+            case "WheelResize": _cfg.WheelResize = on; break;
             case "AutoFocus": _cfg.AutoFocus = on; break;
             case "SwallowTrigger": _cfg.SwallowTrigger = on; break;
             default: return;
@@ -525,6 +529,9 @@ internal partial class HoldDragView : UserControl
             case "ResizeRate": _cfg.ResizeRate = Math.Clamp(n, 1, 8); break;
             // 上游是 UCHAR（0..255 毫秒），**没有下限钳制** —— 只有上限 255。
             case "RefreshRate": _cfg.RefreshRate = Math.Clamp(n, 0, AppConfig.RefreshRateMaxMs); break;
+            // 滚轮缩放的两个分母：上游 hooks.c:6734-6735 的 max(2, …)，上限是 UCHAR 的物理边界 255。
+            case "ZoomFrac": _cfg.ZoomFrac = Math.Clamp(n, 2, 255); break;
+            case "ZoomFracShift": _cfg.ZoomFracShift = Math.Clamp(n, 2, 255); break;
             default: return;
         }
         ScheduleCommit();
@@ -652,6 +659,9 @@ internal partial class HoldDragView : UserControl
         _cfg.SnapThreshold = 20;
         _cfg.SnapGap = 0;
         _cfg.AeroSnap = true;
+        _cfg.WheelResize = true;
+        _cfg.ZoomFrac = AppConfig.DefaultZoomFrac;
+        _cfg.ZoomFracShift = AppConfig.DefaultZoomFracShift;
         _cfg.AutoRemaximize = 1;
         _cfg.AutoFocus = false;
         _cfg.MoveRate = AppConfig.DefaultMoveRate;

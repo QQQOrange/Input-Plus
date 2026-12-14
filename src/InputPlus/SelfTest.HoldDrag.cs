@@ -140,6 +140,7 @@ public static partial class SelfTest
 
         TestHoldDragConfig();
         TestHoldDragSnapGap();
+        TestHoldDragWheelResize();
         TestResizeEdges();
         TestHoldDragRules();
         TestHoldDragLive();
@@ -397,6 +398,285 @@ public static partial class SelfTest
         finally
         {
             Native.DestroyWindow(hwnd);
+        }
+    }
+
+    // ---------------- WheelResize：拖动中滚轮缩放（hooks.c:3649-3732） ----------------
+
+    /// <summary>
+    /// 滚轮缩放的三层判据：
+    ///   1. 纯函数（<see cref="WheelResize.Step"/> / <see cref="WheelResize.DeltaOf"/> /
+    ///      <see cref="WheelResize.Apply"/>）—— 步长、方向、交替边、最小尺寸钳制；
+    ///   2. 配置（出厂开、往返、上下界）；
+    ///   3. 接线 —— **没起拖时滚轮必须原样放行**，起拖后三个前置判断各有一条断言。
+    ///
+    /// 第 3 层里"没起拖时放行"是最要紧的一条：滚轮吞错了没有第二次机会，
+    /// 用户正常滚页面会全部失效，比"滚轮缩放没反应"严重一个数量级。
+    /// </summary>
+    private static void TestHoldDragWheelResize()
+    {
+        // ---- 1. Step：比例档、绝对下限 T、边界取整 ----
+        CheckEqual("WheelResize：Step 800/16 = 50", WheelResize.Step(800, 16, 20, true, false), 50);
+        CheckEqual("WheelResize：Step 小窗口吃掉 T=11（100/16=6 < 11）",
+            WheelResize.Step(100, 16, 20, true, false), 11);
+        // 边界：176/16 正好 11，不许因为"多半格"之类的取整变成 12。
+        CheckEqual("WheelResize：Step 176/16 正好等于 T，必须是 11 不是 12",
+            WheelResize.Step(176, 16, 20, true, false), 11);
+        CheckEqual("WheelResize：Step Shift 细调 800/64 = 12（T 退化成 1）",
+            WheelResize.Step(800, 64, 20, true, true), 12);
+        CheckEqual("WheelResize：Step 关吸附时 T=1，比例档仍优先",
+            WheelResize.Step(800, 16, 20, false, false), 50);
+        CheckEqual("WheelResize：Step 极小尺寸至少动 1px",
+            WheelResize.Step(3, 255, 0, false, true), 1);
+
+        // ---- 2. DeltaOf：高位字、有符号 ----
+        CheckEqual("WheelResize：DeltaOf 上滚一格 = +120", WheelResize.DeltaOf(0x00780000u), 120);
+        CheckEqual("WheelResize：DeltaOf 下滚一格 = -120（按有符号 short 解释）",
+            WheelResize.DeltaOf(0xFF880000u), -120);
+        CheckEqual("WheelResize：DeltaOf 空位移 = 0", WheelResize.DeltaOf(0u), 0);
+
+        // ---- 3. Apply：方向、交替边、最小尺寸不许把窗口推走 ----
+        static string FmtRc(Native.RECT r) => r.Left + "," + r.Top + " " + r.Width + "x" + r.Height;
+
+        var rc = new Native.RECT(100, 100, 900, 700);   // 800x600
+        var edgeX = DragEdge.Left;
+        var edgeY = DragEdgeY.Top;
+        WheelResize.Apply(120, 50, 40, 1, 1, 10000, 10000, ref rc, ref edgeX, ref edgeY);
+        Check("WheelResize：放大只动右边和下边（左边/上边不动）",
+            rc.Left == 100 && rc.Top == 100 && rc.Right == 950 && rc.Bottom == 740, FmtRc(rc));
+        Check("WheelResize：动过的边翻到对面（左→右、上→下）",
+            edgeX == DragEdge.Right && edgeY == DragEdgeY.Bottom, edgeX + "/" + edgeY);
+
+        WheelResize.Apply(120, 50, 40, 1, 1, 10000, 10000, ref rc, ref edgeX, ref edgeY);
+        Check("WheelResize：再来一格改对面那条边（交替，窗口原地长大）",
+            rc.Left == 50 && rc.Top == 60 && rc.Right == 950 && rc.Bottom == 740, FmtRc(rc));
+        Check("WheelResize：交替之后边翻回来",
+            edgeX == DragEdge.Left && edgeY == DragEdgeY.Top, edgeX + "/" + edgeY);
+
+        WheelResize.Apply(-120, 50, 40, 1, 1, 10000, 10000, ref rc, ref edgeX, ref edgeY);
+        Check("WheelResize：向下滚是缩小（方向由 delta 符号一次定）",
+            rc.Left == 50 && rc.Top == 60 && rc.Right == 900 && rc.Bottom == 700, FmtRc(rc));
+        Check("WheelResize：缩小之后边又翻过去",
+            edgeX == DragEdge.Right && edgeY == DragEdgeY.Bottom, edgeX + "/" + edgeY);
+
+        // 缩到最小尺寸：宽度被钳住时**右边不许动**（否则窗口会整块往左漂）。
+        var minRc = new Native.RECT(100, 100, 900, 700);
+        var minEx = DragEdge.Left;
+        var minEy = DragEdgeY.Top;
+        WheelResize.Apply(-120, 50, 40, 800, 600, 10000, 10000, ref minRc, ref minEx, ref minEy);
+        Check("WheelResize：已经是最小尺寸再缩小 → 尺寸不变、右边/下边不动",
+            minRc.Left == 100 && minRc.Top == 100 && minRc.Right == 900 && minRc.Bottom == 700,
+            FmtRc(minRc));
+
+        // 居中模式（两边一起动）：这里只钉"两轴都参与、且边不变"，
+        // 因为上游 AC_ZOOM2 的居中分支本来就要求两边同时长。
+        var cenRc = new Native.RECT(100, 100, 900, 700);
+        var cenEx = DragEdge.Center;
+        var cenEy = DragEdgeY.Center;
+        WheelResize.Apply(120, 50, 40, 1, 1, 10000, 10000, ref cenRc, ref cenEx, ref cenEy);
+        Check("WheelResize：居中模式两边一起长（左-50/右+50、上-40/下+40）",
+            cenRc.Left == 50 && cenRc.Top == 60 && cenRc.Right == 950 && cenRc.Bottom == 740, FmtRc(cenRc));
+        Check("WheelResize：居中模式不改边的状态",
+            cenEx == DragEdge.Center && cenEy == DragEdgeY.Center, cenEx + "/" + cenEy);
+
+        // ---- 4. 配置 ----
+        var cfg0 = AppConfig.Parse("");
+        Check("WheelResize：出厂是开的", cfg0.WheelResize);
+        CheckEqual("WheelResize：ZoomFrac 出厂 16", cfg0.ZoomFrac, 16);
+        CheckEqual("WheelResize：ZoomFracShift 出厂 64", cfg0.ZoomFracShift, 64);
+        cfg0.ZoomFrac = 12;
+        cfg0.ZoomFracShift = 96;
+        var back = AppConfig.Parse(cfg0.Serialize());
+        Check("WheelResize：两个分母往返保住", back.ZoomFrac == 12 && back.ZoomFracShift == 96,
+            back.ZoomFrac + "/" + back.ZoomFracShift);
+        CheckEqual("WheelResize：ZoomFrac=1 钳到 2（上游 max(2,…)）",
+            AppConfig.Parse("{\"ZoomFrac\":1}").ZoomFrac, 2);
+        CheckEqual("WheelResize：ZoomFrac=999 钳到 255（UCHAR 上界）",
+            AppConfig.Parse("{\"ZoomFrac\":999}").ZoomFrac, 255);
+
+        TestHoldDragWheelResizeWiring();
+    }
+
+    /// <summary>
+    /// 接线：三个前置判断逐个断言 + 真窗口上的一格滚轮。
+    ///
+    /// 用真窗口而不是打桩，是因为这里要验的正是"判断顺序在真实状态上成立"：
+    /// 没起拖 / 关了开关 / 没有 <c>WS_THICKFRAME</c> 三条都必须原样放行滚轮。
+    /// 三条各自单独断言（其余条件保持满足），任一条被删掉都会有一条红。
+    /// </summary>
+    private static void TestHoldDragWheelResizeWiring()
+    {
+        // 真窗口 + 真实几何：和其它三段真窗口用例排队（见 ScreenGate）。
+        using var screenGate = ScreenGate.Take();
+        nint hwnd = IntPtr.Zero;
+        var ready = new ManualResetEventSlim(initialState: false);
+        var pump = new Thread(() =>
+        {
+            // 0x00CF0000 = WS_OVERLAPPEDWINDOW：有 WS_THICKFRAME，能改大小。
+            hwnd = Native.CreateWindowExW(0u, "STATIC", "inputplus-wheelresize-selftest", 0x00CF0000u,
+                200, 200, 400, 300, IntPtr.Zero, IntPtr.Zero, Native.GetModuleHandleW(null), IntPtr.Zero);
+            ready.Set();
+            Native.MSG msg;
+            while (Native.GetMessageW(out msg, IntPtr.Zero, 0u, 0u) > 0)
+            {
+                Native.DispatchMessageW(ref msg);
+            }
+        });
+        pump.IsBackground = true;
+        pump.Start();
+        ready.Wait(3000);
+
+        Func<Native.POINT?>? previousCursor = AltDragSink.CursorProbeForTest;
+        Func<bool>? previousTrigger = AltDragSink.TriggerProbeForTest;
+        Func<MouseButton, bool>? previousButton = AltDragSink.ButtonProbeForTest;
+        AltDragSink.ButtonProbeForTest = _ => true;
+        AltDragSink? sink = null;
+        try
+        {
+            if (hwnd == IntPtr.Zero)
+            {
+                Check("WheelResize：自检窗口建不出来（跳过接线断言）", true, "CreateWindowEx 返回 0");
+                return;
+            }
+            CoordSpace.SetScaleForTest(1.0);
+            Native.SetWindowPos(hwnd, IntPtr.Zero, 200, 200, 400, 300, 0x0040u);
+            Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x0011u);
+            Thread.Sleep(80);
+
+            /* 抓点按**实际矩形**算，不写死 (203,203)：CreateWindowEx 的坐标会受 DPI/窗口站影响，
+             * 靶窗实际落在 (0,0) 时写死的点会跑到窗口正中间 —— 边就成了 Center/Bottom，
+             * 几何断言全部对不上（第一版就是这么红的：0,0 400x300 → -25,-18 450x318）。 */
+            Native.RECT start;
+            Native.GetWindowRect(hwnd, out start);
+            // 左上角内侧 3px：EdgeX=Left、EdgeY=Top，几何断言只该动右下两条边。
+            int fx = start.Left + 3;
+            int fy = start.Top + 3;
+            for (int i = 0; i < 3 && Native.WindowFromPoint(new Native.POINT(fx, fy)) != hwnd; i++)
+            {
+                Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x0011u);
+                Thread.Sleep(70);
+            }
+            nint at = Native.WindowFromPoint(new Native.POINT(fx, fy));
+            if (at != hwnd)
+            {
+                Skip("WheelResize：抓点被外来窗口占用（环境闸门，不是产品断言）",
+                    "at=" + Native.GetClassName(at) + "\"" + Native.GetWindowTitle(at) + "\"");
+                Check("WheelResize：三次置顶后仍拿不回抓点（本轮接线结果不可信）", false,
+                    "at=" + Native.GetClassName(at) + "\"" + Native.GetWindowTitle(at) + "\"");
+                return;
+            }
+
+            var cfg = AppConfig.Parse("");
+            cfg.TriggerKey = "K:0x0D";
+            cfg.TriggerHoldMs = 0;
+            cfg.SwallowTrigger = false;
+            cfg.ActionLeft = Actions.Resize;
+            cfg.AutoSnap = 3;
+            cfg.SnapThreshold = 20;
+            cfg.AeroSnap = false;
+            cfg.AutoRemaximize = 0;
+            cfg.AsyncWindowPos = false;
+            cfg.KickBack = false;
+
+            var wheel = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy), mouseData = 120u << 16 };
+
+            /* ① 没起拖：必须放行。放在起手之前、另外两条前置还"不成立"的时候 ——
+             * 这条要是坏了，用户不按触发键滚页面也会全部失效。 */
+            using (var idle = new AltDragSink(() => cfg))
+            {
+                Check("WheelResize：没起拖时滚轮原样交给目标程序（return false）",
+                    !idle.OnMouse(Native.WM_MOUSEWHEEL, ref wheel));
+            }
+
+            AltDragSink.CursorProbeForTest = () => new Native.POINT(fx, fy);
+            AltDragSink.TriggerProbeForTest = () => true;
+            sink = new AltDragSink(() => cfg);
+            var enter = new Native.KBDLLHOOKSTRUCT { vkCode = 0x0D, scanCode = 0x1C };
+            sink.OnKeyboard(true, ref enter);
+            var down = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+            bool taken = sink.OnMouse(Native.WM_LBUTTONDOWN, ref down);
+            Check("WheelResize：按住触发键 + 左键按在左上角能起手", taken, "skip=" + sink.LastBeginSkipForTest);
+            Check("WheelResize：起手动作确实是缩放", sink.ActionForTest == Actions.ToCode(Actions.Resize),
+                sink.ActionForTest.ToString());
+            if (!taken)
+            {
+                return;
+            }
+
+            Native.RECT before = start;
+            // 400x300、SnapThreshold=20、ZoomFrac=16 → 步长 25 / 18（300/16=18 > T=11）。
+            AltState? dragState = sink.StateForTest;
+            Check("WheelResize：起手选中的是左上两条边（抓点在内侧 3px）",
+                dragState != null && dragState.EdgeX == DragEdge.Left && dragState.EdgeY == DragEdgeY.Top,
+                dragState == null ? "state=null" : dragState.EdgeX + "/" + dragState.EdgeY);
+            Check("WheelResize：滚之前窗口还是 400x300", before.Width == 400 && before.Height == 300,
+                before.Left + "," + before.Top + " " + before.Width + "x" + before.Height);
+
+            bool swallowed = sink.OnMouse(Native.WM_MOUSEWHEEL, ref wheel);
+            Native.GetWindowRect(hwnd, out var grown);
+            Check("WheelResize：拖动中一格滚轮被吞掉（return true）", swallowed);
+            Check("WheelResize：向上滚放大，且只动右边/下边（左边/上边不动）",
+                grown.Left == before.Left && grown.Top == before.Top
+                && grown.Width == before.Width + 25 && grown.Height == before.Height + 18,
+                before.Left + "," + before.Top + " " + before.Width + "x" + before.Height
+                + " → " + grown.Left + "," + grown.Top + " " + grown.Width + "x" + grown.Height);
+
+            sink.OnMouse(Native.WM_MOUSEWHEEL, ref wheel);
+            Native.GetWindowRect(hwnd, out var grown2);
+            /* 第二格的步长按**当前尺寸**重算（上游每格都用 rc 的现有宽高 /div）：
+             * 425/16 = 26、318/16 = 19，不是第一格的 25/18。写死 25/18 会把
+             * "步长随尺寸变大"这个正常行为判成 bug（第一版就是这么红的：差了 1px）。 */
+            int stepX2 = WheelResize.Step(grown.Width, 16, 20, true, false);
+            int stepY2 = WheelResize.Step(grown.Height, 16, 20, true, false);
+            Check("WheelResize：第二格改对面两条边（交替），窗口在光标附近长大",
+                grown2.Left == before.Left - stepX2 && grown2.Top == before.Top - stepY2
+                && grown2.Width == before.Width + 25 + stepX2 && grown2.Height == before.Height + 18 + stepY2,
+                grown2.Left + "," + grown2.Top + " " + grown2.Width + "x" + grown2.Height
+                + "（第二格步长 " + stepX2 + "/" + stepY2 + "）");
+
+            // ② 开关关掉：即使其他条件都成立也必须放行，且窗口一动不动。
+            cfg.WheelResize = false;
+            Native.GetWindowRect(hwnd, out var offBefore);
+            bool offSwallowed = sink.OnMouse(Native.WM_MOUSEWHEEL, ref wheel);
+            Native.GetWindowRect(hwnd, out var offAfter);
+            Check("WheelResize：开关关掉时滚轮放行（return false）", !offSwallowed);
+            Check("WheelResize：开关关掉时窗口不动",
+                offBefore.Left == offAfter.Left && offBefore.Top == offAfter.Top
+                && offBefore.Width == offAfter.Width && offBefore.Height == offAfter.Height,
+                offBefore + " → " + offAfter);
+            cfg.WheelResize = true;
+
+            // ③ delta == 0：横向滚轮 / 驱动抽风，不许当成"放大"。
+            var zero = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy), mouseData = 0u };
+            Check("WheelResize：delta=0 的滚轮事件放行（不许当成放大）",
+                !sink.OnMouse(Native.WM_MOUSEWHEEL, ref zero));
+
+            // ④ 没有 WS_THICKFRAME：改不了大小的窗口上不许白吞滚轮。
+            long style = Native.GetWindowLong(hwnd, Native.GWL_STYLE);
+            Native.SetWindowLong(hwnd, Native.GWL_STYLE, style & ~Native.WS_THICKFRAME);
+            Native.GetWindowRect(hwnd, out var thinBefore);
+            bool thinSwallowed = sink.OnMouse(Native.WM_MOUSEWHEEL, ref wheel);
+            Native.GetWindowRect(hwnd, out var thinAfter);
+            Native.SetWindowLong(hwnd, Native.GWL_STYLE, style);
+            Check("WheelResize：没有 WS_THICKFRAME 的窗口上滚轮放行（return false）", !thinSwallowed);
+            Check("WheelResize：不可缩放的窗口上一格滚轮不动窗口",
+                thinBefore.Left == thinAfter.Left && thinBefore.Top == thinAfter.Top
+                && thinBefore.Width == thinAfter.Width && thinBefore.Height == thinAfter.Height,
+                thinBefore + " → " + thinAfter);
+
+            // ⑤ 松手之后回到"不接管"。
+            var up = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+            sink.OnMouse(Native.WM_LBUTTONUP, ref up);
+            Check("WheelResize：松手之后滚轮又原样放行",
+                !sink.OnMouse(Native.WM_MOUSEWHEEL, ref wheel));
+        }
+        finally
+        {
+            sink?.Dispose();
+            AltDragSink.CursorProbeForTest = previousCursor;
+            AltDragSink.TriggerProbeForTest = previousTrigger;
+            AltDragSink.ButtonProbeForTest = previousButton;
+            CloseProbeWindow(hwnd);
         }
     }
 

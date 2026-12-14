@@ -830,6 +830,13 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 			return OnButton(appConfig, XButtonOf(ms), down: true, pt);
 		case Native.WM_XBUTTONUP:
 			return OnButton(appConfig, XButtonOf(ms), down: false, pt);
+		case Native.WM_MOUSEWHEEL:
+			/* 拖动中滚轮缩放（上游 AC_ZOOM / hooks.c:3649-3732）。
+			 *
+			 * 放的位置和其它 mouse 分支一样：都在 `_config()` 取到之后。delta 从
+			 * mouseData 的高位字解（低位是类型标志），DeltaOf 按有符号 short 解释。
+			 * 返回值语义与上游 DoWheelActions 一致：true = 吞掉滚轮，false = 原样放行。 */
+			return OnWheel(appConfig, pt, WheelResize.DeltaOf(ms.mouseData));
 		default:
 			return false;
 		}
@@ -862,6 +869,103 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 				Log.Error(ex);
 				return false;
 			}
+		}
+	}
+
+	/// <summary>
+	/// 拖动中滚轮缩放（AltSnap <c>AC_ZOOM</c> → <c>ActionZoom</c>，hooks.c:3649-3732）。
+	///
+	/// <para>**三个前置判断的顺序不能换**，它们一一对应上游 <c>DoWheelActions</c> 的三条
+	/// "放行滚轮"路径（返回 0 = 交给 <c>CallNextHookEx</c>）：</para>
+	/// <list type="number">
+	/// <item><see cref="AppConfig.WheelResize"/> + <paramref name="delta"/> 非 0 —— 功能开关。
+	/// 这里放行是最要紧的一条：滚轮和鼠标移动不同，**吞掉就没有第二次机会**，
+	/// 用户想滚一下页面会彻底没反应（见 <see cref="AppConfig.WheelResize"/> 的说明）。</item>
+	/// <item>正在拖：<c>_action</c> 是移动或缩放（hooks.c:4974 只在 <c>state.alt &amp;&amp; MOUVEMENT</c>
+	/// 时走到）。没起拖时滚轮必须原样传出去，否则正常滚页面会全部失效。</item>
+	/// <item>目标窗口能改大小（hooks.c:3651 的 <c>IsResizable</c> = 有 <c>WS_THICKFRAME</c>）。
+	/// 没有这一条，滚轮会在一个改不了大小的窗口上被白吞，用户看不出任何反应。</item>
+	/// </list>
+	///
+	/// <para>几何全部基于 <see cref="AltState.Track"/> 而不是 <c>GetWindowRect</c>：
+	/// 这是"跟手"那条注释（<see cref="AltState.Track"/> 的文档）的同一根 —— 目标窗口晚一拍
+	/// 也不会让滚轮缩放漂。Track 在这条路径上一定有效（起手时 <c>RecordOrigin</c> 已写好），
+	/// 万一没有就当场读一次真实矩形补上。</para>
+	///
+	/// <para>Shift 取 <c>_shift</c> 而不用 <c>GetAsyncKeyState</c>：与文件里每一条 Shift 判断同源
+	/// （键盘钩子按事件维护），不引入新的时序依赖。已知偏差：滚轮事件若比 Shift 的 keydown
+	/// 先到，这一格会用上一拍的档位 —— 上游 `state.shift` 也是钩子事件维护的，同样有这个偏差。</para>
+	/// </summary>
+	/// <param name="cfg">当前配置（每帧从 <see cref="Func{AppConfig}"/> 取，改设置立刻生效）。</param>
+	/// <param name="pt">
+	/// 滚轮事件的光标位置，只用于探针。上游 <c>ActionZoom</c> 拿 <c>state.prevpt</c> 调
+	/// <c>SetEdgeAndOffset</c>（按光标最近边定边），我们的边在起手 <c>SetupResize</c> 时已经定好，
+	/// 拖动中滚轮不该改边 —— 那会让"滚一格跳一下"。
+	/// </param>
+	/// <param name="delta">滚轮位移，正 = 放大、负 = 缩小（见 <see cref="WheelResize.DeltaOf"/>）。</param>
+	/// <returns>true = 吞掉这一下滚轮（上游返回 1）；false = 放行。</returns>
+	private bool OnWheel(AppConfig cfg, Native.POINT pt, int delta)
+	{
+		// 钩子线程、补帧定时器和这两个定时器共用 _gate：几何必须串行。
+		lock (_gate)
+		{
+			if (!cfg.WheelResize || delta == 0)
+			{
+				return false;
+			}
+			if (_action != CodeMove && _action != CodeResize)
+			{
+				return false;
+			}
+			AltState? alt = _state;
+			if (alt == null || _hwnd == IntPtr.Zero || !Native.IsWindow(_hwnd))
+			{
+				return false;
+			}
+			if ((Native.GetWindowLong(_hwnd, Native.GWL_STYLE) & Native.WS_THICKFRAME) == 0)
+			{
+				return false;
+			}
+			if (!alt.TrackValid)
+			{
+				if (!Native.GetWindowRect(_hwnd, out var current))
+				{
+					return false;
+				}
+				alt.Track = current;
+				alt.TrackValid = true;
+			}
+
+			Native.RECT rc = alt.Track;
+			/* 分母按 Shift 选；下限 T 里的 Shift 语义（1px）由 Step 自己按 shift 处理。
+			 * 居中那条轴按 autoSnap=false 传（上游 CT 那个判断：居中模式不吃吸附死区），
+			 * 否则居中缩放每格强制 ≥11px，用户会感觉"中间带滚起来特别粗"。 */
+			int frac = _shift ? cfg.ZoomFracShift : cfg.ZoomFrac;
+			int stepX = WheelResize.Step(rc.Width, frac, cfg.SnapThreshold,
+				cfg.AutoSnap != 0 && alt.EdgeX != DragEdge.Center, _shift);
+			int stepY = WheelResize.Step(rc.Height, frac, cfg.SnapThreshold,
+				cfg.AutoSnap != 0 && alt.EdgeY != DragEdgeY.Center, _shift);
+
+			// 最小/最大尺寸来自目标窗口自己的 WM_GETMINMAXINFO（起手时 QueryMinMax 问过一遍）。
+			// 0 表示它没报（QueryMinMax 已经用系统指标兜过），这里不再二次兜 —— 只防 min > max。
+			WheelResize.Apply(delta, stepX, stepY,
+				alt.MinTrack.X, alt.MinTrack.Y, alt.MaxTrack.X, alt.MaxTrack.Y,
+				ref rc, ref alt.EdgeX, ref alt.EdgeY);
+
+			if (HookProbe.Enabled)
+			{
+				HookProbe.W("OnWheel delta=" + delta + " pt=" + pt.X + "," + pt.Y
+					+ " shift=" + _shift + " frac=" + frac + " step=" + stepX + "/" + stepY
+					+ " track=" + alt.Track.Left + "," + alt.Track.Top + " " + alt.Track.Width + "x" + alt.Track.Height
+					+ " edge=" + alt.EdgeX + "/" + alt.EdgeY
+					+ " → " + rc.Left + "," + rc.Top + " " + rc.Width + "x" + rc.Height);
+			}
+
+			/* 用统一的写窗口路径（KickBack / AsyncWindowPos / 节流 / Track 回写全在里面）。
+			 * 不直接 MoveWindow：滚轮缩放和拖动是同一套几何，走两条写路径迟早会有一条漏掉
+			 * Track 回写，下一格就算在旧矩形上 —— 表现是"滚两下才动一下"。 */
+			WriteWindow(rc.Left, rc.Top, rc.Width, rc.Height);
+			return true;
 		}
 	}
 
