@@ -898,9 +898,10 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 	/// </summary>
 	/// <param name="cfg">当前配置（每帧从 <see cref="Func{AppConfig}"/> 取，改设置立刻生效）。</param>
 	/// <param name="pt">
-	/// 滚轮事件的光标位置，只用于探针。上游 <c>ActionZoom</c> 拿 <c>state.prevpt</c> 调
-	/// <c>SetEdgeAndOffset</c>（按光标最近边定边），我们的边在起手 <c>SetupResize</c> 时已经定好，
-	/// 拖动中滚轮不该改边 —— 那会让"滚一格跳一下"。
+	/// 滚轮事件的光标位置。普通情形只用于探针：边在起手 <c>SetupResize</c> 时已经定好，
+	/// 拖动中滚轮不该改边 —— 那会让"滚一格跳一下"。**例外**是最大化窗口那条路（hooks.c:3654）：
+	/// 还原复用的就是 <c>SetupResize</c>，它末尾的 <c>Rebase</c>（= 上游 <c>SetEdgeAndOffset</c>）
+	/// 会按这个点重选一次边；上游 <c>ActionZoom</c> 每一步也是拿 <c>state.prevpt</c> 重选，同构。
 	/// </param>
 	/// <param name="delta">滚轮位移，正 = 放大、负 = 缩小（见 <see cref="WheelResize.DeltaOf"/>）。</param>
 	/// <returns>true = 吞掉这一下滚轮（上游返回 1）；false = 放行。</returns>
@@ -937,6 +938,29 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 			}
 
 			Native.RECT rc = alt.Track;
+			/* ---- 最大化窗口：先还原成「监视器工作区大小」，本格缩放继续（hooks.c:3653-3657）----
+			 *
+			 * 上游那五行：GetWindowRect(hwnd,&rc) → if (IsZoomed(hwnd)) RestoreToMonitorSize(hwnd,&rc)
+			 * → ClearRestoreFlagOnResizeIfNeeded → SetEdgeAndOffset → CopyRect(&orc). 关键：
+			 * **还原是就地改 rc，本格缩放接着跑，不 return**（缩小的那一格也照样算）。
+			 *
+			 * 复用 AltDragCore.SetupResize（起手那条路，AltDrag.cs:367-402），不新写还原逻辑：
+			 * 它做 rcNormalPosition=… + showCmd=SW_RESTORE + SetWindowPlacement → MoveWindow(rcWork)
+			 * → OriginWidth/OriginHeight → OriginMaximized=false → 末尾 Rebase（= 上游 :3657 的
+			 * SetEdgeAndOffset，重定 EdgeX/EdgeY/OriginRight/OriginBottom）。
+			 * RestoreToMonitorSize（hooks.c:2146-2183）就是「放进 MonitorFromWindow 的 rcWork、
+			 * 返回前 FixDWMRect」；工作区已扣任务栏/AppBar，wnd=rcWork 同一件事。
+			 *
+			 * 两处既有差异**这次不动**（改了会波及拖动路径）：
+			 *   · SetupResize 用 GetMonitorInfoAt(pt)（光标/滚轮所在屏），上游用 MonitorFromWindow(hwnd)；
+			 *   · SetupResize 的 rcNormalPosition 写 rcMonitor，上游写 rcWork。
+			 * 复用带来的副作用（起手那条路本来就有，照记）：Rebase 会把 StartPoint 挪到这一下的 pt
+			 * （AdoptFollowAxis 的锚点），且用的 CenterFraction 是出厂值（SetupResize 不传 cfg）。 */
+			if (Native.IsZoomed(_hwnd) || alt.OriginMaximized)
+			{
+				AltDragCore.SetupResize(alt, _hwnd, pt, ref rc);
+			}
+
 			/* 分母按 Shift 选；下限 T 里的 Shift 语义（1px）由 Step 自己按 shift 处理。
 			 * 居中那条轴按 autoSnap=false 传（上游 CT 那个判断：居中模式不吃吸附死区），
 			 * 否则居中缩放每格强制 ≥11px，用户会感觉"中间带滚起来特别粗"。 */
@@ -952,12 +976,71 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 				alt.MinTrack.X, alt.MinTrack.Y, alt.MaxTrack.X, alt.MaxTrack.Y,
 				ref rc, ref alt.EdgeX, ref alt.EdgeY);
 
+			/* ---- 缩放之后吸边（hooks.c:3712-3719）：三步，逐条对应上游 ----
+			 *   state.hwnd = hwnd;
+			 *   state.snap = conf.AutoSnap;              ← 强制全档，**不是 _snap**
+			 *   ResizeSnap(&x,&y,&width,&height, 阈值x, 阈值y);
+			 *
+			 * 为什么是 cfg.AutoSnap 而不是 _snap：空格在拖动中把 _snap 临时摁成 0，
+			 * 而滚轮缩放这条路走的是「滚到边就贴上去」，上游在这里无条件回配置档 ——
+			 * 空格关吸附对滚轮缩放不生效（与拖动路径的 _snap 不同，这是有意的）。
+			 *
+			 * 阈值不是 SnapThreshold 本身，是「这一格单边增量 − 1，封顶 SnapThreshold」
+			 * （SnapThresholdFor）：非 Shift 时增量 ≥ T = SnapThreshold/2 + 1，故实际阈值≈一半，
+			 * 吸住后下一格还能滚出去；Shift 细调 step=1 → 阈值 0 → 事实上不吸。 */
+			int thX = WheelResize.SnapThresholdFor(stepX, cfg.SnapThreshold);
+			int thY = WheelResize.SnapThresholdFor(stepY, cfg.SnapThreshold);
+			// Center 轴的回退用「吸附前」那份（Apply 之后、SnapEngine 之前）。
+			Native.RECT beforeSnap = rc;
+			if (cfg.AutoSnap > 0 && (thX > 0 || thY > 0))
+			{
+				int gap = cfg.SnapGap;
+				int x = rc.Left;
+				int y = rc.Top;
+				int w = rc.Width;
+				int h = rc.Height;
+				/* SnapGap.Expand/Shrink 包住 SnapEngine = 上游 ResizeSnap 自己那份 DWM 不可见边框补偿
+				 * （hooks.c:1268-1281：EnumOnce(&borders) 取被拖窗口的边框再 InflateRect）。
+				 * 我们这边**不要**再对 rc 做任何 borders 加减 —— SnapEngine 不做，OnWheel 也不做。 */
+				SnapGap.Expand(gap, ref x, ref y, ref w, ref h);
+				/* 这里的 alt.EdgeX/alt.EdgeY 是 Apply **翻过之后**的值，也就是「这一格动过的那条边」
+				 * （Apply 的 Left 支动 rc.Right 再翻成 Right）—— 正好是 SnapEngine.Resize 的约定：
+				 * 它四个分支按「传进来的那条边就是要吸的边」写（EdgeX==Left 吸 posx），
+				 * 所以直接传，**不要**再自己镜像一次。 */
+				if (thX > 0)
+				{
+					/* 上游是两个阈值一次 ResizeSnap；我们 SnapEngine.Resize 只有一个 threshold 参数
+					 * （两条轴同一个值），本轮又不许改 SnapEngine 的签名 → 按轴各调一次：
+					 * 把另一条轴传成 Center，SnapEngine 的四个分支都要求 Left/Right（或 Top/Bottom），
+					 * Center 一个都不命中，那一轴完全不动。
+					 * 为什么不能一次传 min(thX,thY)：400x300 的窗口 thX=20（封顶）、thY=17，
+					 * 右边落在屏外 17px 时严格不等号 `right-17 < 边界` 判不中 → 该吸的不吸；
+					 * 也不能传 max：阈值 > 那一格的步长 → 吸住之后一格滚不出来（死锁在边上）。
+					 * 与上游的差异：上游一个循环里两条轴各用各的阈值、重叠判定读同一份（吸附前）矩形；
+					 * 这里第二条轴读到的 x/宽 是第一条轴吸完之后的（只有两轴同格都命中时才不同）。
+					 * 这是本轮（不许改 SnapEngine）的过渡形态：**将来若给 SnapEngine 加双阈值重载
+					 * （Resize(snap, thX, thY, …)），这一段要改回一次调用**，别让「按轴两次」变成永久形态。 */
+					SnapEngine.Resize(cfg.AutoSnap, thX, _hwnd, alt.EdgeX, DragEdgeY.Center, ref x, ref y, ref w, ref h);
+				}
+				if (thY > 0)
+				{
+					SnapEngine.Resize(cfg.AutoSnap, thY, _hwnd, DragEdge.Center, alt.EdgeY, ref x, ref y, ref w, ref h);
+				}
+				SnapGap.Shrink(gap, ref x, ref y, ref w, ref h);
+				rc = new Native.RECT(x, y, x + w, y + h);
+			}
+			/* hooks.c:3722-3728：先吸、后钳 —— 居中轴 runaway 回退（:3725-3726）→ 按宽高反推 x/y
+			 * 钉住不动的那条边（:3722-3723）→ 再 CLAMP 一次（:3727-3728）。 */
+			WheelResize.ClampAfterSnap(alt.MinTrack.X, alt.MinTrack.Y, alt.MaxTrack.X, alt.MaxTrack.Y,
+				ref rc, alt.EdgeX, alt.EdgeY, beforeSnap);
+
 			if (HookProbe.Enabled)
 			{
 				HookProbe.W("OnWheel delta=" + delta + " pt=" + pt.X + "," + pt.Y
 					+ " shift=" + _shift + " frac=" + frac + " step=" + stepX + "/" + stepY
 					+ " track=" + alt.Track.Left + "," + alt.Track.Top + " " + alt.Track.Width + "x" + alt.Track.Height
 					+ " edge=" + alt.EdgeX + "/" + alt.EdgeY
+					+ " th=" + thX + "/" + thY + " autoSnap=" + cfg.AutoSnap
 					+ " → " + rc.Left + "," + rc.Top + " " + rc.Width + "x" + rc.Height);
 			}
 

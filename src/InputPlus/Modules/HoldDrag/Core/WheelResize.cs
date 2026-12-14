@@ -18,13 +18,20 @@
 //
 // 与 SnapGap 的关系：上游 ActionZoom 用的是 `GetWindowRect`（unfuck.h:1183，不带 gap），
 // 不是 `GetWindowRectL` —— 所以滚轮缩放**不参与留缝**。这里也不参与，两边一致。
+// （"吸边"那一步走 SnapEngine，留缝是 SnapGap.Expand/Shrink 包在 SnapEngine 两边做的，
+//   和拖动路径同一套；换的只是阈值，见 SnapThresholdFor。）
+//
+// 上游 ActionZoom 的后半段（:3712-3728）在本文件里对应两个纯函数：
+//   SnapThresholdFor —— `min(max(left,right)-1, SnapThreshold)`，阈值不是 SnapThreshold 本身；
+//   ClampAfterSnap   —— 吸完之后的钉边 / 居中回退 / 再钳一次。
+// 两者的位置关系是「先吸（SnapEngine）、后钳（ClampAfterSnap）」，与上游 :3712 → :3722 同序。
 
 using System;
 
 namespace InputPlus.Modules.HoldDrag;
 
 /// <summary>
-/// 滚轮缩放的三个纯函数：解 delta、算步长、改矩形。
+/// 滚轮缩放的五个纯函数：解 delta、算步长、改矩形、算吸附阈值、吸附后收尾。
 ///
 /// <para>为什么全部做成纯函数：这条链路上"滚轮没反应"和"滚轮把窗口甩飞了"是两个
 /// 完全不同的现场，而它们的分界就在这两个数上（步长、方向）。拆成纯函数就可在
@@ -176,7 +183,127 @@ internal static class WheelResize
 		int w = Math.Clamp(rc.Width, minW < 1 ? 1 : minW, maxW < 1 ? 1 : maxW);
 		if (w != rc.Width)
 		{
-			// 翻到 Left 说明这一格动的是右边 → 钉住 Right；其余（Right / Center）钉住 Left。
+			/* 翻过之后的 edgeX 就是「这一格动过的那条边」（上面 Left 支动 rc.Right 再翻成 Right，
+			 * Right 支动 rc.Left 再翻成 Left）。所以：
+			 *   edgeX == Left  → 动的是左边 → 钉住 Right（rc.Left = rc.Right - w）
+			 *   edgeX == Right → 动的是右边 → 钉住 Left （rc.Right = rc.Left + w）
+			 * Center（两边一起动）落进 else，钉 Left —— 居中模式本来就两边对称，钉哪边都一样。
+			 * 这一段和 ClampAfterSnap 里的钳制是同一套约定，改一处要一起看。 */
+			if (edgeX == DragEdge.Left)
+			{
+				rc.Left = rc.Right - w;
+			}
+			else
+			{
+				rc.Right = rc.Left + w;
+			}
+		}
+		int h = Math.Clamp(rc.Height, minH < 1 ? 1 : minH, maxH < 1 ? 1 : maxH);
+		if (h != rc.Height)
+		{
+			if (edgeY == DragEdgeY.Top)
+			{
+				rc.Top = rc.Bottom - h;
+			}
+			else
+			{
+				rc.Bottom = rc.Top + h;
+			}
+		}
+	}
+
+	/// <summary>
+	/// 这一格的吸附阈值（hooks.c:3712-3719 里那两个实参）：
+	/// <c>min(max(left, right) - 1, conf.SnapThreshold)</c>，逐字对应。
+	///
+	/// <para>**不是 <see cref="AppConfig.SnapThreshold"/> 本身。** 滚轮一格把这条边推了
+	/// <paramref name="step"/> 像素，阈值取「step − 1」而不是用户配的 20：
+	/// 每格位移必须比吸附判定距离大一丁点，吸住之后下一格才滚得出去。
+	/// 阈值 &gt;= step 的后果是**死锁在边上**——每滚一格吸回原地，用户觉得"滚轮卡住了"。
+	/// 上限仍旧封顶到 <paramref name="snapThreshold"/>，否则大窗口（1920 宽一格 120px）
+	/// 一格之内会把屏幕上任何边都吸一遍。</para>
+	///
+	/// <para>Shift 细调时 <paramref name="step"/> 可以掉到 1（<see cref="Step"/> 的下限 T=1）→
+	/// 阈值 0 → 事实上不吸（<see cref="SnapEngine.Resize"/> 在 threshold &lt;= 0 时当场返回）。
+	/// 这就是"Shift 微调不该被吸附打扰"的来源，不是另写了一条 if。</para>
+	/// </summary>
+	/// <param name="step">这一格在这一轴的增量（<see cref="Step"/> 算好的 stepX / stepY）。</param>
+	/// <param name="snapThreshold"><see cref="AppConfig.SnapThreshold"/>（像素）。</param>
+	internal static int SnapThresholdFor(int step, int snapThreshold)
+	{
+		// max(left,right) - 1：step 为 0/负数时按 0 算（配置层已把 step 钳到 >= 1，这里只防手写调用）。
+		int t = step - 1;
+		if (t < 0)
+		{
+			t = 0;
+		}
+		// 配置层把 SnapThreshold 钳在 0..200，这里只防绕过配置直接调用的负数把阈值变成负的。
+		if (snapThreshold < 0)
+		{
+			snapThreshold = 0;
+		}
+		return t < snapThreshold ? t : snapThreshold;
+	}
+
+	/// <summary>
+	/// 吸附之后的收尾（hooks.c:3722-3728）：**先吸、后钳** —— 钳的是吸完的那个矩形。
+	///
+	/// <para>三步，顺序照上游：</para>
+	/// <list type="number">
+	/// <item>居中轴（<see cref="DragEdge.Center"/> / <see cref="DragEdgeY.Center"/>）整轴退回到
+	/// <paramref name="beforeSnap"/> —— 上游 :3725-3726 的 runaway 回退。居中缩放是"两边一起动"，
+	/// 吸附只会挪一条边、于是整块窗口被拽走；这一轴干脆不吃吸附的结果。</item>
+	/// <item>宽度/高度撞到 min/max 时**钉住不动的那条边**（:3722-3723）：吸附把右边推出去、
+	/// 又被 maxW 拽回来时，不许连左边一起挪 —— 不钉的话窗口会整块平移，用户以为它在走路。</item>
+	/// <item>:3727-3728 再 CLAMP 一次（就是上面第 2 步那次，上游写了两次，这里合并成一条路）。</item>
+	/// </list>
+	///
+	/// <para><paramref name="edgeX"/> / <paramref name="edgeY"/> 用的是 <see cref="Apply"/> 翻过之后的
+	/// 那个值 —— 也就是**这一格动过的那条边**（Apply 的 Left 支动 rc.Right 再翻成 Right）。
+	/// EdgeX==Left 表示左边在动 → 钉住右边 → <c>rc.Left = rc.Right - w</c>。
+	/// 这个约定和 <see cref="SnapEngine.Resize"/> 一致（那边 edgeX==Left 吸的也是 posx）。</para>
+	///
+	/// <para>纯函数：只读入参、只改 <paramref name="rc"/>，不碰窗口也不读配置 ——
+	/// 自检可以直接喂一组数把三条行为全钉住。</para>
+	/// </summary>
+	/// <param name="minW">最小宽度（ptMinTrackSize.x）。</param>
+	/// <param name="minH">最小高度。</param>
+	/// <param name="maxW">最大宽度（ptMaxTrackSize.x）。</param>
+	/// <param name="maxH">最大高度。</param>
+	/// <param name="rc">吸附之后的矩形，就地钳制。</param>
+	/// <param name="edgeX">这一格动过的竖边（<see cref="Apply"/> 翻过之后的值）。</param>
+	/// <param name="edgeY">这一格动过的横边。</param>
+	/// <param name="beforeSnap">吸附之前的矩形（Apply 之后、SnapEngine 之前的那份），Center 轴回退用。</param>
+	internal static void ClampAfterSnap(int minW, int minH, int maxW, int maxH,
+		ref Native.RECT rc, DragEdge edgeX, DragEdgeY edgeY, Native.RECT beforeSnap)
+	{
+		// 居中轴：吸附会让"两边一起动"变成"一边不动"（窗口整块漂走）→ 这一轴退回吸附前。
+		// 上游是同一句话分两条轴写；Center 轴在 SnapEngine 里一个分支都命不中，
+		// 所以这里在正常情况下是空操作，留着是为了"以后谁给 Center 加吸附"时不至于漏。
+		if (edgeX == DragEdge.Center)
+		{
+			rc.Left = beforeSnap.Left;
+			rc.Right = beforeSnap.Right;
+		}
+		if (edgeY == DragEdgeY.Center)
+		{
+			rc.Top = beforeSnap.Top;
+			rc.Bottom = beforeSnap.Bottom;
+		}
+
+		// 和 Apply 的尾巴同一套：min/max 反了（目标窗口报 0）时按 min 走，别让 Math.Clamp 抛异常。
+		if (maxW < minW)
+		{
+			maxW = minW;
+		}
+		if (maxH < minH)
+		{
+			maxH = minH;
+		}
+		int w = Math.Clamp(rc.Width, minW < 1 ? 1 : minW, maxW < 1 ? 1 : maxW);
+		if (w != rc.Width)
+		{
+			// EdgeX == Left → 左边在动 → 钉住 Right（右边留在这儿，左边被钳回去）。
 			if (edgeX == DragEdge.Left)
 			{
 				rc.Left = rc.Right - w;

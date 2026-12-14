@@ -2,6 +2,89 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.34 — 按住拖拽补齐 AltSnap 的两个缺口：吸附留缝（SnapGap）+ 拖动期间滚轮缩放（AC_ZOOM）（2026-12-15）
+
+> 这一版把 `docs/holddrag-gaps-spec.md` 里的两个缺口（`SnapGap` / `WheelResize`）落地。
+> 三件事放在一个版本里，因为它们是同一条上游链路上的相邻两环：
+> 吸附之后留多少缝（SnapGap）→ 拖动中滚轮缩放（AC_ZOOM）→ 缩放完也要吸边。
+> 第三个缺口 `MoveTrans`（拖动时半透明）**故意没做** —— 它是唯一会**永久**改变
+> 别的窗口属性的功能，必须先有账本 + `--reset-opacity` 第二遍，排在后面单独做。
+
+### ① 吸附留缝：`SnapGap`
+
+上游 `altsnap.c:24/:81`：出厂 **0**，范围 **-128..127**（`char` 的物理边界）。
+正数往里留缝、负数让窗口溢出屏幕边缘。
+
+它和 `SnapThreshold` **是两件完全不同的事**，之前容易被混成一件：
+- `SnapThreshold` 是**判定半径**（离多近算吸附）；
+- `SnapGap` 是**结果偏移**（吸上之后停在离边多远）。
+
+所以它**不参与「吸不吸」的判断**，只参与「吸到哪儿」。副作用要写清：`SnapGap != 0`
+时 `IsAnySnapped` 的容差必须跟着放大，否则"吸住了"会判成"没吸住" ——
+现在的容差是 `2 + |SnapGap|`（`SnapGap.TouchTolerance`）。
+另外一个已知边界：**它不作用于 Aero 半屏**（那是另一条代码路径）。
+
+### ② 拖动期间滚轮缩放：`AC_ZOOM`
+
+上游 `hooks.c:3649-3732`。每滚一格，把**那条轴翻到对面** —— 于是"一左一右交替长"：
+这次长大右边、下次长大左边。分母 `div = Shift ? ZoomFracShift(64) : ZoomFrac(16)`；
+下限 `T = Shift ? 1 : SnapThreshold/2 + 1`（出厂 20 → 11），也就是说
+**Shift = 细调 1px，不按 Shift = 每格至少 11px**。
+
+落在 `Modules/HoldDrag/Core/WheelResize.cs`，三个纯函数 `DeltaOf` / `Step` / `Apply`，
+全部可在自检里直接断言。接线在 `AltDragSink` 的 `WM_MOUSEWHEEL` 分支 → `OnWheel`，
+几何基于 `alt.Track`、写回走统一的 `WriteWindow`（不另开写路径 ——
+两条写路径迟早有一条漏掉 Track 回写，表现是"滚两下才动一下"）。
+
+### ③ 缩放这一条路上还有两步，这一版补上
+
+- **最大化窗口先还原成「监视器工作区大小」再缩放**（`hooks.c:3653-3657`）。
+  关键细节：还原是**就地改矩形、本格缩放继续执行，不 return**。
+  复用起手那条 `AltDragCore.SetupResize`（它已经做了 `SW_RESTORE` + `SetWindowPlacement`
+  + `Rebase` 重定边），不新写还原逻辑。
+- **缩完要吸边**（`hooks.c:3712-3719`）。两个容易抄错的点：
+  ① 阈值**不是** `SnapThreshold` 本身，而是「这一格单边增量 − 1，封顶 `SnapThreshold`」
+  （`SnapThresholdFor`）—— 非 Shift 时实际≈`SnapThreshold/2`，这样吸住之后下一格还滚得出去；
+  Shift 细调 step=1 → 阈值 0 → 事实上不吸，这正是"细调时不该被吸附打扰"的来源。
+  ② 吸附档位在这一条路上**强制取 `cfg.AutoSnap`**，不取拖动中的 `_snap` ——
+  空格临时关吸附对滚轮缩放不生效，这是上游行为，不是漏了。
+  吸附同时改位置与尺寸、且**只吸正在动的那条边**；`SnapGap.Expand`/`Shrink` 包住
+  `SnapEngine.Resize` 就是上游 `:1268-1281` 那份 DWM 不可见边框补偿。
+
+### ④ 与上游的已知差异（不是漏做，都写在代码注释里）
+
+- 上游 `ResizeSnap` 一次收 `(thresholdX, thresholdY)` 两个阈值；我们 `SnapEngine.Resize`
+  只有一个 `threshold`，于是**按轴各调一次、另一轴传 `Center`**。
+  不能传 `min`（该吸的不吸）、不能传 `max`（吸住之后滚不出来）。
+  将来若给 `SnapEngine` 加双阈值重载，这一段要改回一次调用 —— 注释里已写死这句。
+- 上游吸附收集器用 `rcWork`，我们 `SnapEngine.Collect` 收**整屏** `Bounds`；
+  改它会同时改掉拖动路径的吸附行为，属另一件事，这里不动。
+- 上游缩放起点用 `GetWindowRect`（不带 gap），我们 `SetupResize` 用 `GetMonitorInfoAt(pt)`
+  + `rcNormalPosition = rcMonitor`。同样按"不波及拖动路径"保留。
+- 上游有 `AeroMaxSpeed` 速度闸（缩放吸附时按拖动速度决定吸不吸），
+  我们没有速度来源 —— **不加这个配置项**，加了就是死配置。
+
+### ⑤ 这一版最重要的一条自检教训：环境依赖断言
+
+第一版写的是「最大化窗口滚一格 → 退出最大化 → **再放大一格**」。
+在开发机上它红：`→ 0,0 3840x2160 work=0,0 3840x2160`。
+原因不是代码错，是**断言的前提在这台机器上不成立** —— 工作区铺满整屏（任务栏隐藏）时，
+窗口还原到工作区就已经顶到 `WM_GETMINMAXINFO` 报的 max track，**一个像素都长不出去**。
+上游 `hooks.c:3727-3728` 同样是"吸附后 CLAMP 一次"，所以"长不动"才是正确行为。
+
+换成了不依赖 max track 的形态：还原后断言**落在工作区**（`MaxTrack == work` 时绿、
+更大时红并把 `min=/max=` 打出来，它同时是个探测器），
+再滚一格**缩小**断言 `Width == work.Width − 一格` ——
+**后者才是"本格缩放继续执行、没有 return"的真判据**，而且缩小方向永远在 max track 以内。
+教训：**判据不要假设环境参数之间有某种大小关系；判据要能自己把那个关系打出来。**
+
+### ⑥ 验证
+
+- `dotnet build -c Release`：0 警告 0 错误
+- 全量 `--selftest`：**10384 通过 / 0 失败 / 1 按设计跳过**
+- 与上一版基线按「断言名字集合」比对：新增 34 条、丢失 0 条（唯一"丢失"是
+  `12 处搜索框…` → `13 处搜索框…` 的改名，属上一版改动）
+
 ## v1.9.33 — TD-02 销账（下半）：Qbar「文件搜索」浮窗换统一搜索框，顺手修掉开窗跑两遍全盘搜索（2026-12-15）
 
 > 一版只做一件事：`QbarExpandWindow` 那一行手拼的 `TextBox` 换成全软件统一的

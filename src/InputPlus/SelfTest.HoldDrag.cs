@@ -479,6 +479,80 @@ public static partial class SelfTest
         Check("WheelResize：居中模式不改边的状态",
             cenEx == DragEdge.Center && cenEy == DragEdgeY.Center, cenEx + "/" + cenEy);
 
+        // ---- 3b. SnapThresholdFor：「这一格单边增量 − 1」封顶 SnapThreshold（hooks.c:3712-3719）----
+        CheckEqual("WheelResize：SnapThresholdFor(50,20) 封顶到 SnapThreshold=20",
+            WheelResize.SnapThresholdFor(50, 20), 20);
+        CheckEqual("WheelResize：SnapThresholdFor(1,20) = 0（Shift 细调 step=1 不吸）",
+            WheelResize.SnapThresholdFor(1, 20), 0);
+        CheckEqual("WheelResize：SnapThresholdFor 未封顶时就是 step-1（11 → 10）",
+            WheelResize.SnapThresholdFor(11, 20), 10);
+        CheckEqual("WheelResize：SnapThresholdFor 边界（step-1 正好 20 → 20，不是 21）",
+            WheelResize.SnapThresholdFor(21, 20), 20);
+        CheckEqual("WheelResize：SnapThresholdFor(50,0) = 0（SnapThreshold=0 时永不吸）",
+            WheelResize.SnapThresholdFor(50, 0), 0);
+
+        /* 阈值 0（= SnapThresholdFor(1,20) 的结果）时 SnapEngine 当场返回：
+         * 矩形一个像素都不改。这是"Shift 细调不被吸走"在下游那一端的判据。 */
+        var thZero = new Native.RECT(100, 100, 500, 400);
+        int tzX = thZero.Left, tzY = thZero.Top, tzW = thZero.Width, tzH = thZero.Height;
+        SnapEngine.Resize(3, WheelResize.SnapThresholdFor(1, 20), IntPtr.Zero,
+            DragEdge.Right, DragEdgeY.Bottom, ref tzX, ref tzY, ref tzW, ref tzH);
+        Check("WheelResize：阈值 0 时吸附一个像素都不改（Shift 细调不被吸走）",
+            tzX == 100 && tzY == 100 && tzW == 400 && tzH == 300,
+            tzX + "," + tzY + " " + tzW + "x" + tzH);
+
+        /* 吸附只碰「正在动的那条边」（hooks.c:1056-1281 四个分支都要求 resize 边匹配）。
+         * Apply 翻过之后的 EdgeX 就是这一格动过的那条边（Left 支动 rc.Right 再翻成 Right），
+         * 所以 EdgeX==Right 时 SnapEngine 只改 rc.Right，rc.Left 与高度一个像素都不动。
+         * 目标取主屏的整屏矩形（SnapEngine.Collect 收的就是 Screen.AllScreens[].Bounds，snap=1 只有屏+任务栏）。 */
+        System.Windows.Forms.Screen[] allScreens = System.Windows.Forms.Screen.AllScreens;
+        System.Drawing.Rectangle pscr = allScreens[0].Bounds;
+        var oneEdge = new Native.RECT(100, 100, pscr.Right - 5, 400);
+        int oeX = oneEdge.Left, oeY = oneEdge.Top, oeW = oneEdge.Width, oeH = oneEdge.Height;
+        SnapEngine.Resize(1, 20, IntPtr.Zero, DragEdge.Right, DragEdgeY.Center, ref oeX, ref oeY, ref oeW, ref oeH);
+        Check("WheelResize：吸附只改正在动的那条边（EdgeX=Right → 只吸 rc.Right，rc.Left 不动）",
+            oeX == 100 && oeX + oeW == pscr.Right,
+            "x=" + oeX + " right=" + (oeX + oeW) + " w=" + oeW + " 屏右=" + pscr.Right);
+        Check("WheelResize：吸附后 Width 仍等于 Right-Left（且高度没被碰）",
+            oeW == pscr.Right - 100 && oeW == (oeX + oeW) - oeX && oeH == 300,
+            "w=" + oeW + " h=" + oeH);
+
+        // ---- 3c. ClampAfterSnap：先吸后钳（hooks.c:3722-3728）----
+        /* 钉边：EdgeX==Left = 这一格动的是左边 → 钉住右边（rc.Left = rc.Right - w）。
+         * 900x500 吸完撞上 maxW=600 / maxH=460 → 右边 1000 / 下边 600 不动，左边/上边被钳回去。 */
+        var pinLeftRc = new Native.RECT(100, 100, 1000, 600);
+        var pinBefore = new Native.RECT(100, 100, 640, 480);
+        WheelResize.ClampAfterSnap(100, 100, 600, 460, ref pinLeftRc, DragEdge.Left, DragEdgeY.Top, pinBefore);
+        Check("WheelResize：吸完撞 max 时钉住不动的那条边（EdgeX=Left → rc.Right 不动、rc.Left 被钳回去）",
+            pinLeftRc.Right == 1000 && pinLeftRc.Left == 400 && pinLeftRc.Bottom == 600 && pinLeftRc.Top == 140,
+            FmtRc(pinLeftRc));
+        Check("WheelResize：钳完之后仍在最大尺寸内（宽 600 / 高 460，且宽 == Right-Left）",
+            pinLeftRc.Width == 600 && pinLeftRc.Height == 460 && pinLeftRc.Width == pinLeftRc.Right - pinLeftRc.Left,
+            FmtRc(pinLeftRc));
+
+        // EdgeX==Right = 这一格动的是右边 → 钉左边（rc.Right = rc.Left + w）。
+        var pinRightRc = new Native.RECT(100, 100, 1000, 600);
+        WheelResize.ClampAfterSnap(100, 100, 600, 460, ref pinRightRc, DragEdge.Right, DragEdgeY.Bottom, pinBefore);
+        Check("WheelResize：EdgeX=Right 时钉住左边（rc.Left 不动、rc.Right 被钳回去）",
+            pinRightRc.Left == 100 && pinRightRc.Right == 700 && pinRightRc.Top == 100 && pinRightRc.Bottom == 560,
+            FmtRc(pinRightRc));
+
+        /* 居中轴的 runaway 回退（hooks.c:3725-3726）：Center 是"两边一起动"，
+         * 吸附只挪一条边 = 整块窗口被拽走 → 这一轴退回到吸附前那份矩形。 */
+        var cenSnapRc = new Native.RECT(150, 180, 650, 480);
+        var cenSnapBefore = new Native.RECT(200, 200, 600, 500);
+        WheelResize.ClampAfterSnap(10, 10, 10000, 10000, ref cenSnapRc, DragEdge.Center, DragEdgeY.Center, cenSnapBefore);
+        Check("WheelResize：居中轴（Center）吸附后整轴回退到吸附前（runaway 回退）",
+            cenSnapRc.Left == 200 && cenSnapRc.Right == 600 && cenSnapRc.Top == 200 && cenSnapRc.Bottom == 500,
+            FmtRc(cenSnapRc));
+
+        // 一字不改：没撞 min/max、没有 Center 轴时，ClampAfterSnap 什么都不该动。
+        var keepRc = new Native.RECT(120, 130, 520, 430);
+        var keepBefore = new Native.RECT(120, 130, 520, 430);
+        WheelResize.ClampAfterSnap(100, 100, 4000, 4000, ref keepRc, DragEdge.Right, DragEdgeY.Bottom, keepBefore);
+        Check("WheelResize：没撞 min/max 时 ClampAfterSnap 一个像素都不改",
+            keepRc.Left == 120 && keepRc.Top == 130 && keepRc.Right == 520 && keepRc.Bottom == 430, FmtRc(keepRc));
+
         // ---- 4. 配置 ----
         var cfg0 = AppConfig.Parse("");
         Check("WheelResize：出厂是开的", cfg0.WheelResize);
@@ -669,6 +743,211 @@ public static partial class SelfTest
             sink.OnMouse(Native.WM_LBUTTONUP, ref up);
             Check("WheelResize：松手之后滚轮又原样放行",
                 !sink.OnMouse(Native.WM_MOUSEWHEEL, ref wheel));
+
+            /* ---- ⑥ 缩放之后吸边（hooks.c:3712-3719）—— 「没做就会失败」的那条判据 ----
+             *
+             * 摆位：400x300 的窗口，右边距工作区右边界 8px，抓左上角内侧 3px
+             * → EdgeX=Left / EdgeY=Top（九宫格：最左/最上的那条边带）。
+             * 滚轮放大一格：400/16 = 25 → 右边落到边界外 17px 处。
+             * 阈值不是 SnapThreshold 本身，是 SnapThresholdFor(25, 20) = min(24,20) = 20 → 17 < 20 判中
+             * → 右边被吸回边界（work.Right）。**不做这一步，右边就停在 work.Right + 17**
+             * —— 下面那条 AutoSnap=0 的对照正是这个值。 */
+            cfg.AutoSnap = 3;
+            cfg.SnapThreshold = 20;
+            cfg.SnapGap = 0;
+            Native.MONITORINFO mi0 = Native.GetMonitorInfoAt(new Native.POINT(0, 0));
+            Native.RECT work = mi0.rcWork;
+            Native.RECT mon0 = mi0.rcMonitor;
+            const int gw = 400;
+            const int gh = 300;
+            int dblMs = (int)Native.GetDoubleClickTime();
+            if (dblMs <= 0 || dblMs > 5000)
+            {
+                dblMs = 500;
+            }
+            Thread.Sleep(dblMs + 60);   // 上一次 LBUTTONDOWN 还在双击判定窗口里 → 等过去
+            Native.SetWindowPos(hwnd, IntPtr.Zero, work.Right - 8 - gw, work.Top + 40, gw, gh, 0x0040u);
+            // 0x0013 = SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE（**不是**全篇别处那个 0x0011：
+            // 那个缺 SWP_NOMOVE，会把窗口挪到 0,0 —— 这里的摆位就白摆了）。
+            Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x0013u);
+            Thread.Sleep(80);
+            Native.GetWindowRect(hwnd, out Native.RECT snapStart);
+            fx = snapStart.Left + 3;
+            fy = snapStart.Top + 3;
+            nint atSnap = Native.WindowFromPoint(new Native.POINT(fx, fy));
+            if (atSnap != hwnd)
+            {
+                // 抓点被别人的窗口压着：这两段是真窗口断言，环境问题不该记成回归。
+                Skip("WheelResize：吸边用例的抓点被外来窗口占用（环境闸门，不是产品断言）",
+                    "at=" + Native.GetClassName(atSnap) + "\"" + Native.GetWindowTitle(atSnap) + "\"");
+                Check("WheelResize：吸边用例的抓点拿不回来（本轮接线结果不可信）", false,
+                    "at=" + Native.GetClassName(atSnap));
+            }
+            else
+            {
+                var zdown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                bool ztaken = sink.OnMouse(Native.WM_LBUTTONDOWN, ref zdown);
+                AltState? zst = sink.StateForTest;
+                Check("WheelResize：吸边用例起手是缩放、选中左上两条边（抓点在内侧 3px）",
+                    ztaken && sink.ActionForTest == Actions.ToCode(Actions.Resize)
+                    && zst != null && zst.EdgeX == DragEdge.Left && zst.EdgeY == DragEdgeY.Top,
+                    ztaken + " " + (zst == null ? "state=null" : zst.EdgeX + "/" + zst.EdgeY)
+                    + " skip=" + sink.LastBeginSkipForTest);
+                if (ztaken)
+                {
+                    var zwheel = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy), mouseData = 120u << 16 };
+                    bool zw = sink.OnMouse(Native.WM_MOUSEWHEEL, ref zwheel);
+                    Thread.Sleep(30);
+                    Native.GetWindowRect(hwnd, out Native.RECT snapped);
+                    Check("WheelResize：右边离工作区 8px、滚一格放大 → 右边被吸到屏幕边界（hooks.c:3712-3719）",
+                        zw && (snapped.Right == work.Right || snapped.Right == mon0.Right),
+                        "右边界 " + snapped.Right + "，工作区右 " + work.Right + " / 整屏右 " + mon0.Right
+                        + "（不吸的话是 " + (snapStart.Right + 25) + "）");
+                    Check("WheelResize：吸边只动正在动的那条边（左边一个像素都没动）",
+                        snapped.Left == snapStart.Left, "left " + snapStart.Left + " → " + snapped.Left);
+                    Check("WheelResize：吸完 Width 仍等于 Right-Left",
+                        snapped.Width == snapped.Right - snapped.Left,
+                        snapped.Left + "," + snapped.Top + " " + snapped.Width + "x" + snapped.Height);
+                    var zup = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                    sink.OnMouse(Native.WM_LBUTTONUP, ref zup);
+                }
+
+                /* 对照：AutoSnap=0 → 同一格**不许**被吸。右边就停在边界外 17px（8 → +25），
+                 * 说明上一条的红/绿确实来自吸附，不是别的什么把它拉回原处。 */
+                cfg.AutoSnap = 0;
+                Thread.Sleep(dblMs + 60);
+                Native.SetWindowPos(hwnd, IntPtr.Zero, work.Right - 8 - gw, work.Top + 40, gw, gh, 0x0040u);
+                Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x0013u);
+                Thread.Sleep(80);
+                Native.GetWindowRect(hwnd, out Native.RECT plainStart);
+                fx = plainStart.Left + 3;
+                fy = plainStart.Top + 3;
+                nint atPlain = Native.WindowFromPoint(new Native.POINT(fx, fy));
+                if (atPlain != hwnd)
+                {
+                    Skip("WheelResize：AutoSnap=0 对照的抓点被外来窗口占用（环境闸门）",
+                        "at=" + Native.GetClassName(atPlain));
+                    Check("WheelResize：AutoSnap=0 对照的抓点拿不回来（本轮接线结果不可信）", false,
+                        "at=" + Native.GetClassName(atPlain));
+                }
+                else
+                {
+                    var pdown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                    bool ptaken = sink.OnMouse(Native.WM_LBUTTONDOWN, ref pdown);
+                    if (ptaken)
+                    {
+                        var pwheel = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy), mouseData = 120u << 16 };
+                        sink.OnMouse(Native.WM_MOUSEWHEEL, ref pwheel);
+                        Thread.Sleep(30);
+                        Native.GetWindowRect(hwnd, out Native.RECT plain);
+                        Check("WheelResize：AutoSnap=0 时同一格不被吸（右边停在边界外 17px，没被拉回边界）",
+                            plain.Right == plainStart.Right + 25 && plain.Left == plainStart.Left,
+                            "右 " + plainStart.Right + " → " + plain.Right + "（+25 才算没被吸），边界 " + work.Right);
+                        var pup = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                        sink.OnMouse(Native.WM_LBUTTONUP, ref pup);
+                    }
+                    else
+                    {
+                        Check("WheelResize：AutoSnap=0 对照起手失败（这条得是 true 才有对照）", false,
+                            "skip=" + sink.LastBeginSkipForTest);
+                    }
+                }
+                cfg.AutoSnap = 3;
+            }
+
+            /* ---- ⑦ 最大化窗口：滚一格前先还原成「监视器工作区大小」，本格继续缩放（hooks.c:3653-3657）----
+             *
+             * 现场长这样：缩放起手时窗口还是普通窗口，**拖动中**被最大化，滚轮这一下命中的就是
+             * 上游 :3654 那个 if (IsZoomed(hwnd)) → RestoreToMonitorSize 的分支。
+             * 还原必须「就地改 rc、本格继续算」，且不能 return（否则这一格滚轮什么也没发生）。
+             * 这一条把 AutoSnap 关掉，几何才好精确断言（吸附会把差一格的尺寸再拉回去）。 */
+            cfg.AutoSnap = 0;
+            Thread.Sleep(dblMs + 60);
+            Native.SetWindowPos(hwnd, IntPtr.Zero, work.Left + 80, work.Top + 80, gw, gh, 0x0040u);
+            Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x0013u);
+            Thread.Sleep(80);
+            Native.GetWindowRect(hwnd, out Native.RECT preMax);
+            fx = preMax.Left + 3;
+            fy = preMax.Top + 3;
+            nint atMax = Native.WindowFromPoint(new Native.POINT(fx, fy));
+            if (atMax != hwnd)
+            {
+                Skip("WheelResize：最大化用例的抓点被外来窗口占用（环境闸门，不是产品断言）",
+                    "at=" + Native.GetClassName(atMax));
+                Check("WheelResize：最大化用例的抓点拿不回来（本轮接线结果不可信）", false,
+                    "at=" + Native.GetClassName(atMax));
+            }
+            else
+            {
+                var mxDown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                bool mxTaken = sink.OnMouse(Native.WM_LBUTTONDOWN, ref mxDown);
+                Check("WheelResize：最大化用例先起一次 resize", mxTaken, "skip=" + sink.LastBeginSkipForTest);
+                if (mxTaken)
+                {
+                    Native.ShowWindow(hwnd, Native.SW_MAXIMIZE);
+                    Thread.Sleep(200);
+                    Check("WheelResize：自检窗口已经最大化（IsZoomed）", Native.IsZoomed(hwnd), preMax.ToString());
+                    // 滚轮点放在工作区左上角内侧 5px：还原之后 SetEdgeAndOffset 按它选出 Left/Top 两条边。
+                    var mxWheel = new Native.MSLLHOOKSTRUCT
+                    {
+                        pt = new Native.POINT(work.Left + 5, work.Top + 5),
+                        mouseData = 120u << 16
+                    };
+                    bool mxSw = sink.OnMouse(Native.WM_MOUSEWHEEL, ref mxWheel);
+                    Thread.Sleep(30);
+                    Native.GetWindowRect(hwnd, out Native.RECT maxAfter);
+                    Check("WheelResize：最大化窗口滚一格 → 先退出最大化（!IsZoomed）",
+                        mxSw && !Native.IsZoomed(hwnd), "swallowed=" + mxSw + " " + maxAfter);
+                    int expX = WheelResize.Step(work.Width, cfg.ZoomFrac, cfg.SnapThreshold, false, false);
+                    int expY = WheelResize.Step(work.Height, cfg.ZoomFrac, cfg.SnapThreshold, false, false);
+                    /* 诊断串里必须带 MinTrack/MaxTrack —— 这组断言的环境依赖就落在 alt.MaxTrack 上：
+                     * 若机器上工作区铺满整屏、而窗口的 WM_GETMINMAXINFO 报回来的 ptMaxTrackSize
+                     * 正好等于屏大小（QueryMinMax 读的就是它），alt.MaxTrack == work，那么放大那一格
+                     * 会被 Apply/ClampAfterSnap 的 max 钳制按回工作区（上游 hooks.c:3727-3728 同样钳）。
+                     * ① 用「落在工作区」这个形态就是为此；如果实测 MaxTrack > work，① 会红并把值打出来
+                     * —— 那说明这条断言的「被钳回」前提不成立，要回头查截断发生在哪一步。 */
+                    AltState? mxState = sink.StateForTest;
+                    string mxMm = mxState == null
+                        ? "state=null"
+                        : "min=" + mxState.MinTrack.X + "x" + mxState.MinTrack.Y
+                          + " max=" + mxState.MaxTrack.X + "x" + mxState.MaxTrack.Y;
+                    /* ① 放大那一格（「滚上去长不动」的现实形态）：还原成工作区 + 一格放大，被 max track
+                     * 按回工作区 → 结果正好是 work。环境无关：不假设 max track 一定比工作区大。 */
+                    Check("WheelResize：退出最大化后落在工作区（还原 + 一格放大被 max track 按回工作区）",
+                        Math.Abs(maxAfter.Left - work.Left) <= 2 && Math.Abs(maxAfter.Top - work.Top) <= 2
+                        && maxAfter.Width == work.Width && maxAfter.Height == work.Height,
+                        maxAfter + " work=" + work + " 一格=" + expX + "/" + expY + " " + mxMm);
+                    /* ② 同一用例再滚一格缩小（-120，反向）。这一格往小里缩、不碰 max 钳制，
+                     * 所以它是「还原就地改 rc、本格继续算（不 return）」的真判据 ——
+                     * 实现若改成「还原完就 return」，窗口停在工作区大小，Width 不会变成 work.Width−expX → 必红；
+                     * 而它不依赖 max track 是否等于工作区（缩小永远在 max 以内）。
+                     * 步长按当前尺寸现算：第一格被钳回 work 之后 Track 的宽高就是 work.Width/Height。 */
+                    var mxWheel2 = new Native.MSLLHOOKSTRUCT
+                    {
+                        pt = new Native.POINT(work.Left + 5, work.Top + 5),
+                        mouseData = unchecked((uint)(-120 << 16))
+                    };
+                    bool mxSw2 = sink.OnMouse(Native.WM_MOUSEWHEEL, ref mxWheel2);
+                    Thread.Sleep(30);
+                    Native.GetWindowRect(hwnd, out Native.RECT shrunk);
+                    Check("WheelResize：退出最大化后再滚一格缩小 → 真的变小了（Width == work.Width − 一格）",
+                        mxSw2 && shrunk.Width == work.Width - expX && shrunk.Height == work.Height - expY
+                        && shrunk.Width < work.Width && shrunk.Height < work.Height,
+                        shrunk + " work=" + work + " 一格=" + expX + "/" + expY + " " + mxMm);
+                    /* ③ 翻边方向以代码为准（不是「缩小后仍贴工作区左上」）：第一格 grow 从 EdgeX=Left 起手
+                     * → 动的是 rc.Right、翻成 Right（EdgeY 同理 Top→Bottom）；第二格 shrink 走 Right 支
+                     * → 动的是 rc.Left（rc.Left += stepX），右边不动 → 右/下仍贴工作区边界，左/上各让出一格。
+                     * 这是 Apply 的交替翻边，不是 ClampAfterSnap 的钉边。 */
+                    Check("WheelResize：缩小那一格动的是左/上边（交替翻边），右/下仍贴工作区边界",
+                        shrunk.Right == work.Right && shrunk.Bottom == work.Bottom
+                        && shrunk.Left == work.Left + expX && shrunk.Top == work.Top + expY,
+                        shrunk + " 期望 left=" + (work.Left + expX) + " top=" + (work.Top + expY)
+                        + " right=" + work.Right + " bottom=" + work.Bottom + " " + mxMm);
+                    var mxUp = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                    sink.OnMouse(Native.WM_LBUTTONUP, ref mxUp);
+                }
+            }
+            cfg.AutoSnap = 3;
         }
         finally
         {
