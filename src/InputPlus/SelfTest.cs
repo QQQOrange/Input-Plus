@@ -573,6 +573,13 @@ public static partial class SelfTest
          * 是这里最容易退回去的毛病（`--only=QbarSummaryLine` 可单跑）。 */
         T(nameof(TestQbarSummaryLine), TestQbarSummaryLine);
 
+        /* v1.9.40：到点提交（CommitIntervalMs 时间闸的兑现）与「待提交 N 条 · 最多再等 S 秒」文案。
+           定时器本体在自检进程里永远不武装（ShouldCommit 自检恒 true），所以这一组钉的是
+           两个纯函数：CommitTimerDelay（该不该武装、多久）与 DescribePendingCommit（怎么老实说）。 */
+        Section("索引：到点提交");
+        T(nameof(TestQbarCommitTimerDelay), TestQbarCommitTimerDelay);
+        T(nameof(TestQbarPendingCommitText), TestQbarPendingCommitText);
+
         /* 2026-12-12：正文抽取的格式覆盖 + "支持哪些"与"默认抽哪些"并成同一个真源
          * （`--only=QbarContent`）。抽不出字**不会报错**，只会静默搜不到内容，
          * 所以这一组必须是"造夹具 → 真抽一遍"的实跑，不能只看名单长度。 */

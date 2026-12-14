@@ -77,7 +77,15 @@ internal static partial class QbarIndex
      * 8 个段，合并线程从头到尾不停。实测常驻实例 CPU 呈周期性尖峰
      * （0% → 5.4 个核 → 0%，约 30 秒一轮），段数在 14~20 之间震荡，永远收敛不了。
      * 60 秒一个段把段的产生速率压到四分之一，合并才追得上写入。
-     * 代价：新文件最晚 1 分钟可搜（原 15 秒）。拿"晚 45 秒"换"不再周期性吃 5 个核"。 */
+     * 代价：新文件最晚 CommitIntervalMs（60 秒）+ 定时器回调的调度抖动可搜（原 15 秒）。
+     * 拿"晚 45 秒"换"不再周期性吃 5 个核"。
+     *
+     * ★ v1.9.40：上面那句"最晚 1 分钟可搜"曾经是假的 —— 60 秒这道时间闸只有
+     * ShouldCommit 在读，而它的全部调用点都是"判 false 就直接 return"，没有任何定时器
+     * 会在到点时回来看一眼。磁盘上没有后续 watcher 事件时，pending=1 的那条要等到
+     * "下一次无关的写事件"才顺带被提交（用户刚新建/改名的文件长时间搜不到）。
+     * 现在由纯函数 <see cref="CommitTimerDelay"/> 给出延迟、<see cref="CommitTick"/>
+     * 到点调 Flush 兑现它；<see cref="Stop"/> 也会先尽力把剩余 pending 落盘而不是静默丢弃。 */
     private const int CommitIntervalMs = 60000;
 
     /// <summary>按时间提交时至少要有这么多条待提交，否则继续攒（防止空转提交）。</summary>
@@ -1485,6 +1493,33 @@ internal static partial class QbarIndex
         catch (Exception ex) { CoreLog.Swallow(ex, "提示索引可压缩"); }
     }
 
+    /// <summary>
+    /// 此刻还攒着没提交的条数（v1.9.40）。设置页的轮询与 <c>--index-status</c> 用它
+    /// 决定还要不要把「待提交 N 条 · 最多再等 S 秒」显示出来 / 继续刷新。
+    /// </summary>
+    internal static int PendingCommits => Volatile.Read(ref _pendingSinceCommit);
+
+    /// <summary>距上一次成功提交过了多少毫秒（v1.9.40）。</summary>
+    internal static long MsSinceCommit => SinceCommit.ElapsedMilliseconds;
+
+    /// <summary>
+    /// 「待提交 N 条 · 最多再等 S 秒」那一行。<b>纯函数</b>（自检钉住，见 SelfTest.QbarCommit.cs）。
+    ///
+    /// 为什么必须有这一行：这道时间闸的 bug 形状是"状态全绿 + 刚建的文件搜不到" ——
+    /// 只有把 pending 和剩余时间摆到台面上，状态才不再撒谎。
+    /// </summary>
+    /// <returns>没有待提交时返回空串（调用方据此决定加不加这一行）。</returns>
+    internal static string DescribePendingCommit(int pending, long elapsedMs)
+    {
+        if (pending <= 0) return "";
+        long remaining = CommitIntervalMs - elapsedMs;
+        /* 上限一个整周期：elapsedMs 为负这种异常输入也不许报出超过 60 秒的等待。 */
+        if (remaining > CommitIntervalMs) remaining = CommitIntervalMs;
+        if (remaining <= 0) return $"待提交 {pending} 条 · 下一拍就落盘";
+        long seconds = (remaining + 999) / 1000;   // 向上取整：还剩 1 ms 也要说"再等 1 秒"
+        return $"待提交 {pending} 条 · 最多再等 {seconds} 秒";
+    }
+
     /// <summary>查询诊断用的一行摘要。</summary>
     internal static string Describe()
     {
@@ -1513,7 +1548,8 @@ internal static partial class QbarIndex
          * 不能只能靠"跑一遍真索引再看"来验（那验不出措辞回退）。 */
         return DescribeSummary(FileCount, DirCount, IndexBytes, BuiltAt,
                                DroppedDocs, ReplayedBackDocs, HealCount, CurrentPhase,
-                               Problem, WriteFaultNote, LastHealText);
+                               Problem, WriteFaultNote, LastHealText,
+                               PendingCommits, MsSinceCommit);
     }
 
     /// <summary>
@@ -1541,7 +1577,11 @@ internal static partial class QbarIndex
     internal static string DescribeSummary(long files, long dirs, long bytes, DateTime builtAt,
                                            long droppedDocs, long replayedBack, int healCount,
                                            QbarPhase phase, string problem, string writeFault,
-                                           string lastHeal = "")
+                                           string lastHeal = "",
+                                           /* ★ v1.9.40：只许在末尾追加可选参数，默认值必须让既有文本逐字不变
+                                            * （SelfTest.QbarReport.cs 的 4 处调用把措辞钉死了）。
+                                            * 有待提交时在"索引可用"这一支的尾巴接「 · 待提交 N 条 · 最多再等 S 秒」。 */
+                                           int pendingCommit = 0, long msSinceCommit = 0)
     {
         problem ??= "";
         string counts = $"{files:N0} 个文件 / {dirs:N0} 个目录 · {bytes / 1024.0 / 1024.0:0.0} MB · "
@@ -1573,6 +1613,9 @@ internal static partial class QbarIndex
         string verdict = DescribeWriteFault(droppedDocs, replayedBack, healCount, phase,
                                            writeFault, lastHeal);
         if (verdict.Length > 0) counts += " · " + verdict;
+        /* ★ v1.9.40：待提交文案为空（pending <= 0 / 没传）时一个字符都不加。 */
+        string pendingText = DescribePendingCommit(pendingCommit, msSinceCommit);
+        if (pendingText.Length > 0) counts += " · " + pendingText;
         return counts;
     }
 

@@ -2027,6 +2027,8 @@ public partial class QbarSettingsView : UserControl
     /// 语义层把检索整块交给了进程内索引（单一后端，没有第二条路），所以这一页唯一
     /// 有意义的"索引状态"就是：原生库能不能加载、索引建到哪一步、建好之后有多少文件。
     /// 没就绪时每 900ms 刷一次，就绪后立刻停表 —— 让一个定时器长期空转是最没必要的开销。
+    /// ★ v1.9.40：就绪但还有**待提交**的文档时不许停表 —— 否则「待提交 N 条 · 最多再等 S 秒」
+    /// 会定格在那一刻不再刷新（pending 最长只活 60 秒，900ms 一拍等得起）。
     /// </summary>
     private void RefreshIndexStatus()
     {
@@ -2034,8 +2036,10 @@ public partial class QbarSettingsView : UserControl
 
         ApplyIndexStatus();
         /* 「建完了」要三样一起看：`Ready` 只是"索引里有文档"，
-         * 重建过程中它可能还是 1（v1.7.13，见 QbarIndex.IsRebuildDone 的注释）。 */
-        if (QbarIndex.Ready && !QbarIndex.Building && !QbarIndex.Starting) { _indexTimer?.Stop(); return; }
+         * 重建过程中它可能还是 1（v1.7.13，见 QbarIndex.IsRebuildDone 的注释）。
+         * ★ v1.9.40：再加上 PendingCommits == 0 —— 还有没落盘的文档就要继续刷。 */
+        if (QbarIndex.Ready && !QbarIndex.Building && !QbarIndex.Starting
+            && QbarIndex.PendingCommits == 0) { _indexTimer?.Stop(); return; }
 
         /* 没就绪就顺手把索引拉起来（后台线程、内部有并发保护）。
          * 用户打开这一页多半就是"文件搜索不出东西"，让他点第二次才动是多余的。 */
@@ -2052,7 +2056,9 @@ public partial class QbarSettingsView : UserControl
     private void OnIndexTimerTick(object? sender, EventArgs e)
     {
         ApplyIndexStatus();
-        if (QbarIndex.Ready && !QbarIndex.Building && !QbarIndex.Starting) _indexTimer?.Stop();
+        /* ★ v1.9.40：与 RefreshIndexStatus 同一条停表条件：还有待提交就接着刷（见那处注释）。 */
+        if (QbarIndex.Ready && !QbarIndex.Building && !QbarIndex.Starting
+            && QbarIndex.PendingCommits == 0) _indexTimer?.Stop();
     }
 
     /// <summary>
@@ -2124,6 +2130,12 @@ public partial class QbarSettingsView : UserControl
                 (QbarIndex.IndexBytes / 1024.0 / 1024.0).ToString("0.0"),
                 QbarIndex.BuiltAt.ToString("yyyy-MM-dd HH:mm:ss"))
             + "\n" + Loc.T("实时监视：") + QbarIndex.WatcherStatus;
+        /* ★ v1.9.40：有待提交的文档就把条数和最多还要等几秒写出来（纯函数，自检钉住）。
+         * 没有待提交时 DescribePendingCommit 返回空串，这一行逐字不变。
+         * 为什么必须写：这道时间闸出过"状态全绿 + 刚建的文件搜不到"的 bug ——
+         * 状态卡只报「可用 · 实时监视」等于撒谎，pending 与剩余等待摆出来才说实话。 */
+        string pendingCommitText = QbarIndex.DescribePendingCommit(QbarIndex.PendingCommits, QbarIndex.MsSinceCommit);
+        if (pendingCommitText.Length > 0) stateLine += "\n" + pendingCommitText;
         /* 真的亏了就把结论**顶到第一行**：这一页是用户唯一会主动来看的地方，
          * 埋在计数和"实时监视"后面等于没说。自愈过的轮次排在后面 —— 它是背景信息。 */
         IndexDetail.Text = realLoss ? verdict + "\n" + stateLine : stateLine + AppendVerdictText(verdict);

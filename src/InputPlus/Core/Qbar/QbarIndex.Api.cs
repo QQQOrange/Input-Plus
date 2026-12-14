@@ -226,7 +226,9 @@ internal static partial class QbarIndex
         RetainPrefixForReplayLocked(prefix);
 
         int pending = Interlocked.Add(ref _pendingSinceCommit, 1);
-        if (!ShouldCommit(pending, incremental: true)) return true;
+        /* ★ v1.9.40：判 false 只是"现在不提交" —— 交给定时器到点再来，别让这一条
+         * 等到下一次无关的 watcher 事件。 */
+        if (!ShouldCommit(pending, incremental: true)) { ArmCommitTimer(); return true; }
         return CommitLocked();
     }
 
@@ -384,7 +386,8 @@ internal static partial class QbarIndex
          * 同一路径在一个窗口里 upsert 两次 → d1,a1,d2,a2，d2 会吃掉同批里的 a1，
          * 最后只剩 a2；结果和"每批一提交"完全一致。 */
         int pending = Interlocked.Add(ref _pendingSinceCommit, Math.Max(added, 0) + stale.Count);
-        if (!ShouldCommit(pending, incremental: true)) return true;
+        /* ★ v1.9.40：同一处：判 false 只是延后提交，由到点定时器兑现（见 ArmCommitTimer）。 */
+        if (!ShouldCommit(pending, incremental: true)) { ArmCommitTimer(); return true; }
 
         /* ★ 2026-12-12：提交与自愈都收进 CommitLocked 了。
          *

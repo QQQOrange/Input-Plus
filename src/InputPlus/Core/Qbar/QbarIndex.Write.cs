@@ -447,8 +447,99 @@ internal static partial class QbarIndex
 
     private static void MaybeCommit()
     {
-        if (!ShouldCommit(Volatile.Read(ref _pendingSinceCommit), incremental: false)) return;
+        if (!ShouldCommit(Volatile.Read(ref _pendingSinceCommit), incremental: false))
+        {
+            /* ★ v1.9.40：判 false 只是"现在不提交"，不是"永远不提交" —— 交给定时器到点再来。 */
+            ArmCommitTimer();
+            return;
+        }
         Flush(force: false);
+    }
+
+    /* ─────────────────────── 到点提交（v1.9.40） ───────────────────────
+     *
+     * 为什么必须有它：`CommitIntervalMs`（60 秒）这道时间闸原来只有 `ShouldCommit` 在读，
+     * 而 `ShouldCommit` 的全部调用点都是"判 false 就直接 return" —— 没有任何人会在
+     * 60 秒后回来看一眼。磁盘上没有后续 watcher 事件时，pending=1 的那一条要等到
+     * "下一次无关的写事件"才顺带被提交；用户刚新建/改名的文件因此长时间搜不到，
+     * 而设置页一路显示「可用 · 实时监视：全部实时」。
+     *
+     * 现在每个"ShouldCommit 判 false、把 pending 留下"的调用点都调一次
+     * <see cref="ArmCommitTimer"/>：按纯函数 <see cref="CommitTimerDelay"/> 给出的延迟
+     * 到点后由 <see cref="CommitTick"/> 调一次 <see cref="Flush"/>。到点提交走增量口径
+     * （`incremental: true`）—— MinDocsForTimedCommit 那道 200 条闸只给扫描路径防
+     * "空转提交"用，增量这边一条也要能被时间闸兜住（见 ShouldCommit 的注释）。 */
+
+    private static System.Threading.Timer? _commitTimer;
+    private static readonly object CommitTimerGate = new();
+
+    /// <summary>
+    /// 定时器到点：该提交就提交，没到点 / 没提交掉就重新武装。
+    /// <b>不持任何锁去调 <see cref="Flush"/></b>（Flush 自己会 <c>lock (WriteGate)</c>）。
+    /// </summary>
+    private static void CommitTick()
+    {
+        try
+        {
+            int pending = Volatile.Read(ref _pendingSinceCommit);
+            if (pending <= 0) return;
+            if (!ShouldCommit(pending, incremental: true)) { ArmCommitTimer(); return; }
+            Flush(force: false);
+            /* 提交失败（或熔断期内 CommitLocked 早退）时 pending 还在：按整周期重试。
+             * 不用"elapsed 已过期 → delay 0"那种算法，否则熔断 5 分钟期间会变成 10 次/秒的空转。 */
+            if (Volatile.Read(ref _pendingSinceCommit) > 0) ArmCommitTimer(afterFailure: true);
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "定时提交索引"); }
+    }
+
+    /// <summary>
+    /// 武装 / 重排到点提交定时器。可以在持有 <see cref="WriteGate"/> 时调用
+    /// （<c>Timer.Change</c> 不阻塞）；但 <b>绝不许</b>在持有 <see cref="CommitTimerGate"/>
+    /// 时去等 <see cref="WriteGate"/> —— 锁顺序只允许 WriteGate → CommitTimerGate。
+    /// </summary>
+    private static void ArmCommitTimer(bool afterFailure = false)
+    {
+        /* 自检进程里 ShouldCommit 恒 true，pending 不会滞留。 */
+        if (IsSelfTestProcess()) return;
+        /* v1.9.40：writer 已经关掉（Stop() 收尾 / 重开失败兜底）时没有可提交的对象。
+         * 这一条还堵住一个尾巴：Stop() 里 CommitLocked 失败时 pending 仍 >0，
+         * 若在途的 CommitTick 看到它再武装，60 秒后就会对着已关闭的 writer 空转。
+         *
+         * ★ 方向只有一个：**变空 ⇒ 一定没有 writer**（`CurrentDir` 只在 `OpenEx` / `Close()` 里变）。
+         * 反过来不成立 —— writer 线程被 kill 之后 `CurrentDir` 一直是满的
+         * （见 `QbarIndex._writerDead` 与本文件 `WriteFailureStreakForDead` 的注释：
+         * "变空不是可靠信号"，真正的判死靠连续失败批数）。所以这里只能当**便宜的早退**用，
+         * 绝不许把它写成"非空 = writer 活得好好"的活性判据。 */
+        if (TantivyApi.CurrentDir.Length == 0) return;
+        int pending = Volatile.Read(ref _pendingSinceCommit);
+        if (pending <= 0) return;
+        long delay = CommitTimerDelay(pending, SinceCommit.ElapsedMilliseconds, afterFailure);
+        if (delay < 0) return;
+        lock (CommitTimerGate)
+        {
+            _commitTimer ??= new System.Threading.Timer(_ => CommitTick(), null,
+                Timeout.Infinite, Timeout.Infinite);
+            _commitTimer.Change(delay, Timeout.Infinite);
+        }
+    }
+
+    /// <summary>
+    /// 到点提交该等多久。<b>纯函数</b>（自检钉住，见 SelfTest.QbarCommit.cs）。
+    /// </summary>
+    /// <returns>毫秒延迟；-1 = 不用武装。</returns>
+    internal static long CommitTimerDelay(int pending, long elapsedMs, bool afterFailure)
+    {
+        if (pending <= 0) return -1;
+        /* 失败 / 熔断之后按整周期重试：不看 elapsed，也绝不给 0 延迟 ——
+         * 熔断 5 分钟期间 0 延迟会变成 10 次/秒的空转。 */
+        if (afterFailure) return CommitIntervalMs;
+        long remaining = CommitIntervalMs - elapsedMs;
+        /* 下限 100 ms：elapsed 已过期时也不能在调用方的写路径上同拍提交 ——
+         * 调用方（扫批 / watcher 写批次）可能还持着 WriteGate，ArmCommitTimer 就在临界区里被调。 */
+        if (remaining < 100) remaining = 100;
+        /* 上限一个整周期：elapsedMs 为负这种异常输入也不许把等待拉得更长。 */
+        if (remaining > CommitIntervalMs) remaining = CommitIntervalMs;
+        return remaining;
     }
 
     /// <summary>

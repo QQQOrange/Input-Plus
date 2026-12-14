@@ -552,10 +552,31 @@ internal static partial class QbarIndex
                 Volatile.Write(ref _starting, 0);
             }
             QbarIndexWatcher.StopAll();
+            /* ★ v1.9.40：先停掉到点提交的定时器（只 Change 不 Dispose，之后还可再武装）；
+             * 否则它可能在下面 Close() 之后才醒过来，对着已关闭的 writer 空转。 */
+            try { _commitTimer?.Change(Timeout.Infinite, Timeout.Infinite); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "停止索引提交定时器"); }
             /* ★ 2026-12-12：关闭 writer 会丢掉所有没提交的文档，留底清单跟着一起作废 ——
              * 留着它只会在下一次打开索引之后被当成"待重放"重新塞进去，
              * 而那些文档要么已经被重扫补上（重复），要么属于上一轮的旧目录树（幽灵）。 */
-            lock (WriteGate) { TantivyApi.Close(); ForgetPendingReplayLocked(); }
+            lock (WriteGate)
+            {
+                /* ★ v1.9.40：关 writer 之前尽力把 pending 落盘。
+                 * 以前这里直接 Close()：空闲 30 分钟释放内存那条路（Sleep() → Stop()）
+                 * 会把 pending 静默丢掉 —— 刚新建/改名的文件既搜不到、磁盘上也没留一丝痕迹，
+                 * 没人知道它为什么搜不到。失败时照旧被 Close() 丢弃（下文那条留底作废仍然成立）。
+                 *
+                 * 落完（或放弃）**必须把 pending 清零**：不管这次 commit 成没成，
+                 * 紧接着的 Close() 之后 writer 里一个待提交文档都没有了。不清的话
+                 * `PendingCommits` 会带着一个幽灵数回到界面（「待提交 N 条」永不消失），
+                 * 下一次唤醒后 `CommitTick` 还会对着"已经不存在的 N 条"白提交一次。 */
+                if (Volatile.Read(ref _pendingSinceCommit) > 0)
+                {
+                    CommitLocked();
+                    Interlocked.Exchange(ref _pendingSinceCommit, 0);
+                }
+                TantivyApi.Close(); ForgetPendingReplayLocked();
+            }
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "停止文件索引"); }
     }

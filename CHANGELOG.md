@@ -2,6 +2,87 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.40 — 60 秒那道提交时间闸，第一次真的有人来兑现它（2026-12-15）
+
+> 一个真 bug：`CommitIntervalMs` 是"最多攒 60 秒就落盘"，但**没有任何定时器**在 60 秒后
+> 回来看一眼。这条的可见症状正是最难查的那一类 —— 状态页全绿，文件却搜不到。
+
+### 根因：时间闸只有人读，没有人来敲门
+
+`ShouldCommit` 是纯谓词：`pending >= CommitBatchDocs` 立刻提交，否则看
+`SinceCommit.ElapsedMilliseconds` 有没有到 `CommitIntervalMs`（60 秒）。问题在**它的调用点**：
+全仓只有三处（扫描批次 `MaybeCommit`、watcher 增量 upsert、删目录前缀），三处都是
+
+```csharp
+if (!ShouldCommit(...)) return;      // ← 判 false 就回家了，没有"稍后再来"
+```
+
+于是磁盘上没有后续变更时，`pending = 1` 的那一条要等到**下一次无关的 watcher 事件**
+（任何程序往被监视的目录写一个文件都算）才顺带被提交。用户刚新建/改名的文件因此长时间搜不到。
+
+更糟的是空闲那条路：连续 30 分钟无查询 → `Sleep()` → `Stop()` →
+`lock (WriteGate) { TantivyApi.Close(); }` —— **`pending` 被静默丢弃**，磁盘上一点痕迹都没有。
+而 `QbarIndex.cs:80` 那句注释写着「代价：新文件最晚 1 分钟可搜」—— 它是假话，且**已经假了很久**。
+
+### 修法：每个"判 false 就 return"的地方都武装一次定时器
+
+- 新增 `ArmCommitTimer(bool afterFailure = false)` / `CommitTick()` / 纯函数
+  `CommitTimerDelay(pending, elapsedMs, afterFailure)`（`QbarIndex.Write.cs`）。
+- 三处 `ShouldCommit` 调用点在"判 false"分支上各加一行 `ArmCommitTimer()`。
+- `CommitTick` 到点后走**增量口径** `ShouldCommit(pending, incremental: true)` 再 `Flush(false)`：
+  `MinDocsForTimedCommit = 200` 那道条数闸是给扫描路径防"空转提交"的，增量这边**一条也要
+  被时间闸兜住**（那条注释早就写着这个理由，只是从来没有人来触发它）。
+- 延迟的下限是 **100 ms** 而不是 0：调用方（扫批 / watcher 写批次）可能还持着 `WriteGate`，
+  到点那一拍不能在它的临界区里同步提交。上限是一个整周期，失败后按整周期重试 ——
+  否则熔断 5 分钟期间会变成 10 次/秒的空转。
+- `Stop()` 改成"先尽力落盘再关 writer"：`lock (WriteGate) { if (pending > 0) CommitLocked(); … Close(); }`，
+  落完（或放弃）**把 pending 清零** —— 不管这次成没成，`Close()` 之后 writer 里一个待提交文档都没有了。
+  不清的话 `PendingCommits` 会带一个幽灵数回到界面（「待提交 N 条」永不消失），下次唤醒还会
+  对着"已经不存在的 N 条"白提交一次。
+- `ArmCommitTimer` 里有一条便宜的早退：`TantivyApi.CurrentDir.Length == 0` 就不武装。
+  **方向只有一个**：变空 ⇒ 一定没有 writer；反过来不成立（writer 线程被 kill 之后
+  `CurrentDir` 一直是满的，见 `_writerDead` 与 `WriteFailureStreakForDead` 的注释）。
+  所以它只能当早退用，不许被改写成"非空 = writer 活着"的活性判据。
+
+### 状态不再撒谎：把 pending 和剩余等待摆到台面上
+
+新增纯函数 `DescribePendingCommit(pending, elapsedMs)`：
+
+- 0 条 → 空串（不传就一个字符都不加）
+- 已过期 → 「待提交 N 条 · 下一拍就落盘」
+- 否则 → 「待提交 N 条 · 最多再等 S 秒」（向上取整，不会出现「再等 0 秒」或负数秒）
+
+接到两处：`--index-status` 的摘要行（`DescribeSummary` **只在参数列表末尾追加可选参数**，
+默认值保证既有 4 处调用钉死的措辞逐字不变）和设置页状态卡。设置页的 900 ms 轮询原来
+"一就绪就停表"，会让这个数字定格 —— 停表条件因此加上 `PendingCommits == 0`。
+
+这一行是中文**数据**（和 `Problem`、`DescribeWriteFault` 的结论同性质），不走 `Loc.T`：
+英文界面里它跟在译文后面，读者看到的是"一句英文 + 一段原始现场"。这是既有约定，不是漏译。
+
+### 验收
+
+- 自检 **10663 通过 / 0 失败 / 1 跳过**（= v1.9.39 的 10640 + 23）。
+  跨版本按断言名字集合比对：**lost 0 / added 23**，逐条可对
+  （9 条"该不该武装、等多久" + 14 条"文案怎么说"）。
+- Release 构建 `0 警告 0 错误`；`-p:IncludeDiagnostics=false` 精简构建 `0 错误`
+  （18 条既有 CS0649，无新增）。
+- 锁顺序只有 `WriteGate → CommitTimerGate`，`CommitTimerGate` 内**不等待** `WriteGate`；
+  `CommitTick` 不持任何锁调 `Flush`。`ShouldCommit` 仍是纯谓词，一个副作用都没加。
+
+### 没验到的
+
+**「60 秒后定时器真的自己提交了」没有机器证明。** 自检进程里 `ShouldCommit` 恒 true、
+`pending` 不滞留，所以定时器在自检里**永远不武装**——这是设计使然，不是漏测。自检钉住的是
+两个纯函数（该不该武装 / 怎么措辞），`CommitTick → Flush → CommitLocked` 的真实到点落盘、
+失败后按整周期重试的实际节奏、`Stop()` 里尽力落盘的实际效果，都只做了代码路径推演。
+
+想亲眼确认的话，三条：
+1. 新建一个文件（放在被监视的目录里，**不要**放在 Temp/编译输出那种被排除的地方）；
+2. 打开 `设置 → 搜索 →「索引与后端」`，状态卡应出现「待提交 1 条 · 最多再等 N 秒」，N 每 900 ms 减一；
+3. 60 秒内这一行应该消失，同时那条文件能被搜到；若 60 秒后还在，说明本轮修法没生效。
+
+---
+
 ## v1.9.39 — 液态磨砂在 150% / 200% 屏上不再只有该有的 2/3（2026-12-15）
 
 > 一个几何 bug：原生侧**所有长度量都在物理像素空间**算，而托管侧填的是逻辑像素，
