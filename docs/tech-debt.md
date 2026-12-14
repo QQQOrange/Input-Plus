@@ -12,7 +12,7 @@
 
 ---
 
-## TD-01 `ActionPickerWindow` 是死代码（P2）
+## TD-01 `ActionPickerWindow` 是死代码（P2）— ✅ **已修 v1.9.31**
 
 **现象**：`src/InputPlus/UI/Windows/ActionPickerWindow.xaml(.cs)` 约 400 行，全仓库
 **没有任何** `new ActionPickerWindow`，也没有 XAML / 菜单 / 快捷键引用它。
@@ -39,7 +39,7 @@
 
 ---
 
-## TD-02 两处手拼搜索框（P1）
+## TD-02 两处手拼搜索框（P1）— 🔶 **已修一半 v1.9.31**
 
 一致性守卫（`SelfTest.SearchPanel.TestUnifiedSearchBoxes`）要求"名字带 Query/Search 的
 `TextBox` 必须是 `SearchField`"，白名单里只留了两条，各有不统一的硬理由：
@@ -55,7 +55,7 @@
 
 ---
 
-## TD-03 按键映射页顶部搜索**不跟分类下拉联动**（P1）
+## TD-03 按键映射页顶部搜索**不跟分类下拉联动**（P1）— ✅ **已修 v1.9.31**
 
 `KeysView.BindingSearchBox` 搜的是**全部分类**，与下面的 `CategoryBox` 各管各的。
 即：选着「窗口功能」，在顶部搜「贴左」，仍会把「文本编辑」的贴左搜出来。
@@ -70,7 +70,7 @@
 
 ---
 
-## TD-04 宏动作搜索框是**瞬态筛词**（P2，属有意取舍）
+## TD-04 宏动作搜索框是**瞬态筛词**（P2，属有意取舍）— ✅ **已修 v1.9.31**
 
 改动作 / 改参数后 `RefreshSteps(keepSelection: true)` → `BindStepEditor()` →
 `ActionSearchBox.SearchText = ""`，**筛词会被清空**。
@@ -85,7 +85,7 @@
 
 ---
 
-## TD-05 分类的"全部分类"出口只存在于宏动作面板（P2）
+## TD-05 分类的"全部分类"出口只存在于宏动作面板（P2）— ✅ **已修 v1.9.31**
 
 宏动作面板的分类下拉第 0 项是「全部分类」（`ActionCatalog.AllCategories` = 空串），
 默认选中它 —— 因为步骤里的 `ActionId` 可能是任意分类的历史值，默认"全部"才能无痛回填。
@@ -101,7 +101,7 @@
 
 ---
 
-## TD-06 宏动作面板的"不写配置"链路，自检只能覆盖一半（P1）
+## TD-06 宏动作面板的"不写配置"链路，自检只能覆盖一半（P1）— ✅ **已修 v1.9.31**
 
 **现象**：宏动作面板有两条铁律——① 写配置的入口第一行必须 `SelectedStepOrNull()`
 （`_suppress` 期间返回 null）；② 切分类绝不写 `step.ActionId`。这两条一旦破，
@@ -134,7 +134,7 @@
 
 ---
 
-## TD-07 `CustomKeyRunner` 的注释说"空格无所谓"，实现里空格是段分隔符（P1）
+## TD-07 `CustomKeyRunner` 的注释说"空格无所谓"，实现里空格是段分隔符（P1）— ✅ **已修 v1.9.31**
 
 **现象**：`Core/Actions/CustomKeyRunner.cs` 的类注释写着
 "`CTRL + C` 和 `ctrl_c` 存下来是同一个值"。但 `SplitCombos` 把**空格 / Tab / 逗号 / 分号 / 竖线**
@@ -444,3 +444,111 @@ swapchain、再放 context、最后放 device）。在没有真机复现的前�
 `KeyboardHook` 只留"选一个 + 转发"；`Stop()` 的 `Join` 超时语义一并搬进去。
 
 
+
+---
+
+# v1.9.31 销账记录（2026-12-15）
+
+## 一、TD-01 ~ TD-07 全部关闭
+
+| 条目 | 关法 | 证据 |
+|---|---|---|
+| TD-01 | 删 `ActionPickerWindow.xaml` / `.xaml.cs`（361 行）；`SelfTest.SearchPanel` 白名单同步删一行 | 全仓库无引用；`--selftest` 的"白名单没走空"断言由红转绿 |
+| TD-02 | 上半：`SearchField` 增加 `Density`(Normal/Compact) 与 `Palette`(Page/Overlay) 两个**附加属性**（能写在宿主上、能从 Style 设）；`FileDialogBarWindow.QueryBox` 换成 `SearchField` | 该处从 E-2 黑名单搬进 E-1 白名单，即"被豁免"变成"被管住" |
+| TD-03 | 分类真值从搜索框自己的下拉改成页面左上角 `CategoryBox`；新增"被分类挡住"的可见性提示 | `TestKeysSearchFollowsCategory` 12 条 |
+| TD-04 | `_stepFilters`（`MacroStep` → 词）按对象引用记账；删步骤时 `PruneStepFilters`；记忆不许把该步自己的动作挡在下拉外 | `TestMacroStepFilterMemory` 10 条 |
+| TD-05 | `CategoryBox` 第 0 项 `Tag = ActionCatalog.AllCategories`（空串，与宏动作面板同值）；`SyncCategoryBoxes` 不把空串同步给另外四个下拉 | `TestKeysSearchFollowsCategory` 内 2 条 |
+| TD-06 | 宿主窄接口 `IMacrosHost`（9 成员）+ `Core/MacroProbe.cs` 的 `IMacroEngineProbe` / `IMacroPlayback` | `TestMacrosViewNeverWritesOnCategorySwitch` 12 条，用内存替身真的跑一遍 |
+| TD-07 | 注释更正 + 把 `[观测]` 升成真断言（`CTRL + C` 必须失败，失败段是 `+`） | `SelfTest.Macros` 内 1 条 |
+
+### TD-06 为什么值得单独说一句
+
+这条原来的结论是"**测不了**"。真正的原因不是"没法测"，而是**宿主依赖太宽**：
+`MacrosView` 要 `Initialize(AppHost)`，而 `AppHost` 构造会起钩子、读设置、连 Qbar。
+把它收窄成 9 个成员的接口之后，两条一直"只能靠代码结构保证"的铁律立刻变成断言。
+
+**教训**：「测不了」本身是一个可以修的结构缺陷，不是一个可以接受的现状。
+
+## 二、TD-02 还剩一半
+
+`QbarExpandWindow.QueryBox` 仍在白名单里。它跟 `FileDialogBarWindow` 不是一类问题：
+那一行 `MinHeight=40` / `FontSize=15` 与右边「刷新」按钮是**一个视觉组合**，
+套 `Density=Compact` 会把这一行压扁。要动它得先给 `SearchField` 加第三档密度
+（或让它支持"无外框、与按钮同高"），属于外观层单独一轮。
+
+## 三、本轮新增的三处结构收口（不在原 TD 清单里）
+
+原清单第 3/4 条（`ScreenGeometry` 单一真值、`WheelVerdict` 纯函数化）
+和"vblank 对齐的帧节拍"这三项在本轮一起做完了：
+
+### 1. `Core/Scroll/FrameClock.cs` — 帧节拍相位
+
+原来：起手时 `_nextFrameTick = now + interval`，`now` 是"用户滚了第一格"那一刻，
+与显示器垂直同步毫无关系 → 每帧落在 vblank 之后的随机相位上。60Hz 上能踩上一半，
+144Hz 的帧窗只有 7ms，台阶感就浮出来了 —— 这才是"高刷屏反而更不平滑"的机制。
+
+现在：每段动画的**第一个 Tick** 观测一次 `DwmFlush` 相位（不在钩子线程上做），
+之后所有帧都按它取同余。拿不到合成器（远程桌面 / 无 DWM / dll 缺失）退回自由跑 ——
+相位错了顶多慢半拍，而没有相位就停掉平滑滚动才是真的坏。
+
+顺带把两条从没被断言过的判据变成纯函数：
+`GetDeviceCaps(VREFRESH)` 的 `0`/`1` 是**哨兵值**（以前 `refresh=1` 会算出 1000ms 一帧，
+动画等于停了）；`IntervalForHz` 的 6..16ms 双端 clamp（下限是经典控件 `delta/120`
+整数除法的存活线，上限是刷新率）。
+
+### 2. `Core/Scroll/WheelVerdict.cs` — 判定梯子
+
+`OnWheel` 原有 15 条 `return Pass(...)` 散在 150 行里。其中至少 5 条顺序是**承重**的，
+而这一点只写在注释里。抽成三段纯函数之后：
+
+- **顺序**变成断言（"注入熔断必须先于吞"、"回声冷却必须先于绑定"、
+  "System32 必须先于经典控件"…共 10 条）；
+- **计数归属**变成断言（`ZeroDelta` 不记账、`InjectionBlocked` 与 `SendingMuted` 同桶、
+  三个规则类分支都记 `Rule` 桶…）；
+- 三段的划分（不读设置 / 读设置 / 要目标窗口）由函数签名表达，重排会编译不过。
+
+### 3. `UI/MonitorGeometry.cs` — 屏幕几何单一真值
+
+"指针在哪台屏 / 这台屏的矩形 / 这台屏的 DPI"原来有**两份独立实现**：
+`GestureService.RectAt` 走 `MonitorFromPoint`，`GestureOverlayHost.ProbeMonitors`
+走 `EnumDisplayMonitors` 回调。两份各自都对，只是没有对账 —— TD-08 那个 P0
+（双屏上角落手势一次都不触发）就是这个形状的产物。
+
+现在三处共用一处真值，`MonitorEnumProc` / `EnumDisplayMonitors` 的**声明也跟着实现搬**
+（声明在 A、实现在 B 是另一种两份真值）。
+
+⚠ 命名注意：`InputPlus.Core.Macro.ScreenGeometry` 是一个**已存在**的
+`readonly record struct`（虚拟桌面几何，宏坐标换算用）。所以这个类是
+`MonitorGeometry` —— 它回答的是"哪台显示器"，不是"虚拟桌面多大"。
+两者的区别正是 TD-08 混淆的那一处。
+
+## 四、仍然欠着的（下一轮）
+
+| 条目 | 为什么这一轮不动 |
+|---|---|
+| TD-12 另一半（`IHookBackend` 三实现拆分） | 要动 `Start/Stop/RearmHooks/看门狗/NativePumpOnce` 与 8 处自检桩。动错就是"钩子彻底装不上"，比现在"有条件才错"更糟 |
+| `QbarIndex.cs`(6085) / `GestureService.cs`(5720) 拆 partial | 纯结构改动，零用户可见收益，但 diff 覆盖整个文件。必须**单独一轮、不动别的**才能二分 |
+| `ipglass` 拆 `Duplicator`/`Presenter` | 上一轮试过，中间态 46 个编译错误（`gl.dctx.blurred` 等结构体没搬完），已回滚。要做得先把 `DeviceCtx` 的字段边界定下来 |
+| AltSnap 三件（`Transparency` / 滚轮动作族 / `SnapGap`） | 都会改"拖动别的应用窗口"的路径。`SetLayeredWindowAttributes` 的声明在，但**从未用过**；一旦漏还原不透明度，用户窗口会永久半透明（v1.9.27 已经出过一次 `--reset-opacity` 救场） |
+| `MenuCommand`（一个手势挂 N×M 命令网格） | 新窗口 + 新设置模型 + 新执行路径，是这轮清单里最大的一块，不适合塞在收口批里 |
+| 索引「最近变更」视图 / 手势录制实时匹配预览 / Qbar 每显示器磨砂参数 | 都是纯功能新增，互不依赖，可以并行排 |
+
+## 五、验证
+
+```
+dotnet build src/InputPlus/InputPlus.csproj -c Release
+  → 0 警告 0 错误
+
+InputPlus.exe --selftest（不带 INPUTPLUS_DATA，自建一次性数据目录）
+  → ==== 通过 10290 项，失败 0 项 ====
+     v1.9.30 基线：10120 项通过 / 0 失败
+     净增 170 条，0 条丢失
+
+cargo test（src/iphook）
+  → 13 passed / 0 failed
+```
+
+⚠ **自检不是幂等的**：如果 `INPUTPLUS_DATA` 指向一个用过的目录，
+`演练B1-crash` / `演练B2` 这 9 条会因为拿到上次留下的 vault 状态而失败。
+这不是回归 —— 换一次性目录即全绿。要么让这两组自己清理，要么在文档里写清
+"跑自检别复用数据目录"。
