@@ -14,6 +14,10 @@
         分类是"先选列，再搜"：选了「备注」就只在备注列里找，不会因为正文里
         恰好有同一个词而把行留下来。页面通过 SetCategories 传进来，
         不传 = 没有分类（纯筛选框），下拉和那条竖线一起收掉。
+
+        外框的**描边与底色故意不写在这里**（见下方 Border 上的注释）：
+        它们由 Density / Palette 两个附加属性决定，在 ApplyPalette 里真的换掉，
+        不是"存个值"。
     -->
     <UserControl.Resources>
         <!-- 框内的输入框：不要自己的边框和圆角 —— 边框由外层 Shell 画，
@@ -103,24 +107,17 @@
         </Style>
     </UserControl.Resources>
 
+    <!--
+        外框描边为什么不用 Style 里的 DataTrigger 而交给代码（RefreshShellChrome）：
+        悬停/聚焦要换的是"当前配色源下的高亮色"，而配色源本身是可切换的
+        （Palette=Page 用 Brush.Accent，Palette=Overlay 用 Brush.OverlayAccent）。
+        Style 里的 Setter 只能写死一个资源键，两个配色源就得维护两份样式；
+        交给代码则只有一处 RefreshShellChrome，切主题/切配色后状态也还在。
+    -->
     <Border x:Name="Shell" CornerRadius="{DynamicResource Radius.All}" BorderThickness="1" MinHeight="34"
             Background="{DynamicResource Brush.Surface}"
+            MouseEnter="OnShellMouseEnter" MouseLeave="OnShellMouseLeave"
             SnapsToDevicePixels="True">
-        <Border.Style>
-            <!-- 悬停/聚焦时整条框换描边（不是框里那层输入框换）：
-                 用户看到的是"这一整条被激活了"，和 TextBox.Base 的观感一致。 -->
-            <Style TargetType="Border">
-                <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderStrong}" />
-                <Style.Triggers>
-                    <DataTrigger Binding="{Binding IsMouseOver, ElementName=Shell}" Value="True">
-                        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                    </DataTrigger>
-                    <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=SearchInput}" Value="True">
-                        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                    </DataTrigger>
-                </Style.Triggers>
-            </Style>
-        </Border.Style>
         <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
@@ -141,6 +138,8 @@
                 <TextBox x:Name="SearchInput" Style="{StaticResource SearchField.Inner}"
                          VerticalContentAlignment="Center"
                          TextChanged="OnInputTextChanged"
+                         GotKeyboardFocus="OnInputFocusChanged"
+                         LostKeyboardFocus="OnInputFocusChanged"
                          PreviewKeyDown="OnInputKeyDown" />
                 <TextBlock x:Name="PlaceholderText" Text=""
                            Foreground="{DynamicResource Brush.TextTertiary}"

@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
@@ -936,6 +936,30 @@ public static partial class SelfTest
            新帧"，多出一个 `1 = 这一拍不需要合成`。旧写法把 1 也算成功并**逐帧清零**
            失败计数，于是"设备丢失后永久没有背景"时计数器恒 0、兜底永不触发。 */
         T(nameof(TestGlassRenderVerdict), TestGlassRenderVerdict);
+
+        /* TD-03：按键映射页顶部搜索的范围必须跟分类下拉是同一个真值
+         * （v1.9.31 之前是两个分类下拉各管各的，选着这一类能搜出那一类）。 */
+        T(nameof(TestKeysSearchFollowsCategory), TestKeysSearchFollowsCategory);
+
+        /* TD-04：宏动作面板的筛词按步骤记忆（以前切一步就清空，连改几步要重打 N 遍词）。 */
+        T(nameof(TestMacroStepFilterMemory), TestMacroStepFilterMemory);
+
+        /* TD-06：MacrosView 的两条铁律（写配置第一行必须问 SelectedStepOrNull、
+           切分类绝不写 ActionId）以前只能"靠代码结构保证"——因为它们依赖 AppHost
+           那 9 个成员的宽口径，测不了。把宿主收窄成 IMacrosHost 之后就能塞替身了。 */
+        T(nameof(TestMacrosViewNeverWritesOnCategorySwitch), TestMacrosViewNeverWritesOnCategorySwitch);
+
+        /* 2026-12-15：平滑滚动的帧节拍（vblank 相位对齐）。
+           纯算术是 FrameClock 的四个纯函数，接线断言确认 SmoothScrollService 在用它们。 */
+        T(nameof(TestFrameClockPacing), TestFrameClockPacing);
+
+        /* 2026-12-15：OnWheel 的 15 条放行分支收成三段纯判定梯子。
+           这组断言钉的是**顺序**（哪条闸必须先问）与**计数归属**（谁与谁共桶）。 */
+        T(nameof(TestWheelVerdictLadder), TestWheelVerdictLadder);
+
+        /* 2026-12-15：「指针在哪台屏 / 这台屏的矩形 / 这台屏的 DPI」收成一处真值。
+           TD-08 的 P0 就是同一个概念两份实现、在双屏上给出不同答案。 */
+        T(nameof(TestMonitorGeometry), TestMonitorGeometry);
 
         Section("托盘");
         T(nameof(TestTrayDoubleClick), TestTrayDoubleClick);

@@ -2243,12 +2243,17 @@ public static partial class SelfTest
          * ["CTRL", "+", "C"]，中间那段单独一个 "+" 认不出键码 → 整条失败。
          * 这不是缺陷：录制器（KeyCaptureWindow.BuildCombo）产出的永远是
          * 无空格的 ctrl+shift+k 形态，带空格的写法进不到配置里。
-         * 下面那条 [观测] 把这条边界写进日志，免得下次有人又按"空格不敏感"来测。 */
+         * 下面那条断言把这条边界钉住，免得下次有人又按"空格不敏感"来改。 */
         Check("自定义按键：CTRL+C 与 ctrl+c 存成同一个值（大小写不敏感）",
             CustomKeyRunner.TryNormalize("CTRL+C", out string c2, out _) && c2 == c1, $"{c2} vs {c1}");
-        Log.AppendLine(
-            $"[观测] 带空格的 \"CTRL + C\" 归一化结果 = \"{CustomKeyRunner.Canonical("CTRL + C")}\""
-            + "（空格是段分隔符，录制器不产出这种写法，故不支持）");
+        /* v1.9.31（TD-07）：这里原先只有一条 [观测]，把 "CTRL + C" 的归一化结果写进日志就算了。
+         * 观测不是护栏 —— 谁哪天把空格改成"可有可无的装饰"，这条日志照样打，没人会去看。
+         * 改成断言：带空格的加号写法**必须失败**，且失败的那一段就是 "+"。
+         * 它同时也是 CustomKeyRunner.TryNormalize 注释里那句"键内不许有空格"的执行版本：
+         * 要改行为，就会先撞到这条断言，逼着同时改注释和"多段序列"的边界测试。 */
+        Check("自定义按键：带空格的 CTRL + C 必须失败（空格是段分隔符，不是装饰）",
+            !CustomKeyRunner.TryNormalize("CTRL + C", out _, out string badPartSpace) && badPartSpace == "+",
+            $"badPart={badPartSpace}");
         Check("自定义按键：左右修饰键归并成 ctrl（lctrl+c == ctrl+c）",
             CustomKeyRunner.TryNormalize("lctrl+c", out string c3, out _) && c3 == c1, $"{c3} vs {c1}");
         Check("自定义按键：多段序列（ctrl+v enter）按空格分段",

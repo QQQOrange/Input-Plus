@@ -17,7 +17,7 @@ namespace InputPlus.UI;
 /// 应用装配中心：把核心引擎、动作目录、托盘、各个窗口串起来。
 /// 界面层只通过这里访问功能，方便日后扩展或替换 UI。
 /// </summary>
-public sealed partial class AppHost : IDisposable
+public sealed partial class AppHost : IDisposable, IMacrosHost
 {
     private readonly Dispatcher _dispatcher;
     private readonly ActionQueue _queue = new();

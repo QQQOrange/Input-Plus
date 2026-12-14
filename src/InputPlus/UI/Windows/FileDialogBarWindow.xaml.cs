@@ -129,7 +129,12 @@ public partial class FileDialogBarWindow : Window
 
         OverlayList.ItemsSource = _overlayRows;
         OverlayList.PreviewKeyDown += OnOverlayKeyDown;
-        QueryBox.TextChanged += (_, _) => ScheduleQuery();
+        /* 键入 → 重查的接线在 XAML 上（QueryField 的 SearchChanged="OnQueryTextChanged"），
+         * 和其它 11 处 SearchField 宿主同一种写法；这里只补 Tab 序列。
+         * SearchField 自己是 Focusable=False 的外壳，真正的 Tab 停靠点是里面那个
+         * TextBox，它的 TabIndex 默认是 int.MaxValue —— 不显式给 0 的话
+         * 「输入框 → 收藏 → 历史 → 更多」的循环顺序会从输入框开头变成结尾。 */
+        QueryField.InputBox.TabIndex = 0;
         PreviewKeyDown += OnPreviewKeyDown;
         ResultList.PreviewMouseLeftButtonUp += OnListClick;
         /* 自动显示模式下浮层带 WS_EX_NOACTIVATE（不抢对话框的输入）。
@@ -278,9 +283,9 @@ public partial class FileDialogBarWindow : Window
         try
         {
             if (activate) Activate();
-            QueryBox.Focus();
-            Keyboard.Focus(QueryBox);
-            FocusManager.SetFocusedElement(this, QueryBox);
+            QueryField.InputBox.Focus();
+            Keyboard.Focus(QueryField.InputBox);
+            FocusManager.SetFocusedElement(this, QueryField.InputBox);
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "把焦点摆到输入框"); }
 
@@ -288,10 +293,10 @@ public partial class FileDialogBarWindow : Window
         {
             try
             {
-                if (!IsVisible || QueryBox == null) return;
-                if (ReferenceEquals(Keyboard.FocusedElement, QueryBox)) return;
-                QueryBox.Focus();
-                Keyboard.Focus(QueryBox);
+                if (!IsVisible) return;
+                if (ReferenceEquals(Keyboard.FocusedElement, QueryField.InputBox)) return;
+                QueryField.InputBox.Focus();
+                Keyboard.Focus(QueryField.InputBox);
             }
             catch (Exception ex) { CoreLog.Swallow(ex, "补一次输入框焦点"); }
         }), DispatcherPriority.Input);
@@ -1020,7 +1025,7 @@ public partial class FileDialogBarWindow : Window
         if (hwnd != 0) DialogNative.SetWindowLongPtr(hwnd, DialogNative.GWLP_HWNDPARENT, 0);
         _dialog = 0;
         _lastQuery = "";
-        QueryBox.Text = "";
+        QueryField.SearchText = "";
     }
 
     /// <summary>
@@ -1465,8 +1470,8 @@ public partial class FileDialogBarWindow : Window
         Footer.Visibility = hasRows ? Visibility.Visible : Visibility.Collapsed;
         if (focusInput)
         {
-            QueryBox.Focus();
-            Keyboard.Focus(QueryBox);
+            QueryField.InputBox.Focus();
+            Keyboard.Focus(QueryField.InputBox);
         }
         GeometryChanged();
     }
@@ -1609,24 +1614,34 @@ public partial class FileDialogBarWindow : Window
     }
 
     /// <summary>输入框里现在是啥（服务层判断"要不要拿旧词重查"用）。</summary>
-    public string QueryText => QueryBox.Text.Trim();
+    public string QueryText => QueryField.SearchText.Trim();
 
     /// <summary>外部（服务层）预填查询串，不触发一次无意义的重查。</summary>
     public void SetQuery(string? text)
     {
-        QueryBox.Text = text ?? "";
-        QueryBox.CaretIndex = QueryBox.Text.Length;
-        _lastQuery = QueryBox.Text.Trim();
+        /* 走 SearchText 而不是 InputBox.Text：SearchText 是双向绑定的那一份，
+         * 直接写内部 TextBox 会绕开依赖属性，外部读 QueryText 时读到旧值。 */
+        QueryField.SearchText = text ?? "";
+        QueryField.InputBox.CaretIndex = QueryField.SearchText.Length;
+        _lastQuery = QueryField.SearchText.Trim();
     }
 
     /// <summary>打开收藏/历史前清空输入框（规格要求），但不要把结果列表顶出来。</summary>
     internal void ClearQueryForOverlay()
     {
-        if (QueryBox.Text.Length > 0) QueryBox.Text = "";
+        if (QueryField.SearchText.Length > 0) QueryField.SearchText = "";
         _lastQuery = "";
     }
 
     // ---------------- 输入 ----------------
+
+    /// <summary>
+    /// 搜索框里的字变了（SearchField.SearchChanged）。
+    ///
+    /// 只排一次去抖查询，不做别的：这个浮层的"打字 → 结果"路径里，
+    /// 真正的判据是 <see cref="FlushQuery"/> 里那次"文字有没有变"的比对。
+    /// </summary>
+    private void OnQueryTextChanged(object sender, RoutedEventArgs e) => ScheduleQuery();
 
     private void ScheduleQuery()
     {
@@ -1638,7 +1653,7 @@ public partial class FileDialogBarWindow : Window
     private void FlushQuery()
     {
         _queryTimer.Stop();
-        string text = QueryBox.Text.Trim();
+        string text = QueryField.SearchText.Trim();
         if (text == _lastQuery) return;
         _lastQuery = text;
         QueryChanged?.Invoke(text, Scope);
@@ -1739,7 +1754,7 @@ public partial class FileDialogBarWindow : Window
                     Scope = DialogSearchQuery.NextScope(Scope);
                     ScopeText.Text = DialogSearchQuery.ScopeLabel(Scope);
                     _lastQuery = "";              // 范围变了必须重查
-                    QueryChanged?.Invoke(QueryBox.Text.Trim(), Scope);
+                    QueryChanged?.Invoke(QueryField.SearchText.Trim(), Scope);
                 }
                 else
                 {
@@ -1761,7 +1776,7 @@ public partial class FileDialogBarWindow : Window
     {
         if (ResultList.SelectedItem is BarRow row) { RevealRequested?.Invoke(row.Item); return; }
 
-        string typed = QueryBox.Text.Trim();
+        string typed = QueryField.SearchText.Trim();
         if (typed.Length == 0) return;
         try
         {
@@ -1781,7 +1796,7 @@ public partial class FileDialogBarWindow : Window
         }
 
         /* 没结果时允许直接回车一个存在的路径：用户经常把整条路径粘进来。 */
-        string typed = QueryBox.Text.Trim();
+        string typed = QueryField.SearchText.Trim();
         if (typed.Length == 0) return;
         try
         {
@@ -1818,9 +1833,9 @@ public partial class FileDialogBarWindow : Window
         redirect.Char += c => Dispatcher.BeginInvoke(new Action(() => AppendText(c.ToString())));
         redirect.Backspace += () => Dispatcher.BeginInvoke(new Action(() =>
         {
-            if (QueryBox.Text.Length == 0) return;
-            QueryBox.Text = QueryBox.Text[..^1];
-            QueryBox.CaretIndex = QueryBox.Text.Length;
+            if (QueryField.SearchText.Length == 0) return;
+            QueryField.SearchText = QueryField.SearchText[..^1];
+            QueryField.InputBox.CaretIndex = QueryField.SearchText.Length;
         }));
         redirect.Enter += () => Dispatcher.BeginInvoke(new Action(CommitCurrent));
         redirect.Escape += () => Dispatcher.BeginInvoke(new Action(() =>
@@ -1841,8 +1856,8 @@ public partial class FileDialogBarWindow : Window
 
     private void AppendText(string text)
     {
-        QueryBox.Text += text;
-        QueryBox.CaretIndex = QueryBox.Text.Length;
+        QueryField.SearchText += text;
+        QueryField.InputBox.CaretIndex = QueryField.SearchText.Length;
     }
 
     private void DisposeRedirect()
@@ -1862,7 +1877,7 @@ public partial class FileDialogBarWindow : Window
      *   · 焦点还在我们这 → 什么都不做；
      *   · 被顶回去 → 前两拍再抢一次（可能只是没赶上它的初始化）；
      *   · 还不行 → 改用第四级键盘直通（钩子 return 1 吞掉原按键，字不会漏进文件名框）。
-     * 用户一开始打字（QueryBox 有字）就立刻停手：那说明焦点本来就是对的。 */
+     * 用户一开始打字（QueryField 有字）就立刻停手：那说明焦点本来就是对的。 */
     private DispatcherTimer? _focusGuard;
     private int _focusGuardTicks;
 
@@ -1898,7 +1913,7 @@ public partial class FileDialogBarWindow : Window
         try
         {
             if (!IsVisible || !_keyboardTaken) { StopFocusGuard(); return; }
-            if (QueryBox.Text.Length > 0) { StopFocusGuard(); return; }
+            if (QueryField.SearchText.Length > 0) { StopFocusGuard(); return; }
             if (++_focusGuardTicks > 8) { StopFocusGuard(); return; }
 
             nint hwnd = new WindowInteropHelper(this).Handle;

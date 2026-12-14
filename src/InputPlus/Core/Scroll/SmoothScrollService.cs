@@ -70,12 +70,33 @@ public sealed class SmoothScrollService : IDisposable
     /// 120/144/165Hz → 8/7/6ms。以前统一 16ms，在 144Hz 屏上一段 360ms 的动画
     /// 只能切 22 帧，肉眼是"台阶"而不是"滑动" —— 这才是高刷屏上"不够丝滑"的真原因。
     /// 下限 6ms：再快就既超出刷新率、又把每帧位移压到经典控件的整数除法会丢的量级。
+    ///
+    /// ★ 2026-12-15：数值与 clamp 规则搬进 <see cref="FrameClock.IntervalForHz"/>
+    /// （纯函数，自检逐格钉住），这里只留别名，免得两处各写一套 clamp 又慢慢跑偏。
+    /// 真正的"丝滑"还差一层：**节拍相位**。帧间隔对了只保证"每帧一样长"，
+    /// 不保证"每帧落在 vblank 之后" —— 见 <see cref="AlignFramePhase"/>。
     /// </summary>
-    private const int FrameIntervalMs = 16;      // 上限（60Hz）
-    private const int FrameIntervalMinMs = 6;    // 下限（≈165Hz）
+    private const int FrameIntervalMs = FrameClock.MaxIntervalMs;      // 上限（60Hz）
+    private const int FrameIntervalMinMs = FrameClock.MinIntervalMs;   // 下限（≈165Hz）
 
     private int _frameInterval = FrameIntervalMs;
     private long _frameIntervalProbedAt;
+
+    /// <summary>
+    /// 观测到的一次 vblank 时刻（毫秒，`ScrollClock` 基准）。只用来算相位（模帧间隔的余数），
+    /// 绝对值本身没有意义。
+    /// </summary>
+    private long _vblankPhase;
+
+    /// <summary>上次观测相位的时刻。0 = 还没观测过。带 TTL：换显示器/改刷新率之后要重测。</summary>
+    private long _vblankPhaseAt;
+
+    /// <summary>相位观测成功过（合成器在）。false = 自由跑，别再去撞 DwmFlush。</summary>
+    private bool _vblankPhaseValid;
+
+    /// <summary>这一段动画已经试过相位对齐了（成功失败都算，一段只试一次）。</summary>
+    private bool _phaseAligned;
+
 
     // ---- 正在跑的动画（全部在 _gate 里改）----
     private readonly List<ScrollPulse> _pulses = new();
@@ -148,7 +169,7 @@ public sealed class SmoothScrollService : IDisposable
     private const int EchoDeadlineMs = 150;
 
     /// <summary>判死之后放行几格再重新试探。3 格 ≈ 一次连滚的长度，够短不难受。</summary>
-    private const int EchoCoolOffNotches = 3;
+    private const int EchoCoolOffNotches = WheelGate.EchoCoolOffNotches;
 
     /* ── 目标窗口解析（按 HWND 缓存，照上游 FUN_140069ba0） ──────────
      * 上游不是查前台窗口，而是 `GetCursorPos + WindowFromPoint`：Win10 起默认
@@ -291,51 +312,72 @@ public sealed class SmoothScrollService : IDisposable
             return false;
         }
 
-        if (injected) { Interlocked.Increment(ref _rejectedInjected); return Pass("自己注入的，放行"); }
-        if (delta == 0) return false;
+        /* ── 第 0 段：连设置都不用读的两条闸 ──────────────────────────
+         *
+         * 判定本身搬进了 WheelGate（纯函数，15 条分支逐条可断言），
+         * 这里只负责**把观测值喂进去**和**处理两条带副作用的分支**。
+         *
+         * 以前这一段是 150 行里散着的 `if (...) { Interlocked.Increment(...); return Pass(...); }`，
+         * 顺序只写在注释里 —— 注释里那句"回声冷却必须放在绑定判定之前"只要被一次
+         * 无关重排打乱，代码照样编译照样跑，只是变成"吞了不滚"（比不平滑严重得多）。
+         * 现在顺序是函数的**分行**，自检按"更低优先级的闸全开、只看一票否决"的表逐条钉住。
+         *
+         * ★ 为什么「注入的滚轮」必须走在 `_settings()` 之前：自回响每帧一次，
+         *   60/144/165Hz 就是每秒几十到一百多次。读设置在正常情况下只是一次字段取值，
+         *   但它是**可配置的**（多用户/漫游配置下可能变贵），不该被自回响高频踩。
+         *   `WheelGate.EvaluatePre` 与 `EvaluateCheap` 分成两段，就是为了让这个前提
+         *   由函数签名表达出来，而不是靠这里的一行注释维持。 */
+        var pre = WheelGate.EvaluatePre(new WheelInput
+        {
+            Delta = delta,
+            Injected = injected,
+            Horizontal = horizontal,
+        });
+        if (pre.Kind == WheelVerdictKind.Pass)
+        {
+            BumpReject(pre.Branch);
+            return Pass(pre.Reason);
+        }
 
         AppSettings settings;
         try { settings = _settings(); } catch { return Pass("读设置失败"); }
-        if (Suspended) return Pass("全局暂停");
 
         var o = settings.Scroll ?? new ScrollOptions();
-        if (!o.Enabled) { Interlocked.Increment(ref _rejectedDisabled); return Pass("平滑滚动关着"); }
 
-        /* 注入被挡住时**绝不能吞**这一格。
-         *
-         * 前台是更高完整性窗口（管理员程序 / UAC 界面）时 `SendInput` 直接返回 0，
-         * 而 `InputSender` 会进入熔断（15s 起、逐次加长到 300s）。以前这里不看那个状态，
-         * 照样 `return true` 把物理滚轮吃掉、却一个像素都注不进去 ——
-         * 用户看到的是"滚轮完全不动"，而界面上开关还是"已开启"。
-         * 宁可这一格不平滑，也要让它按原样滚。 */
-        if (InputSender.InjectionBlocked) { Interlocked.Increment(ref _rejectedBlocked); return Pass("注入熔断中"); }
-
-        /* 试运行 / 启动静默期：Send 会"假装成功"但一个事件都不发。
-         * 这时候吞掉就是纯丢格 —— 滚轮不动，而且没有任何一处记账。 */
-        if (InputSender.SendingMuted) { Interlocked.Increment(ref _rejectedBlocked); return Pass("启动静默期"); }
-
-        /* 回声判死之后的冷却：按**格数**放行，不按秒（见字段区注释）。 */
-        if (Volatile.Read(ref _passNotches) > 0)
+        var cheap = WheelGate.EvaluateCheap(new WheelInput
         {
-            int left = Interlocked.Decrement(ref _passNotches);
-            if (left < 0) Interlocked.Exchange(ref _passNotches, 0);
-            Interlocked.Increment(ref _rejectedBlocked);
-            return Pass("回声冷却中");
-        }
+            Delta = delta,
+            Horizontal = horizontal,
+            Suspended = Suspended,
+            Enabled = o.Enabled,
+            InjectionBlocked = InputSender.InjectionBlocked,
+            SendingMuted = InputSender.SendingMuted,
+            NotchesLeft = Volatile.Read(ref _passNotches),
+            EchoDead = EchoLooksDead(),
+            BindingHeld = WheelBindingHeld,
+        });
 
-        /* 上一格吞下去之后一直没看到注入回响 → 这一格不吞，并冷却几格。
-         * 放在所有"要不要接管"的判断之前：吞了不滚比不平滑严重得多。 */
-        if (EchoLooksDead())
+        if (cheap.Kind == WheelVerdictKind.Pass)
         {
-            Interlocked.Exchange(ref _passNotches, EchoCoolOffNotches);
-            Interlocked.Increment(ref _rejectedBlocked);
-            return Pass("上一格没回响");
-        }
+            /* 这两条分支改的是**冷却状态机**，不是判定：
+             * · 冷却中 → 消耗一格（并夹到 0，避免连滚之后留下负数）；
+             * · 刚判死 → 给冷却装填格数。
+             * 副作用必须在这里生效且有先后顺序 —— 放行之后，下一格还要看到新状态。 */
+            switch (cheap.Branch)
+            {
+                case WheelBranch.EchoCooldown:
+                {
+                    int leftNotches = Interlocked.Decrement(ref _passNotches);
+                    if (leftNotches < 0) Interlocked.Exchange(ref _passNotches, 0);
+                    break;
+                }
+                case WheelBranch.EchoDead:
+                    Interlocked.Exchange(ref _passNotches, EchoCoolOffNotches);
+                    break;
+            }
 
-        if (WheelBindingHeld is { } bound && bound(delta > 0 ? 1 : -1))
-        {
-            Interlocked.Increment(ref _rejectedBinding);
-            return Pass("触发键绑定占着");
+            BumpReject(cheap.Branch);
+            return Pass(cheap.Reason);
         }
 
         /* 目标窗口取**指针下**那个（上游 GetCursorPos + WindowFromPoint）。
@@ -352,56 +394,47 @@ public sealed class SmoothScrollService : IDisposable
          * 为什么不在这里 fail-open 放行：那样"换窗口后的第一格永远不平滑"，
          * 而经典控件那道闸（类名，不跨进程）本来就已经在回调里挡着了。 */
 
-        /* ① 上游那条硬闸：`%System32%` 下的程序一律**不排队、不吞、直接放行**
-         *    （伪代码 FUN_14005bc60 里整段排队代码都在 `if 路径.find(":\\Windows\\System32\\") == npos`
-         *    的内层）。记事本、控制台这些全是经典控件，注入 <120 单位会被整数除法丢掉 ——
-         *    用户看到的就是"滚轮彻底不动"。 */
-        if (IsSystemProgram(app)) { Interlocked.Increment(ref _rejectedRule); return Pass("System32 程序：" + app); }
-
-        /* ② 经典控件的判据（上游用 System32 排除间接覆盖；第三方程序里的
-         *    EDIT/ListBox 同样吃 `delta/120` 的整数除法，一并放行）。 */
-        if (IsClassicScrollControl(_targetClass)) { Interlocked.Increment(ref _rejectedRule); return Pass("经典控件：" + _targetClass); }
-
         var rule = FindRuleCached(settings.ScrollApps, app);
-        if (rule is { Enabled: false })
+
+        /* ── 后半段：解析出目标窗口之后才能做的闸 ────────────────────
+         * 顺序：System32 → 经典控件 → 程序例外禁用 → Ctrl/Alt → 触摸板 →
+         *        Shift 转横向 → 横向关着。见 WheelGate.EvaluateTarget。 */
+        var target = WheelGate.EvaluateTarget(new WheelInput
         {
-            Interlocked.Increment(ref _rejectedRule);
-            /* 带上命中的规则本身：用户报"禁了还在平滑"时，日志要能直接看出
+            Delta = delta,
+            Horizontal = horizontal,
+            AppIsSystem = IsSystemProgram(app),
+            ClassIsClassic = IsClassicScrollControl(_targetClass),
+            RuleDisabled = rule is { Enabled: false },
+            CtrlOrAltDown = IsDown(VK.Control) || IsDown(VK.Menu),
+            /* 只在竖向时问 Shift：横向滚轮根本不用它，而这是一次系统调用。 */
+            ShiftDown = !horizontal && IsDown(VK.Shift),
+            IgnoreTouchpad = o.IgnoreTouchpad,
+            HorizontalEnabled = o.Horizontal,
+            HorizontalShift = o.HorizontalShift,
+        });
+
+        if (target.Kind == WheelVerdictKind.Pass)
+        {
+            BumpReject(target.Branch);
+            /* 命中的规则本身要带上：用户报"禁了还在平滑"时，日志得能直接看出
              * 命中的是哪一条、目标程序是哪个 —— 否则只能靠猜（见 RuleMatches）。 */
-            return Pass("程序例外禁用：" + app + "（规则 " + rule.AppPath + "）");
-        }
-
-        /* ③ Ctrl / Alt + 滚轮 = 缩放/切层，上游直接放行。
-         *    我们以前没有这条，浏览器里 Ctrl+滚轮 被接走后重新注入，缩放变得一顿一顿。 */
-        if (!horizontal && (IsDown(VK.Control) || IsDown(VK.Menu)))
-        {
-            Interlocked.Increment(ref _rejectedBinding);
-            return Pass("Ctrl/Alt 按住");
-        }
-
-        if (!horizontal)
-        {
-            /* 触摸板闸：照上游的**单格**口径，不再用 <120 一把抓 ——
-             *   · |delta| < 50(0x32) → 放行（真正的触摸板细碎报点）；
-             *   · 只认"一格 120 / 100 的整数倍"，60、30 这种半格 delta 也放行。
-             * 上一版写的是 `< 120`（注释还写着 40），于是 100/60 一格的鼠标
-             * （远程桌面、虚拟机、部分驱动）整只被当触摸板放走 —— 平滑直接"没效果"。 */
-            if (o.IgnoreTouchpad && !LooksLikeNotchDelta(delta))
+            string why = target.Branch switch
             {
-                Interlocked.Increment(ref _rejectedTouchpad);
-                return Pass($"delta={delta} 不像滚一格");
-            }
-
-            /* Shift+滚轮 = 横向。Windows 的惯例是"上滚 = 往左"，
-             * 所以换算成横向时要取反，否则方向感是反的。 */
-            if (o.HorizontalShift && o.Horizontal && IsDown(VK.Shift))
-            {
-                horizontal = true;
-                delta = -delta;
-            }
+                WheelBranch.SystemProgram => target.Reason + "：" + app,
+                WheelBranch.ClassicControl => target.Reason + "：" + _targetClass,
+                WheelBranch.RuleDisabled => rule == null
+                    ? target.Reason
+                    : target.Reason + "：" + app + "（规则 " + rule.AppPath + "）",
+                _ => target.Reason,
+            };
+            return Pass(why);
         }
 
-        if (horizontal && !o.Horizontal) return Pass("横向滚轮关着");
+        /* Shift+滚轮 = 横向。Windows 的惯例是"上滚 = 往左"，
+         * 所以换算成横向时 delta 已经取反（见 EvaluateTarget）。 */
+        if (target.FlipHorizontal) horizontal = true;
+        delta = target.Delta;
 
         double step = rule?.StepSize ?? o.StepSize;
         double duration = rule?.AnimationTime ?? o.AnimationTime;
@@ -449,6 +482,27 @@ public sealed class SmoothScrollService : IDisposable
 
         NoteSwallow();
         return true;
+    }
+
+    /// <summary>
+    /// 按"哪条分支"记诊断计数。归属真值在 <see cref="WheelGate.BucketOf"/>（纯函数、可断言）——
+    /// 这里只是把桶名翻成一个 <c>Interlocked.Increment</c>。
+    ///
+    /// 为什么值得单独一个方法：以前 15 条分支各自写 `Interlocked.Increment(ref _rejectedXxx)`，
+    /// 于是"哪两条共用同一个桶"完全看不出来（`InjectionBlocked` 与 `SendingMuted` 是同一个桶，
+    /// `ZeroDelta` 根本不记账）。把归属提成纯函数之后，这两种情况变成了断言。
+    /// </summary>
+    private void BumpReject(WheelBranch branch)
+    {
+        switch (WheelGate.BucketOf(branch))
+        {
+            case WheelCounter.Injected: Interlocked.Increment(ref _rejectedInjected); break;
+            case WheelCounter.Disabled: Interlocked.Increment(ref _rejectedDisabled); break;
+            case WheelCounter.Blocked: Interlocked.Increment(ref _rejectedBlocked); break;
+            case WheelCounter.Binding: Interlocked.Increment(ref _rejectedBinding); break;
+            case WheelCounter.Rule: Interlocked.Increment(ref _rejectedRule); break;
+            case WheelCounter.Touchpad: Interlocked.Increment(ref _rejectedTouchpad); break;
+        }
     }
 
     /// <summary>
@@ -721,13 +775,7 @@ public sealed class SmoothScrollService : IDisposable
     /// 差别：上游要求"最近三次都是 120/100 倍数"才动，我们**单格**就判 ——
     /// 否则每一段连滚的头三格都会漏给系统，手感更差（这是有意偏离，写在注释里）。
     /// </summary>
-    internal static bool LooksLikeNotchDelta(int delta)
-    {
-        int d = Math.Abs(delta);
-        if (d < 50) return false;                 // 上游 0x32
-        if (d % 120 == 0) return true;            // 一格 120，或一次合并来的 240/360
-        return d % 100 == 0;                      // 100 的整数倍（部分驱动）
-    }
+    internal static bool LooksLikeNotchDelta(int delta) => WheelGate.LooksLikeNotchDelta(delta);
 
     private void ApplySettingsCore()
     {
@@ -821,6 +869,9 @@ public sealed class SmoothScrollService : IDisposable
 
         _frameInterval = FrameIntervalNow();
         _nextFrameTick = now + _frameInterval;
+        /* 每一段动画重新给相位一次机会（换过显示器、刚从远程桌面回来都要重测）。
+         * 这里**不**观测：本方法在钩子线程上跑，DwmFlush 最坏要等一整帧 —— 见 Tick。 */
+        _phaseAligned = false;
         ScrollClock.RaiseResolution();
 
         /* 常驻一个定时器，只 `Change` 不重建（2026-12-03）。
@@ -848,6 +899,10 @@ public sealed class SmoothScrollService : IDisposable
     /// 一次 GDI 调用，放在钩子回调外面（`StartTimerLocked` 由 `Enqueue` 调，仍在钩子线程上，
     /// 所以结果缓存起来，只在第一次或分辨率/主屏变化后才再问一次）。
     /// 拿不到（返回 0/1 = "未知"或"默认"）就按 60Hz。
+    ///
+    /// ★ 2026-12-15：归一与 clamp 搬进 <see cref="FrameClock.IntervalForHz"/>（纯函数），
+    /// 这里只负责"多久问一次 GDI"。以前这段 clamp 写在这里，自检只能整段跳过 GDI 才测得到，
+    /// 于是"0 和 1 是哨兵值"这条关键判据一直没被断言过。
     /// </summary>
     private int FrameIntervalNow()
     {
@@ -870,11 +925,39 @@ public sealed class SmoothScrollService : IDisposable
         }
         catch { }
 
-        if (refresh < 20) refresh = 60;            // 0/1 = 未知/默认
-        if (refresh > 360) refresh = 60;           // 驱动乱报
-        int ms = (int)Math.Round(1000.0 / refresh);
-        _frameInterval = Math.Clamp(ms, FrameIntervalMinMs, FrameIntervalMs);
+        _frameInterval = FrameClock.IntervalForHz(refresh);
         return _frameInterval;
+    }
+
+    /// <summary>
+    /// 把下一帧对齐到 vblank 相位；拿不到合成器就原样返回自由跑的节拍。
+    ///
+    /// 只在**每段动画的第一个 Tick** 上试一次（<see cref="_phaseAligned"/>）。
+    /// 为什么不在起手时试：`StartTimerLocked` 在钩子线程上，`DwmFlush` 最坏要等一整帧
+    /// （16ms），把钩子回调拖住 16ms 是不该付的代价 —— 起手对齐的意义本来就不大，
+    /// 用户感知到的“丝滑”取决于**后面几十帧**相位是否稳定，那几十帧全在这里对齐。
+    ///
+    /// 代价说明：本方法在 `Tick` 的 `_gate` 里被调用，最坏会让并发的 `OnWheel`
+    /// 多等一帧。一段动画只发生一次，且 `OnWheel` 只是把脉冲入队、没有实时性要求。
+    /// </summary>
+    private long AlignFramePhase(long now)
+    {
+        long stamp = now == 0 ? 1 : now;
+
+        bool stale = _vblankPhaseAt == 0 || now - _vblankPhaseAt >= 10_000;
+        if (stale)
+        {
+            _vblankPhaseAt = stamp;
+            _vblankPhaseValid = FrameClock.TryMeasureVblank(out long phase,
+                static () => ScrollClock.NowMs);
+            if (_vblankPhaseValid) _vblankPhase = phase;
+        }
+
+        /* 没合成器（远程桌面、DWM 被关、dwmapi 缺失）：照旧自由跑。
+         * 相位错了顶多"慢半拍"，而没有相位就停掉平滑滚动才是真的坏。 */
+        return _vblankPhaseValid
+            ? FrameClock.AlignTick(stamp, _frameInterval, _vblankPhase)
+            : now + _frameInterval;
     }
 
     private void Tick()
@@ -904,10 +987,20 @@ public sealed class SmoothScrollService : IDisposable
                 /* 节拍自校正：下一帧排在上一个目标时刻 + 帧间隔，而不是"从现在起 N ms"。
                  * 后者会把每次回调的延迟一路累加（定时器只会晚不会早），
                  * 表现是整体越来越慢、帧间距忽长忽短 —— 这正是"看着在动但就是不丝滑"。
-                 * 落后超过一整帧就别补了（连发只会让画面更抖），重新对齐。 */
+                 * 落后超过一整帧就别补了（连发只会让画面更抖），重新对齐。
+                 * 判据本身搬进 FrameClock.CatchUpTarget（纯函数，自检逐格钉住）。 */
                 long now = ScrollClock.NowMs;
-                _nextFrameTick += _frameInterval;
-                if (_nextFrameTick <= now) _nextFrameTick = now + _frameInterval;
+                _nextFrameTick = FrameClock.CatchUpTarget(_nextFrameTick, now, _frameInterval);
+
+                /* 每段动画的第一个 Tick 试一次 vblank 相位对齐（见 AlignFramePhase 的说明）。
+                 * 放在自校正**之后**：对齐只改"目标时刻"，不改"这一步该走多少像素"。 */
+                if (!_phaseAligned)
+                {
+                    _phaseAligned = true;
+                    _nextFrameTick = AlignFramePhase(now);
+                    now = ScrollClock.NowMs;
+                }
+
                 int delay = (int)Math.Max(1, _nextFrameTick - now);
                 _timer?.Change(delay, Timeout.Infinite);
             }

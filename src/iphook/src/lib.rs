@@ -243,6 +243,15 @@ static SWALLOWED_COUNT: AtomicU64 = AtomicU64::new(0);
 /// 所以这份账必须在钩子自己手里。抬起时查一次、顺手销账。
 static SWALLOWED_DOWN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
+/// 抬起侧**补吞**的累计颗数（口径：粘性账本 `SWALLOWED_DOWN` 命中）。
+///
+/// 为什么要跟 `SWALLOWED_COUNT` 分开记：总数只能说明"一共吞了多少颗"，按下侧吞的
+/// 和抬起侧补吞的混在一个格子里。现场一旦对不上（最典型的是某颗按下被系统丢了、
+/// 抬起却在），总数既可能是漏吞也可能是多吞，方向都判不出来。
+/// 分开之后 `SWALLOWED_COUNT - SWALLOWED_UP` 就是按下侧吞了多少，
+/// 两边一对比就能定位是记账丢了按下，还是抬起多补了一颗。
+static SWALLOWED_UP: AtomicU64 = AtomicU64::new(0);
+
 #[inline]
 fn mark_swallowed_down(vk: u32) {
     if vk < 256 {
@@ -282,7 +291,15 @@ fn finalize_swallow(vk: u32, down: bool, level: i32, by_table: bool) -> bool {
         }
         by_table
     } else {
-        take_swallowed_down(vk)
+        /* 抬起侧的账只认**粘性账本**：`by_table` 为真的抬起是"表命中"，
+         * 那是按下侧的判据被误用到抬起上（见上面 1.7.72 那段），
+         * 把它计进 SWALLOWED_UP 等于把按下侧的账算到补吞头上，差值就失去意义了。
+         * 这里的口径必须与 `iphook_swallowed_up_count` 的注释一致。 */
+        let sticky = take_swallowed_down(vk);
+        if sticky {
+            SWALLOWED_UP.fetch_add(1, Ordering::Relaxed);
+        }
+        sticky
     }
 }
 
@@ -385,6 +402,28 @@ static PHYS_MODS: AtomicU32 = AtomicU32::new(0);
 static LAST_ACTIVITY_NS: AtomicU64 = AtomicU64::new(0);
 static AUTO_RELEASED: AtomicU64 = AtomicU64::new(0);
 static REARMS: AtomicU64 = AtomicU64::new(0);
+
+/* ── 重装的同步回执（照 AutoHotkey hook.cpp:3952-3966）────────────────
+ *
+ * 为什么需要：`PostThreadMessage` 返回成功只说明消息**进了队列**，重装本身要等
+ * 钩子线程被调度到、`GetMessage` 取出这条消息之后才发生。C# 侧拿到"投递成功"
+ * 立刻去轮询 `iphook_hook_installed()`，读到的是重装**之前**的旧句柄 ——
+ * "刚重装完"和"还没开始重装"在外部看起来一模一样，这是纯粹的时间窗口竞态。
+ *
+ * AHK 的 HookSetState 是同步等回执的：钩子线程干完活往主线程投
+ * `AHK_CHANGE_HOOK_STATE`，`wParam` 带成功/失败，调用方 `PeekMessage` 循环
+ * 等到这条消息才返回。这里用一对序号做同一件事：请求方先给 `REARM_REQ` 取号，
+ * 钩子线程做完把该号写进 `REARM_DONE`，请求方等到自己那个号被覆盖为止。
+ *
+ * 失败次数单独累计，而不是从 DONE 里编码出来：DONE 是"做到哪儿"的水位，
+ * 混进结果码会让"有没有做完"和"做成了没有"两件事互相干扰。
+ */
+/// 重装请求序号（每次请求 +1）。
+static REARM_REQ: AtomicU32 = AtomicU32::new(0);
+/// 已完成的重装序号（回执水位，追上 REARM_REQ 即表示本次请求已处理完）。
+static REARM_DONE: AtomicU32 = AtomicU32::new(0);
+/// 重装失败累计次数（`install_hook` 返回 None）。
+static REARM_FAILS: AtomicU64 = AtomicU64::new(0);
 /// 诊断用：被"人为摘钩"的次数（CLP_HOOK_STRIP_AFTER 触发）。
 static STRIPPED: AtomicU64 = AtomicU64::new(0);
 
@@ -766,7 +805,8 @@ fn hook_thread_body() {
                         continue;
                     }
 
-                    if msg.message == WM_APP_REARM {                        /* 原地重装，必须在这条线程上做：换线程装出来的钩子
+                    if msg.message == WM_APP_REARM {
+                        /* 原地重装，必须在这条线程上做：换线程装出来的钩子
                          * 没有消息泵，等于装了个收不到事件的空壳。
                          *
                          * 为什么要重装：钩子被系统静默摘掉之后句柄仍然非零，
@@ -790,12 +830,31 @@ fn hook_thread_body() {
                                 }
                             }
                         }
-                        if let Some(h2) = install_hook() {
-                            HOOK_HANDLE.store(h2.0 as u64, Ordering::Relaxed);
-                            REARMS.fetch_add(1, Ordering::Relaxed);
-                        }
                         /* 装不回来就保持句柄 0：C# 的 iphook_hook_installed() 会看到 0，
                          * 走"原生不可用"的分支。 */
+                        let installed = match install_hook() {
+                            Some(h2) => {
+                                HOOK_HANDLE.store(h2.0 as u64, Ordering::Relaxed);
+                                REARMS.fetch_add(1, Ordering::Relaxed);
+                                true
+                            }
+                            None => false,
+                        };
+                        if !installed {
+                            REARM_FAILS.fetch_add(1, Ordering::Relaxed);
+                        }
+
+                        /* 回执：不管成没成，收尾时都要把"已处理的请求序号"推到当前请求号。
+                         * 少写这一笔，`iphook_rearm_sync` 的等待方就会一直空转到超时 ——
+                         * 失败也必须回执，否则"失败"和"没开始"在外部还是分不开。
+                         *
+                         * 注意这是**水位**而不是逐条确认：一次重装顺带把已经排进来的
+                         * 后续请求号一并标成"处理过"。这是刻意的 —— 同一时刻只可能
+                         * 有一条线程在处理消息，后取号的那些请求本来就会在紧接着的
+                         * 下一轮循环里被处理，逐条精确对应没有额外价值，
+                         * 而 DONE 只要单调不减，"等到 >= 自己那个号"就是安全判据。 */
+                        let done = REARM_REQ.load(Ordering::SeqCst);
+                        REARM_DONE.store(done, Ordering::SeqCst);
                         continue;
                     }
                 }
@@ -851,6 +910,14 @@ fn reset_stats() {
     DROPPED.store(0, Ordering::Relaxed);
     REARMS.store(0, Ordering::Relaxed);
     SWALLOWED_COUNT.store(0, Ordering::Relaxed);
+    /* 抬起侧补吞的账跟着总数一起归零，否则 `SWALLOWED_COUNT - SWALLOWED_UP`
+     * 会在 reset 之后变成负数（u64 回绕成一个巨大的数），差值诊断直接失效。 */
+    SWALLOWED_UP.store(0, Ordering::Relaxed);
+    /* 重装回执一并归零：reset 是"重新开始统计"的语义，序号留着旧值会让
+     * 下一次 `iphook_rearm_sync` 的 `DONE >= seq` 判据一开始就成立（假回执）。 */
+    REARM_REQ.store(0, Ordering::Relaxed);
+    REARM_DONE.store(0, Ordering::Relaxed);
+    REARM_FAILS.store(0, Ordering::Relaxed);
     AUTO_RELEASED.store(0, Ordering::Relaxed);
     PHYS_MODS.store(0, Ordering::Relaxed);
 }
@@ -958,6 +1025,82 @@ pub extern "C" fn iphook_rearm() -> i32 {
 #[no_mangle]
 pub extern "C" fn iphook_rearms() -> u64 {
     REARMS.load(Ordering::Relaxed)
+}
+
+/// 重装累计失败次数（`install_hook` 返回 None 的次数）。
+///
+/// 和 `iphook_rearms()` 是两条独立的账：`rearms` 只数成功的，这个只数失败的。
+/// 以前失败是**不留痕**的（只是让 `HOOK_HANDLE` 保持 0），于是"重装一直失败"
+/// 和"根本没触发重装"在日志里长得一模一样。
+#[no_mangle]
+pub extern "C" fn iphook_rearm_fails() -> u64 {
+    REARM_FAILS.load(Ordering::Relaxed)
+}
+
+/// 同步重装钩子并**等回执**。
+///
+/// 返回：0 = 重装成功；-1 = 重装失败（钩子没装上 / 投递不进去 / panic）；
+/// -2 = 钩子没在跑；-3 = 等回执超时。
+///
+/// 为什么要同步（这条是这个 API 存在的全部理由）：
+/// `PostThreadMessage` 返回成功只说明消息进了目标线程的队列，重装要等那条线程
+/// 被调度到、`GetMessage` 取出消息之后才真正发生。C# 侧以前只能拿"投递成功"
+/// 再去轮询 `iphook_hook_installed()` 猜结果 —— 那是个竞态：立刻去读读到的是
+/// 重装**前**的旧句柄，"刚重装完"和"还没开始重装"完全一样。
+/// AutoHotkey 的 HookSetState 就是同步等回执的（hook.cpp:3952-3966：
+/// 钩子线程做完往主线程投 `AHK_CHANGE_HOOK_STATE`，`wParam` 带成功/失败，
+/// 调用方 `PeekMessage` 循环等到这条消息才返回）。这里用序号水位做同一件事，
+/// 回执由重装分支在收尾处写 `REARM_DONE`。
+///
+/// 为什么自旋 1ms 而不是 Condvar：这个库的钩子路径上要避免长锁
+/// （钩子回调里任何锁都是自找 `LowLevelHooksTimeout`）。这条 API 只在诊断 /
+/// 兜底重装时走，1ms 的轮询间隔换来的是"钩子路径上一个锁都没有"，很划算。
+#[no_mangle]
+pub extern "C" fn iphook_rearm_sync(timeout_ms: u32) -> i32 {
+    catch_unwind(|| {
+        if !RUNNING.load(Ordering::Relaxed) {
+            return -2;
+        }
+        /* 请求前先记下失败次数：回执到了以后靠**增量**判断这次成没成，
+         * 这样即使别处并发触发了重装（`iphook_rearm` 的看门狗路径）
+         * 也能大致归因到"这段时间里失败过"。 */
+        let fails_before = REARM_FAILS.load(Ordering::Acquire);
+
+        /* 先取号再投递：钩子线程写回执时读 REARM_REQ，只要它已经看到自己的号，
+         * 就说明这条消息对应的请求已经在处理（SeqCst 保证取号与读号的全局序）。 */
+        let seq = REARM_REQ.fetch_add(1, Ordering::SeqCst) + 1;
+
+        /* 注意 `post_to_hook_thread` 自身最多会重试 50×10ms，
+         * 所以"投不进去"最坏要花 500ms —— 这段时间不计入 timeout_ms，
+         * timeout 只约束**等回执**那一段。 */
+        if !post_to_hook_thread(WM_APP_REARM) {
+            return -1;
+        }
+
+        let deadline = std::time::Duration::from_millis(u64::from(timeout_ms));
+        let started = std::time::Instant::now();
+        loop {
+            if REARM_DONE.load(Ordering::Acquire) >= seq {
+                break;
+            }
+            if started.elapsed() >= deadline {
+                return -3;
+            }
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        if REARM_FAILS.load(Ordering::Acquire) > fails_before {
+            return -1;
+        }
+        /* 回执的水位是"已处理的请求号"，极端情况下可能被别处并发触发的重装
+         * 提前推过自己这一号。这种情况下失败次数可能还没涨，所以再用句柄兜一道：
+         * 回执到了但句柄仍是 0 → 视作失败，别把"钩子其实不在"报成成功。 */
+        if HOOK_HANDLE.load(Ordering::Relaxed) == 0 {
+            return -1;
+        }
+        0
+    })
+    .unwrap_or(-1)
 }
 
 /// 诊断：把键盘钩子静默摘掉（句柄仍非零，和"被系统摘掉"一模一样）。
@@ -1161,6 +1304,29 @@ pub extern "C" fn iphook_swallowed_count() -> u64 {
     SWALLOWED_COUNT.load(Ordering::Relaxed)
 }
 
+/// 抬起侧**补吞**的颗数（口径：粘性账本 `SWALLOWED_DOWN` 命中）。
+///
+/// 为什么要单独计这一项：`iphook_swallowed_count()` 只有"所有被吞的事件总数"，
+/// 按下侧吞的和抬起侧补吞的混在一起。现场 `SWALLOWED_DOWN` 的记账一旦和真实
+/// 按键流出现偏差（某颗按下被系统丢了、抬起却在，或者反过来），总数只会说
+/// "对不上"，看不出是漏吞还是多吞：
+///
+///   · `swallowed_count - swallowed_up` = 按下侧吞的颗数
+///   · `swallowed_up`                     = 抬起侧补吞的颗数
+///
+/// 这两个数一对比，偏差的方向立刻出来：补吞数明显多于按下数 → 有抬起在
+/// 平白吃账（账本没销干净，会把后续键也带坏）；补吞数明显少于按下数 →
+/// 有按下的账记上了但抬起没来（系统丢事件 / 钩子中途被摘）。
+///
+/// 口径上的两个例外，读这个数时必须知道：
+/// · 表命中（`by_table`）的抬起**不**计入 —— 那是按下侧判据被误用到抬起上，
+///   不是"补吞"；
+/// · 注入事件（`level >= 0`）的抬起**不**计入 —— 它走的是早退分支，压根不查账本。
+#[no_mangle]
+pub extern "C" fn iphook_swallowed_up_count() -> u64 {
+    SWALLOWED_UP.load(Ordering::Relaxed)
+}
+
 // ───────────────────── 修饰键状态 / 卡住自动释放 API ─────────────────────
 
 /// 当前被判定为"按着"的修饰键位掩码（bit0=LCTRL … bit7=RWIN）。
@@ -1314,5 +1480,175 @@ mod tests {
         // 注入事件照表走（should_swallow 对注入一律 false）
         assert!(!finalize_swallow(0x41, false, 0, false));
         iphook_swallow_clear();
+    }
+
+    /* ── 全局计数的用例必须串行 ────────────────────────────────────────
+     *
+     * `SWALLOWED_UP` / `SWALLOWED_COUNT` / `REARM_*` / `SWALLOWED_DOWN` 都是
+     * 进程级全局量，而 `cargo test` 默认多线程跑同一个二进制 —— 一个用例在
+     * "读基线 → 断言差值"，另一个用例正好 `reset_stats()` 或者吃掉同一颗 vk
+     * 的账，差值就随机对不上，变成那种"单独跑必过、一起跑偶尔红"的假故障。
+     * 凡是读写这些全局量的用例都先拿这把锁。
+     */
+    static GLOBAL_STATE_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 拿全局状态锁（被毒化也照样拿：断言失败已经报过了，这里不该再 panic 一次）。
+    fn global_state_guard() -> std::sync::MutexGuard<'static, ()> {
+        GLOBAL_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 抬起侧补吞的计数**只认粘性账本**。
+    ///
+    /// 防的是"把按下侧的表命中算成补吞"：那样 `swallowed_count - swallowed_up`
+    /// 这个差值会凭空缩水，现场就再也分不出漏吞和多吞了。
+    #[test]
+    fn swallowed_up_counts_only_sticky() {
+        let _g = global_state_guard();
+        iphook_swallow_clear();
+        let before = SWALLOWED_UP.load(Ordering::Relaxed);
+
+        // 按下命中表 → 记账，但这一颗是**按下侧**吞的，不能算补吞
+        assert!(finalize_swallow(0x70, true, -1, true), "按下命中表就该吞");
+        assert_eq!(
+            SWALLOWED_UP.load(Ordering::Relaxed),
+            before,
+            "按下侧吞的颗数绝不能计进抬起补吞"
+        );
+
+        // 抬起走粘性账本 → 这才是补吞，恰好 +1
+        assert!(finalize_swallow(0x70, false, -1, false), "按下吞过，抬起必须补吞");
+        assert_eq!(
+            SWALLOWED_UP.load(Ordering::Relaxed),
+            before + 1,
+            "粘性账本命中的抬起必须恰好 +1"
+        );
+
+        // 没吞过按下的抬起：放行，且计数不涨
+        assert!(!finalize_swallow(0x71, false, -1, false), "没吞过按下的抬起不能吞");
+        assert_eq!(
+            SWALLOWED_UP.load(Ordering::Relaxed),
+            before + 1,
+            "没发生补吞就不许涨计数"
+        );
+        iphook_swallow_clear();
+    }
+
+    /// `by_table` 为真、但粘性账本是空的抬起：必须放行，且**不许**计成补吞。
+    ///
+    /// 这就是 1.7.72 卡死键盘那一类的形状（按下放行、抬起表命中），
+    /// 只不过这次连账都没记。它防的是"抬起只要表命中就当补吞记账"，
+    /// 那会把按下侧的账记到抬起头上，差值诊断彻底失效。
+    #[test]
+    fn swallowed_up_ignores_table_only_up() {
+        let _g = global_state_guard();
+        iphook_swallow_clear();
+        let before = SWALLOWED_UP.load(Ordering::Relaxed);
+
+        assert!(
+            !finalize_swallow(0x72, false, -1, true),
+            "表命中但按下没吞过 —— 抬起必须放行，否则前台认为键一直按着"
+        );
+        assert_eq!(
+            SWALLOWED_UP.load(Ordering::Relaxed),
+            before,
+            "表命中不是补吞，不许动补吞计数"
+        );
+        assert!(!take_swallowed_down(0x72), "顺手确认账本确实是空的");
+        iphook_swallow_clear();
+    }
+
+    /// 注入事件（`level >= 0`）走早退分支：既不查账本、也不动计数。
+    ///
+    /// 防的是"自己注入的抬起把物理层的账销掉 / 把补吞计数刷高" ——
+    /// C# 侧的回声账本靠这条分支才能销干净。
+    #[test]
+    fn swallowed_up_ignores_injected() {
+        let _g = global_state_guard();
+        iphook_swallow_clear();
+        let before = SWALLOWED_UP.load(Ordering::Relaxed);
+
+        // 先给 0x73 记一笔真实的"按下被吞"账，看注入事件会不会把它吃掉
+        mark_swallowed_down(0x73);
+        assert!(!finalize_swallow(0x73, false, 0, false), "注入抬起一律放行");
+        // 注入按下：早退分支把 by_table 原样退回，绝不 mark_swallowed_down 记账
+        assert!(
+            finalize_swallow(0x73, true, 0, true),
+            "注入按下照表走（by_table 原样返回），但与补吞计数无关"
+        );
+        assert_eq!(
+            SWALLOWED_UP.load(Ordering::Relaxed),
+            before,
+            "注入事件不许动补吞计数"
+        );
+        assert!(take_swallowed_down(0x73), "注入事件也不许把物理账销掉");
+        iphook_swallow_clear();
+    }
+
+    /// 钩子没在跑的时候同步重装必须立刻报"没在跑"，不能假装成功。
+    ///
+    /// 防的是调用方（C# 的看门狗）把 -2 当成 0 用：钩子压根没跑还报"重装成功"，
+    /// 上层就会以为键盘钩子在线，实际上一颗事件都收不到。
+    #[test]
+    fn rearm_sync_fails_when_not_running() {
+        let _g = global_state_guard();
+        // 本测试进程从来没调过 iphook_start()，RUNNING 恒为 false
+        assert!(!RUNNING.load(Ordering::Relaxed), "前置条件：钩子没在跑");
+        assert_eq!(
+            iphook_rearm_sync(50),
+            -2,
+            "钩子没在跑时必须回 -2（不是 0、也不是 -3 超时）"
+        );
+    }
+
+    /// 回执判据本身：`DONE < seq` 就是"还没等到"，推到 `seq` 才是"等到了"。
+    ///
+    /// 这条**不测线程**，只测判据 —— 因为它才是竞态的根子：
+    /// 如果判据写成 `!=` 或者用请求前的旧值比较，等待方就会在重装真做完之前
+    /// 返回，C# 又能看到"刚重装完"和"还没开始重装"一模一样的现场。
+    #[test]
+    fn rearm_receipt_is_monotonic() {
+        let _g = global_state_guard();
+        reset_stats();
+
+        let seq = REARM_REQ.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(
+            REARM_DONE.load(Ordering::Acquire) < seq,
+            "回执没写之前，等待方必须判出\"未完成\""
+        );
+        REARM_DONE.store(seq, Ordering::SeqCst);
+        assert!(
+            REARM_DONE.load(Ordering::Acquire) >= seq,
+            "回执写到 seq 之后，等待方必须判出\"完成\""
+        );
+
+        // 序号必须只增：否则后来的请求会拿到一个已被写过的号，一开始就"完成"
+        let seq2 = REARM_REQ.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(seq2 > seq, "请求序号必须单调递增，否则回执会串台");
+
+        reset_stats();
+    }
+
+    /// `reset_stats` 必须把补吞计数和重装回执一起清干净。
+    ///
+    /// 防两件事：补吞不归零 → `swallowed_count - swallowed_up` 在 reset 后
+    /// u64 回绕成一个天文数字；回执不归零 → 下一次 `iphook_rearm_sync` 的
+    /// `DONE >= seq` 一上来就成立，等于拿到假回执。
+    #[test]
+    fn reset_stats_clears_rearm_and_up() {
+        let _g = global_state_guard();
+
+        SWALLOWED_UP.store(99, Ordering::Relaxed);
+        SWALLOWED_COUNT.store(123, Ordering::Relaxed);
+        REARM_REQ.store(5, Ordering::Relaxed);
+        REARM_DONE.store(3, Ordering::Relaxed);
+        REARM_FAILS.store(7, Ordering::Relaxed);
+
+        reset_stats();
+
+        assert_eq!(SWALLOWED_UP.load(Ordering::Relaxed), 0, "补吞计数必须归零");
+        assert_eq!(SWALLOWED_COUNT.load(Ordering::Relaxed), 0, "吞键总数必须归零");
+        assert_eq!(REARM_REQ.load(Ordering::Relaxed), 0, "重装请求号必须归零");
+        assert_eq!(REARM_DONE.load(Ordering::Relaxed), 0, "重装回执号必须归零");
+        assert_eq!(REARM_FAILS.load(Ordering::Relaxed), 0, "重装失败次数必须归零");
     }
 }

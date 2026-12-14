@@ -24,7 +24,7 @@ namespace InputPlus.Core.Input;
 ///   * 组合键支持长按自动重复（移动 / 选择光标时手感更顺）；
 ///   * 状态机可被界面实时暂停 / 恢复。
 /// </summary>
-public sealed partial class HotkeyEngine : IDisposable
+public sealed partial class HotkeyEngine : IDisposable, IMacroEngineProbe
 {
     private readonly KeyboardHook _hook = new();
 

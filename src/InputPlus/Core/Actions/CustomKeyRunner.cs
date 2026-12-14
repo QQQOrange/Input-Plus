@@ -344,7 +344,15 @@ public static class CustomKeyRunner
     /// 规范成 `ctrl+c` / `ctrl+v enter` 这种写法，认不出来时给出那一段坏在哪。
     ///
     /// 存储与显示分开：存的是规范文本（小写、加号连接、空格分段），
-    /// 显示走 <see cref="ComboDisplay"/>，所以 "CTRL + C" 和 "ctrl_c" 存下来是同一个值。
+    /// 显示走 <see cref="ComboDisplay"/>。
+    ///
+    /// **键内不许有空格。** 空格 / 制表符 / 逗号 / 分号 / 竖线都是**段分隔符**
+    /// （见 <see cref="SplitCombos"/>，为的是让 `ctrl+v enter` 能表达"按完再按"），
+    /// 所以 `CTRL + C` 会被切成 `CTRL`、`+`、`C` 三段，中间那段 `+` 认不出来 ——
+    /// 它**不是** `ctrl+c`。写成 `ctrl+c`。（v1.9.31 更正：这里原先写着
+    /// `CTRL + C` 和 `ctrl_c` 归一成同一个值，与实现相反。改行为去容错空格是
+    /// 另一件事：`ctrl + v enter` 到底是一段还是两段只能靠猜，代价大于收益。）
+    ///
     /// 左右修饰键（lctrl/rctrl）会被归并成 ctrl —— 与发键时的行为一致。
     /// </summary>
     public static bool TryNormalize(string? text, out string canonical, out string bad)

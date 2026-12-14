@@ -80,8 +80,15 @@ public static partial class SelfTest
     /// E-1 正向白名单：这些字段**必须**是 <see cref="SearchField"/>。
     ///     **新增搜索框：先把字段名登记到这里**，否则这条守卫管不到新页面。
     /// E-2 反向黑名单：页面里不许再出现"手拼的搜索输入框"（名字带 Query/Search 的 TextBox）。
-    ///     今天唯一合法的残留是 FileDialogBarWindow.QueryBox：它是文件对话框上方的覆盖条，
-    ///     配色源是 Brush.Overlay*、尺寸也和页面不同源，统一要改主题层，属于独立需求。
+    ///     今天唯一合法的残留是 QbarExpandWindow.QueryBox：Qbar「文件搜索」浮窗里那一行
+    ///     跟随 Qbar 自己的密度（40px / 15px 字号），且与右边「刷新」按钮是一个组合，
+    ///     套 SearchField 会压扁这一行、还要改 Qbar 的外观源，属于独立需求。
+    ///
+    /// **v1.9.31**：FileDialogBarWindow 那一处已不再是例外 —— 它的覆盖条本来就是
+    /// "44 高的条 + 40 高的框"，正好是 `SearchField.Density=Compact` 那一档；
+    /// 配色源也从页面色换成了 `Palette=Overlay`。于是它从 E-2 的黑名单里搬进了
+    /// E-1 的白名单：从"被豁免"变成"被管住"。这条搬动不是顺手做的 ——
+    /// 白名单里放着一个已经删掉的字段，这条守卫就会整个失效（见下方 missing 断言）。
     ///
     /// 诚实边界：只在列入名单的宿主上生效，新建页面不会自动被覆盖。
     /// 这是可执行的最低成本，而不是"靠自觉"。
@@ -102,10 +109,11 @@ public static partial class SelfTest
             (typeof(UI.Views.QbarSettingsView), "FilterSearch"),
             (typeof(UI.Views.SettingsView), "FontSearchBox"),
             (typeof(UI.Windows.ClipboardHistoryWindow), "FilterSearch"),
-            (typeof(UI.Windows.ActionPickerWindow), "SearchBox"),
             // v1.9.23 新增的两个宿主
             (typeof(UI.Views.MacrosView), "ActionSearchBox"),
             (typeof(UI.Windows.SearchPaletteWindow), "QueryField"),
+            // v1.9.31：原来是 E-2 黑名单里的手拼框（TD-02），现在归 E-1 管
+            (typeof(UI.Windows.FileDialogBarWindow), "QueryField"),
         };
 
         var broken = new List<string>();
@@ -122,15 +130,16 @@ public static partial class SelfTest
         /* 允许的手拼输入框。加一条就往这里加一行，**加的时候必须回答
          * "为什么不能直接用 SearchField"** —— 否则这条守卫会退化成"谁都放行"。
          *
-         * · FileDialogBarWindow.QueryBox：文件对话框上方的覆盖条，配色源是 Brush.Overlay*、
-         *   尺寸也跟页面不同源，统一要改主题层，属于独立需求。
          * · QbarExpandWindow.QueryBox：Qbar「文件搜索」浮窗（1120×720）里那一行 ——
          *   40px 高 / 15px 字号跟随 Qbar 的密度，且与右边「刷新」按钮是一个组合；
          *   套 SearchField（34px + 页面色）会把这一行压扁、还要改 Qbar 的外观源。
-         *   它是本次（v1.9.23）扫描出来、但**不在**设计文档 §8 E-2 清单里的新发现
+         *   它是 v1.9.23 扫描出来、但**不在**设计文档 §8 E-2 清单里的新发现
          *   （原文写的是"唯一命中 FileDialogBarWindow"），已记入待办，本轮不动。
-         */
-        var allowedRaw = new[] { "FileDialogBarWindow.QueryBox", "QbarExpandWindow.QueryBox" };
+         *
+         * **v1.9.31 起只剩这一条**：FileDialogBarWindow.QueryBox 已经不在了（改用
+         * SearchField Density=Compact / Palette=Overlay）。名单只减不增是正常的，
+         * 因为每减一条就有一条被 E-1 正着管住。 */
+        var allowedRaw = new[] { "QbarExpandWindow.QueryBox" };
 
         Type[] types;
         try

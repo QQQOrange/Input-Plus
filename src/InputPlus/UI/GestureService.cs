@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -3169,27 +3169,23 @@ public sealed partial class GestureService : IDisposable
     ///
     /// 注意：这个函数要问系统要显示器，自检里给不出"双屏"。
     /// 所以要自检的判定都拆成了纯函数（<see cref="CornerIn"/> / <see cref="EdgeIn"/>）。
+    ///
+    /// ★ 2026-12-15：实现搬到 <see cref="MonitorGeometry.TryRectAt"/> —— 覆盖层建窗
+    /// （`GestureOverlayHost.ProbeMonitors`）原来另有一份独立的枚举实现，
+    /// 两条路各自都对但没有任何对账，TD-08 那个 P0 就是"两条路答案不同"的产物
+    /// （角落判定走虚拟桌面外接矩形、热角走单屏）。现在"整屏不是工作区"
+    /// "DPI 问的是这块屏"这两条口径只有一处真值。
     /// </summary>
     private static bool RectAt(double px, double py,
         out double left, out double top, out double right, out double bottom)
     {
         left = top = right = bottom = 0;
-        try
-        {
-            var pt = new NativeMethods.POINT { X = (int)Math.Round(px), Y = (int)Math.Round(py) };
-            IntPtr mon = NativeMethods.MonitorFromPoint(pt, NativeMethods.MONITOR_DEFAULTTONEAREST);
-            if (mon == IntPtr.Zero) return false;
-
-            var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
-            if (!NativeMethods.GetMonitorInfo(mon, ref mi)) return false;
-
-            left = mi.rcMonitor.Left;
-            top = mi.rcMonitor.Top;
-            right = mi.rcMonitor.Right;
-            bottom = mi.rcMonitor.Bottom;
-            return right > left && bottom > top;
-        }
-        catch { return false; }
+        if (!MonitorGeometry.TryRectAt(px, py, out var bounds)) return false;
+        left = bounds.Left;
+        top = bounds.Top;
+        right = bounds.Right;
+        bottom = bounds.Bottom;
+        return true;
     }
 
     /// <summary>

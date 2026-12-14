@@ -19,7 +19,14 @@ namespace InputPlus.UI.Views;
 
 public partial class MacrosView : UserControl
 {
-    private AppHost? _host;
+    /// <summary>
+    /// 宿主，但只要求 <see cref="IMacrosHost"/> 那九个成员（TD-06，v1.9.31）。
+    ///
+    /// 以前这里是 `AppHost?`：构造一个 AppHost 会起钩子、读设置、连 Qbar，
+    /// 自检里根本造不出来，于是"切分类不许改配置"这条铁律只能靠代码结构保证。
+    /// 收窄之后自检能造一个内存替身，真的跑一遍那条断言。
+    /// </summary>
+    private IMacrosHost? _host;
 
     private static readonly HashSet<string> ModifierKeyNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -29,6 +36,35 @@ public partial class MacrosView : UserControl
         "win", "lwin", "rwin",
     };
     private Macro? _editing;
+
+    /// <summary>
+    /// 每个步骤**各自**记住的筛词（TD-04，v1.9.31）。
+    ///
+    /// 以前 `BindStepEditor` 无条件把 <c>ActionSearchBox.SearchText</c> 清空。那是有理由的：
+    /// 重建列表时若带着旧词，用户改完参数回来会发现下拉里只剩一条（或者是空的），
+    /// 看着像"功能没了"。但这个"安全"的代价是：想筛着同一个词连改几步，每切一步
+    /// 就得重打一遍词 —— 而"改宏"这个动作本身就是连着改好几步的。
+    ///
+    /// 所以改成**按步骤记账**：谁的词就还给谁。key 用对象本身（`MacroStep` 是可变
+    /// POCO、没有 Id），所以必须在步骤被删掉时清理 —— 见 `PruneStepFilters`。
+    ///
+    /// ★ 有一条硬约束：记住的词**不许把这一步自己的动作挡在外面**。
+    /// 否则回填时 `SelectAction(step.ActionId)` 找不到那一项，用户会看到
+    /// "我的步骤换成别的动作了"。回填里有这道校验，见 BindStepEditor 的 action 分支。
+    /// </summary>
+    private readonly Dictionary<MacroStep, string> _stepFilters = new();
+
+    /// <summary>清掉已经不在当前宏里的步骤的筛词（删步骤 / 换宏 / 宏被删都会走到）。</summary>
+    private void PruneStepFilters(Macro? m)
+    {
+        if (_stepFilters.Count == 0) return;
+
+        if (m == null) { _stepFilters.Clear(); return; }
+
+        var live = new HashSet<MacroStep>(m.Steps);
+        foreach (var dead in _stepFilters.Keys.Where(k => !live.Contains(k)).ToList())
+            _stepFilters.Remove(dead);
+    }
 
     /// <summary>程序化填充控件时置 true，避免把回填当成用户输入再存一遍。</summary>
     private bool _suppress;
@@ -50,7 +86,12 @@ public partial class MacrosView : UserControl
         Unloaded += OnUnloaded;
     }
 
-    public void Initialize(AppHost host)
+    public void Initialize(AppHost host) => Initialize((IMacrosHost)host);
+
+    /// <summary>自检用：只接窄接口，不要求宿主正体（见 <see cref="IMacrosHost"/> 的注释）。</summary>
+    internal void InitializeForTest(IMacrosHost host) => Initialize(host);
+
+    private void Initialize(IMacrosHost host)
     {
         _host = host;
         // 订阅录制事件：页面可能在 Initialize 之前 Loaded 过（_host 为空时 OnLoaded 早退），
@@ -147,6 +188,11 @@ public partial class MacrosView : UserControl
     private void RefreshSteps(bool keepSelection = false)
     {
         var m = _editing;
+
+        /* 步骤被删 / 换了宏 → 它们的筛词没有主人了。不清会一直挂着（引用的是
+         * 已经不在任何宏里的 POCO），宏开开关关几次就是一片僵尸条目。 */
+        PruneStepFilters(m);
+
         if (m == null)
         {
             _stepRows = new List<StepVm>();
@@ -418,7 +464,7 @@ public partial class MacrosView : UserControl
 
         /* 探活：钩子"被系统摘掉"和"线程卡死"时，句柄与 IsHookAlive 都还是正常的，
          * 但从这一刻起一个键都收不到 —— 这是"点了开始录制完全没反应"最常见的原因。 */
-        bool hookResponds = _host.Engine.PingHook();
+        bool hookResponds = _host.Engine.PingHook(400);
         CoreLog.Info($"宏录制开始：钩子={(hookAlive ? "正常" : "失效")}，" +
                      $"泵={(pumpAlive ? "正常" : "已停")}，" +
                      $"钩子响应={(hookResponds ? "正常" : "无响应")}，" +
@@ -696,13 +742,13 @@ public partial class MacrosView : UserControl
                 return;
             }
 
-            if (!_host.Context.MacroPlayer.TryPlay(macro, onCompleted: () =>
+            if (!_host.Playback.TryPlay(macro, null, onCompleted: () =>
                     Dispatcher.BeginInvoke(OnPlayFinished)))
             {
                 // 配对错误之类：直接说清楚哪一条不对，别让用户对着不动的界面猜
                 _playing = false;
                 StatusText.Text = Loc.F("没能播放：{0}",
-                    _host.Context.MacroPlayer.LastError ?? Loc.T("未知原因"));
+                    _host.Playback.LastError ?? Loc.T("未知原因"));
                 return;
             }
 
@@ -722,7 +768,7 @@ public partial class MacrosView : UserControl
     /// Esc 转发会失效，这里始终可用）。</summary>
     private void OnStopPlayClick(object sender, RoutedEventArgs e)
     {
-        _host?.Context.MacroPlayer.Cancel();
+        _host?.Playback.Cancel();
     }
 
     private void StartPlayTick()
@@ -738,7 +784,7 @@ public partial class MacrosView : UserControl
     /// <summary>播放时高亮当前步骤 —— 光有"播放中"三个字，看不出播到哪了。</summary>
     private void OnPlayTick(object? sender, EventArgs e)
     {
-        var player = _host?.Context.MacroPlayer;
+        var player = _host?.Playback;
         if (player == null || !player.IsPlaying || _editing == null)
         {
             _playTick?.Stop();
@@ -917,9 +963,22 @@ public partial class MacrosView : UserControl
                      * 而不是"我只是看了看，配置就变了"。残留参数由 OnActionStepChanged 清。
                      */
                     FillActionCategories();
-                    ActionSearchBox.SearchText = "";
+
+                    /* 筛词不再是"一律清空"，而是**还给这一步自己的那一份**（TD-04）。
+                     * 下面那一步 FillActionItems 之后还有一道校验：万一记住的词把
+                     * 这一步的动作挡在了外面，就把这个词作废、退回"这一类全部"——
+                     * 宁可丢记忆，也不能让用户看到自己的步骤变成了别的动作。 */
+                    ActionSearchBox.SearchText = StepFilterOf(step);
                     EnsureActionVisible(step.ActionId);
                     FillActionItems();
+                    if (!ActionBoxContains(step.ActionId))
+                    {
+                        /* 记忆的词把这一步的动作过滤掉了 → 这条记忆不能用。
+                         * 只在真的发生时才作废：正常情况（词命中动作）不会有任何副作用。 */
+                        _stepFilters.Remove(step);
+                        ActionSearchBox.SearchText = "";
+                        FillActionItems();
+                    }
                     /* noticeWhenMissing: true 是必须的：动作从目录里消失
                      * （老配置里存着已删的动作）时，列表里不会、也不该有它，
                      * 这时必须让提示条说话，不能静默空着 —— 那看着像"动作丢了"。 */
@@ -1476,6 +1535,19 @@ public partial class MacrosView : UserControl
     /// 装填期一律 <c>_suppress</c>：<c>Items.Clear()</c> 会发一次
     /// SelectionChanged(null)，不挡的话落盘处理器会先被叫一次。
     /// </summary>
+    /// <summary>这一步自己记住的筛词；没记过就是空串（= 这一类全部）。</summary>
+    private string StepFilterOf(MacroStep step)
+        => _stepFilters.TryGetValue(step, out string? v) ? v : "";
+
+    /// <summary>功能下拉里现在有没有这个动作（回填后用来判定"记忆的词有没有把它挡住"）。</summary>
+    private bool ActionBoxContains(string? actionId)
+    {
+        if (string.IsNullOrEmpty(actionId)) return true;    // 还没选动作，不适用
+        foreach (ComboBoxItem it in ActionStepBox.Items)
+            if ((it.Tag as string) == actionId) return true;
+        return false;
+    }
+
     private void FillActionItems()
     {
         if (_host == null) return;
@@ -1596,6 +1668,12 @@ public partial class MacrosView : UserControl
     private void OnActionSearchChanged(object sender, RoutedEventArgs e)
     {
         if (_host == null || _suppress) return;
+
+        /* 用户自己敲的词 = 这一步当下的筛选条件，记到这一步名下（TD-04）。
+         * 只记 active 步骤的：搜索框只服务编辑区里那一步，没有"当前步骤"时
+         * 敲出来的词没有归属，记了也不知道该还给谁。 */
+        if (SelectedStepOrNull() is { } typingInto)
+            _stepFilters[typingInto] = ActionSearchBox.SearchText;
 
         string? keepId = SelectedStepOrNull()?.ActionId
                          ?? (ActionStepBox.SelectedItem as ComboBoxItem)?.Tag as string;

@@ -104,6 +104,25 @@ public partial class KeysView
     }
 
     /// <summary>
+    /// 一条绑定能被搜到的**全部**文本：键名、内部 combo id、功能说明、备注、参数
+    /// （网址 / 程序路径）。用户记得住"微信"却记不住绑在哪个键上，就是靠这几样找回来的。
+    ///
+    /// 抽成纯函数只为一件事：**主查询和"别处有几条"的计数必须是同一套判据**。
+    /// 以前这两处各拼一遍字符串，改一处忘一处的话，提示行会报"其它分类里有 3 条"、
+    /// 切过去只剩 1 条 —— 用户会认为提示是假的。现在只有一处定义，自检也直接打它。
+    /// </summary>
+    internal static string BindingHaystack(string keyText, string combo, string description,
+                                           string? note, string? arg)
+        => keyText + "\n" + combo + "\n" + description + "\n" + (note ?? "") + "\n" + (arg ?? "");
+
+    /// <summary>
+    /// 关键词命中这段文本没有。大小写不敏感；**空词一律不算命中**
+    /// （空输入在调用方就已经提前 return，这里再挡一次是为了让判据自己完整）。
+    /// </summary>
+    internal static bool HaystackMatches(string haystack, string query)
+        => query.Length > 0 && haystack.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+
+    /// <summary>
     /// 这条绑定属不属于搜索框里选中的分类。
     ///
     /// 分类身份用动作表的 <see cref="InputPlus.Core.Actions.ActionInfo.Category"/> 原文
@@ -122,30 +141,6 @@ public partial class KeysView
         return string.Equals(_host?.Actions.Get(id)?.Category, category, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// 填搜索框的分类下拉：「全部」+ 动作表里出现过的分类。
-    ///
-    /// 为什么分类来自动作表而不是另写一份常量：加一个宏/一个新动作分类，
-    /// 这里自动多一项，不会出现"新分类在分类下拉里有、在搜索框里没有"。
-    /// </summary>
-    private void BuildSearchCategories()
-    {
-        if (_host == null) return;
-
-        var items = new List<UI.Controls.SearchCategory> { new(Loc.T("全部"), "") };
-
-        var categories = _host.Actions.Items
-            .Where(i => !i.Hidden)
-            .Select(i => i.Category)
-            .Distinct()
-            .ToList();
-
-        foreach (string category in categories)
-            items.Add(new UI.Controls.SearchCategory(Loc.T(category), category));
-
-        BindingSearchBox.SetCategories(items.ToArray());
-    }
-
     private void OnBindingSearchPick(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: BindingSearchHit hit })
@@ -154,8 +149,74 @@ public partial class KeysView
 
     private void ActivateHit(BindingSearchHit hit)
     {
+        /* 提示行（"当前分类里没有，其它分类有 N 条"）不是可点的东西：
+         * 它的 Combo 和 ActionId 都是空，落到下面任何一条分支都会去跳转一个空键。 */
+        if (hit.Combo.Length == 0 && hit.ActionId == null) return;
+
         if (hit.IsAction) ApplyActionHit(hit.ActionId!);
         else JumpToBinding(hit.Combo);
+    }
+
+    /// <summary>
+    /// 搜索在**当前分类**里一条都没命中时，而不是直接把弹层收起来，加一行"别处有"的提示。
+    ///
+    /// 为什么必须有：这页的搜索现在跟着分类下拉走（见 RefreshBindingSearch 的注释）。
+    /// 联动本身是对的，但它带来一个新的坏体验 —— 用户在「窗口功能」下搜「贴左」，
+    /// 弹层直接不出现，看上去和"这个功能不存在"完全一样。分类切换在页面左上角，
+    /// 离搜索框有一段距离，用户不会想到是它挡的。
+    ///
+    /// 返回 true = 加了一行提示（调用方该照常弹层），false = 确实没有可提示的。
+    /// </summary>
+    private bool AddCategoryBlockedHint(string query, string category)
+    {
+        if (category.Length == 0 || query.Length == 0 || _host == null) return false;
+
+        int elsewhere = CountHitsIgnoringCategory(query);
+        if (elsewhere == 0) return false;
+
+        _bindingHits.Add(new BindingSearchHit("",
+            Loc.F("「{0}」在其它分类里有 {1} 条", query, elsewhere),
+            Loc.F("当前分类「{0}」里没有 —— 把分类切到「全部」再看", Loc.T(category))));
+
+        /* 上面那行是往同一个 List 里追加的，WPF 不会自己知道 —— 必须重设一次。 */
+        BindingSearchList.ItemsSource = null;
+        BindingSearchList.ItemsSource = _bindingHits;
+        return true;
+    }
+
+    /// <summary>
+    /// 不管分类，这条关键词总共能命中多少条（绑定 + 功能两路都算）。
+    ///
+    /// 只用来给提示行报个数字，所以复用与主查询完全相同的判据
+    /// （`MatchesAction` / 同样的 haystack 拼接），免得"提示说有 3 条、切过去只有 1 条"。
+    /// </summary>
+    private int CountHitsIgnoringCategory(string query)
+    {
+        int n = 0;
+
+        foreach (var binding in CurrentLayerKeys)
+        {
+            if (binding == null || !binding.IsBound) continue;
+            if (string.IsNullOrWhiteSpace(binding.Combo)) continue;
+
+            string keyText = DescribeCombo(binding.Combo);
+
+            string description;
+            try { description = DescribeActionOf(binding); }
+            catch { description = binding.Action ?? ""; }
+
+            if (HaystackMatches(BindingHaystack(keyText, binding.Combo, description,
+                                                binding.Note, binding.Arg), query)) n++;
+        }
+
+        if (_host != null)
+        {
+            n += _host.Actions.Items
+                .Where(i => !i.Hidden)
+                .Count(i => MatchesAction(i, query));
+        }
+
+        return n;
     }
 
     /// <summary>
@@ -212,7 +273,17 @@ public partial class KeysView
     private void RefreshBindingSearch()
     {
         string query = (BindingSearchBox.SearchText ?? "").Trim();
-        string category = BindingSearchBox.SelectedTag ?? "";
+
+        /* 分类**跟着页面左上角那个分类下拉走**，不再让搜索框自己有一个分类下拉。
+         *
+         * 以前搜索框自带一个分类（`BindingSearchBox.SelectedTag`），和分类下拉是两个
+         * 各管各的状态：选着「窗口功能」却把「文本编辑」的贴左搜出来 —— 用户的原话是
+         * "我在这一类里找东西，你怎么给我别的类"。两个控件表达同一件事就必然有一处
+         * 会撒谎，所以只留一个真值：页面分类。
+         *
+         * 分类用的是 Tag 里的**中文原文**，和 `CategoryBox` / `ActionInfo.Category`
+         * 是同一个字符串（见 BindingInCategory 的注释）。 */
+        string category = SelectedCategory ?? "";
 
         if (query.Length == 0)
         {
@@ -236,10 +307,10 @@ public partial class KeysView
 
             /* 一起搜：键名、内部 combo id、功能说明、备注、参数（网址 / 程序路径）。
                用户记得住"微信"却记不住绑在哪个键上，就是靠这几样找回来的。 */
-            string haystack = keyText + "\n" + binding.Combo + "\n" + description
-                              + "\n" + (binding.Note ?? "") + "\n" + (binding.Arg ?? "");
+            string haystack = BindingHaystack(keyText, binding.Combo, description,
+                                              binding.Note, binding.Arg);
 
-            if (haystack.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            if (!HaystackMatches(haystack, query)) continue;
 
             hits.Add(new BindingSearchHit(binding.Combo, keyText, description));
         }
@@ -272,7 +343,7 @@ public partial class KeysView
 
         BindingSearchList.ItemsSource = _bindingHits;
 
-        if (_bindingHits.Count == 0)
+        if (_bindingHits.Count == 0 && !AddCategoryBlockedHint(query, category))
         {
             BindingSearchPopup.IsOpen = false;
             return;

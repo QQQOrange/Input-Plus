@@ -217,90 +217,15 @@ public sealed class GestureOverlayHost
     /// <summary>
     /// 枚举系统里所有显示器，给出**物理像素**矩形与该屏的缩放比。
     ///
-    /// 矩形取 <c>GetMonitorInfo.rcMonitor</c>（整屏，不是工作区：轨迹要能画到任务栏
-    /// 和屏幕边缘上，与修复前"铺满整个虚拟屏幕"的口径一致）。
-    /// 缩放取 <c>GetDpiForMonitor(MDT_EFFECTIVE_DPI)</c>：问的是**这块屏**，
-    /// 而不是"窗口现在在哪块屏" —— 窗口还没建出来的时候后者根本答不上来。
+    /// 实现已搬到 <see cref="UI.MonitorGeometry.ProbeAll"/>（2026-12-15）——
+    /// 这里只留转发。搬的理由不是"文件太长"，而是**同一个概念不要写两遍**：
+    /// "这台屏的矩形"原本有两条实现（本类走 `EnumDisplayMonitors` 回调，
+    /// `GestureService.RectAt` 走 `MonitorFromPoint`），TD-08 那个 P0
+    /// （双屏上角落手势一次都不触发）正是两条路给出不同答案的产物。
+    /// 现在两条路共用 <see cref="UI.MonitorGeometry"/>，"整屏不是工作区"
+    /// 与"DPI 问这块屏"这两条口径只写在一个地方。
     /// </summary>
-    private static List<(Rect Bounds, double Scale)> ProbeMonitors()
-    {
-        var list = new List<(Rect Bounds, double Scale)>();
-        /* 委托必须先落成局部变量再传：中文注释在下面，这里只强调生命周期 ——
-         * 回调是**同步执行**的（EnumDisplayMonitors 返回时已经全部调完），
-         * 但 GC 不认这条约定，所以后面还有 GC.KeepAlive(proc)。 */
-        MonitorEnumProc proc = (IntPtr monitor, IntPtr hdc, IntPtr rect, IntPtr data) =>
-        {
-            /* 单台屏读失败不能中断枚举：return true = 继续下一台。 */
-            try
-            {
-                var mi = new NativeMethods.MONITORINFO
-                {
-                    cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>(),
-                };
-                if (NativeMethods.GetMonitorInfo(monitor, ref mi))
-                {
-                    var rc = mi.rcMonitor;
-                    if (rc.Width > 0 && rc.Height > 0)
-                    {
-                        list.Add((new Rect(rc.Left, rc.Top, rc.Width, rc.Height), ScaleOf(monitor)));
-                    }
-                }
-            }
-            catch (Exception ex) { CoreLog.Swallow(ex, "读显示器信息"); }
-            return true;
-        };
-
-        try
-        {
-            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, proc, IntPtr.Zero);
-            GC.KeepAlive(proc);
-        }
-        catch (Exception ex) { CoreLog.Swallow(ex, "枚举显示器"); }
-
-        if (list.Count > 0) return list;
-
-        /* 枚举失败（极少见：系统接口异常 / 权限受限）。兜底不是"放弃" —— 
-         * 退化成**一台**覆盖窗口，等价于修复之前的行为：轨迹画得可能不准，
-         * 但绝不能让"一笔手势一个像素都不显示"。 */
-        try
-        {
-            IntPtr primary = NativeMethods.MonitorFromPoint(
-                new NativeMethods.POINT(0, 0), NativeMethods.MONITOR_DEFAULTTONEAREST);
-            var mi = new NativeMethods.MONITORINFO
-            {
-                cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>(),
-            };
-            if (primary != IntPtr.Zero && NativeMethods.GetMonitorInfo(primary, ref mi))
-            {
-                var rc = mi.rcMonitor;
-                if (rc.Width > 0 && rc.Height > 0)
-                {
-                    list.Add((new Rect(rc.Left, rc.Top, rc.Width, rc.Height), ScaleOf(primary)));
-                    return list;
-                }
-            }
-        }
-        catch (Exception ex) { CoreLog.Swallow(ex, "读主显示器信息"); }
-
-        list.Add((new Rect(
-            SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
-            Math.Max(1, SystemParameters.VirtualScreenWidth),
-            Math.Max(1, SystemParameters.VirtualScreenHeight)), 1.0));
-        return list;
-    }
-
-    /// <summary>某台显示器的缩放比（拿不到就按 1.0 —— 宁可小一点，别把轨迹放大到看不见）。</summary>
-    private static double ScaleOf(IntPtr monitor)
-    {
-        try
-        {
-            if (NativeMethods.GetDpiForMonitor(monitor, NativeMethods.MDT_EFFECTIVE_DPI,
-                                               out uint dx, out _) == 0 && dx > 0)
-                return dx / 96.0;
-        }
-        catch (Exception) { /* 老系统没有 Shcore：按 1.0 */ }
-        return 1.0;
-    }
+    private static List<(Rect Bounds, double Scale)> ProbeMonitors() => UI.MonitorGeometry.ProbeAll();
 
     private void BuildSlots(IReadOnlyList<(Rect Bounds, double Scale)> monitors)
     {
@@ -375,16 +300,7 @@ public sealed class GestureOverlayHost
     /// </list>
     /// </summary>
     internal static int PickMonitor(IReadOnlyList<Rect> monitors, double px, double py)
-    {
-        if (monitors == null) return -1;
-        for (int i = 0; i < monitors.Count; i++)
-        {
-            Rect r = monitors[i];
-            if (r.Width <= 0.5 || r.Height <= 0.5) continue;
-            if (px >= r.Left && px < r.Right && py >= r.Top && py < r.Bottom) return i;
-        }
-        return -1;
-    }
+        => UI.MonitorGeometry.IndexAt(monitors, px, py);
 
     /// <summary>
     /// 物理像素 → **这一台屏自己的窗口**里的局部坐标（DIP）。
@@ -835,8 +751,7 @@ public sealed class GestureOverlayHost
 
     // ───────────────────── Win32 ─────────────────────
 
-    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdc, IntPtr rect, IntPtr data);
-
-    [DllImport("user32.dll")]
-    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc proc, IntPtr data);
+    /* 2026-12-15：`MonitorEnumProc` 与 `EnumDisplayMonitors` 的声明搬到了
+     * UI/MonitorGeometry.cs —— 枚举显示器的实现只有那一份了，声明跟着实现走。
+     * 留在这里会变成"声明在 A、实现在 B"的第二份真值来源。 */
 }

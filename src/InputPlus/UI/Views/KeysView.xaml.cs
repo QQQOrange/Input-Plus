@@ -518,7 +518,10 @@ public partial class KeysView : UserControl
     public void Initialize(AppHost host)
     {
         _host = host;
-        BuildSearchCategories();
+        /* 不再给搜索框装分类下拉：这一页的搜索范围就是左上角那个分类下拉
+         * （v1.9.31 起，见 KeysView.Search.cs 的 RefreshBindingSearch）。
+         * 两个控件表达同一件事时，只要有一个能不同步，用户就会看到"选着这一类
+         * 却搜出别的类"。 */
         BuildKeyboard();
         RefreshAppLayerCard();
         Refresh();
@@ -572,6 +575,24 @@ public partial class KeysView : UserControl
         CategoryBoxWinBind.Items.Clear();
         CategoryBoxWeb.Items.Clear();
         CategoryBoxCustom.Items.Clear();
+
+        /* 「全部分类」只装进**普通模式**那一个下拉（TD-05，v1.9.31）。
+         *
+         * 为什么要有它：宏动作面板的分类下拉第 0 项就是「全部分类」，默认选它 ——
+         * 因为步骤里存的 ActionId 可能是任意分类的历史值，"全部"才能无痛回填。
+         * 这一页原先没有这个出口、默认落在第一个真实分类上，于是同一个配置
+         * 在两页的默认显示范围不一样。
+         *
+         * 为什么另外四个下拉不装：窗口绑定 / 直达网页 / 输入文本 / 自定义按键
+         * 这四个分类对应的是**唯一的动作**（见 EnsureActionForCategory），
+         * "全部分类"在它们里面没有意义 —— 选中它只会让那四个面板显示成
+         * 别的模式的控件。它们只列真实分类。 */
+        CategoryBox.Items.Add(new ComboBoxItem
+        {
+            Content = Loc.T("全部分类"),
+            Tag = ActionCatalog.AllCategories,   // 空串，和宏动作面板同一个值
+        });
+
         foreach (var cat in cats)
         {
             /* Content 显示译文、Tag 存原文 —— Tag 是身份（跟 WinBindCategory
@@ -656,8 +677,13 @@ public partial class KeysView : UserControl
         if (_host == null) return;
         string? cat = (CategoryBox.SelectedItem as ComboBoxItem)?.Tag as string;
 
+        /* 空串 = 「全部分类」：把每一个分类的功能都铺进来（v1.9.31，TD-05）。
+         * 以前这里直接拿 cat 去比 `i.Category == cat`，"全部分类"会铺出一个空下拉，
+         * 用户看到的就是"选了全部分类，功能那栏空了"。 */
+        bool all = string.IsNullOrEmpty(cat);
+
         ActionBox.Items.Clear();
-        foreach (var item in _host.Actions.Items.Where(i => !i.Hidden && i.Category == cat))
+        foreach (var item in _host.Actions.Items.Where(i => !i.Hidden && (all || i.Category == cat)))
             ActionBox.Items.Add(new ComboBoxItem { Content = item.Title, Tag = item.Id });
 
         if (!string.IsNullOrEmpty(mustInclude)
@@ -828,6 +854,15 @@ public partial class KeysView : UserControl
         {
             _suppressEvents = false;
         }
+
+        /* 顶部搜索的范围就是这一页的分类（v1.9.31 起）。所以切分类必须让已经
+         * 打开的候选弹层当场重算 —— 否则用户切完分类，弹层里还挂着上一个分类的
+         * 结果，点下去会跳到"按理说不该出现"的那一条。
+         *
+         * 只在弹层开着的时候重算：关着的时候搜索框自己下一次按键会走
+         * RefreshBindingSearch，这里多做一次纯属浪费（BuildActionBox 已经够重了）。 */
+        if (BindingSearchPopup.IsOpen && BindingSearchBox.SearchText.Trim().Length > 0)
+            RefreshBindingSearch();
     }
 
     /// <summary>
@@ -1004,6 +1039,12 @@ public partial class KeysView : UserControl
             _ => SelectedCategory,
         };
         if (tag == null) return;
+
+        /* 「全部分类」（空串）只存在于普通模式那个下拉里，另外四个没有这一项。
+         * 硬同步过去会让它们四个**全都变成未选中**（SelectTag 找不到 Tag=="" 的项
+         * 就什么都不做，看着像"下拉空了"），所以这一档不同步 —— 它本来也只影响
+         * 普通模式的功能列表与搜索范围。 */
+        if (tag.Length == 0) return;
 
         foreach (var box in new[]
                  { CategoryBox, CategoryBoxWinBind, CategoryBoxWeb, CategoryBoxType, CategoryBoxCustom })

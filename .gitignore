@@ -121,3 +121,6 @@ ip-selftest-trace/
 src/iphook/target/
 dist-native/
 *.bak-*
+
+# 自检临时产物（2026-12-15）
+.st/

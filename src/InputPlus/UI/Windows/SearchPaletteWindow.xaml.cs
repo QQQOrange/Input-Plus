@@ -190,7 +190,8 @@ public partial class SearchPaletteWindow : Window
                 /* 框里有字、焦点也在框里 → 第一次 Esc 交给控件自己清字
                  * （SearchField 的 PreviewKeyDown 会 Clear 并 Handled），再按一次才关窗。
                  * 这里直接 return、**不设 Handled**：隧道还得继续往下走到那个 TextBox。
-                 * 写法抄 ActionPickerWindow 的同款守卫。 */
+                 * 判据是"框里有字 **且** 焦点在框里"两条同时成立 —— 只判其中一条，
+                 * 焦点在列表上却因为框里有字而不关窗，Esc 就成了死键。 */
                 if (QueryField.SearchText.Length > 0 && QueryField.IsKeyboardFocusWithin) return;
 
                 Close();

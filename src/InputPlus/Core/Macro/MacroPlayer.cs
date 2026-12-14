@@ -19,7 +19,7 @@ namespace InputPlus.Core.Macro;
 ///     否则 Ctrl / Shift 会粘住不放，用户之后打字全是 Ctrl+字母；
 ///   * 播放中按 Esc 可取消（由引擎的键盘钩子转发 <see cref="Cancel"/>）。
 /// </summary>
-public sealed class MacroPlayer : IDisposable
+public sealed class MacroPlayer : IDisposable, IMacroPlayback
 {
     private Thread? _thread;
     private volatile bool _cancelRequested;
