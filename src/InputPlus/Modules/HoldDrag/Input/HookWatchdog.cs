@@ -141,7 +141,7 @@ internal sealed class HookWatchdog : IDisposable
 		Checks++;
 		CheckCallbackStall();
 		/* 钩子线程整个退出了（GetMessageW 返回 ≤0）：引擎已经把句柄清空、消息循环也没了，
-		 * 这一路只有重新 Install() 能救。每 5 秒最多试一次，别和别的检查抢。 */
+		 * 这一路只有重新装（Reinstall）能救。每 5 秒最多试一次，别和别的检查抢。 */
 		if (!_hooks.HookThreadAlive)
 		{
 			long reviveTick = Environment.TickCount64;
@@ -149,7 +149,19 @@ internal sealed class HookWatchdog : IDisposable
 			{
 				Interlocked.Exchange(ref _lastThreadReviveAt, reviveTick);
 				Log.Info("按住拖拽：钩子线程已退出，正在重建钩子线程。");
-				_hooks.Install();
+				/* 必须走 Reinstall()，不能直接 Install()（审计 B 缺陷 2，v1.9.28）。
+				 *
+				 * 钩子线程死掉的那段时间里到达的 keyup / 鼠标 up 全部丢了（HookThreadMain 的
+				 * 收尾段自己写着"钩子全部失效"，并且已经把 _hookQuit / _kbHook 清干净），
+				 * 而 sink 那边**只有 HooksReinstalled 这一个复位入口**
+				 * （HoldDragService：HooksReinstalled += sink.Rearm）。
+				 * 直接 Install() 能把钩子装回来，但一声不响 —— sink 仍然认为触发键按着、
+				 * 鼠标键按着，用户看到的是"不按触发键，点哪都拖窗口"，一直到再按一次那个键为止。
+				 *
+				 * Reinstall() = Uninstall + Install + 成功时 RaiseReinstalled()；
+				 * 这条路上 Uninstall() 是空转（_hookThreadId 已被收尾段清零，
+				 * PostThreadMessage 会跳过），不会白造钩子链空窗。 */
+				_hooks.Reinstall();
 			}
 			return false;
 		}

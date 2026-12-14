@@ -3168,4 +3168,61 @@ public static partial class SelfTest
             Check("Raw 兜底：恢复后不残留", !e.RawFallbackActive);
         }
     }
+
+    /// <summary>
+    /// 「真实按键只落地一部分」绝不能被当成成功（P2 → P1，2026-12-16）。
+    ///
+    /// 原来的写法是 `Send(arr.ToArray());` 丢返回值 + 收尾 `return true;`：
+    ///   · 全部被挡（UIPI / 安全软件）：一个字都没打出去却报成功，
+    ///     `Text()` 因此**跳过 Unicode 兜底** —— 用户看到"什么都没发生"，日志一行没有；
+    ///   · 只进去前几批：`[Shift↓, vk↓, vk↑, Shift↑]` 是跨批配对的，
+    ///     停在中间就是"Shift↓ 已发、Shift↑ 没发"，修饰键在前台程序里卡住。
+    ///
+    /// 为什么不真敲键盘：自检进程里 `DryRun = true`，`SendCount` 会直接
+    /// 返回 `inputs.Length`（假装全成功），所以要靠 `DryRunLandingForTest`
+    /// 把这批"落地几条"改成用例要的数字 —— 这个缝只影响 DryRun 那一条 return。
+    /// </summary>
+    private static void TestTextAsKeysLanding()
+    {
+        /* ① 纯函数：只有"全部落地"才算成功。0/0 也不算 —— 调用方据此退回 Unicode，
+         *    退回最坏是多打一遍，不退回就是用户看到的"字被吃掉"。 */
+        Check("真实按键落地：4/4 才算成功", InputSender.LandingComplete(4, 4));
+        Check("真实按键落地：3/4 是失败", !InputSender.LandingComplete(3, 4));
+        Check("真实按键落地：0/4 是失败", !InputSender.LandingComplete(0, 4));
+        Check("真实按键落地：0/0 不算成功", !InputSender.LandingComplete(0, 0));
+
+        /* ② 真实分批路径（不碰前台窗口/布局/输入法）：40 颗无 Shift 字母 = 80 条事件，
+         *    按 Batch=32 分成两批（64 + 16）。 */
+        bool savedDry = InputSender.DryRun;
+        var savedLanding = InputSender.DryRunLandingForTest;
+        try
+        {
+            InputSender.DryRun = true;   // 自检本来就不该真往系统里发键
+            var keys = new List<(int Vk, bool Shift)>(40);
+            for (int i = 0; i < 40; i++) keys.Add((0x41 + i % 26, false));
+
+            InputSender.DryRunLandingForTest = n => n;
+            bool allOk = InputSender.TypeKeyPlanForTest(keys, out int landedAll, out int totalAll);
+            Check("真实按键：全部落地时返回 true", allOk, $"{landedAll}/{totalAll}");
+            Check("真实按键：40 颗键 = 80 条事件", totalAll == 80, totalAll.ToString());
+
+            int batch = 0;
+            InputSender.DryRunLandingForTest = n => ++batch == 1 ? n : 0;
+            bool partial = InputSender.TypeKeyPlanForTest(keys, out int landedPart, out int totalPart);
+            Check("真实按键：第 2 批起全被挡（部分落地）必须返回 false —— 以前这里恒 true",
+                !partial, $"{landedPart}/{totalPart}");
+            Check("真实按键：部分落地只算第 1 批那 64 条",
+                landedPart == 64 && totalPart == 80, $"{landedPart}/{totalPart}");
+
+            InputSender.DryRunLandingForTest = _ => 0;
+            bool none = InputSender.TypeKeyPlanForTest(keys, out int landedNone, out int totalNone);
+            Check("真实按键：一条都没发必须返回 false（否则 Unicode 兜底被跳过）",
+                !none, $"{landedNone}/{totalNone}");
+        }
+        finally
+        {
+            InputSender.DryRun = savedDry;
+            InputSender.DryRunLandingForTest = savedLanding;
+        }
+    }
 }

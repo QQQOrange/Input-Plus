@@ -532,6 +532,9 @@ public static partial class SelfTest
         T(nameof(TestQbarIndexButtons), TestQbarIndexButtons);
         T(nameof(TestQbarIndexQuery), TestQbarIndexQuery);
         T(nameof(TestQbarIndexLifecycle), TestQbarIndexLifecycle);
+        /* 读变更失败之后该怎么处置：溢出（1022）不许让监视线程退出、句柄失效要重开、
+           说不清的错误退避 1s→30s、连续 5 次才认输（以前溢出一次就 return，状态还写"全部实时"）。 */
+        T(nameof(TestQbarWatcherRecovery), TestQbarWatcherRecovery);
 
         /* 2026-12-13：这一轮索引**该怎么叙述**。现场是"26 次自愈、一条没丢、
          * 419,319 条、索引就绪"，而报告写着"写入异常 … 失败" —— 判定一直是对的，
@@ -1033,6 +1036,10 @@ public static partial class SelfTest
 
         Section("输入注入");
         T(nameof(TestInput), TestInput);
+        /* 真实按键「只落地一部分」不许报成功：以前 `Send()` 的返回值被丢掉、
+           收尾恒 `return true` —— 全失败时静默无字且跳过 Unicode 兜底，
+           部分落地时 Shift↓ 已发 Shift↑ 没发，修饰键在前台卡住。 */
+        T(nameof(TestTextAsKeysLanding), TestTextAsKeysLanding);
 
         Section("输入文本标签与本地加密");
         T(nameof(TestTypeTextAndVault), TestTypeTextAndVault);
@@ -1053,6 +1060,12 @@ public static partial class SelfTest
         /* 重装额度是「每 10 分钟两次」而不是一辈子两次；录制中优先挂起；「句柄在但投递停」与
            「句柄失效」必须分开说（v1.9.20：现场句柄在、投递停，却被报成"被摘/正常"）。 */
         T(nameof(TestHookHygiene), TestHookHygiene);
+        /* 旧钩子线程退出不许改新一代的生命周期（Stop 的 Join 超时后两条线程共存：
+           以前旧线程无条件写 `_running=false; _threadId=0`，把新一代直接打死）。 */
+        T(nameof(TestHookRunGeneration), TestHookRunGeneration);
+        /* 物理修饰键位图：原生 PHYS_MODS 与托管 `_physMods` **必须**同一套位布局
+           （分叉那天"Ctrl+滚轮放行"会在两条拓扑上给出不同答案）。 */
+        T(nameof(TestPhysicalModifierBits), TestPhysicalModifierBits);
         /* 录键只认手按的键：注入键（宏回放 / 第三方 SendInput）与自检探针不许顶掉刚录的组合
            （2026-12-15 现场 `ctrl+alt+z` 被另一条脚本敲的 5 顶成 `ctrl+alt+5`）。 */
         T(nameof(TestCaptureKeyHygiene), TestCaptureKeyHygiene);

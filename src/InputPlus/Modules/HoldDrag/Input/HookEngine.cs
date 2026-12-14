@@ -120,8 +120,35 @@ internal sealed class HookEngine : IDisposable
 		_msProc = MouseCallback;
 	}
 
+	/// <summary>
+	/// 只给自检用：把「装钩子」这一步换成桩（产品路径永不设置，用完必须还原成 null）。
+	///
+	/// 为什么要开这个口子：要钉住「重建路径一定会让 sink 复位」（看门狗曾经直接 Install()，
+	/// 于是触发键状态黏住 —— 见 <c>AltDragSink.RearmCount</c> 的注释），必须真的走一遍
+	/// Uninstall → Install → RaiseReinstalled，而 Install() 会装一条**全机生效**的
+	/// 低级键盘钩子。为一条接线断言去动全机钩子链不划算：装不上还可能来自安全软件，
+	/// 那条断言就会变成环境红（比缺口更糟）。桩只替掉"装"这一句，广播仍然走生产代码
+	/// （RaiseReinstalled 在 Reinstall() 里，不在本方法里）。
+	/// </summary>
+	internal Func<bool>? InstallForTest;
+
+	/// <summary>
+	/// 起钩子线程并把键盘钩子装上。
+	///
+	/// **只有两种场景该调它**：① 首次启动（<c>HoldDragService.Start</c>）；
+	/// ② 诊断台（<c>DragE2E</c>，自己造 sink、没有历史状态要复位）。
+	/// 「以前的线程死掉了、现在要重建」**必须走 <see cref="Reinstall"/>** —— 它会在成功后
+	/// 广播 <see cref="HooksReinstalled"/>，sink 靠那一次把 _alt / _triggerHeld / _triggerDown
+	/// 清干净；本方法不广播（首次启动就广播会把用户刚按下的触发状态白清一遍）。
+	/// </summary>
 	public bool Install()
 	{
+		/* 自检桩：只回答"装上了没有"，不碰全机钩子链（见 InstallForTest 的注释）。 */
+		Func<bool>? installForTest = InstallForTest;
+		if (installForTest != null)
+		{
+			return installForTest();
+		}
 		// 鼠标钩子按需装（altdrag hooks.c:1914-1934）：这里只认键盘钩子有没有装上。
 		/* 句柄非零**不等于**「钩子还活着」：钩子线程因为 GetMessageW 返回 ≤0 退出时，
 		 * 句柄还留在字段里。这时直接 return true 会让调用方以为装好了，
@@ -134,6 +161,11 @@ internal sealed class HookEngine : IDisposable
 		if (_kbHook != IntPtr.Zero)
 		{
 			HookProbe.W("Install(): 上一轮钩子线程已退出，丢弃僵尸句柄 kbHook=0x" + _kbHook.ToString("X"));
+			/* 走到这里说明**调用方在复活一条已经死掉的钩子链**，而本条路径不广播
+			 * HooksReinstalled —— sink 的 _alt / _triggerHeld 会停在被掐断那一刻
+			 * （用户看到"不按触发键也能拖窗口"）。合法调用方只有 DragE2E（自己造 sink，
+			 * 没有历史状态），所以这里留一行痕：真有人又写成 Install()，日志里立刻看得见。 */
+			Log.Info("按住拖拽：钩子线程曾经退出，Install() 正在重建 —— 生产路径请改用 Reinstall()（需要复位 sink 状态）");
 			_kbHook = IntPtr.Zero;
 			_msHook = IntPtr.Zero;
 		}
@@ -370,8 +402,26 @@ internal sealed class HookEngine : IDisposable
 			}
 			return;
 		}
-		if (_msHook != IntPtr.Zero && Native.UnhookWindowsHookEx(_msHook))
+		if (_msHook != IntPtr.Zero)
 		{
+			/* 句柄一律清 0，和 Uninstall() 同一套语义（那边从来不看返回值）。
+			 *
+			 * 以前是 `if (_msHook != IntPtr.Zero && UnhookWindowsHookEx(_msHook))` ——
+			 * 卸载失败就把非零句柄留在字段里，于是 MouseInstalled 恒为 true：
+			 *   · 钩子其实已经被系统摘掉（回调超时被静默摘钩是最常见的一种）时，
+			 *     看门狗 `if (!_hooks.MouseInstalled)` 那条"该装没装"的补装分支被整个绕过，
+			 *     只剩 3 次 strike + 5 秒冷却那条慢路；
+			 *   · 钩子还活着时，"按需装卸"的前提被破坏 —— 松手之后每次鼠标移动、每次点击
+			 *     仍先进我们的回调，就是 SetMouseHookWanted 上面那段注释说的"整机鼠标发涩"。
+			 * 而失败那一刻**没有任何日志**（探针只在成功分支里），排查时现场是空的。
+			 *
+			 * 清掉之后"钩子其实还在"这种情况不用管：真要再装，InstallMouseOnThisThread
+			 * 会先看 _msHook == 0 再 SetWindowsHookEx，比留一个假句柄安全。
+			 * 失败必须留痕，否则下次还是查不到。 */
+			if (!Native.UnhookWindowsHookEx(_msHook))
+			{
+				Log.Error("按住拖拽：鼠标钩子卸载失败（Win32 错误码 " + Marshal.GetLastWin32Error() + "），句柄已按失效处理并清零");
+			}
 			_msHook = IntPtr.Zero;
 			HookProbe.W("鼠标钩子已卸（松手/拖完）");
 		}

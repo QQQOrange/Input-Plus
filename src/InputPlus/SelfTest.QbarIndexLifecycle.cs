@@ -233,4 +233,68 @@ public static partial class SelfTest
         CheckEqual("索引：收尾后槽位是空的", QbarIndex.WorkerSlotHeldForTest, false);
         CheckEqual("索引：收尾后没有残留的完成代次", QbarIndex.DoneGeneration, 0);
     }
+
+    /// <summary>
+    /// `ReadDirectoryChangesW` 读失败之后的恢复判据（P1，2026-12-16）。
+    ///
+    /// 原来的写法是 `if (!ok) { _onDirty(_root); return; }` —— 缓冲溢出（1022）一次，
+    /// 这条根的监视线程就**永久消失**，而 `Start()` 写好的状态还停在"全部实时"，
+    /// 任何 API 都看不出来。用户看到的是"新建的文件永远搜不到、改名也搜不到，重启才好"，
+    /// 日志一片安静。
+    ///
+    /// 这里只钉判据（纯函数）。真去打爆 64KB 缓冲是另一回事：那要造出一次成千上万
+    /// 条变更的风暴，在自检里既慢又不可靠。
+    /// </summary>
+    private static void TestQbarWatcherRecovery()
+    {
+        const int NotifyEnumDir = 1022;    // 缓冲溢出：内核丢了一段记录
+        const int OpAborted = 995;         // 读被中断（句柄正在关 / 盘走了）
+        const int InvalidHandle = 6;       // 句柄已经废了
+
+        Check("目录监视：缓冲溢出 → 重扫后接着读（不是退出）",
+            QbarIndexWatcher.Decide(NotifyEnumDir, 0) == QbarIndexWatcher.WatcherRecovery.Rescan);
+        Check("目录监视：读被中断 → 关掉重开",
+            QbarIndexWatcher.Decide(OpAborted, 0) == QbarIndexWatcher.WatcherRecovery.Reopen);
+        Check("目录监视：句柄失效 → 关掉重开",
+            QbarIndexWatcher.Decide(InvalidHandle, 0) == QbarIndexWatcher.WatcherRecovery.Reopen);
+        Check("目录监视：说不清的错误先退避",
+            QbarIndexWatcher.Decide(5, 0) == QbarIndexWatcher.WatcherRecovery.Backoff);
+
+        /* 连续第 5 次才认输：4 次时还是退避，第 5 次才停。
+         * 写错一格就是"网络盘抖一下这个根就永久不实时"。 */
+        Check("目录监视：第 4 次失败仍是退避", QbarIndexWatcher.Decide(5, 3) == QbarIndexWatcher.WatcherRecovery.Backoff);
+        Check("目录监视：第 5 次失败才停", QbarIndexWatcher.Decide(5, 4) == QbarIndexWatcher.WatcherRecovery.Stop);
+
+        /* 溢出/失效有确定处置，不参与"连续失败"计数 —— 再多次也不许停。 */
+        Check("目录监视：溢出失败 99 次也还是重扫",
+            QbarIndexWatcher.Decide(NotifyEnumDir, 99) == QbarIndexWatcher.WatcherRecovery.Rescan);
+        Check("目录监视：句柄失效 99 次也还是重开",
+            QbarIndexWatcher.Decide(InvalidHandle, 99) == QbarIndexWatcher.WatcherRecovery.Reopen);
+
+        CheckEqual("目录监视：退避第 0 次 = 1s", QbarIndexWatcher.BackoffMsFor(0), 1000);
+        CheckEqual("目录监视：退避第 1 次 = 2s", QbarIndexWatcher.BackoffMsFor(1), 2000);
+        CheckEqual("目录监视：退避第 3 次 = 8s", QbarIndexWatcher.BackoffMsFor(3), 8000);
+        CheckEqual("目录监视：退避封顶 30s", QbarIndexWatcher.BackoffMsFor(9), 30_000);
+        Check("目录监视：退避永远不为 0（0 = 满速自旋，会把索引线程拖死）",
+            QbarIndexWatcher.BackoffMsFor(-5) > 0);
+
+        /* ── 溢出重扫的限速（`RunCore` 里那个条件就是 ShouldRescanNow）──────────
+         *
+         * 为什么要有这一格：溢出改成"接着读"之后，持续高速 churn 的目录（解压、
+         * 编译、同步盘）会反复溢出，每轮都整根重扫比一次 64KB 读取贵几个数量级。
+         * 限速本身写错（比如把边界写成 `>`、或对 Reopen 也限速）不会红任何断言 ——
+         * 症状只是"重扫晚半秒"或"句柄坏了要等半秒"，肉眼看不出来。 */
+        Check("目录监视：非溢出失败不看限速（句柄失效立刻重扫）",
+            QbarIndexWatcher.ShouldRescanNow(QbarIndexWatcher.WatcherRecovery.Reopen, 10_000, 10_000));
+        Check("目录监视：退避/停止同样不看限速",
+            QbarIndexWatcher.ShouldRescanNow(QbarIndexWatcher.WatcherRecovery.Backoff, 10_000, 10_000)
+            && QbarIndexWatcher.ShouldRescanNow(QbarIndexWatcher.WatcherRecovery.Stop, 10_000, 10_000));
+        Check("目录监视：第一次溢出一定重扫（限速不能吃掉第一次）",
+            QbarIndexWatcher.ShouldRescanNow(QbarIndexWatcher.WatcherRecovery.Rescan, 10_000, 0));
+        Check("目录监视：距上次 499ms 的溢出不再重扫（防高速 churn 把机器拖死）",
+            !QbarIndexWatcher.ShouldRescanNow(QbarIndexWatcher.WatcherRecovery.Rescan, 10_499, 10_000));
+        Check("目录监视：距上次正好 500ms 的溢出照常重扫（边界含等号）",
+            QbarIndexWatcher.ShouldRescanNow(QbarIndexWatcher.WatcherRecovery.Rescan, 10_500, 10_000));
+        CheckEqual("目录监视：重扫限速间隔就是 500ms", QbarIndexWatcher.RescanMinIntervalMs, 500);
+    }
 }

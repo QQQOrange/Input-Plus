@@ -73,6 +73,29 @@ public sealed class KeyboardHook : IDisposable
     private uint _threadId;
     private volatile bool _running;
 
+    /// <summary>
+    /// 钩子线程/鼠标钩子线程的**代次**（每次拉起新线程 +1）。
+    ///
+    /// 为什么需要它：`_running` / `_threadId` 是**所有代共享**的字段。
+    /// `Stop()` 的 `Join(3000)` 超时之后 `Start()` 照样会拉起下一条线程，
+    /// 于是"旧线程还在跑、新线程已经装好"是真实状态。旧线程收尾时无条件写
+    /// `_running = false; _threadId = 0;` 等于把新一代打死：句柄还在、界面全绿、
+    /// 一个键都收不到，只能重启。判据见 <see cref="ShouldClearLifecycle"/>。
+    /// </summary>
+    private int _runGen;
+
+    /// <summary>
+    /// 这条（正在退出的）线程还允不允许改生命周期字段。纯函数，自检逐格钉住。
+    ///
+    /// `myGen == curGen` 才允许：退出的线程只有在**自己仍是当前代**时才有资格
+    /// 把 `_running` / `_threadId` 清掉。旧代退出不动新一代 —— 新一代的
+    /// `_running = false` 只会由它自己的收尾或 `Stop()` 写。
+    /// </summary>
+    internal static bool ShouldClearLifecycle(int myGen, int curGen) => myGen == curGen;
+
+    /// <summary>这条线程/这个泵还是不是当前这一代。</summary>
+    private bool IsCurrentGen(int myGen) => Volatile.Read(ref _runGen) == myGen;
+
     private System.Threading.Timer? _watchdog;
 
     /// <summary>看门狗投递给钩子线程的自定义消息（重装钩子）。</summary>
@@ -498,7 +521,46 @@ public sealed class KeyboardHook : IDisposable
     /// <summary>LLKHF_INJECTED：这个键是别的程序注射的，不是人的手按的。</summary>
     private const uint LLKHF_INJECTED = 0x10;
 
-    private static int _physCtrl, _physAlt, _physShift;
+    /// <summary>
+    /// 托管钩子自己记的物理修饰键位图（**与 iphook 同一套位布局**）。
+    ///
+    /// 为什么改成位图而不是三个 int：以前 Ctrl/Alt/Shift 各占一位、左右键共用，
+    /// 于是"左 Ctrl 抬起"会把"右 Ctrl 还按着"一起清掉 —— 左右手同时按着同一族键时，
+    /// 谁的 up 先到就算谁赢。位图里左右各一位，各清各的。
+    ///
+    /// 位布局照 `iphook/src/lib.rs:375-382`：bit0=LCTRL bit1=RCTRL bit2=LALT bit3=RALT
+    /// bit4=LSHIFT bit5=RSHIFT bit6=LWIN bit7=RWIN。**必须与原生侧逐位一致** ——
+    /// `BitsDown` 是两条拓扑共用的判定，布局一旦分叉，"Ctrl+滚轮放行"会在两条路上
+    /// 给出不同答案（这类不一致最难查，因为换一台机器/关掉原生开关就复发）。
+    /// </summary>
+    private static uint _physMods;
+
+    /// <summary>修饰键 → 物理键位图的位（0 = 不是修饰键）。</summary>
+    internal static uint ModMaskOf(int vk) => vk switch
+    {
+        VK.LControl => 0x01,
+        VK.RControl => 0x02,
+        VK.LMenu => 0x04,
+        VK.RMenu => 0x08,
+        VK.LShift => 0x10,
+        VK.RShift => 0x20,
+        VK.LWin => 0x40,
+        VK.RWin => 0x80,
+        /* 中立键：部分驱动 / 远程桌面 / 触摸键盘只报 VK_CONTROL(0x11)、
+         * VK_MENU(0x12)、VK_SHIFT(0x10)，不报左右。两边都算 ——
+         * 宁可多认一颗"可能按着"，也不能把真按着的当没按（那会让闸门失效）。 */
+        VK.Control => 0x03,
+        VK.Menu => 0x0C,
+        VK.Shift => 0x30,
+        _ => 0,
+    };
+
+    /// <summary>位图里这个 vk 对应的位有没有置起来（纯函数，自检逐格钉住）。</summary>
+    internal static bool BitsDown(uint mods, int vk)
+    {
+        uint bit = ModMaskOf(vk);
+        return bit != 0 && (mods & bit) != 0;
+    }
 
     /// <summary>
     /// 人此刻是否**真的**按着这个修饰键（注射来的不算）。
@@ -507,14 +569,43 @@ public sealed class KeyboardHook : IDisposable
     /// 现场就有一个工具在按 Ctrl+C 打点（`dwExtraInfo=0x5153454C46`，一秒几十次），
     /// 于是"Ctrl+滚轮放行"那道闸时真时假 —— 用户看到的是"滚轮有时候失效"。
     /// 修饰键的语义必须只认物理事件。
+    ///
+    /// ★ 2026-12-16：三级取真，顺序不能换。
+    ///   ① 原生模式：`iphook` 的 `PHYS_MODS` 是**唯一在回调现场**记的账
+    ///      （`lib.rs:631-640`：只认非注入事件，并把中立 VK_SHIFT/CONTROL/MENU 按扫描码
+    ///      归一成左右键，见 `normalize_vk`）。这份账一直都在，只是以前没人读 ——
+    ///      `NativeHook.PhysicalModifiers()` 全仓唯一的消费者是它自己那句日志字符串。
+    ///      而本方法以前读的三个 int **只由托管回调写**，原生模式下那个回调根本不装
+    ///      （`Start()` 第一句就 `TryStartNative()` 返回了），于是答案恒 false：
+    ///      「Ctrl/Alt+滚轮放行」和「Shift+滚轮=横向」两条闸永久失效。
+    ///      这不是新增能力，是把已经存在的原生账本接上。
+    ///   ② 托管钩子在跑：用自己记的那份。
+    ///   ③ 两个都不在（提权 `--hookhost` 模式、钩子刚崩的窗口）：退回
+    ///      `GetAsyncKeyState` 的语义。它不精确（会算进注射），但比恒 false 强得多 ——
+    ///      兜底**必须存在**，否则提权模式下这两条闸永远是关的。
     /// </summary>
-    public bool IsPhysicalModifierDown(int vk) => vk switch
+    public bool IsPhysicalModifierDown(int vk)
     {
-        VK.Control or VK.LControl or VK.RControl => Volatile.Read(ref _physCtrl) != 0,
-        VK.Menu or VK.LMenu or VK.RMenu => Volatile.Read(ref _physAlt) != 0,
-        VK.Shift or VK.LShift or VK.RShift => Volatile.Read(ref _physShift) != 0,
-        _ => false,
-    };
+        /* ①②取"原生/托管账本"，③是兜底。①额外与 `GetAsyncKeyState` **与**一下，
+         * 理由只有一个但很硬：原生账本在"钩子被系统摘掉"时会**冻住** ——
+         * 摘钩那一刻按着 Ctrl，那颗 KEYUP 永远不会到，`PHYS_MODS` 里的位就再也清不掉
+         * （`iphook_stop` 才清，而摘钩不经过它）。只读原生位的话，"Ctrl+滚轮放行"
+         * 会永久生效 = 滚轮彻底失灵，而且重启前不会自己好。
+         *
+         * 与而不是或：注射来的 Ctrl（宏回放、别的工具）在 `GetAsyncKeyState` 里是
+         * "按着"的，但原生账本不给它置位 —— 与一下正好把它挡掉，这也正是当初
+         * 不用 `GetAsyncKeyState` 的原因。物理按下两边都为真，不受影响。
+         *
+         * 已知代价（刻意接受）：`GetAsyncKeyState` 受 UIPI 限制，前台是**更高完整性级别**
+         * 的窗口（以管理员运行的程序）时它可能读不到键 —— 那一瞬间本方法会答"没按着"，
+         * 于是"Ctrl+滚轮放行"少生效一次。方向是**少放行**（我们自己平滑滚），
+         * 不是"永久放行"（滚轮彻底失灵、重启才好）。两个方向的代价不对等，所以选前者。
+         * 提权 `--hookhost` 模式下这段跑在提权进程里，那条限制不存在。 */
+        if (_nativeMode && NativeHook.IsActive)
+            return BitsDown(NativeHook.PhysicalModifiers(), vk) && InputSender.IsPhysicallyDown(vk);
+        if (_running && _hook != IntPtr.Zero) return BitsDown(Volatile.Read(ref _physMods), vk);
+        return InputSender.IsPhysicallyDown(vk);
+    }
 
     public KeyboardHook()
     {
@@ -526,6 +617,11 @@ public sealed class KeyboardHook : IDisposable
     {
         if (_running) return;
         _mouseOnly = mouseOnly;
+
+        /* 新一次安装从干净的修饰键账开始：上一次停止时可能有键正按着、
+         * 它那颗抬起永远不会来（钩子已经不在链上），账留着就会让
+         * "Ctrl+滚轮放行"在下次启动的头几秒一直生效。 */
+        Volatile.Write(ref _physMods, 0);
 
         /* ★ 原生优先（2026-12-02）。iphook.dll 起来之后键盘钩子交给它，本类只留鼠标钩子。
          *
@@ -557,9 +653,16 @@ public sealed class KeyboardHook : IDisposable
             CoreLog.Warn("上一条钩子线程 3 秒内没退出，仍继续安装新的（旧线程只卸自己装的句柄）");
 
         _running = true;
+        /* 代次号：这条线程是第几代。线程体收尾时只许清**自己这一代**的生命周期，
+         * 见 ShouldClearLifecycle。必须先加再起线程 —— 反过来的话旧线程可能
+         * 在"新一代已经加过"之前就把 _running 清掉。 */
+        int myGen = Interlocked.Increment(ref _runGen);
         _thread = new Thread(() =>
         {
-            _threadId = GetCurrentThreadId();
+            /* tid 必须与 `_threadId` 同类型（uint）：`Interlocked.CompareExchange` 的
+             * 重载按类型选，传 int 会挑到 double 那个重载、编不过。 */
+            uint myTid = GetCurrentThreadId();
+            _threadId = myTid;
 
             /* 钩子线程提到 TIME_CRITICAL：回调只跑几十微秒，却卡在整机输入路径上。
              * 机器一忙（建索引、编译、GC）普通优先级会被排到后面，
@@ -603,7 +706,10 @@ public sealed class KeyboardHook : IDisposable
                 CoreLog.Error($"鼠标钩子安装失败，错误码 {Marshal.GetLastWin32Error()}");
             }
             MSG msg;
-            while (_running && GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+            /* `_running` 还要留着：Stop() 的 WM_QUIT 有可能没投到（线程还没建消息队列），
+             * 那种情况下唯一能退出的路就是这条布尔。代次判据解决的是**另一件事** ——
+             * 旧线程不许改写新一代的状态，见下面的收尾。 */
+            while (_running && IsCurrentGen(myGen) && GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
             {
                 /* 看门狗的重装请求必须在本线程处理：SetWindowsHookEx 装出来的
                  * 钩子绑定的是"调用它的线程"，换线程装会得到一个没有消息循环
@@ -614,12 +720,31 @@ public sealed class KeyboardHook : IDisposable
                 TranslateMessage(ref msg);
                 DispatchMessage(ref msg);
             }
-            CoreLog.Error($"钩子线程退出（_running={_running}）：从此不再收到任何按键");
-            /* 线程没了，管理器里的状态必须跟着清 —— 否则看门狗看到 `_running=true` +
-             * `_threadId!=0` 就以为还有救，`PostThreadMessage(WM_APP_REARM)` 全打进空气，
-             * 钩子永远装不回来（"按住拖拽/手势彻底没反应，重启才好"就是这么来的）。 */
-            _running = false;
-            _threadId = 0;
+            CoreLog.Error($"钩子线程退出（_running={_running} 代次={myGen}/{Volatile.Read(ref _runGen)}）：从此不再收到任何按键");
+            /* ★ 2026-12-16：只清**自己这一代**的生命周期。
+             *
+             * 为什么：`_running` / `_threadId` 是所有代共享的字段，而 `Stop()` 的
+             * `Join(3000)` 超时之后 `Start()` 照样会拉起下一条线程（不能"等不到就
+             * 放弃安装"，见 Start 的注释），于是"旧线程还在跑、新线程已经装好"是
+             * 真实状态。旧线程收尾时无条件写 `_running = false; _threadId = 0;`
+             * 等于**把新一代直接打死**：新线程的泵循环立刻退出、看门狗
+             * `if (!_running) return` 从此空转、`EnsureNativePump` 还报"已重建"，
+             * 而界面上一切正常 —— 只能重启进程。
+             *
+             * 线程没了，管理器里的状态本来就必须跟着清（否则看门狗看到
+             * `_running=true` + `_threadId!=0` 就以为还有救）。区别只在于：
+             * 清的权力归"当前这一代"。 */
+            if (ShouldClearLifecycle(myGen, Volatile.Read(ref _runGen)))
+            {
+                _running = false;
+                /* 只清**自己**那个 tid：同代的线程当然就是自己，但用 CAS 写出来
+                 * 是为了不依赖"同代只有一条线程"这个假设。 */
+                Interlocked.CompareExchange(ref _threadId, 0u, myTid);
+            }
+            else
+            {
+                CoreLog.Warn($"[钩子] 旧线程（代次 {myGen}）退出，当前已是代次 {Volatile.Read(ref _runGen)}：不动新一代的生命周期");
+            }
 
             /* 只卸**自己装的**那两个句柄；如果字段已经被新线程换掉，不能动它。 */
             if (myHook != IntPtr.Zero) UnhookWindowsHookEx(myHook);
@@ -724,6 +849,19 @@ public sealed class KeyboardHook : IDisposable
     private int _pumpStarting;
 
     /// <summary>
+    /// 原生泵线程的代次（每次重建 +1）。
+    ///
+    /// 为什么泵要单独一份而不是共用 `_runGen`：泵和键盘钩子线程是两条命，
+    /// 在原生模式下键盘线程根本不存在，共用一份会让"补泵"顺手把别的东西判成旧代。
+    /// 用途只有一条：`EnsureNativePump` 重建之后，万一旧泵还卡在某一轮里没退，
+    /// 它不许再往引擎里交付事件（两条泵同时消费就是丢事件 + down/up 乱序）。
+    /// </summary>
+    private int _pumpGen;
+
+    /// <summary>这条泵还是不是当前这一代。</summary>
+    private bool IsCurrentPumpGen(int pumpGen) => Volatile.Read(ref _pumpGen) == pumpGen;
+
+    /// <summary>
     /// 原生事件的消费循环。轮询 `iphook_drain` 而不是等事件 —— 原生库没导出可等待句柄，
     /// 而 2ms 一次的轮询在空队列上只是几次原子读，代价可以忽略。
     ///
@@ -767,9 +905,11 @@ public sealed class KeyboardHook : IDisposable
             /* 已经有一条活泵就不要再起第二条 —— 这是重建路径的兜底保险。 */
             if (_nativePump is { IsAlive: true }) return;
 
+            /* 先加代次再起线程：旧泵即使还卡在某一轮里，下一圈也会看到自己不是当前代。 */
+            int pumpGen = Interlocked.Increment(ref _pumpGen);
             _nativePump = new Thread(() =>
             {
-                while (_running && _nativeMode)
+                while (_running && _nativeMode && IsCurrentPumpGen(pumpGen))
                 {
                     /* 心跳：每轮 +1 并记时刻。外面靠"心跳有没有动"分三种情况：
                      * 还在消费（泵忙）/ 卡在某次回调 / 线程已经退出。
@@ -779,7 +919,7 @@ public sealed class KeyboardHook : IDisposable
 
                     try
                     {
-                        NativePumpOnce();
+                        NativePumpOnce(pumpGen);
                     }
                     catch (Exception ex)
                     {
@@ -820,7 +960,7 @@ public sealed class KeyboardHook : IDisposable
     /// 抽成方法只是为了让 <see cref="StartNativePump"/> 里那条"不许死"的兜底一眼看得见。
     /// 里面的注释全是事故复盘（K1 耗电、G5 多步手势、BUG-04 吞键事实），别删。
     /// </summary>
-    private void NativePumpOnce()
+    private void NativePumpOnce(int pumpGen)
     {
         NativeHook.HookEvent[] buf = [];
         int n;
@@ -856,7 +996,10 @@ public sealed class KeyboardHook : IDisposable
             return;
         }
 
-        for (int i = 0; i < n && _running; i++)
+        /* 代次判据：这一批取到之后如果泵已经被重建（旧泵还卡在这里没退），
+         * 剩下的条目一律不交付 —— 新泵会从环形队列里取到它们。
+         * 以前只看 `_running`，两条泵同时消费就是丢事件 + down/up 乱序。 */
+        for (int i = 0; i < n && _running && IsCurrentPumpGen(pumpGen); i++)
         {
             NativeHook.HookEvent e = buf[i];
             bool down = e.Down != 0;
@@ -979,9 +1122,13 @@ public sealed class KeyboardHook : IDisposable
         if (MouseHookDisabledByEnv) return;
         if (_thread is { IsAlive: true }) return;
 
+        int myGen = Interlocked.Increment(ref _runGen);
         _thread = new Thread(() =>
         {
-            _threadId = GetCurrentThreadId();
+            /* tid 必须与 `_threadId` 同类型（uint）：`Interlocked.CompareExchange` 的
+             * 重载按类型选，传 int 会挑到 double 那个重载、编不过。 */
+            uint myTid = GetCurrentThreadId();
+            _threadId = myTid;
 
             /* 让 Windows 优先调度这条线程。理由和 AutoHotkey 一样
              * （hook.cpp:3880 的注释）：钩子回调只跑几十微秒，却卡在整机的输入
@@ -1004,7 +1151,10 @@ public sealed class KeyboardHook : IDisposable
                 EnqueueTraceRaw($"mouse hook thread tid={_threadId} handle=0x{myMouseHook.ToInt64():X}");
 
             MSG msg;
-            while (_running && GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+            /* 同 Start() 的线程体：`_running` 留着兜"WM_QUIT 没投到"，代次判据管
+             * "旧线程不许改写新一代"。看门狗在泵死了之后会再起一条鼠标线程
+             * （`StartMouseHookThread`），那时旧线程还没退干净就是同一个坑。 */
+            while (_running && IsCurrentGen(myGen) && GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
             {
                 if (msg.message == WM_APP_REARM) { RearmHooks(); continue; }
                 if (msg.message == WM_APP_PING) { Interlocked.Increment(ref _pingAcks); continue; }
@@ -1016,8 +1166,10 @@ public sealed class KeyboardHook : IDisposable
              * 那时旧句柄早已在 RearmHooks 里卸掉了。 */
             if (myMouseHook != IntPtr.Zero) UnhookWindowsHookEx(myMouseHook);
             if (_mouseHook == myMouseHook) _mouseHook = IntPtr.Zero;
-            _threadId = 0;
-            CoreLog.Info($"鼠标钩子线程退出（_running={_running}）");
+            /* 只清自己这一代的 tid —— 新一代已经起来时清掉它会让看门狗彻底失去投递目标。 */
+            if (ShouldClearLifecycle(myGen, Volatile.Read(ref _runGen)))
+                Interlocked.CompareExchange(ref _threadId, 0u, myTid);
+            CoreLog.Info($"鼠标钩子线程退出（_running={_running} 代次={myGen}/{Volatile.Read(ref _runGen)}）");
         })
         {
             IsBackground = true,
@@ -1066,15 +1218,18 @@ public sealed class KeyboardHook : IDisposable
                  * "滚轮有时候失效"。修饰键的语义必须是"人的手按着"。 */
                 if ((data.flags & LLKHF_INJECTED) == 0)
                 {
-                    bool down = isDown;
-                    switch ((int)data.vkCode)
+                    /* 与 iphook 同一套位布局（bit0=LCTRL … bit7=RWIN），
+                     * 判定共用 BitsDown，两条拓扑就不会各写一套左右键规则。
+                     * 以前是三个 int（Ctrl/Alt/Shift 各一位、左右共用）：左右手
+                     * 同时按同一族键时，先到的 up 会把另一颗一起清掉。
+                     *
+                     * 只认非注射事件（LLKHF_INJECTED）：别的程序正在注射 Ctrl+C 时
+                     * 这里不能当成"人的手按着 Ctrl"，否则闸门时真时假。 */
+                    uint bit = ModMaskOf((int)data.vkCode);
+                    if (bit != 0)
                     {
-                        case VK.Control: case VK.LControl: case VK.RControl:
-                            Volatile.Write(ref _physCtrl, down ? 1 : 0); break;
-                        case VK.Menu: case VK.LMenu: case VK.RMenu:
-                            Volatile.Write(ref _physAlt, down ? 1 : 0); break;
-                        case VK.Shift: case VK.LShift: case VK.RShift:
-                            Volatile.Write(ref _physShift, down ? 1 : 0); break;
+                        if (isDown) Interlocked.Or(ref _physMods, bit);
+                        else Interlocked.And(ref _physMods, ~bit);
                     }
                 }
                 if (TraceKeys)
@@ -1731,6 +1886,10 @@ public sealed class KeyboardHook : IDisposable
     private void InstallOnCurrentThread()
     {
         _uiThreadMode = true;
+        /* 界面线程模式也算"新的一代"：以前起过又没退干净的钩子线程（Stop 的 Join 超时）
+         * 会在自己收尾时把 `_running` 清掉，界面线程这套钩子就跟着哑了。
+         * 加一次代次让它立刻变成"旧代"，收尾时一个字都不许写。 */
+        Interlocked.Increment(ref _runGen);
         _threadId = GetCurrentThreadId();
         string desktopText = AlignToInputDesktop();
         var h = SetWindowsHookEx(WH_KEYBOARD_LL, _proc, GetModuleHandle(null), 0);

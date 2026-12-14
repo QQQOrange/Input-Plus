@@ -1707,7 +1707,7 @@ public sealed partial class GestureService : IDisposable
     /// 也不做 16/20px 迟滞 —— 回答的是"此刻指针贴着什么"，不是"状态机走到哪了"。
     /// </summary>
     private static int ZoneAt(double px, double py)
-        => MonitorRectAt(px, py, out double left, out double top, out double right, out double bottom)
+        => RectAt(px, py, out double left, out double top, out double right, out double bottom)
             ? Wg2EdgeTrack.ZoneOf(left, top, right, bottom, px, py)
             : 0;
 
@@ -3138,13 +3138,25 @@ public sealed partial class GestureService : IDisposable
     /// </summary>
     private int UpdateEdgeZone(double px, double py)
     {
-        if (MonitorRectAt(px, py, out double left, out double top, out double right, out double bottom))
+        if (RectAt(px, py, out double left, out double top, out double right, out double bottom))
             _edgeTrack.Update(left, top, right, bottom, px, py);
         return _edgeTrack.Current;
     }
 
-    /// <summary>指针所在显示器的矩形（物理像素，虚拟屏幕坐标）。</summary>
-    private static bool MonitorRectAt(double px, double py,
+    /// <summary>
+    /// 指针**所在那一台显示器**的矩形（物理像素，虚拟屏幕坐标）。
+    ///
+    /// ★ 2026-12-15：全文件只有这一个"屏幕矩形"入口。以前角落/贴边判定另有一条
+    /// `GetSystemMetrics(SM_*VIRTUALSCREEN)` 的路（整个虚拟桌面的**外接矩形**），
+    /// 于是双屏左右并排时副屏的左上角在一条路上"算角"、在另一条路上"不算角"：
+    /// 角落手势在副屏上完全不触发，而热角（一直走这条单屏的路）正常工作 ——
+    /// 用户看到的是"热角能弹、角落手势不弹"，无从理解。
+    /// 上游 WG2 的 `RectEdgeCorner` 也是按"指针所在那块屏"算的。
+    ///
+    /// 注意：这个函数要问系统要显示器，自检里给不出"双屏"。
+    /// 所以要自检的判定都拆成了纯函数（<see cref="CornerIn"/> / <see cref="EdgeIn"/>）。
+    /// </summary>
+    private static bool RectAt(double px, double py,
         out double left, out double top, out double right, out double bottom)
     {
         left = top = right = bottom = 0;
@@ -4247,9 +4259,15 @@ public sealed partial class GestureService : IDisposable
             }
 
             /* 任务栏自动隐藏时，指针可能落在已经缩下去的空白处，
-             * WindowFromPoint 拿不到 Shell_TrayWnd；底部这条带子直接让给 Explorer。 */
-            int screenH = NativeMethods.GetSystemMetrics(1); // SM_CYSCREEN
-            if (screenH > 0 && pt.Y >= screenH - 80) return true;
+             * WindowFromPoint 拿不到 Shell_TrayWnd；底部这条带子直接让给 Explorer。
+             *
+             * ★ 2026-12-15：带子的底边取**指针所在显示器**的 bottom。
+             * 以前用 `GetSystemMetrics(SM_CYSCREEN)` —— 那是**主屏高度**，
+             * 于是：副屏摆在上方时它整块顶部 80px 被当成任务栏；
+             * 副屏比主屏矮时贴近顶部的一大片被判成任务栏；
+             * 副屏比主屏高时这条带子根本不可达（真实任务栏反而判不出来）。 */
+            if (RectAt(pt.X, pt.Y, out _, out _, out _, out double monBottom)
+                && monBottom > 0 && pt.Y >= monBottom - 80) return true;
         }
         catch { }
         return false;
@@ -4423,7 +4441,7 @@ public sealed partial class GestureService : IDisposable
     {
         if (points == null || points.Count == 0) return 0;
         var p = points[0];
-        if (!MonitorRectAt(p.X, p.Y, out double left, out double top, out double right, out double bottom))
+        if (!RectAt(p.X, p.Y, out double left, out double top, out double right, out double bottom))
             return 0;
         return Wg2EdgeTrack.ZoneOf(left, top, right, bottom, p.X, p.Y);
     }
@@ -4899,13 +4917,14 @@ public sealed partial class GestureService : IDisposable
         return EdgeAt(px, py, Math.Max(opts.EdgeSize, 24)) != 0;
     }
 
-    /// <summary>离指针最近的那个角：1 左上、2 右上、3 左下、4 右下。</summary>
+    /// <summary>离指针最近的那个角：1 左上、2 右上、3 左下、4 右下、0 不知道在哪儿。</summary>
     internal static int NearestCorner(double px, double py)
     {
-        int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        int right = left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        int bottom = top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        /* 用**指针所在显示器**的矩形，不是整个虚拟桌面的外接矩形（见 RectAt 的注释）。
+         * 拿不到显示器（锁屏/登录界面期间 GetCursorPos 也会失败，见 TryCursorPos）
+         * 就返回 0 = "不知道"，不猜：猜错的代价是执行**别的角**上那条手势。 */
+        if (!RectAt(px, py, out double left, out double top, out double right, out double bottom))
+            return 0;
 
         bool leftHalf = px - left <= right - px;
         bool topHalf = py - top <= bottom - py;
@@ -4960,19 +4979,15 @@ public sealed partial class GestureService : IDisposable
         return false;
     }
 
-    private static bool SameApp(string? a, string? b)
-    {
-        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
-        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
-        try
-        {
-            return string.Equals(
-                System.IO.Path.GetFileNameWithoutExtension(a),
-                System.IO.Path.GetFileNameWithoutExtension(b),
-                StringComparison.OrdinalIgnoreCase);
-        }
-        catch { return false; }
-    }
+    /// <summary>
+    /// 两条"程序标识"算不算同一程序。判据只有一份 —— 见
+    /// <see cref="GestureTriggerMap.SamePathOfRule"/>：**规则里带路径就按全路径比**，
+    /// 只有规则本身只写了文件名时才退化成裸名比较。
+    ///
+    /// 以前这里无条件比文件名主干，于是"禁用手势"与应用程序作用域都会跨同名 exe 泄漏
+    /// （见那条注释）。参数顺序必须保持 (规则, 目标)，反过来会让裸名那一支失效。
+    /// </summary>
+    private static bool SameApp(string? a, string? b) => GestureTriggerMap.SamePathOfRule(a, b);
 
     private static MouseGesture? CornerCandidate(List<MouseGesture> candidates, double px, double py, int size)
     {
@@ -4983,12 +4998,23 @@ public sealed partial class GestureService : IDisposable
 
     /// <summary>指针在哪个角：1 左上、2 右上、3 左下、4 右下、0 不在角上。</summary>
     public static int CornerAt(double px, double py, int size)
-    {
-        int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        int right = left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        int bottom = top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        => RectAt(px, py, out double left, out double top, out double right, out double bottom)
+            ? CornerIn(left, top, right, bottom, px, py, size)
+            : 0;
 
+    /// <summary>
+    /// 角判定的**纯函数**（矩形由调用方给）：1 左上、2 右上、3 左下、4 右下、0 不在角上。
+    ///
+    /// 为什么从 <see cref="CornerAt"/> 里拆出来：`CornerAt` 要问系统要显示器，
+    /// 而双屏下的行为恰恰是要盯的东西（见 <see cref="RectAt"/> 的注释）——
+    /// 拆成纯函数才能在自检里喂一组假的显示器矩形，不用真的插两块屏。
+    ///
+    /// `size` 是用户的「角落大小」（`opts.CornerSize`），**不是** `Wg2EdgeTrack`
+    /// 那套 6/16/20 的迟滞 —— 那是另一台状态机，两者不该混。
+    /// </summary>
+    internal static int CornerIn(double left, double top, double right, double bottom,
+        double px, double py, int size)
+    {
         bool nearLeft = px <= left + size;
         bool nearRight = px >= right - size;
         bool nearTop = py <= top + size;
@@ -5003,12 +5029,14 @@ public sealed partial class GestureService : IDisposable
 
     /// <summary>指针贴着哪条屏幕边：1 上、2 右、3 下、4 左、0 不在边上。</summary>
     public static int EdgeAt(double px, double py, int size)
-    {
-        int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        int right = left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        int bottom = top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        => RectAt(px, py, out double left, out double top, out double right, out double bottom)
+            ? EdgeIn(left, top, right, bottom, px, py, size)
+            : 0;
 
+    /// <summary>边判定的纯函数（见 <see cref="CornerIn"/>；顺序就是优先级：上→右→下→左）。</summary>
+    internal static int EdgeIn(double left, double top, double right, double bottom,
+        double px, double py, int size)
+    {
         bool nearLeft = px <= left + size;
         bool nearRight = px >= right - size;
         bool nearTop = py <= top + size;
@@ -5596,16 +5624,10 @@ public sealed partial class GestureService : IDisposable
 
     // ───────────────────────── Win32 ─────────────────────────
 
-    private const int SM_XVIRTUALSCREEN = 76;
-    private const int SM_YVIRTUALSCREEN = 77;
-    private const int SM_CXVIRTUALSCREEN = 78;
-    private const int SM_CYVIRTUALSCREEN = 79;
-
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
 
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT p);
-    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);

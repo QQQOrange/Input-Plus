@@ -476,7 +476,14 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 		{
 			return false;
 		}
-		HookProbe.W("sink.KB down=" + down + " vk=" + kb.vkCode + " flags=0x" + kb.flags.ToString("X"));
+		/* 探针：这一条在**每个**键盘事件上都走（用户打字时每秒十几次，全机生效），
+		 * 而 HookProbe.W 内部才判 Enabled —— 实参在调用前就求值，探针关着也照样
+		 * 拼一次字符串、做一次 ToString("X")。和 WriteWindow 那条同一类问题
+		 * （审计 B 缺陷 4）：低级钩子回调只有 300ms 预算，热路径上的拼接先短路。 */
+		if (HookProbe.Enabled)
+		{
+			HookProbe.W("sink.KB down=" + down + " vk=" + kb.vkCode + " flags=0x" + kb.flags.ToString("X"));
+		}
 		lock (_gate)
 		{
 			try
@@ -495,7 +502,12 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 	{
 		int vk = (int)kb.vkCode;
 		bool triggerHit = KeysUtil.MatchesKeyboard(cfg.TriggerKey, kb);
-		HookProbe.W("HandleKey down=" + down + " vk=" + kb.vkCode + " trigger=" + cfg.TriggerKey + " hit=" + triggerHit + " alt=" + _alt + " pending=" + _triggerPending + " activated=" + _activated + " action=" + _action);
+		/* 同上：HandleKey 也是**每个**按键都进（不只是触发键），而且这一条要多拼 8 段。
+		 * 探针关着时一次分配都不做。 */
+		if (HookProbe.Enabled)
+		{
+			HookProbe.W("HandleKey down=" + down + " vk=" + kb.vkCode + " trigger=" + cfg.TriggerKey + " hit=" + triggerHit + " alt=" + _alt + " pending=" + _triggerPending + " activated=" + _activated + " action=" + _action);
+		}
 		if (triggerHit)
 		{
 			// 触发键的权威状态只在这里更新：钩子线程收到什么就是什么。
@@ -1633,7 +1645,16 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 		{
 			Log.Info("按住拖拽：写窗口这一帧花了 " + costMs + "ms（目标窗口自己的消息处理慢，" + x + "," + y + " " + w + "x" + h + "）");
 		}
-		HookProbe.W("WriteWindow " + x + "," + y + " " + w + "x" + h + " ok=" + moved + " cost=" + costMs + "ms hwnd=0x" + _hwnd.ToString("X"));
+		/* 探针：每写一帧就一条，是整个拖拽里**频率最高**的一处（MoveRate 出厂 2，
+		 * 1000Hz 鼠标下一秒钟几百条）。HookProbe.W 内部才判 Enabled，实参在调用前就求值，
+		 * 所以关着探针时这里每帧仍在做 5 次 int→string、1 次 ToString("X") 和一次拼接，
+		 * 全部落在系统只给 300ms 预算的低级钩子回调里。
+		 * 写法与同文件 ResizeGeometry 里那条"Resize几何"探针、以及 HookEngine 的
+		 * 键盘/鼠标回调一致：开着时输出逐字节相同，关着时一次分配都不做。 */
+		if (HookProbe.Enabled)
+		{
+			HookProbe.W("WriteWindow " + x + "," + y + " " + w + "x" + h + " ok=" + moved + " cost=" + costMs + "ms hwnd=0x" + _hwnd.ToString("X"));
+		}
 		if (moved)
 		{
 			if (alt != null)
@@ -1650,7 +1671,11 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 			if (TryCursor(out var after) && (after.X != _prevPoint.X || after.Y != _prevPoint.Y))
 			{
 				_prevPoint = after;
-				HookProbe.W("WriteWindow 写窗口把光标挤到了 " + after.X + "," + after.Y + "，锚点跟着走");
+				/* 这一条也在每帧路径上（自激环的防护，几乎每帧都成立），同样只在开探针时拼。 */
+				if (HookProbe.Enabled)
+				{
+					HookProbe.W("WriteWindow 写窗口把光标挤到了 " + after.X + "," + after.Y + "，锚点跟着走");
+				}
 			}
 		}
 		/* hooks.c:1496 —— `if (conf.RefreshRate) ASleep(conf.RefreshRate); // Accurate!!!`
@@ -1885,9 +1910,21 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 
 	// ---------------- 状态收尾 ----------------
 
+	/// <summary>Rearm() 被调了几次。只给自检读，产品路径不消费它。</summary>
+	/// <remarks>
+	/// 为什么要这个计数器：看门狗重建钩子线程那条路曾经直接调 Install()，而 Install() 不广播
+	/// HooksReinstalled —— 于是本类停在被掐断那一刻的 _alt / _triggerHeld 上，用户看到
+	/// 「不按触发键，点哪都拖窗口」。那条路没法用黑盒断言（那要先把钩子线程弄死），
+	/// 只能数"复位到底跑了几次"。
+	/// </remarks>
+	private int _rearmCount;
+
+	internal int RearmCount => Volatile.Read(ref _rearmCount);
+
 	/// <summary>钩子被重装之后调用：缝隙里丢掉的 up 事件不再来，把状态清干净。</summary>
 	internal void Rearm()
 	{
+		Interlocked.Increment(ref _rearmCount);
 		lock (_gate)
 		{
 			// 钩子重装过，这一次按压的 keyup 已经不保证还会来 —— 吞键记账一起清掉，

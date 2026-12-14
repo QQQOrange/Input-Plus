@@ -345,8 +345,17 @@ public static class InputSender
         if (inputs.Length == 0) return 0;
 
         /* 干跑只出现在自检/渲染：那里"假装成功"是既定语义（见 TapAllForTest 的说明），
-         * 不改它 —— 改了会让自检里一整片断言翻红，而它们验的不是"发没发出去"。 */
-        if (DryRun) return inputs.Length;
+         * 不改它 —— 改了会让自检里一整片断言翻红，而它们验的不是"发没发出去"。
+         *
+         * 例外只有自检自己打开的 DryRunLandingForTest：`TryTextAsKeys` 的
+         * "部分落地仍报成功"必须在干跑里也复现得出来（见那边的注释）。
+         * 这个缝不碰 _landedEvents / InjectCount 这些真实计数。 */
+        if (DryRun)
+        {
+            if (DryRunLandingForTest is { } landing)
+                return Math.Clamp(landing(inputs.Length), 0, inputs.Length);
+            return inputs.Length;
+        }
 
         if (DateTime.Now < QuietUntil)
         {
@@ -624,6 +633,25 @@ public static class InputSender
     /// 这个时序，才能验证"记账早于发送"（见鼠标改键的串键回归）。
     /// </summary>
     internal static Action? BeforeSendForTest { get; set; }
+
+    /// <summary>
+    /// 自检用：干跑时"假装落地了几条"。null = 干跑按全成功算（既有语义，不改）。
+    ///
+    /// 为什么需要它：`TryTextAsKeys` 的"谎报成功"只在**部分落地**时暴露
+    /// （前面几批进去了、后面几批被 UIPI 挡住），而自检进程里 `DryRun = true`，
+    /// <see cref="SendCount"/> 直接返回 `inputs.Length` —— 那条分支永远走不到。
+    /// 这个缝只影响 DryRun 那一条 return，运行期恒为 null（一次都不会被读）。
+    /// </summary>
+    internal static Func<int, int>? DryRunLandingForTest { get; set; }
+
+    /// <summary>
+    /// 这批事件是不是**全部**真的插进了输入队列。纯函数，自检逐格钉住。
+    ///
+    /// `total == 0` 一律算失败：调用方（`TryTextAsKeys`）拿它决定要不要退回
+    /// Unicode 注入，而"什么都没发"退回过去最坏是多打一遍，反过来少打一遍
+    /// 就是用户看到的"字被吃掉"。
+    /// </summary>
+    internal static bool LandingComplete(int landed, int total) => total > 0 && landed >= total;
 
     /* ---- 修饰键账本 ----
      *
@@ -1667,49 +1695,116 @@ public static class InputSender
          * 默认档宁可改走 Unicode，也不碰用户的输入法。
          * 干跑时一律不摘：那时前台是开发者自己的窗口，键盘布局/输入法都不该被测试影响。 */
         IntPtr oldIme = forceKey && !DryRun ? SuppressIme(target) : IntPtr.Zero;
+        int landed = 0;
+        int total = 0;
+        int charsLanded = 0;
         try
         {
-            const int Batch = 32;
-            for (int start = 0; start < plan.Count; start += Batch)
-            {
-                int len = Math.Min(Batch, plan.Count - start);
-                var arr = new List<INPUT>(len * 4);
-
-                /* 每批读一次大写锁定。
-                 *
-                 * 为什么必须读：布局给的 Shift 是"大写锁定关着"时的答案。
-                 * 大写锁定开着时字母键的语义是**反的** ——
-                 *   Caps + A = a，Caps + Shift + A = A，
-                 * 于是整串字母的大小写照原样翻个面：用户要 "Abc"，
-                 * 打出来是 "aBC"，密码框立刻报"大小写错误"。
-                 * 这在密码场景里最要命：错一次就可能被计一次失败。
-                 *
-                 * 为什么按批读而不是全程读一次：2000 字的文本要发几百毫秒，
-                 * 期间用户真去按了 CapsLock 也能立刻跟上（代价只是一次
-                 * GetKeyState，可以忽略）。 */
-                bool capsOn = CapsLockOn;
-
-                for (int i = start; i < start + len; i++)
-                {
-                    var (vk, shiftFromLayout, capsSensitive) = plan[i];
-                    bool shift = NeedsShift(shiftFromLayout, capsSensitive, capsOn);
-
-                    if (shift) arr.Add(KeyInput(VK.Shift, false));
-                    arr.Add(KeyInput(vk, false));
-                    arr.Add(KeyInput(vk, true));
-                    if (shift) arr.Add(KeyInput(VK.Shift, true));
-                }
-
-                Send(arr.ToArray());
-                if (start + len < plan.Count) Thread.Sleep(6);
-            }
+            (landed, total, charsLanded) = TypePlanAsKeys(plan);
         }
         finally
         {
             RestoreIme(target, oldIme);
         }
 
+        /* ★ 2026-12-16：以前这里无条件 `return true`。
+         *
+         * 后果分两种情况，两种都是用户能看到的：
+         *   · 全部被挡（UIPI / 安全软件）：一个字都没打出去，而返回 true 让
+         *     `Text()` 跳过 Unicode 兜底 —— 用户看到的是"什么都没发生"，
+         *     日志里连一行都没有。
+         *   · 只进去了前几批：前 N 个字符在屏幕上，后面的没有，而 Shift 的
+         *     按下/抬起是**跨批**配对的 —— 停在 `[Shift↓, vk↓, vk↑, Shift↑]`
+         *     中间就是"Shift↓ 已发、Shift↑ 没发"，修饰键在前台程序里卡住。
+         *
+         * ⚠ 已知副作用（本轮**不**修，要改调用契约）：部分落地时返回 false 会让
+         * `Text()` 走 `TextUnicode(整段)` —— 已经打上去的那几十个字会**再来一遍**。
+         * 正确的做法是让本方法把"完整落地的字符数"交回去，由 `Text()` 只补剩下的尾巴
+         * （`TypePlanAsKeys` 已经把 `charsLanded` 算出来了，缺的只是调用方契约）。
+         * 之所以先按现状收口：原来的"报成功"会让**全部失败**也静默无字，
+         * 那一种连一个字符都没有、退回是纯赚；部分落地这一种至少日志如实。 */
+        if (!LandingComplete(landed, total))
+        {
+            CoreLog.Warn($"[注入] 真实按键只落地 {landed}/{total} 条（完整字符 {charsLanded}/{plan.Count}）：" +
+                         $"退回 Unicode 注入（{plan.Count} 个字，已完整打出的前缀可能重打一遍）");
+            return false;
+        }
         return true;
+    }
+
+    /// <summary>
+    /// 按批把"字符 → 虚拟键"的计划真正敲出去，返回
+    /// (落地的事件条数, 计划的事件条数, 完整落地的字符数)。
+    ///
+    /// 从 `TryTextAsKeys` 里抽出来只为一件事：让自检能**不碰前台窗口**地
+    /// 证明"部分落地不会被当成成功"（那条判定以前是硬编码 `return true`）。
+    /// 前台窗口 / 键盘布局 / 输入法状态在自检进程里不可控，混在一起就永远测不到。
+    /// </summary>
+    private static (int Landed, int Total, int CharsLanded) TypePlanAsKeys(
+        IReadOnlyList<(int Vk, bool Shift, bool CapsSensitive)> plan)
+    {
+        int landed = 0;
+        int total = 0;
+        int charsLanded = 0;
+        const int Batch = 32;
+        for (int start = 0; start < plan.Count; start += Batch)
+        {
+            int len = Math.Min(Batch, plan.Count - start);
+            var arr = new List<INPUT>(len * 4);
+
+            /* 每批读一次大写锁定。
+             *
+             * 为什么必须读：布局给的 Shift 是"大写锁定关着"时的答案。
+             * 大写锁定开着时字母键的语义是**反的** ——
+             *   Caps + A = a，Caps + Shift + A = A，
+             * 于是整串字母的大小写照原样翻个面：用户要 "Abc"，
+             * 打出来是 "aBC"，密码框立刻报"大小写错误"。
+             * 这在密码场景里最要命：错一次就可能被计一次失败。
+             *
+             * 为什么按批读而不是全程读一次：2000 字的文本要发几百毫秒，
+             * 期间用户真去按了 CapsLock 也能立刻跟上（代价只是一次
+             * GetKeyState，可以忽略）。 */
+            bool capsOn = CapsLockOn;
+
+            int requests = 0;
+            for (int i = start; i < start + len; i++)
+            {
+                var (vk, shiftFromLayout, capsSensitive) = plan[i];
+                bool shift = NeedsShift(shiftFromLayout, capsSensitive, capsOn);
+
+                if (shift) { arr.Add(KeyInput(VK.Shift, false)); requests++; }
+                arr.Add(KeyInput(vk, false)); requests++;
+                arr.Add(KeyInput(vk, true)); requests++;
+                if (shift) { arr.Add(KeyInput(VK.Shift, true)); requests++; }
+            }
+
+            /* 不看返回值的 `Send` 就是这条缺陷的源头：它把"全部落地"和
+             * "只落地一部分"压成同一个 bool，而这里需要的是**条数**。 */
+            int sent = SendCount(arr.ToArray());
+            landed += sent;
+            total += requests;
+            /* 整批都进去了才算这些字打全了：停在批中间时不知道是哪几个字，
+             * 只能按"这批没打全"算 —— 日志里给出的数字宁可保守。 */
+            if (sent == requests) charsLanded += len;
+            if (start + len < plan.Count) Thread.Sleep(6);
+        }
+        return (landed, total, charsLanded);
+    }
+
+    /// <summary>
+    /// 自检用：把一串 (vk, 是否需要 Shift) 直接送进**真实的分批路径**，
+    /// 返回"是不是全部落地"，并带回条数。
+    ///
+    /// 不碰前台窗口 / 键盘布局 / 输入法，这三样在自检进程里都不可控；
+    /// 要验的只是"部分落地会不会被当成成功"，那件事全在 <see cref="TypePlanAsKeys"/> 里。
+    /// </summary>
+    internal static bool TypeKeyPlanForTest(IReadOnlyList<(int Vk, bool Shift)> keys,
+        out int landed, out int total)
+    {
+        var plan = new List<(int Vk, bool Shift, bool CapsSensitive)>(keys.Count);
+        foreach (var (vk, shift) in keys) plan.Add((vk, shift, false));
+        (landed, total, _) = TypePlanAsKeys(plan);
+        return LandingComplete(landed, total);
     }
 
     /// <summary>

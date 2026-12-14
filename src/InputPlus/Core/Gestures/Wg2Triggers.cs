@@ -365,12 +365,41 @@ public sealed class GestureTriggerMap
         return false;
     }
 
-    internal static bool SameApp(string? a, string? b)
+    /// <summary>
+    /// 两个"程序标识"算不算同一个程序。**参数有序**：<paramref name="a"/> 是
+    /// **规则**（设置里存的那一条，可能只写了个文件名），<paramref name="b"/> 是
+    /// **目标**（运行时取到的程序路径，总是全路径）。
+    ///
+    /// 判据分两支：
+    ///   · `a` 里带路径 → 两边都归一成全路径后按 OrdinalIgnoreCase 比；
+    ///   · `a` 里只有文件名（用户手打了个 "code.exe"）→ 退化成"文件名主干相等"。
+    ///
+    /// ★ 2026-12-15：以前**无条件**先比主干。后果是 `python.exe` / `java.exe` /
+    /// `setup.exe` / `chrome.exe` 这种同名不同程序全被当成一家：
+    ///   · 给 A 程序点了「禁用手势」，机器上所有叫 A.exe 的别的程序也一起没有手势
+    ///     —— 而用户看到的清单里明明只写了一条路径，根本无从判断；
+    ///   · 给 `C:\Games\Foo\foo.exe` 配的一套手势自动出现在 `D:\Tools\foo.exe` 里，
+    ///     两套冲突；
+    ///   · 反向也做不到"只对这一个路径生效"。
+    ///
+    /// 把「裸名规则」保留成退化支，是为了不让手写过 `code.exe` 的老配置一夜失效；
+    /// 带路径的规则就该只认那一条。
+    /// </summary>
+    internal static bool SamePathOfRule(string? a, string? b)
     {
         if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
         if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+
         try
         {
+            if (HasPathIn(a!))
+            {
+                return string.Equals(
+                    System.IO.Path.GetFullPath(a!),
+                    System.IO.Path.GetFullPath(b!),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+
             return string.Equals(
                 System.IO.Path.GetFileNameWithoutExtension(a),
                 System.IO.Path.GetFileNameWithoutExtension(b),
@@ -378,6 +407,13 @@ public sealed class GestureTriggerMap
         }
         catch { return false; }
     }
+
+    /// <summary>这个标识里写了路径没有（而不是光一个文件名）。</summary>
+    private static bool HasPathIn(string s)
+        => s.IndexOf('\\') >= 0 || s.IndexOf('/') >= 0 || s.IndexOf(':') >= 0;
+
+    /// <summary>旧名，保留给已有调用点；语义见 <see cref="SamePathOfRule"/>。</summary>
+    internal static bool SameApp(string? a, string? b) => SamePathOfRule(a, b);
 }
 
 /// <summary>默认的作用目标清单：全局 + 桌面 + 任务栏，和 WGestures 出厂状态一致。</summary>

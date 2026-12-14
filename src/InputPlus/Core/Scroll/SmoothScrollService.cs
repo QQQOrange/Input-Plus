@@ -128,7 +128,16 @@ public sealed class SmoothScrollService : IDisposable
     /// <summary>吞了却等不到回响的次数（诊断用）。</summary>
     public long SwallowWithoutEcho => Interlocked.Read(ref _swallowWithoutEcho);
 
-    /// <summary>接下来还有几格不接管（回声判死后的冷却，按格数计）。</summary>
+    /// <summary>
+    /// 接下来还有几格不接管（回声判死后的冷却，按格数计）。
+    ///
+    /// ★ 2026-12-15：**两颗线程都在碰它** —— `OnWheel`（低级鼠标钩子线程）读-改-写减一，
+    /// `Send`（帧定时器线程）在注入失败时覆盖成冷却值。以前它是普通 `int`：
+    /// 写侧的赋值可能对读侧不可见、读侧的 `--` 会把刚设的冷却值吃掉，
+    /// 而这个字段是"注入失败时别再吞滚轮"的**唯一**保护 —— 丢了它就继续吞、继续
+    /// 一像素不注入，用户看到的是"滚轮完全没反应"。所以统一走 Volatile/Interlocked。
+    /// （不加 `volatile` 关键字：与 Interlocked 混用会触发 CS0420，语义也重复。）
+    /// </summary>
     private int _passNotches;
 
     /// <summary>
@@ -165,6 +174,16 @@ public sealed class SmoothScrollService : IDisposable
     /// <summary>false = 程序路径还没解析出来（见上面那段）。</summary>
     private static bool _targetAppReady;
 
+    /* 目标程序的三个**预计算匹配键**，跟着 _targetApp 一起在换窗口时算一遍
+     * （见 SetTargetApp）。为什么不在这里算：`Path.GetFullPath` /
+     * `GetFileNameWithoutExtension` / `ToLowerInvariant` 都是分配，
+     * 而例外表要**每格滚轮**查一次 —— 钩子回调里不能有分配。
+     * 它们和 _targetApp 一样是 static，是为了与既有的目标缓存保持一致
+     * （四个 static 一起被 ApplySettingsCore 重置）。 */
+    private static string _targetAppFull = "";
+    private static string _targetAppStem = "";
+    private static string _targetAppRoot = "";
+
     /// <summary>HWND → 程序完整路径。异步解析写、钩子线程读。</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, string> AppPathByHwnd = new();
 
@@ -173,8 +192,12 @@ public sealed class SmoothScrollService : IDisposable
 
     /* ── 规则快照 ─────────────────────────────────────────────
      * 以前每格 `rules.ToArray()` —— 钩子回调里每格一次分配，GC 一抖就顶到摘钩线。
-     * 现在只在设置变更时重建一次（见 ApplySettings）。 */
-    private ScrollAppRule?[] _ruleSnapshot = Array.Empty<ScrollAppRule>();
+     * 现在只在设置变更时重建一次（见 ApplySettings）。
+     *
+     * 快照里存的是**预计算好的匹配键**（RuleKey），不是 ScrollAppRule 本身：
+     * 判定要用的全路径/主干/安装目录全在建快照时算完，钩子线程上只剩
+     * `string.Equals` —— 与上游 FUN_14005bc60 在回调里做的那点活等价。 */
+    private RuleKey[] _ruleSnapshot = Array.Empty<RuleKey>();
 
     /// <summary>诊断：被判定为"本程序自己注入"而放行的次数。</summary>
     public long RejectedInjected => Interlocked.Read(ref _rejectedInjected);
@@ -292,9 +315,10 @@ public sealed class SmoothScrollService : IDisposable
         if (InputSender.SendingMuted) { Interlocked.Increment(ref _rejectedBlocked); return Pass("启动静默期"); }
 
         /* 回声判死之后的冷却：按**格数**放行，不按秒（见字段区注释）。 */
-        if (_passNotches > 0)
+        if (Volatile.Read(ref _passNotches) > 0)
         {
-            _passNotches--;
+            int left = Interlocked.Decrement(ref _passNotches);
+            if (left < 0) Interlocked.Exchange(ref _passNotches, 0);
             Interlocked.Increment(ref _rejectedBlocked);
             return Pass("回声冷却中");
         }
@@ -303,7 +327,7 @@ public sealed class SmoothScrollService : IDisposable
          * 放在所有"要不要接管"的判断之前：吞了不滚比不平滑严重得多。 */
         if (EchoLooksDead())
         {
-            _passNotches = EchoCoolOffNotches;
+            Interlocked.Exchange(ref _passNotches, EchoCoolOffNotches);
             Interlocked.Increment(ref _rejectedBlocked);
             return Pass("上一格没回响");
         }
@@ -343,7 +367,7 @@ public sealed class SmoothScrollService : IDisposable
         {
             Interlocked.Increment(ref _rejectedRule);
             /* 带上命中的规则本身：用户报"禁了还在平滑"时，日志要能直接看出
-             * 命中的是哪一条、目标程序是哪个 —— 否则只能靠猜（见 SameAppOrFamily）。 */
+             * 命中的是哪一条、目标程序是哪个 —— 否则只能靠猜（见 RuleMatches）。 */
             return Pass("程序例外禁用：" + app + "（规则 " + rule.AppPath + "）");
         }
 
@@ -489,7 +513,7 @@ public sealed class SmoothScrollService : IDisposable
             /* 有回响：注入链路是活的。 */
             Interlocked.Exchange(ref _lastEcho, seen);
             Volatile.Write(ref _pendingSince, 0);
-            _passNotches = 0;
+            Interlocked.Exchange(ref _passNotches, 0);
         }
         else if (Volatile.Read(ref _pendingSince) == 0)
         {
@@ -511,7 +535,7 @@ public sealed class SmoothScrollService : IDisposable
         if (spy is { } target)
         {
             _targetClass = target.Class;
-            _targetApp = target.App;
+            SetTargetApp(target.App);
             _targetAppReady = true;
             _targetHwnd = new IntPtr(1);
             return;
@@ -529,7 +553,7 @@ public sealed class SmoothScrollService : IDisposable
             _targetHwnd = hwnd;
             /* 类名不跨进程，就地取；程序路径要 OpenProcess，交给后台（见字段区注释）。 */
             _targetClass = ClassOf(hwnd);
-            _targetApp = "";
+            SetTargetApp("");
             _targetAppReady = false;
         }
 
@@ -538,19 +562,38 @@ public sealed class SmoothScrollService : IDisposable
         if (hwnd == IntPtr.Zero)
         {
             /* 指针底下什么都没有（桌面空白）：没有程序例外可言，直接算已知。 */
-            _targetApp = "";
+            SetTargetApp("");
             _targetAppReady = true;
             return;
         }
 
         if (AppPathByHwnd.TryGetValue(hwnd, out string? cached))
         {
-            _targetApp = cached;
+            SetTargetApp(cached);
             _targetAppReady = true;
             return;
         }
 
         QueueAppResolve(hwnd);   // 这一格先用"未知"（放行），下一格就有答案
+    }
+
+    /// <summary>
+    /// 设"指针下那个窗口的程序路径"，并把例外匹配要用的三个键一起算好。
+    ///
+    /// 为什么必须走这一个入口：`_targetApp` 有 5 个赋值点，任何一个漏了派生键，
+    /// 例外表就会"有时候生效有时候不"。派生键只在**换窗口**时算一次
+    /// （同一个路径直接返回），不在每格滚轮上算 —— 路径解析是唯一允许分配的地方，
+    /// 而它已经在上面被搬出钩子热路径了。
+    /// </summary>
+    private static void SetTargetApp(string? app)
+    {
+        string next = app ?? "";
+        if (string.Equals(next, _targetApp, StringComparison.Ordinal)) return;
+
+        _targetApp = next;
+        _targetAppFull = FullPathOf(next);
+        _targetAppStem = StemOf(next);
+        _targetAppRoot = InstallRootOf(next);
     }
 
     /// <summary>
@@ -628,11 +671,17 @@ public sealed class SmoothScrollService : IDisposable
     /// 上游那条硬闸：`%System32%` 下的程序一律不平滑。
     /// 它们是经典控件（记事本 / 控制台 / 资源管理器的一部分面板），注入的
     /// &lt;120 单位会被 `delta / 120` 的整数除法丢掉 —— 那正是"滚轮失效"。
+    ///
+    /// ★ 2026-12-15：`SysWOW64` 一起排除。64 位 Windows 上的 32 位程序
+    /// （32 位记事本 / 注册表编辑器 / 32 位控制台）全在 `%SystemRoot%\SysWOW64\`
+    /// 下，它们用的是同一批经典控件 —— 漏了这一段，那些窗口就会被"吞掉 + 注入
+    /// &lt;120 delta"，表现同样是滚不动。
     /// </summary>
     internal static bool IsSystemProgram(string? appPath)
     {
         if (string.IsNullOrEmpty(appPath)) return false;
-        return appPath!.IndexOf(@"\Windows\System32\", StringComparison.OrdinalIgnoreCase) >= 0;
+        return appPath!.IndexOf(@"\Windows\System32\", StringComparison.OrdinalIgnoreCase) >= 0
+            || appPath.IndexOf(@"\Windows\SysWOW64\", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
     /// <summary>
@@ -682,27 +731,56 @@ public sealed class SmoothScrollService : IDisposable
 
     private void ApplySettingsCore()
     {
-        /* 快照只在设置变更时重建：钩子回调里再也不能出现 ToArray 分配。 */
+        /* 快照只在设置变更时重建：钩子回调里再也不能出现 ToArray 分配。
+         * 匹配要用的键（全路径/主干/安装目录）也在这里一次算完 —— 见 RuleKey。 */
         var rules = _settings().ScrollApps;
-        _ruleSnapshot = rules == null ? Array.Empty<ScrollAppRule>() : rules.ToArray();
+        _ruleSnapshot = RuleSnapshotOf(rules);
         _targetHwnd = IntPtr.Zero;      // 例外表变了，缓存的解析结果也可能过期
         _targetClass = "";
-        _targetApp = "";
+        SetTargetApp("");
         _targetAppReady = false;
         AppPathByHwnd.Clear();
     }
 
-    /// <summary>在快照上找这个程序的例外（无分配）。</summary>
+    /// <summary>
+    /// 在快照上找这个程序的例外（钩子线程上跑，**无分配**）。
+    ///
+    /// 以前这里是唯一的生产判据，但它用的是 `GestureTriggerMap.SameApp`（只比裸名主干），
+    /// 而账面上"正确"的那一份（当时的 `FindRule` → 已删的 `SameAppOrFamily`，带 WPS 套件同安装目录判定）
+    /// 只有自检在调 —— 于是 2026-11-26 报的"禁了 wps.exe，在 et.exe 里照样平滑"
+    /// 那条修复**从未在生产路径执行过**，而自检断言的恰是那个死函数，
+    /// 9930 条全绿给了它假阴性。现在两份合成一份（见 RuleMatches）。
+    /// </summary>
     private ScrollAppRule? FindRuleCached(List<ScrollAppRule>? rules, string app)
     {
-        if (string.IsNullOrWhiteSpace(app)) return null;
-        if (_ruleSnapshot.Length == 0 && rules is { Count: > 0 }) ApplySettingsCore();
         var snapshot = _ruleSnapshot;
+        if (snapshot.Length == 0 && rules is { Count: > 0 })
+        {
+            ApplySettingsCore();
+            snapshot = _ruleSnapshot;
+        }
+        if (snapshot.Length == 0) return null;
+
+        /* 目标侧的三个键在换窗口时就算好了（见 SetTargetApp），这里绝不能重算：
+         * `Path.GetFullPath` / `GetFileNameWithoutExtension` 是每格一次的分配。
+         * 万一调用方传了个和 `_targetApp` 不同的串（现在没有，但留着不脆），才现算。 */
+        string full, stem, root;
+        if (ReferenceEquals(app, _targetApp) || string.Equals(app, _targetApp, StringComparison.Ordinal))
+        {
+            full = _targetAppFull;
+            stem = _targetAppStem;
+            root = _targetAppRoot;
+        }
+        else
+        {
+            full = FullPathOf(app);
+            stem = StemOf(app);
+            root = InstallRootOf(app);
+        }
+
         for (int i = 0; i < snapshot.Length; i++)
         {
-            var rule = snapshot[i];
-            if (rule == null) continue;
-            if (GestureTriggerMap.SameApp(rule.AppPath, app)) return rule;
+            if (RuleMatches(snapshot[i], full, stem, root)) return snapshot[i].Rule;
         }
         return null;
     }
@@ -877,7 +955,7 @@ public sealed class SmoothScrollService : IDisposable
                     CoreLog.Warn("[平滑滚动] 注入滚轮失败（前台程序权限更高时会被系统拦截），后续同类失败不再记录");
                 /* 注不进去就冷却几格：否则物理滚轮被我们吃掉、屏幕上却一像素没动 ——
                  * 用户看到的就是"滚轮彻底失效"，而且每一格都继续被吞。 */
-                _passNotches = EchoCoolOffNotches;
+                Interlocked.Exchange(ref _passNotches, EchoCoolOffNotches);
             }
         }
     }
@@ -901,7 +979,7 @@ public sealed class SmoothScrollService : IDisposable
     {
         Volatile.Write(ref _pendingSince, 0);
         Interlocked.Exchange(ref _lastEcho, 0);
-        _passNotches = 0;
+        Interlocked.Exchange(ref _passNotches, 0);
     }
 
     /// <summary>
@@ -979,56 +1057,151 @@ public sealed class SmoothScrollService : IDisposable
         return (int)whole;
     }
 
-    /// <summary>这个前台程序有没有专门的设置（没有就跟随全局）。</summary>
+    /* ── 例外规则的匹配 ──────────────────────────────────────────────
+     *
+     * 判据**只有一份**：RuleKey（预计算键）+ RuleMatches（判定）。
+     * 生产走 _ruleSnapshot → FindRuleCached，自检/诊断走 FindRule，
+     * 两条入口最后都落到同一个 RuleMatches。
+     *
+     * ★ 2026-12-15：以前是两份。生产唯一调用点是 `FindRuleCached`，它用
+     * `GestureTriggerMap.SameApp`（只比裸文件名主干）；而账面上"正确"的那一份
+     * （当时的 `FindRule` → 已删的 `SameAppOrFamily`，带同族进程 + WPS 套件同安装目录判定）
+     * **只有自检在调**。于是 2026-11-26 报的"禁了 wps.exe，在 et.exe 里照样平滑"
+     * 那条修复从未在生产路径执行过 —— 而自检断言的恰是那个死函数，
+     * 9930 条全绿给了它假阴性。
+     *
+     * 规则分两种写法，判据不同（见 RuleMatches）：
+     *   · 带路径（用户在设置里挑了个 exe）→ 只认那一条全路径；
+     *   · 只有文件名（用户手打了个 "code.exe"）→ 退化成按文件名主干比。
+     */
+
+    /// <summary>一条例外规则的**预计算匹配键**（见 <see cref="RuleMatches"/>）。</summary>
+    private readonly struct RuleKey
+    {
+        public readonly ScrollAppRule Rule;
+
+        /// <summary>规则里写了路径 → 归一后的全路径；只写了文件名则为空串。</summary>
+        public readonly string Full;
+
+        /// <summary>文件名主干（小写、无扩展名）。</summary>
+        public readonly string Stem;
+
+        /// <summary>WPS 套件判定用的安装目录（`…\office6\` 之前那一段）；拿不到为空串。</summary>
+        public readonly string Root;
+
+        private RuleKey(ScrollAppRule rule, string full, string stem, string root)
+        {
+            Rule = rule;
+            Full = full;
+            Stem = stem;
+            Root = root;
+        }
+
+        public static RuleKey Of(ScrollAppRule rule)
+        {
+            string path = rule.AppPath ?? "";
+            return new RuleKey(
+                rule,
+                HasPathIn(path) ? FullPathOf(path) : "",
+                StemOf(path),
+                InstallRootOf(path));
+        }
+    }
+
+    /// <summary>把规则表拍成快照并算好每条规则的键（只在设置变更时调）。</summary>
+    private static RuleKey[] RuleSnapshotOf(List<ScrollAppRule>? rules)
+    {
+        if (rules == null || rules.Count == 0) return Array.Empty<RuleKey>();
+
+        var keys = new RuleKey[rules.Count];
+        int n = 0;
+        for (int i = 0; i < rules.Count; i++)
+        {
+            var rule = rules[i];
+            if (rule == null) continue;
+            keys[n++] = RuleKey.Of(rule);
+        }
+        if (n == keys.Length) return keys;
+
+        var trimmed = new RuleKey[n];
+        Array.Copy(keys, trimmed, n);
+        return trimmed;
+    }
+
+    /// <summary>
+    /// 这个目标程序有没有命中这条例外规则。**唯一判据**，生产与自检都走它。
+    ///
+    /// 目标侧的三个键由 <see cref="SetTargetApp"/> 预算好（钩子线程上不能再算）。
+    /// </summary>
+    private static bool RuleMatches(in RuleKey key, string targetFull, string targetStem, string targetRoot)
+    {
+        /* ① 路径 / 文件名。规则带路径就**只认那一条全路径** —— 这才是用户
+         *    "我给这一个程序设了例外"的本来意思（归一化两边都做了，所以
+         *    `C:/a/b.exe` 与 `C:\a\b.exe` 算同一条，`D:\tools\b.exe` 不算）。 */
+        if (key.Full.Length > 0)
+        {
+            if (targetFull.Length > 0
+                && string.Equals(key.Full, targetFull, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        else if (key.Stem.Length > 0
+                 && string.Equals(key.Stem, targetStem, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        /* ② 同族进程（wps / wpspdf / wpscloudsvr 是一家；msedge / identity_helper 不是）。
+         *    WPS 的 PDF 阅读器是单独进程，用户"禁了 WPS"之后切到 PDF 里滚动照样平滑。
+         *
+         *    但**只对裸名规则放开**，或者两者装在同一份 WPS 里：否则给
+         *    `C:\A\wps.exe` 写的那条规则会连 `D:\B\wps.exe` 一起禁掉，
+         *    等于又把"路径规则"退化成了"名字规则"。 */
+        if (key.Stem.Length >= 3 && targetStem.Length >= 3
+            && ForegroundFileProbe.SameFamily(key.Stem, targetStem)
+            && (key.Full.Length == 0 || SameInstall(key.Root, targetRoot)))
+            return true;
+
+        /* ③ WPS 套件：wps / et / wpp / wpspdf 装在同一个 `…\office6\` 下，是同一份安装。
+         *    它们既不同名也不是前缀（et 与 wps），所以必须单独判一次。
+         *    要求同一个 office6 目录，是为了不把别人家恰好叫 et.exe 的一起禁掉。 */
+        return IsWpsSuiteName(key.Stem) && IsWpsSuiteName(targetStem)
+            && SameInstall(key.Root, targetRoot);
+    }
+
+    private static bool SameInstall(string a, string b)
+        => a.Length > 0 && b.Length > 0 && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 在给定规则表上找例外。仅供自检/诊断 —— 但**内部走生产同一份判据**
+    /// （RuleKey + RuleMatches），不再有第二套逻辑。
+    /// 快照每次现拍：它不在钩子线程上，分配无所谓。
+    /// </summary>
     internal static ScrollAppRule? FindRule(List<ScrollAppRule>? rules, string app)
     {
-        if (rules == null || rules.Count == 0 || string.IsNullOrWhiteSpace(app)) return null;
-        /* 先拍快照再遍历：这个方法是从**钩子回调**里进来的，而 rules 是界面线程上
-         * 会被增删的活 List。以前直接 foreach 活表，用户"加一条程序例外"的那一下
-         * 正好撞上滚轮，就抛 InvalidOperationException —— 那一格滚轮直接漏给系统。 */
-        ScrollAppRule?[] snapshot = rules.ToArray();
-        foreach (var rule in snapshot)
+        RuleKey[] snapshot = RuleSnapshotOf(rules);
+        if (snapshot.Length == 0) return null;
+
+        string target = app ?? "";
+        string full = FullPathOf(target), stem = StemOf(target), root = InstallRootOf(target);
+        for (int i = 0; i < snapshot.Length; i++)
         {
-            if (rule == null) continue;
-            if (SameAppOrFamily(rule.AppPath, app)) return rule;
+            if (RuleMatches(snapshot[i], full, stem, root)) return snapshot[i].Rule;
         }
         return null;
     }
 
-    /// <summary>
-    /// 规则里的程序与当前目标算不算"同一个程序"。
-    ///
-    /// 比 <see cref="GestureTriggerMap.SameApp"/> 多两条，都是用户实测踩出来的：
-    ///
-    ///   ① **同族进程**（wps / wpspdf / wpscloudsvr）：WPS 的 PDF 阅读器是单独进程，
-    ///      用户在设置里禁了 "WPS"，切到 PDF 里滚动照样平滑 —— 那是同一套软件；
-    ///   ② **WPS 套件**（wps 文字 / et 表格 / wpp 演示 / wpspdf）：它们装在同一个
-    ///      `…\office6\` 目录下，是同一份安装。用户在"平滑滚动 → 程序例外"里挑的
-    ///      是他当下那个窗口的 exe（多半是 wps.exe），之后在**表格**里滚 ——
-    ///      et.exe 与 wps.exe 既不是同名也不是前缀，于是规则整条失效。
-    ///      2026-11-26 的报障就是这一条。
-    ///
-    /// 要求"同一个 office6 目录"，是为了不把别的软件里恰好叫 et.exe / wps.exe
-    /// 的程序一起禁掉。
-    /// </summary>
-    internal static bool SameAppOrFamily(string? rulePath, string? targetPath)
+    /// <summary>这个标识里写了路径没有（而不是光一个文件名）。</summary>
+    private static bool HasPathIn(string s)
+        => s.IndexOf('\\') >= 0 || s.IndexOf('/') >= 0 || s.IndexOf(':') >= 0;
+
+    /// <summary>归一成全路径；拿不到就空串（调用方按"不匹配"处理）。</summary>
+    private static string FullPathOf(string? path)
     {
-        if (GestureTriggerMap.SameApp(rulePath, targetPath)) return true;
-
-        string a = StemOf(rulePath), b = StemOf(targetPath);
-        if (a.Length == 0 || b.Length == 0) return false;
-
-        if (ForegroundFileProbe.SameFamily(a, b)) return true;
-
-        return IsWpsSuiteName(a) && IsWpsSuiteName(b) && SameWpsInstall(rulePath!, targetPath!);
+        if (string.IsNullOrWhiteSpace(path)) return "";
+        try { return Path.GetFullPath(path!); } catch { return ""; }
     }
 
-    /// <summary>WPS 套件里的几个主程序名（去扩展名、小写）。</summary>
-    private static readonly string[] WpsSuiteNames = { "wps", "et", "wpp", "wpspdf", "wpscloudsvr", "wpsoffice" };
-
-    private static bool IsWpsSuiteName(string stem) =>
-        WpsSuiteNames.Contains(stem, StringComparer.OrdinalIgnoreCase);
-
+    /// <summary>文件名主干（小写、无扩展名）。</summary>
     private static string StemOf(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return "";
@@ -1036,23 +1209,23 @@ public sealed class SmoothScrollService : IDisposable
         catch { return ""; }
     }
 
+    /// <summary>WPS 套件里的几个主程序名（去扩展名、小写）。</summary>
+    private static readonly string[] WpsSuiteNames = { "wps", "et", "wpp", "wpspdf", "wpscloudsvr", "wpsoffice" };
+
+    private static bool IsWpsSuiteName(string stem) =>
+        stem.Length > 0 && Array.IndexOf(WpsSuiteNames, stem) >= 0;
+
     /// <summary>
-    /// 两个 WPS 程序是不是同一份安装：取 <c>…\office6\</c> 之前的目录比较。
-    /// 拿不到目录（规则里只写了文件名）就返回 false —— 宁可让规则不生效，
+    /// `…\office6\` 之前那一段（同一份 WPS 安装的根）。拿不到（规则里只写了文件名、
+    /// 或不是 WPS 的目录结构）就返回空串 —— 宁可让规则不生效，
     /// 也不能凭一个裸名字把别人家同名的 exe 一起禁了。
     /// </summary>
-    private static bool SameWpsInstall(string a, string b)
+    private static string InstallRootOf(string? path)
     {
-        string ra = InstallRootOf(a), rb = InstallRootOf(b);
-        return ra.Length > 0 && rb.Length > 0
-            && string.Equals(ra, rb, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string InstallRootOf(string path)
-    {
+        if (string.IsNullOrWhiteSpace(path)) return "";
         try
         {
-            string full = Path.GetFullPath(path);
+            string full = Path.GetFullPath(path!);
             int at = full.LastIndexOf(@"\office6\", StringComparison.OrdinalIgnoreCase);
             return at > 0 ? full[..at] : "";
         }

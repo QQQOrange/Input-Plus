@@ -31,11 +31,120 @@ internal static class QbarIndexWatcher
     private const int MaxBatch = 4096;
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
 
+    /* ── 读变更失败的分类（判据是纯函数 Decide，自检逐格钉住）──────────────
+     *
+     * 为什么需要分类而不是"失败就重扫、重扫完再退"：三种失败的**处置完全不同**，
+     * 混在一起就必然错一种（见 Decide 的注释）。
+     */
+    private const int ErrorNotifyEnumDir = 1022;      // 缓冲溢出：内核丢了一段记录
+    private const int ErrorOperationAborted = 995;     // 读被中断（句柄正在关 / 盘走了）
+    private const int ErrorInvalidHandle = 6;          // 句柄已经废了
+    private const int MaxConsecutiveFailures = 5;      // 其它错误连续几次就认输
+    private const int BackoffBaseMs = 1000;
+    private const int BackoffCapMs = 30_000;
+    /// <summary>
+    /// 两次"溢出重扫"之间至少隔这么久。
+    ///
+    /// 为什么需要：老代码溢出一次就 `return`（线程死掉，症状是"永远不实时"）；
+    /// 改成接着读之后，**持续高速churn**的目录（解压、编译、同步盘）可能反复溢出，
+    /// 每轮都 `_onDirty` → 整根重扫。重扫比一次 64KB 读取贵几个数量级，
+    /// 不设间隔就会从"不实时"变成"把机器拖死"。
+    /// </summary>
+    internal const int RescanMinIntervalMs = 500;
+
+    /// <summary>
+    /// 这一次读失败要不要真的发一次"整根重扫"（限速判据）。纯函数，自检逐格钉住。
+    ///
+    /// 只有溢出（<see cref="WatcherRecovery.Rescan"/>）需要限速：其余三种本身低频
+    /// 或自带退避，限速只会让"句柄坏了"多等半秒。`lastRescanTick == 0` 单独判一条
+    /// 是为了把"限速不能吃掉第一次"写成事实 —— 只靠减法的话，开机后 500ms 内
+    /// 的那一次溢出会被算成"间隔不够"而跳过（`TickCount64` 从 0 起算）。
+    /// </summary>
+    internal static bool ShouldRescanNow(WatcherRecovery what, long nowTick, long lastRescanTick)
+        => what != WatcherRecovery.Rescan
+           || lastRescanTick == 0
+           || nowTick - lastRescanTick >= RescanMinIntervalMs;
+
+    /// <summary>读变更失败之后该干什么。</summary>
+    internal enum WatcherRecovery
+    {
+        /// <summary>句柄还好，只有这一批不可信：整根重扫之后接着读。</summary>
+        Rescan = 0,
+        /// <summary>句柄/缓冲废了：关掉重开，接着读。</summary>
+        Reopen = 1,
+        /// <summary>说不清的错误：退避之后重试。</summary>
+        Backoff = 2,
+        /// <summary>连续失败到顶：停掉这个根的监视线程（状态里写明原因）。</summary>
+        Stop = 3,
+    }
+
+    /// <summary>
+    /// 读变更失败 → 下一步动作。纯函数，自检直接钉真值表。
+    ///
+    /// 为什么 1022（溢出不等于句柄坏）：内核把 64KB 缓冲塞满了，它丢的只是**这一段**
+    /// 记录，句柄完全正常。整根重扫把状态补回来，然后必须**接着读** ——
+    /// 以前这里 `return`，等于"溢出一次就永久不再实时"，而状态还写着"全部实时"。
+    ///
+    /// 为什么 995/6 要重开：同步 `ReadDirectoryChangesW` 拿到 995 说明这次读取的
+    /// 上下文没了（句柄被关、盘被拔、权限被改），同一句柄再读只会立刻返回同一个错误。
+    ///
+    /// 为什么其它错误要退避而不是立刻重试：网络盘掉线时立刻重试就是满速自旋，
+    /// 而这个线程和索引提交是同一台机器上的邻居 —— 一自旋就把别处拖慢。
+    /// </summary>
+    internal static WatcherRecovery Decide(int err, int consecutiveFails)
+    {
+        switch (err)
+        {
+            case ErrorNotifyEnumDir: return WatcherRecovery.Rescan;
+            case ErrorOperationAborted:
+            case ErrorInvalidHandle: return WatcherRecovery.Reopen;
+            default:
+                /* consecutiveFails = 已经连续失败的次数（这一次还没算进去）。 */
+                return consecutiveFails + 1 >= MaxConsecutiveFailures
+                    ? WatcherRecovery.Stop
+                    : WatcherRecovery.Backoff;
+        }
+    }
+
+    /// <summary>
+    /// 第 n 次（从 0 起）退避等多久：1s → 2s → 4s → 8s → 16s → 30s 封顶。
+    /// 纯函数，自检钉住两端与封顶（写错一格就是"退避 0ms"= 满速自旋）。
+    /// </summary>
+    internal static int BackoffMsFor(int consecutiveFails)
+    {
+        if (consecutiveFails <= 0) return BackoffBaseMs;
+        long ms = (long)BackoffBaseMs << Math.Min(consecutiveFails, 5);
+        return (int)Math.Min(ms, BackoffCapMs);
+    }
+
     private static readonly List<Watcher> Watchers = new();
     private static readonly object Gate = new();
     private static volatile string _status = "未启动";
 
-    internal static string StatusText => _status;
+    /// <summary>当前"不实时"的根数（>0 时状态字符串必须把原因带上）。</summary>
+    private static int _degraded;
+
+    /// <summary>最近一个进入"不实时"状态的根 + 原因（给状态字符串用）。</summary>
+    private static volatile string _degradedReason = "";
+
+    /// <summary>
+    /// 实时监视的状态。
+    ///
+    /// ★ 2026-12-16：`_status` 是 Start 那一刻的快照，而某个根的线程可能在那之后
+    /// 退化成轮询、退避重试或直接停掉 —— 那些时候状态还写着"全部实时"，
+    /// 而"新建的文件搜不到"正是用户唯一能感知的症状，也是最会被这句话带偏的地方。
+    /// 所以这里把降级计数拼在后面。**不拿 Gate 锁**：界面线程会高频调用它，
+    /// 而 `Start` 持着 Gate 在 `WaitArmed` 上等，最长 N×2 秒。
+    /// </summary>
+    internal static string StatusText
+    {
+        get
+        {
+            int degraded = Volatile.Read(ref _degraded);
+            if (degraded == 0) return _status;
+            return _status + "；" + degraded + " 个根不实时（" + _degradedReason + "）";
+        }
+    }
 
     internal static void Start(string[] roots, CancellationToken token,
         Action<WatcherBatch> onBatch, Action<string> onDirty)
@@ -75,7 +184,13 @@ internal static class QbarIndexWatcher
         {
             foreach (Watcher w in Watchers) if (w.IsPolling) polling++;
         }
-        return polling == 0 ? "全部实时" : polling + " 个退化为 30 秒轮询";
+        int degraded = Volatile.Read(ref _degraded);
+        if (polling == 0 && degraded == 0) return "全部实时";
+        var parts = new List<string>();
+        if (polling != 0) parts.Add(polling + " 个退化为 30 秒轮询");
+        /* 停掉/退避中的根必须出现在状态里，否则"增量不实时"在界面上是隐形的。 */
+        if (degraded != 0) parts.Add(degraded + " 个不实时（" + _degradedReason + "）");
+        return string.Join("，", parts);
     }
 
     // ─────────────────────────── 单个根 ───────────────────────────
@@ -92,6 +207,65 @@ internal static class QbarIndexWatcher
         private readonly List<string> _deleted = new();
         private DateTime _lastFlush = DateTime.UtcNow;
         private volatile bool _polling;
+
+        /// <summary>最后一次读取失败的 Win32 错误码（0 = 至今没失败过）。</summary>
+        private int _lastError;
+
+        /// <summary>
+        /// 上一次"溢出重扫"的时刻（`Environment.TickCount64`）。
+        ///
+        /// 只给 <see cref="RescanMinIntervalMs"/> 的限速用：0 表示还没重扫过，
+        /// 所以第一次溢出一定重扫（不能让限速把"第一次"也吃掉）。
+        /// </summary>
+        private long _lastRescanTick;
+
+        /// <summary>
+        /// 这个根的人话状态。
+        ///
+        /// 为什么每个根各记一份：以前只有**全局**一句 `_status`，而且只在 Start 里写一次 ——
+        /// 于是某个根早就停了（线程退出 / 退化成轮询），那句状态还骄傲地写着"全部实时"。
+        /// 排查"新建的文件搜不到"时，这句话会把方向带偏到索引本身。
+        /// </summary>
+        private volatile string _health = "正常";
+
+        /// <summary>这个根现在能不能指望（诊断用）。</summary>
+        internal string HealthOf() => _health;
+
+        /// <summary>最后一次读取失败的 Win32 错误码（0 = 至今没失败过；诊断用）。</summary>
+        internal int LastErrorCode => _lastError;
+
+        /// <summary>
+        /// 这个根的"不实时"是否已经记进全局计数（0/1，用 <see cref="Interlocked.Exchange{T}"/>
+        /// 翻转，保证**每个根恰好加一次、恰好减一次**）。
+        ///
+        /// 为什么不用 bool：`Degrade` 跑在监视线程上，而 `Stop()` 会在 `Join(500)` 之后
+        /// 从别的线程调 `Recover()` —— Join 超时的时候两条线程真的会同时在这里。
+        /// 普通 bool 的读-改-写在那时既不互斥也不可见，计数就会多减一次，
+        /// 状态字符串于是印出"-1 个根不实时"。
+        /// </summary>
+        private int _degradedCounted;
+
+        /// <summary>
+        /// 这个根进入"不实时"状态：记进全局计数，让状态字符串说得出来。
+        ///
+        /// 用计数而不是让 StatusText 遍历所有根：StatusText 被界面线程高频调用，
+        /// 而遍历要拿 Gate 锁，`Start` 正持着它在 `WaitArmed` 上等（最长 N×2 秒）。
+        /// </summary>
+        private void Degrade(string reason)
+        {
+            _health = reason;
+            if (Interlocked.Exchange(ref _degradedCounted, 1) == 1) return;
+            _degradedReason = _root + "：" + reason;
+            Interlocked.Increment(ref _degraded);
+        }
+
+        /// <summary>恢复实时：把计数撤回来（重复调用无副作用）。</summary>
+        private void Recover()
+        {
+            if (Interlocked.Exchange(ref _degradedCounted, 0) == 0) return;
+            _health = "正常";
+            Interlocked.Decrement(ref _degraded);
+        }
 
         internal Watcher(string root, CancellationToken token, Action<WatcherBatch> onBatch, Action<string> onDirty)
         {
@@ -121,6 +295,9 @@ internal static class QbarIndexWatcher
         {
             _stop.Set();
             try { _thread.Join(500); } catch { }
+            /* 线程已经被叫停：把它占着的那一票"不实时"还回去，
+             * 否则 StopAll 之后状态字符串还挂着"1 个根不实时"，看起来像还有线程在跑。 */
+            Recover();
         }
 
         private void Run()
@@ -129,50 +306,138 @@ internal static class QbarIndexWatcher
             catch (Exception ex)
             {
                 CoreLog.Swallow(ex, "目录监视");
+                /* 线程没了 = 这个根不再实时。以前这里只 _onDirty 一下就结束，
+                 * 状态字符串没有任何变化 —— "增量悄悄停了"就是这么发生的。 */
+                Degrade("监视线程异常退出");
                 _onDirty(_root);
             }
         }
 
         private void RunCore()
         {
-            using SafeFileHandle handle = Native.CreateFileW(
-                _root, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
-
+            SafeFileHandle handle = OpenRoot();
             if (handle.IsInvalid)
             {
                 _polling = true;
                 _arming.Set();
                 PollLoop();
+                handle.Dispose();
                 return;
             }
 
             _arming.Set();
             var buffer = new byte[BufferBytes];
-            while (!_token.IsCancellationRequested && !_stop.IsSet)
+            int fails = 0;
+            try
             {
-                int bytes;
-                bool ok = Native.ReadDirectoryChangesW(
-                    handle, buffer, BufferBytes, watchSubtree: true,
-                    notify: FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME
-                            | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE,
-                    out bytes, IntPtr.Zero, IntPtr.Zero);
-
-                if (!ok)
+                while (!_token.IsCancellationRequested && !_stop.IsSet)
                 {
-                    // 溢出 / 句柄失效：这一批不可信，整根重扫。
-                    _onDirty(_root);
-                    return;
-                }
-                if (bytes == 0) continue;
+                    int bytes;
+                    bool ok = Native.ReadDirectoryChangesW(
+                        handle, buffer, BufferBytes, watchSubtree: true,
+                        notify: FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME
+                                | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE,
+                        out bytes, IntPtr.Zero, IntPtr.Zero);
 
-                Parse(buffer, bytes);
-                if (DateTime.UtcNow - _lastFlush >= TimeSpan.FromMilliseconds(DebounceMs)
-                    || _upsert.Count + _deleted.Count >= MaxBatch)
-                    Flush();
+                    if (!ok)
+                    {
+                        int err = Marshal.GetLastWin32Error();
+                        _lastError = err;
+
+                        /* ★ 2026-12-16：这里以前是 `return` —— 溢出一次，这条根的
+                         * 监视线程就**永久消失**，而 Start() 里已经写好的状态还停在
+                         * "全部实时"，任何 API 都看不出来。用户看到的是"新建的文件
+                         * 永远搜不到、改了名也搜不到，重启才好"，而日志一片安静。
+                         * 现在按错误类型分三种处理，判据在 Decide（纯函数，自检钉死）。 */
+                        WatcherRecovery what = Decide(err, fails);
+
+                        /* 这一批不可信 → 整根重扫（溢出时缓冲里的记录是残缺的）。
+                         *
+                         * 溢出这一种要**限速**：持续高速 churn 的目录（解压、编译、
+                         * 同步盘）会反复溢出，每轮都 `_onDirty` → 整根重扫比一次
+                         * 64KB 读取贵几个数量级，不设间隔就会从"不实时"变成"把机器
+                         * 拖死"（见 RescanMinIntervalMs 的注释）。被限掉的那一次不用
+                         * 补：下一次读取仍会溢出/仍有变更，重扫迟早发生一次。
+                         * 判据在 ShouldRescanNow（纯函数，自检钉死）。 */
+                        long nowTick = Environment.TickCount64;
+                        if (ShouldRescanNow(what, nowTick, _lastRescanTick))
+                        {
+                            _lastRescanTick = nowTick;
+                            _onDirty(_root);
+                        }
+                        if (what == WatcherRecovery.Rescan)
+                        {
+                            /* 缓冲溢出：句柄是好的，只有这一批不可信。重扫之后接着读。 */
+                            fails = 0;
+                            continue;
+                        }
+                        if (what == WatcherRecovery.Reopen)
+                        {
+                            fails = 0;
+                            handle.Dispose();
+                            handle = OpenRoot();
+                            if (handle.IsInvalid)
+                            {
+                                /* 重开也失败（盘拔了 / 权限变了）：退化成轮询，
+                                 * 这是既有语义（见类注释第三条）。
+                                 * 这里**不**调 Degrade：`_polling` 已经会在状态里报
+                                 * "N 个退化为 30 秒轮询"，再记一次就是同一个事实说两遍。 */
+                                _polling = true;
+                                CoreLog.Warn($"[索引] 目录句柄重开失败（{_root}，错误 {err}）：退化为 30 秒轮询");
+                                _arming.Set();
+                                PollLoop();
+                                return;
+                            }
+                            /* 缓冲重置：上一次的残余记录不能被下一次读当成新变更。 */
+                            buffer = new byte[BufferBytes];
+                            Recover();
+                            continue;
+                        }
+                        if (what == WatcherRecovery.Backoff)
+                        {
+                            fails++;
+                            Degrade($"读取失败 {fails} 次（错误 {err}），退避重试中");
+                            int waitMs = BackoffMsFor(fails - 1);
+                            CoreLog.Warn($"[索引] 目录监视读取失败（{_root}，错误 {err}，连续 {fails} 次）：{waitMs}ms 后重试");
+                            /* 用 _stop.Wait 而不是 Thread.Sleep：停止请求要能立刻生效，
+                             * 否则 StopAll 会卡在退避里（最长 30 秒）。 */
+                            if (_stop.Wait(waitMs)) return;
+                            continue;
+                        }
+
+                        /* 到顶：记明白原因再退出，别让状态停在"全部实时"。 */
+                        Degrade($"已停止（连续 {fails + 1} 次读取失败，最后错误 {err}）");
+                        CoreLog.Error($"[索引] 目录监视停止（{_root}，错误 {err}）：这个根的增量更新不再实时，" +
+                                       $"只能靠整根重扫 / 6 小时校准兜底");
+                        return;
+                    }
+
+                    fails = 0;
+                    /* 读成功一次就把"不实时"的标记撤掉：退避重试的常见结局是自愈
+                     * （网络盘短暂掉线、盘符被占用），状态字符串必须跟着回来。 */
+                    Recover();
+                    if (bytes == 0) continue;
+
+                    Parse(buffer, bytes);
+                    if (DateTime.UtcNow - _lastFlush >= TimeSpan.FromMilliseconds(DebounceMs)
+                        || _upsert.Count + _deleted.Count >= MaxBatch)
+                        Flush();
+                }
             }
-            Flush();
+            finally
+            {
+                /* ★ Flush 必须在 finally：以前它在循环后面，而 `return`（溢出/句柄失效）
+                 * 和异常两条路都会跳过去 —— 已经解析出来、还没到 1500ms 去抖窗口的条目
+                 * 就这么丢了，而且丢的正是"出事前最后那几次变更"，最该被索引的那些。 */
+                Flush();
+                handle.Dispose();
+            }
         }
+
+        /// <summary>开这个根的目录句柄（打不开 = 该根走轮询）。</summary>
+        private SafeFileHandle OpenRoot() => Native.CreateFileW(
+            _root, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
 
         private void Parse(byte[] buffer, int bytes)
         {

@@ -2,6 +2,66 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.29 — 双屏上角落手势一次都不触发；「Ctrl+滚轮放行」默认配置下永久失效（2026-12-14）
+
+> 全盘审视（六项功能各对一遍上游）之后的修复轮，11 个缺陷。完整报告见
+> [`docs/AUDIT-2026-12-14-全盘审视与修复.md`](docs/AUDIT-2026-12-14-全盘审视与修复.md)。
+>
+> 自检基线 9930 → **9989 项，0 失败，断言只增不减**（新增 62 条，重命名 3 条且语义更严）。
+
+### ① 四条 P0，两条是"默认配置下就是坏的"
+
+| 缺陷 | 现场症状 | 根因 |
+|---|---|---|
+| 物理修饰键判定恒 false | 「Ctrl/Alt+滚轮放行」「Shift+滚轮=横向」开着却一次不生效 | 只读 `_physCtrl/_physAlt/_physShift`，而这三个只由 `HookCallback` 写；原生模式下那个回调**根本不装**。iphook 的 `PHYS_MODS` 早就记好了，全仓唯一消费者是它自己那句日志 |
+| 旧钩子线程打死新一代 | 钩子彻底失灵、界面全绿，只能重启 | `Stop()` 的 `Join(3000)` 超时后 `Start()` 照样起新线程；旧线程收尾无条件 `_running=false; _threadId=0` |
+| 双屏角落手势不触发 | 副屏四个角四条边全不算，而热角正常 | `CornerAt/EdgeAt/NearestCorner` 用 `SM_*VIRTUALSCREEN`（外接矩形），`ZoneAt` 用 `MonitorRectAt`（指针所在屏）—— 两套坐标系 |
+| 程序例外跨同名 exe 泄漏 | 禁了 `C:\Games\Foo\foo.exe`，`D:\Tools\foo.exe` 也没手势；且"禁了 wps，et 里照样平滑"那条修复从未在生产生效 | 判据有两份：生产走 `SameApp`（只比裸名主干），带同族 + WPS 套件判定的 `FindRule`/`SameAppOrFamily` **只有自检在调** |
+
+修法：物理修饰键三级取真（原生账本 → 托管账本 → `GetAsyncKeyState` 兜底）并与
+`GetAsyncKeyState` **相与**（防摘钩后位图冻住 = 永久放行），位图与 iphook 逐位一致、左右分位；
+钩子线程加代次（`ShouldClearLifecycle`），原生泵另给一份代次；
+屏幕矩形收敛成唯一入口 `RectAt` + 纯函数 `CornerIn/EdgeIn`，任务栏 80px 带子改用指针所在屏的 bottom；
+程序归属收敛成 `SamePathOfRule`（规则带路径就按全路径比）+ `RuleKey`/`RuleMatches` 单一判据，
+`_ruleSnapshot` 改预计算键（钩子线程只剩 `string.Equals`）。
+
+### ② 索引"溢出一次就永久不实时"
+
+`ReadDirectoryChangesW` 失败（最常见 `ERROR_NOTIFY_ENUM_DIR(1022)`）时
+`_onDirty(_root); return;` —— 线程永久消失，而状态还写着"全部实时"。
+用户看到的是"新建的文件永远搜不到，重启才好"。
+
+现在 `Decide(err, fails)` 纯函数四路：1022 → 重扫后**接着读**（500ms 限速，
+防高速 churn 目录把机器拖死）；995/6 → 关句柄重开；其它 → 退避 1s→30s；连续 5 次才停。
+`Flush()` 移进 `finally`（以前 `return` 与异常两条路都会跳过它，
+丢的正是"出事前最后那几次变更"）。状态字符串带上降级原因。
+
+### ③ 真实按键"只落地一部分"被当成成功
+
+`Send(arr.ToArray());` 丢弃返回值、收尾恒 `return true` —— 全被 UIPI 挡住时
+一个字没打出去却报成功，`Text()` 于是跳过 Unicode 兜底：用户看到"什么都没发生"。
+部分落地时更糟：停在 `[Shift↓, vk↓, vk↑, Shift↑]` 中间 = **Shift↓ 已发、Shift↑ 没发**，
+修饰键在前台程序里卡住。现在按 `LandingComplete(landed, total)` 判定，日志带完整字符数。
+
+> 已知副作用（记入 TD-11）：部分落地时 `Text()` 会把已打出的前缀重打一遍 ——
+> 正解是让 `TryTextAsKeys` 交回 `charsTyped`、只补尾巴。全失败那一档是纯赚。
+
+### ④ 其余
+
+- 按住拖拽看门狗改走 `Reinstall()`（`Install()` 能装回来但**不广播**，
+  sink 的 `HooksReinstalled` 不复位 → 触发键黏住）；
+- `_passNotches` 跨线程裸 `int` → `Volatile`/`Interlocked`（它是"注入失败时别再吞滚轮"的
+  **唯一**保护，丢了就是"滚轮完全没反应"）；
+- `AltDragSink` 每键 / 每帧无条件拼诊断串 → 4 处 `HookProbe.Enabled` 短路；
+- `IsSystemProgram` 补 `\Windows\SysWOW64\`（32 位记事本 / 注册表编辑器用同一批经典控件，
+  漏了就是"吞掉 + 注入 <120 delta" → 滚不动）。
+
+### ⑤ 技术债补 TD-08 ~ TD-12
+
+混合 DPI 下 `GestureOverlayWindow` 只有一个缩放比（P0）／`ipglass` 设备丢失不重建（P1）／
+索引缺「按前缀删除」，目录改名留整棵脏子树（P1）／`TryTextAsKeys` 的调用契约（P1）／
+三套钩子拓扑共用一套生命周期字段（P1）。每条都写了"为什么这轮不动"和"怎么修"。
+
 ## v1.9.28 — 「钩子被摘了，已切 Raw Input 兜底」原来是假告警：自家窗口前台时那批键不再上当（2026-12-14）
 
 ### ① 现场：用户报「钩子掉了」，可日志里 `osStripped=0`

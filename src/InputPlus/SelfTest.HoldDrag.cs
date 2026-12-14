@@ -1451,6 +1451,70 @@ public static partial class SelfTest
                 AltDragSink.CursorProbeForTest = null;
             }
 
+            /* 审计 B 缺陷 2（v1.9.28）：「看门狗重建钩子线程之后，触发键像黏住了」。
+             *
+             * HookWatchdog 曾经在「线程已退出」分支直接 _hooks.Install()，而 Install() 不广播
+             * HooksReinstalled —— sink 于是停在被掐断那一刻的 _alt / _triggerHeld 上，
+             * 用户不用按触发键也能拖窗口，一直到他再按一次那个键为止。
+             *
+             * 这条链路没法用黑盒断言（要先把钩子线程弄死，还会在全机钩子链上造假空窗），
+             * 所以钉的是**调用关系**：重建成功 ⇒ Rearm 跑且只跑一次；重建失败 ⇒ 一次都不跑
+             * （那正是 HookEngine.Reinstall() 里 `if (flag) RaiseReinstalled();` 的语义）。
+             * 接线照抄 HoldDragService（HooksReinstalled += sink.Rearm）；
+             * 「装」这一步用 InstallForTest 换掉，不碰全机钩子链。 */
+            {
+                var releaseSink = new AltDragSink(() => cfg);
+                var releaseHooks = new HookEngine(releaseSink);
+                releaseHooks.HooksReinstalled += releaseSink.Rearm;
+                int rearmsBefore = releaseSink.RearmCount;
+                try
+                {
+                    releaseHooks.InstallForTest = () => true;
+                    bool reinstalled = releaseHooks.Reinstall();
+                    Check("按住拖拽：重建钩子成功一定让 sink 复位一次（触发键不会黏住）",
+                        reinstalled && releaseSink.RearmCount == rearmsBefore + 1);
+                    releaseHooks.InstallForTest = () => false;
+                    bool failed = releaseHooks.Reinstall();
+                    Check("按住拖拽：重建失败时不广播（不白清刚按下的触发状态）",
+                        !failed && releaseSink.RearmCount == rearmsBefore + 1);
+                }
+                finally
+                {
+                    releaseHooks.InstallForTest = null;
+                    releaseHooks.Dispose();
+                    releaseSink.Dispose();
+                }
+            }
+
+            /* 再钉一层：上面那段只证明了「Reinstall ⇒ 广播一次」，但现场坏掉的从来不是
+             * Reinstall —— 是**看门狗没有调它**。看门狗「线程已退出」分支曾经直接
+             * _hooks.Install()，于是上面那条断言全绿、sink 照样黏键。
+             * 这里拿一只没起过线程的引擎（HookThreadAlive 恒 false、ReinstallCount 从 0 起）
+             * 走一遍真实的 CheckOnce()，断言它落到「重建」分支并且**走的是会广播的那条路**：
+             * 计数 +1 且 Rearm 恰好跑一次。Install 仍由桩替掉，不碰全机钩子链。 */
+            {
+                var watchdogSink = new AltDragSink(() => cfg);
+                var watchdogHooks = new HookEngine(watchdogSink);
+                watchdogHooks.HooksReinstalled += watchdogSink.Rearm;
+                int rearmBeforeWatchdog = watchdogSink.RearmCount;
+                using var watchdog = new HookWatchdog(watchdogHooks);
+                try
+                {
+                    watchdogHooks.InstallForTest = () => true;
+                    // 该分支按设计返回 false（"这次没有做 strike 救援"），所以只看计数。
+                    watchdog.CheckOnce();
+                    Check("按住拖拽：看门狗发现钩子线程没了，走的是会广播的重建路径",
+                        watchdogHooks.ReinstallCount == 1 && watchdogSink.RearmCount == rearmBeforeWatchdog + 1,
+                        "reinstall=" + watchdogHooks.ReinstallCount + " rearm=" + (watchdogSink.RearmCount - rearmBeforeWatchdog));
+                }
+                finally
+                {
+                    watchdogHooks.InstallForTest = null;
+                    watchdogHooks.Dispose();
+                    watchdogSink.Dispose();
+                }
+            }
+
             /* m02540：抬起那一下丢了（钩子被系统摘掉重装 / 安全软件拦 / 前台被抢），
              * 锁存位会留在 1 上，鼠标手势就被永久让路 —— 用户看到的是"按住拖拽用过一次
              * 之后手势全哑、非得重启"。TriggerHeld 现在拿钩子自己记的按下/抬起复核，

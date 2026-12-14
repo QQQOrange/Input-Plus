@@ -154,4 +154,139 @@
    好处是手填容错，坏处是 `ctrl + v enter` 的语义要靠猜。要做就得同时补
    "`ctrl + v` 与 `ctrl+v` 同值"和"`ctrl+v enter` 仍是两段"两条断言。
 
+---
+
+## TD-08 混合 DPI 下 `GestureOverlayWindow` 只有一个缩放比（P0）
+
+**现象**：`UI/Windows/GestureOverlayWindow` 是一个**覆盖整个虚拟桌面**的窗口，
+内部画轨迹时用**单一** `scale`（来自 `VisualTreeHelper.GetDpi(this)`）。
+虚拟桌面横跨两块不同 DPI 的显示器时（笔记本 150% + 外接 100% 是最常见的组合），
+覆盖窗口只拿到**其中一块屏**的 DPI，于是另一块屏上：
+
+- 轨迹线的粗细、圆角、光晕按错误的缩放比画 → 副屏上明显偏细或偏粗；
+- 落点圆环与指针有系统性的像素偏移，屏越大偏得越多；
+- 截图对比时表现为"这块屏上的手势拖影和鼠标不是一条线"。
+
+**为什么没修**：PerMonitorV2 只保证"窗口跟着它所在的显示器缩放"，
+而这块窗口**同时覆盖两块**显示器 —— 平台层面没有"一个窗口两个 DPI"这种东西。
+正解是**每台显示器一个覆盖窗口**（`MonitorFromPoint` 枚举 → 每屏一个
+`GestureOverlayWindow`，各自的 DPI 由 PerMonitorV2 自动给对），
+涉及窗口生命周期、跨窗口画线（一笔手势从 A 屏划到 B 屏时要交接）、
+`Topmost` 顺序、以及 12 处直接引用单例的地方。这是本轮最贵的一条。
+
+**怎么修**：
+1. 把 `GestureOverlayWindow` 改成"只管一台显示器"（构造时传入 `RECT`，画之前减掉原点）；
+2. 新增 `GestureOverlayHost`：`DisplayChanged` 时重建 N 个窗口，按 `MonitorFromPoint`
+   把轨迹点分派给对应窗口；跨屏那一段在**两个**窗口里各画自己那半截；
+3. 12 处 `_overlay` 单例引用改为 `_overlayHost`；
+4. 自检补：`OverlayHost` 的"点 → 窗口"分派是纯函数（`PickWindow(monitors, pt)`），
+   可以喂假显示器直接断言（照 `CornerIn`/`EdgeIn` 的做法）。
+
+---
+
+## TD-09 `ipglass` 的 D3D11 设备丢失之后**不会重建**（P1）
+
+**现象**：`src/ipglass/src/lib.rs:1486` 是全文件唯一一处 `D3D11CreateDevice`，
+之后 `self.dev` 再也不重新赋值。设备丢失（`DXGI_ERROR_DEVICE_REMOVED` /
+`DEVICE_RESET`，显卡驱动升级、休眠唤醒、TDR、切换独显集显、远程桌面接管
+都会触发）之后：
+
+- 之后每一次合成都失败，Qbar 面板**永久**没有背景（薄/常规/厚三档看起来一模一样）；
+- 托管侧那条"连续 30 帧失败就退回默认材质"的兜底计数**永不增长** ——
+  因为 `lib.rs:1777` 的 `if !gl.needs_compose { return 0; }` 把 capture 失败
+  也返回成"成功 0"（`return 0` 在导出约定里就是成功）。
+
+用户看到的是"液态磨砂突然没了，重开程序才好"，日志一片安静。
+
+**为什么没修**：`DeviceCtx`（device / context / swapchain / rtv / srv / shaders）
+是一个 400 行的整体，`Drop` 与重建要按 D3D 的严格顺序来（先解绑 RTV、再放
+swapchain、再放 context、最后放 device）。在没有真机复现的前提下改这段，
+风险是"原本能用的机器上也挂"。
+
+**怎么修**：
+1. 先把 `DeviceCtx` 拆成可 `Drop` + 可重建的两半（`DeviceCtx::create()` / `rebuild()`）；
+2. `Present` 的返回值区分三种：成功 / 设备丢失 / 其它失败。设备丢失时
+   `rebuild()` 一次，重建失败才返回失败；
+3. `needs_compose` 为假时**不要**返回 0，要返回一个"这次没合成"的独立码，
+   让托管侧那条 30 帧兜底真的能增长（现在它是死代码）；
+4. 自检/诊断：`--glass-diag` 增加一行"设备代次 + 最近一次丢失原因"。
+
+---
+
+## TD-10 索引没有「按前缀删除」，目录改名/删除会留下整棵脏子树（P1）
+
+**现象**：`QbarIndexWatcher.Parse` 收到 `FILE_ACTION_RENAMED_OLD_NAME`（`case 4`）时
+执行 `_deleted.Add(full); _deleted.AddRange(ExpandChildren(full));`，
+而 `ExpandChildren` 第一句是 `if (!Directory.Exists(path)) return list;` ——
+**旧路径已经不存在了，恒返回空**。于是"把一个文件夹改名"之后：
+
+- 文件夹本身那条记录被删掉；
+- 它底下**所有文件**的记录留在索引里，路径还是旧的；
+- 用户搜得到这些文件，点开是"文件不存在"，直到 6 小时校准或整根重扫。
+
+同一件事还有第二个入口：删掉一个非空目录，`ReadDirectoryChangesW` 只报目录那一条。
+
+**为什么没修**：正解需要 `ipidx` 新增一个导出函数（`ipidx_delete_query`），
+把 tantivy 的 `delete_query(Box<dyn Query>)` + `RangeQuery` 暴露出来 ——
+`delete_term(pathid)` 是 append-only 的、只吃它之前 add 过的同一个 term，
+按前缀删必须走 query 删除。这条要改 Rust、重编 `ipidx.dll`、并给 18 个
+单元测试补一组"前缀删除"的用例。本轮把 `QbarIndexWatcher` 的线程存活问题
+（溢出即死）先修了，前缀删除留在这里。
+
+**怎么修**：
+1. `src/ipidx`：新增 `ipidx_delete_prefix(root_ptr, prefix_ptr) -> i32`，
+   内部 `RangeQuery::new(prefix..=prefix_upper_bound)` 走 `delete_query`；
+2. 托管侧 `QbarIndex.DeletePrefix(string dir)`：先 `delete_prefix`，再兜底
+   `TryDeletePaths`（对拍：删完 `num_docs` 应减少 `ExpandChildren` 数）；
+3. `Parse` 的 `case 4` 改成"旧路径按前缀删"（不再依赖 `ExpandChildren` 在
+   已消失目录上枚举）；
+4. 自检：`--only=QbarIndex` 加一组"改名一个 200 文件的目录 → 旧路径搜不到任何一条"。
+
+---
+
+## TD-11 `TryTextAsKeys` 部分落地时，`Text()` 会把已打出的前缀**再打一遍**（P1）
+
+**现象**：`InputSender.TryTextAsKeys` 以前无条件 `return true`，本轮改成按
+"落地条数"判定（`LandingComplete`）。这修掉了"全部被 UIPI 挡住时静默无字"，
+但**部分落地**这一种变得更明显：返回 `false` → `Text()` 走 `TextUnicode(整段)` →
+已经打上去的那几十个字**再来一遍**。
+
+`TypePlanAsKeys` 已经把 `charsLanded`（完整落地的字符数）算出来了，
+缺的只是调用方的契约：现在只有一个 `bool`，没有"打到第几个字"的位置。
+
+**为什么没修**：改契约要动 `Text()` / `TypeText()` / 两个调用点
+（`ActionRunner` 的 type 动作、`SnippetStream` 的粘贴回放），
+还要保证"补打尾巴"时前台的输入法状态与第一次一致（Unicode 注入不受影响，
+但真实按键那一段受影响）。本轮先把"全失败静默"这一种收口 ——
+它连一个字符都没打出去，退回是纯赚；部分落地这一种至少日志如实（带 `charsLanded`）。
+
+**怎么修**：
+1. `TryTextAsKeys` 改成 `bool TryTextAsKeys(string text, out int charsTyped)`；
+2. `Text()`：`charsTyped == 0` → 整段 Unicode；`0 < charsTyped < len` →
+   `TextUnicode(text[charsTyped..])`；`== len` → 什么都不做；
+3. 自检：`DryRunLandingForTest` 已经有"假装落地几条"的缝，补一条
+   "落地 1.5 批 → 只补打后半段"的断言（字符数与补打起点都要钉）。
+
+---
+
+## TD-12 三套钩子拓扑共用一套生命周期字段（P1）
+
+**现象**：`Core/Input/KeyboardHook.cs` 一个类里跑三种互斥的钩子拓扑
+（原生 `iphook.dll` / 托管专用线程 / `CLP_HOOK_UI_THREAD` 界面线程实验路），
+它们共用 `_running` / `_threadId` / `_hook` / `_mouseHook` 四个字段。
+本轮给"线程代次"（`_runGen` + `ShouldClearLifecycle`）与"泵代次"
+（`_pumpGen`）各加了一道闸，把"旧线程收尾打死新一代"这个 P0 堵住了，
+但**根因是字段共享**：任何一处新写的 `_running = ...` 仍然可能跨拓扑生效。
+
+**为什么没修**：拆 `IHookBackend` 要动 `Start()` / `Stop()` / `RearmHooks()` /
+看门狗 / `NativePumpOnce` 与 8 处自检桩，属于纯结构改动，
+一旦动错就是"钩子彻底装不上"——比现在这个"有条件才错"的状态更糟。
+
+**怎么修**：
+1. 抽出 `IHookBackend { bool Install(); void Uninstall(); bool IsAlive; uint ThreadId; }`，
+   三个实现（`NativeBackend` / `ManagedThreadBackend` / `UiThreadBackend`）；
+2. `KeyboardHook` 只留"选一个 backend + 转发"和鼠标钩子；
+3. `SwallowTable` 收成一个对象（`Push` 之后调 `AssertMatchesNative()` 断言三份副本一致）；
+4. 自检：`--only=HookHygiene` 加"换 backend 之后 `IsAlive` 与 `ThreadId` 语义不变"。
+
 

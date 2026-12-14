@@ -337,21 +337,35 @@ public static partial class SelfTest
         CheckEqual("归一化：空路径的例外程序被清掉", messy.ScrollApps.Count, 1);
         CheckEqual("归一化：例外程序的步长也被夹", messy.ScrollApps[0].StepSize, 10.0);
 
-        // ---- 例外程序的匹配：全路径 / 文件名 / 顺序 ----
+        // ---- 例外程序的匹配：全路径 / 裸文件名（判据只有一份，见 RuleMatches） ----
         var rules = new List<ScrollAppRule>
         {
-            new() { AppPath = "C:/Apps/Game.exe", Enabled = false },
+            new() { AppPath = @"C:\Apps\Game.exe", Enabled = false },
             new() { AppPath = "code.exe" },
         };
-        Check("例外匹配：全路径规则能命中进程名", ReferenceEquals(SmoothScrollService.FindRule(rules, "game.exe"), rules[0]));
-        Check("例外匹配：文件名规则能命中", ReferenceEquals(SmoothScrollService.FindRule(rules, "code.exe"), rules[1]));
-        Check("例外匹配：扩展名写法不同也能命中", ReferenceEquals(SmoothScrollService.FindRule(rules, "Code"), rules[1]));
-        Check("例外匹配：没列出来的程序返回空（跟随全局）", SmoothScrollService.FindRule(rules, "notepad.exe") == null);
-        Check("例外匹配：空表返回空", SmoothScrollService.FindRule(new List<ScrollAppRule>(), "game.exe") == null);
+        Check("例外匹配：全路径规则命中同一个 exe",
+            ReferenceEquals(SmoothScrollService.FindRule(rules, @"C:\Apps\Game.exe"), rules[0]));
+        Check("例外匹配：全路径写法不同（斜杠、大小写）也能命中",
+            ReferenceEquals(SmoothScrollService.FindRule(rules, "c:/apps/game.EXE"), rules[0]));
+        Check("例外匹配：全路径规则**不**命中别处同名的程序（同名泄漏的回归位）",
+            SmoothScrollService.FindRule(rules, @"D:\Tools\Game.exe") == null);
+        Check("例外匹配：裸文件名规则命中任意路径下的同名 exe",
+            ReferenceEquals(SmoothScrollService.FindRule(rules, @"D:\Tools\code.exe"), rules[1]));
+        Check("例外匹配：裸文件名规则、目标不带扩展名也能命中",
+            ReferenceEquals(SmoothScrollService.FindRule(rules, @"C:\x\Code"), rules[1]));
+        Check("例外匹配：没列出来的程序返回空（跟随全局）",
+            SmoothScrollService.FindRule(rules, @"C:\Windows\notepad.exe") == null);
+        Check("例外匹配：空表返回空", SmoothScrollService.FindRule(new List<ScrollAppRule>(), @"C:\a\game.exe") == null);
 
         /* WPS 套件：同一个 office6 目录下的 wps / et / wpp 是一份安装。
          * 2026-11-26 报障：用户禁了 wps.exe，在 WPS 表格（et.exe）里照样平滑 ——
-         * 因为 et 与 wps 既不同名也不是前缀，老的 SameApp 直接判"没这条规则"。 */
+         * 因为 et 与 wps 既不同名也不是前缀，老的 SameApp 直接判"没这条规则"。
+         *
+         * ★ 2026-12-15：这段以前断言的是 `SmoothScrollService.FindRule` —— 而那个函数
+         * **只有自检在调**，生产走的是 `FindRuleCached`（判据不同）。于是这条修复
+         * 在 9930 条全绿的情况下从未在生产路径执行过。现在两个入口共用 RuleMatches，
+         * 下面这一组纯函数断言证明判据本身对，紧接着还有一组**走 OnWheel** 的断言
+         * 证明它真的接在滚轮上 —— 缺了后者，同样的事故可以重演。 */
         const string office6 = @"D:\software\WPS Office\12.1.0.29690\office6\";
         var wpsRules = new List<ScrollAppRule>
         {
@@ -367,6 +381,10 @@ public static partial class SelfTest
             SmoothScrollService.FindRule(wpsRules, @"D:\tools\et.exe") == null);
         Check("例外匹配：另一份 WPS 安装不受牵连",
             SmoothScrollService.FindRule(wpsRules, @"C:\WPS\office6\et.exe") == null);
+        Check("例外匹配：System32 与 SysWOW64 都算系统程序（硬闸）",
+            SmoothScrollService.IsSystemProgram(@"C:\Windows\System32\notepad.exe")
+            && SmoothScrollService.IsSystemProgram(@"C:\Windows\SysWOW64\notepad.exe")
+            && !SmoothScrollService.IsSystemProgram(@"C:\Apps\notepad.exe"));
 
         // ---- 服务入口：三条"原样放行"的分支 ----
         var offSettings = new AppSettings { Scroll = new ScrollOptions { Enabled = false } };
@@ -585,6 +603,54 @@ public static partial class SelfTest
                 SmoothScrollService.DefaultIsKeyDownForTest = vk => vk == VK.Menu;
                 using (var s = new SmoothScrollService(() => gateSettings))
                     Check("闸：Alt+滚轮 放行给目标程序", !s.OnWheel(120, false, false));
+            }
+            finally
+            {
+                SmoothScrollService.DefaultTargetForTest = savedTarget;
+                SmoothScrollService.DefaultIsKeyDownForTest = savedKeys;
+                SmoothScrollService.SendForTest = null;
+            }
+        }
+
+        /* ---- 程序例外必须真的接在滚轮上（走 OnWheel，不走纯函数） ----
+         *
+         * 为什么非要有这一组：上一版只断言 `FindRule`，而生产走的是 `FindRuleCached`，
+         * 两条判据不同 —— 于是"禁了 wps 也管住 et"这条修复在 9930 条全绿的情况下
+         * 从未在生产路径执行过（2026-12-15 定位）。纯函数断言只能证明判据对，
+         * 只有把它接到 `OnWheel` 上才能证明"用户滚一下真的会放行"。
+         *
+         * 断言方式：规则 Enabled=false 命中时 `OnWheel` 返回 **false**（放行给系统），
+         * 没命中返回 **true**（被平滑接管）。 */
+        {
+            var suiteSettings = new AppSettings
+            {
+                Scroll = new ScrollOptions { Enabled = true, AnimationTime = 60, HorizontalShift = false },
+                ScrollApps = new List<ScrollAppRule>
+                {
+                    new() { AppPath = office6 + "wps.exe", Enabled = false },
+                },
+            };
+            var savedTarget = SmoothScrollService.DefaultTargetForTest;
+            var savedKeys = SmoothScrollService.DefaultIsKeyDownForTest;
+            SmoothScrollService.SendForTest = (_, _) => { };
+
+            try
+            {
+                SmoothScrollService.DefaultIsKeyDownForTest = _ => false;
+                using (var s = new SmoothScrollService(() => suiteSettings))
+                {
+                    SmoothScrollService.DefaultTargetForTest = ("Chrome_WidgetWin_1", office6 + "et.exe");
+                    Check("例外接线：禁了 wps 之后，同一套装里的 et 整格放行（OnWheel）",
+                        !s.OnWheel(120, false, false));
+
+                    SmoothScrollService.DefaultTargetForTest = ("Chrome_WidgetWin_1", @"D:\tools\et.exe");
+                    Check("例外接线：别处同名的 et 照常接管（OnWheel）",
+                        s.OnWheel(120, false, false));
+
+                    SmoothScrollService.DefaultTargetForTest = ("Chrome_WidgetWin_1", @"C:\WPS\office6\et.exe");
+                    Check("例外接线：另一份 WPS 安装照常接管（OnWheel）",
+                        s.OnWheel(120, false, false));
+                }
             }
             finally
             {

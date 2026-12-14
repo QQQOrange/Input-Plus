@@ -1309,6 +1309,26 @@ public static partial class SelfTest
         Check("指针下方解析不会抛异常", pointerApp != null);
         Check("记了目标窗口就一定拿到了程序路径", pointerWindow == IntPtr.Zero || (pointerApp != null && pointerApp.Length > 0));
 
+        /* ---- 程序归属判定：规则里**带路径就只认那一条** ----
+         *
+         * 「禁用手势」和应用程序作用域都用它。以前无条件退化成"文件名主干相等"，
+         * 于是 `python.exe` / `setup.exe` / `chrome.exe` 这种同名不同程序全被当成一家：
+         * 给 A 程序点了「禁用手势」，机器上所有叫 A.exe 的别的程序也一起没有手势，
+         * 而用户看到的清单里明明只写了一条路径。
+         *
+         * 参数顺序是 (规则, 目标)，反过来"裸名规则"那一支就不成立 —— 这几条一起钉住。 */
+        Check("程序归属：规则带路径时，别处同名的程序不算同一程序",
+            !InputPlus.Core.Gestures.GestureTriggerMap.SamePathOfRule(
+                @"C:\Games\Foo\foo.exe", @"D:\Tools\foo.exe"));
+        Check("程序归属：规则带路径时，同一条路径（大小写/斜杠不同）算同一程序",
+            InputPlus.Core.Gestures.GestureTriggerMap.SamePathOfRule(
+                @"C:/Games/Foo/foo.exe", @"c:\games\foo\FOO.EXE"));
+        Check("程序归属：规则只写了文件名时，任意路径下的同名 exe 都算",
+            InputPlus.Core.Gestures.GestureTriggerMap.SamePathOfRule(
+                "foo.exe", @"D:\Tools\foo.exe"));
+        Check("程序归属：不同名的裸名规则不串台",
+            !InputPlus.Core.Gestures.GestureTriggerMap.SamePathOfRule("bar.exe", @"D:\Tools\foo.exe"));
+
         /* ---- T5：引导页「试一试」的练习模式必须一个动作都不发 ----
          *
          * 内置手势里右键 ↓← 同时绑着「退出」(alt+f4) 和「强制退出」(killApp)。
@@ -1836,5 +1856,28 @@ public static partial class SelfTest
             InputPlus.Core.Gestures.Wg2EdgeTrack.MaskCorner(track.Current), 4);
         CheckEqual("边角：下边缘掩码 4 就是「下」",
             InputPlus.Core.Gestures.Wg2EdgeTrack.MaskEdge(InputPlus.Core.Gestures.Wg2Triggers.EdgeBottom), 3);
+
+        /* ── 角落/贴边几何：必须按「指针所在那台显示器」算，不是整个虚拟桌面 ──
+         *
+         * 双屏左右并排（左 0,0-1920,1080；右 1920,0-3840,1080）时，
+         * 虚拟桌面的外接矩形只有一个"左上角"和一个"右下角" —— 用外接矩形判角，
+         * 副屏的左上角 (1920,0) 既不在左边也不在右边，于是**不算角**：
+         * 角落手势在副屏上完全不触发，而热角（一直按单屏算）却正常工作。
+         *
+         * 2026-12-15 之前 CornerAt/EdgeAt/NearestCorner 走的就是外接矩形。
+         * 这三条断言单屏环境下永远绿，只有喂"副屏矩形"才会红 —— 所以把判定
+         * 拆成纯函数（CornerIn/EdgeIn），在这里直接喂假显示器。
+         */
+        const double ML = 1920, MT = 0, MR = 3840, MB = 1080;   // 右边那台副屏
+        CheckEqual("几何：副屏左上角算角 1（不能用虚拟桌面外接矩形判）",
+            GestureService.CornerIn(ML, MT, MR, MB, 1925, 5, 20), 1);
+        CheckEqual("几何：副屏左边缘算左边 4", GestureService.EdgeIn(ML, MT, MR, MB, 1925, 500, 20), 4);
+        CheckEqual("几何：副屏右下角算角 4", GestureService.CornerIn(ML, MT, MR, MB, 3835, 1075, 20), 4);
+        CheckEqual("几何：副屏正中不算角", GestureService.CornerIn(ML, MT, MR, MB, 2880, 540, 20), 0);
+        CheckEqual("几何：副屏正中不算边", GestureService.EdgeIn(ML, MT, MR, MB, 2880, 540, 20), 0);
+        /* 同一点在"左屏"里也必须是角 —— 说明判据只跟传入的矩形有关，
+         * 不掺任何"全局第几块屏"的隐含状态。 */
+        CheckEqual("几何：同一坐标在左屏里是右下角 4",
+            GestureService.CornerIn(0, 0, 1920, 1080, 1915, 1075, 20), 4);
     }
 }

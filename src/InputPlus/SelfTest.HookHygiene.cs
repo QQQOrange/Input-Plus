@@ -271,4 +271,60 @@ public static partial class SelfTest
         Check("非原生模式：泵判据中性为真（不参与判断）", hook.NativePumpAlive);
         CheckEqual("非原生模式：心跳停滞时间为 0", hook.NativePumpStalledMs, 0);
     }
+
+    /// <summary>
+    /// 旧钩子线程退出时**不许**改新一代的生命周期（P0，2026-12-16）。
+    ///
+    /// 现场机理：`Stop()` 的 `Join(3000)` 超时之后 `Start()` 照样会拉起下一条线程
+    /// （不能"等不到就放弃安装"），于是"旧线程还在跑、新线程已经装好"是真实状态。
+    /// 旧线程收尾时无条件写 `_running = false; _threadId = 0;` 等于**把新一代打死**：
+    /// 新线程立刻退出、看门狗从此空转、`EnsureNativePump` 还报"已重建"，
+    /// 而句柄非零、界面全绿、一个键都收不到，只能重启进程。
+    /// 自检 9930 项全都测不到这一格 —— 它需要"跨两代线程"的时序。
+    /// </summary>
+    private static void TestHookRunGeneration()
+    {
+        /* 旧代退出：一个字都不许动。 */
+        Check("钩子代次：旧线程（代 1）退出时不许清当前代（2）的生命周期",
+            !KeyboardHook.ShouldClearLifecycle(1, 2));
+        Check("钩子代次：旧线程（代 1）退出时不许清更后面的代（7）",
+            !KeyboardHook.ShouldClearLifecycle(1, 7));
+
+        /* 同代退出：必须清 —— 否则看门狗看到 `_running=true` + `_threadId!=0`
+         * 会以为还有救，`PostThreadMessage(WM_APP_REARM)` 全打进空气。 */
+        Check("钩子代次：当前代（2）自己退出时必须清", KeyboardHook.ShouldClearLifecycle(2, 2));
+        Check("钩子代次：0/0（从没起过线程）视为同代，无害", KeyboardHook.ShouldClearLifecycle(0, 0));
+    }
+
+    /// <summary>
+    /// 物理修饰键位图：原生与托管两条拓扑**共用同一套位**（bit0=LCTRL … bit7=RWIN）。
+    ///
+    /// 为什么必须钉死：原生模式下 `IsPhysicalModifierDown` 读的是 iphook 的 `PHYS_MODS`
+    /// （`iphook/src/lib.rs:375-382` 的位布局），托管模式下读 C# 自己那份。
+    /// 两份布局一旦分叉，"Ctrl/Alt+滚轮放行""Shift+滚轮=横向"就会在两条路上
+    /// 给出不同答案 —— 而这种不一致只在换机器 / 关掉 `CLP_NATIVE_HOOK` 时才复现。
+    /// </summary>
+    private static void TestPhysicalModifierBits()
+    {
+        const int VkShiftNeutral = 0x10, VkControlNeutral = 0x11;
+        const int VkLShift = 0xA0, VkLControl = 0xA2, VkRControl = 0xA3;
+        const int VkLWin = 0x5B, VkRWin = 0x5C;
+
+        Check("修饰键位：0x10（LSHIFT）就是左 Shift", KeyboardHook.BitsDown(0x10, VkLShift));
+        Check("修饰键位：0x20（RSHIFT）不是左 Shift", !KeyboardHook.BitsDown(0x20, VkLShift));
+        Check("修饰键位：中立 VK_SHIFT 任一侧按下都算",
+            KeyboardHook.BitsDown(0x10, VkShiftNeutral) && KeyboardHook.BitsDown(0x20, VkShiftNeutral));
+        Check("修饰键位：中立 VK_CONTROL 任一侧按下都算",
+            KeyboardHook.BitsDown(0x03, VkControlNeutral) && KeyboardHook.BitsDown(0x02, VkControlNeutral));
+        /* 这一条是左右键分位的意义所在：以前三个 int 左右共用，
+         * 右 Ctrl 按着也会让"左 Ctrl 按着"报 true。 */
+        Check("修饰键位：只知道右 Ctrl 时左 Ctrl 必须报「没按着」",
+            !KeyboardHook.BitsDown(0x02, VkLControl));
+        Check("修饰键位：右 Ctrl 位就是右 Ctrl", KeyboardHook.BitsDown(0x02, VkRControl));
+        Check("修饰键位：Win 左右各一位",
+            KeyboardHook.BitsDown(0x40, VkLWin) && KeyboardHook.BitsDown(0x80, VkRWin)
+            && !KeyboardHook.BitsDown(0x40, VkRWin));
+        Check("修饰键位：非修饰键一律不认",
+            KeyboardHook.ModMaskOf(0x41) == 0 && !KeyboardHook.BitsDown(0xFF, 0x41));
+    }
 }
