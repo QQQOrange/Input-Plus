@@ -20,7 +20,9 @@ param(
     [string]$InstallDir = "D:\software\myself",
     [string]$SourceExe = "",
     [switch]$Kill,
-    [switch]$AllowDowngrade
+    [switch]$AllowDowngrade,
+    # 安装目录里保留几份旧 exe 备份（默认 2）。见下面备份段：以前只拷贝不清理。
+    [int]$KeepBackups = 2
 )
 
 $ErrorActionPreference = "Stop"
@@ -85,6 +87,23 @@ if (Get-Process InputPlus -ErrorAction SilentlyContinue) { throw "InputPlus 还�
 $backup = Join-Path $InstallDir ("InputPlus.exe.bak-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
 Copy-Item $target $backup
 Write-Host "旧 exe 已备份：$backup"
+
+# 只留最近 $KeepBackups 份备份（默认 2）：
+# 以前这里只拷贝、不清理，安装目录里累积了 14 份、共 280 MB 的旧 exe
+# （2026-12-14 实测：InputPlus.exe.1.9.17.bak … 1.9.27.bak + 3 份 .bak-时间戳）。
+# 每份 ~20 MB，且**永远用不到**——真正要回滚只会用最近那一份。
+# 保留 2 份的理由：一份给"刚覆盖失败"回滚，一份给"上一版也不好用"。
+$stale = @(Get-ChildItem -LiteralPath $InstallDir -Filter 'InputPlus.exe*.bak*' -File -ErrorAction SilentlyContinue |
+    Sort-Object CreationTime -Descending |
+    Select-Object -Skip $KeepBackups)
+foreach ($f in $stale) {
+    try {
+        Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop
+        Write-Host ("清理旧备份：{0}（{1:N1} MB）" -f $f.Name, ($f.Length / 1MB))
+    } catch {
+        Write-Host ("旧备份删不掉（可能在用）：{0}" -f $f.Name)
+    }
+}
 
 Copy-Item $SourceExe $target -Force
 $now = Get-Item $target
