@@ -1264,12 +1264,12 @@
                         <StackPanel x:Name="LiquidPanel">
                         <TextBlock Text="{loc:T '液态磨砂参数（只在该材质下生效）'}" Style="{StaticResource Text.Secondary}" Margin="0,14,0,6" />
 
-                        <!-- 三套预设直接照抄参考实现的 kMaterials[Thin/Regular/Thick]。
-                             换档会把下面所有滑杆一次填成该档的值，所以"选档"和"微调"
-                             是同一条路上的两件事，不会互相打架。 -->
-                        <TextBlock Text="{loc:T '材质档位（换档会把下面滑杆填成该档的默认值）'}" Style="{StaticResource Text.Tertiary}" />
-                        <!-- WrapPanel 而不是横向 StackPanel：三个单选加起来比面板宽，
-                             横排的第三项"厚"会被直接切掉（2026-11-30 现场：用户只看到两套）。 -->
+                        <!-- 四套档位：薄 / 常规 / 厚 = 三套完整默认参数（参考 kMaterials 整行）；
+                             自定义 = 才显示下面那排具体滑杆。选预设档时下面那排整块隐去 ——
+                             参数和它由谁决定必须同进同出（v1.9.45）。 -->
+                        <TextBlock Text="{loc:T '材质档位（每档自带一整套默认参数；要微调请选「自定义」）'}" Style="{StaticResource Text.Tertiary}" />
+                        <!-- WrapPanel 而不是横向 StackPanel：四个单选加起来比面板宽，
+                             横排的后面的项会被直接切掉（2026-11-30 现场：用户只看到两套）。 -->
                         <WrapPanel Margin="0,6,0,0">
                             <RadioButton x:Name="LiquidPresetThin" GroupName="LiquidPreset"
                                          Content="{loc:T '薄'}" Margin="0,0,6,6"
@@ -1280,9 +1280,18 @@
                             <RadioButton x:Name="LiquidPresetThick" GroupName="LiquidPreset"
                                          Content="{loc:T '厚'}" Margin="0,0,6,6"
                                          Checked="OnLiquidPresetChanged" />
+                            <RadioButton x:Name="LiquidPresetCustom" GroupName="LiquidPreset"
+                                         Content="{loc:T '自定义'}" Margin="0,0,6,6"
+                                         Checked="OnLiquidPresetChanged" />
                         </WrapPanel>
                         <TextBlock x:Name="LiquidPresetNote" Style="{StaticResource Text.Tertiary}"
                                    TextWrapping="Wrap" Margin="0,4,0,0" />
+
+                        <!-- ★ 具体参数只在「自定义」档出现：预设档下它们不参与渲染，
+                             摆出来只会让人以为"选了档还是被这些滑杆管着"。 -->
+                        <StackPanel x:Name="LiquidTunePanel" Visibility="Collapsed">
+                        <TextBlock Text="{loc:T '自定义参数（只对「自定义」档生效；改完立即生效并自动保存）'}"
+                                   Style="{StaticResource Text.Secondary}" Margin="0,14,0,6" />
 
                         <!-- 透明度这一组是 2026-11-30 补的：以前只有"染色浓度"，
                              而它只影响雾的厚薄，拖到底也还是实心板 —— 因为原生侧
@@ -1331,6 +1340,7 @@
                         <TextBlock Text="{loc:T '透镜压缩（0 = 关闭；调大中心会像凸透镜一样鼓起来）'}" Style="{StaticResource Text.Tertiary}" Margin="0,10,0,0" />
                         <Slider x:Name="LiquidLensSlider" Minimum="0" Maximum="100" TickFrequency="5"
                                 IsSnapToTickEnabled="True" ValueChanged="OnAppearanceChanged" />
+                        </StackPanel>
                         </StackPanel>
 
 

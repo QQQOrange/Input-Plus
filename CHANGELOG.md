@@ -2,6 +2,79 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.45 — 液态磨砂三档各有整套默认参数；崩溃现场不再是读不出的 `CLP2:` 密文（2026-12-14）
+
+> 两件独立的事：用户报的「薄 / 常规 / 厚选哪档都看下面那排滑杆」，以及崩溃快照被二次加密成一行 `CLP2:` 谁也读不出。
+
+### ① Qbar 液态磨砂：薄 / 常规 / 厚各是一整套默认参数，滑杆只在「自定义」出现
+
+**现象**：选了液态磨砂后，薄 / 常规 / 厚无论选哪个，外观都由档位下面那排滑杆决定 —— 换档几乎看不出变化。
+
+**根因（两层）**：
+
+1. `LiquidPresets` 三档只提供 9 个「参考运行期不覆盖」的字段（亮度 / 颗粒 / 内阴影 / 描边强度 /
+   描边宽 / sheen / 投影半径 / 投影偏移 / 对比）；其余 11 项（染色 / 磨砂 / 折射 / 色散 / 边缘高光 /
+   投影 / 饱和度 / 模糊 / 不透明度 / 自适应 / 透镜）在 `RequestGlassParams` 里全部直接读
+   `QbarOptions.Liquid*` —— 也就是界面那排滑杆。三档真正读进渲染的只有那 9 个细项，肉眼基本分不出来。
+2. `ApplyLiquidPreset` 换档只写 6 个滑杆（Tint / Frost / Refraction / Chroma / Rim / Shadow），
+   而这 6 个正是三档共用的同一组常量（31 / 100 / 31 / 94 / 40 / 8）⇒ 换档后滑杆数值纹丝不动，
+   看起来就是「选档没用」。
+
+**改法**：
+
+- `LiquidPreset` 从 16 项扩成 **20 项完整参数**（10 个滑杆项 + 10 个光学项）。三档默认值取参考
+  `kMaterials[Thin / Regular / Thick]`（`glass.cpp:264-267`）的**整行**：
+
+  | 档位 | Opacity | Blur | Frost | Tint | Refraction | Chroma | Rim | Adapt | Shadow | Lens | Saturation | Brightness | Grain | InnerShadow | Border | Sheen | Radius / OffsetY |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | 薄 | 100 | 1.0 | 28 | 30 | 20 | 3 | 35 | 0 | 13 | 100 | 165 | 5 | 0.012 | 0.12 | 0.18 / 1.4 | 0.45 | 28 / 9 |
+  | 常规 | 100 | 1.0 | 0 | 0 | 50 | 19 | 83 | 0 | 100 | 100 | 50 | 5 | 0.010 | 0.14 | 0.20 / 1.4 | 0.40 | 46 / 16 |
+  | 厚 | 100 | 1.0 | 58 | 52 | 33 | 6 | 46 | 0 | 30 | 100 | 165 | 4 | 0.008 | 0.16 | 0.22 / 1.4 | 0.50 | 52 / 20 |
+
+  （Opacity / Blur / Adapt / Lens 是参考表里没有的 4 个滑杆项，每档也写全；Chroma 按现值口径 `/32` 换算。）
+- 新增 `LiquidPresets.Resolve(q)` 作为**渲染唯一入口**：预设档（thin / regular / thick）只读档位表、
+  **完全忽略 `q.Liquid*`**；`custom` 档的 10 个滑杆项读 `q.Liquid*`（夹回滑杆区间），另外 10 个光学项
+  跟随 `LiquidCustomBase`（进入自定义时的基准档）。`QbarWindow.RequestGlassParams` 全部改读 `preset.*`。
+- 新增 **`custom`（自定义）档**：「自定义」单选。从某预设档点进自定义时 `SeedCustomFrom` 把该档整套参数
+  抄进滑杆（画面不跳），并记下基准档；已经在自定义档里就保留用户值。
+- 界面：10 个液态滑杆（不透明度 / 模糊 / 磨砂 / 染色 / 折射 / 色散 / 边缘高光 / 自适应 / 投影 / 透镜）
+  整块收进 `LiquidTunePanel`，**只在「自定义」档显示**；选预设档时整块隐去。
+  `OnAppearanceChanged` 对液态滑杆加了 `LiquidCustomActive` 闸：预设档下任何残留事件都不许写回。
+- 档位说明文字重写：每档写明关键默认值（薄：染色 30% / 磨砂 28% / 折射 20% / 投影 13%…）。
+- `QbarOptions` 新增 `LiquidCustomBase`（老配置缺键时默认 `"regular"`）。
+
+**⚠ 诚实边界 / 观感变化**：
+
+- 选着预设档（含出厂默认「常规」）时外观**会变**：以前生效的是「参考运行期 7 项 + 常规档 9 项 + 滑杆值」，
+  现在「常规」= `kMaterials[Regular]` 整行（不染色、0 霜面、折射 50%、边缘光 83%、投影 100%）。
+  老配置里滑杆存的值不会被迁移进自定义档；想继续用旧那套观感：点「自定义」（出厂滑杆初值就是
+  参考运行期那套 31 / 100 / 31 / 94 / 40 / 8…）。
+- 深色主题染色下限 0.76、浅色 0.30 的对比度保护不变（`ResolveGlassLook` 没动），所以薄 / 常规的染色
+  在深色下都落 0.76 —— 三档差异主要来自磨砂 / 折射 / 色散 / 边缘光 / 投影 / 饱和度。
+- 自检不构造窗口：XAML 的可见性切换与单选联动没有被自动点击；纯逻辑（解析 / 忽略滑杆 / 种子 / 夹取 /
+  设置往返 / 老配置兼容）由 `SelfTest.LiquidPreset.cs` 的 18 条断言钉住。
+
+### ② 崩溃现场：以前写进磁盘的是又加密一遍的一行 `CLP2:`，现在可读
+
+- 根因：`CrashGuard.SaveContext` 把加密日志解出明文、截尾后，用 `SecureFile.WriteAllText` 落盘 ——
+  那个函数内部**又会加密一次**。真实数据目录里 5 份 `crash-context-*.log` 全是一行 `CLP2:` 密文，
+  用户贴过来谁也读不出，程序自己也没有解码入口。
+- `SaveContext` 改用明文原子写 `WritePlainAtomic`（`.tmp` → `File.Move`）；新增 `SaveFatal`：
+  `AppDomain.UnhandledException` 同步落一份 `crash-fatal-*.txt`（异常完整 `ToString()` / 来源 / 版本 /
+  线程 / OS / 工作集 / 已运行时长），同样按 keep 收口。
+- 新增 `--crash-report [--all]`（`CrashReportCli`）：默认输出最近一份，`--all` 输出全部
+  `crash-*.log` / `crash-fatal-*.txt`，经 `SecureFile.ReadAllText` 兼容解出**旧版加密快照**；
+  写 `%TEMP%\clp-crash-report.txt` 并打印。
+- 自检 `SelfTest.CrashReport.cs` 8 条：明文落盘 / 只截尾 / keep 收口 / 致命异常内容 / 两类列表按时间倒序 /
+  旧密文可解 / 默认只给最近一份。
+
+### 验收
+
+- `dotnet build src/InputPlus/InputPlus.csproj -c Release -t:Rebuild`：0 警告 0 错误。
+- `--selftest --only=LiquidPresets`：23 通过 / 0 失败（18 条新增 + 环境 / 剪贴板守卫）；
+  全量 `--selftest`：**10725 通过 / 0 失败**。
+- 真实数据目录 `--crash-report --all`：5 份快照 1042 行全部导出，旧密文成功解出。
+
 ## v1.9.44 — 注入部分落地必须补抬：别让一颗键按着不放（2026-12-15）
 
 > 一个只在"一批事件发到一半被打断"时才出的事故 —— 概率低，后果是一颗键卡住，而且**没有任何兜底**。

@@ -2,6 +2,8 @@ using InputPlus.Core.Security;
 using System;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Threading;
 
 namespace InputPlus.Core.Health;
 
@@ -105,17 +107,21 @@ public static class CrashGuard
             text.AppendLine($"日志文件: {logPath}（共 {lines.Length} 行，下面是最后 {tail.Length} 行）");
             text.AppendLine();
             foreach (string line in tail) text.AppendLine(line);
-            SecureFile.WriteAllText(path, text.ToString());
+
+            /* ★ v1.9.45：快照必须是**明文**。
+             *
+             * 这里以前用的是 SecureFile.WriteAllText —— 它内部再加密一次，
+             * 于是上面那句"日志是加密的，先解出明文再截取"白做了：文件落盘又变回
+             * 一行 `CLP2:...`（2026-12-14 现场：数据目录里 5 份 crash-context 全是密文，
+             * 谁看都是乱码，包括本程序自己都没有解密入口）。
+             *
+             * 取舍：快照只留最后 200 行、只存本机、只留最近 5 份；它的**全部用途**
+             * 就是给人在出事后读一遍（否则不如不存）。真正的完整日志仍然加密。
+             * 不想留明文的人可以删掉 `crash-*.log`，或把 SaveContext 调用点去掉。 */
+            WritePlainAtomic(path, text.ToString());
 
             /* 只留最近几份：崩溃多的时候不能让数据目录被这些文件撑满。 */
-            var old = new DirectoryInfo(dataDir).GetFiles("crash-context-*.log")
-                .OrderByDescending(f => f.LastWriteTime)
-                .Skip(keep)
-                .ToList();
-            foreach (var f in old)
-            {
-                try { f.Delete(); } catch { }
-            }
+            PruneSnapshots(dataDir, keep);
 
             CoreLog.Warn($"已保存崩溃现场：{Path.GetFileName(path)}");
             return path;
@@ -124,6 +130,105 @@ public static class CrashGuard
         {
             CoreLog.Swallow(ex, "保存崩溃现场");
             return null;
+        }
+    }
+
+    /// <summary>
+    /// 进程真的要死的时候，把异常**明文**写一份（v1.9.45）。
+    ///
+    /// 为什么与 <see cref="SaveContext"/> 分开：那个是"下次启动时补写"，而真正的
+    /// 未处理异常可能来不及让日志落盘（CLR 结束进程、栈已坏、加密写失败）。
+    /// 这里只做一件最不容易失败的事：一次明文原子写，内容 = 异常完整 ToString。
+    ///
+    /// 只在 <c>AppDomain.UnhandledException</c> / WPF <c>DispatcherUnhandledException</c>
+    /// 里调；所有异常吞掉 —— 崩溃处理本身绝不能再抛。
+    /// </summary>
+    public static string? SaveFatal(string dataDir, Exception? ex, string origin, int keep = 5)
+    {
+        try
+        {
+            Directory.CreateDirectory(dataDir);
+            string path = Path.Combine(dataDir, $"crash-fatal-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+
+            var text = new System.Text.StringBuilder();
+            text.AppendLine("=== 未处理异常（进程即将结束） ===");
+            text.AppendLine($"时间: {Now(null)}");
+            text.AppendLine($"来源: {origin}");
+            text.AppendLine($"版本: {VersionText()}");
+            text.AppendLine($"提权: {(SafeElevated() ? "是" : "否")}");
+            text.AppendLine($"线程: {Environment.CurrentManagedThreadId}" +
+                            $"（{(Thread.CurrentThread.IsBackground ? "后台" : "前台")}）");
+            text.AppendLine($"数据目录: {dataDir}");
+            text.AppendLine();
+            text.AppendLine("--- 异常 ---");
+            text.AppendLine(ex?.ToString() ?? "(没有 Exception 对象 —— 可能是非托管崩溃或 Environment.FailFast)");
+            text.AppendLine();
+            text.AppendLine("--- 环境 ---");
+            text.AppendLine($"OS: {Environment.OSVersion}  x64={Environment.Is64BitProcess}");
+            text.AppendLine($"工作集: {Environment.WorkingSet / (1024 * 1024)} MB");
+            text.AppendLine($"已运行: {UptimeText()}");
+
+            WritePlainAtomic(path, text.ToString());
+            PruneSnapshots(dataDir, keep);
+            return path;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>数据目录里的崩溃快照（<c>crash-*.log</c> 与 <c>crash-fatal-*.txt</c>），按时间倒序。</summary>
+    public static FileInfo[] ListSnapshots(string dataDir)
+    {
+        try
+        {
+            var dir = new DirectoryInfo(dataDir);
+            if (!dir.Exists) return Array.Empty<FileInfo>();
+
+            return dir.GetFiles("crash-*.log")
+                .Concat(dir.GetFiles("crash-fatal-*.txt"))
+                .OrderByDescending(f => f.LastWriteTime)
+                .ToArray();
+        }
+        catch
+        {
+            return Array.Empty<FileInfo>();
+        }
+    }
+
+    /// <summary>只留最近 <paramref name="keep"/> 份快照（两类一起算）。</summary>
+    private static void PruneSnapshots(string dataDir, int keep)
+    {
+        try
+        {
+            foreach (var f in ListSnapshots(dataDir).Skip(Math.Max(keep, 1)))
+            {
+                try { f.Delete(); } catch { /* 预期内：可能正被别的进程读着，下次再删 */ }
+            }
+        }
+        catch
+        {
+            /* 清理失败不影响"已经写下的那一份" */
+        }
+    }
+
+    /// <summary>
+    /// 明文原子写：先写 <c>.tmp</c> 再改名。
+    /// 崩溃现场宁可少一份，也不要留下写了一半的文件（半截堆栈比没有更难判断）。
+    /// </summary>
+    private static void WritePlainAtomic(string path, string text)
+    {
+        string tmp = path + ".tmp";
+        File.WriteAllText(tmp, text, new System.Text.UTF8Encoding(false));
+        try
+        {
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            try { File.Copy(tmp, path, overwrite: true); File.Delete(tmp); }
+            catch { /* 两种都失败：让调用方的 catch 收 */ throw; }
         }
     }
 
@@ -143,4 +248,29 @@ public static class CrashGuard
 
     private static string Now(DateTime? at)
         => (at ?? DateTime.Now).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+    /// <summary>程序集版本（三段式），读不到就 "?" —— 崩溃报告里缺一行，不该再抛一次。</summary>
+    private static string VersionText()
+    {
+        try { return typeof(CrashGuard).Assembly.GetName().Version?.ToString(3) ?? "?"; }
+        catch { return "?"; }
+    }
+
+    /// <summary>是否提权运行；探测失败按"否"记（路由错误的代价远小于崩溃处理里抛异常）。</summary>
+    private static bool SafeElevated()
+    {
+        try { return Core.App.ElevationState.Elevated; }
+        catch { return false; }
+    }
+
+    /// <summary>进程已运行多久（取 CurrentProcess.StartTime，读不到就 "?"）。</summary>
+    private static string UptimeText()
+    {
+        try
+        {
+            var span = DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime;
+            return $"{(int)span.TotalHours} 小时 {span.Minutes} 分";
+        }
+        catch { return "?"; }
+    }
 }

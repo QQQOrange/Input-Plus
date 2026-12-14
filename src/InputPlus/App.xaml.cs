@@ -539,7 +539,20 @@ public partial class App : Application
 
         DispatcherUnhandledException += OnUnhandled;
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
             CoreLog.Error("未处理异常", args.ExceptionObject as Exception);
+            /* ★ v1.9.45：CLR 马上就要结束进程 —— 这一份必须是**明文、同步、一次写成**的，
+             * 否则下次启动只剩 running.flag 一句"上次没有正常退出"，什么原因都没有。
+             * 日志走的是加密追加，进程被杀在半路就丢了；这里不依赖日志。 */
+            try
+            {
+                Core.Health.CrashGuard.SaveFatal(
+                    Core.AppPaths.DataDir, args.ExceptionObject as Exception,
+                    args.IsTerminating ? "AppDomain.UnhandledException（CLR 即将结束进程）"
+                                       : "AppDomain.UnhandledException（未终止）");
+            }
+            catch { /* 崩溃处理本身不许再抛 */ }
+        };
 
         bool isSelfTest = e.Args.Any(a => a.Equals("--selftest", StringComparison.OrdinalIgnoreCase));
         bool isDiag = e.Args.Any(a => a.Equals("--diag", StringComparison.OrdinalIgnoreCase));
@@ -584,6 +597,14 @@ public partial class App : Application
         if (revealFileIndex >= 0 && revealFileIndex + 1 < e.Args.Length)
         {
             Environment.Exit(Core.RevealFileCli.Run(e.Args[revealFileIndex + 1]));
+            return;
+        }
+
+        /* 崩溃现场导出（v1.9.45）：把数据目录里的 crash-* 解出来打印 + 落到 %TEMP%。
+         * 必须放在单实例/WPF 之前 —— 崩溃后用户常常先看到"已在运行"再想不起来该跑什么。 */
+        if (Core.CliFlags.Has(e.Args, "--crash-report"))
+        {
+            Environment.Exit(Core.Health.CrashReportCli.Run(e.Args));
             return;
         }
 

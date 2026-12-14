@@ -1004,6 +1004,14 @@ public static partial class SelfTest
            ⇒ 部分落地 = 抬起丢了，而鼠标键没有兜底。用 SendInputForTest 缝固定返回值走同一条路径。 */
         T(nameof(TestInjectPartialLanding), TestInjectPartialLanding);
 
+        /* v1.9.45：崩溃现场必须可读 —— 以前 SaveContext 把已经解好的明文又加密了一次，
+           数据目录里 5 份 crash-context 全是一行 CLP2:，连自己都没入口读回来。 */
+        T(nameof(TestCrashSnapshots), TestCrashSnapshots);
+
+        /* v1.9.45：液态磨砂三档必须各自是一整套默认参数 —— 以前选薄/常规/厚都被
+           下面那排滑杆决定，换档等于没换；现在预设档隐藏滑杆、只读档位，另加「自定义」档。 */
+        T(nameof(TestLiquidPresets), TestLiquidPresets);
+
         /* 2026-12-15：「指针在哪台屏 / 这台屏的矩形 / 这台屏的 DPI」收成一处真值。
            TD-08 的 P0 就是同一个概念两份实现、在双屏上给出不同答案。 */
         T(nameof(TestMonitorGeometry), TestMonitorGeometry);

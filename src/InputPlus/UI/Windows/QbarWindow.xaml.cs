@@ -2414,10 +2414,12 @@ public partial class QbarWindow : Window, IComponentConnector
 		try { dpi = VisualTreeHelper.GetDpi(this).DpiScaleX; } catch { }
 
 		Color tint = _panelColor;
-		/* 预设打底：Saturation / Contrast / Grain / InnerShadow / Border* / Sheen /
-		 * 投影半径 / 投影偏移 —— 这 9 项参考运行期**不覆盖**，仍按三档各走各的；
-		 * 其余 7 项（染色/饱和/折射/色散/高光/投影/磨砂）三档共用运行期那一套。 */
-		var preset = Core.Glass.LiquidPresets.For(q.LiquidPreset);
+		/* ★ T7（v1.9.45）：整套参数只有一个来源 —— LiquidPresets.Resolve(q)。
+		 *   · 预设档（薄/常规/厚）：返回该档完整的 20 项（kMaterials 整行），**不读** q.Liquid*；
+		 *   · 自定义档：10 个滑杆项取 q.Liquid*，其余 10 项跟基准档（LiquidCustomBase）。
+		 * 以前这里只拿预设的 9 项、另外 7 项 + 4 个新增滑杆项直接读 q.Liquid*，
+		 * 于是选哪档都被下面那排滑杆决定 —— 换档等于没换（用户报的就是这个）。 */
+		var preset = Core.Glass.LiquidPresets.Resolve(q);
 		/* ★ T1：判据与字色**同源**（LightForeground），不再自己判 IsLightColor(tint)。
 		 *
 		 * 改造前这里是 `bool lightAppearance = IsLightColor(tint)` —— 与
@@ -2432,13 +2434,13 @@ public partial class QbarWindow : Window, IComponentConnector
 		/* ★ T5：三处"浅色/深色"的取值收进 ResolveGlassLook（纯函数，自检可直接调）。
 		 * 浅色一支与 T1 逐字一致；深色一支是新增的"深色雾 + 浅字"，
 		 * 亮度走档位原值、染色走面板主色、不透明度有下限（见 LiquidDarkMinTint 的手算）。 */
-		GlassLook look = ResolveGlassLook(lightAppearance, tint, (float)(preset.Brightness / 100.0), q.LiquidTint);
+		GlassLook look = ResolveGlassLook(lightAppearance, tint, (float)(preset.Brightness / 100.0), preset.Tint);
 
-		/* 单位换算：滑杆 0~100 → 着色器真正吃的量。
+		/* 单位换算：滑杆/档位 0~100 → 着色器真正吃的量。
 		 *   · 折射 100 → refr_strength 80      · 色散 100 → chroma 32（参考运行期 30）
 		 *   · 边缘高光 100 → highlight 1.2     · 投影 100 → shadow_strength 0.6
 		 * 每一条都对应 PS_COMPOSE 里一个真正参与运算的量。 */
-		float refr = (float)Core.Glass.LiquidRuntime.FromPercent(q.LiquidRefraction, 80.0);
+		float refr = (float)Core.Glass.LiquidRuntime.FromPercent(preset.Refraction, 80.0);
 
 		/* 光方向按参考 (sinθ, -cosθ)，θ=308.6°。 */
 		var (lx, ly) = Core.Glass.LiquidRuntime.LightDir();
@@ -2450,9 +2452,9 @@ public partial class QbarWindow : Window, IComponentConnector
 			TintB = look.TintB,
 			TintOpacity = look.TintOpacity,
 
-			Blur = (float)Math.Clamp(q.LiquidBlur, 0.3, 3.0),
+			Blur = (float)Math.Clamp(preset.Blur, 0.3, 3.0),
 			/* 磨砂 = 乘在 erUse 上的**增益**（1.0 = 整条边缘带都霜），不再是整块均匀的模糊量 */
-			Frost = (float)Math.Clamp(q.LiquidFrost / 100.0, 0.0, 1.0),
+			Frost = (float)Math.Clamp(preset.Frost / 100.0, 0.0, 1.0),
 			/* 8 是**逻辑像素**（96 DPI 下看到的那一圈圆角）：乘 dpi 归原生侧做
 			 * （`MaterialDesc::apply_to` 的 choke point），**别在这里乘** ——
 			 * 两个地方都乘就是平方（150% 屏上圆角会大 1.5 倍、看起来像被削掉一块）。 */
@@ -2466,8 +2468,8 @@ public partial class QbarWindow : Window, IComponentConnector
 			RefrStrength = refr,
 			/* 带宽不能比强度小太多，否则折射只作用在最外面一两个像素上，肉眼看不见。 */
 			RefrBand = Math.Max(8f, refr),
-			Chroma = (float)Core.Glass.LiquidRuntime.FromPercent(q.LiquidChroma, Core.Glass.LiquidRuntime.ChromaMax),
-			Highlight = (float)Core.Glass.LiquidRuntime.FromPercent(q.LiquidRim, 1.2),
+			Chroma = (float)Core.Glass.LiquidRuntime.FromPercent(preset.Chroma, Core.Glass.LiquidRuntime.ChromaMax),
+			Highlight = (float)Core.Glass.LiquidRuntime.FromPercent(preset.Rim, 1.2),
 
 			InnerShadow = (float)preset.InnerShadow,
 			BorderIntensity = (float)preset.BorderIntensity,
@@ -2483,18 +2485,18 @@ public partial class QbarWindow : Window, IComponentConnector
 			/* 液态波动：参考运行期 mat_flow = 16，一开就把整块背景慢慢晃起来 */
 			Liquid = (float)Core.Glass.LiquidRuntime.Flow,
 
-			Opacity = (float)Math.Clamp(q.LiquidOpacity / 100.0, 0.2, 1.0),
-			Adapt = (float)Math.Clamp(q.LiquidAdapt / 100.0, 0.0, 1.0),
+			Opacity = (float)Math.Clamp(preset.Opacity / 100.0, 0.2, 1.0),
+			Adapt = (float)Math.Clamp(preset.Adapt / 100.0, 0.0, 1.0),
 			AdaptTh = 0.60f,
 			AdaptW = 0.30f,
 
 			/* 投影：玻璃窗口四周各留一圈投影边距（80 逻辑像素 × DPI，见原生 SHADOW_PAD）。 */
-			ShadowStrength = (float)Core.Glass.LiquidRuntime.FromPercent(q.LiquidShadow, 0.6),
+			ShadowStrength = (float)Core.Glass.LiquidRuntime.FromPercent(preset.Shadow, 0.6),
 			ShadowRadius = (float)preset.ShadowRadius,
 			ShadowOffsetY = (float)preset.ShadowOffsetY,
 
 			/* 透镜：参考运行期是开着的（lens_amount 1.0 / power 4 / a~d 1.505·2.020·2.143·3.214） */
-			LensAmount = (float)Math.Clamp(q.LiquidLens / 100.0, 0.0, 1.0),
+			LensAmount = (float)Math.Clamp(preset.Lens / 100.0, 0.0, 1.0),
 
 			ShadowOffsetX = 0f,
 			BevelTilt = (float)Core.Glass.LiquidRuntime.BevelTilt,

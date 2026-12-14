@@ -34,8 +34,8 @@ public static class CliFlags
         "--foreground-file", "--reveal-file", "--office-recent",
         "--gesture-overlay-diag", "--capture-test", "--menu-diag","--menu-live-test",
         "--glass-diag", "--macro-e2e", "--point-probe", "--reset-opacity",
+        "--crash-report",
     };
-
     /// <summary>
     /// `--help` 打印的用法说明。
     ///
@@ -107,6 +107,7 @@ public static class CliFlags
         "  --trace                         启动并记录每个按键（明文写进 logs\\keys-trace.log）\n" +
         "  --export-log [文件]             把加密日志（app.log / hookhost.log / diagnose.log）导出成一份明文，方便发出来排查\n" +
         "  --reset-opacity                 把所有被「窗口透明度切换」压暗过的窗口恢复成不透明（误触发之后用这个救）\n" +
+        "  --crash-report [--all]          把崩溃现场（crash-context / crash-fatal）解出来打印，并写 %TEMP%\\clp-crash-report.txt\n" +
         "  --updated                       上一次是自动更新拉起的（用于提示「已更新到 x.y.z」）\n" +
         "\n" +
         "数据目录：默认在程序旁边的 InputPlus Data，可用环境变量 INPUTPLUS_DATA 改。\n";

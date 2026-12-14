@@ -50,3 +50,5 @@
 与 `docs/qbar/DECISIONS.md` 的 D56–D65。
 实测：67.7 万条建索引 23.1 s、索引 206 MB、查询 p50 7.4 ms / p95 21.1 ms、
 增量 230 ms / 1656 ms；`--selftest` 7086 项全过。
+
+| 2026-12-14 22:20 | v1.9.45 液态磨砂三档整套默认参数 + 自定义档（滑杆仅自定义显示）；崩溃快照明文 + `--crash-report` | `Core/Glass/LiquidPresets.cs`、`Core/Settings/AppSettings.cs`（LiquidCustomBase）、`UI/Windows/QbarWindow.xaml.cs`（RequestGlassParams 全读 preset）、`UI/Views/QbarSettingsView.xaml(.cs)`（自定义单选 + LiquidTunePanel 显隐）、`Core/Health/CrashGuard.cs`、`Core/Health/CrashReportCli.cs`、`App.xaml.cs`、`Core/CliFlags.cs`、`SelfTest.LiquidPreset.cs`、`SelfTest.CrashReport.cs`、`SelfTest.cs`、`InputPlus.csproj`、`CHANGELOG.md` | 构建 0 警告 0 错误；`--selftest --only=LiquidPresets` 23/0；全量自检 10725 通过 / 0 失败；真实数据目录 `--crash-report --all` 导出 5 份快照（旧密文可解） |

@@ -1434,13 +1434,27 @@ public sealed class QbarOptions
     public bool IsLiquid => string.Equals(Material, "liquid", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// 液态磨砂的**材质档位**：<c>"thin"</c> / <c>"regular"</c> / <c>"thick"</c>。
+    /// 液态磨砂的**材质档位**：<c>"thin"</c> / <c>"regular"</c> / <c>"thick"</c> / <c>"custom"</c>。
     ///
     /// 默认 <c>"regular"</c> —— 参考 demo 的主卡片用的就是这套。
-    /// 三套的完整数值见 <see cref="Core.Glass.LiquidPresets"/>；切换档位会把下面那些
-    /// 滑杆一次填成该档的值，所以"预设"和"微调"是同一条路上的两件事，不会互相打架。
+    /// 三套预设的完整数值见 <see cref="Core.Glass.LiquidPresets"/>：**每个档位自带一整套
+    /// 20 项参数**，选预设档时渲染只读档位值，界面下面的具体滑杆整块隐藏；
+    /// 只有 <c>"custom"</c> 才会读下面这些 <c>Liquid*</c> 滑杆字段。
     /// </summary>
     public string LiquidPreset { get; set; } = "regular";
+
+    /// <summary>
+    /// 「自定义」档继承哪一套预设的**非滑杆项**（饱和度 / 亮度 / 颗粒 / 内阴影 / 描边 /
+    /// sheen / 投影半径 / 投影偏移 —— 这些项没有滑杆可调）。
+    /// 从某档切进自定义时记下那一档；直接读老配置（没有这个键）时按常规档。
+    /// </summary>
+    public string LiquidCustomBase { get; set; } = "regular";
+
+    /* ── 以下 Liquid* 字段是「自定义」档的 10 个滑杆值 ──────────────────
+     * 出厂值 = 参考运行期那套（LiquidRuntime：染色 31 / 磨砂 100 / 折射 31 / 色散 94 /
+     * 边缘光 40 / 投影 8 / 模糊 1.0 …）。
+     * 选着薄/常规/厚时这些字段**不参与渲染**（只是把自定义档上次调的值存着）；
+     * 点「自定义」时，应用会把当前预设档的完整参数抄进来作为起点（SeedCustomFrom）。 */
 
     /// <summary>
     /// 「液态磨砂」的模糊强度倍率（0.3~3.0，1 = 参考默认）。
@@ -1479,10 +1493,13 @@ public sealed class QbarOptions
     /// </summary>
     public int LiquidOpacity { get; set; } = 100;
 
-    /// <summary>饱和度（50~200，默认 100）。100 = 原样，&lt;100 更灰（玻璃后面的东西本来不该鲜艳）。</summary>
+    /// <summary>
+    /// 饱和度（50~200，旧字段，仅保留读写兼容）。自定义档的饱和度不再读这里，
+    /// 而是跟随 <see cref="LiquidCustomBase"/> 指向的预设档（界面没有这个滑杆）。
+    /// </summary>
     public int LiquidSaturation { get; set; } = 100;
 
-    /// <summary>亮度（-30~30，默认 5）。</summary>
+    /// <summary>亮度（-30~30，旧字段，同 <see cref="LiquidSaturation"/> 只留作兼容）。</summary>
     public int LiquidBrightness { get; set; } = 5;
 
     /// <summary>
