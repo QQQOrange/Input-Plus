@@ -34,7 +34,7 @@ public static partial class SelfTest
     private const int HygieneWindowMs = 10 * 60_000;
 
     /// <summary>
-    /// 额度时间窗 + 决策顺序 + 静默分类 + `Ping` 的阈值。
+    /// 额度时间窗 + 决策顺序 + 静默分类 + `Ping` 的阈值 + Raw 按键归因。
     /// </summary>
     private static void TestHookHygiene()
     {
@@ -42,6 +42,7 @@ public static partial class SelfTest
         TestHealDecisionOrder();
         TestHealGiveUpTip();
         TestHookSilenceVerdict();
+        TestHookTrafficAttribution();
         TestPingThreshold();
     }
 
@@ -198,6 +199,53 @@ public static partial class SelfTest
 
         string stalled = HookSilenceVerdict.Describe(HookSilenceKind.PumpStalled, 30, 4321);
         Check("文案：泵卡住要带上停了多久", stalled.Contains("4321"), stalled);
+    }
+
+    /// <summary>
+    /// `HookTrafficAttribution` 的两条判据：Raw 按键怎么归因、自家窗口前台时静默算不算证据。
+    ///
+    /// 为什么必须钉住（2026-12-14 11:13:32~11:13:59 的现场）：
+    /// 用户在 InputPlus 自己的窗口里打字，程序是管理员权限，而低级钩子下沉在
+    /// medium IL 的 `--hookhost` 子进程里 —— UIPI 不把投递给高完整性级别窗口的输入
+    /// 送进低 IL 进程的钩子，所以 `hookΔ = 0` / `rawΔ = 25` 是**正常**状态。
+    /// 两条看护路径（`CheckHookTraffic` / `ProbeHookOnce`）拿未扣除的 Raw 增量当证据，
+    /// 把同一批键判成"钩子被系统摘掉"：写 WARN、弹提示、消耗重装额度、补喂，
+    /// `rearms` 从 128 涨到 364 —— 钩子链被反复空窗重装。
+    ///
+    /// 这几格守的就是"扣干净、不许扣成负数、自家窗口前台时静默不算证据"。
+    /// 谁把 `Attributable` 的钳法或 `SilenceIsConclusive` 的极性改回去，这里立刻红。
+    /// </summary>
+    private static void TestHookTrafficAttribution()
+    {
+        /* ① 全打在自家窗口：一颗都不许算证据（否则 6 颗就够触发一次重装判定）。 */
+        CheckEqual("钩子静默：Raw 5 颗全打在自家窗口 → 可归因 0 颗",
+            HookTrafficAttribution.Attributable(rawDelta: 5, ownWindowDelta: 5), 0L);
+
+        /* ② 自家窗口一颗都没收到：全部算证据（真被摘掉时正是这一格）。 */
+        CheckEqual("钩子静默：Raw 5 颗、自家窗口 0 颗 → 5 颗全算证据",
+            HookTrafficAttribution.Attributable(rawDelta: 5, ownWindowDelta: 0), 5L);
+
+        /* ③ 混合：前台在自家窗口与别的程序之间切换，只算别处那几颗。 */
+        CheckEqual("钩子静默：Raw 5 颗、自家窗口 3 颗 → 可归因 2 颗",
+            HookTrafficAttribution.Attributable(rawDelta: 5, ownWindowDelta: 3), 2L);
+
+        /* ④ 前台切换的瞬间两个增量来自不同时刻（own 可能比 raw 还大）：
+         *    必须钳到 0。一旦返回负数，`_rawSinceHook` 会被扣成负值，
+         *    判据（`< 6`、`== 0`）永远不成立 → 真被摘掉的钩子反而再也发现不了。 */
+        CheckEqual("钩子静默：自家窗口比 Raw 还多（前台切换瞬间）→ 钳到 0，不出负数",
+            HookTrafficAttribution.Attributable(rawDelta: 3, ownWindowDelta: 5), 0L);
+
+        /* ⑤ 计数器回绕 / 被重置：负数一分都不能算（这是唯一的"脏数据"入口）。 */
+        CheckEqual("钩子静默：增量为负（计数器回绕/重置）→ 钳到 0",
+            HookTrafficAttribution.Attributable(rawDelta: -4, ownWindowDelta: 2)
+            + HookTrafficAttribution.Attributable(rawDelta: 6, ownWindowDelta: -1), 0L);
+
+        /* ⑥⑦ 探针的护栏极性：提权时自家窗口前台 = 钩子 0 颗是预期状态，不是证据；
+         *      在别人的程序里打字，钩子 0 颗照样是有力的证据（真被摘那一格）。 */
+        Check("探针：前台是自家窗口 → 0 颗钩子事件不构成证据",
+            !HookTrafficAttribution.SilenceIsConclusive(ownWindowForeground: true));
+        Check("探针：前台是别人 → 0 颗钩子事件照样是证据",
+            HookTrafficAttribution.SilenceIsConclusive(ownWindowForeground: false));
     }
 
     /// <summary>

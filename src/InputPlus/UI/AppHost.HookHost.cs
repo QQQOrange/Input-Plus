@@ -138,8 +138,38 @@ public sealed partial class AppHost
     /// <summary>其中能识别出物理设备的那些（日志用）。</summary>
     private long _rawPhysicalCount;
 
+    /// <summary>
+    /// 其中「前台是**自家窗口**」时收到的那些（归因用，见 <see cref="InputPlus.Core.Input.HookTrafficAttribution"/>）。
+    ///
+    /// 为什么必须单独记：提权运行时低级键盘钩子按设计落在 medium IL 的 `--hookhost`
+    /// 子进程里，而 UIPI 不会把投递给高完整性级别窗口（就是本进程自己的 Qbar / 设置页 /
+    /// 吐司）的输入送进低 IL 进程的钩子。所以"用户在自家窗口里打字"时
+    /// `hookΔ = 0` / `rawΔ = 25` 是**结构决定的正常状态**，而现场
+    /// （2026-12-14 11:13:32~11:13:59，`rearms` 128 → 364）流量看护和探针
+    /// 都把这批键算成了"钩子被系统摘掉"的证据，反复重装钩子链。
+    ///
+    /// 记账点在 `AppHost.cs` 的 Raw Input `KeyObserved` 回调里，紧挨 `_rawKeyCount`。
+    /// </summary>
+    private long _rawOwnWindowCount;
+
     private System.Windows.Threading.DispatcherTimer? _hookWatch;
     private long _lastHookCount, _lastRawCount;
+
+    /// <summary>
+    /// 上一轮看到的 <see cref="_rawOwnWindowCount"/>（和 <see cref="_lastRawCount"/> **成对维护**）。
+    ///
+    /// 为什么必须成对：归因是 `Attributable(rawΔ, ownΔ)` 一减一，两个基线若在不同位置刷新，
+    /// 差值就会落在不同的时间区间上 —— 前台切换的那一拍 ownΔ 可能大于 rawΔ，
+    /// 扣完是负数（归因那边钳到 0，但等于白丢一批真实证据）。所以凡是刷新
+    /// `_lastRawCount` 的地方（`hookDelta > 0` 的收尾与函数尾部）都必须同时刷新它。
+    /// </summary>
+    private long _lastRawOwnCount;
+
+    /// <summary>「这段时间的键都打在自家窗口上、不计入静默账」只说明一次（否则每 3 秒一条）。</summary>
+    private bool _ownWindowTrafficLogged;
+
+    /// <summary>「前台是自家窗口，本轮判不了」的探针说明也只记一次（探针 15~60 秒一轮）。</summary>
+    private bool _probeOwnWindowLogged;
     /// <summary>钩子没收到、但 Raw Input 收到了的按键数（累计到一定量就判定摘钩）。</summary>
     private long _rawSinceHook;
 
@@ -1165,6 +1195,8 @@ public sealed partial class AppHost
          * 在这里改它会打乱那边的增量计算，把"钩子摘掉"误判成"没按键"。 */
         long rawBase = Interlocked.Read(ref _rawKeyCount);
         long hookBase = Engine.KeyEventCount;
+        /* 归因基线：和 `rawBase` 同一时刻取（原因同 `_lastRawOwnCount` 的说明）。 */
+        long ownBase = Interlocked.Read(ref _rawOwnWindowCount);
 
         /* ★ 1.9.18：再加两条基线 —— 原生侧事件数与泵心跳。
          * 有了这三个增量（原生收到多少 / C# 交付多少 / 泵转了几圈），
@@ -1213,6 +1245,20 @@ public sealed partial class AppHost
                 long rawDelta = Interlocked.Read(ref _rawKeyCount) - rawBase;
                 long hookDelta = Engine.KeyEventCount - hookBase;
 
+                /* ★ 2026-12-14：先把"打在自家窗口上的那些"扣掉，再谈钩子的事。
+                 *
+                 * 现场（11:13:42.595）：「钩子自检失败，且 Raw Input 收到 9 个按键而钩子 0 个：
+                 * 钩子确实被摘掉了（定期自检）」—— 而同一分钟前台一直是 `inputplus.exe`。
+                 * 提权运行时钩子在 medium IL 的 `--hookhost` 里，UIPI 明文规定投递给
+                 * 高完整性级别窗口的输入**不会**送到低 IL 进程的低级钩子：
+                 * 这 9 颗键进不了钩子是结构决定的，`osStripped=0` 也说明句柄从没被摘。
+                 * `Engine.ProbeHook` 注入的 F24 正好打在自家窗口上，于是连"注入被挡"
+                 * 都算不上证据 —— 这一轮**什么都证明不了**。
+                 * 归因只是把它算成 0 颗；真正"不下结论"的护栏在下面泵的三格判定之后
+                 * （`SilenceIsConclusive`），因为泵的死活与"前台是谁"无关，那一格照判。 */
+                long ownDelta = Interlocked.Read(ref _rawOwnWindowCount) - ownBase;
+                long attributable = HookTrafficAttribution.Attributable(rawDelta, ownDelta);
+
                 /* 明文留痕：这条判定是"用户看到'钩子没收到按键'提示"的唯一来源，
                  * 而它的日志原来是加密的 —— 用户问"为什么老提示"时什么都看不到。
                  * 有 --trace 时这里会写进 logs\keys-trace.log：
@@ -1220,7 +1266,8 @@ public sealed partial class AppHost
                  *   hookΔ=0 rawΔ=0 → 只是这段时间没人按键（不该提示） */
                 Core.Input.KeyboardHook.TraceNote(
                     $"probe-fail: {why} ok={ok} inconclusive={inconclusive} " +
-                    $"hookΔ={hookDelta} rawΔ={rawDelta} failures={_probeFailures + 1} " +
+                    $"hookΔ={hookDelta} rawΔ={rawDelta} ownΔ={ownDelta} attributable={attributable} " +
+                    $"failures={_probeFailures + 1} " +
                     $"native={(Engine.HookNativeMode ? "yes" : "no")} installed={Engine.HookInstalled}");
 
                 if (hookDelta > 0)
@@ -1325,17 +1372,65 @@ public sealed partial class AppHost
                     return;
                 }
 
-                if (rawDelta == 0)
+                /* ★ 2026-12-14：从这里往下都是"钩子一颗都没收到"的控告 —— 先把自家窗口那批扣掉，
+                 * 再判这控告成不成立。
+                 *
+                 * 探针的护栏（`SilenceIsConclusive` 是纯函数，自检逐格钉住）：
+                 * 前台是自家窗口时，钩子 0 颗**证明不了任何事**。提权运行时钩子在
+                 * medium IL 的 `--hookhost` 里，UIPI 明文规定投递给高完整性级别窗口的输入
+                 * **不会**送到低 IL 进程的低级钩子 —— 而 `Engine.ProbeHook` 注入的 F24
+                 * 正好也打在这个自家窗口上，连"注入被挡"都算不上证据。
+                 *
+                 * 所以这一格一律不下结论：不累加 `_probeFailures`、不重装、不弹提示。
+                 * 只说明一次（探针 15~60 秒一轮，反复念同一句就是新的刷屏）。
+                 * ⚠ 位置在泵的三格判定**之后**：那三格看的是泵心跳与原生事件数，
+                 * 与"前台是谁"无关（泵死了照样能认出来），不能让这条护栏把它们挡住。 */
+                if (!HookTrafficAttribution.SilenceIsConclusive(Engine.OwnWindowInputMode))
                 {
-                    CoreLog.Info($"钩子自检没有回声，探针期间 Raw Input 也没有事件：" +
+                    if (!_probeOwnWindowLogged)
+                    {
+                        _probeOwnWindowLogged = true;
+                        CoreLog.Info($"[钩子] 前台是自家窗口（{Engine.ForegroundProcess}）：" +
+                                     $"探针期间 Raw 收到 {rawDelta} 个按键而钩子 {hookDelta} 个 —— " +
+                                     "提权时 UIPI 不把投递给本进程窗口的输入送进低完整性级别的钩子，" +
+                                     $"是正常状态，本轮判不了钩子好坏（不重装、不计失败次数）（{why}）");
+                    }
+                    Core.Input.KeyboardHook.TraceNote(
+                        $"probe-skip: own-window {why} hookΔ={hookDelta} rawΔ={rawDelta} " +
+                        $"ownΔ={ownDelta} attributable={attributable} failures={_probeFailures} " +
+                        $"installed={Engine.HookInstalled}");
+                    /* ★ 2026-12-14（QA 复核）：护栏这一格**不算失败**，但也没有理由继续按失败节奏探。
+                     *
+                     * 可达序列（QA 挖出来的）：某次真失败把 `_probeFailures` 置成 1、间隔被拉到 5 秒 →
+                     * 用户随后一直待在自家窗口打字 → 每轮都走上面这条护栏、
+                     * `_probeFailures` 冻结在 1（这一格不累加也不清零）→ 间隔再没人复位，
+                     * 于是每 5 秒白注入一颗 F24，永不停。探针本身有代价（注入 + UIPI 窗口里
+                     * 那颗 F24 还可能被别的程序看见），而这一格已经明确"判不了"，
+                     * 按健康态的 60 秒一轮就够 —— 真被摘掉时用户切回别的程序打字，
+                     * 下一轮 ownΔ=0 立刻按原判据抓得住，不会因为间隔变长而漏。
+                     *
+                     * 和下面"attributable == 0"那条分支写法一致：`verbose`（启动自检那轮
+                     * 要按原节奏观察）不许改间隔，其余情况只在间隔不是 60 秒时才派一次调度。 */
+                    if (!verbose && _probeTimer?.Interval != TimeSpan.FromSeconds(60))
+                        SetProbeInterval(TimeSpan.FromSeconds(60));
+                    return;
+                }
+
+                /* ★ 2026-12-14：这一格判的是**可归因**的 Raw 按键（已扣掉自家窗口那部分）。
+                 * 用未扣除的 `rawDelta` 时，"前台是自家窗口、键全进了 Raw"会直接落到
+                 * 下面那条"钩子确实被摘掉了" → 消耗额度重装（现场 11:13:42 那条就是）。 */
+                if (attributable == 0)
+                {
+                    CoreLog.Info($"钩子自检没有回声，探针期间也没有可归因的 Raw Input 按键" +
+                                 $"（Raw {rawDelta} 个、其中自家窗口前台 {ownDelta} 个）：" +
                                  $"这段时间没人按键，无法判定钩子状态，本轮不重装（{why}）");
                     if (!verbose && _probeTimer?.Interval != TimeSpan.FromSeconds(60))
                         SetProbeInterval(TimeSpan.FromSeconds(60));
                     return;
                 }
 
-                CoreLog.Warn($"钩子自检失败，且 Raw Input 收到 {rawDelta} 个按键而钩子 0 个：" +
-                             $"钩子确实被摘掉了（{why}）");
+                CoreLog.Warn($"钩子自检失败，且 Raw Input 收到 {attributable} 个按键而钩子 0 个" +
+                             $"（已扣掉自家窗口前台的 {ownDelta} 个）：钩子确实被摘掉了（{why}）");
             }
 
             if (ok)
@@ -1443,14 +1538,33 @@ public sealed partial class AppHost
         if (_hookHandover) return;
 
         long raw = Interlocked.Read(ref _rawKeyCount);
+        long own = Interlocked.Read(ref _rawOwnWindowCount);
         /* 只有**钩子真的在宿主进程里**时，本进程的 KeyEventCount 才恒为 0。
          * 提权模式（中继宿主 + 钩子在本进程）必须用本进程的计数，否则每轮都会
          * 判成"钩子一个键都没收到"，既误报又把 REHOOK 发给不装钩子的中继宿主。 */
         long hook = HostOwnsHook ? Engine.RemoteKeyCount : Engine.KeyEventCount;
         long rawDelta = raw - _lastRawCount;
+        long ownDelta = own - _lastRawOwnCount;
         long hookDelta = hook - _lastHookCount;
         _lastRawCount = raw;
+        _lastRawOwnCount = own;
         _lastHookCount = hook;
+
+        /* ★ 2026-12-14：先把"打在自家窗口上的那些"扣掉，再谈钩子的事。
+         *
+         * 现场（11:13:32.670 / 11:13:49.437）：用户在 InputPlus 自己的窗口里打字，
+         * 钩子在 medium IL 的 `--hookhost` 里而本进程是管理员 —— 按 UIPI 规则，
+         * 投递给高完整性级别窗口的输入**不会**送到低 IL 进程的低级钩子，
+         * 于是 `hookΔ = 0`、`rawΔ = 25~21`。这是结构决定的正常状态，
+         * 旧代码却把这 6 颗以上的键累进 `_rawSinceHook`，3 秒静默一拍就判
+         * "句柄在链上但不投递"→ 写 WARN、弹提示、消耗重装额度、补喂 ——
+         * `rearms` 因此从 128 一路涨到 364，钩子链被反复空窗重装。
+         *
+         * 归因是纯函数（`HookTrafficAttribution`，自检 `TestHookHygiene` 逐格钉住），
+         * 这里只负责喂数：`attributable` 只留"别处（非自家窗口前台）打的那几颗"。
+         * 判据顺序（`HookSilenceVerdict`）、额度语义（`HookHealPolicy`）、
+         * 吞键（`SWALLOW`）一律不动 —— 它们看到的仍是同一个 `_rawSinceHook`。 */
+        long attributable = HookTrafficAttribution.Attributable(rawDelta, ownDelta);
 
         if (hookDelta > 0)
         {
@@ -1477,7 +1591,19 @@ public sealed partial class AppHost
          *
          * 不能"本轮没有按键就清零" —— 摘钩之后人往往是断续打字的，
          * 每轮之间空一拍就永远凑不够阈值。 */
-        _rawSinceHook += rawDelta;
+        if (attributable > 0)
+        {
+            _rawSinceHook += attributable;
+        }
+        else if (rawDelta > 0 && !_ownWindowTrafficLogged)
+        {
+            /* 这一拍的键**全在自家窗口**上：它们证明不了钩子的任何事，一颗都不进静默账。
+             * 只说明一次 —— 这一格每 3 秒会再来一次，用户在自己窗口里打字时刷屏没意义。 */
+            _ownWindowTrafficLogged = true;
+            CoreLog.Info($"[钩子] 前台是自家窗口（{Engine.ForegroundProcess}）期间 Raw 收到 {rawDelta} 个按键、" +
+                         $"钩子 0 个：提权时 UIPI 本来就不把投递给本进程窗口的输入送进低完整性级别的钩子，" +
+                         $"这些键不计入钩子静默账（不计额度、不重装）");
+        }
         if (_rawSinceHook == 0) return;
 
         long now = Environment.TickCount64;
@@ -1488,7 +1614,8 @@ public sealed partial class AppHost
         /* 明文留痕（同 ProbeHookOnce 那段）：这条是"钩子被拦了"提示的前置判定。 */
         Core.Input.KeyboardHook.TraceNote(
             $"traffic-mismatch: rawSinceHook={_rawSinceHook} heals={_hookHeals} " +
-            $"rawΔ={rawDelta} hookΔ={hookDelta} native={(Engine.HookNativeMode ? "yes" : "no")} " +
+            $"rawΔ={rawDelta} ownΔ={ownDelta} attributable={attributable} hookΔ={hookDelta} " +
+            $"native={(Engine.HookNativeMode ? "yes" : "no")} " +
             $"installed={Engine.HookInstalled}");
 
         /* ★ 2026-12-13：把「被摘」和「系统不投递」分开说，并且先判"录制中"再判额度。
@@ -1715,6 +1842,9 @@ public sealed partial class AppHost
 
         _lastHookCount = Engine.KeyEventCount;
         _lastRawCount = Interlocked.Read(ref _rawKeyCount);
+        /* 和 `_lastRawCount` **成对刷新**：归因是一减一，两个基线落在不同时刻
+         * 会让前台切换的那一拍扣出负数（见 `_lastRawOwnCount` 的说明）。 */
+        _lastRawOwnCount = Interlocked.Read(ref _rawOwnWindowCount);
     }
 
 }

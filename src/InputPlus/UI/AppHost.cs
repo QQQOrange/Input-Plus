@@ -282,6 +282,24 @@ public sealed partial class AppHost : IDisposable
                 Interlocked.Increment(ref _rawKeyCount);
                 if (physical) Interlocked.Increment(ref _rawPhysicalCount);
 
+                /* ★ 2026-12-14：再记一颗「前台是自家窗口时收到的」。
+                 *
+                 * 为什么必须在这里记、而不是让看护自己去猜：这一格（前台 = `inputplus.exe`）
+                 * 的按键**按设计**进不了低级钩子 —— 提权运行时钩子在 medium IL 的 `--hookhost`
+                 * 子进程里，而 UIPI 不会把高完整性级别窗口的输入送进低 IL 进程的钩子
+                 * （见 `Core/Input/HookTrafficAttribution.cs` 顶部那份现场日志）。
+                 * 于是"Raw 有 N 颗、钩子 0 颗"在自家窗口前台时是正常状态，
+                 * 而流量看护与探针拿未扣除的 Raw 增量去比对，就把整个 11:13:32~11:13:59
+                 * 的打字判成了"钩子被系统摘掉"：`rearms` 从 128 涨到 364，反复空窗重装。
+                 *
+                 * 采样点选**这里**（Raw 回调入口、物理按键计数旁边）：
+                 *   · 这是 Raw 事件**到达那一刻**的归属判定，用的就是引擎同一个判据
+                 *     （`OwnWindowInputMode`，比进程名，空串按"不是自己"处理）；
+                 *   · 不放在 Raw 回调之外的任何地方，是为了保证"rawΔ 与 ownΔ 同源、同一批键" ——
+                 *     两个计数器分开采样的话，前台切换的瞬间会让 ownΔ 比 rawΔ 还大
+                 *     （归因那边已经把它钳成 0，但少一次这种账总是更好）。 */
+                if (Engine.OwnWindowInputMode) Interlocked.Increment(ref _rawOwnWindowCount);
+
                 if (Engine.MacroRecorder is { IsRecording: true } rec) rec.RecordRaw(vk, down, pkt);
 
                 /* 选区监听也靠这条路：不再让 SelectionWatcher 自己装第二个低级钩子
