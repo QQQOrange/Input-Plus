@@ -1000,6 +1000,10 @@ public static partial class SelfTest
            锁屏那条分支自检覆盖不到（IsAvailable 在自检里恒真），文件头已写明。 */
         T(nameof(TestScrollInjectBlock), TestScrollInjectBlock);
 
+        /* v1.9.44：注入部分落地必须补抬 —— SendInput 从第 0 条起连续插入 + 批里 down 在前
+           ⇒ 部分落地 = 抬起丢了，而鼠标键没有兜底。用 SendInputForTest 缝固定返回值走同一条路径。 */
+        T(nameof(TestInjectPartialLanding), TestInjectPartialLanding);
+
         /* 2026-12-15：「指针在哪台屏 / 这台屏的矩形 / 这台屏的 DPI」收成一处真值。
            TD-08 的 P0 就是同一个概念两份实现、在双屏上给出不同答案。 */
         T(nameof(TestMonitorGeometry), TestMonitorGeometry);

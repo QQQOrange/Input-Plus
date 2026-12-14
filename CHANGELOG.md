@@ -2,6 +2,80 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.44 — 注入部分落地必须补抬：别让一颗键按着不放（2026-12-15）
+
+> 一个只在"一批事件发到一半被打断"时才出的事故 —— 概率低，后果是一颗键卡住，而且**没有任何兜底**。
+
+### 根因：部分落地 = 抬起丢了
+
+`SendInput` 的返回值是"真的插进输入队列几条"，而且它是**从第 0 条起连续插入**的。所以返回
+`sent ∈ 1..len-1` 精确等于"前 sent 条进去了、后面没进去"。旧代码对这一段只做两件事：记一笔
+`_landedEvents`，然后 `return sent` —— **不补抬、不熔断**（`sent == 0` 那条走 `NoteZeroLanding`，
+恰好跳过这一格）。
+
+而批里 **down 永远排在 up 前面**。全仓恰 5 个跨多条的发送点（已 grep 复核）：
+
+| 位置 | 批的形状 |
+|---|---|
+| `Tap(int)` `InputSender.cs:1212` | `[down, up]` 键盘单键；音量/方向键/所有 click 类动作都走它 |
+| `Click(bool)` `:2230` | `[down, up]` 鼠标整批；`clickLeft`/`clickRight`、`LuaRunner` 都调 |
+| `TapAll` 键盘分支 `:1534` | `times` 对 down/up；sent 为奇数时最后一颗只按下 |
+| `TextUnicode` `:2133` | 每字 down+up，一批最多 32 字 |
+| `CopyChord` `:1598` | 四次单条、裸 `SendInput`（见"诚实边界"） |
+
+所以这一格最常见的现场就是：**按下进去了、抬起没进去** —— 目标程序会一直当那颗键按着。
+
+### 为什么鼠标键没有兜底（所以必须在这里补）
+
+- `InputSafety.ReleaseMouseButtons` / `ReleaseAll` 只在启停、退出、暂停、会话切换、宿主死亡、
+  回调连续异常时调（`App.xaml.cs:1597`、`AppHost.Actions.cs:283`、`AppHost.cs:762`、
+  `AppHost.HookHost.cs:911`、`AppHost.Sync.cs:233`、`HotkeyEngine.cs:1723`）；修饰键另有
+  `leakWatch` 的 3 秒窗口；
+- 粘键巡检 `HealIfStuck`（`InputSafety.cs:282-306`）的门是 `SystemIdleMs >= 30s`（`:298`）——
+  **整机 30 秒没有任何输入**（键盘、鼠标、滚轮都算）；
+- 左键粘住时用户正在拖鼠标，整机输入一直有、idle 永远归零 ⇒ 巡检**永远不触发**，用户只能
+  退出或暂停才恢复。
+
+### 改法：只补抬，不补按
+
+`SendCount` 的 `sent != inputs.Length` 分支里，在 `sent == 0` 之后新增 `else`：把前 `sent` 条之后
+的所有**抬起事件**逐条补发（`ResendOrphanUps` / `IsReleaseEvent`，`InputSender.cs:592` / `:604`）。
+
+- 缺的是**按下** = 那颗键压根没按下去，没有卡住状态；
+- 缺的是**抬起** = 有卡住状态，必须补；
+- 补按下还可能把一颗用户没按的键按下去 —— 所以不补。
+
+其余改动：
+
+- 新增 `SendInputForTest` 自检缝（**属性**，不是字段 —— 精简构建不会报 CS0649）与 `SendRaw`
+  （一次原始发送，`SendCount` 与补发路径共用，**不经过任何记账**）；
+- 发送前 `Marshal.SetLastPInvokeError(0)`：`SendInput` 不重置 last error，此前 `GetLastWin32Error()`
+  常常取到上一次的残留，日志里的错误码会指错方向（任务书写的是 `Marshal.SetLastError`，.NET 里
+  没有这个 API，实际用的是 `SetLastPInvokeError`）；
+- `_landedEvents` **只加 `sent`**，补发的那几条不算 —— 那个数被 `SendMouseTapCounted` 当
+  "我这一批落地了没有"用，把补发算进去 = 把"部分落地"粉饰成"成功"；
+- 补发只在失败分支里跑：`new[] { inputs[i] }` 的分配只在那里发生，**正常路径一个字节都不多分**
+  （`SendCount` 是整机最高频路径）；
+- 清掉 v1.9.43 留下的空参：`OnLockedDesktop()` 不再收 `reason`（从来没用到），两个调用点跟着改。
+
+### ⚠ 诚实边界
+
+- **真机没有复现过部分落地。** 它取决于 UIPI 在批次中途切换、安全软件逐条过滤这类时机，自检里
+  造不出来；这里用 `SendInputForTest` 缝把"落地几条"固定下来，走的是**同一条代码路径**
+  （`SelfTest.InjectPartial.cs`，6 条断言），没有写恒为真的假断言。
+- `CopyChord`（`InputSender.cs:1598`）用的是裸 `SendInput`、连返回值都不看 —— **本次未改**。
+  它每次只发 1 条，不可能部分落地；但失败时没有记账（已知未改，不为它编断言）。
+- 现场确认办法：`%TEMP%` 日志出现
+  `[注入] 部分落地 x/y（错误 N）—— 补发 N 条抬起，避免键卡住` 时，看那颗卡住的键
+  （尤其是鼠标左键）是否随即恢复正常。
+
+### 验收
+
+- 两配置 `-t:Rebuild`：`0 警告 0 错误`（`SendInputForTest` 是属性，精简构建没有 CS0649）。
+- 自检（各自一次性 `INPUTPLUS_DATA`）连跑两遍：`10689 通过 / 0 失败 / 1 跳过`，两遍一致；
+  与 v1.9.43（10683）比：断言名字集合 **lost 0 / added 6**（= 新增 `SelfTest.InjectPartial.cs` 的条数）。
+- 版本号 bump 到 v1.9.44 后重建 + 重跑：`10689 / 0 / 1`，lost / added 均为 **0**。
+
 ## v1.9.43 — 滚轮注不进去不再牵连手势；Caps+Alt+横拨的绑定不再被静默吞掉（2026-12-15）
 
 > 两处"闸门问错了对象"。第一处把高频噪声记到了全局账本上，第二处拿竖向的组合名去问横向的事。

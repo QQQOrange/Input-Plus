@@ -304,7 +304,8 @@ public static class InputSender
     /// 自检 <c>熔断：解锁后第一次失败照常熔断</c> 盯着的就是"这条 Info 不占打击窗口"。
     /// </summary>
     /// <returns>true = 就是锁屏期间（调用方什么都不该改，直接返回）。</returns>
-    private static bool OnLockedDesktop(string reason)
+    /// <remarks>v1.9.44：去掉了一直没用到的 <c>reason</c> 形参 —— 空参只会让后来人以为这里记了原因。</remarks>
+    private static bool OnLockedDesktop()
     {
         if (InputDesktop.IsAvailable) return false;
 
@@ -321,7 +322,7 @@ public static class InputSender
     {
         long now = Environment.TickCount64;
 
-        if (OnLockedDesktop(reason)) return;
+        if (OnLockedDesktop()) return;
         /* 同一次故障的多批事件只算一次（见 StrikeDedupeMs）。
          * 注意**不能**顺手把熔断窗续长：第一下已经按当前档位设好了窗口，
          * 后面这几批是同一件事的余波。 */
@@ -356,7 +357,7 @@ public static class InputSender
     /// </summary>
     private static void BlockWheel(string reason)
     {
-        if (OnLockedDesktop(reason)) return;
+        if (OnLockedDesktop()) return;
 
         long now = Environment.TickCount64;
         long until = Interlocked.Exchange(ref _wheelBlockedUntilMs, now + WheelBlockMs);
@@ -404,6 +405,28 @@ public static class InputSender
     /// </summary>
     private static bool SendNoBlock(params INPUT[] inputs)
         => SendCount(inputs, blockOnFail: false) == inputs.Length || (SendingMuted && inputs.Length > 0);
+
+    /* ★ v1.9.44：部分落地会让键卡住（见 SendCount 里的补抬）。下面是它的自检缝与"只发一次"的原语。 */
+
+    /// <summary>
+    /// 自检缝：替代 <c>SendInput</c>，返回"真的落地几条"。做成属性（不是字段）以免精简构建报 CS0649。
+    ///
+    /// 为什么需要它：真机上"down 落地、up 被 UIPI 挡在半路"没法在自检里制造出来，
+    /// 只能在这里固定返回值、复现同一条代码路径（<see cref="SelfTest"/> 的 `注入：部分落地必须补抬`）。
+    /// 运行期恒为 null（一次都不会被读）。
+    /// </summary>
+    internal static Func<INPUT[], int>? SendInputForTest { get; set; }
+
+    /// <summary>
+    /// 一次原始发送 —— <see cref="SendCount"/> 与补发路径（<see cref="ResendOrphanUps"/>）共用，
+    /// **不经过任何记账**（v1.9.44）。返回真正插入输入队列的条数。
+    /// </summary>
+    private static uint SendRaw(INPUT[] inputs)
+    {
+        if (inputs.Length == 0) return 0;
+        if (SendInputForTest is { } fake) return (uint)Math.Clamp(fake(inputs), 0, inputs.Length);
+        return SendInput((uint)inputs.Length, inputs, InputSize);
+    }
 
     /// <summary>
     /// 与 <see cref="Send"/> 走**完全同一条路径**，只是带回"真的插进输入队列的事件条数"。
@@ -472,9 +495,12 @@ public static class InputSender
          * （前台窗口比我们完整性高，错误码 5），以前这里不看返回值，宏播放
          * 看起来"执行了"却什么都没发生。把错误留给 MacroPlayer 转成用户能
          * 看懂的提示，比静默失败强。 */
+        /* v1.9.44：SendInput 不重置 last error —— 失败时下面那句 GetLastWin32Error 取到的
+         * 常常是**上一次**遗留的码，日志里的错误号会指错方向。发送前先清零。 */
+        Marshal.SetLastPInvokeError(0);
         uint sent = forwarded
             ? (uint)inputs.Length
-            : SendInput((uint)inputs.Length, inputs, InputSize);
+            : SendRaw(inputs);
         if (!forwarded && sent != inputs.Length)
         {
             LastInjectError = Marshal.GetLastWin32Error();
@@ -491,7 +517,32 @@ public static class InputSender
             {
                 NoteZeroLanding($"SendInput 发不出去（错误 {LastInjectError}）", blockOnFail);
             }
-            /* 部分落地也要记：鼠标分支靠这个数判断"这一下到底落没落地"。 */
+            else
+            {
+                /* ★ v1.9.44：部分落地 —— 只补抬起，不补按下。
+                 *
+                 * `SendInput` 是从第 0 条起**连续插入**的，所以 sent∈1..len-1 精确等于
+                 * "前 sent 条进去了、后面没进去"。批里 down 永远排在 up 前面
+                 * （Tap / Click / TapAll / TextUnicode 都是这个形状），于是这一格最常见的
+                 * 现场就是"按下进去了、抬起没进去" —— 目标程序会一直当那颗键按着。
+                 *
+                 * 为什么必须补：**鼠标键没有任何兜底**。InputSafety.ReleaseMouseButtons
+                 * 只在启动/退出/暂停/会话切换/宿主死亡时调；修饰键有 leakWatch 的 3 秒窗口；
+                 * 粘键巡检 HealIfStuck（InputSafety.cs:282-306）的门是「30 秒没有输入」——
+                 * 而左键粘住时用户正在拖着鼠标，整机输入一直有、idle 永远归零，巡检永远不触发。
+                 * 用户只能退出或暂停才恢复。
+                 *
+                 * 为什么只补抬起：缺的是按下 = 那颗键压根没按下去，没有卡住状态；
+                 * 缺的是抬起 = 有卡住状态，必须补。补按下还可能把一颗用户没按的键按下去。
+                 *
+                 * 性能：`new[] { inputs[i] }` 的分配只发生在**这个失败分支里**；
+                 * 正常路径（sent == inputs.Length）一个字节都不多分 —— SendCount 是整机最高频路径。 */
+                int resent = ResendOrphanUps(inputs, sent);
+                CoreLog.Warn($"[注入] 部分落地 {sent}/{inputs.Length}（错误 {LastInjectError}）—— 补发 {resent} 条抬起，避免键卡住");
+            }
+            /* 部分落地也要记：鼠标分支靠这个数判断"这一下到底落没落地"。
+             * ★ v1.9.44：这里只加 `sent`，**补发的那几条不算**。这个数被 SendMouseTapCounted
+             * 当成"我这一批落地了没有"用，把补发算进去 = 把"部分落地"粉饰成"成功"。 */
             Interlocked.Add(ref _landedEvents, sent);
             return (int)sent;
         }
@@ -530,6 +581,35 @@ public static class InputSender
         }
 
         return (int)sent;
+    }
+
+    /// <summary>
+    /// 把"前 <paramref name="sent"/> 条已落地"之后的**抬起**事件逐条补发（只补抬，见调用点的说明）。
+    ///
+    /// ★ v1.9.44：只在这个失败分支里被调用；正常发送路径不会走到这里，也不会为此多分配任何东西。
+    /// 逐条发：补发本身就是"前一批被截断"的补救，再凑成一批去赌一次全成没有意义。
+    /// </summary>
+    private static int ResendOrphanUps(INPUT[] inputs, uint sent)
+    {
+        int n = 0;
+        for (int i = (int)sent; i < inputs.Length; i++)
+        {
+            if (!IsReleaseEvent(inputs[i])) continue;
+            if (SendRaw(new[] { inputs[i] }) > 0) n++;
+        }
+        return n;
+    }
+
+    /// <summary>这条事件是不是一次"抬起"（键盘 KEYUP / 鼠标 *UP）。滚轮没有抬起（v1.9.44）。</summary>
+    private static bool IsReleaseEvent(in INPUT x)
+    {
+        if (x.type == INPUT_KEYBOARD) return (x.U.ki.dwFlags & KEYEVENTF_KEYUP) != 0;
+        if (x.type == INPUT_MOUSE)
+        {
+            uint f = x.U.mi.dwFlags;
+            return (f & (MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP | MOUSEEVENTF_MIDDLEUP | MOUSEEVENTF_XUP)) != 0;
+        }
+        return false;
     }
 
     /// <summary>
@@ -1179,6 +1259,9 @@ public static class InputSender
 
     /// <summary>见 <see cref="_landedEvents"/>。</summary>
     private static long LandedEventCount => Interlocked.Read(ref _landedEvents);
+
+    /// <summary>自检用：验证"补发的那几条不计入 <see cref="_landedEvents"/>"（v1.9.44）。</summary>
+    internal static long LandedEventCountForTest => Interlocked.Read(ref _landedEvents);
 
     /// <summary>
     /// 补发一次鼠标点击，按下与抬起之间留 <paramref name="holdMs"/> 毫秒。
