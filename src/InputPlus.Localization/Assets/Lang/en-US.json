@@ -5325,6 +5325,7 @@
   "不回填的进程": "Processes never filled back",
   "还没有排除任何程序": "No apps excluded yet",
   "列在这里的程序弹对话框时不会浮出搜索栏；别的程序不受影响。": "Dialogs from these apps never show the search bar; other apps are unaffected.",
+  "列数（1 = 一列，2..8 = 网格）": "Columns (1 = one column, 2-8 = grid)",
   "回填方式": "Fill-back method",
   "一次呈现几条（Ctrl+1..N）": "Items shown at once (Ctrl+1..N)",
   "最多显示条数": "Max items shown",

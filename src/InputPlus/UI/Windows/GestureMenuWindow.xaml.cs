@@ -260,6 +260,18 @@ public partial class GestureMenuWindow : Window
 
         ItemList.ItemsSource = _entries;
 
+        /* 列数（v1.9.38）：Columns >= 2 才把一级列表换成网格排。
+         *
+         * ★ 只换 ItemsPanel，**不换控件**：容器还是 ListBoxItem，所以悬停 / 按下 /
+         * 选中、方向键上下、1..9 快选、二级展开全都照旧 —— 真正的差别只有"一行摆几个"。
+         * Columns == 1 时这一行整个不执行，ItemsPanel 一个字节都不动，
+         * 老用户升级后看到的仍然是原来那一列（硬约束，自检里有一条结构断言盯它）。
+         *
+         * UniformGrid 是**行优先**（左→右、再下一行），恰好等于 1..9 的编号顺序；
+         * 换成列优先的话按 5 会跳到别处 —— 这正是"看着对、其实错位"的那一类坑。 */
+        if (GestureMenuDef.UseGridLayout(menu.Columns))
+            ApplyGridPanel(GestureMenuDef.ColumnsFor(menu.Columns, _entries.Count));
+
         bool empty = _entries.Count == 0;
         ItemList.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
         EmptyText.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
@@ -299,6 +311,31 @@ public partial class GestureMenuWindow : Window
 
     /// <summary>用户点中的那条；Esc / 点别处收起来时为 null。</summary>
     public GestureMenuItem? Selected { get; private set; }
+
+    /* ── 列数（v1.9.38）────────────────────────────────────────────── */
+
+    /// <summary>真正生效的网格列数；0 = 没换排布（仍是原来那一列 ListBox）。</summary>
+    internal int GridColumnsApplied { get; private set; }
+
+    /// <summary>自检用：一级条目，顺序就是数字键 1..9 的顺序（第 4 项 ← 按 4）。</summary>
+    internal IReadOnlyList<GestureMenuEntry> EntriesForTest => _entries;
+
+    /// <summary>
+    /// 把一级列表的排布换成 N 列网格。
+    ///
+    /// `ItemsPanelTemplate` 不是 FrameworkElement，没有可绑定的钩子，
+    /// 只能用 <see cref="FrameworkElementFactory"/> 现搭一个 —— 这也正是 WPF 给
+    /// "代码里定排布"留的那条路。`Rows` 保持 0：行数让 UniformGrid 按列数自己算，
+    /// 3 列 5 项就是 3+2，不会出现空列把第 4 项挤到别处。
+    /// </summary>
+    private void ApplyGridPanel(int columns)
+    {
+        var factory = new FrameworkElementFactory(typeof(UniformGrid));
+        factory.SetValue(UniformGrid.ColumnsProperty, columns);
+        factory.SetValue(UniformGrid.RowsProperty, 0);
+        ItemList.ItemsPanel = new ItemsPanelTemplate(factory);
+        GridColumnsApplied = columns;
+    }
 
     /* ── 诊断计数（v1.7.41）──────────────────────────────────────────
      * 「点了没反应」只有两种：WPF 压根没收到鼠标消息，或者收到了但判定/执行错了。

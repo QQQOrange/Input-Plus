@@ -116,6 +116,16 @@
                         <TextBox x:Name="HintBox" Style="{StaticResource TextBox.Base}" MinHeight="34"
                                  Margin="0,4,0,0" TextChanged="OnHintChanged" />
 
+                        <!-- 列数（v1.9.38）：1 = 和以前完全一样的一列；2..8 = 网格。
+                             钳在输入处夹一次、读盘处再夹一次（SettingsStore.Normalize）。 -->
+                        <TextBlock Text="{loc:T '列数（1 = 一列，2..8 = 网格）'}"
+                                   Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap"
+                                   Margin="4,10,0,0" />
+                        <TextBox x:Name="ColumnsBox" Style="{StaticResource TextBox.Base}" Width="70"
+                                 MinHeight="30" Padding="8,2" VerticalContentAlignment="Center"
+                                 HorizontalAlignment="Left" Margin="0,4,0,0"
+                                 TextChanged="OnColumnsChanged" />
+
                         <TextBlock Text="{loc:T '条目'}" Style="{StaticResource Text.Tertiary}"
                                    Margin="4,12,0,0" />
                     </StackPanel>

@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using InputPlus.Core.Scripting;
 using InputPlus.Core.Settings;
 
 namespace InputPlus.Core.Gestures;
@@ -38,7 +40,7 @@ public static class WGesturesImporter
         int skipped = 0;
 
         if (root.TryGetProperty("General", out var general))
-            ReadIntents(general, "", fresh, seen, ref skipped);
+            ReadIntents(general, "", settings, fresh, seen, ref skipped);
 
         /* ★ v1.7.126：Apps 这一遍顺带把 **Id → exe 全路径** 收下来 ——
          * 下面的 Groups 只存 Children（一串 Guid），没有这张表就还原不出成员。
@@ -55,7 +57,7 @@ public static class WGesturesImporter
                     string key = IdKey(appId);
                     if (key.Length > 0) appPaths[key] = appPath.Trim();
                 }
-                ReadIntents(app, appPath, fresh, seen, ref skipped);
+                ReadIntents(app, appPath, settings, fresh, seen, ref skipped);
             }
         }
 
@@ -104,7 +106,7 @@ public static class WGesturesImporter
                 }
 
                 EnsureGroupTarget(settings, scope, Str(group, "Name"), members);
-                ReadIntents(group, scope, fresh, seen, ref skipped);
+                ReadIntents(group, scope, settings, fresh, seen, ref skipped);
             }
         }
 
@@ -133,7 +135,7 @@ public static class WGesturesImporter
                     skipped += IntentCount(special);
                     continue;
                 }
-                ReadIntents(special, specialId, fresh, seen, ref skipped);
+                ReadIntents(special, specialId, settings, fresh, seen, ref skipped);
             }
         }
 
@@ -144,7 +146,7 @@ public static class WGesturesImporter
     // ───────────────────────── 解析 ─────────────────────────
 
     private static void ReadIntents(
-        JsonElement owner, string appPath, List<MouseGesture> fresh,
+        JsonElement owner, string appPath, AppSettings settings, List<MouseGesture> fresh,
         HashSet<string> seen, ref int skipped)
     {
         if (!owner.TryGetProperty("Intents", out var intents) || intents.ValueKind != JsonValueKind.Array)
@@ -152,7 +154,7 @@ public static class WGesturesImporter
 
         foreach (var intent in intents.EnumerateArray())
         {
-            var gesture = Parse(intent, appPath);
+            var gesture = Parse(intent, appPath, settings);
             if (gesture == null) { skipped++; continue; }
 
             string sig = Signature(gesture);
@@ -240,7 +242,7 @@ public static class WGesturesImporter
     }
 
     /// <summary>一条 WGestures intent → 一条手势；翻译不了返回 null。</summary>
-    private static MouseGesture? Parse(JsonElement intent, string appPath)
+    private static MouseGesture? Parse(JsonElement intent, string appPath, AppSettings settings)
     {
         string name = Str(intent, "Name");
         if (string.IsNullOrWhiteSpace(name)) name = "WG 手势";
@@ -300,7 +302,7 @@ public static class WGesturesImporter
 
         if (!intent.TryGetProperty("Command", out var cmd)) return null;
 
-        var (action, arg, note) = TranslateCommand(cmd);
+        var (action, arg, note) = TranslateCommand(cmd, settings, name);
         if (string.IsNullOrEmpty(action)) return null;
 
         var g = new MouseGesture
@@ -506,7 +508,8 @@ public static class WGesturesImporter
 
     // ───────────────────────── 命令翻译 ─────────────────────────
 
-    private static (string Action, string Arg, string Note) TranslateCommand(JsonElement cmd)
+    private static (string Action, string Arg, string Note) TranslateCommand(
+        JsonElement cmd, AppSettings settings, string gestureName)
     {
         string type = Str(cmd, "$type");
 
@@ -564,9 +567,173 @@ public static class WGesturesImporter
                 return ("", "", "");
             }
 
+            /* ★ v1.9.38：WG2 的「菜单」命令（`[SerializationTypeId("Menu")]`，
+             * `YingDev.WGApp.Command/MenuCommand.cs:21`）。
+             *
+             * 以前这里没有分支 → 落到 default 返回空动作 → `Parse` 返回 null →
+             * 这条手势被计进"跳过"里，用户在列表上**看不到它**，也没人告诉他为什么。
+             * 而 `MenuCommand` 恰恰是 WG2 默认配置里就有的东西
+             * （`full/Resources/gestures.json` 的 `General.Intents[3]`：两个脚本按钮），
+             * 于是"从 WGestures 2 导入"对这几条挂菜单的手势 = **静默死条目**。
+             *
+             * 嵌套决策（题目要求写清理由）：**只取第一层，嵌套的子菜单不展开，
+             * 把丢了几项写进备注**。三条理由，从参考实现到本项目依次收紧：
+             *  1) 参考实现自己就没有二级：`MenuCommandWindow.xaml` 只有一个
+             *     `<UniformGrid Name="items">`，点击即 `menuCommand.Execute(item)`，
+             *     **没有任何下钻/子菜单 UI**。也就是说 WG2 里嵌套的 Menu 项
+             *     在它自己的界面上就是点不到的死数据，我们没有可比着搬的语义。
+             *  2) 本项目的 `GestureMenuItem.Children` 语义是"悬停展开的手写分组"，
+             *     不是"菜单里再放一个菜单动作"。把 WG2 的嵌套 Menu 递归展开成
+             *     `menu:<新id>` 子项，等于在菜单里再挂一个菜单弹窗 —— 套娃且没有出口。
+             *  3) 递归展开会给"多个菜单互相引用"开一条自引用路径（A 的项指向 B、
+             *     B 的项又指向 A），运行期 `RequestGestureMenu` 会一层层往上弹。
+             *     宁可少导几条并说清楚，也不要埋一颗能卡住界面的雷。 */
+            case "Menu":
+                return ImportMenu(cmd, settings, gestureName);
+
             default:
                 return ("", "", "");
         }
+    }
+
+    /// <summary>
+    /// WG2 的 <c>MenuCommand</c> → 本软件的「手势菜单」+ <c>menu:&lt;id&gt;</c> 动作。
+    ///
+    /// 菜单是**真的建进 <see cref="AppSettings.GestureMenus"/>** 的，不是只给手势填个 id：
+    /// 运行期 `ActionCatalog` 是照 `ctx.Settings().GestureMenus` 逐个注册 `menu:<id>`
+    /// （`ActionCatalog.cs:972-983`），配置里没有这份菜单，那条手势就是个按了没反应的 id。
+    ///
+    /// 幂等：`ReadIntents` 的签名去重要在 `Parse` **之后**才生效（本文件 `:158-168`），
+    /// 也就是重复导入同一份配置时 `Parse`（含本方法）会再跑一遍。若这里无条件 `Add`，
+    /// 第二次导入会多出一份一模一样的菜单，而手势那边被去重掉 —— 结果是一堆没人引用的
+    /// 孤儿菜单。所以先按内容指纹找一遍已存在的菜单，找到就复用它的 Id。
+    /// （`ImportFile` 里所有"会抛异常"的步骤都在建菜单之前：读文件、`JsonDocument.Parse`。
+    ///  所以中途失败不会留下"菜单建了、手势没进"的半截状态。）
+    /// </summary>
+    private static (string Action, string Arg, string Note) ImportMenu(
+        JsonElement cmd, AppSettings settings, string gestureName)
+    {
+        settings.GestureMenus ??= new List<GestureMenuDef>();
+
+        var items = new List<GestureMenuItem>();
+        int nested = 0, dropped = 0, overflow = 0;
+
+        if (cmd.TryGetProperty("Commands", out var commands) && commands.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var entry in commands.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object
+                    || !entry.TryGetProperty("Command", out var sub))
+                {
+                    dropped++;                              // 没有 Command 的项 = 空壳，点了也没动作
+                    continue;
+                }
+
+                if (Str(sub, "$type") == "Menu")
+                {
+                    nested++;                               // 见 switch 里 `case "Menu":` 的三条理由
+                    continue;
+                }
+
+                /* 子命令走**同一个**翻译表：WG2 的菜单项可以挂任意 ICommand
+                 * （`MenuCommandItem.cs:9-11`），`SendKeys` / `RunApp` / `WebSearch` 之类
+                 * 在这里和顶层是同一回事，另写一套解析只会让两边慢慢跑偏。 */
+                var (action, arg, itemNote) = TranslateCommand(sub, settings, gestureName);
+                if (string.IsNullOrEmpty(action)) { dropped++; continue; }
+
+                if (items.Count >= GestureMenuDef.MaxItems) { overflow++; continue; }
+
+                string title = Str(entry, "Name").Trim();
+                items.Add(new GestureMenuItem
+                {
+                    Title = title.Length > 0 ? title : (items.Count + 1).ToString(CultureInfo.InvariantCulture),
+                    Action = action,
+                    Arg = arg,
+                    Note = itemNote
+                });
+            }
+        }
+
+        /* 一项都翻不出来就别建空菜单：空菜单在菜单管理器里是一具空壳，
+         * 手势那边也不该留一条"弹出来什么都没有"的条目 —— 整条不导，计进跳过数。 */
+        if (items.Count == 0) return ("", "", "");
+
+        /* 列数：WG2 是 `RxProp<int>`，JSON 里就是裸数字（`"Columns": 2`）；
+         * 越界一律夹回 1..8（`MenuCommand.cs:50` 的 `Math.Clamp(columns, 1, 8)`）。 */
+        int columns = cmd.TryGetProperty("Columns", out var colEl)
+                      && colEl.ValueKind == JsonValueKind.Number
+                      && colEl.TryGetInt32(out int rawColumns)
+            ? GestureMenuDef.ClampColumns(rawColumns)
+            : GestureMenuDef.MinColumns;
+
+        /* 菜单名取手势名：`MenuCommand` 自己没有标题字段，参考实现也是拿 `intent.Name`
+         * 当菜单标题（`MenuCommand.cs:98`：`Title = intent.Name;`）。 */
+        string menuName = string.IsNullOrWhiteSpace(gestureName) ? "手势菜单" : gestureName.Trim();
+
+        var def = new GestureMenuDef
+        {
+            Id = NewMenuId(settings),
+            Name = menuName,
+            Hint = "从 WGestures 2 导入",
+            Columns = columns,
+            Items = items
+        };
+
+        string signature = MenuSignature(def);
+        var existing = settings.GestureMenus.FirstOrDefault(
+            m => m != null && string.Equals(MenuSignature(m), signature, StringComparison.Ordinal));
+
+        string note = $"已创建手势菜单「{menuName}」（{items.Count} 项）";
+        if (existing != null)
+        {
+            def = existing;                                  // 重复导入：复用，不加第二份
+            note = $"已复用同内容的手势菜单「{existing.DisplayName}」（{items.Count} 项）";
+        }
+        else
+        {
+            settings.GestureMenus.Add(def);
+        }
+
+        /* 丢东西必须说出来。导入报告本来就只有一个 (成功, 跳过) 计数（`ImportFile` 的返回值），
+         * 逐项细节没有别的出口 —— 备注是手势列表里那行小字，用户真会看到。 */
+        if (nested > 0) note = Join(note, $"{nested} 项是 WGestures 的子菜单，没有导入");
+        if (dropped > 0) note = Join(note, $"{dropped} 项动作这里没有对应物，没有导入");
+        if (overflow > 0) note = Join(note, $"超过 {GestureMenuDef.MaxItems} 项的部分没有导入");
+
+        return ("menu:" + def.Id, "", note);
+    }
+
+    /// <summary>
+    /// 一份菜单的"内容指纹"：名字 + 列数 + 每项（标题/动作/参数）。
+    /// 只用来判"是不是同一份菜单"，**故意不含 Id** —— 含 Id 就永远比不中了。
+    /// </summary>
+    private static string MenuSignature(GestureMenuDef menu)
+    {
+        var items = menu.Items ?? new List<GestureMenuItem>();
+        return string.Join('|',
+            menu.Name ?? "",
+            menu.Columns,
+            string.Join(';', items.Select(i => (i?.Title ?? "") + "=" + (i?.Action ?? "") + " " + (i?.Arg ?? ""))));
+    }
+
+    /// <summary>
+    /// 给新导入的菜单取一个在本机不撞车的 Id（<c>menu:&lt;id&gt;</c> 的后半截）。
+    ///
+    /// 来源就是 <see cref="GestureMenuDef"/> 的类默认值（8 位 GUID 前缀）。8 位十六进制撞车
+    /// 概率 ~1/4e9，但 Id 是**用户能在设置文件里手改的明文**，脏数据里出现一批同 Id 是可能的；
+    /// 撞上就换一个，**绝不覆盖已有菜单** —— 覆盖等于悄悄改掉别人绑好的手势。
+    /// </summary>
+    private static string NewMenuId(AppSettings settings)
+    {
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            string id = Guid.NewGuid().ToString("N")[..8];
+            if (!settings.GestureMenus.Any(m => m != null && string.Equals(m.Id, id, StringComparison.Ordinal)))
+                return id;
+        }
+
+        // 连撞 8 次只可能是手改出来的脏数据，退到 32 位全 Id（Id 只要求本机唯一）。
+        return Guid.NewGuid().ToString("N");
     }
 
     /// <summary>

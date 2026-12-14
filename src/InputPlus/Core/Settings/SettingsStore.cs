@@ -2027,6 +2027,16 @@ public static class SettingsStore
         if (s.Sync.AutoBackupMinutes <= 0) s.Sync.AutoBackupMinutes = 60;
         s.Sync.AutoBackupMinutes = Math.Clamp(s.Sync.AutoBackupMinutes, 5, 1440);
 
+        /* 手势菜单的列数（v1.9.38）：`Columns` 是这一版新加的字段，1..8。
+         *
+         * 老配置里没有这个字段 → 反序列化后是 0，而 0 既不是 1 也不是"自动"，
+         * 它会让菜单排不出网格、也说不清自己是几列。除了这一处，
+         * 编辑器输入框里也会夹一次 —— **两处都要**：手改过的配置文件、
+         * 跨版本回退再回来、导入进来的设置，都不经过那个输入框。
+         * （同 `AppConfig.SnapGap` 的双份钳位，`AppConfig.cs:588` 附近有原始理由。） */
+        s.GestureMenus ??= new();
+        foreach (var menu in s.GestureMenus) menu?.Normalize();
+
         /* Qbar 面板底色：老配置里是写死的深色值（#1C1F27），
          * 导致浅色主题下"白字白底"看不见。
          *

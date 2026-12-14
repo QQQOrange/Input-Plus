@@ -490,6 +490,15 @@ public static partial class SelfTest
         T(nameof(TestWGesturesEngine), TestWGesturesEngine);
         T(nameof(TestWgImportEdgeCorner), TestWgImportEdgeCorner);
         T(nameof(TestWgPrefs), TestWgPrefs);
+        /* 手势菜单（v1.9.38）—— 三件事性质不同，故意拆成三条：
+         *   · 「导入」是真 bug：`TranslateCommand` 少一个 `Menu` 分支 = 静默死条目，会吞手势；
+         *   · 「列数」是外观追平：`Columns == 1` 必须**一个字节都不变**，所以判据抽成了纯函数；
+         *   · 「网格」是窗口结构：只验 ItemsPanel 换没换，像素只能人眼看。
+         * 夹具与助手都在 `SelfTest.Menu.cs`。 */
+        Section("手势菜单：导入与列数");
+        T(nameof(TestWgImportMenu), TestWgImportMenu);
+        T(nameof(TestMenuColumns), TestMenuColumns);
+        T(nameof(TestMenuGridLayout), TestMenuGridLayout);
         T(nameof(TestStartConstraint), TestStartConstraint);
         T(nameof(TestCornerLeaveAndTap), TestCornerLeaveAndTap);
         T(nameof(TestGestureLabelLook), TestGestureLabelLook);

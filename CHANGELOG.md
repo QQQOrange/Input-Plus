@@ -2,6 +2,97 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.38 — 从 WGestures 2 导入的手势菜单不再是死条目；菜单支持 1..8 列网格（2026-12-15）
+
+> 两件：一件是真 bug（导入器少一个分支，挂菜单的手势整条消失），
+> 一件是把 WG2 菜单的 `Columns` 追平（1 = 和以前一模一样的一列）。
+
+### ① `TranslateCommand` 少一个 `Menu` 分支 —— 导入的菜单手势是静默死条目
+
+`WGesturesImporter.cs` 的 `TranslateCommand` 是照 WG2 的 `[SerializationTypeId]` 分支的
+switch，`SendKeys` / `RunApp` / `WebSearch` / `CustomKey` 都有，**就是没有 `Menu`**
+（WG2：`YingDev.WGApp.Command/MenuCommand.cs:21`）。落到 `default` 返回空动作 →
+`Parse` 返回 `null` → 这条手势被计进"跳过"，用户在列表里看不到它，也没人告诉他为什么。
+
+而 `MenuCommand` 恰恰是 WG2 **默认配置里就有的东西**（`full/Resources/gestures.json`
+的 `General.Intents[3]`：两个脚本按钮）。所以「从 WGestures 2 导入」对这几条挂菜单的
+手势 = 导入成功、手势列表里没有、计数里算跳过。
+
+修法：`case "Menu":` → `ImportMenu`，**把菜单真的建进 `AppSettings.GestureMenus`**，
+手势填 `menu:<它的 id>`。不是只填 id：运行期 `ActionCatalog` 是照
+`ctx.Settings().GestureMenus` 逐个注册 `menu:<id>` 的（`ActionCatalog.cs:972-983`），
+配置里没有这份菜单，那条手势就是个按了没反应的 id。
+
+#### 嵌套的子菜单：只取第一层，丢几项写在备注里
+
+三条理由，从参考实现到本项目依次收紧：
+
+1. **参考实现自己就没有二级**：`MenuCommandWindow.xaml` 只有一个 `<UniformGrid Name="items">`，
+   点击即 `menuCommand.Execute(item)`，没有任何下钻 UI —— WG2 里嵌套的 Menu 项在
+   它自己的界面上就是点不到的死数据，我们没有可比着搬的语义。
+2. 本项目的 `GestureMenuItem.Children` 语义是"悬停展开的手写分组"，不是"菜单里再放一个菜单动作"。
+   递归展开成 `menu:<新id>` 子项 = 菜单里再弹一个菜单窗，套娃且没有出口。
+3. 递归展开会给"多个菜单互相引用"开一条自引用路径（A 的项指向 B、B 的项又指向 A），
+   运行期 `RequestGestureMenu` 会一层层往上弹。宁可少导几条并说清楚。
+
+所以：嵌套项计数丢弃，备注写「N 项是 WGestures 的子菜单，没有导入」；
+另两种丢法同理各有一句（没有 Command 的项、这里翻不出来的动作、超过 `MaxItems` 的溢出）。
+
+#### 重复导入不会长出孤儿菜单
+
+`ReadIntents` 的签名去重在 `Parse` **之后**才生效（`:158-168`），也就是重复导入同一份配置时
+`Parse`（含 `ImportMenu`）会再跑一遍。若无条件 `Add`，第二次导入会多出一份一模一样的菜单，
+而手势那边被去重掉 —— 一堆没人引用的孤儿菜单。所以先按**内容指纹**找一遍已有菜单：
+`MenuSignature` = 名字 + 列数 + 每项（标题=动作 参数），**故意不含 Id**（含 Id 就永远比不中），
+命中就复用它的 Id，备注改成「已复用同内容的手势菜单「X」」。
+
+新手势 Id 撞车就换一个（`NewMenuId`），**绝不覆盖已有菜单** —— 覆盖等于悄悄改掉别人绑好的手势。
+一项都翻不出来的菜单整条不导（不留空壳，计进跳过数）。
+子命令走的是**同一个** `TranslateCommand` 翻译表：WG2 的菜单项可以挂任意 ICommand
+（`MenuCommandItem.cs:9-11`），另写一套解析只会让两边慢慢跑偏。
+`SendKeys` 从 5.13 起并入 `customKey`，`^p` 落成 `Action="customKey"` + `CustomKeySpec{Key:"ctrl+p"}`。
+
+### ② 菜单列数 `Columns`（1..8）：1 = 和以前一模一样的一列
+
+WG2 的菜单能设列数（`MenuCommand.cs:50` 的 `Math.Clamp(columns, 1, 8)`，界面是
+`MenuCommandWindow.xaml.cs:138` 的 `items.Columns = Math.Min(val, list.Count)`）。
+这边菜单管理器新增「列数」输入框，`GestureMenuDef.Columns` 默认 1。
+
+**硬约束：`Columns == 1` 时界面一个像素都不变。** 判据抽成纯函数
+`GestureMenuDef.UseGridLayout(columns) => ClampColumns(columns) > 1`，
+`GestureMenuWindow` 里那一行 `if` 不成立就整个不执行，`ItemsPanel` 一个字节不动
+（自检有用结构断言盯着它。注意 `ItemsPanel` 默认**不是** null —— 主题样式通过 Setter
+给了面板，所以"没换排布"的判据只能是"不是我们搭的 UniformGrid"）。
+
+真排的时候**只换 `ItemsPanel`，不换控件**：容器还是 `ListBoxItem`，悬停 / 按下 / 选中、
+方向键上下、1..9 快选、二级展开全都照旧，差别只有"一行摆几个"。
+`UniformGrid` 是行优先（左→右再下一行），恰好等于 1..9 的编号顺序；
+列优先的话按 5 会跳到别处。`Rows` 保持 0 让 UniformGrid 自算，
+`ColumnsFor` 再按 `Math.Min(列数, 条目数)` 收一次（3 列 5 项 = 3+2，不会空出一排）。
+
+钳位做两处：输入框的 `ParseColumns`（非法输入直接忽略、越界夹到边，**不回写输入框** ——
+用户正打"12"时改成"8"会吃掉光标），以及读盘处 `SettingsStore.Normalize` 的
+`s.GestureMenus ??= new(); foreach Normalize()`。老配置里没有 `Columns`，
+反序列化后是 0，而 0 既不是 1 也不是"自动"；手改过的配置、跨版本回退再回来，都不经过输入框。
+
+### ③ 没验到的（写在这里，别当没有）
+
+1. 网格的**像素观感**：自检只能断言 `UniformGrid` 的列数/项序，行高与宽度边距要人眼看。
+2. **1..9 真按键**在网格排布下的落点：自检按条目表验证了"第 4 项仍在第 4 位"，
+   但真按键盘的路径没跑。
+3. 编辑器 `ColumnsBox` 的 `TextChanged` 连线。
+4. "不回写输入框"的观感。
+5. 导入时新菜单 Id 与已有菜单冲突的换 Id 路径。
+6. 自检里会创建真的 WPF 菜单窗（`Show()`，与既有 `SelfTest.MiddleMenu` 同做法）。
+
+### 验证
+
+- `dotnet build -c Release`：0 警告 0 错误
+- `dotnet build -c Release -p:IncludeDiagnostics=false`：0 错误（既有 18 个 CS0649 警告）
+- 全量 `--selftest`：**10567 通过 / 0 失败 / 1 按设计跳过**
+- 与 v1.9.37 名字集合比对：**lost 0 / added 65**
+  （WG 菜单导入 25 / 菜单列数 24 / 菜单网格 12 / 菜单布局 4）
+
 ## v1.9.37 — 手势录制时实时告诉你「这一笔会认成谁」（2026-12-15）
 
 > 以前录一笔手势，只有在画完、关窗、回填之后才知道它会不会和已有的撞。

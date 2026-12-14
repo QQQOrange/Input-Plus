@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using InputPlus.Core.Actions;
@@ -108,6 +109,13 @@ public partial class GestureMenusWindow : Window
             HintBox.IsEnabled = has;
             NameBox.Text = has ? _menu!.Name : "";
             HintBox.Text = has ? _menu!.Hint : "";
+
+            /* 列数（v1.9.38）：从模型读回来的一定是夹过的值 —— 手改过的配置
+             * 在 SettingsStore 读盘时已经归一，这里显示什么就是菜单真的会怎么排。 */
+            ColumnsBox.IsEnabled = has;
+            ColumnsBox.Text = has
+                ? _menu!.Columns.ToString(CultureInfo.InvariantCulture)
+                : "";
         }
         finally
         {
@@ -313,6 +321,35 @@ public partial class GestureMenusWindow : Window
         }
 
         _menu.Hint = HintBox.Text;
+        MarkDirty();
+    }
+
+    /// <summary>
+    /// 列数（v1.9.38）。1 = 一列，2..8 = 网格；超范围就地夹住（和 HoldDragView 的
+    /// `OnNumberChanged` 一样：非法输入直接忽略，合法但越界的夹到边界）。
+    ///
+    /// 这里**不回写输入框**：用户正在打"12"的时候把框改成"8"会吃掉光标，
+    /// 也和那一整套数字输入框的现行行为不一致。真正落到菜单上的永远是夹过的值，
+    /// 切换选中项时框会从模型重新读一次，届时显示的就是夹过的那个数。
+    /// </summary>
+    private void OnColumnsChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_loading || _menu == null)
+        {
+            return;
+        }
+
+        if (GestureMenuDef.ParseColumns(ColumnsBox.Text) is not int columns)
+        {
+            return;
+        }
+
+        if (_menu.Columns == columns)
+        {
+            return;
+        }
+
+        _menu.Columns = columns;
         MarkDirty();
     }
 
