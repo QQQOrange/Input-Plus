@@ -413,10 +413,6 @@ public sealed partial class GestureService : IDisposable
     private const uint MOD_WIN = 0x0008;
     private const uint MOD_NOREPEAT = 0x4000;
 
-    private Action<MouseGesture>? _recordDone;
-    /// <summary>录制这一笔时按下的组合键（0 = 没按）。见 TryRecordChord。</summary>
-    private int _recordChordVk;
-
     /* ── 「画完再补一下第二颗键」的等待窗（v1.7.22）─────────────────────────
      *
      * 现场：用户已有「关闭」= 右键 ↓←，又想建「强制关闭」= 右键 ↓← **末尾再点一下左键**。
@@ -589,9 +585,6 @@ public sealed partial class GestureService : IDisposable
             catch (Exception ex) { CoreLog.Swallow(ex, "会话恢复后重新武装边角判定"); }
         };
     }
-
-    /// <summary>是否正在等用户画一笔（设置页的「录制」按钮）。</summary>
-    public bool IsRecording { get; private set; }
 
     /// <summary>
     /// 手势被识别（命中）时触发，参数是命中的那一条。
@@ -1064,9 +1057,6 @@ public sealed partial class GestureService : IDisposable
         var settings = _host.Settings;
         var opts = settings.GestureOptions;
 
-        bool recording;
-        lock (_gate) recording = IsRecording;
-        if (recording) return HandleRecordButton(vk, down);
         /* -- 中键（以及被配成菜单键的侧键）在哪儿归我们管（v1.5 修） ----------
          *
          * 「附加菜单的作用范围」只决定**菜单能在哪儿弹**（桌面空白 / 资源管理器 /
@@ -2075,7 +2065,7 @@ public sealed partial class GestureService : IDisposable
 
         /* 不参与的时候状态照常跟着走，但不触发：这样"拖窗口贴到角上"不会误触，
          * 松手后也不会因为迟到的补发再触发一次（要再触发得真的离开再进来）。 */
-        if (opts is not { Enabled: true } || Suspended || IsRecording || IsTracking) return zone;
+        if (opts is not { Enabled: true } || Suspended || IsTracking) return zone;
 
         int corner = Wg2EdgeTrack.MaskCorner(zone);
         if (corner == 0) return zone;                        // 纯边：悬停不动不做任何事（边只配滚轮）
@@ -2147,7 +2137,7 @@ public sealed partial class GestureService : IDisposable
                 hasSteps: armed?.HasSteps ?? false,
                 mouseDown: AnyMouseButtonDown(),
                 lastDistance: _edgeTrack.LastDistance,
-                opts: opts, suspended: Suspended, recording: IsRecording))
+                opts: opts, suspended: Suspended))
             return false;
 
         lock (_gate)
@@ -2200,16 +2190,15 @@ public sealed partial class GestureService : IDisposable
     /// <param name="lastDistance">离开那一拍"到最近一条边的距离"（<see cref="Wg2EdgeTrack.LastDistance"/>）。</param>
     /// <param name="opts">手势选项（要 <c>Enabled</c>）。</param>
     /// <param name="suspended">手势被挂起（锁屏/演示/用户暂停）。</param>
-    /// <param name="recording">正在录制新手势。</param>
     internal static bool CornerLeaveVerdict(
         int before, int zone, bool active, bool fired, bool hasCandidate, bool hasSteps,
-        bool mouseDown, double lastDistance, GestureOptions opts, bool suspended, bool recording)
+        bool mouseDown, double lastDistance, GestureOptions opts, bool suspended)
     {
         int wasCorner = Wg2EdgeTrack.MaskCorner(before);
         if (wasCorner == 0) return false;                             // 之前不在角里：没有可结算的
         if (Wg2EdgeTrack.MaskCorner(zone) == wasCorner) return false;  // 还在同一个角
         if (!active || fired || !hasCandidate) return false;
-        if (opts is not { Enabled: true } || suspended || recording) return false;
+        if (opts is not { Enabled: true } || suspended) return false;
         /* 必须是"按着键"的那一笔 —— 光把指针从角上移开（悬停）不归这里管，
          * 那是热角（Kind=hotcorner）的地盘，由热角分支处理。 */
         if (!mouseDown) return false;

@@ -28,10 +28,9 @@ public static partial class SelfTest
 
         bool Leave(int before, int zone, bool active = true, bool fired = false,
                    bool hasCandidate = true, bool hasSteps = false, bool mouseDown = true,
-                   double dist = 12.0, GestureOptions? opts = null, bool suspended = false,
-                   bool recording = false)
+                   double dist = 12.0, GestureOptions? opts = null, bool suspended = false)
             => GestureService.CornerLeaveVerdict(before, zone, active, fired, hasCandidate,
-                hasSteps, mouseDown, dist, opts ?? on, suspended, recording);
+                hasSteps, mouseDown, dist, opts ?? on, suspended);
 
         /* ── 1. 阈值与边角常量的关系 ─────────────────────────────────── */
         /* 阈值必须比"离开一个角"的距离大：否则状态机刚判定"离开"，
@@ -75,7 +74,6 @@ public static partial class SelfTest
             !Leave(topLeft, leftEdge, active: false));
         Check("离开即结算：手势总开关关着 → 不结算", !Leave(topLeft, leftEdge, opts: off));
         Check("离开即结算：挂起中（锁屏/暂停）→ 不结算", !Leave(topLeft, leftEdge, suspended: true));
-        Check("离开即结算：正在录制新手势 → 不结算", !Leave(topLeft, leftEdge, recording: true));
 
         /* ── 5. 零笔画「贴边 + 按键」（Kind="tap"） ───────────────────── */
         const double W = 1920, H = 1080;

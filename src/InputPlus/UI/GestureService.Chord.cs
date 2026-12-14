@@ -24,16 +24,11 @@ namespace InputPlus.UI;
 /// 手势服务里「第二颗键」那一段：按下时的组合判定 + 松手后的等待窗
 /// （第一批拆分，从 <c>GestureService.cs</c> L1788–2151 切出，含 banner「松手后的组合键等待窗（v1.7.22）」）。
 ///
-/// 一组的原因：全部是**第二颗键**的语义 —— <c>TryChord</c> / <c>TryTapChord</c> /
-/// 录制态的 <c>TryRecordChord</c> 判"按下这一下算不算组合"；
+/// 一组的原因：全部是**第二颗键**的语义 —— <c>TryChord</c> / <c>TryTapChord</c>
+/// 判"按下这一下算不算组合"；
 /// <c>AwaitChordPlanned</c> → <c>ArmChordWindow</c> → <c>TryPendingChord</c> 是"松手后还等不等"的一条流水线。
 /// 它们共用 <c>_chordGate</c> + <c>_chordWait</c> + <c>_pendingChord*</c> 一整套状态；
 /// 切成两个文件等于把同一次加锁拆到两处看。
-///
-/// 为什么 <c>HandleRecordButton</c> 在这里（它一半是录制入口）：<c>TryRecordChord</c> 的
-/// **唯一读者**就是它。拆开会让"起手距离以内按的不算组合（那是手抖）"这条规则的两个镜像
-/// （<c>TryChord</c> 里的 <c>Extent &lt; ActivationDistance</c> 与 <c>TryRecordChord</c> 里的同一道门槛）
-/// 分居两个文件 —— 改一处忘另一处，就是"录制出来的手势跟运行时判得不一样"。
 ///
 /// 三条跨文件协议（改这里要看对面）：
 ///   · <c>_chordGate</c>：字段声明在主文件，**全部加锁点都在本文件**，别在别的文件里再锁它；
@@ -140,32 +135,6 @@ public sealed partial class GestureService
         Execute(hit, cx, cy);
         SettleOverlay(hit, cx, cy);
         CoreLog.Info($"组合手势命中：{hit.Title(ActionCatalogTitle(hit))}");
-        return true;
-    }
-
-    /// <summary>
-    /// 录制时按下**第二颗键** = 组合手势（右键画 ↓←，末尾再点一下左键）。v1.7.19
-    ///
-    /// 以前录制端根本不认第二颗键：它会把这颗键当成"新手势的起点"重置整笔，
-    /// 于是录出来的东西和普通手势一模一样 —— 保存时被判"同样的手势已经存在"。
-    /// 门槛与运行时 <see cref="TryChord"/> 一致：起手距离以内按的不算组合（那是手抖）。
-    /// </summary>
-    private bool TryRecordChord(int vk)
-    {
-        bool started;
-        int primary;
-        lock (_gate) { started = _active; primary = _vk; }
-        if (!started || vk == primary) return false;
-
-        string chordName = GestureButtons.FromVk(vk);
-        if (chordName.Length == 0) return false;
-
-        double extent;
-        lock (_gate) extent = GestureMath.Extent(_points);
-        if (extent < _host.Settings.GestureOptions.ActivationDistance) return false;
-
-        lock (_gate) _recordChordVk = vk;
-        GestureTrace.Write($"录制：记下组合键 {chordName}（主键 {GestureButtons.FromVk(primary)}，起笔距离 {extent:0}）");
         return true;
     }
 
@@ -359,54 +328,5 @@ public sealed partial class GestureService
             _pendingChordUntil = 0;
         }
         try { _chordWait?.Stop(); } catch { }
-    }
-
-    private bool HandleRecordButton(int vk, bool down)
-    {
-        if (down)
-        {
-            /* 第二颗键 = 组合键：吞掉它，绝不重置这一笔（见 TryRecordChord）。 */
-            if (TryRecordChord(vk)) return true;
-
-            var (px, py) = CursorPos();
-            lock (_gate)
-            {
-                _active = true;
-                _vk = vk;
-                _recordChordVk = 0;
-                _points.Clear();
-                _start = new GestureMath.Pt(px, py);
-                _last = _start;
-                _points.Add(_start);
-                /* 采样环从"此刻"开始算：按下之前攒的点不属于这一笔（见 _moveRing）。 */
-                _moveRead = Volatile.Read(ref _moveWrite);
-                _startGateCrossed = false;
-                _lastPushX = (int)px;
-                _lastPushY = (int)py;   // G4：补点的起点基准
-                var recordOpts = _host.Settings.GestureOptions;
-                _tracker = new GesturePattern.Tracker(recordOpts.ActivationDistance, recordOpts.TurnTolerance, recordOpts.MaxTurnDistance);
-                _tracker.Start(px, py);
-            }
-            var opts = _host.Settings.GestureOptions;
-            BeginStrokeVisual();
-            Ui(() =>
-            {
-                var host = EnsureOverlayHost();
-                host.Begin(opts, GestureButtons.FromVk(vk));
-                host.ShowPassive();
-                host.AddPoint(px, py);
-                StartPoll();
-            });
-            return true;
-        }
-
-        lock (_gate)
-        {
-            /* 组合键自己的抬起也吞掉：只吞按下会让前台收到一个没有按下的 MouseUp。 */
-            if (vk == _recordChordVk) return true;   // 只吞；清空要等 Finish 把 Chord 写进手势之后
-            if (!_active || vk != _vk) return false;
-        }
-        Finish(execute: false);
-        return true;
     }
 }

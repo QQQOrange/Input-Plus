@@ -24,11 +24,11 @@ namespace InputPlus.UI;
 /// 手势服务的「收尾与执行」：<c>Finish</c> 的五个分支、<c>FinishHit</c> / <c>ImmediateHit</c>、以及 <c>Execute</c>
 /// （第二批拆分，从 <c>GestureService.cs</c> L3090–3573 切出）。
 ///
-/// 6 个 <c>lock (_gate)</c> 全在本文件内。Finish 的两次取锁（先取 IsRecording、再一次性搬走全部状态）
-/// 是"抬起与轮询抢同一笔"的关键，两个块都在同一个方法里。
+/// 4 个 <c>lock (_gate)</c> 全在本文件内。Finish 现在只剩一次取锁（一次性搬走全部状态），
+/// 那一个块就是"抬起与轮询抢同一笔"的关键，就在这个方法里。
 ///
-/// ★ 两个跨三份的字段：<c>_recordDone</c> 由 <c>GestureService.Attach.cs</c> 的 <c>BeginRecord</c> 写、
-/// 本文件读+清；<c>_recordChordVk</c> 由 <c>GestureService.Chord.cs</c> 的 <c>TryRecordChord</c> 写、本文件读+清。
+/// ★ v1.9.42：这里以前还写着两个"跨三份"的字段（<c>_recordDone</c> / <c>_recordChordVk</c>），
+/// 它们只服务于手势录制那条死路（<c>BeginRecord</c> 零调用方），已随那条路一起删掉。
 /// </summary>
 public sealed partial class GestureService
 {
@@ -43,8 +43,6 @@ public sealed partial class GestureService
         GestureTrace.Write($"Finish execute={execute} keep={keepOverlayFor} tracking={IsTracking}");
         /* G1：作废在路上的预判结果（见 ResetActive 的同一条）。 */
         Interlocked.Increment(ref _previewGen);
-        bool recording;
-        lock (_gate) recording = IsRecording;
         List<GestureMath.Pt> points;
         int vk;
         string app;
@@ -100,9 +98,8 @@ public sealed partial class GestureService
          * 距离反而更大；而且这里动的是交出去的点、跟屏幕显示的点是两套，
          * "比对形状用的点"和"显示用的点"一旦分叉，阈值就更对不上了。 */
 
-        /* 不是录制、也不是松手结算：这是滚轮在跟踪中途按到了动作，
-         * 只停止这一笔并保留一下名称。以前这里会误走录制分支。 */
-        if (!execute && !recording)
+        /* 不是松手结算：这是滚轮在跟踪中途按到了动作，只停止这一笔并保留一下名称。 */
+        if (!execute)
         {
             /* 这一笔到此结束。顺序照抄 WG2：先换"未识别"配色（A/T.cs:506），
              * 再让这一帧合成出去，最后才清空+隐藏（:511 的归零）。
@@ -151,74 +148,38 @@ public sealed partial class GestureService
         /* 借用了刚落脚的角时，路径第一步是那个角（上游 A/K.cs:318 的 A_f11.A(ec, pos)）。 */
         int startMask = _startZoneOverride != 0 ? _startZoneOverride : StartZoneMask(points);
         bool desktop = _specialDesktop, taskbar = _specialTaskbar;
-        if (execute)
+        if (steps.Count >= 2)
+            (hit, score) = PickSteps(Settings(), vk, app, steps, opts, desktop, taskbar);
+
+        if (hit == null && extent >= opts.MinMove)
+            (hit, score) = PickStroke(Settings(), vk, app, points, opts, startMask, desktop, taskbar);
+
+        /* 沿边移动：整条都贴着同一条边 → 那是「贴边手势」。 */
+        if (hit == null && extent >= opts.MinMove)
+            (hit, score) = PickEdge(Settings(), vk, app, points, opts, desktop, taskbar);
+
+        if (hit == null && extent < opts.MinMove && corner != null)
+            hit = corner;
+
+        if (hit == null && extent < opts.MinMove)
         {
-            if (steps.Count >= 2)
-                (hit, score) = PickSteps(Settings(), vk, app, steps, opts, desktop, taskbar);
+            /* 中键菜单（路径 B）：中键手势没成笔 —— 先问菜单要不要接手。
+             * 接手了就**不要**补发原生中键：否则用户会同时得到一次自动滚动和一份菜单
+             * （这就是任务书里那句"不然用户会同时看到一次原生中键加一个菜单"）。 */
+            if (MiddleMenuInterceptsTap(vk, px, py, wasInjected, middleTap)) return;
 
-            if (hit == null && extent >= opts.MinMove)
-                (hit, score) = PickStroke(Settings(), vk, app, points, opts, startMask, desktop, taskbar);
+            AttachDiag($"  -> 没成笔：补发一次 vk=0x{vk:X2}（extent={extent:0.0}，MinMove={opts.MinMove}）");
 
-            /* 沿边移动：整条都贴着同一条边 → 那是「贴边手势」。 */
-            if (hit == null && extent >= opts.MinMove)
-                (hit, score) = PickEdge(Settings(), vk, app, points, opts, desktop, taskbar);
-
-            if (hit == null && extent < opts.MinMove && corner != null)
-                hit = corner;
-
-            if (hit == null && extent < opts.MinMove)
-            {
-                /* 中键菜单（路径 B）：中键手势没成笔 —— 先问菜单要不要接手。
-                 * 接手了就**不要**补发原生中键：否则用户会同时得到一次自动滚动和一份菜单
-                 * （这就是任务书里那句"不然用户会同时看到一次原生中键加一个菜单"）。 */
-                if (MiddleMenuInterceptsTap(vk, px, py, wasInjected, middleTap)) return;
-
-                AttachDiag($"  -> 没成笔：补发一次 vk=0x{vk:X2}（extent={extent:0.0}，MinMove={opts.MinMove}）");
-
-                /* 没画出形状 → 用户只是想点一下。走统一入口补发（见 QueueReplayTap）：
-                 * 静默期、贴边连点记账、线程池发送、补发自检都在那里面 ——
-                 * 以前这里和各处各写一份，"少补发一条路"就是右键失效。 */
-                QueueReplayTap(vk);
-            }
-            else if (hit == null)
-            {
-                /* 画了、但没认出任何手势，而且已经超过点击门槛 → 既不执行也不补发。
-                 * 记一行：用户报"右键点了没反应"时，先看是不是走了这条（多半是手抖超过 MinMove）。 */
-                AttachDiag($"  -> 笔画没认出来，未补发：vk=0x{vk:X2} extent={extent:0.0} MinMove={opts.MinMove}");
-            }
+            /* 没画出形状 → 用户只是想点一下。走统一入口补发（见 QueueReplayTap）：
+             * 静默期、贴边连点记账、线程池发送、补发自检都在那里面 ——
+             * 以前这里和各处各写一份，"少补发一条路"就是右键失效。 */
+            QueueReplayTap(vk);
         }
-        else
+        else if (hit == null)
         {
-            // 录制模式：把轨迹交回界面，不执行
-            Action<MouseGesture>? done;
-            lock (_gate)
-            {
-                done = _recordDone;
-                _recordDone = null;
-                IsRecording = false;
-            }
-            /* 落库前过一遍轨迹校正：存下来的就是"校正后的那一笔"，以后回放、缩略图、
-             * 以及识别都统一用它 —— 用户看到的就是校正后的样子。
-             * 判定那一侧不在这里校正：GestureEngine.StrokeOf 里两侧已经统一过了一次，
-             * 两个入口都做就成了双重校正。 */
-            var canonical = StrokeCanonicalizer.Canonicalize(points);
-            var recorded = new MouseGesture
-            {
-                Id = MouseGesture.NewId(),
-                Button = GestureButtons.FromVk(vk),
-                /* 录到的组合键（没有就是空串）：它参与手势身份，去重时必须能区分开。 */
-                Chord = _recordChordVk != 0 ? GestureButtons.FromVk(_recordChordVk) : "",
-                Kind = "stroke",
-                Path = GestureMath.ToFlat(GestureMath.Normalize(canonical)),
-                Pattern = GesturePattern.FromPoints(
-                    canonical, opts.ActivationDistance, opts.TurnTolerance, opts.MaxTurnDistance)
-            };
-            GestureTrace.Write($"录制完成：{recorded.Button} {recorded.Pattern} 组合键=[{recorded.Chord}]");
-            _recordChordVk = 0;
-            HideOverlay(0);
-            try { done?.Invoke(recorded); }
-            catch (Exception ex) { CoreLog.Swallow(ex, "手势录制回调"); }
-            return;
+            /* 画了、但没认出任何手势，而且已经超过点击门槛 → 既不执行也不补发。
+             * 记一行：用户报"右键点了没反应"时，先看是不是走了这条（多半是手抖超过 MinMove）。 */
+            AttachDiag($"  -> 笔画没认出来，未补发：vk=0x{vk:X2} extent={extent:0.0} MinMove={opts.MinMove}");
         }
 
         if (hit != null)

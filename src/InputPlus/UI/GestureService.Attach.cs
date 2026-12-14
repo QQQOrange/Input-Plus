@@ -24,7 +24,7 @@ namespace InputPlus.UI;
 /// 手势服务里"把钩子装起来 / 拆下去"那一段（第一批拆分，从 <c>GestureService.cs</c> L649–961 切出）。
 ///
 /// 一组的原因：它们全是**装配层** —— 钩子的持有（<c>Hook</c>）与安装、默认值初始化与一次性导入、
-/// 生命周期收尾（<c>Dispose</c>），再加上界面直接调的录制开关（<c>BeginRecord</c> / <c>CancelRecord</c>）。
+/// 生命周期收尾（<c>Dispose</c>）。
 /// 彼此只有单向调用（<c>Attach</c> → <c>EnsureMouseHook</c> → <c>Hook</c>），
 /// 不依赖识别逻辑里的任何私有状态。
 ///
@@ -317,34 +317,5 @@ public sealed partial class GestureService
         var host = _overlayHost;
         _overlayHost = null;
         try { host?.Close(); } catch (Exception ex) { CoreLog.Swallow(ex, "关闭手势覆盖层"); }
-    }
-
-    // ───────────────────────── 录制 ─────────────────────────
-
-    /// <summary>
-    /// 进入录制：下一笔（任意按键）不执行动作，而是把轨迹回传给界面。
-    /// 设置页用它实现「按住画一个」。
-    /// </summary>
-    public void BeginRecord(Action<MouseGesture> done)
-    {
-        lock (_gate)
-        {
-            _recordDone = done;
-            IsRecording = true;
-            _active = false;
-            _points.Clear();
-            _tracker = null;
-        }
-    }
-
-    public void CancelRecord()
-    {
-        lock (_gate)
-        {
-            _recordDone = null;
-            IsRecording = false;
-            _tracker = null;
-        }
-        HideOverlay(0);
     }
 }

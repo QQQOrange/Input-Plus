@@ -2,6 +2,60 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.42 — 删掉手势服务里那条永远走不到的"录制"路径（2026-12-15）
+
+> 这一版没有新功能、没有行为变化。删的是一段**代码在说谎**：它摆着一整套录制状态机，
+> 看起来随时能用，运行期却一次都进不去。
+
+### 删掉的是什么
+
+`GestureService` 里那套旧的「进入录制 → 把下一笔的轨迹回传给界面」：
+`BeginRecord` / `CancelRecord` / `IsRecording` / `_recordDone` / `_recordChordVk` /
+`TryRecordChord` / `HandleRecordButton`，以及 `Finish` 里与执行分支配对的整个 `else`（录制分支）。
+
+### 为什么它一定是死的（证据链，可复核）
+
+- `IsRecording` 全仓只有 **3 个写点**：`GestureService.Attach.cs:333`（`BeginRecord` 里置 true）、
+  `:345`（`CancelRecord`）、`GestureService.Finish.cs:198`；
+- 而 `BeginRecord` / `CancelRecord` **全仓零调用方** —— `grep -rn "BeginRecord\|CancelRecord" --include=*.cs .`
+  只命中两个定义和两条注释；
+- ⇒ `IsRecording` 运行期**恒为 false** ⇒ `Finish` 里 `if (!execute && !recording) return;` 之后
+  只可能是执行分支，那个录制 `else` 不可达；`HandleRecordButton`（唯一入口是
+  `if (recording) return HandleRecordButton(...)`）与它唯一的读者 `TryRecordChord` 同理。
+
+界面上真正的「按住画一个」早就不走这条路了：它走 `GestureRecordWindow`（自有钩子，
+`GesturesView.xaml.cs:2518`、`:2627` 与 `RenderTools.cs:600` 三处 `new`）。
+
+### 用户能看到什么变化
+
+**没有。** 唯一可观测的差别是自检少了一条断言（见下）——而且那条断言守的正是这段死代码。
+
+- `CornerLeaveVerdict` 去掉恒为 false 的 `recording` 形参；`GestureService.cs` 的边角判定与
+  `OnButton` 里那两句 `IsRecording` 闸门一并删除（闸门后面的逻辑本来就只按"恒 false"走）。
+- `Finish` 里 `if (execute) { … }` 这层壳拆掉（上面已经 `if (!execute) return;`，走到那里
+  execute 恒为 true），仅整体左移一级；`git diff -w` 里这一段只有删行，没有任何语句变化。
+
+### 唯一的断言减少是故意的
+
+自检 `10674 → 10673`（干净环境口径）：少的是
+`离开即结算：正在录制新手势 → 不结算` —— `CornerLeaveVerdict` 不再有 `recording` 形参，
+这条用例的输入前提已经不存在。按断言名字集合比对：**lost 恰好 1 条（就是它）/ added 0**。
+
+### ⚠ 诚实边界
+
+- `GestureRecordWindow` 那条**真实**录制路径本次**未改动、也未实机验证**；只做了静态确认
+  （上面三处 `new`，与 `GestureService` 无调用关系）。
+- 现场确认办法：打开设置 → 手势 → 「按住画一个」录一条新手势，名称能正常回填 = 这条路没被牵连。
+- 自检的两个"抓点"用例（WheelResize 吸边 / 按住拖拽）在本机有已知的**环境浮动**：抓点被
+  一个不可见的外来窗口（`Afx:…` 类）占用时整组跳过或误报，与被测逻辑无关。本轮多次连跑里
+  既有 `0 失败` 的干净轮，也有 `2 / 11 / 12 失败` 的受阻轮；按名字集合比对时已把这一族排除。
+
+### 验收
+
+- 正常 Release `-t:Rebuild`：`0 警告 0 错误`；`-p:IncludeDiagnostics=false -t:Rebuild`：`0 警告 0 错误`
+  （删字段没有引出 `CS0169` / `CS0414`）。
+- 自检：干净轮 `10673 通过 / 0 失败 / 1 跳过`；版本号 bump 到 v1.9.42 后重跑，lost / added 均为 0。
+
 ## v1.9.41 — 「建索引于 …」不再每次重启都说成"今天"（2026-12-15）
 
 > 两件小事，都是同一类病：**盘上明明有真值，程序偏要自己编一个**。
