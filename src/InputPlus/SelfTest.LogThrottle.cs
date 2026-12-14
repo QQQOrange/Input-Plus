@@ -237,6 +237,33 @@ public static partial class SelfTest
         CheckEqual("重放留底：超大 incoming 不能靠加法回绕绕过判据",
             QbarIndex.ReplayBudgetExceeded(1, int.MaxValue), true);
 
+        /* ── ⑧b 超预算的**原因**必须分清（v1.9.46）────────────────────────
+         *
+         * 判据有两个口径：攒满了（retained 大、incoming 小）和一批就超（retained=0、
+         * incoming 比整个预算还大）。改造前三处日志共用一句"重放缓冲已满（retained/Max）"，
+         * 于是整棵子树重扫时会打出 `重放缓冲已满（0/24,000 条）` —— 缓冲是空的，
+         * 文案说它满了。2026-12-11~14 的 app.log 里 191 条这种记录，多数 retained=0。
+         *
+         * 两条钉子：两种情形的文案必须不同（否则等于没改），且都要带上真实数字
+         * （读日志的人得能直接判断"是攒满了"还是"这批太大"）。
+         */
+        string reasonBatchTooBig = QbarIndex.ReplayBudgetReason(0, replayMax + 1);
+        string reasonAccumulated = QbarIndex.ReplayBudgetReason(replayMax - 1, 2);
+        Check("重放预算原因：一批就超与攒满了的文案必须不同（同一个缓冲状态不许有两种解释）",
+            !reasonBatchTooBig.Equals(reasonAccumulated, StringComparison.Ordinal));
+        Check("重放预算原因：一批就超必须说清是本批太大，而不是「缓冲已满」",
+            reasonBatchTooBig.Contains("本批") && !reasonBatchTooBig.Contains("缓冲已满"));
+        Check("重放预算原因：攒满了必须说清留底已有多少、加多少会超",
+            reasonAccumulated.Contains("留底已有")
+            && reasonAccumulated.Contains((replayMax - 1).ToString("N0"))
+            && reasonAccumulated.Contains(replayMax.ToString("N0")));
+        /* 边界：恰好等于预算仍走"攒满"那条口径（判据是 `incoming > Max`，不是 `>=`）。
+         * 注意不能拿"含不含本批"来判 —— 两条文案都带"本批 N 条"，得按句式判。 */
+        CheckEqual("重放预算原因：恰好等于预算不算「一批就超」（走攒满那条口径）",
+            QbarIndex.ReplayBudgetReason(0, replayMax).StartsWith("留底已有", StringComparison.Ordinal), true);
+        CheckEqual("重放预算原因：超一条就改口成「本批本身就超」",
+            QbarIndex.ReplayBudgetReason(0, replayMax + 1).StartsWith("本批", StringComparison.Ordinal), true);
+
         /* ── ⑨ 重放起点（**1.9.3 已废除**）──────────────────────────────
          *
          * 这里原来钉着 `ReplayTailStart` 的四个边界（"从第几条开始重放"）。

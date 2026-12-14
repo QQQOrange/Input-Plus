@@ -320,6 +320,45 @@ public static partial class SelfTest
     }
 
     /// <summary>
+    /// v1.9.46：钩子线程退出**不许一律记成故障**。
+    ///
+    /// 现场：v1.9.45 的 app.log 里有 5 条
+    /// `[ERROR] 钩子线程退出（_running=False）：从此不再收到任何按键`，
+    /// 时间分别对得上 12-13 21:03、12-14 09:21 / 12:01 / 14:09 / 19:20 ——
+    /// 全是"部署后重启"那一刻，程序是正常退出的。
+    ///
+    /// 根因：`PumpMessages` 的退出条件有三个（意愿归零 / 代次被换掉 / GetMessage 报错），
+    /// 线程收尾那段却不看是哪一个，一律 `CoreLog.Error`。日志里最刺眼的那条是假的时候，
+    /// 真出事（钩子泵真的死了）就没人再信它。
+    ///
+    /// 这一格钉的是"三种情形判据互不串味"，接线程体那段 switch 见
+    /// <see cref="ManagedThreadBackend.KeyboardThreadBody"/>。
+    /// </summary>
+    private static void TestHookExitClassification()
+    {
+        CheckEqual("钩子退出：意愿归零（Stop/Uninstall）算正常退出",
+            HookBackendBase.ClassifyHookExit(running: false, genCurrent: true), HookExitKind.Requested);
+        CheckEqual("钩子退出：意愿已归零但代次也被换掉 —— 仍算正常退出（Stop 与重装撞在一起时就是这格）",
+            HookBackendBase.ClassifyHookExit(running: false, genCurrent: false), HookExitKind.Requested);
+        CheckEqual("钩子退出：意愿还在、但这一代已被接替 —— 旧线程让位，不是故障",
+            HookBackendBase.ClassifyHookExit(running: true, genCurrent: false), HookExitKind.Superseded);
+        CheckEqual("钩子退出：意愿还在、代次也还是自己 —— 这才是真的泵死了",
+            HookBackendBase.ClassifyHookExit(running: true, genCurrent: true), HookExitKind.Crashed);
+
+        /* 只有 Crashed 那一格才配 Error 级（线程体里就是这么接的）。
+         * 这条钉子防的是"以后有人把判据简化成 if (running) again"。 */
+        int errorWorthy = 0;
+        foreach (bool running in new[] { true, false })
+        {
+            foreach (bool current in new[] { true, false })
+            {
+                if (HookBackendBase.ClassifyHookExit(running, current) == HookExitKind.Crashed) errorWorthy++;
+            }
+        }
+        CheckEqual("钩子退出：四种组合里只有一格该记 ERROR（多一格就是又一次假故障）", errorWorthy, 1);
+    }
+
+    /// <summary>
     /// 物理修饰键位图：原生与托管两条拓扑**共用同一套位**（bit0=LCTRL … bit7=RWIN）。
     ///
     /// 为什么必须钉死：原生模式下 `IsPhysicalModifierDown` 读的是 iphook 的 `PHYS_MODS`

@@ -570,6 +570,31 @@ internal static partial class QbarIndex
         => incoming > 0 && retained > PendingDocsMax - incoming;
 
     /// <summary>
+    /// 超预算的**原因**，给日志用（纯函数，自检钉住两种情形）。QA 2026-12-14.
+    ///
+    /// ## 为什么需要它：`已满（0/24,000 条）` 是自相矛盾的
+    ///
+    /// 判据有两个完全不同的触发口径，改造前共用一句"重放缓冲已满（retained/Max）"：
+    ///   · **攒满了**：留底已经接近上限，再来一小批就超 —— retained 大，incoming 小；
+    ///   · **一批就超**：留底是空的，但这一批自己就比整个预算还大（整棵子树重扫，
+    ///     实测 39,286 条 > 24,000）—— retained 是 0。
+    ///
+    /// 后者照原样打出来就是 `重放缓冲已满（0/24,000 条）`：缓冲明明是空的，
+    /// 日志却说它满了，读的人只会怀疑是打印错了。2026-12-11~14 共 191 条这种记录，
+    /// 其中相当一部分 `retained=0`。两种原因对应的处置也不同（一个是"等下一次提交腾空"，
+    /// 一个是"这批本来就不该指望留底、该减小批次"），文案必须先分清。
+    /// </summary>
+    internal static string ReplayBudgetReason(int retained, int incoming)
+    {
+        if (incoming > PendingDocsMax)
+        {
+            return $"本批 {incoming:N0} 条本身就超出重放预算 {PendingDocsMax:N0} 条"
+                   + $"（当前留底 {retained:N0} 条）";
+        }
+        return $"留底已有 {retained:N0} 条，再加本批 {incoming:N0} 条会超出预算 {PendingDocsMax:N0} 条";
+    }
+
+    /// <summary>
     /// 重放**短收的缺口**（纯函数，自检钉住七个边界）。QA 2026-12-12 第三轮.
     ///
     /// ## 为什么需要它：`AddDocsBinary` 返回的是"接收条数"，不是"成功与否"

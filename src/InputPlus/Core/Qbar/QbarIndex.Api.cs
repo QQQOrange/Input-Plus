@@ -246,10 +246,10 @@ internal static partial class QbarIndex
         foreach (PendingWrite op in _pendingOps) retained += op.Count;
         if (ReplayBudgetExceeded(retained, 1))
         {
-            NoteWriteFault($"索引重放缓冲已满（{retained:N0}/{PendingDocsMax:N0}）："
+            NoteWriteFault($"重放未留底：{ReplayBudgetReason(retained, 1)}；"
                            + $"前缀删除「{prefix}」没留底，重开重放时这条清理会丢（旧子树可能还在索引里）");
-            CoreLog.WarnOnce("索引重放缓冲已满",
-                $"重放缓冲已满（{retained:N0}/{PendingDocsMax:N0} 条），前缀删除不再留底："
+            CoreLog.WarnOnce("重放未留底",
+                $"重放未留底：{ReplayBudgetReason(retained, 1)}；前缀删除不再留底："
                 + "若这一批走上重开重放，旧子树可能留在索引里，等下一次校准 / 重扫清理");
             return;
         }

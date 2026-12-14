@@ -434,12 +434,12 @@ internal static partial class QbarIndex
              * delete 不并进这本账：删除没落盘的后果是"盘上留着一条旧条目"，不是少一条文档。 */
             int unstaged = adds?.Count ?? 0;
             if (unstaged > 0) Interlocked.Add(ref _provisionalAdds, unstaged);
-            NoteWriteFault($"索引重放缓冲已满（{retained:N0}/{PendingDocsMax:N0}）："
+            NoteWriteFault($"重放未留底：{ReplayBudgetReason(retained, incoming)}；"
                            + $"这一批 {unstaged:N0} 条没留底，能否落盘看下一次提交"
                            + (deletes != null && deletes.Count > 0
                                ? $"，另有 {deletes.Count:N0} 条删除同样没留底" : ""));
-            CoreLog.WarnOnce("索引重放缓冲已满",
-                $"重放缓冲已满（{retained:N0}/{PendingDocsMax:N0} 条），新批次不再留底："
+            CoreLog.WarnOnce("重放未留底",
+                $"重放未留底：{ReplayBudgetReason(retained, incoming)}；"
                 + $"{unstaged:N0} 条 add 先挂起，等下一次提交确认是否真的落盘");
             return;
         }

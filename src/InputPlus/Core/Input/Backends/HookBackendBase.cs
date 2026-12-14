@@ -190,4 +190,37 @@ internal abstract class HookBackendBase : IHookBackend
             HookBackendInterop.DispatchMessage(ref msg);
         }
     }
+
+    /// <summary>
+    /// 消息泵停下来之后，这次退出**是谁要求的**。
+    ///
+    /// 为什么把判据单独抽出来：`PumpMessages` 只有三个退出条件
+    /// （意愿归零 / 代次被换掉 / GetMessage 报错），而线程收尾那段改造前把三种
+    /// 一律记成 `[ERROR] … 从此不再收到任何按键` —— 于是**每次正常退出程序**
+    /// 都在日志里留一条"键盘再也不工作了"的假故障（2026-12-13/14 实测 5 条，
+    /// 全部对得上部署重启的时间点）。日志里最刺眼的那条如果是假的，真出事时就没人看它。
+    ///
+    /// 抽成纯函数是为了能被自检钉住：线程体里那段 if 分支没法在自检里跑起来
+    /// （要真起一条窗口线程），判据本身却可以逐格验。
+    /// </summary>
+    /// <param name="running">线程收尾那一刻的意愿标志：false = `Stop`/`Uninstall` 要求的。</param>
+    /// <param name="genCurrent">这一代是否还是当前代：false = 新一代已接替。</param>
+    internal static HookExitKind ClassifyHookExit(bool running, bool genCurrent)
+    {
+        if (!running) return HookExitKind.Requested;
+        return genCurrent ? HookExitKind.Crashed : HookExitKind.Superseded;
+    }
+}
+
+/// <summary>钩子线程退出原因（见 <see cref="HookBackendBase.ClassifyHookExit"/>）。</summary>
+internal enum HookExitKind
+{
+    /// <summary>`Stop`/`Uninstall` 主动退出：正常，不是故障。</summary>
+    Requested,
+
+    /// <summary>新一代已经接上，旧线程让位：键盘不断，也不是故障。</summary>
+    Superseded,
+
+    /// <summary>没人要求、代次也没换 —— 泵真死了，从此收不到按键。</summary>
+    Crashed,
 }

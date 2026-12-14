@@ -113,7 +113,27 @@ internal sealed class ManagedThreadBackend : HookBackendBase
 
         PumpMessages(myGen);
 
-        CoreLog.Error($"钩子线程退出（_running={Running} 代次={myGen}/{Gen.Current}）：从此不再收到任何按键");
+        /* ★ 三种"泵停下来"必须分开记，不能一律记成故障。
+         *
+         * 改造前这里无条件记一条 `[ERROR] 钩子线程退出（_running=False）：从此不再收到任何按键`，
+         * 于是**每次正常退出程序**都会在日志里留下一条"键盘再也不工作了"的假故障
+         * （2026-12-13/14 实测：21:03、09:21、12:01、14:09、19:20 五条，全部对得上
+         * 部署后重启的时间点）。日志里最刺眼的那条如果是假的，真出事时就没人看它了。
+         * 判据见 <see cref="HookBackendBase.ClassifyHookExit"/>（纯函数，自检钉住）。 */
+        switch (ClassifyHookExit(Running, Gen.IsCurrent(myGen)))
+        {
+            case HookExitKind.Requested:
+                CoreLog.Info($"钩子线程按要求退出（代次={myGen}/{Gen.Current}）："
+                             + "这是 Stop/Uninstall 的结果，键盘随后由新一代接管或随程序一起停");
+                break;
+            case HookExitKind.Superseded:
+                CoreLog.Info($"[钩子] 旧线程（代次 {myGen}/{Gen.Current}）让位退出：新一代已在跑，键盘不受影响");
+                break;
+            default:
+                CoreLog.Error($"钩子线程意外退出（_running={Running} 代次={myGen}/{Gen.Current}）："
+                              + "从此不再收到任何按键，看门狗应重装");
+                break;
+        }
 
         /* ★ 只清**自己这一代**的生命周期。
          *

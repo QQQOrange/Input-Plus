@@ -1154,6 +1154,9 @@ public static partial class SelfTest
         /* 旧钩子线程退出不许改新一代的生命周期（Stop 的 Join 超时后两条线程共存：
            以前旧线程无条件写 `_running=false; _threadId=0`，把新一代直接打死）。 */
         T(nameof(TestHookRunGeneration), TestHookRunGeneration);
+        /* 钩子线程退出不许一律记成故障（v1.9.46：正常退出程序也会留一条
+           「ERROR … 从此不再收到任何按键」，5 条全对得上部署重启的时间点）。 */
+        T(nameof(TestHookExitClassification), TestHookExitClassification);
         /* 物理修饰键位图：原生 PHYS_MODS 与托管 `_physMods` **必须**同一套位布局
            （分叉那天"Ctrl+滚轮放行"会在两条拓扑上给出不同答案）。 */
         T(nameof(TestPhysicalModifierBits), TestPhysicalModifierBits);
