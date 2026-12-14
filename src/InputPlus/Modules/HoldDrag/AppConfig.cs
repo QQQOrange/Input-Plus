@@ -94,6 +94,29 @@ internal sealed class AppConfig
 	/// <summary>[General] SnapThreshold=20：吸附阈值（像素，不乘 DPI）。</summary>
 	public int SnapThreshold { get; set; } = AltDragCore.DefaultSnapThreshold;
 
+	/// <summary>
+	/// [Advanced] SnapGap（altsnap.c:24 / :81，出厂 0，范围 -128..127）。
+	///
+	/// <para>**和 <see cref="SnapThreshold"/> 不是一回事**：那个是「多近算贴上」的判定半径
+	/// （出厂 20），这个是「贴上之后退多少」的结果偏移（出厂 0，等于不启用）。
+	/// 两个都是几十像素量级的数，混起来会调半天没反应。</para>
+	///
+	/// <para>**正数 = 往里留缝**（窗口离屏幕边正好 SnapGap 像素），**负数 = 往外溢出**
+	/// |SnapGap| 像素。上游是把窗口的测量矩形 `InflateRect(rect, SnapGap, SnapGap)`
+	/// 撑大再参与吸附（unfuck.h:1184-1195），所以符号效果等价于「把窗口矩形撑大 / 缩小」。</para>
+	///
+	/// <para>**只对移动吸附 / 缩放吸附生效，不对 Aero 半屏和贴边最大化生效** ——
+	/// 上游 <c>AeroMoveSnap</c>（hooks.c:1652-1760）全程直接用工作区矩形，一次都没走
+	/// <c>GetWindowRectL</c>。照它：半屏就是要严丝合缝，否则用户看到的是「半屏没对齐」。</para>
+	/// </summary>
+	public int SnapGap { get; set; }
+
+	/// <summary>altsnap.c:81 的 CLAMP 下界（上游字段是 <c>char</c>，这是它的物理下界）。</summary>
+	internal const int SnapGapMin = -128;
+
+	/// <summary>altsnap.c:81 的 CLAMP 上界（同上，<c>char</c> 的物理上界）。</summary>
+	internal const int SnapGapMax = 127;
+
 	/// <summary>[General] AutoRemaximize=0/1/2：拖到另一块屏时重新最大化；2 表示一秒后还原。</summary>
 	public int AutoRemaximize { get; set; } = 1;
 
@@ -511,6 +534,8 @@ internal sealed class AppConfig
 		ActionX2 = Actions.Normalize(ActionX2);
 		AutoSnap = Math.Clamp(AutoSnap, 0, 3);
 		SnapThreshold = Math.Clamp(SnapThreshold, 0, 200);
+		// altsnap.c:81 的 CLAMP(-128, …, 127)：上游字段是 char，这两个数是它的物理边界。
+		SnapGap = Math.Clamp(SnapGap, SnapGapMin, SnapGapMax);
 		AutoRemaximize = Math.Clamp(AutoRemaximize, 0, 2);
 		// 一次性迁移，必须排在夹取之前：老配置里 MoveRate/ResizeRate 的出厂值是 1，
 		// 换成 AltDrag 的 2/5；用户自己调成别的数的保持不动。

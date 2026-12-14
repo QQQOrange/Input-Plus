@@ -1511,7 +1511,16 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 			}
 			if (_snap > 0 && num > 0)
 			{
+				/* SnapGap（altsnap.c:32）：把目标矩形先撑成"虚拟矩形"再交给吸附，算完缩回来。
+				 *
+				 * SnapEngine 命中时直接把 posx 设成绝对坐标（SnapEngine.cs 的 `posx = stickx`），
+				 * 而且不告诉我们是哪条边赢的 —— 事后按边补缝隙没法做。撑开-缩回这个顺序
+				 * 不需要知道赢家是哪条边，左吸右吸上下吸一次全覆盖。
+				 * gap == 0（出厂值）时两个函数都是空操作，逐像素和加这个功能之前一致。 */
+				int gap = cfg.SnapGap;
+				SnapGap.Expand(gap, ref posx, ref posy, ref wndwidth, ref wndheight);
 				SnapEngine.Move(_snap, num, _hwnd, ref posx, ref posy, wndwidth, wndheight);
+				SnapGap.Shrink(gap, ref posx, ref posy, ref wndwidth, ref wndheight);
 			}
 		}
 		else
@@ -1531,7 +1540,12 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 			AltDragCore.ResizeGeometry(altState, pt, wnd, ref posx, ref posy, ref wndwidth, ref wndheight);
 			if (_snap > 0 && num > 0)
 			{
+				// SnapGap 同上：吸附前撑开、吸附后缩回。缩放侧只改"正在拖的那条边"，
+				// 但撑开-缩回是整体变换，哪条边赢都不影响它的正确性。
+				int gap = cfg.SnapGap;
+				SnapGap.Expand(gap, ref posx, ref posy, ref wndwidth, ref wndheight);
 				SnapEngine.Resize(_snap, num, _hwnd, altState.EdgeX, altState.EdgeY, ref posx, ref posy, ref wndwidth, ref wndheight);
+				SnapGap.Shrink(gap, ref posx, ref posy, ref wndwidth, ref wndheight);
 			}
 			/* 探针：这一帧几何的输入与输出。只在 HOLDRAG_PROBE=1 时才拼字符串 ——
 			 * 钩子回调里每帧拼一串不便宜的字符串，不能白拼。 */
@@ -2009,7 +2023,7 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 	{
 		if (action == CodeMove)
 		{
-			return cfg.DragThreshold >= 2 || (cfg.DragThreshold == 1 && IsAnySnapped(hwnd));
+			return cfg.DragThreshold >= 2 || (cfg.DragThreshold == 1 && IsAnySnapped(cfg, hwnd));
 		}
 		if (action == CodeResize)
 		{
@@ -2019,7 +2033,11 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 	}
 
 	/// <summary>hooks.c:1462 的 IsAnySnapped：最大化，或者已经贴着某条工作区边（Aero 半屏 / 贴边）。</summary>
-	private static bool IsAnySnapped(nint hwnd)
+	/// <param name="cfg">
+	/// 只为取 <see cref="AppConfig.SnapGap"/> —— 见下面 <c>tol</c> 那条注释。
+	/// 不传这个参数的话，开了 SnapGap 之后"已吸附"会判不出来。
+	/// </param>
+	private static bool IsAnySnapped(AppConfig cfg, nint hwnd)
 	{
 		if (hwnd == IntPtr.Zero)
 		{
@@ -2040,14 +2058,29 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 		}
 		// 原版用 GetWindowPlacement 的 rcNormalPosition 比显示器的 rcMonitor/rcWork；这里直接拿窗口矩形比工作区，
 		// 判据一样：有一条边贴着、另一条轴覆盖了大半屏，就是「已经吸附」的窗口。
-		bool touchL = Math.Abs(wnd.Left - rcWork.Left) <= 2;
-		bool touchR = Math.Abs(wnd.Right - rcWork.Right) <= 2;
-		bool touchT = Math.Abs(wnd.Top - rcWork.Top) <= 2;
-		bool touchB = Math.Abs(wnd.Bottom - rcWork.Bottom) <= 2;
+		//
+		// 容差原来是写死的 2px，加了 SnapGap 之后它就是错的：吸上之后窗口离边正好 |SnapGap| 像素，
+		// SnapGap=20 时「贴着边」判不出来 → DragThreshold==1 的窗口不再走 DRAG_WAIT →
+		// 用户感觉到的是"吸过的窗口反而没有起手死区"。2px 那一档是窗口边框/DWM 不可见边框的
+		// 正常误差，和 gap 是两个来源，所以相加而不是取大。
+		int tol = SnapGap.TouchTolerance(cfg.SnapGap);
+		bool touchL = Math.Abs(wnd.Left - rcWork.Left) <= tol;
+		bool touchR = Math.Abs(wnd.Right - rcWork.Right) <= tol;
+		bool touchT = Math.Abs(wnd.Top - rcWork.Top) <= tol;
+		bool touchB = Math.Abs(wnd.Bottom - rcWork.Bottom) <= tol;
 		bool tallEnough = wnd.Height * 2 >= rcWork.Height;
 		bool wideEnough = wnd.Width * 2 >= rcWork.Width;
 		return (touchL && tallEnough) || (touchR && tallEnough) || (touchT && wideEnough) || (touchB && wideEnough);
 	}
+
+	/// <summary>
+	/// <see cref="ShouldDragWait"/> 的自检入口。
+	///
+	/// 为什么必须开个口子而不是直接测 <see cref="IsAnySnapped"/>：SnapGap 那一条要验的是
+	/// "容差跟着 gap 走"这件事在**真实判断链**上成立（DragThreshold==1 时会不会走 DRAG_WAIT），
+	/// 拆开验就只能验到中间那一步，而这次的坑恰恰在"两步之间少了一步"。
+	/// </summary>
+	internal bool ShouldDragWaitForTest(AppConfig cfg, int action, nint hwnd) => ShouldDragWait(cfg, action, hwnd);
 
 	private void ResetDragState()
 	{

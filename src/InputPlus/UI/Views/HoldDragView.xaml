@@ -291,6 +291,27 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{loc:T '吸附留缝'}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{loc:T '吸附成功之后离边缘留多少像素（AltSnap 的 SnapGap）。正数往里留缝、负数溢出屏幕、0 就是紧贴。只管贴屏幕边和贴窗口，不管 Aero 半屏/最大化。'}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBox x:Name="SnapGapBox" Style="{StaticResource TextBox.Base}" Width="70"
+                                     MinHeight="30" Padding="8,2" VerticalContentAlignment="Center"
+                                     TextChanged="OnNumberChanged" Tag="SnapGap" />
+                            <TextBlock Text="{loc:T '像素'}" Style="{StaticResource Text.Tertiary}" Margin="6,0,0,0"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
                             <TextBlock Text="{loc:T 'Aero 贴边'}" Style="{StaticResource Text.Body}" />
                             <TextBlock Text="{loc:T '拖到屏幕顶边最大化、拖到左右边或顶角各占半屏/四分之一屏。'}"
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />

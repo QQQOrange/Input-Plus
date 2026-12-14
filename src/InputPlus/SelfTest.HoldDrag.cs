@@ -139,6 +139,7 @@ public static partial class SelfTest
             AltDragCore.WmszFlag(DragEdge.Center, DragEdgeY.Center), Native.WMSZ_BOTTOMRIGHT);
 
         TestHoldDragConfig();
+        TestHoldDragSnapGap();
         TestResizeEdges();
         TestHoldDragRules();
         TestHoldDragLive();
@@ -230,6 +231,173 @@ public static partial class SelfTest
             typeof(AltDragSink).GetMethod("StartMoveTimer", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic) != null);
         Check("按住拖拽：单键捕获窗在（Enter 也能选）",
             typeof(UI.Windows.TriggerKeyWindow).GetMethod("OnPreviewKeyDown", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly) != null);
+    }
+
+    // ---------------- SnapGap：吸附后留缝（altsnap.c:24 / :81） ----------------
+
+    /// <summary>
+    /// SnapGap 的三层判据：纯函数（外扩/内缩互逆）、出厂值零行为变化、以及
+    /// 「已吸附」容忍度跟着 gap 走这条接线判据。
+    ///
+    /// 第三层单独存在的理由：前两层都绿、第三层漏掉的话，表现是「能留缝了，但吸过的窗口
+    /// 起手没有死区」—— 一半好一半坏，靠手感验收基本发现不了，只有断言能钉住。
+    /// </summary>
+    private static void TestHoldDragSnapGap()
+    {
+        // ---- 1. 外扩 / 内缩：五条边界 ----
+        int x = 100, y = 100, w = 800, h = 600;
+        SnapGap.Expand(0, ref x, ref y, ref w, ref h);
+        Check("SnapGap：gap=0 原样返回（出厂值必须零行为变化）",
+            x == 100 && y == 100 && w == 800 && h == 600, $"{x},{y} {w}x{h}");
+
+        SnapGap.Expand(10, ref x, ref y, ref w, ref h);
+        Check("SnapGap：gap=10 四边各外扩 10",
+            x == 90 && y == 90 && w == 820 && h == 620, $"{x},{y} {w}x{h}");
+
+        // 核心：外扩再内缩必须回到原值 —— 这套做法（撑开→吸附→缩回）的全部正确性在这里。
+        SnapGap.Shrink(10, ref x, ref y, ref w, ref h);
+        Check("SnapGap：gap=10 外扩再内缩回到原值（严格互逆）",
+            x == 100 && y == 100 && w == 800 && h == 600, $"{x},{y} {w}x{h}");
+
+        x = 100; y = 100; w = 800; h = 600;
+        SnapGap.Expand(-128, ref x, ref y, ref w, ref h);
+        Check("SnapGap：gap=-128（下边界）四边内缩 128",
+            x == 228 && y == 228 && w == 544 && h == 344, $"{x},{y} {w}x{h}");
+
+        x = 100; y = 100; w = 800; h = 600;
+        SnapGap.Expand(127, ref x, ref y, ref w, ref h);
+        Check("SnapGap：gap=127（上边界）允许算出负坐标",
+            x == -27 && y == -27 && w == 1054 && h == 854, $"{x},{y} {w}x{h}");
+
+        // ---- 2. 等价性：撑开→吸附→缩回 必须等于「吸完按边补 gap」----
+        // 左吸：SnapEngine 命中后会把 posx 设成显示器左边（绝对坐标），这里直接模拟那一步。
+        int gx = 100, gy = 100, gw = 800, gh = 600;
+        const int MonLeft = 0;
+        const int MonRight = 1920;
+        SnapGap.Expand(20, ref gx, ref gy, ref gw, ref gh);
+        gx = MonLeft;                       // ← SnapEngine.Move 命中左边时做的事
+        SnapGap.Shrink(20, ref gx, ref gy, ref gw, ref gh);
+        Check("SnapGap：gap=20 贴左边 → 左边缘落在 20（离屏幕边 20px）",
+            gx == 20 && gw == 800, $"x={gx} w={gw}");
+
+        gx = 100; gw = 800;
+        SnapGap.Expand(20, ref gx, ref gy, ref gw, ref gh);
+        gx = MonRight - gw;                 // ← 命中右边时做的事（显示右边减宽）
+        SnapGap.Shrink(20, ref gx, ref gy, ref gw, ref gh);
+        Check("SnapGap：gap=20 贴右边 → 右边缘落在 1900（离屏幕边 20px）",
+            gx == 1100 && gx + gw == 1900, $"x={gx} right={gx + gw}");
+
+        gx = 100; gw = 800;
+        SnapGap.Expand(-20, ref gx, ref gy, ref gw, ref gh);
+        gx = MonLeft;
+        SnapGap.Shrink(-20, ref gx, ref gy, ref gw, ref gh);
+        Check("SnapGap：gap=-20 贴左边 → 左边缘落在 -20（溢出屏幕）",
+            gx == -20 && gw == 800, $"x={gx} w={gw}");
+
+        gx = 100; gw = 800;
+        SnapGap.Expand(-20, ref gx, ref gy, ref gw, ref gh);
+        gx = MonRight - gw;
+        SnapGap.Shrink(-20, ref gx, ref gy, ref gw, ref gh);
+        Check("SnapGap：gap=-20 贴右边 → 右边缘落在 1940（溢出屏幕）",
+            gx == 1140 && gx + gw == 1940, $"x={gx} right={gx + gw}");
+
+        // ---- 3. 出厂值零行为变化：走真 SnapEngine，加不加 gap=0 的包装必须逐像素相同 ----
+        // snap=1 只用显示器矩形 + 任务栏，两份调用的快照键（snap, dragged）一致，
+        // 读到的是同一份缓存快照，所以这个比较是确定的、不依赖枚举顺序。
+        int r1x = 3, r1y = 120;
+        SnapEngine.Move(1, 20, IntPtr.Zero, ref r1x, ref r1y, 800, 600);
+        int r2x = 3, r2y = 120, r2w = 800, r2h = 600;
+        const int Gap0 = 0;
+        SnapGap.Expand(Gap0, ref r2x, ref r2y, ref r2w, ref r2h);
+        SnapEngine.Move(1, 20, IntPtr.Zero, ref r2x, ref r2y, 800, 600);
+        SnapGap.Shrink(Gap0, ref r2x, ref r2y, ref r2w, ref r2h);
+        Check("SnapGap：gap=0 走真 SnapEngine 与不包 SnapGap 逐像素一致",
+            r1x == r2x && r1y == r2y && r2w == 800 && r2h == 600,
+            $"直接={r1x},{r1y} 包装={r2x},{r2y} {r2w}x{r2h}");
+
+        // ---- 4. 配置：出厂值 / 往返 / 上下界钳制 ----
+        var cfg = AppConfig.Parse("");
+        Check("SnapGap：出厂值是 0（altsnap.c:81）", cfg.SnapGap == 0, cfg.SnapGap.ToString());
+        cfg.SnapGap = 17;
+        Check("SnapGap：往返保住数值（含正负号）", AppConfig.Parse(cfg.Serialize()).SnapGap == 17,
+            AppConfig.Parse(cfg.Serialize()).SnapGap.ToString());
+        cfg.SnapGap = -40;
+        Check("SnapGap：往返保住负值", AppConfig.Parse(cfg.Serialize()).SnapGap == -40);
+        Check("SnapGap：200 钳到 127（char 上界）", AppConfig.Parse("{\"SnapGap\":200}").SnapGap == 127);
+        Check("SnapGap：-300 钳到 -128（char 下界）", AppConfig.Parse("{\"SnapGap\":-300}").SnapGap == -128);
+        Check("SnapGap：127 原样保留（边界不越界）", AppConfig.Parse("{\"SnapGap\":127}").SnapGap == 127);
+        Check("SnapGap：-128 原样保留（边界不越界）", AppConfig.Parse("{\"SnapGap\":-128}").SnapGap == -128);
+
+        // ---- 5. 接线：已吸附容忍度必须跟着 gap 走 ----
+        Check("SnapGap：容忍度 = 2 + |gap|", SnapGap.TouchTolerance(0) == 2 && SnapGap.TouchTolerance(10) == 12,
+            $"{SnapGap.TouchTolerance(0)}/{SnapGap.TouchTolerance(10)}");
+        Check("SnapGap：容忍度对负 gap 取绝对值", SnapGap.TouchTolerance(-30) == 32,
+            SnapGap.TouchTolerance(-30).ToString());
+
+        TestSnapGapAlreadySnapped();
+    }
+
+    /// <summary>
+    /// 「已吸附」判定必须认识 SnapGap：窗口离工作区左边正好 10px、SnapGap=10 时，
+    /// DragThreshold==1 的窗口仍然要走 DRAG_WAIT。改之前这一步是 false。
+    /// </summary>
+    private static void TestSnapGapAlreadySnapped()
+    {
+        using var screenGate = ScreenGate.Take();
+        Native.RECT work = Native.GetMonitorInfoAt(new Native.POINT(0, 0)).rcWork;
+        if (work.Width < 200 || work.Height < 200)
+        {
+            Check("SnapGap：工作区太小，跳过已吸附判定", true, work.ToString());
+            return;
+        }
+
+        // 造一个「离工作区左边正好 10px、高度占满大半屏但上下不贴边」的窗口。
+        //
+        // 上下各让开 20px 是必须的：IsAnySnapped 只要有一条边贴着、另一轴够长就算「已吸附」，
+        // 让窗口贴住顶边的话，tol=2 时靠 touchT 也会返回 true，这条用例就永远测不到左边那一条
+        //（第一版就是这么红的）。这里要的是「左 10px、右 10px、上下 20px，四条边都不在 2px 内，
+        // 但都在 12px 内」——这样 gap=0 必 false、gap=10 必 true，判据才只落在容差上。
+        int x = work.Left + 10;
+        int y = work.Top + 20;
+        int w = work.Width - 20;
+        int h = work.Height - 40;
+
+        // 建在自检线程上、也在自检线程上 SetWindowPos：全程没有跨线程同步消息，
+        // 所以不需要消息泵线程（TestHoldDragLive 那个泵是给跨线程 MoveWindow 用的）。
+        nint hwnd = Native.CreateWindowExW(0u, "STATIC", "inputplus-snapgap-selftest", 0x80000000u /*WS_POPUP*/,
+            x, y, w, h, IntPtr.Zero, IntPtr.Zero, Native.GetModuleHandleW(null), IntPtr.Zero);
+        if (hwnd == IntPtr.Zero)
+        {
+            Check("SnapGap：已吸附判定用的窗口建不出来（跳过）", true, "CreateWindowEx 返回 0");
+            return;
+        }
+
+        using var sink = new AltDragSink(() => null);
+        try
+        {
+            Native.SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, 0x0014u /*NOZORDER|NOACTIVATE*/);
+            Native.RECT got;
+            if (!Native.GetWindowRect(hwnd, out got))
+            {
+                Check("SnapGap：已吸附判定拿不到窗口矩形（跳过）", true, "GetWindowRect 失败");
+                return;
+            }
+
+            var cfg = AppConfig.Parse("");
+            cfg.DragThreshold = 1;
+            cfg.SnapGap = 0;
+            bool wait0 = sink.ShouldDragWaitForTest(cfg, Actions.ToCode(Actions.Move), hwnd);
+            cfg.SnapGap = 10;
+            bool wait10 = sink.ShouldDragWaitForTest(cfg, Actions.ToCode(Actions.Move), hwnd);
+
+            Check("SnapGap：离边 10px、gap=0 时不算已吸附（不起手死区）", !wait0);
+            Check("SnapGap：离边 10px、gap=10 时算已吸附（起手有死区）→ 容差跟着 gap 走", wait10,
+                $"rect={got} work={work}");
+        }
+        finally
+        {
+            Native.DestroyWindow(hwnd);
+        }
     }
 
     // ---------------- 九宫格选边：四角必须两轴同时生效 ----------------

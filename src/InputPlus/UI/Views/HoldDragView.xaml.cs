@@ -133,6 +133,7 @@ internal partial class HoldDragView : UserControl
             Select(X2Box, cfg.ActionX2);
             Select(AutoSnapBox, Num(cfg.AutoSnap));
             SnapThresholdBox.Text = Num(cfg.SnapThreshold);
+            SnapGapBox.Text = Num(cfg.SnapGap);
             AeroBox.IsChecked = cfg.AeroSnap;
             Select(AutoRemaxBox, Num(cfg.AutoRemaximize));
             AutoFocusBox.IsChecked = cfg.AutoFocus;
@@ -517,6 +518,8 @@ internal partial class HoldDragView : UserControl
         switch (box.Tag as string)
         {
             case "SnapThreshold": _cfg.SnapThreshold = Math.Clamp(n, 0, 200); break;
+            // 上游字段是 char，-128..127 是它的物理边界（altsnap.c:81 的 CLAMP）。
+            case "SnapGap": _cfg.SnapGap = Math.Clamp(n, AppConfig.SnapGapMin, AppConfig.SnapGapMax); break;
             case "TriggerHoldMs": _cfg.TriggerHoldMs = Math.Clamp(n, 0, 5000); break;
             case "MoveRate": _cfg.MoveRate = Math.Clamp(n, 1, 8); break;
             case "ResizeRate": _cfg.ResizeRate = Math.Clamp(n, 1, 8); break;
@@ -647,6 +650,7 @@ internal partial class HoldDragView : UserControl
         _cfg.ActionX2 = Actions.Nothing;
         _cfg.AutoSnap = 3;
         _cfg.SnapThreshold = 20;
+        _cfg.SnapGap = 0;
         _cfg.AeroSnap = true;
         _cfg.AutoRemaximize = 1;
         _cfg.AutoFocus = false;
