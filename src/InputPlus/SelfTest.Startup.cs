@@ -83,7 +83,7 @@ public static partial class SelfTest
         try { doc = XDocument.Parse(xml); }
         catch (Exception ex)
         {
-            Check($"任务 XML 可解析：{ex.Message}", false);
+            Check("任务 XML 可解析", false, ex.Message);
             return;
         }
         Check("任务 XML 可解析", true);

@@ -134,6 +134,9 @@ internal partial class HoldDragView : UserControl
             Select(AutoSnapBox, Num(cfg.AutoSnap));
             SnapThresholdBox.Text = Num(cfg.SnapThreshold);
             SnapGapBox.Text = Num(cfg.SnapGap);
+            // 拖动半透明：0 与 255 都是"关"（上游 hooks.c:636），所以这里按字段原值显示，
+            // 不做任何"255 → 空"之类的美化 —— 用户看到的就是配置里的数。
+            MoveTransBox.Text = Num(cfg.MoveTrans);
             AeroBox.IsChecked = cfg.AeroSnap;
             WheelResizeBox.IsChecked = cfg.WheelResize;
             ZoomFracBox.Text = Num(cfg.ZoomFrac);
@@ -524,6 +527,9 @@ internal partial class HoldDragView : UserControl
             case "SnapThreshold": _cfg.SnapThreshold = Math.Clamp(n, 0, 200); break;
             // 上游字段是 char，-128..127 是它的物理边界（altsnap.c:81 的 CLAMP）。
             case "SnapGap": _cfg.SnapGap = Math.Clamp(n, AppConfig.SnapGapMin, AppConfig.SnapGapMax); break;
+            // 拖动半透明：上游是 UCHAR（0..255），其中 0 与 255 都表示关闭（hooks.c:636），
+            // 有效区间 1..254 由 DragOpacity.Decide 判，界面上不替用户"顺手改成关闭值"。
+            case "MoveTrans": _cfg.MoveTrans = Math.Clamp(n, 0, 255); break;
             case "TriggerHoldMs": _cfg.TriggerHoldMs = Math.Clamp(n, 0, 5000); break;
             case "MoveRate": _cfg.MoveRate = Math.Clamp(n, 1, 8); break;
             case "ResizeRate": _cfg.ResizeRate = Math.Clamp(n, 1, 8); break;
@@ -658,6 +664,7 @@ internal partial class HoldDragView : UserControl
         _cfg.AutoSnap = 3;
         _cfg.SnapThreshold = 20;
         _cfg.SnapGap = 0;
+        _cfg.MoveTrans = AppConfig.DefaultMoveTrans;
         _cfg.AeroSnap = true;
         _cfg.WheelResize = true;
         _cfg.ZoomFrac = AppConfig.DefaultZoomFrac;

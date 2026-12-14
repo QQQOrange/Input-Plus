@@ -510,8 +510,16 @@ public static class WindowService
     /// <summary>这个 alpha 是不是本程序压下去的那几档之一。</summary>
     public static bool IsOurOpacityStep(byte alpha) => Array.IndexOf(OurOpacitySteps, alpha) >= 0;
 
-    /// <summary>一条"已恢复"的记录（窗口句柄、原来被压到多少、进程名、标题）。</summary>
-    public readonly record struct OpacityRestore(IntPtr Hwnd, byte From, string Proc, string Title);
+    /// <summary>
+    /// 一条"已恢复"的记录（窗口句柄、恢复前是多少、恢复到了多少、进程名、标题）。
+    ///
+    /// <c>To</c> 是后加的：本程序有**两遍**恢复 —— <see cref="RestoreAllOpacity"/> 里那趟
+    /// 认四档 alpha 的 EnumWindows（一律 255），和拖动半透明按盘上账本还原的那遍
+    /// （原本就半透明的窗口要还回它自己那一档，可能是 140）。共用一个记录类型时
+    /// 只写"From"会让报告里出现"140 → 255"这种假话，所以恢复后的真实值也带上。
+    /// 老那趟的输出文字一个字节都没变（215 → 255 还是 215 → 255）。
+    /// </summary>
+    public readonly record struct OpacityRestore(IntPtr Hwnd, byte From, byte To, string Proc, string Title);
 
     /// <summary>
     /// 把所有"被本程序压暗过的"窗口恢复成 100% 不透明，并把 WS_EX_LAYERED 摘掉。
@@ -528,6 +536,21 @@ public static class WindowService
         var done = new List<OpacityRestore>();
         try
         {
+            /* ---- 第一遍：按「拖动半透明」的盘上账本还原（AltSnap 的 MoveTrans）----
+             *
+             * 必须先于下面那趟 EnumWindows。原因很硬：EnumWindows 的判据是
+             * IsOurOpacityStep(alpha)，只认 215/175/135/90 四档；而拖动半透明的 alpha
+             * 是 1..254 任意值（MoveTrans），**永远不会命中那四档**。
+             * 没有这一遍，v1.9.27 那种「窗口永久半透明」会原样复现，
+             * 而且更难查 —— 用户根本没按过 winTransparent，怎么也想不通是谁改的。
+             *
+             * MoveTrans 绝对不能加进 OurOpacitySteps：那会让下面那趟也去动这些窗口，
+             * 两遍互相打。账本（drag-opacity.ledger）是这件事的唯一权威，
+             * 里面有原始 alpha 和写入时的 pid（防 HWND 被别的进程复用）。
+             *
+             * 一旦第一遍把 alpha 改回原值，第二遍看到的就是「不是我们那四档」，自然跳过。 */
+            done.AddRange(InputPlus.Modules.HoldDrag.DragOpacityLedger.RestoreAll());
+
             /* 参数名不能写 `_`：EnumWindows 的 lambda 第二个参数就叫 `_`（nint），
              * `out _` 会被绑到那个变量上，编译期报"无法从 out nint 转换"。 */
             EnumWindows((hwnd, param) =>
@@ -552,7 +575,7 @@ public static class WindowService
 
                     var title = new StringBuilder(512);
                     GetWindowText(hwnd, title, title.Capacity);
-                    done.Add(new OpacityRestore(hwnd, alpha,
+                    done.Add(new OpacityRestore(hwnd, alpha, 255,
                         ForegroundWatcher.ProcessNameOf(hwnd), title.ToString()));
                 }
                 catch { /* 单个窗口失败不能中断整轮：剩下的还得救 */ }

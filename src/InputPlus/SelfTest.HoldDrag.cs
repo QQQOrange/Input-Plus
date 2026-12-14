@@ -232,6 +232,150 @@ public static partial class SelfTest
             typeof(AltDragSink).GetMethod("StartMoveTimer", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic) != null);
         Check("按住拖拽：单键捕获窗在（Enter 也能选）",
             typeof(UI.Windows.TriggerKeyWindow).GetMethod("OnPreviewKeyDown", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly) != null);
+
+        /* ======================================================================
+         * 拖动半透明（AltSnap [General] MoveTrans / hooks.c:632-666）
+         *
+         * 两层，一个真窗口都不需要：
+         *   · 配置层：出厂 255 = 关闭、往返、越界收敛；
+         *   · 判据层：DragOpacity.Decide 的 8 条 + PlanRestore 的 4 条 + 账本行的格式/解析。
+         *
+         * 为什么"纯函数层"和"接线层"要分开验（接线那几条在 TestHoldDragSync 里）：
+         * 这条链路上"少做"(不动窗口)和"做坏"(动了别人的 layered 位) 是两个完全不同的现场，
+         * 而它们的分界就在 Decide 的返回值上 —— 纯函数钉不牢，接线层红了也不知道是谁的锅。
+         * ==================================================================== */
+
+        // ---- 配置：出厂值 = 关闭，且"没配过"必须等于"没这个功能" ----
+        var opa = AppConfig.Parse("");
+        Check("拖动半透明：出厂是 255 = 关闭（hooks.c:322）", opa.MoveTrans == AppConfig.DefaultMoveTrans,
+            opa.MoveTrans.ToString());
+        CheckEqual("拖动半透明：出厂值常量就是 255", AppConfig.DefaultMoveTrans, 255);
+        opa.MoveTrans = 180;
+        CheckEqual("拖动半透明：往返保住 180", AppConfig.Parse(opa.Serialize()).MoveTrans, 180);
+        CheckEqual("拖动半透明：300 钳到 255（UCHAR 上界）",
+            AppConfig.Parse("{\"MoveTrans\":300}").MoveTrans, 255);
+        CheckEqual("拖动半透明：-5 钳到 0", AppConfig.Parse("{\"MoveTrans\":-5}").MoveTrans, 0);
+        CheckEqual("拖动半透明：1 原样保留（最小有效值）",
+            AppConfig.Parse("{\"MoveTrans\":1}").MoveTrans, 1);
+        CheckEqual("拖动半透明：254 原样保留（最大有效值）",
+            AppConfig.Parse("{\"MoveTrans\":254}").MoveTrans, 254);
+
+        // ---- Decide 判据 1/2（0 与 255 都是关；没分层 = 我们自己加位）----
+        Check("拖动半透明：moveTrans=255 不动窗口（出厂值零行为变化）",
+            !DragOpacity.Decide(255, 0, false, 0u, 0).Apply);
+        Check("拖动半透明：moveTrans=0 也不动窗口（0 与 255 都是关，hooks.c:636）",
+            !DragOpacity.Decide(0, 0, false, 0u, 0).Apply);
+        var minOn = DragOpacity.Decide(1, 0, false, 0u, 0);
+        Check("拖动半透明：moveTrans=1 是有效值 → 动，本来不透明、原始 alpha 记 255",
+            minOn.Apply && !minOn.WasLayered && minOn.AlphaBefore == 255 && minOn.Target == 1,
+            "apply=" + minOn.Apply + " layered=" + minOn.WasLayered + " before=" + minOn.AlphaBefore);
+        var maxOn = DragOpacity.Decide(254, 0, false, 0u, 0);
+        Check("拖动半透明：moveTrans=254 是有效值 → 动，原始 alpha 仍记 255",
+            maxOn.Apply && maxOn.AlphaBefore == 255 && maxOn.Target == 254,
+            "apply=" + maxOn.Apply + " before=" + maxOn.AlphaBefore);
+
+        // ---- Decide 判据 5：本来就是分层窗口 → 原始 alpha 必须原样记回来 ----
+        var layered255 = DragOpacity.Decide(180, Native.WS_EX_LAYERED, true, Native.LWA_ALPHA, 255);
+        Check("拖动半透明：本来分层的窗口 → 动，WasLayered=true，原始 alpha 255",
+            layered255.Apply && layered255.WasLayered && layered255.AlphaBefore == 255,
+            "apply=" + layered255.Apply + " layered=" + layered255.WasLayered + " before=" + layered255.AlphaBefore);
+        var layered140 = DragOpacity.Decide(180, Native.WS_EX_LAYERED, true, Native.LWA_ALPHA, 140);
+        Check("拖动半透明：原有半透明 140 要原样记回来（不许当成 255）",
+            layered140.Apply && layered140.WasLayered && layered140.AlphaBefore == 140,
+            layered140.AlphaBefore.ToString());
+
+        // ---- Decide 判据 3（本次最要紧的一条）：ULW 类窗口探不出来 → 不许碰 ----
+        Check("拖动半透明：探不出 layered 属性的窗口一律不动（WPF AllowsTransparency / 自家 OSD）",
+            !DragOpacity.Decide(180, Native.WS_EX_LAYERED, false, 0u, 0).Apply);
+        // ---- 判据 4：颜色键窗口不许碰（给 LWA_ALPHA 会把颜色键撤掉）----
+        Check("拖动半透明：带 LWA_COLORKEY 的窗口一律不动（不然毛边会突然回来）",
+            !DragOpacity.Decide(180, Native.WS_EX_LAYERED, true, Native.LWA_COLORKEY | Native.LWA_ALPHA, 255).Apply);
+        // 判据 3 之后那条护栏（实测撞到过的一条）：分层窗口探得出属性、但 flags 里
+        // 既没有 LWA_ALPHA 也没有 LWA_COLORKEY（alpha 读数不作数）→ 也不碰。
+        // 实测：只打 WS_EX_LAYERED、没设过属性的窗口，GetLayeredWindowAttributes 会
+        // **成功**并回填 flags=0 / alpha=0。这种窗口不知道原 alpha，唯一能"还原"的动作
+        // （摘位）会破坏它的分层属性 —— 又是上游 bug ① 的形态，换个入口而已。
+        var unsetFlags = DragOpacity.Decide(180, Native.WS_EX_LAYERED, true, 0u, 0);
+        Check("拖动半透明：探得出但 flags 里没有 LWA_ALPHA → 也不许碰（不知原值就没法原样还回去）",
+            !unsetFlags.Apply, "apply=" + unsetFlags.Apply + " before=" + unsetFlags.AlphaBefore);
+
+        // ---- PlanRestore 四条 ----
+        Check("拖动半透明：本来不是分层的 → 摘掉我们自己加的 WS_EX_LAYERED",
+            DragOpacity.PlanRestore(new OpacityDecision(true, false, 255, 180)) == RestoreAction.StripLayered);
+        Check("拖动半透明：本来分层但不透明（255）→ 也是摘位（视觉完全一致，省掉分层渲染路径）",
+            DragOpacity.PlanRestore(new OpacityDecision(true, true, 255, 180)) == RestoreAction.StripLayered);
+        var plan140 = new OpacityDecision(true, true, 140, 180);
+        Check("拖动半透明：原本 140 → 只把 alpha 写回 140，不动 layered 位",
+            DragOpacity.PlanRestore(plan140) == RestoreAction.SetAlpha && plan140.AlphaBefore == 140);
+        Check("拖动半透明：原本 1（最小非零）→ 也是写回 1，不许当成 0 或 255",
+            DragOpacity.PlanRestore(new OpacityDecision(true, true, 1, 180)) == RestoreAction.SetAlpha);
+        Check("拖动半透明：Decide 判了「不动」时计划就是什么都不做（防误用）",
+            DragOpacity.PlanRestore(new OpacityDecision(false, true, 140, 180)) == RestoreAction.None);
+
+        // ---- 账本行格式（纯函数）：一行一窗口，pid 与 layered 都在里面 ----
+        CheckEqual("拖动半透明：账本行格式 0x{hwnd:X}:{pid}:{layered}:{alpha}",
+            DragOpacityLedger.FormatLine((nint)0x1A2B, 4242u, true, 140), "0x1A2B:4242:1:140");
+        bool parsedLine = DragOpacityLedger.TryParseLine("0x1A2B:4242:1:140",
+            out nint pHwnd, out uint pPid, out bool pLayered, out byte pAlpha);
+        Check("拖动半透明：账本行能原样解析回来",
+            parsedLine && pHwnd == (nint)0x1A2B && pPid == 4242u && pLayered && pAlpha == 140,
+            parsedLine ? ("0x" + ((long)pHwnd).ToString("X") + ":" + pPid + ":" + pLayered + ":" + pAlpha) : "解析失败");
+        Check("拖动半透明：坏账本行一律解析失败、绝不抛",
+            !DragOpacityLedger.TryParseLine("这不是账本", out _, out _, out _, out _)
+            && !DragOpacityLedger.TryParseLine("0xZZ:1:0:255", out _, out _, out _, out _)
+            && !DragOpacityLedger.TryParseLine("0x10:1:2:255", out _, out _, out _, out _)
+            && !DragOpacityLedger.TryParseLine("0x10:1:0:999", out _, out _, out _, out _)
+            && !DragOpacityLedger.TryParseLine("0x0:1:0:255", out _, out _, out _, out _));
+
+        /* ---- 账本删除粒度（碰盘）：还原成功只删自己那一行 ----
+         *
+         * 为什么这两条必须单独钉：`Restore` 以前删整份文件。某次还原失败（Warn 已记、文件留着）
+         * 之后用户又拖了另一个窗口并成功还原，那次删整份就顺手把"还没救成"那行的线索销毁了 ——
+         * 而那个窗口此刻还是半透明的，下次 `--reset-opacity` 也再找不到它。
+         * 分界就在"删一行 vs 删整份"上，靠人眼 review 很容易漏（两行代码长得一样）。
+         *
+         * 这一段会动数据目录里的 drag-opacity.ledger：先备份、finally 原样写回，
+         * 免得在非隔离的数据目录里跑时把用户真正需要的账（一次崩溃留下的）删掉。 */
+        string ledgerPath = DragOpacityLedger.LedgerPath;
+        string? ledgerBackup = System.IO.File.Exists(ledgerPath) ? System.IO.File.ReadAllText(ledgerPath) : null;
+        try
+        {
+            DragOpacityLedger.Delete();
+            DragOpacityLedger.Write((nint)0x1A2B, false, 255);
+            DragOpacityLedger.Write((nint)0x3C4D, true, 140);
+            DragOpacityLedger.DeleteRow((nint)0x1A2B);
+            string[] rows = System.IO.File.Exists(ledgerPath)
+                ? System.IO.File.ReadAllLines(ledgerPath)
+                : Array.Empty<string>();
+            bool onlyOther = rows.Length == 1
+                && DragOpacityLedger.TryParseLine(rows[0], out nint remainHwnd, out _, out bool remainLayered, out byte remainAlpha)
+                && remainHwnd == (nint)0x3C4D && remainLayered && remainAlpha == 140;
+            Check("拖动半透明：只删自己那一行 → 文件还在，另一笔账原样留着",
+                onlyOther, "行数=" + rows.Length + (rows.Length > 0 ? " 首行=" + rows[0] : "（文件不存在）"));
+
+            DragOpacityLedger.DeleteRow((nint)0x3C4D);
+            Check("拖动半透明：删到没有别的账 → 文件跟着消失（不留空壳让下次启动空跑）",
+                !System.IO.File.Exists(ledgerPath));
+        }
+        finally
+        {
+            // 备份原样写回：本来有就还回去，本来没有就保证不留（见上面为什么必须备份）。
+            try
+            {
+                if (ledgerBackup != null)
+                {
+                    System.IO.File.WriteAllText(ledgerPath, ledgerBackup);
+                }
+                else
+                {
+                    DragOpacityLedger.Delete();
+                }
+            }
+            catch (Exception ex)
+            {
+                Check("拖动半透明：账本备份写回失败（真实数据目录里可能少了一笔待救的账）", false, ex.Message);
+            }
+        }
     }
 
     // ---------------- SnapGap：吸附后留缝（altsnap.c:24 / :81） ----------------
@@ -2659,6 +2803,23 @@ public static partial class SelfTest
         bool previousInline = AltDragSink.InlineWriteForTest;
         Func<Native.POINT?>? previousCursor = AltDragSink.CursorProbeForTest;
         Func<bool>? previousTrigger = AltDragSink.TriggerProbeForTest;
+
+        /* ---- 账本自保：⑤/⑥ 要"干净账本"才能验，但不许因此销毁用户的账 ----
+         *
+         * ⑤ 和 ⑥ 起手都会 `DragOpacityLedger.Delete()`（不干净的话"首行断言"会验到上一次的
+         * 内容 / 救援用例会读到别人的行）。可是在**没隔离的数据目录**里跑全量自检时，
+         * 盘上那份账本可能是用户机器上一次崩溃遗留、**还没救成**的那笔 —— 它对应的窗口
+         * 此刻还是半透明的，删了就等于让 `--reset-opacity` 永远救不回来（v1.9.27 的形态）。
+         *
+         * 所以：起手把原文备份到内存，整段跑完在 finally 原样写回；本来没有就保证不留
+         * （`Delete()` 那一支）。写回失败走一条 `Check(..., false, ex)` —— **不许静默成功**，
+         * 否则"备份没还回去"这件事会以"用例全绿"的样子混过去。
+         *
+         * 备份读在 `try` 之前、也在任何 `Delete()` 之前：真读不出来就当场抛（红），
+         * 而那时盘上那笔账**一个字节都没动过**。 */
+        bool hadLedger = System.IO.File.Exists(DragOpacityLedger.LedgerPath);
+        string savedLedger = hadLedger ? System.IO.File.ReadAllText(DragOpacityLedger.LedgerPath) : string.Empty;
+
         using var sink = new AltDragSink(() => cfg);
         try
         {
@@ -2740,12 +2901,234 @@ public static partial class SelfTest
             Thread.Sleep(220);
             Check("松手之后定时器收工，不再刷目标窗口", sink.FramesWritten == settled,
                 sink.FramesWritten + " vs " + settled);
+
+            /* ======================================================================
+             * ⑤ 拖动半透明（AltSnap [General] MoveTrans / hooks.c:632-666）—— 接线断言
+             *
+             * 为什么在这里用**真窗口 + 假光标**验，而不是只验纯函数（那些在
+             * TestHoldDragConfig 里）：这四条要钉住的是"接线点选对了没有"，纯函数永远绿。
+             * 尤其第 2 条（触发键还按着也要还原）—— 那正是上游 `hooks.c:3343` 那个
+             * "漏还原"的形态，只有把 EndDrag 走一遍才看得出来。
+             *
+             * 每个用例一只**新 sink**：双击判定用的是 sink 自己的 _clickTick
+             * （BeginDrag 里 `_clickTick = TickCount64`），同一只 sink 上两次按下
+             * 间隔小于 GetDoubleClickTime() 会被当成双击 → 靶窗被最大化，几何全乱。
+             * 换新 sink（_clickTick=0）就走不到那条分支，不依赖等满双击时间窗。
+             * ==================================================================== */
+
+            // 靶窗在原有用例里被拖过，抓点按**当前矩形**重算（写死会落到窗口外）。
+            Native.GetWindowRect(hwnd, out Native.RECT opRect);
+            fx = opRect.Left + 40;
+            fy = opRect.Top + 40;
+            cfg.MoveTrans = 180;   // 有效区间中段：和 215/175/135/90 那四档都不撞
+            string ledger = DragOpacityLedger.LedgerPath;
+            DragOpacityLedger.Delete();   // 起手先清干净：残留会让"首行断言"验到上一次的内容
+            // （用户原来那笔账已在 `try` 之前备份成 savedLedger，finally 里原样写回）
+
+            // ---- ① 按下压到 180、松手还原（含账本进出）----
+            using (var opacity = new AltDragSink(() => cfg))
+            {
+                var opDown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                bool opTaken = opacity.OnMouse(Native.WM_LBUTTONDOWN, ref opDown);
+                Check("拖动半透明：按住触发键 + 左键按下能起手", opTaken, "skip=" + opacity.LastBeginSkipForTest);
+                if (opTaken)
+                {
+                    long exDown = Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE);
+                    bool probedDown = Native.GetLayeredWindowAttributes(hwnd, out _, out byte alphaDown, out uint flagsDown);
+                    Check("拖动半透明：按下就把窗口压到 180（加了 WS_EX_LAYERED，alpha 读到 180）",
+                        (exDown & Native.WS_EX_LAYERED) != 0 && probedDown
+                        && (flagsDown & Native.LWA_ALPHA) != 0 && alphaDown == 180,
+                        "ex=0x" + exDown.ToString("X") + " probed=" + probedDown + " alpha=" + alphaDown);
+
+                    // 账本：Apply 是「先写盘、再改窗口」，所以这一刻文件里必须已经有本窗口那一行。
+                    string[] ledgerLines = System.IO.File.Exists(ledger)
+                        ? System.IO.File.ReadAllLines(ledger) : Array.Empty<string>();
+                    bool ledgerFirst = ledgerLines.Length > 0
+                        && DragOpacityLedger.TryParseLine(ledgerLines[0], out nint ledgerHwnd, out uint ledgerPid,
+                            out bool ledgerLayered, out byte ledgerAlpha)
+                        && ledgerHwnd == hwnd && ledgerPid == (uint)Environment.ProcessId
+                        && !ledgerLayered && ledgerAlpha == 255;
+                    Check("拖动半透明：账本首行 = 0x{hwnd}:pid:0:255（进程被杀之后靠它救）", ledgerFirst,
+                        ledgerLines.Length == 0 ? "账本文件不存在或为空" : ledgerLines[0]);
+
+                    /* 松手。这一笔**从来没有发过 keyup**，所以 `_alt` 还是 true ——
+                     * EndDrag 里 `if (!_alt)` 那个分支不会走 ResetDragState。
+                     * 还原必须写在那个 if **之前**，否则这里就是"窗口永久半透明"。 */
+                    var opUp = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                    opacity.OnMouse(Native.WM_LBUTTONUP, ref opUp);
+                    long exUp = Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE);
+                    Check("拖动半透明：松手 → WS_EX_LAYERED 位被摘掉（我们加的那一位必须还回去）",
+                        (exUp & Native.WS_EX_LAYERED) == 0, "ex=0x" + exUp.ToString("X"));
+                    Check("拖动半透明：触发键还按着（_alt=true）也照样还原 —— _state 还在但窗口已归位",
+                        opacity.ArmedForTest && opacity.StateForTest != null,
+                        "armed=" + opacity.ArmedForTest + " state=" + (opacity.StateForTest != null));
+                    Check("拖动半透明：还原之后账本文件被删掉", !System.IO.File.Exists(ledger));
+                }
+            }
+
+            // ---- ② 本来就半透明的窗口：原始 alpha 必须原样写回去（上游 bug ② 的反例）----
+            // 先手工把它做成分层 + alpha 140（等价于用户开着 "半透明" 效果的窗口）。
+            Native.SetWindowLong(hwnd, Native.GWL_EXSTYLE,
+                Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE) | Native.WS_EX_LAYERED);
+            Native.SetLayeredWindowAttributes(hwnd, 0u, 140, Native.LWA_ALPHA);
+            using (var layeredSink = new AltDragSink(() => cfg))
+            {
+                var layDown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                bool layTaken = layeredSink.OnMouse(Native.WM_LBUTTONDOWN, ref layDown);
+                Check("拖动半透明（原本半透明）：能起手", layTaken, "skip=" + layeredSink.LastBeginSkipForTest);
+                if (layTaken)
+                {
+                    Native.GetLayeredWindowAttributes(hwnd, out _, out byte layAlpha, out _);
+                    Check("拖动半透明（原本半透明）：拖动中压到 180", layAlpha == 180, layAlpha.ToString());
+                    string[] layLines = System.IO.File.Exists(ledger)
+                        ? System.IO.File.ReadAllLines(ledger) : Array.Empty<string>();
+                    bool layLedger = layLines.Length > 0
+                        && DragOpacityLedger.TryParseLine(layLines[0], out _, out _, out bool layFlag, out byte layBefore)
+                        && layFlag && layBefore == 140;
+                    Check("拖动半透明（原本半透明）：账本记的是 layered=1、原始 alpha=140",
+                        layLedger, layLines.Length == 0 ? "账本文件不存在或为空" : layLines[0]);
+
+                    var layUp = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                    layeredSink.OnMouse(Native.WM_LBUTTONUP, ref layUp);
+                    bool layProbe = Native.GetLayeredWindowAttributes(hwnd, out _, out byte layBack, out _);
+                    long layEx = Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE);
+                    Check("拖动半透明（原本半透明）：松手后 alpha 回到 140（原始那一档没被丢掉）",
+                        layProbe && layBack == 140, "probed=" + layProbe + " alpha=" + layBack);
+                    Check("拖动半透明（原本半透明）：WS_EX_LAYERED 是**人家的**位，不许摘",
+                        (layEx & Native.WS_EX_LAYERED) != 0, "ex=0x" + layEx.ToString("X"));
+                }
+            }
+            // 收拾：把靶窗还原成"不分层"的干净状态，后面的用例才不是靠运气。
+            Native.SetLayeredWindowAttributes(hwnd, 0u, 255, Native.LWA_ALPHA);
+            Native.SetWindowLong(hwnd, Native.GWL_EXSTYLE,
+                Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE) & ~Native.WS_EX_LAYERED);
+
+            // ---- ③ Dispose（程序正常退出）也是兜底还原路径之一 ----
+            {
+                var dying = new AltDragSink(() => cfg);
+                var dieDown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                bool dieTaken = dying.OnMouse(Native.WM_LBUTTONDOWN, ref dieDown);
+                Native.GetLayeredWindowAttributes(hwnd, out _, out byte dieAlpha, out _);
+                Check("拖动半透明（Dispose）：拖动中确实压到 180", dieTaken && dieAlpha == 180,
+                    "taken=" + dieTaken + " alpha=" + dieAlpha);
+                // 不发 mouseup，直接 Dispose：等价于用户拖到一半程序退出。
+                dying.Dispose();
+                long dieEx = Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE);
+                Check("拖动半透明（Dispose）：退出时还原，不留半透明窗口",
+                    (dieEx & Native.WS_EX_LAYERED) == 0, "ex=0x" + dieEx.ToString("X"));
+                Check("拖动半透明（Dispose）：账本也被清掉", !System.IO.File.Exists(ledger));
+            }
+
+            // ---- ④ 非移动动作（最小化）不许把窗口变半透明 ----
+            // 这条钉的是接线点的**位置**：Apply 写在
+            // `if (action != CodeMove && action != CodeResize) return true;` 之后，
+            // 所以最小化 / 居中 / 置顶 / 关闭 都在它之前就 return 了（上游也只在 MOUVEMENT 分支里调）。
+            {
+                string previousLeft = cfg.ActionLeft;
+                cfg.ActionLeft = Actions.Minimize;
+                long exBefore = Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE);
+                var minSink = new AltDragSink(() => cfg);
+                var minDown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                bool minTaken = minSink.OnMouse(Native.WM_LBUTTONDOWN, ref minDown);
+                long exAfter = Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE);
+                Check("拖动半透明：最小化动作仍然接管了这一下（吞掉点击，原版同样吞）", minTaken,
+                    "skip=" + minSink.LastBeginSkipForTest);
+                Check("拖动半透明：最小化不改窗口的分层属性（WS_EX_LAYERED 一个字节都没动）",
+                    (exAfter & Native.WS_EX_LAYERED) == (exBefore & Native.WS_EX_LAYERED)
+                    && (exAfter & Native.WS_EX_LAYERED) == 0,
+                    "before=0x" + exBefore.ToString("X") + " after=0x" + exAfter.ToString("X"));
+                Check("拖动半透明：最小化不会留账本", !System.IO.File.Exists(ledger));
+                minSink.Dispose();
+                Native.ShowWindow(hwnd, Native.SW_RESTORE);
+                cfg.ActionLeft = previousLeft;
+            }
+
+            /* ---- ⑤ 判据 4 走真实入口：颜色键窗口不许碰 ----
+             *
+             * 环境自保（诚实说明覆盖范围）：判据 3 的"<c>GetLayeredWindowAttributes</c> 探不出来"
+             * **造不出一扇真窗口**来验 —— 那需要自己建 DIB 再 UpdateLayeredWindow，代码比被测逻辑还长；
+             * 而"只打 WS_EX_LAYERED、不设属性"这条捷径在这扇靶窗上也不成立：窗口会**记住**
+             * 之前用例调过的 LWA_ALPHA 属性（实测重新打上位之后 GetLayeredWindowAttributes
+             * 直接回填 flags=2 / alpha=255），造不出"没设过属性"的窗口。
+             * 所以判据 3（以及"探得出但 flags 里没有 LWA_ALPHA"那条同源护栏）
+             * **仅有纯函数覆盖**，见 TestHoldDragConfig 里那两条 —— 这里不假装验过。
+             *
+             * 判据 4 造得出来，就走真入口：给颜色键窗口 LWA_ALPHA 会**替换** flags，
+             * 颜色键当场失效（用户看到毛边回来）。 */
+            {
+                Native.SetWindowLong(hwnd, Native.GWL_EXSTYLE,
+                    Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE) | Native.WS_EX_LAYERED);
+                Native.SetLayeredWindowAttributes(hwnd, 0x0000FF00u, 0, Native.LWA_COLORKEY);
+                using (var colorSink = new AltDragSink(() => cfg))
+                {
+                    var colorDown = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                    colorSink.OnMouse(Native.WM_LBUTTONDOWN, ref colorDown);
+                    bool colorProbe = Native.GetLayeredWindowAttributes(hwnd, out uint colorKey, out _, out uint colorFlags);
+                    Check("拖动半透明：颜色键窗口 → 不许碰（flags 里的 LWA_COLORKEY 还在，颜色键没被撤掉）",
+                        colorProbe && (colorFlags & Native.LWA_COLORKEY) != 0
+                        && (colorFlags & Native.LWA_ALPHA) == 0 && colorKey == 0x0000FF00u
+                        && !System.IO.File.Exists(ledger),
+                        "probed=" + colorProbe + " flags=" + colorFlags + " key=0x" + colorKey.ToString("X")
+                        + " 账本=" + System.IO.File.Exists(ledger));
+                    var colorUp = new Native.MSLLHOOKSTRUCT { pt = new Native.POINT(fx, fy) };
+                    colorSink.OnMouse(Native.WM_LBUTTONUP, ref colorUp);
+                }
+                // 收拾干净：先 alpha 拉满再摘位（顺序见 DragOpacity.RestoreWindow 的说明）
+                Native.SetLayeredWindowAttributes(hwnd, 0u, 255, Native.LWA_ALPHA);
+                Native.SetWindowLong(hwnd, Native.GWL_EXSTYLE,
+                    Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE) & ~Native.WS_EX_LAYERED);
+            }
+
+            /* ---- ⑥ 账本救援：伪造一行"已死窗口"，--reset-opacity 那一遍不许抛、且要清掉文件 ----
+             *
+             * 这一条是整条链路的最后一道保险：用户 taskkill /f 之后那个窗口靠的是
+             * 下次启动 WindowService.RestoreAllOpacity 的第一遍（按账本还原）。
+             * 它自己抛异常就等于没人救 —— 表现是程序启动到一半退出。
+             * 死句柄用 0x7FFF0000：既不可能是真窗口，也比 0 更接近"曾经有过一个句柄"。
+             * 起手这一下 `Delete()` 同样会清掉盘上内容 —— 用户原来那笔账在 `try` 之前
+             * 已经备份成 savedLedger，finally 里原样写回。 */
+            DragOpacityLedger.Delete();
+            DragOpacityLedger.Write((nint)0x7FFF0000, false, 255);
+            Check("拖动半透明（救援）：伪造的死窗口账本已写入", System.IO.File.Exists(ledger));
+            bool rescueThrew = false;
+            try
+            {
+                InputPlus.Core.Windows.WindowService.RestoreAllOpacity();
+            }
+            catch (Exception ex)
+            {
+                rescueThrew = true;
+                Check("拖动半透明（救援）：RestoreAllOpacity 抛出异常（这是缺陷）", false, ex.ToString());
+            }
+            Check("拖动半透明（救援）：对着死窗口也不抛异常", !rescueThrew);
+            Check("拖动半透明（救援）：处理完整份账本之后文件被清掉", !System.IO.File.Exists(ledger));
         }
         finally
         {
             AltDragSink.InlineWriteForTest = previousInline;
             AltDragSink.CursorProbeForTest = previousCursor;
             AltDragSink.TriggerProbeForTest = previousTrigger;
+
+            /* 账本原样写回（见 `try` 之前那段说明）：本来有就还回去，本来没有就保证不留。
+             * 写回失败必须是一条**红**：这条 finally 管的正是"不许把用户待救的账弄丢"，
+             * 悄悄成功等于把缺陷伪装成通过。 */
+            try
+            {
+                if (hadLedger)
+                {
+                    System.IO.File.WriteAllText(DragOpacityLedger.LedgerPath, savedLedger);
+                }
+                else
+                {
+                    DragOpacityLedger.Delete();
+                }
+            }
+            catch (Exception ex)
+            {
+                Check("拖动半透明：账本备份写回失败（真实数据目录里可能少了一笔待救的账）",
+                    false, ex.GetType().Name + "：" + ex.Message);
+            }
+
             // 靶窗必须拆掉：这扇窗是置顶的，留着就会压住后面用例（同一个矩形）的抓点，
             // 那些用例的「按下就接管」会红成产品缺陷 —— 全量偶发红的根因（见 CloseProbeWindow）。
             CloseProbeWindow(hwnd);

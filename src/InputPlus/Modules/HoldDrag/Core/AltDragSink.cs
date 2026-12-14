@@ -1451,6 +1451,24 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 			// Nothing：什么都不做，但这一下仍然吞掉（原版同样吞）。
 			return true;
 		}
+		/* ---- 拖动半透明（AltSnap [General] MoveTrans，hooks.c:5176 / SetWindowTrans :632-666）----
+		 *
+		 * 为什么放在**这一行**（上面那个 `if (action != CodeMove && action != CodeResize) return true;`
+		 * 的闭合括号之后），而不是更早：前面那一段把最小化 / 居中 / 置顶 / 关闭 / Lower 直接 return
+		 * 掉了，那些动作不该把窗口变半透明 —— 上游也只在 `MOUVEMENT(action)` 那一支里调
+		 * `SetWindowTrans`。放在判断之前，用户按"最小化"会看到窗口先淡一下再消失。
+		 *
+		 * 为什么在这里就设，不等 DragThreshold：上游同一句话（按下就设）。
+		 * "按下 → 窗口变淡"是用户确认"抓住了这个窗口"的全部反馈，等死区过去才变淡
+		 * 会把这份反馈拖后几十毫秒。
+		 *
+		 * `ref state.Opacity` 的记账跟着这一次拖动走（AltState），不是进程级单窗口 ——
+		 * 上游那两个 static 会让"上一笔没还完"串到下一笔，见 DragOpacityState 的说明。 */
+		AltState? opacityState = _state;
+		if (opacityState != null)
+		{
+			DragOpacity.Apply(num2, cfg.MoveTrans, ref opacityState.Opacity);
+		}
 		// hooks.c:1619-1625：让目标窗口自己报 ptMinTrackSize / ptMaxTrackSize。
 		AltDragCore.QueryMinMax(num2, pt, out var minTrack, out var maxTrack);
 		_state.MinTrack = minTrack;
@@ -1540,6 +1558,17 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 			}
 		}
 		StopTimers();
+		/* ---- 松手还原半透明（上游 hooks.c:5648：BUTTON_UP 分支的**第一件事**）----
+		 *
+		 * 位置必须在下面 `if (!_alt)` **之前**：用户松手时触发键还按着的话 `_alt` 仍然是 true，
+		 * 那个分支不会走 `ResetDragState()` —— 还原就漏了，窗口会半透明地停在那儿，
+		 * 一直要到下一次拖动或者按 Esc 才可能被收拾。上游是在 BUTTON_UP 开头**无条件**清的，
+		 * 照它。 */
+		AltState? opacityState = _state;
+		if (opacityState != null)
+		{
+			DragOpacity.Restore(_hwnd, ref opacityState.Opacity);
+		}
 		Log.Info("按住拖拽：拖动结束（action=" + num + "）");
 		_action = Actions.CodeNone;
 		_activated = false;
@@ -2271,6 +2300,19 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 
 	private void ResetDragState()
 	{
+		/* ---- 兜底漏斗：还原拖动半透明 ----
+		 *
+		 * 所有"这一次拖动结束"的路最后都落到这里：CancelDrag（Esc）/ AbortLostMouseUp（up 丢了）/
+		 * Dispose（程序退出）/ EndDrag 的 `if (!_alt)` 分支 / Rearm（钩子被重装）。
+		 * 所以它是半透明唯一可靠的收尾点，位置必须在 `_state = null;` **之前** ——
+		 * 账本就在 _state 上，清了之后再想还原，原始 alpha 已经没人知道了。
+		 *
+		 * Restore 是幂等的（Applied == false 立刻返回），和 EndDrag 里那次重复调用无害。 */
+		AltState? dyingState = _state;
+		if (dyingState != null && _hwnd != nint.Zero)
+		{
+			DragOpacity.Restore(_hwnd, ref dyingState.Opacity);
+		}
 		_state = null;
 		_dragWait = false;
 		_lastEventTime = 0u;

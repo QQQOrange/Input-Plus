@@ -38,11 +38,15 @@ public static class OpacityReset
         }
         else
         {
-            sb.AppendLine($"已恢复 {restored.Count} 个窗口（alpha → 255，并摘掉 WS_EX_LAYERED）：");
+            /* 「→ {To}」而不是写死 255：这个命令现在有**两遍**恢复 ——
+             * 认四档 alpha 的 EnumWindows（一律回 255），和拖动半透明按盘上账本还原的那遍。
+             * 后者对"原本就半透明"的窗口要还回它自己那一档（比如 140），
+             * 写死 255 会对着用户报一个假结果。老那趟的输出完全不变（215 → 255 还是 215 → 255）。 */
+            sb.AppendLine($"已恢复 {restored.Count} 个窗口（alpha 归位，原本不分层的摘掉 WS_EX_LAYERED）：");
             foreach (var r in restored)
             {
                 string title = r.Title.Length > 70 ? r.Title[..70] + "…" : r.Title;
-                sb.AppendLine($"  0x{r.Hwnd.ToInt64():X}  {r.From,3} → 255  {r.Proc}  | {title}");
+                sb.AppendLine($"  0x{r.Hwnd.ToInt64():X}  {r.From,3} → {r.To,3}  {r.Proc}  | {title}");
             }
         }
 

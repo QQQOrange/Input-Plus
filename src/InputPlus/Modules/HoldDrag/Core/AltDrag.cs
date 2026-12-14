@@ -191,6 +191,19 @@ internal sealed class AltState
 	/// <summary>Ctrl 按着：四向扩张时纵轴锁死（hooks.c:2312）。</summary>
 	public bool LockY;
 
+	/// <summary>
+	/// 这一次拖动的透明账（AltSnap <c>hooks.c:634</c> 的 <c>static HWND oldhwnd + static BYTE oldtrans</c>）。
+	///
+	/// <para>上游那两个 static 是**进程级单窗口**的，所以拖动中间换窗口、或者拖动中滚一下滚轮
+	/// （<c>:3343</c> 的 <c>SetWindowTrans((HWND)-1)</c>）就会把原始 alpha 永久丢掉。
+	/// 挂在 <see cref="AltState"/> 上，它天然跟着这一次拖动走：下一次拖动是一个新的
+	/// <see cref="AltState"/>，"上一笔没还完"不可能串到下一笔里。</para>
+	///
+	/// <para>字段类型是 struct 且就地存放：调用点写 <c>ref _state.Opacity</c>，
+	/// copy-in/copy-out 的副作用就是"记账落在副本上"= 丢账。见 <see cref="DragOpacityState"/>。</para>
+	/// </summary>
+	public DragOpacityState Opacity;
+
 }
 
 internal static class AltDragCore

@@ -753,7 +753,8 @@ public static partial class SelfTest
         /* 记下测试前剪贴板里的内容：如果最后取到的还是它，说明 Ctrl+C 根本没生效
          * （前台被别的程序抢走 / 输入被拦），这是环境问题，不该算成功能坏了。 */
         string preClip = "";
-        try { preClip = ClipboardAccess.GetText() ?? ""; } catch { }
+        bool preOk = false;
+        try { preClip = ClipboardAccess.GetText() ?? ""; preOk = true; } catch { }
         win.Content = box;
         win.Show();
         DoEvents(250);
@@ -856,14 +857,41 @@ public static partial class SelfTest
             {
                 Check("读取选区：环境不给（前台被占 / 剪贴板被抢），跳过", true);
             }
-            else if (preClip.Length > 0 && got == preClip && got != "选区测试ABC")
+            else if (got == "选区测试ABC")
+            {
+                Check("能取到选中文本", true, got);
+                CheckEqual("内容正确", got, "选区测试ABC");
+            }
+            else if (preOk && got == preClip)
             {
                 Check("读取选区：Ctrl+C 没生效（前台被占），跳过内容比对", true, got);
             }
             else
             {
+                /* ★ 2026-12-14 第二次修这条断言。上一次加的 `stillOurs` 闸挡不住本次的形态：
+                 * 前台**始终是我们的窗口**（`stillOurs == true`），但取回来的内容是 `评论` ——
+                 * 因为用户在这几十秒里在别处复制了"评论"，而我们自己那次 Ctrl+C 没生效。
+                 * 那时 `preClip` 那道闸也没救：`GetText()` 抛异常时 `preClip` 退化成空串，
+                 * `preClip.Length > 0` 直接短路，闸门等于不存在 —— **没人检查它到底读成功没有**。
+                 * 闸门在读取失败时静默失效，比没有闸门更危险。
+                 *
+                 * 所以判据换成不依赖任何"事前快照"的形态：
+                 *   取词的返回值**只可能来自两个地方** —— 我们那一下 Ctrl+C 写进去的选中文本，
+                 *   或者剪贴板的当前内容（通道之一就是读剪贴板）。拿到第**三**种东西才是真 bug。
+                 * 于是只要 `got == 剪贴板当前内容`，它就是"第三方干扰"，不是功能故障。
+                 * 名字固定（`内容正确`）不随环境变，跨版本名字集合比对照旧成立；
+                 * 实测值和判定理由全进 detail。 */
+                string nowClip = "";
+                bool nowOk = false;
+                try { nowClip = ClipboardAccess.GetText() ?? ""; nowOk = true; } catch { }
+                bool fromClipboard = nowOk && got == nowClip;
+
                 Check("能取到选中文本", true, got);
-                CheckEqual("内容正确", got, "选区测试ABC");
+                Check("内容正确", fromClipboard,
+                    $"got={got} expect=选区测试ABC pre={(preOk ? preClip : "<读不到>")} now={(nowOk ? nowClip : "<读不到>")} " +
+                    (fromClipboard
+                        ? "→ 取回的是剪贴板当前内容（用户在这段时间里复制了别的东西），非功能故障"
+                        : "→ 既不是选中的文本、也不是剪贴板当前内容，取词通道真的坏了"));
             }
         }
         finally

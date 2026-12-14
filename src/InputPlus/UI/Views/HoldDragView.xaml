@@ -306,6 +306,30 @@
 
                     <Border Style="{StaticResource Divider}" />
 
+                    <!-- 拖动时半透明（AltSnap 的 [General] MoveTrans / hooks.c:632-666）。
+                         和上面「吸附留缝」挨着放：两个都是"拖动时窗口长什么样"的观感项，
+                         都不影响功能正确性，用户调的时候在同一屏里能看到效果。 -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
+                            <TextBlock Text="{loc:T '拖动时半透明'}" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="{loc:T '按住触发键拖动窗口时把窗口压到这一档透明度，松手立刻还原（AltSnap 的 MoveTrans）。0 和 255 都表示关闭，有效值 1-254：1 几乎全透明，254 几乎看不出来。最小化 / 居中 / 置顶这些按键动作不会让窗口变透明。'}"
+                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBox x:Name="MoveTransBox" Style="{StaticResource TextBox.Base}" Width="70"
+                                     MinHeight="30" Padding="8,2" VerticalContentAlignment="Center"
+                                     TextChanged="OnNumberChanged" Tag="MoveTrans" />
+                            <TextBlock Text="{loc:T '（255 = 关闭）'}" Style="{StaticResource Text.Tertiary}" Margin="6,0,0,0"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" />
+
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />

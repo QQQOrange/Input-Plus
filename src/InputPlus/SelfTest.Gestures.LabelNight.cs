@@ -227,9 +227,16 @@ public static partial class SelfTest
             ThemeManager.Apply(ThemeManager.Mode.Dark);
             CheckEqual("IsDarkNow：深色模式 → 一定是夜间", ThemeManager.IsDarkNow, true);
             ThemeManager.Apply(ThemeManager.Mode.System);
-            CheckEqual(
-                $"IsDarkNow：跟随系统 → == 系统外观（当前系统 {(ThemeManager.IsDarkSystem ? "深" : "浅")}色）",
-                ThemeManager.IsDarkNow, ThemeManager.IsDarkSystem);
+            /* ★ 2026-12-15：断言名里**不许拼环境值**。
+             *
+             * 这里以前是 `"IsDarkNow：跟随系统 → == 系统外观（当前系统 深/浅色）"` —— 系统的
+             * 明暗是注册表读数，会随机器/会随前面某个主题用例变；名字一变，按"断言名字集合"
+             * 比对两份自检报告时就会显示「丢失 1 条 + 新增 1 条」，看起来像坏了什么，
+             * 其实什么都没坏（QA 已经被它误导过一次）。
+             * 判据本身一个字没动（还是 `IsDarkNow == IsDarkSystem`），当前实际值只走附注。 */
+            Check("IsDarkNow：跟随系统 → 等于系统外观",
+                ThemeManager.IsDarkNow == ThemeManager.IsDarkSystem,
+                "实际=" + ThemeManager.IsDarkNow + "；系统外观=" + (ThemeManager.IsDarkSystem ? "深色" : "浅色"));
 
             /* 注入点优先级：它必须压过 Current（自检切明暗只能走它）。 */
             foreach (bool? forced in new bool?[] { null, true, false })

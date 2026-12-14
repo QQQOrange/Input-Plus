@@ -123,6 +123,31 @@ internal sealed class AppConfig
 	/// <summary>[General] AutoFocus=0：起拖时把目标窗口提到前台。</summary>
 	public bool AutoFocus { get; set; }
 
+	/// <summary>AltSnap hooks.c:322 的出厂值：255 = 关闭（字段是 <c>UCHAR MoveTrans</c>，hooks.c:214）。</summary>
+	internal const int DefaultMoveTrans = 255;
+
+	/// <summary>
+	/// [General] MoveTrans（AltSnap <c>hooks.c:214 / :322</c>，出厂 255）：
+	/// 拖动窗口时把它压到这一档 alpha，松手还原。
+	///
+	/// <para>**0 与 255 都是"关"**（<c>hooks.c:636</c> 的
+	/// <c>if (conf.MoveTrans == 0 || conf.MoveTrans == 255) return;</c>），
+	/// 有效区间是 **1..254** —— 1 几乎全透明、254 几乎看不出来。所以"没配过"（出厂 255）
+	/// 必须等于"没有这个功能"，出厂配置是零行为变化。</para>
+	///
+	/// <para>**按下就生效，不等 <see cref="DragThreshold"/>**：上游在
+	/// <c>init_movement_and_actions()</c> 里 ActionMove/ActionResize 返回之后无条件设一次
+	/// （<c>hooks.c:5176</c>），跟"要不要等光标挪出死区才开始写窗口"是两件事。
+	/// 用户按下的那一刻看到窗口变淡，是他确认"抓住了这个窗口"的全部反馈。</para>
+	///
+	/// <para>只对移动 / 缩放生效，最小化 / 居中 / 置顶 / 关闭这些动作不变透明
+	/// （上游也只在 <c>MOUVEMENT(action)</c> 那一支里调）。</para>
+	///
+	/// <para>字段名与 AltDrag.ini 同名，不叫 <c>DragOpacity</c>：<see cref="AppConfig"/> 的约定是
+	/// "字段名与 AltDrag.ini 一一对应"，用户拿原版 ini 对照不用二次翻译。</para>
+	/// </summary>
+	public int MoveTrans { get; set; } = DefaultMoveTrans;
+
 	/// <summary>[Performance] MoveRate：每 N 个鼠标事件才写一次窗口（1 = 每个事件都写）。出厂 2，同 AltDrag.ini。</summary>
 	public int MoveRate { get; set; } = DefaultMoveRate;
 
@@ -563,6 +588,10 @@ internal sealed class AppConfig
 		// altsnap.c:81 的 CLAMP(-128, …, 127)：上游字段是 char，这两个数是它的物理边界。
 		SnapGap = Math.Clamp(SnapGap, SnapGapMin, SnapGapMax);
 		AutoRemaximize = Math.Clamp(AutoRemaximize, 0, 2);
+		// 拖动半透明：上游字段是 UCHAR（0..255），钩子自己只认 1..254（0 与 255 都是关，
+		// hooks.c:636）。这里按 UCHAR 的物理边界钳，语义交给 DragOpacity.Decide 判 ——
+		// 在配置层把 255 改成"有效值"会让出厂值失去"等于关闭"这个含义。
+		MoveTrans = Math.Clamp(MoveTrans, 0, 255);
 		// 一次性迁移，必须排在夹取之前：老配置里 MoveRate/ResizeRate 的出厂值是 1，
 		// 换成 AltDrag 的 2/5；用户自己调成别的数的保持不动。
 		if (RateDefaultsVersion < 2)

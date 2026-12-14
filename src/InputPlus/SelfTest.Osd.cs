@@ -65,14 +65,14 @@ public static partial class SelfTest
 
             int target = before.Value >= 50 ? 30 : 70;
             bool written = Core.Windows.VolumeService.Set(target);
-            Check($"音量能写入 {target}%", written);
+            Check("音量能写入目标档", written, $"target={target}%, before={before}");
             if (written)
             {
                 int after = Core.Windows.VolumeService.Get() ?? -1;
                 /* 允许 ±1：声卡会把 0.30 量化成最接近的一档，
                  * 0~100 的整数百分比回读通常精确，少数驱动有 1% 偏差。 */
-                Check($"回读音量 ≈ {target}%（实际 {after}%）", Math.Abs(after - target) <= 1,
-                    $"before={before}, after={after}");
+                Check("回读音量接近目标", Math.Abs(after - target) <= 1,
+                    $"target={target}%, after={after}%, before={before}");
 
                 int? stepped = Core.Windows.VolumeService.Step(5);
                 Check("音量 +5 有回读值", stepped != null, $"stepped={stepped}");
@@ -1254,9 +1254,9 @@ public static partial class SelfTest
 
         // 只读探测：这台机器走哪条通道（不支持也是合法结果，不能算失败）
         var backend = Core.Windows.BrightnessService.Backend;        int? now = Core.Windows.BrightnessService.Get();
-        Check($"亮度通道：{Core.Windows.BrightnessService.BackendName}",
+        Check("亮度通道后端可读",
             backend != Core.Windows.BrightnessBackend.Unknown,
-            $"backend={backend}, value={now}");
+            $"通道={Core.Windows.BrightnessService.BackendName}, backend={backend}, value={now}");
         if (backend != Core.Windows.BrightnessBackend.Unsupported)
             Check("支持的通道能读出亮度", now != null, $"value={now}");
 

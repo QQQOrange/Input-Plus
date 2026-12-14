@@ -1282,8 +1282,8 @@ public static partial class SelfTest
          *    这是整条链路里最容易出事的一步 —— 位数、权限、超时任一不对就永远问不出结论。 */
         var origin = new InputPlus.Core.Interop.NativeMethods.POINT(4, 4);
         var direct = BlankHit.ProbeListViewDirect(list, origin, out string directWhy);
-        Check("中键菜单：跨进程 LVM_HITTEST（" + direct + " / " + directWhy + "）",
-            direct != BlankVerdict.Unknown, directWhy);
+        Check("中键菜单：跨进程 LVM_HITTEST",
+            direct != BlankVerdict.Unknown, direct.ToString() + " / " + directWhy);
 
         /* ② 走完整入口：会话里桌面被盖住时得到 Occupied/Other 是**正确**答案
          *    （"指针底下不是桌面"），这里只验它不崩、且给出的原因说得清。 */
@@ -1300,6 +1300,6 @@ public static partial class SelfTest
             parts.Add($"({spot.X},{spot.Y})={probe.Kind}/{probe.Verdict}");
         }
 
-        Check("中键菜单：完整入口不崩（" + string.Join("；", parts) + "）", true);
+        Check("中键菜单：完整入口不崩", true, string.Join("；", parts));
     }
 }

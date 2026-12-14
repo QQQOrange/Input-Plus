@@ -1,10 +1,36 @@
 # HoldDrag 三缺口施工规格（Transparency / WheelResize / SnapGap）
 
 上游基准：`_归档\AltSnap-main`（hooks.c / config.c / altsnap.c / unfuck.h）。
-本文件行号以 HEAD `e0595f5` 为准。**这是一份施工清单，不是已完成项。**
+本文件行号以 HEAD `e0595f5` 为准。**这是一份施工清单。**
 
 三个功能的共同点：都是 AltSnap 有、我们完全没有的缺口，都不是 bug。
 共同的风险点：**只有 `MoveTrans` 会永久改变别的窗口的属性**，所以它排最后。
+
+---
+
+## ✅ 销账（三个缺口全部落地，按本文顺序做的）
+
+| 序 | 功能 | 落地版本 | 落点 |
+|---|---|---|---|
+| 1 | `SnapGap` | v1.9.34 | `Modules/HoldDrag/Core/SnapGap.cs`；`SnapEngine` 调用点外层包 `Expand`/`Shrink` |
+| 2 | `WheelResize` | v1.9.34 | `Modules/HoldDrag/Core/WheelResize.cs`；`AltDragSink.WM_MOUSEWHEEL` → `OnWheel` |
+| 3 | `MoveTrans` | v1.9.35 | `Modules/HoldDrag/Core/DragOpacity.cs` + `DragOpacityLedger.cs`；`AltDragSink` 三处接线 |
+
+正文保留原文不改：它是**当时的判断依据**，改了就没法回头核对
+"为什么当时认为第 3 个必须先有账本再接线"。已经和正文结论不一致的地方在下面单列。
+
+**落地时偏离本文的三处（都是有意的，别再按正文改回去）：**
+
+1. §三「上游两处 bug」只写了 `UpdateLayeredWindow` 探不出这一种。实际落地时撞出**第二种**
+   （自检逼出来的）：只打过 `WS_EX_LAYERED`、一次属性都没设过的窗口，
+   `GetLayeredWindowAttributes` **会成功**，回填 `flags=0, alpha=0`。
+   按 255 记账 → 还原时摘位 = 上游 bug ① 换个入口。
+   所以判据多了一条：`layered && probeOk && (flags & LWA_ALPHA) == 0` → `Apply = false`。
+2. §三「判据」写的是"6 条"，实际是 7 条（上面那条是设计时没想到、自检撞出来的）。
+3. §三「`--reset-opacity` 必须认这本账」里说"复用 `WindowService.OpacityRestore`，
+   日志格式自动对齐"——**这句是错的**。原记录只有 `(Hwnd, From, Proc, Title)`，
+   报告里硬编码打印 `→ 255`；账本那遍可能还的是 140，会印出 `140 → 255` 这种假信息。
+   实际做法：记录结构加了 `To` 字段，EnumWindows 那遍仍传 255（老输出一字节未变）。
 
 ---
 
