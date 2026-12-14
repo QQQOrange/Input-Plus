@@ -378,7 +378,7 @@ Window (QbarExpandWindow)
            └ 订阅 ThemeManager.ThemeChanged，系统切换时重设一次
   Grid 46 / Auto / * / Auto
     ├ 标题行（自绘标题 + 关闭）
-    ├ 搜索行（QueryBox + 刷新）
+    ├ 搜索行（QueryField = SearchField Density=Compact + 刷新）
     ├ 主体 列 236 / *
     │    ├ 左：筛选 ListBox（UniformGrid Rows=Items.Count，行高均分）
     │    │      最近修改 ListBox（同上）

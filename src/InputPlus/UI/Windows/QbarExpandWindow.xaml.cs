@@ -16,6 +16,7 @@ using InputPlus.Core;
 using InputPlus.Core.Icons;
 using InputPlus.Core.Localization;
 using InputPlus.Core.Qbar.Search;
+using InputPlus.UI.Controls;
 using InputPlus.UI.Theme;
 
 namespace InputPlus.UI.Windows;
@@ -116,11 +117,23 @@ public partial class QbarExpandWindow : Window, IComponentConnector
 			_debounce.Stop();
 			RunQuery();
 		};
-		QueryBox.Text = query ?? "";
+		/* 预填词走 SearchText（依赖属性那一份），**不要**写 InputBox.Text：
+		 * SearchText 的赋值有 _syncing 卫兵（见 SearchField.OnSearchTextPropertyChanged），
+		 * 不会发 SearchChanged，也就不会启防抖；写里面的 TextBox 则会走 TextChanged 那条路，
+		 * 于是"开窗瞬间先跑一次全盘搜索、160ms 后又跑一次一模一样的" ——
+		 * 第一次的结果会被 RunQuery 里的 seq == _seq 丢掉，等于白烧一次最贵的那条路径。
+		 *
+		 * TabIndex=0 的理由同 FileDialogBarWindow.xaml.cs:137：SearchField 是
+		 * Focusable=False 的外壳，真正的 Tab 停靠点是里面那个 TextBox，
+		 * 它的 TabIndex 默认是 int.MaxValue —— 不显式给 0，「输入框 → 刷新 → 筛选」
+		 * 的 Tab 顺序会从输入框开头变成结尾。 */
+		QueryField.SearchText = query ?? "";
+		QueryField.InputBox.TabIndex = 0;
 		Loaded += (object _, RoutedEventArgs _) =>
 		{
-			QueryBox.Focus();
-			QueryBox.CaretIndex = QueryBox.Text.Length;
+			/* 焦点先落地、再查：查会重建列表（ApplyFilter → ResultList.ItemsSource），
+			 * 那一下如果发生在焦点之前，列表的第一项可能把键盘焦点接过去。 */
+			FocusQueryField();
 			RunQuery();
 		};
 		SizeChanged += (object _, SizeChangedEventArgs _) =>
@@ -141,7 +154,49 @@ public partial class QbarExpandWindow : Window, IComponentConnector
 		}));
 	}
 
-	private void OnQueryChanged(object sender, TextChangedEventArgs e)
+	/// <summary>
+	/// 把键盘焦点摆到搜索框上，**光标落在词尾**（不选中）。
+	///
+	/// 为什么不用 <see cref="SearchField.FocusInput"/>：它内部会 <c>SelectAll()</c>，
+	/// 而本窗是从 Qbar 带着过滤串展开的 —— 全选之后用户按下的第一个键就把整串抹掉，
+	/// 这不是"选中方便覆盖"，是"词没了"。本窗的约定一直是"光标落尾、接着往下写"。
+	///
+	/// 末尾必须再排队补一次焦（<see cref="DispatcherPriority.Input"/>）：
+	/// 调用方 QbarWindow.OnExpandClick 是"先 Show() 再 Activate()"，
+	/// Loaded 里这一次焦点会被紧接着那下 Activate 抢走，用户第一下按键就漏掉。
+	/// </summary>
+	private void FocusQueryField()
+	{
+		try
+		{
+			QueryField.InputBox.Focus();
+			Keyboard.Focus(QueryField.InputBox);
+			FocusManager.SetFocusedElement(this, QueryField.InputBox);
+			QueryField.InputBox.CaretIndex = QueryField.SearchText.Length;
+		}
+		catch (Exception ex)
+		{
+			CoreLog.Swallow(ex, "把焦点摆到展开窗搜索框");
+		}
+
+		Dispatcher.BeginInvoke(new Action(() =>
+		{
+			try
+			{
+				if (!IsVisible) return;
+				if (ReferenceEquals(Keyboard.FocusedElement, QueryField.InputBox)) return;
+				QueryField.InputBox.Focus();
+				Keyboard.Focus(QueryField.InputBox);
+				QueryField.InputBox.CaretIndex = QueryField.SearchText.Length;
+			}
+			catch (Exception ex)
+			{
+				CoreLog.Swallow(ex, "补一次展开窗搜索框焦点");
+			}
+		}), DispatcherPriority.Input);
+	}
+
+	private void OnQueryChanged(object sender, RoutedEventArgs e)
 	{
 		_debounce.Stop();
 		_debounce.Start();
@@ -155,7 +210,7 @@ public partial class QbarExpandWindow : Window, IComponentConnector
 
 	private void RunQuery()
 	{
-		string text = (QueryBox.Text ?? "").Trim();
+		string text = (QueryField.SearchText ?? "").Trim();
 		int seq = ++_seq;
 		if (text.Length == 0)
 		{

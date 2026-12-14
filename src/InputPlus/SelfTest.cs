@@ -622,6 +622,8 @@ public static partial class SelfTest
         Section("Qbar 展开窗口");
         T(nameof(TestQbarExpandSort), TestQbarExpandSort);
         T(nameof(TestQbarTitleSegments), TestQbarTitleSegments);
+        // v1.9.33：搜索行换成统一 SearchField + 顺手修掉"开窗跑两遍全盘搜索"
+        T(nameof(TestQbarExpandQueryField), TestQbarExpandQueryField);
 
         Section("设置存取");
         T(nameof(TestSettings), TestSettings);

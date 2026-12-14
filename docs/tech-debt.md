@@ -39,19 +39,26 @@
 
 ---
 
-## TD-02 两处手拼搜索框（P1）— 🔶 **已修一半 v1.9.31**
+## TD-02 两处手拼搜索框（P1）— ✅ **已修 v1.9.33**（上半 v1.9.31）
 
 一致性守卫（`SelfTest.SearchPanel.TestUnifiedSearchBoxes`）要求"名字带 Query/Search 的
-`TextBox` 必须是 `SearchField`"，白名单里只留了两条，各有不统一的硬理由：
+`TextBox` 必须是 `SearchField`"。曾经白名单里有两条，各有各的理由：
 
-| 位置 | 为什么不换 |
-|---|---|
-| `FileDialogBarWindow.QueryBox` | 文件对话框上方的**覆盖条**，配色源是 `Brush.Overlay*`、尺寸与页面不同源。统一要连带改主题层 |
-| `QbarExpandWindow.QueryBox` | Qbar「文件搜索」浮窗（1120×720）里那一行：`MinHeight=40` / `FontSize=15` 跟随 Qbar 的密度，且与右边「刷新」按钮是一个视觉组合。套 34px 的 `SearchField` 会把这一行压扁，还要改外观色源 |
+| 位置 | 当初为什么不换 | 后来怎么换的 |
+|---|---|---|
+| `FileDialogBarWindow.QueryBox` | 文件对话框上方的**覆盖条**，配色源是 `Brush.Overlay*`、尺寸与页面不同源。统一要连带改主题层 | **v1.9.31**：`SearchField` 加 `Density`(Normal/Compact) 与 `Palette`(Page/Overlay) 两个附加属性，这一处开 `Compact + Overlay` |
+| `QbarExpandWindow.QueryBox` | Qbar「文件搜索」浮窗（1120×720）里那一行：`MinHeight=40` / `FontSize=15` 跟随 Qbar 的密度，且与右边「刷新」按钮是一个视觉组合。**"套 34px 的 SearchField 会把这一行压扁"** | **v1.9.33**：开 `Density=Compact`（40 高 / 15 字号，与原来手写的**一模一样**），不开 `Palette`（本窗底色与 `Brush.Surface` 同源）。外观只增不减：多出放大镜与清空叉 |
+
+> ⚠️ **那句话是错的，留在上面当反面材料**：`Density=Compact` 的定义就是
+> 40 高 / 15 字号（`SearchField.xaml.cs` 的 `CompactShellMinHeight` / `CompactFontSize`，
+> 取自 Qbar 这一行本身）。当初把它当成"只会把这一行压扁"的根据，是把
+> `Normal`（34 / 13.5）当成了 `SearchField` 的唯一形态 —— 于是这条债白留了一个版本。
 
 **代价**：这两处没有"先选分类再搜索"，与软件里其它搜索框的行为不一致。
-**怎么修**：各自单独排期，先做主题层的"密集体 SearchField"变体（一个 `Density` 附加属性），
+**怎么修（已完成）**：先做主题层的"密集体 SearchField"变体（一个 `Density` 附加属性），
 两处再换上；换完把白名单对应行删掉，守卫会自动收紧。
+v1.9.33 之后 **E-2 黑名单已清空**（`allowedRaw` 为空数组），并额外加了一条
+"名单必须为空"的断言：下次要开豁免，必须显式改代码。
 
 ---
 
@@ -478,7 +485,7 @@ v1.9.30 给"线程代次"（`_runGen` + `ShouldClearLifecycle`）与"泵代次"
 | 条目 | 关法 | 证据 |
 |---|---|---|
 | TD-01 | 删 `ActionPickerWindow.xaml` / `.xaml.cs`（361 行）；`SelfTest.SearchPanel` 白名单同步删一行 | 全仓库无引用；`--selftest` 的"白名单没走空"断言由红转绿 |
-| TD-02 | 上半：`SearchField` 增加 `Density`(Normal/Compact) 与 `Palette`(Page/Overlay) 两个**附加属性**（能写在宿主上、能从 Style 设）；`FileDialogBarWindow.QueryBox` 换成 `SearchField` | 该处从 E-2 黑名单搬进 E-1 白名单，即"被豁免"变成"被管住" |
+| TD-02 | 上半：`SearchField` 增加 `Density`(Normal/Compact) 与 `Palette`(Page/Overlay) 两个**附加属性**（能写在宿主上、能从 Style 设）；`FileDialogBarWindow.QueryBox` 换成 `SearchField`（下半 v1.9.33 关闭：`QbarExpandWindow.QueryField`，见下节） | 该处从 E-2 黑名单搬进 E-1 白名单，即"被豁免"变成"被管住" |
 | TD-03 | 分类真值从搜索框自己的下拉改成页面左上角 `CategoryBox`；新增"被分类挡住"的可见性提示 | `TestKeysSearchFollowsCategory` 12 条 |
 | TD-04 | `_stepFilters`（`MacroStep` → 词）按对象引用记账；删步骤时 `PruneStepFilters`；记忆不许把该步自己的动作挡在下拉外 | `TestMacroStepFilterMemory` 10 条 |
 | TD-05 | `CategoryBox` 第 0 项 `Tag = ActionCatalog.AllCategories`（空串，与宏动作面板同值）；`SyncCategoryBoxes` 不把空串同步给另外四个下拉 | `TestKeysSearchFollowsCategory` 内 2 条 |
@@ -493,12 +500,26 @@ v1.9.30 给"线程代次"（`_runGen` + `ShouldClearLifecycle`）与"泵代次"
 
 **教训**：「测不了」本身是一个可以修的结构缺陷，不是一个可以接受的现状。
 
-## 二、TD-02 还剩一半
+## 二、TD-02 还剩一半 — ✅ **v1.9.33 已关闭**
 
-`QbarExpandWindow.QueryBox` 仍在白名单里。它跟 `FileDialogBarWindow` 不是一类问题：
-那一行 `MinHeight=40` / `FontSize=15` 与右边「刷新」按钮是**一个视觉组合**，
-套 `Density=Compact` 会把这一行压扁。要动它得先给 `SearchField` 加第三档密度
-（或让它支持"无外框、与按钮同高"），属于外观层单独一轮。
+这里的原话是：`QbarExpandWindow.QueryBox` 与右边「刷新」按钮是**一个视觉组合**，
+"套 `Density=Compact` 会把这一行压扁"。
+
+**那句话是错的。** `Density=Compact` 就是 40 高 / 15 字号 —— 与本窗手写的那一行
+逐字相同（`SearchField.xaml.cs` 的常量取自 Qbar 这一行本身，注释里也写着）。
+所以 v1.9.33 只是把这行换成 `<controls:SearchField Density="Compact">` 就完了：
+高度不变、外观只多不少。
+
+**顺手修掉的那个真实缺陷**（比外观值钱）：构造里 `QueryBox.Text = query` 会触发
+XAML 上的 `TextChanged` → 起 160ms 防抖；紧接着 `Loaded` 又立刻 `RunQuery()`。
+于是从 Qbar 带着过滤串展开时，开窗瞬间跑一次全盘搜索（seq=1），160ms 后又跑一次
+一模一样的（seq=2），第一次的结果被 `seq == _seq` 丢掉 —— 白烧一次最贵的路径。
+改用 `SearchField.SearchText` 之后，程序化赋值走 `_syncing` 卫兵、**不发**
+`SearchChanged`，防抖不会启动，双查询自动消失。
+断言见 `SelfTest.QbarExpand.TestQbarExpandQueryField` 第 4 条（旧代码上必红）。
+
+**教训**：判断"这条债能不能修"时，要对着**常量的定义**核一遍，
+而不是对着这个控件在别处的默认形态。`Normal` 不是 `SearchField` 的唯一形态。
 
 ## 三、本轮新增的三处结构收口（不在原 TD 清单里）
 

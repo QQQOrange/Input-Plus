@@ -2,6 +2,56 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.33 — TD-02 销账（下半）：Qbar「文件搜索」浮窗换统一搜索框，顺手修掉开窗跑两遍全盘搜索（2026-12-15）
+
+> 一版只做一件事：`QbarExpandWindow` 那一行手拼的 `TextBox` 换成全软件统一的
+> `SearchField`，并把藏在它下面的一个真实缺陷一起修掉 —— 两件事同源，
+> 所以是同一刀。
+
+### ① 外观：换过去高度一个字都没变
+
+`<TextBox Name="QueryBox" MinHeight="40" FontSize="15">` →
+`<controls:SearchField x:Name="QueryField" Density="Compact">`。
+
+`Density=Compact` 的定义就是 **40 高 / 15 字号**（`SearchField` 的常量取自
+Qbar 这一行本身），与本窗原来手写的逐字相同；不开 `Palette` —— 本窗底色
+（`Brush.WindowGradient` + `Card`）与 `Brush.Surface` 同源，页面色就是对的。
+**用户看到的净变化**：框里多了放大镜和清空叉。
+
+### ② 行为：开窗不再跑两遍全盘搜索
+
+`QbarWindow` 展开时会把输入框里的词带过去（`Input.Text`）。以前构造里写
+`QueryBox.Text = query` → 触发 `TextChanged` → 起 160ms 防抖；紧接着
+`Loaded` 又立刻 `RunQuery()`。于是开窗瞬间跑一次全盘搜索（seq=1），
+160ms 后再跑一次一模一样的（seq=2），第一次的结果被 `seq == _seq` 丢掉 ——
+白烧一次最贵的路径，用户感知是"磁盘响一下 / 首屏结果晚一拍"。
+
+改用 `QueryField.SearchText` 之后，`SearchField` 的程序化赋值走 `_syncing` 卫兵，
+**不发** `SearchChanged`，防抖根本不会启动，双查询自动消失。
+
+### ③ 焦点：光标落尾，不被 Activate 抢走
+
+新增 `FocusQueryField()`：`InputBox.Focus()` + `Keyboard.Focus` +
+`FocusManager.SetFocusedElement`，末尾 **`CaretIndex = SearchText.Length`**。
+**没有**用 `SearchField.FocusInput()` —— 它内部 `SelectAll()`，会把 Qbar 预填的词
+在用户下一次按键时整串抹掉。另外用 `Dispatcher.BeginInvoke(..., Input)` 补一次焦：
+`QbarWindow.OnExpandClick` 是"先 `Show()` 再 `Activate()`"，`Loaded` 里那一次会被抢走。
+
+### ④ 守卫联动
+
+- `SelfTest.SearchPanel`：`QbarExpandWindow.QueryField` 进 E-1 白名单；
+  **E-2 黑名单清空**，并新增"名单必须为空"的断言（下次开豁免必须显式改代码）。
+- 新增 `SelfTest.QbarExpand.TestQbarExpandQueryField`（5 条）：搜索行是 `SearchField`、
+  手拼的 `QueryBox` 已删、密度 40/15、**种子词不启防抖**（这条在旧代码上必红）、
+  窗口层 `PreviewKeyDown` 仍在。
+- 自检里直接用 `new QbarExpandWindow(null!, "abc")` 不 Show：构造体不碰 `_host`，
+  这本身也是一条接线守卫（谁在构造里读 host，自检立刻炸）。
+
+### ⑤ 文档
+
+`docs/tech-debt.md` TD-02 标 ✅ 并**改掉那句错话**（"套 `Density=Compact` 会压扁这一行"：
+Compact 就是 40/15，不会压扁）；`docs/qbar/DESIGN.md` 的「QueryBox + 刷新」改成 `QueryField`。
+
 ## v1.9.32 — TD-12 另一半销账：三套钩子拓扑各归各的账（2026-12-14）
 
 > 这一版只做一件事：把 `KeyboardHook`（2157 行）里**三套拓扑共用一套生命周期字段**

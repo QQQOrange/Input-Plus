@@ -80,15 +80,18 @@ public static partial class SelfTest
     /// E-1 正向白名单：这些字段**必须**是 <see cref="SearchField"/>。
     ///     **新增搜索框：先把字段名登记到这里**，否则这条守卫管不到新页面。
     /// E-2 反向黑名单：页面里不许再出现"手拼的搜索输入框"（名字带 Query/Search 的 TextBox）。
-    ///     今天唯一合法的残留是 QbarExpandWindow.QueryBox：Qbar「文件搜索」浮窗里那一行
-    ///     跟随 Qbar 自己的密度（40px / 15px 字号），且与右边「刷新」按钮是一个组合，
-    ///     套 SearchField 会压扁这一行、还要改 Qbar 的外观源，属于独立需求。
+    ///     **v1.9.33 起这份名单是空的** —— QbarExpandWindow.QueryBox 已换成
+    ///     `SearchField Density=Compact`（"压扁"那个担心是错的：Compact 就是 40/15，
+    ///     Qbar 那一行原来就是 40/15，换过去高度不变、还多出放大镜与清空叉）。
     ///
     /// **v1.9.31**：FileDialogBarWindow 那一处已不再是例外 —— 它的覆盖条本来就是
     /// "44 高的条 + 40 高的框"，正好是 `SearchField.Density=Compact` 那一档；
     /// 配色源也从页面色换成了 `Palette=Overlay`。于是它从 E-2 的黑名单里搬进了
     /// E-1 的白名单：从"被豁免"变成"被管住"。这条搬动不是顺手做的 ——
     /// 白名单里放着一个已经删掉的字段，这条守卫就会整个失效（见下方 missing 断言）。
+    ///
+    /// 名单清空之后留着一条"必须为空"的断言：下次谁要再开豁免，必须显式改代码
+    /// 并在那里写下理由，而不是往数组里悄悄加一行。
     ///
     /// 诚实边界：只在列入名单的宿主上生效，新建页面不会自动被覆盖。
     /// 这是可执行的最低成本，而不是"靠自觉"。
@@ -114,6 +117,8 @@ public static partial class SelfTest
             (typeof(UI.Windows.SearchPaletteWindow), "QueryField"),
             // v1.9.31：原来是 E-2 黑名单里的手拼框（TD-02），现在归 E-1 管
             (typeof(UI.Windows.FileDialogBarWindow), "QueryField"),
+            // v1.9.33：TD-02 的最后一半 —— Qbar「文件搜索」浮窗那一行也是 SearchField 了
+            (typeof(UI.Windows.QbarExpandWindow), "QueryField"),
         };
 
         var broken = new List<string>();
@@ -130,16 +135,13 @@ public static partial class SelfTest
         /* 允许的手拼输入框。加一条就往这里加一行，**加的时候必须回答
          * "为什么不能直接用 SearchField"** —— 否则这条守卫会退化成"谁都放行"。
          *
-         * · QbarExpandWindow.QueryBox：Qbar「文件搜索」浮窗（1120×720）里那一行 ——
-         *   40px 高 / 15px 字号跟随 Qbar 的密度，且与右边「刷新」按钮是一个组合；
-         *   套 SearchField（34px + 页面色）会把这一行压扁、还要改 Qbar 的外观源。
-         *   它是 v1.9.23 扫描出来、但**不在**设计文档 §8 E-2 清单里的新发现
-         *   （原文写的是"唯一命中 FileDialogBarWindow"），已记入待办，本轮不动。
-         *
-         * **v1.9.31 起只剩这一条**：FileDialogBarWindow.QueryBox 已经不在了（改用
-         * SearchField Density=Compact / Palette=Overlay）。名单只减不增是正常的，
-         * 因为每减一条就有一条被 E-1 正着管住。 */
-        var allowedRaw = new[] { "QbarExpandWindow.QueryBox" };
+         * **v1.9.33：名单已空。** 最后一条 QbarExpandWindow.QueryBox 也换成了
+         * `SearchField Density=Compact`。当初把它留在名单里的理由是"套 34px 会压扁这一行"，
+         * 而 Compact 那档就是 40px / 15 字号 —— 与本窗原来手写的一模一样，所以换过去
+         * 高度一个字都没变，反而白得一个放大镜和一个清空叉（见 SearchField.xaml.cs
+         * 的 CompactShellMinHeight / CompactFontSize）。
+         * 下面那条"必须为空"的断言就是留给下一次开豁免的闸门。 */
+        var allowedRaw = Array.Empty<string>();
 
         Type[] types;
         try
@@ -188,6 +190,13 @@ public static partial class SelfTest
 
         Check("白名单里的手拼搜索框都仍然存在（名单没走空）", missing.Count == 0,
             string.Join(" / ", missing));
+
+        /* v1.9.33：E-2 名单**已经空了**，所以再加一条"必须为空"的断言。
+         * 它和上面那条"名单没走空"是一对反向闸门：上面那条防止名单里留着已删的字段
+         * （那会让守卫变成假宽容），下面这条防止名单悄悄长回去。
+         * 要开新豁免，就必须改这一行代码 —— 改的时候也就会读到这段注释。 */
+        Check("E-2 黑名单已清空（没有豁免的手拼搜索框）", allowedRaw.Length == 0,
+            "仍豁免：" + string.Join(" / ", allowedRaw));
     }
 
     /// <summary>
