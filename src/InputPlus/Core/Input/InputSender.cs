@@ -183,6 +183,23 @@ public static class InputSender
     private static int _blockStrikes;
     private static long _lastStrikeAtMs;
 
+    /* ★ v1.9.43：滚轮自己的冷却窗（见 BlockWheel）。
+     * 与手势熔断完全分开记账 —— 滚轮没有"吞了要补发"的语义，失败只是少滚一格；
+     * 拿它去喂 _blockStrikes 会让一次卡顿把整套鼠标手势停 15 秒~5 分钟。 */
+    private static long _wheelBlockedUntilMs;
+
+    /// <summary>固定窗，不逐档递增。见 <see cref="BlockWheel"/>。</summary>
+    private const int WheelBlockMs = 30_000;
+
+    /// <summary>
+    /// 滚轮注入是不是正在冷却（v1.9.43）。为真时 <c>WheelGate</c> 放行、不平滑：
+    /// 注入端注不进去，继续吞滚轮就是"滚了没反应"，比不平滑严重。
+    /// </summary>
+    internal static bool WheelInjectionBlocked => Environment.TickCount64 < Interlocked.Read(ref _wheelBlockedUntilMs);
+
+    /// <summary>自检专用：把滚轮冷却窗"人为到点"。</summary>
+    internal static void ExpireWheelBlockForTest() => Interlocked.Exchange(ref _wheelBlockedUntilMs, 0);
+
     /// <summary>
     /// 「锁屏期间注不进去」这条 Info 的限频时间戳 —— 与打击窗口分开记，
     /// 否则这条日志会顺手把下一次**真**故障挤进防抖窗口里（自检 <c>熔断：解锁后第一次失败照常熔断</c> 盯的就是它）。
@@ -269,27 +286,42 @@ public static class InputSender
     /// <summary>自检专用：把熔断窗"人为到点"（模拟自然到期 —— 档位保留，这正是老缺陷的现场）。</summary>
     internal static void ExpireBlockForTest() => Interlocked.Exchange(ref _blockedUntilMs, 0);
 
+    /* ★ 2026-12-08（开机自启现场）：锁屏 / 登录界面 / UAC 安全桌面期间，
+     * 我们这张桌面不是输入桌面，`SendInput` **必然**返回错误 5 —— 那不是
+     * "这台机器注不了入"，只是"现在没人能操作这台机器"。
+     * 拿它去加长熔断的后果：开机自启（计划任务在登录时拉起，比解锁早一分钟）
+     * 一次误触就把熔断顶到 300 秒，用户解锁后手势、平滑滚动整整五分钟不接管，
+     * 退出重开又好了 —— 正是本次要修的那个现场。
+     * 这段时间里只留一行（限频）说明，不动任何状态。 */
+    /// <summary>
+    /// 锁屏 / 登录界面 / UAC 安全桌面期间注不进去是正常的 —— 记一行（限频）就当处理完了。
+    ///
+    /// ★ v1.9.43：从 <see cref="Block"/> 里整段搬出来，两条失败路径（手势熔断、滚轮冷却）
+    /// 共用。两条都必须先过这里：否则开机自启（计划任务在登录时拉起，比解锁早一分钟）
+    /// 一次误触会让解锁后的滚轮白等一段冷却 —— 与手势那边已有的现场同源。
+    ///
+    /// 日志文本、10 秒限频窗口、<see cref="_lastLockedNoteAtMs"/> 的用法一字未改：
+    /// 自检 <c>熔断：解锁后第一次失败照常熔断</c> 盯着的就是"这条 Info 不占打击窗口"。
+    /// </summary>
+    /// <returns>true = 就是锁屏期间（调用方什么都不该改，直接返回）。</returns>
+    private static bool OnLockedDesktop(string reason)
+    {
+        if (InputDesktop.IsAvailable) return false;
+
+        long now = Environment.TickCount64;
+        if (now - Interlocked.Read(ref _lastLockedNoteAtMs) > 10_000)
+        {
+            Interlocked.Exchange(ref _lastLockedNoteAtMs, now);
+            CoreLog.Info("[注入] 锁屏 / 登录界面期间注不进去是正常的（不在输入桌面），本次不计入熔断");
+        }
+        return true;
+    }
+
     private static void Block(string reason)
     {
         long now = Environment.TickCount64;
 
-        /* ★ 2026-12-08（开机自启现场）：锁屏 / 登录界面 / UAC 安全桌面期间，
-         * 我们这张桌面不是输入桌面，`SendInput` **必然**返回错误 5 —— 那不是
-         * "这台机器注不了入"，只是"现在没人能操作这台机器"。
-         * 拿它去加长熔断的后果：开机自启（计划任务在登录时拉起，比解锁早一分钟）
-         * 一次误触就把熔断顶到 300 秒，用户解锁后手势、平滑滚动整整五分钟不接管，
-         * 退出重开又好了 —— 正是本次要修的那个现场。
-         * 这段时间里只留一行（限频）说明，不动任何状态。 */
-        if (!InputDesktop.IsAvailable)
-        {
-            if (now - Interlocked.Read(ref _lastLockedNoteAtMs) > 10_000)
-            {
-                Interlocked.Exchange(ref _lastLockedNoteAtMs, now);
-                CoreLog.Info("[注入] 锁屏 / 登录界面期间注不进去是正常的（不在输入桌面），本次不计入熔断");
-            }
-            return;
-        }
-
+        if (OnLockedDesktop(reason)) return;
         /* 同一次故障的多批事件只算一次（见 StrikeDedupeMs）。
          * 注意**不能**顺手把熔断窗续长：第一下已经按当前档位设好了窗口，
          * 后面这几批是同一件事的余波。 */
@@ -307,6 +339,50 @@ public static class InputSender
         CoreLog.Warn($"[注入] 补发不生效（{reason}）—— {ms / 1000}s 内手势不接管鼠标按键，之后自动重试（第 {strike} 次）");
     }
 
+    /// <summary>
+    /// 滚轮注入失败：只把**滚轮**停一小段，不动手势熔断那本账（v1.9.43）。
+    ///
+    /// ## 为什么不能沿用 <see cref="Block"/>
+    ///
+    /// 平滑滚动一帧一条 <c>SendInput</c>，62 条/秒。宿主卡一下就能让这几十条全返回 0；
+    /// 拿它去喂 <see cref="_blockStrikes"/>，一次卡顿就是"整套鼠标手势失灵 15 秒"，
+    /// 反复几次顶到 5 分钟 —— 而滚轮根本没有"吞了要补发"的语义，失败只是少滚一格。
+    ///
+    /// ## 但也不能不熔断
+    ///
+    /// 滚轮被吞掉、注入又失败 = 用户滚什么都没反应。所以降级成**只作用于滚轮**的固定窗：
+    /// 这段时间里 <c>WheelGate</c> 放行（原样交给前台整格滚），手势完全不受影响。
+    /// 固定 30 秒、不进档 —— 高频事件上递增会把一次卡顿放大成几分钟。
+    /// </summary>
+    private static void BlockWheel(string reason)
+    {
+        if (OnLockedDesktop(reason)) return;
+
+        long now = Environment.TickCount64;
+        long until = Interlocked.Exchange(ref _wheelBlockedUntilMs, now + WheelBlockMs);
+        /* 只在"从无到有"时记一行：62 条/秒的失败如果每条都记，日志会被这一个故障刷爆。 */
+        if (until <= now)
+        {
+            CoreLog.Warn($"[注入] 滚轮注入失败（{reason}）—— {WheelBlockMs / 1000}s 内不做平滑、原样放行；手势不受影响");
+        }
+    }
+
+    /// <summary>
+    /// 一次注入"一条都没落地"之后的记账分叉。
+    ///
+    /// ★ v1.9.43：键/手势路径失败要熔断（它还依赖"吞掉点击再补发"），滚轮失败只冷却滚轮
+    /// （见 <see cref="BlockWheel"/>）。两条共用同一段调用点，判据由调用方用 <paramref name="blockOnFail"/> 说明。
+    /// </summary>
+    private static void NoteZeroLanding(string reason, bool blockOnFail)
+    {
+        if (blockOnFail) Block(reason);
+        else BlockWheel(reason);
+    }
+
+    /// <summary>自检缝：真的走同一个分叉，只是绕过 SendInput。</summary>
+    internal static void NoteZeroLandingForTest(string reason, bool blockOnFail)
+        => NoteZeroLanding(reason, blockOnFail);
+
 
     /// <summary>
     /// 老 API：返回"这批事件是不是**全部**插进了输入队列"。
@@ -319,6 +395,15 @@ public static class InputSender
     /// </summary>
     private static bool Send(params INPUT[] inputs)
         => SendCount(inputs) == inputs.Length || (SendingMuted && inputs.Length > 0);
+
+    /// <summary>
+    /// 与 <see cref="Send"/> 同一条路，但**失败不熔断**（v1.9.43，滚轮专用）。
+    ///
+    /// 滚轮注入没有"吞了要补发"的语义：失败只是少滚一格，不该让手势那边整下不接管。
+    /// 失败时改走滚轮自己的冷却窗（<see cref="BlockWheel"/>），其余记账照旧。
+    /// </summary>
+    private static bool SendNoBlock(params INPUT[] inputs)
+        => SendCount(inputs, blockOnFail: false) == inputs.Length || (SendingMuted && inputs.Length > 0);
 
     /// <summary>
     /// 与 <see cref="Send"/> 走**完全同一条路径**，只是带回"真的插进输入队列的事件条数"。
@@ -338,7 +423,17 @@ public static class InputSender
     ///     那条补救永远不触发，触发词永久残留在屏幕上。
     /// 静默期是活的（<c>AppHost.cs</c> 启动后 2 秒），不是自检专用。
     /// </summary>
-    private static int SendCount(INPUT[] inputs)
+    private static int SendCount(INPUT[] inputs) => SendCount(inputs, blockOnFail: true);
+
+    /// <summary>
+    /// <see cref="SendCount(INPUT[])"/> 的真身。
+    ///
+    /// ★ v1.9.43：<paramref name="blockOnFail"/> 决定"一条都没落地"时记哪本账 ——
+    /// true = 手势熔断（<see cref="Block"/>，键补发那条危险路径：吞了却注不出去 = 吃掉用户的点击）；
+    /// false = 只冷却滚轮（<see cref="BlockWheel"/>，滚轮没有"吞了要补发"的语义）。
+    /// 其余记账（<see cref="_landedEvents"/> / <see cref="ReportInjectFailure"/>）两条路完全一样。
+    /// </summary>
+    private static int SendCount(INPUT[] inputs, bool blockOnFail)
     {
         if (BeforeSendForTest is { } probe) probe();
 
@@ -388,10 +483,13 @@ public static class InputSender
             /* SendInput 一个都没发出去 = 这个进程根本注不了入（受限环境 / 安全软件 / 会话隔离）。
              * 这个事实必须让手势那边知道：它还依赖"吞掉点击再补发"来保住原生右键菜单，
              * 而补发一旦发不出去，吞掉就等于把用户的点击吃掉了。
-             * 标记之后 OnButton 会整下都不接管（fail-open），宁可少一个手势，也不能让键失效。 */
+             * 标记之后 OnButton 会整下都不接管（fail-open），宁可少一个手势，也不能让键失效。
+             *
+             * ★ v1.9.43：滚轮（blockOnFail: false）不记这本账 —— 它没有"吞了要补发"的语义，
+             * 只把自己的冷却窗拨到 30 秒（见 BlockWheel）。 */
             if (sent == 0)
             {
-                Block($"SendInput 发不出去（错误 {LastInjectError}）");
+                NoteZeroLanding($"SendInput 发不出去（错误 {LastInjectError}）", blockOnFail);
             }
             /* 部分落地也要记：鼠标分支靠这个数判断"这一下到底落没落地"。 */
             Interlocked.Add(ref _landedEvents, sent);
@@ -2012,7 +2110,10 @@ public static class InputSender
                 },
             },
         };
-        Send(input);
+        /* ★ v1.9.43：滚轮失败不喂手势熔断（见 SendNoBlock / BlockWheel）。
+         * 「滚轮上/下滚」这类动作也是滚轮：一条没落地只该让滚轮自己冷却 30 秒，
+         * 不该让整套鼠标手势 fail-open 15 秒~5 分钟。 */
+        SendNoBlock(input);
     }
 
     /// <summary>
@@ -2039,7 +2140,8 @@ public static class InputSender
                 },
             },
         };
-        return Send(input);
+        /* ★ v1.9.43：同 Wheel —— 平滑滚动的失败只冷却滚轮，不牵连手势熔断。 */
+        return SendNoBlock(input);
     }
 
     public static void Click(bool right = false)

@@ -66,6 +66,8 @@ internal enum WheelBranch
     CtrlOrAlt,
     TouchpadDelta,
     HorizontalOff,
+    /// <summary>滚轮自己的注入冷却（v1.9.43）：只停平滑，不动手势熔断。</summary>
+    WheelInjectBlocked,
 }
 
 /// <summary>诊断计数的桶。<see cref="BucketOf"/> 是唯一的归属真值。</summary>
@@ -91,6 +93,14 @@ internal readonly record struct WheelInput
     public bool Suspended { get; init; }
     public bool Enabled { get; init; }
     public bool InjectionBlocked { get; init; }
+
+    /// <summary>
+    /// 滚轮自己的注入冷却（<c>InputSender.WheelInjectionBlocked</c>，v1.9.43）。
+    /// 与 <see cref="InjectionBlocked"/> 同族语义（"注不进去所以放行"），但**只作用于滚轮**：
+    /// 滚轮注入失败不该让手势整下不接管，可也不能继续吞 —— 吞了注不进去就是"滚了没反应"。
+    /// </summary>
+    public bool WheelInjectBlocked { get; init; }
+
     public bool SendingMuted { get; init; }
 
     /// <summary>回声判死之后还剩几格要放行（&gt;0 = 正在冷却）。</summary>
@@ -103,9 +113,12 @@ internal readonly record struct WheelInput
     /// 触发键绑定是不是正占着这一格。做成委托而不是布尔，是为了**保住顺序**：
     /// 它必须在"注入的滚轮/全局暂停/注入熔断…"之后才被问，而这些闸任一命中时
     /// 这一格根本不该去碰绑定表（那是整机最高频的钩子路径）。
-    /// 参数是滚动方向（+1 / -1）。
+    ///
+    /// ★ v1.9.43：参数是滚动方向（+1 / -1）与**是否横向**。以前只有一个方向参数，
+    /// 横向事件也拿着自己的符号去问竖向组合名 —— 于是 Caps+Alt+横拨 的绑定在开了
+    /// 平滑滚动之后被静默吞掉（横向的组合名是 <c>caps_lalt_wheelLeft/Right</c>）。
     /// </summary>
-    public Func<int, bool>? BindingHeld { get; init; }
+    public Func<int, bool, bool>? BindingHeld { get; init; }
 
     // ---- 以下要求先解析目标窗口（EvaluateTarget 用）----
     public bool AppIsSystem { get; init; }
@@ -150,6 +163,8 @@ internal static class WheelGate
     ///   记进去会让"为什么没平滑"的统计被噪声淹没；
     /// · <see cref="WheelBranch.InjectionBlocked"/> 与 <see cref="WheelBranch.SendingMuted"/>
     ///   同桶 —— 两者都是"注不进去所以放行"，用户侧的处置完全相同（看熔断/等静默期结束）；
+    ///   v1.9.43 的 <see cref="WheelBranch.WheelInjectBlocked"/> 也是这一族：只作用于滚轮的
+    ///   注入冷却，用户看到的是同一件事（不平滑、原样滚）；
     /// · <see cref="WheelBranch.EchoCooldown"/> 与 <see cref="WheelBranch.EchoDead"/>
     ///   同桶 —— 都属"看不见回响"，只是一个在冷却中、一个是刚判死。
     /// </summary>
@@ -158,6 +173,7 @@ internal static class WheelGate
         WheelBranch.InjectSelf => WheelCounter.Injected,
         WheelBranch.Disabled => WheelCounter.Disabled,
         WheelBranch.InjectionBlocked or WheelBranch.SendingMuted
+            or WheelBranch.WheelInjectBlocked
             or WheelBranch.EchoCooldown or WheelBranch.EchoDead => WheelCounter.Blocked,
         WheelBranch.BindingHeld or WheelBranch.CtrlOrAlt => WheelCounter.Binding,
         WheelBranch.SystemProgram or WheelBranch.ClassicControl
@@ -189,7 +205,7 @@ internal static class WheelGate
     ///
     /// **顺序是承重的**，从上到下依次是：
     /// 1. 全局暂停 / 开关关着；
-    /// 2. **注不进去**（熔断、静默期）—— 必须在"吞"之前，否则吞掉却注不进去 = 滚轮不动；
+    /// 2. **注不进去**（熔断、静默期、滚轮自己的冷却）—— 必须在"吞"之前，否则吞掉却注不进去 = 滚轮不动；
     /// 3. 回声冷却 / 回声判死 —— 必须在绑定判定之前，理由同上：吞了不滚比不平滑严重；
     /// 4. 触发键绑定占着。
     /// </summary>
@@ -201,10 +217,15 @@ internal static class WheelGate
         if (x.InjectionBlocked) return WheelVerdict.Pass(WheelBranch.InjectionBlocked, "注入熔断中");
         if (x.SendingMuted) return WheelVerdict.Pass(WheelBranch.SendingMuted, "启动静默期");
 
+        /* ★ v1.9.43：滚轮自己的注入冷却。和全局熔断**同一语义**（吞了注不进去 = 滚轮不动），
+         * 只是只作用于滚轮 —— 所以排在全局那两条之后、回声之前：回声冷却意味着"下一格照样吞"，
+         * 而"吞了不滚"比"不平滑"严重，必须先放行。 */
+        if (x.WheelInjectBlocked) return WheelVerdict.Pass(WheelBranch.WheelInjectBlocked, "滚轮注入冷却中");
+
         if (x.NotchesLeft > 0) return WheelVerdict.Pass(WheelBranch.EchoCooldown, "回声冷却中");
         if (x.EchoDead) return WheelVerdict.Pass(WheelBranch.EchoDead, "上一格没回响");
 
-        if (x.BindingHeld is { } held && held(x.Delta > 0 ? 1 : -1))
+        if (x.BindingHeld is { } held && held(x.Delta > 0 ? 1 : -1, x.Horizontal))
             return WheelVerdict.Pass(WheelBranch.BindingHeld, "触发键绑定占着");
 
         return WheelVerdict.Continue(false, x.Delta);

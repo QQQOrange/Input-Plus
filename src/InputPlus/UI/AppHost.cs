@@ -169,7 +169,7 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
          * "这个滚轮是不是用户的显式绑定"。 */
         Scroll = new Core.Scroll.SmoothScrollService(() => Settings)
         {
-            WheelBindingHeld = direction => Engine.HasWheelBinding(direction),
+            WheelBindingHeld = (direction, horizontal) => Engine.HasWheelBinding(direction, horizontal),
             /* 回声校验：吞掉滚轮后必须看到"自己注入的那一格"从钩子回来，否则退化成原生滚动。
              * 这里接的是钩子自己的注入计数 —— 只有它知道事件到底有没有进队列
              * （SendInput 返回成功、宿主没接住、安全软件过滤，这些都只有钩子看得见）。 */

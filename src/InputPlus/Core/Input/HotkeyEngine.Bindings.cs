@@ -1358,20 +1358,29 @@ public sealed partial class HotkeyEngine
     }
 
     /// <summary>
-    /// 这个方向的滚轮现在是不是被触发键绑定占着（只读判断，不执行动作）。
+    /// 这个方向/轴向的滚轮现在是不是被触发键绑定占着（只读判断，不执行动作）。
     ///
     /// 平滑滚动在吞滚轮之前必须问一句：一旦它把真滚轮吞掉，注入回来的事件带着
     /// 注入标记，<see cref="OnWheel"/> 再也收不到 —— 用户会觉得"Caps+Alt+滚轮
     /// 在开了平滑滚动之后就失灵了"。判断条件与 <see cref="OnWheel"/> 一字不差。
+    ///
+    /// ★ v1.9.43：<paramref name="horizontal"/> 以前根本没参与，于是横向事件拿着自己的
+    /// 符号去问**竖向**的组合名，Caps+Alt+横拨 的绑定被平滑静默吞掉。横向的组合名
+    /// 来自另一条投递路：<c>KeyboardHook.cs:1255-1263</c> 把 <c>WM_MOUSEHWHEEL</c> 拆成
+    /// 按下+抬起两条送进 <c>MouseButtonEvent</c>（VK = <c>wheelRight</c>/<c>wheelLeft</c>），
+    /// 再经 <c>KeyName.BuildComboEx(Alt, "wheelLeft|Right")</c> 拼成
+    /// <c>caps_lalt_wheelLeft</c> / <c>caps_lalt_wheelRight</c> —— 两边必须同源。
     /// </summary>
-    public bool HasWheelBinding(int direction)
+    public bool HasWheelBinding(int direction, bool horizontal = false)
     {
         if (!_triggerHeld || !_layerActive || !Enabled || Suspended) return false;
 
         SyncModifierFlagsWithPhysical();
         if (!_laltDown) return false;
         var settings = _settings();
-        string combo = direction > 0 ? "caps_lalt_wheelUp" : "caps_lalt_wheelDown";
+        string combo = horizontal
+            ? (direction > 0 ? "caps_lalt_wheelRight" : "caps_lalt_wheelLeft")
+            : (direction > 0 ? "caps_lalt_wheelUp" : "caps_lalt_wheelDown");
         var binding = FindInLayer(settings, _activeLayer, combo);
         return binding is { IsBound: true };
     }

@@ -2,6 +2,70 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.43 — 滚轮注不进去不再牵连手势；Caps+Alt+横拨的绑定不再被静默吞掉（2026-12-15）
+
+> 两处"闸门问错了对象"。第一处把高频噪声记到了全局账本上，第二处拿竖向的组合名去问横向的事。
+
+### ① 滚轮注不进去，以前会把整套手势一起关 15 秒 ~ 5 分钟
+
+`InputSender.SendCount` 里任何一次"投入 0 条"都会走 `Block()` —— 那是给**键盘补发**设计的全局熔断
+（15s 起、复犯封顶 5 分钟，期间所有手势 fail-open）。滚轮不是这个量级：它是每秒 60+ 次的高频事件
+（实测日志里滚轮注入失败 62 条/秒连发），于是三件事一起发生：
+
+- 熔断被滚轮的高频失败反复点亮，键盘手势陪着一起失效；
+- 真正的键盘注入故障被埋进滚轮的噪声里，日志上看不出来；
+- 熔断期间平滑滚动整段 fail-open，"滚轮没反应"看起来像滚轮坏了。
+
+**但不能简单删掉这条熔断**：滚轮"注不进去还继续吞"就等于"滚了、屏幕上什么都没动"，死得更彻底。
+所以改成**降级**，而不是取消：
+
+- `OnLockedDesktop(reason)` 抽出来给 `Block()` 与新的 `BlockWheel()` 共用（锁屏 / 安全桌面期间注不进去
+  是正常的，不计入熔断；日志文本与 10 秒限频窗口一字未改）；
+- 新增滚轮局部冷却 `_wheelBlockedUntilMs` + `WheelInjectionBlocked`，**固定 30 秒**（不累加、不封顶 ——
+  它不是惩罚，只是"这 30 秒别接管"），到期自己落回 false；
+- `NoteZeroLanding(reason, blockOnFail)` 一处分叉：键补发失败 → 全局熔断（照旧），滚轮失败 → 滚轮冷却；
+- `Wheel()` / `WheelDelta()` 改走 `SendNoBlock(...)`；`SendCount` 加重载，原有调用方语义不变
+  （`ActionCatalog.cs:653` / `LuaRunner.cs:386` 两处都不依赖"失败即熔断"）；
+- 梯子里新增 `WheelBranch.WheelInjectBlocked`，排在 `SendingMuted` 之后、`EchoCooldown` 之前
+  （回声冷却意味着"下一格照样吞"，而"吞了不滚"比"不平滑"严重），计数桶沿用 `Blocked`；判的是
+  `delta = 0` 之前那一格就 return Pass，原事件照旧吐回前台。
+
+### ② Caps+Alt+横拨的绑定被平滑滚动静默吞掉
+
+`BindingHeld` 只有一个 `direction` 参数：横向事件拿着自己的符号去问**竖向**组合名
+（`caps_lalt_wheelUp/Down`），于是"横向滚轮被别的功能绑着"永远问不出来 —— 这一格被接管，用户按的
+绑定失效，而且没有任何日志。改成 `Func<int, bool, bool>`（方向 + 是否横向），
+`HotkeyEngine.HasWheelBinding(int direction, bool horizontal = false)` 按轴向拼名。
+
+组合名与符号约定是查出来的，不是猜的：
+
+- `KeyName.cs:11-12`：`VK.WheelLeft = 0x0A`、`VK.WheelRight = 0x0B`；`:145-146` 名字是 `wheelLeft` / `wheelRight`；
+- `KeyboardHook.cs:1258`：`int wheelVk = delta > 0 ? VK.WheelRight : VK.WheelLeft;` —— 横向 delta 正数 = 往右；
+- `KeyName.BuildComboEx(Alt, "wheelRight")` → `caps_lalt_wheelRight`，与 `caps_lalt_wheelUp` 同一拼法。
+
+所以横向分支写 `direction > 0 ? "caps_lalt_wheelRight" : "caps_lalt_wheelLeft"` 与钩子的符号一致。
+
+### ⚠ 诚实边界
+
+- **没有真机跑过平滑滚动。** 本轮全部是数值 / 静态 / 接线验证：30 秒冷却到期、梯子的分支与顺序、
+  组合名拼法都由自检和 grep 得出。`InputDesktop.IsAvailable` 那条锁屏分支**自检覆盖不到**（跑自检
+  时不会是锁屏），代码里已注释写明，没有为它编假断言。
+- "横拨不再被吞"依赖 `AppHost.cs:172` 的接线：`WheelBindingHeld = (direction, horizontal) =>
+  Engine.HasWheelBinding(direction, horizontal)`。实机确认办法：开启平滑滚动 → 给
+  `Caps+Alt+横拨` 绑一个动作（例如切标签）→ 横拨应触发绑定；再横拨空白处，平滑应照旧。
+- 已知**未改**：Shift+竖向转横向 在 `EvaluateCheap` 里仍按"竖向"问绑定（那时 `FlipHorizontal` 还没算），
+  这是原行为，本次不动，也不假装修好了。
+- 自检里两条既有断言做了口径调整，两条都**保留原名**：`滚轮梯子：分支枚举覆盖到 HorizontalOff…`
+  的算术跟着枚举末尾挪了一位（并显式检查 `HorizontalOff` 仍在枚举里）—— 它第一次跑就红了（17 ≠ 16），
+  这正是它存在的意义；另一条只把 `[观测]` 行里的分支数 15 改成 16。
+
+### 验收
+
+- 两配置 `-p:IncludeDiagnostics=true` / `false` 各 `Rebuild`：`0 警告 0 错误`。
+- 自检（各自一次性 `INPUTPLUS_DATA`）连跑两遍：`10683 通过 / 0 失败 / 1 跳过`；与 v1.9.42 的 10673 比，
+  断言名字集合 **lost 0 / added 10**（正好是新增 `SelfTest.ScrollInject.cs` 的条数），两遍之间 `comm` 双向为空。
+- 版本号 bump 到 v1.9.43 后再重建 + 重跑：`10683 / 0 / 1`，lost / added 均为 **0**。
+
 ## v1.9.42 — 删掉手势服务里那条永远走不到的"录制"路径（2026-12-15）
 
 > 这一版没有新功能、没有行为变化。删的是一段**代码在说谎**：它摆着一整套录制状态机，

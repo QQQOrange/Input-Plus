@@ -995,6 +995,11 @@ public static partial class SelfTest
            这组断言钉的是**顺序**（哪条闸必须先问）与**计数归属**（谁与谁共桶）。 */
         T(nameof(TestWheelVerdictLadder), TestWheelVerdictLadder);
 
+        /* v1.9.43：滚轮注入失败只关滚轮（不许喂大手势熔断），以及"横向事件只问横向组合"。
+           前者是"闸门问错了对象"的真身：一帧一条 INJECT 的失败账记到了整套鼠标手势头上。
+           锁屏那条分支自检覆盖不到（IsAvailable 在自检里恒真），文件头已写明。 */
+        T(nameof(TestScrollInjectBlock), TestScrollInjectBlock);
+
         /* 2026-12-15：「指针在哪台屏 / 这台屏的矩形 / 这台屏的 DPI」收成一处真值。
            TD-08 的 P0 就是同一个概念两份实现、在双屏上给出不同答案。 */
         T(nameof(TestMonitorGeometry), TestMonitorGeometry);

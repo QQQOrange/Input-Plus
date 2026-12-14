@@ -406,7 +406,7 @@ public static partial class SelfTest
 
             Check("滚轮入口：自己注入的事件放行（不自己喂自己）", !service.OnWheel(120, true, false));
             Check("滚轮入口：触摸板细碎 delta 放行", !service.OnWheel(30, false, false));
-            using (var bound = new SmoothScrollService(() => onSettings) { WheelBindingHeld = _ => true })
+            using (var bound = new SmoothScrollService(() => onSettings) { WheelBindingHeld = (_, _) => true })
             {
                 Check("滚轮入口：触发键绑定占用时放行", !bound.OnWheel(120, false, false));
             }

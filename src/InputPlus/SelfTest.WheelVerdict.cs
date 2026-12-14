@@ -84,7 +84,7 @@ public static partial class SelfTest
         Check("滚轮梯子：没回响 → EchoDead",
             WheelGate.EvaluateCheap(open with { EchoDead = true }).Branch == WheelBranch.EchoDead);
         Check("滚轮梯子：绑定占着 → BindingHeld",
-            WheelGate.EvaluateCheap(open with { BindingHeld = _ => true }).Branch == WheelBranch.BindingHeld);
+            WheelGate.EvaluateCheap(open with { BindingHeld = (_, _) => true }).Branch == WheelBranch.BindingHeld);
         Check("滚轮梯子：System32 → SystemProgram",
             WheelGate.EvaluateTarget(open with { AppIsSystem = true }).Branch == WheelBranch.SystemProgram);
         Check("滚轮梯子：经典控件 → ClassicControl",
@@ -112,7 +112,7 @@ public static partial class SelfTest
             WheelGate.EvaluateCheap(open with { NotchesLeft = 1, EchoDead = true }).Branch
                 == WheelBranch.EchoCooldown);
         Check("滚轮梯子：回声判死优先于绑定（吞了不滚比不平滑严重）",
-            WheelGate.EvaluateCheap(open with { EchoDead = true, BindingHeld = _ => true }).Branch
+            WheelGate.EvaluateCheap(open with { EchoDead = true, BindingHeld = (_, _) => true }).Branch
                 == WheelBranch.EchoDead);
         Check("滚轮梯子：全局暂停优先于开关判定",
             WheelGate.EvaluateCheap(open with { Suspended = true, Enabled = false }).Branch
@@ -158,8 +158,13 @@ public static partial class SelfTest
             if (!Enum.IsDefined(bucket)) bucketTotal = false;
         }
         Check("滚轮梯子：每条分支都有明确归属（不留 None 以外未定义值）", bucketTotal);
+        /* v1.9.43：新增的 `WheelInjectBlocked` 接在枚举末尾（HorizontalOff 之后），
+         * 这条算术跟着往后挪一位。它钉的从来不是那个数字，而是"新增分支必须落在
+         * 枚举里、且没人偷偷改已有成员的值" —— 断言名保持不变，另加一条
+         * `HorizontalOff` 仍在枚举里的显式检查，防止有人把它删了腾位置。 */
         Check("滚轮梯子：分支枚举覆盖到 HorizontalOff（新增分支必须同时想清楚归属）",
-            Enum.GetValues<WheelBranch>().Length == (int)WheelBranch.HorizontalOff + 1,
+            Enum.GetValues<WheelBranch>().Length == (int)WheelBranch.WheelInjectBlocked + 1
+            && Enum.IsDefined(WheelBranch.HorizontalOff),
             Enum.GetValues<WheelBranch>().Length.ToString());
 
         // ── 五、"像不像滚一格"的三条边界 ──
@@ -221,6 +226,6 @@ public static partial class SelfTest
             WheelGate.EvaluateTarget(open with { AppIsSystem = true }).Branch is WheelBranch.SystemProgram
             && seen.Count == 6);
 
-        Log.AppendLine("[观测] 滚轮梯子：三段判定共 15 条分支，已逐条断言命中与顺序");
+        Log.AppendLine("[观测] 滚轮梯子：三段判定共 16 条分支（v1.9.43 起含滚轮注入冷却），已逐条断言命中与顺序");
     }
 }

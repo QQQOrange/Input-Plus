@@ -230,11 +230,15 @@ public sealed class SmoothScrollService : IDisposable
     public SmoothScrollService(Func<AppSettings> settings) => _settings = settings;
 
     /// <summary>
-    /// 问一句"这个方向的滚轮是不是被用户的触发键绑定占着"。
+    /// 问一句"这个方向、这个轴向的滚轮是不是被用户的触发键绑定占着"。
     /// 命中就不平滑 —— 否则注入事件带着标记回来，绑定再也收不到真滚轮，
     /// 表现是"开了平滑滚动之后 Caps+Alt+滚轮 失灵"。
+    ///
+    /// ★ v1.9.43：参数从"方向"变成"方向 + 是否横向"。横向的触发组合名是
+    /// <c>caps_lalt_wheelLeft/Right</c>，以前拿横向的符号去问竖向的组合名，
+    /// 于是 Caps+Alt+横拨 的绑定被平滑静默吞掉。
     /// </summary>
-    public Func<int, bool>? WheelBindingHeld { get; set; }
+    public Func<int, bool, bool>? WheelBindingHeld { get; set; }
 
     public bool Installed => _hook != null;
 
@@ -351,6 +355,7 @@ public sealed class SmoothScrollService : IDisposable
             Suspended = Suspended,
             Enabled = o.Enabled,
             InjectionBlocked = InputSender.InjectionBlocked,
+            WheelInjectBlocked = InputSender.WheelInjectionBlocked,
             SendingMuted = InputSender.SendingMuted,
             NotchesLeft = Volatile.Read(ref _passNotches),
             EchoDead = EchoLooksDead(),
