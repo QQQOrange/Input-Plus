@@ -2966,6 +2966,7 @@
   "未按住": "Not held",
   "未探测": "not probed",
   "未收录的键（VK 0x{0:X2}），按 {1} 记录　·　按「确定绑定」生效": "Unknown key (VK 0x{0:X2}), recorded as {1} · click \"Bind this\" to apply",
+  "未知": "Unknown",
   "未知函数：{0}": "Unknown function: {0}",
   "未知原因": "unknown reason",
   "未知原因（判定逻辑可能有遗漏）类名=": "Unknown reason (the check logic may have a gap) class=",

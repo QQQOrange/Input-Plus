@@ -116,8 +116,15 @@ public static class CoreLog
     internal static bool WarnOnceDue(bool seen, long lastMs, long nowMs, int windowMs)
         => !seen || nowMs - lastMs >= windowMs || nowMs < lastMs;   // 回拨也要放行，别把日志卡死
 
-    /// <summary>自检用：真正写出去时回调一次（用来断言"节流之后只写了一条"）。</summary>
-    internal static Action<string>? WarnOnceProbeForTest;
+    /// <summary>
+    /// 自检用：真正写出去时回调一次（用来断言"节流之后只写了一条"）。
+    ///
+    /// ★ v1.9.41：显式初值只为让精简构建不报 CS0649 —— 这些 `*ForTest` 字段仅由自检写入，
+    /// 而 `SelfTest*.cs` 在 `IncludeDiagnostics=false` 时被整份排除（`InputPlus.csproj`
+    /// 的 `<Compile Remove="SelfTest*.cs" />`），字段于是没有任何赋值点。
+    /// 初值与该字段编译后的默认值完全相同（引用类型 = null），不改变任何行为。
+    /// </summary>
+    internal static Action<string>? WarnOnceProbeForTest = null;
 
     /// <summary>
     /// 写一条告警，但同一 <paramref name="scene"/> 60 秒内只写一次。

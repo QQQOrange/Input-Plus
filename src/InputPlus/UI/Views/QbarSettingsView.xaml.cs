@@ -1,4 +1,5 @@
-﻿using System.Collections.ObjectModel;
+﻿using System;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Net;
 using System.Net.Http;
@@ -2125,10 +2126,15 @@ public partial class QbarSettingsView : UserControl
         }
 
         IndexState.Text = Loc.T("可用");
+        /* ★ v1.9.41：`BuiltAt` 为 MinValue（这一轮还没建完/没打开过索引）是"不知道"，
+         * 不是"公元 1 年"—— 以前这里会原样格式化出 `0001-01-01 00:00:00`。 */
+        string builtAtText = QbarIndex.BuiltAt == DateTime.MinValue
+            ? Loc.T("未知")
+            : QbarIndex.BuiltAt.ToString("yyyy-MM-dd HH:mm:ss");
         string stateLine = Loc.F("{0} 个文件 · {1} 个文件夹 · {2} MB · 建索引于 {3}",
                 QbarIndex.FileCount, QbarIndex.DirCount,
                 (QbarIndex.IndexBytes / 1024.0 / 1024.0).ToString("0.0"),
-                QbarIndex.BuiltAt.ToString("yyyy-MM-dd HH:mm:ss"))
+                builtAtText)
             + "\n" + Loc.T("实时监视：") + QbarIndex.WatcherStatus;
         /* ★ v1.9.40：有待提交的文档就把条数和最多还要等几秒写出来（纯函数，自检钉住）。
          * 没有待提交时 DescribePendingCommit 返回空串，这一行逐字不变。

@@ -230,7 +230,11 @@ internal static partial class QbarIndex
                  * 这几十秒里"刚新增的文件"可能还没进索引，而 watcher 已经挂在
                  * 用户目录上，新增会实时补进来；离线期间漏掉的那些由后台 diff 补。 */
                 StartWatchers(roots, token, generation);
-                LoadStats(QbarPhase.Reused);
+                /* ★ v1.9.41：复用的这一份索引不是"现在"建好的，把 state.json 里的时刻传进去 ——
+                 * 不传就会把"上周建好的索引"说成"今天这次开机建的"（设置页那一行在撒谎）。
+                 * `state` 是 `IndexState?`，但走到这里 reusable 为真已蕴含 stateOk 为真；
+                 * 仍用 `?.` + `?? default` 取，别在编译器的可空分析上赌。 */
+                LoadStats(QbarPhase.Reused, state?.BuiltAtOrZero() ?? default);
 
                 var diffToken = token;
                 _ = System.Threading.Tasks.Task.Run(() =>

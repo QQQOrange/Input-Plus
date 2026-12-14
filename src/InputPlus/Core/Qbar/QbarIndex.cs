@@ -1412,11 +1412,30 @@ internal static partial class QbarIndex
 
     // ─────────────────────────── 统计 / 状态 ───────────────────────────
 
-    private static void LoadStats(QbarPhase phase)
+    /// <summary>
+    /// v1.9.41：<see cref="LoadStats"/> 记「建索引于」时该用的 ticks —— 传了"这份索引建完的时刻"
+    /// 就用它，没传（<c>default</c>，即这一轮刚建完）才用"现在"。
+    ///
+    /// 拆成纯函数只为一件事：让自检能钉住"这个参数真的被采用了"。LoadStats 是 private，
+    /// 而且会置就绪、刷计数器、改状态相位 —— 自检不该为了看一个 ticks 去动全局状态。
+    /// </summary>
+    internal static long BuiltAtTicksOr(DateTime builtAt)
+        => builtAt == default ? DateTime.Now.Ticks : builtAt.Ticks;
+
+    /// <summary>
+    /// 打开/复用索引之后把统计量读进来并置就绪。
+    ///
+    /// ★ v1.9.41：<paramref name="builtAt"/> 是"这份索引建完的时刻"。以前这里一律写
+    /// <c>DateTime.Now</c>，于是**复用旧索引**那条路（<c>QbarIndex.Build.cs</c> 的
+    /// <c>LoadStats(QbarPhase.Reused)</c>）把"上周建好的索引"说成"今天这次开机时建的" ——
+    /// 设置页那一行「建索引于 …」每次重启都在撒谎。复用方现在把 state.json 里的时刻传进来。
+    /// 不传（<c>default</c>）= 这一轮刚建完，用"现在"是对的。
+    /// </summary>
+    private static void LoadStats(QbarPhase phase, DateTime builtAt = default)
     {
         RefreshCounters(commit: false);
         Volatile.Write(ref _starting, 0);
-        Interlocked.Exchange(ref _builtAtTicks, DateTime.Now.Ticks);
+        Interlocked.Exchange(ref _builtAtTicks, BuiltAtTicksOr(builtAt));
         Volatile.Write(ref _ready, 1);
         Volatile.Write(ref _awake, 1);       // 按需模式：从这一刻起算"醒着"
         Touch();
@@ -1584,8 +1603,13 @@ internal static partial class QbarIndex
                                            int pendingCommit = 0, long msSinceCommit = 0)
     {
         problem ??= "";
+        /* ★ v1.9.41：不知道建索引时间时不许把 `0001-01-01 00:00:00` 摆给用户看。
+         * builtAt 为 MinValue 只有一个来源 —— `BuiltAt` 在 `_builtAtTicks == 0`
+         * （这一轮还没建完/没打开过索引）时的返回值；那是"不知道"，不是"公元 1 年"。
+         * 真实日期走原样格式化，措辞逐字不变（SelfTest.QbarReport.cs 的 4 处调用钉着）。 */
+        string builtAtText = builtAt == DateTime.MinValue ? "未知" : builtAt.ToString("yyyy-MM-dd HH:mm:ss");
         string counts = $"{files:N0} 个文件 / {dirs:N0} 个目录 · {bytes / 1024.0 / 1024.0:0.0} MB · "
-                        + "建索引于 " + builtAt.ToString("yyyy-MM-dd HH:mm:ss");
+                        + "建索引于 " + builtAtText;
 
         /* ★ QA ①（2026-12-12）：**就绪 ≠ 这一轮建成过**。写坏之后被补开的那一份，
          * 盘上还有 N 条可搜，但这一轮确实没建完（丢过条 / 状态不可搜）。

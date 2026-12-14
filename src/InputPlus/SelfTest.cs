@@ -580,6 +580,12 @@ public static partial class SelfTest
         T(nameof(TestQbarCommitTimerDelay), TestQbarCommitTimerDelay);
         T(nameof(TestQbarPendingCommitText), TestQbarPendingCommitText);
 
+        /* v1.9.41：「建索引于 …」这一行。沿用旧索引那条路以前用"现在"记账，于是上周建好的
+           索引每次重启都被说成今天这次开机建的；不知道时还会摆出 0001-01-01。这里钉住取值
+           顺序（FinishedAt 优先）、时钟钳制、以及"不知道就写未知"。 */
+        Section("索引：建索引时间");
+        T(nameof(TestQbarBuiltAt), TestQbarBuiltAt);
+
         /* 2026-12-12：正文抽取的格式覆盖 + "支持哪些"与"默认抽哪些"并成同一个真源
          * （`--only=QbarContent`）。抽不出字**不会报错**，只会静默搜不到内容，
          * 所以这一组必须是"造夹具 → 真抽一遍"的实跑，不能只看名单长度。 */

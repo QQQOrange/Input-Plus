@@ -60,7 +60,7 @@ internal static class SelectionElevated
     public static bool InHelper { get; private set; }
 
     /// <summary>自检用的替身：拿到 (pipeName)，返回 null 表示"起不来"。</summary>
-    internal static Func<string, Process?>? LaunchForTest;
+    internal static Func<string, Process?>? LaunchForTest = null;
 
     /// <summary>助手已经连上并可用。</summary>
     public static bool IsConnected
@@ -421,7 +421,7 @@ internal static class SelectionElevated
     }
 
     /// <summary>自检替身：给一个假实现就不用真去读选区（也就不会去拉 UAC）。</summary>
-    internal static Func<IntPtr, string>? CaptureForTest;
+    internal static Func<IntPtr, string>? CaptureForTest = null;
 
     /// <summary>
     /// 助手真正读选区的地方。

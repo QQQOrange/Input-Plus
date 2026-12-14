@@ -86,7 +86,7 @@ internal static class OsdBackdrop
     /// （CI / 无人值守 / 锁屏的机器上抓屏会失败，那样测的就不是渲染逻辑了）。
     /// 返回 null 表示"这次抓屏失败"，用来验证兜底路径。
     /// </summary>
-    internal static Func<int, int, int, int, BitmapSource?>? CaptureOverrideForTest;
+    internal static Func<int, int, int, int, BitmapSource?>? CaptureOverrideForTest = null;
 
     /// <summary>
     /// 作废缓存。<see cref="OsdWindow"/> 在系统明暗切换时调它 ——

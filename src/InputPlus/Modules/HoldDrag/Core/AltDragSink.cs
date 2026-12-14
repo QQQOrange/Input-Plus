@@ -278,16 +278,16 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 	/// <summary>
 	/// 自检桩：设了之后「补发按键」不真发，交给它记账 —— 不然自检会往当前前台窗口敲一串回车。
 	/// </summary>
-	internal static Action<int>? ReplayProbeForTest;
+	internal static Action<int>? ReplayProbeForTest = null;
 
 	/// <summary>自检用：不移动真实光标也能喂坐标（null = 用 GetCursorPos）。</summary>
-	internal static Func<Native.POINT?>? CursorProbeForTest;
+	internal static Func<Native.POINT?>? CursorProbeForTest = null;
 
 	/// <summary>自检用：冒充"触发键还按着"（null = 真去问 GetAsyncKeyState）。</summary>
-	internal static Func<bool>? TriggerProbeForTest;
+	internal static Func<bool>? TriggerProbeForTest = null;
 
 	/// <summary>自检用：假造鼠标键的物理状态；null 就走 GetAsyncKeyState。</summary>
-	internal static Func<MouseButton, bool>? ButtonProbeForTest;
+	internal static Func<MouseButton, bool>? ButtonProbeForTest = null;
 
 	/// <summary>
 	/// 自检用：**无条件**允许拖拽本进程自己的窗口，绕开 <see cref="DraggableOwnWindow"/>。
@@ -295,7 +295,7 @@ internal sealed class AltDragSink : IInputSink, IDisposable
 	/// 正常运行时要走判据（HUD / 自绘弹层仍然跳过），而 SelfTest.HoldDrag 的靶子是本进程
 	/// 造的一个 STATIC 窗口 —— 它没有标题栏，按新判据本来就不该被拖，所以那里要把它打开。
 	/// </summary>
-	internal static bool DragOwnWindowForTest;
+	internal static bool DragOwnWindowForTest = false;
 
 	/// <summary>
 	/// 自检用：**上一次按下为什么没能起手**（哪一道闸挡住的，起手成功就是空串）。

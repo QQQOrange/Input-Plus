@@ -475,4 +475,14 @@ internal static partial class QbarIndex
     /// <summary>自检专用：Worker 走到"这一轮全量建完了"那一行时真正执行的那句。</summary>
     internal static void MarkRebuildDoneForTest(int generation)
         => Volatile.Write(ref _doneGeneration, generation);
+
+    /// <summary>
+    /// v1.9.41：自检专用 —— 拿**真实的** <c>IndexState.BuiltAtOrZero()</c> 判"上一次建完"是什么时候。
+    ///
+    /// 只包真实方法、不复制判据：`IndexState` 是 QbarIndex 的私有嵌套类，自检造不出来，
+    /// 而这条判据（FinishedAt 优先 / 回退 StartedAt / 时钟钳制）正是"重启后那一行说不说实话"
+    /// 的全部逻辑，放在自检里重写一份等于钉住自己。
+    /// </summary>
+    internal static DateTime BuiltAtOrZeroForTest(DateTime startedAt, DateTime finishedAt)
+        => new IndexState { StartedAt = startedAt, FinishedAt = finishedAt }.BuiltAtOrZero();
 }

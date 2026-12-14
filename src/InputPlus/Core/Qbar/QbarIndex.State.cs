@@ -33,6 +33,42 @@ internal static partial class QbarIndex
         public DateTime StartedAt { get; set; }
         public DateTime FinishedAt { get; set; }
         public string Generation { get; set; } = "";
+
+        /// <summary>
+        /// v1.9.41：这份 state.json 声称"上一次建完"是什么时候；不知道就返回 <c>default</c>。
+        ///
+        /// ## 为什么要有它
+        ///
+        /// 沿用的那条路以前只用 <c>DateTime.Now</c> 记账，于是"上周建好的索引"在每次重启后
+        /// 都显示「建索引于 &lt;今天这次开机时间&gt;」—— 那一行在撒谎，而且骗的是用户唯一
+        /// 会主动来看的那一栏。盘上其实写着上次建完的时刻，只是从来没人读。
+        ///
+        /// ## 取值顺序
+        ///
+        /// 1. <see cref="FinishedAt"/> 非 default → 用它。它是"建完那一刻"，只有
+        ///    `Done=true` 那一轮才会写（见 <c>QbarIndex.Build.cs</c> 的收尾 WriteState）。
+        /// 2. 否则 <see cref="StartedAt"/> 非 default → 用它。老版本的 state.json 可能没有
+        ///    FinishedAt 字段（反序列化后就是 default），这时能拿到的最好信息是
+        ///    **上次开始建的时刻**，不是"建完"（可能扫到一半就退出了）；宁可给出这个
+        ///    近似值，也好过编一个"现在"出来。
+        /// 3. 两个都是 default → 返回 default（= 不知道，界面据此写「未知」）。
+        ///
+        /// ## 时钟异常防御
+        ///
+        /// 用户改过系统时间 / 换了时区之后，盘上的时刻可能"在未来"。那种值摆在界面上
+        /// 是纯粹的假话（"建索引于 明天"），所以钳到 <see cref="DateTime.Now"/>。
+        ///
+        /// 纯函数：只看这个对象的两个字段，不碰盘、不碰时钟以外的任何进程状态。
+        /// </summary>
+        internal DateTime BuiltAtOrZero()
+        {
+            DateTime stamp = FinishedAt != default ? FinishedAt
+                           : StartedAt != default ? StartedAt
+                           : default;
+            if (stamp == default) return default;
+            DateTime now = DateTime.Now;
+            return stamp > now ? now : stamp;
+        }
     }
 
     private static readonly JsonSerializerOptions StateJson = new() { WriteIndented = true };
