@@ -1012,6 +1012,11 @@ public static partial class SelfTest
            下面那排滑杆决定，换档等于没换；现在预设档隐藏滑杆、只读档位，另加「自定义」档。 */
         T(nameof(TestLiquidPresets), TestLiquidPresets);
 
+        /* v1.9.47：设置页「面板材质」整块删除（默认 / 液态磨砂 + 10 条液态滑杆）。
+           界面没有任何材质入口了，默认值（默认材质）留在设置里但不显示，
+           运行期 QbarOptions.IsLiquid 恒 false —— 旧配置写着 "liquid" 也不激活液态层。 */
+        T(nameof(TestQbarMaterialSettingRemoved), TestQbarMaterialSettingRemoved);
+
         /* 2026-12-15：「指针在哪台屏 / 这台屏的矩形 / 这台屏的 DPI」收成一处真值。
            TD-08 的 P0 就是同一个概念两份实现、在双屏上给出不同答案。 */
         T(nameof(TestMonitorGeometry), TestMonitorGeometry);

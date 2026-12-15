@@ -2,6 +2,46 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.47 — 设置页移除 Qbar「面板材质」整块（默认 / 液态磨砂 + 档位 + 10 条液态滑杆），运行期固定默认材质（2026-12-15）
+
+> 用户要求：删除 qbar 面板里“面板材质”处的液态磨砂值设置项，**保留当前默认值，且该默认值也不在界面中显示**。
+
+### ① 设置页：「面板材质」整块删掉，一个字都不留
+
+`QbarSettingsView.xaml` 原「外观」卡片里的 1246–1349 行整块移除：
+
+- 标题「面板材质」；
+- `MaterialDefault`（默认）/ `MaterialLiquid`（液态磨砂）两个单选项；
+- 说明句「液态磨砂：抓取面板背后的桌面做实时模糊 + 折射高光…切换后下次唤出生效」；
+- `LiquidPanel` 整块：「液态磨砂参数（只在该材质下生效）」、四档 `LiquidPresetThin/Regular/Thick/Custom`、`LiquidPresetNote` 说明、`LiquidTunePanel` 及 10 个滑杆（不透明度 / 模糊 / 磨砂 / 染色 / 折射 / 色散 / 边缘高光 / 自适应 / 投影 / 透镜）、3 个实时读数 `LiquidOpacityValue / LiquidBlurValue / LiquidTintValue`。
+
+删后外观页从「主色调」直接接到「列表显示行数」；连“默认”那个单选项也不再显示 —— 界面上没有任何材质相关字样。
+
+代码后置 `QbarSettingsView.xaml.cs` 删掉 13 个成员（`OnMaterialChanged`、`RefreshLiquidPanel`、`RefreshLiquidTunePanel`、`PushLiquidCustomToSliders`、`LiquidCustomActive`、`IsLiquidSlider`、`_loadingLiquidPreset`、`SelectLiquidPreset`、`CurrentLiquidPresetKey`、`UpdateLiquidPresetNote`、`OnLiquidPresetChanged`、`ApplyLiquidPreset`、`UpdateLiquidLabels`），`Refresh()` 里的材质初始化段与 `OnAppearanceChanged` 里的 10 个液态滑杆 case 一并清除。其余外观控件（列表行数 / 最近打开条数 / 字号 / 显示图标 / 输入法两开关）的「谁动写谁 + `SaveSettings` + `RefreshQbarGlass`」语义**一字未改**。
+
+### ② 默认值保留，运行期恒为默认材质
+
+- `QbarOptions.Material`（默认 `"default"`）以及全部 `LiquidPreset/LiquidCustomBase/Liquid*` 字段**原样保留**，只作配置往返兼容（老配置读进来还能原样写回，不丢数据）。
+- `QbarOptions.IsLiquid` 改为**恒 `false`**（保留属性作为单一入口）：`AppHost.EnsureQbar` 的 `new QbarWindow(this, Settings.Qbar.IsLiquid)` 与 `QbarWindow.LiquidMaterial` 自然落入默认分支（WPF 面板 + 系统亚克力），不再启动 D3D11 液态玻璃层。
+- **用户可见行为变化**：原先选着「液态磨砂」的用户（旧配置写着 `"liquid"` / 大小写变体）升级后会**静默回落为默认材质** —— 因为界面上已经没有材质切换入口，若让旧值继续生效，就会把用户锁在一个改不掉的材质里。想恢复液态，需在代码里改回 `IsLiquid` 判定并补回设置入口。
+- 液态渲染代码（`Core/Glass/*`、`src/ipglass`、`QbarWindow` 液态分支）与既有纯函数/渲染自检**不删不改**；`AppHost.InvalidateQbarWindow()` 注释更新为「目前无调用方，保留为唯一安全作废 Qbar 通道」（原调用方 `OnMaterialChanged` 已删）。
+
+### ③ 新增守卫自检（12 条断言）
+
+`SelfTest.QbarMaterial.cs`（注册到 `SelfTest.cs`，紧邻 `TestLiquidPresets`）：
+
+- **反射组（永远能跑）**：`QbarSettingsView` 上不再有 22 个材质/液态控件字段与 13 个成员；反向钉住 10 个其余外观控件仍在；另以 `ColorSwatches` 反射命中证明反射真能看到 XAML 生成字段（防“字段全无”假绿）。
+- **模型组**：新建 `QbarOptions` 的 `Material == "default"`、`IsLiquid == false`；旧配置 `"liquid"`/`"LIQUID"` 同样不激活液态层；15 个兼容字段仍存在；三档液态预设仍在。
+- **源码文本组**：从 `AppContext.BaseDirectory` 向上找 `QbarSettingsView.xaml(.cs)`，断言不再含 `面板材质/液态磨砂/MaterialDefault/MaterialLiquid/LiquidPanel/LiquidPreset/LiquidTunePanel` 与 22 个代码标识符；发布版单文件 exe 旁无源码时按设计 `Skip`（开发产物目录下真跑，本次 12 条全 PASS，无 Skip）。
+- 变异实测：把 `IsLiquid` 临时改回读 `Material`、XAML 临时加回 `MaterialDefault` 与「液态磨砂」字样，`--only=TestQbarMaterialSettingRemoved` 退出码 1，4 条对应断言按预期变红。
+
+### 验证
+
+- `dotnet build -c Release`：**0 警告 0 错误**（含 `--no-incremental` 等价全量重建）。
+- `InputPlus.exe --selftest`：**通过 10747 项，失败 0 项，跳过 0 项**，退出码 0；新增 12 条断言全部 PASS。
+- 基线独立复算（`git archive` 出 v1.9.46 快照单独构建运行）：**通过 10735 / 失败 0**（比 v1.9.46 记录少 1 条，是条件断言「支持的通道能读出亮度」当次亮度读回 null 未执行，与本次无关）→ 实际净增 **+12**。
+- 本地化 `en-US.json` / `zh-CN.json` 未改：相关键成为悬空未用键（约 16 个），不影响 `SelfTest.I18n`；清理另开一次改动。
+
 ## v1.9.46 — 日志不再自己骗人：正常退出不再记成「钩子死了」，`重放缓冲已满（0/24,000）` 也不再说反话（2026-12-14）
 
 > 两件都不改功能，只改**日志说真话**。触发点是一致的：v1.9.45 的 `--export-log` 导出的 8,835 行明文里，

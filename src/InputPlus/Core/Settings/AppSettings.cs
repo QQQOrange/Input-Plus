@@ -1420,26 +1420,39 @@ public sealed class QbarOptions
     public const double MinPanelOpacity = 0.3;
 
     /// <summary>
-    /// Qbar 面板材质（外观主题）：
-    ///   · <c>"default"</c> —— 原来那套：WPF 面板 + 系统亚克力（本机 26H1 上表现为浅色实心板）；
-    ///   · <c>"liquid"</c>  —— 「液态磨砂」：原生 D3D11 玻璃层（DXGI 桌面复制 + Dual Kawase 模糊 +
-    ///     染色/边缘高光），WPF 只负责画字。见 <see cref="Core.Glass.LiquidGlass"/>。
+    /// Qbar 面板材质的**兼容字段**：<c>"default"</c> / <c>"liquid"</c>。
+    ///
+    /// v1.9.47 起界面上的「面板材质」设置项（默认 / 液态磨砂 + 液态参数）已整块移除
+    /// （用户要求：删掉设置项，保留当前默认值——也就是"默认"材质，且该默认值不再显示）。
+    /// 这个字段和下面的 <c>Liquid*</c> 字段**保留**只为配置往返兼容（旧配置文件读进来还能
+    /// 原样写回去，自检的往返断言也不至于丢数据）；运行期不再由它决定渲染 —— 旧的
+    /// <see cref="IsLiquid"/> 恒为 false，旧配置里写着 <c>"liquid"</c> 也不会激活液态层。
     ///
     /// 存字符串而不是枚举：老配置文件里没有这个键，反序列化出来就是 null，
     /// 按"默认"处理即可；用枚举反而要额外写一个迁移。
     /// </summary>
     public string Material { get; set; } = "default";
 
-    /// <summary>是否选了「液态磨砂」。</summary>
-    public bool IsLiquid => string.Equals(Material, "liquid", StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// 运行期是否走「液态磨砂」材质。
+    ///
+    /// **v1.9.47 起恒为 false**：设置页已经没有任何材质入口，运行期固定回落到默认材质
+    /// （WPF 面板 + 系统亚克力）。这里刻意保留成"单一入口"而不是删掉属性，是为了让
+    /// <c>AppHost.Windows.cs</c>（<c>new QbarWindow(this, Settings.Qbar.IsLiquid)</c>）和
+    /// <c>QbarWindow.LiquidMaterial</c> 自然落到 default 分支，且不必改动渲染侧代码。
+    /// </summary>
+    public bool IsLiquid => false;
 
     /// <summary>
     /// 液态磨砂的**材质档位**：<c>"thin"</c> / <c>"regular"</c> / <c>"thick"</c> / <c>"custom"</c>。
     ///
     /// 默认 <c>"regular"</c> —— 参考 demo 的主卡片用的就是这套。
     /// 三套预设的完整数值见 <see cref="Core.Glass.LiquidPresets"/>：**每个档位自带一整套
-    /// 20 项参数**，选预设档时渲染只读档位值，界面下面的具体滑杆整块隐藏；
+    /// 20 项参数**，选预设档时渲染只读档位值；
     /// 只有 <c>"custom"</c> 才会读下面这些 <c>Liquid*</c> 滑杆字段。
+    ///
+    /// v1.9.47 起界面已移除「面板材质 / 材质档位」设置项：这个字段只作兼容读写，
+    /// 不再驱动渲染（见 <see cref="IsLiquid"/>）。
     /// </summary>
     public string LiquidPreset { get; set; } = "regular";
 
@@ -1454,7 +1467,10 @@ public sealed class QbarOptions
      * 出厂值 = 参考运行期那套（LiquidRuntime：染色 31 / 磨砂 100 / 折射 31 / 色散 94 /
      * 边缘光 40 / 投影 8 / 模糊 1.0 …）。
      * 选着薄/常规/厚时这些字段**不参与渲染**（只是把自定义档上次调的值存着）；
-     * 点「自定义」时，应用会把当前预设档的完整参数抄进来作为起点（SeedCustomFrom）。 */
+     * 点「自定义」时，应用会把当前预设档的完整参数抄进来作为起点（SeedCustomFrom）。
+     *
+     * v1.9.47 起界面已移除「面板材质」整块设置（含这 10 个滑杆）：字段全部保留只为
+     * 配置往返兼容，运行期固定走默认材质（见 IsLiquid 恒 false），这些值不再驱动渲染。 */
 
     /// <summary>
     /// 「液态磨砂」的模糊强度倍率（0.3~3.0，1 = 参考默认）。

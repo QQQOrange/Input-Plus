@@ -236,18 +236,9 @@ public partial class QbarSettingsView : UserControl
          * 而它在 Win11 26H1 上已退化成"填一块实心浅色"，WPF 那层薄雾叠上去
          * 肉眼分不出来。参数改成固定值，见 QbarOptions.FixedPanelOpacity /
          * FixedBlurStrength；界面不再摆"调了也没用"的旋钮。 */
-        /* 面板材质：默认 / 液态磨砂（原生 D3D11 玻璃层）。 */
-        bool liquid = _host.Settings.Qbar.IsLiquid;
-        MaterialLiquid.IsChecked = liquid;
-        MaterialDefault.IsChecked = !liquid;
-        RefreshLiquidPanel();
-        /* 这 10 个滑杆显示的是「自定义」档存的参数（预设档下整块隐去，值照旧保留，
-         * 下次切进自定义就从这里接上）。 */
-        PushLiquidCustomToSliders(_host.Settings.Qbar);
-        /* 饱和度 / 亮度两项已经并进"材质档位"（由预设决定），界面不再单独给滑杆 ——
-         * 它们不是"调一点就好看"的东西，摆出来只会让人以为没生效。 */
-        SelectLiquidPreset(_host.Settings.Qbar.LiquidPreset);
-        UpdateLiquidLabels();
+        /* 面板材质：v1.9.47 起界面整块移除（用户要求："保留当前默认值，且默认值也不在界面显示"）。
+         * 设置里的 Material / Liquid* 字段留着做配置往返兼容，但运行期固定走默认材质
+         * （见 QbarOptions.IsLiquid 恒 false），所以这里没有任何材质控件要刷。 */
         FontSizeSlider.Value = _host.Settings.Qbar.TextFontSize;
         UpdateFontPreview();
         ShowIconsBox.IsChecked = _host.Settings.Qbar.ShowIcons;
@@ -1453,109 +1444,14 @@ public partial class QbarSettingsView : UserControl
         _host.SaveSettings();
     }
 
-    /// <summary>
-    /// 「面板材质」切换：默认 / 液态磨砂。
-    ///
-    /// 为什么切完要作废窗口：WPF 的 <c>AllowsTransparency</c>（分层窗口）在建 HWND 之前就得定，
-    /// 运行期改不了；而液态磨砂必须分层、默认主题必须不分层（系统亚克力要求非分层）。
-    /// 所以这里只写设置，然后把现有 Qbar 窗口关掉 —— 下次唤出时 AppHost 按新主题重建。
-    /// </summary>
-    private void OnMaterialChanged(object sender, RoutedEventArgs e)
-    {
-        /* 可见性跟开关走，和"要不要写设置"是两件事：
-         * 先刷界面（哪怕当前是初始化、不该写设置），再决定写不写。 */
-        RefreshLiquidPanel();
-        if (_host == null || _suppress) return;
-        string want = MaterialLiquid.IsChecked == true ? "liquid" : "default";
-        if (string.Equals(_host.Settings.Qbar.Material, want, StringComparison.OrdinalIgnoreCase)) return;
-        _host.Settings.Qbar.Material = want;
-        _host.SaveSettings();
-        _host.InvalidateQbarWindow();
-    }
-
-    /// <summary>
-    /// 液态专属参数区跟着"面板材质"开关显示 / 隐藏。
-    ///
-    /// 为什么必须隐藏：这一整块（档位、不透明度、染色、磨砂、折射、色散、边缘光、
-    /// 自适应、投影、透镜）对"默认"材质**完全无效** —— 默认主题走 WPF 面板 + 系统亚克力，
-    /// 压根不读这些值。摆在上面只会让人以为"调了没反应"。
-    /// 2026-11-30 现场：用户选着"默认"，拖了半天液态滑杆，得出的结论是"参数坏了"。
-    /// </summary>
-    private void RefreshLiquidPanel()
-    {
-        if (LiquidPanel == null) return;
-        LiquidPanel.Visibility = MaterialLiquid.IsChecked == true
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        RefreshLiquidTunePanel();
-    }
-
-    /// <summary>
-    /// 具体参数滑杆区（不透明度 / 模糊 / 磨砂 / 染色 / 折射 / 色散 / 边缘高光 /
-    /// 自适应 / 投影 / 透镜）只在「自定义」档显示。
-    ///
-    /// 为什么必须隐去（v1.9.45）：预设档渲染只读档位表里的整行参数，这 10 个滑杆
-    /// **一个都不参与**。以前它们常驻在档位下面，用户换了薄/常规/厚却发现还是下面
-    /// 那排滑杆在决定外观 —— 现在"参数由谁决定"和"谁能调"同进同出：
-    /// 选预设 = 看到档位说明；点「自定义」才展开这排滑杆。
-    /// </summary>
-    private void RefreshLiquidTunePanel()
-    {
-        if (LiquidTunePanel == null || LiquidPresetCustom == null) return;
-        LiquidTunePanel.Visibility = LiquidPresetCustom.IsChecked == true
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-    }
-
-    /// <summary>把设置里存的「自定义」滑杆值刷到 10 个滑杆上（期间不触发写回）。</summary>
-    private void PushLiquidCustomToSliders(QbarOptions q)
-    {
-        bool prev = _suppress;
-        _suppress = true;
-        try
-        {
-            LiquidOpacitySlider.Value = Math.Clamp(q.LiquidOpacity, 20, 100);
-            LiquidBlurSlider.Value = Math.Clamp(q.LiquidBlur * 100.0, 30, 300);
-            LiquidFrostSlider.Value = Math.Clamp(q.LiquidFrost, 0, 100);
-            LiquidTintSlider.Value = Math.Clamp(q.LiquidTint, 0, 100);
-            LiquidRefractionSlider.Value = Math.Clamp(q.LiquidRefraction, 0, 100);
-            LiquidChromaSlider.Value = Math.Clamp(q.LiquidChroma, 0, 100);
-            LiquidRimSlider.Value = Math.Clamp(q.LiquidRim, 0, 100);
-            LiquidAdaptSlider.Value = Math.Clamp(q.LiquidAdapt, 0, 100);
-            LiquidShadowSlider.Value = Math.Clamp(q.LiquidShadow, 0, 100);
-            LiquidLensSlider.Value = Math.Clamp(q.LiquidLens, 0, 100);
-        }
-        finally { _suppress = prev; }
-    }
-
-    /// <summary>当前是否「自定义」档：只有它才允许液态滑杆写回设置。</summary>
-    private bool LiquidCustomActive =>
-        _host != null && Core.Glass.LiquidPresets.IsCustom(_host.Settings.Qbar.LiquidPreset);
-
-    /// <summary>这 10 个滑杆属于「自定义」档参数（预设档下隐藏且不生效）。</summary>
-    private bool IsLiquidSlider(Slider s) =>
-        ReferenceEquals(s, LiquidOpacitySlider) ||
-        ReferenceEquals(s, LiquidBlurSlider) ||
-        ReferenceEquals(s, LiquidFrostSlider) ||
-        ReferenceEquals(s, LiquidTintSlider) ||
-        ReferenceEquals(s, LiquidRefractionSlider) ||
-        ReferenceEquals(s, LiquidChromaSlider) ||
-        ReferenceEquals(s, LiquidRimSlider) ||
-        ReferenceEquals(s, LiquidAdaptSlider) ||
-        ReferenceEquals(s, LiquidShadowSlider) ||
-        ReferenceEquals(s, LiquidLensSlider);
-
     private void OnAppearanceChanged(object sender, RoutedEventArgs e)
     {
         if (_host == null || _suppress) return;
 
-        /* 液态那 10 个滑杆只在「自定义」档可写：预设档它们不参与渲染（也整块隐藏），
-         * 任何残留事件都不许把滑杆位置写进自定义存档、更不许把设置改写回别的值。 */
-        if (sender is Slider liquidSlider && IsLiquidSlider(liquidSlider) && !LiquidCustomActive) return;
-
         /* ★ 只写"动的那一个控件"自己那一项。
          *
-         * 这个处理器在 XAML 里挂了 5 个滑杆 + 3 个勾选框（见「面板材质」那一块）。
+         * 这个处理器在 XAML 里挂了 3 个滑杆 + 3 个勾选框（「列表显示行数 / 最近打开 / 输入框字号」
+         * 和「显示图标 / 输入法」那两个开关）。
          * 以前它每次都把**全部**外观字段从控件读一遍写回设置 —— 于是任何一个控件
          * 动一下，其余控件"此刻滑杆停在哪"就被当成用户意图覆盖进设置。
          * 2026-11-30 现场：13:47 的备份里「背景模糊」还是 50，14:04 用户打开设置页
@@ -1573,51 +1469,6 @@ public partial class QbarSettingsView : UserControl
             case Slider s when ReferenceEquals(s, RecentCountSlider):
                 _host.Settings.Qbar.RecentCount = (int)s.Value;
                 UpdateRecentCountLabel();
-                break;
-
-            case Slider s when ReferenceEquals(s, LiquidBlurSlider):
-                _host.Settings.Qbar.LiquidBlur = Math.Clamp(s.Value / 100.0, 0.3, 3.0);
-                UpdateLiquidLabels();
-                break;
-
-            case Slider s when ReferenceEquals(s, LiquidTintSlider):
-                _host.Settings.Qbar.LiquidTint = (int)Math.Round(s.Value);
-                UpdateLiquidLabels();
-                break;
-
-            case Slider s when ReferenceEquals(s, LiquidRimSlider):
-                _host.Settings.Qbar.LiquidRim = (int)Math.Round(s.Value);
-                UpdateLiquidLabels();
-                break;
-
-            /* ---- 2026-11-30 补的透明度 / 光学 / 色彩组 ---- */
-            case Slider s when ReferenceEquals(s, LiquidOpacitySlider):
-                _host.Settings.Qbar.LiquidOpacity = (int)Math.Round(s.Value);
-                UpdateLiquidLabels();
-                break;
-
-            case Slider s when ReferenceEquals(s, LiquidFrostSlider):
-                _host.Settings.Qbar.LiquidFrost = (int)Math.Round(s.Value);
-                break;
-
-            case Slider s when ReferenceEquals(s, LiquidRefractionSlider):
-                _host.Settings.Qbar.LiquidRefraction = (int)Math.Round(s.Value);
-                break;
-
-            case Slider s when ReferenceEquals(s, LiquidChromaSlider):
-                _host.Settings.Qbar.LiquidChroma = (int)Math.Round(s.Value);
-                break;
-
-            case Slider s when ReferenceEquals(s, LiquidAdaptSlider):
-                _host.Settings.Qbar.LiquidAdapt = (int)Math.Round(s.Value);
-                break;
-
-            case Slider s when ReferenceEquals(s, LiquidShadowSlider):
-                _host.Settings.Qbar.LiquidShadow = (int)Math.Round(s.Value);
-                break;
-
-            case Slider s when ReferenceEquals(s, LiquidLensSlider):
-                _host.Settings.Qbar.LiquidLens = (int)Math.Round(s.Value);
                 break;
 
             case Slider s when ReferenceEquals(s, FontSizeSlider):
@@ -1646,111 +1497,6 @@ public partial class QbarSettingsView : UserControl
         /* 正开着的 Qbar 立刻按新参数重画（以前只有"下次唤起"才读到新值，
          * 拖动时画面一动不动 —— 用户直接判成"参数坏了"）。 */
         _host.RefreshQbarGlass();
-    }
-
-    /// <summary>加载界面期间为 true：这时 RadioButton 的 Checked 也会触发，别让它回头去写设置。</summary>
-    private bool _loadingLiquidPreset;
-
-    /// <summary>
-    /// 把「材质档位」的单选按钮设成当前值。**不触发** <see cref="ApplyLiquidPreset"/>：
-    /// 加载界面只是"显示当前设置"，不该回头去写设置（那会把用户已经调好的自定义值冲掉）。
-    /// </summary>
-    private void SelectLiquidPreset(string? key)
-    {
-        _loadingLiquidPreset = true;
-        try
-        {
-            switch (Core.Glass.LiquidPresets.NormalizeKey(key))
-            {
-                case "thin": LiquidPresetThin.IsChecked = true; break;
-                case "thick": LiquidPresetThick.IsChecked = true; break;
-                case Core.Glass.LiquidPresets.CustomKey: LiquidPresetCustom.IsChecked = true; break;
-                default: LiquidPresetRegular.IsChecked = true; break;
-            }
-            UpdateLiquidPresetNote();
-            RefreshLiquidTunePanel();
-        }
-        finally { _loadingLiquidPreset = false; }
-    }
-
-    /// <summary>当前界面选中的档位 key（"thin" / "regular" / "thick" / "custom"）。</summary>
-    private string CurrentLiquidPresetKey()
-    {
-        if (LiquidPresetCustom.IsChecked == true) return Core.Glass.LiquidPresets.CustomKey;
-        if (LiquidPresetThin.IsChecked == true) return "thin";
-        if (LiquidPresetThick.IsChecked == true) return "thick";
-        return Core.Glass.LiquidPresets.DefaultKey;
-    }
-
-    /// <summary>
-    /// 当前档位的一句话性格说明。
-    ///
-    /// 每个预设档都写明它的关键默认值 —— 换档前就能看出薄 / 常规 / 厚差在哪
-    /// （v1.9.45 起三档是完整的三套参数，不再共用下面那排滑杆）。
-    /// </summary>
-    private void UpdateLiquidPresetNote()
-    {
-        if (LiquidPresetNote == null) return;
-        if (LiquidPresetCustom.IsChecked == true)
-        {
-            LiquidPresetNote.Text = Loc.T("自定义：下面 10 条参数都可以单独调，改完立刻生效并自动保存。");
-            return;
-        }
-        LiquidPresetNote.Text = LiquidPresetThin.IsChecked == true
-            ? Loc.T("薄雾玻璃：染色 30%、磨砂 28%、折射 20%、边缘光 35%，投影最轻（13%，半径 28 / 偏移 9），饱和度 165%。")
-            : LiquidPresetThick.IsChecked == true
-                ? Loc.T("厚玻璃：染色 52%、磨砂 58%、折射 33%、边缘光 46%，内阴影/描边/投影都最重（30%，半径 52 / 偏移 20）。")
-                : Loc.T("常规（清透液态，参考默认）：不染色、不加霜面，靠 50% 折射与 83% 边缘光撑出玻璃厚度，投影最重（100%，半径 46 / 偏移 16）。");
-    }
-
-    private void OnLiquidPresetChanged(object sender, RoutedEventArgs e)
-    {
-        if (_loadingLiquidPreset || _host == null) return;
-        ApplyLiquidPreset(CurrentLiquidPresetKey());
-    }
-
-    /// <summary>
-    /// 换档（v1.9.45 起）：
-    ///   · 薄 / 常规 / 厚 = **整档默认参数**，直接记档位 key，不去动 q.Liquid*（那是自定义档的家）；
-    ///   · 自定义 = 只开滑杆。从某预设档切进来时先把该档的完整参数抄进滑杆作为起点
-    ///     （画面不跳），并记下 LiquidCustomBase 供非滑杆项跟随；已经是自定义就保留用户值。
-    /// 之后刷新滑杆区可见性、说明文字、落盘并让正开着的 Qbar 立刻重画。
-    /// </summary>
-    private void ApplyLiquidPreset(string key)
-    {
-        /* 同文件其它每个入口都先判 _host（视图可能在宿主挂上之前就被 XAML 触发一次），
-         * 这两处漏了 —— CS8602 就是"没人在前面拦过"。补上，语义是"宿主还没就绪就不刷"。 */
-        if (_host == null) return;
-        QbarOptions q = _host.Settings.Qbar;
-        key = Core.Glass.LiquidPresets.NormalizeKey(key);
-        if (Core.Glass.LiquidPresets.IsCustom(key))
-        {
-            if (!Core.Glass.LiquidPresets.IsCustom(q.LiquidPreset))
-            {
-                Core.Glass.LiquidPresets.SeedCustomFrom(q, q.LiquidPreset);
-                PushLiquidCustomToSliders(q);
-            }
-            q.LiquidPreset = Core.Glass.LiquidPresets.CustomKey;
-        }
-        else
-        {
-            q.LiquidPreset = key;
-        }
-        RefreshLiquidTunePanel();
-        UpdateLiquidLabels();
-        UpdateLiquidPresetNote();
-        _host.SaveSettings();
-        _host.RefreshQbarGlass();
-    }
-
-    /// <summary>液态磨砂参数的实时读数。</summary>
-    private void UpdateLiquidLabels()
-    {
-        if (LiquidBlurValue == null) return;
-        LiquidBlurValue.Text = Loc.F("当前 {0:P0}", LiquidBlurSlider.Value / 100.0);
-        LiquidTintValue.Text = Loc.F("当前 {0}%（雾的厚度）", (int)Math.Round(LiquidTintSlider.Value));
-        if (LiquidOpacityValue != null)
-            LiquidOpacityValue.Text = Loc.F("当前 {0}%（越低越透）", (int)Math.Round(LiquidOpacitySlider.Value));
     }
 
     /// <summary>
