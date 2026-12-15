@@ -1420,28 +1420,28 @@ public sealed class QbarOptions
     public const double MinPanelOpacity = 0.3;
 
     /// <summary>
-    /// Qbar 面板材质的**兼容字段**：<c>"default"</c> / <c>"liquid"</c>。
+    /// 面板材质的**唯一取值**：<c>"default"</c>（WPF 面板 + 系统亚克力）。
     ///
-    /// v1.9.47 起界面上的「面板材质」设置项（默认 / 液态磨砂 + 液态参数）已整块移除
-    /// （用户要求：删掉设置项，保留当前默认值——也就是"默认"材质，且该默认值不再显示）。
-    /// 这个字段和下面的 <c>Liquid*</c> 字段**保留**只为配置往返兼容（旧配置文件读进来还能
-    /// 原样写回去，自检的往返断言也不至于丢数据）；运行期不再由它决定渲染 —— 旧的
-    /// <see cref="IsLiquid"/> 恒为 false，旧配置里写着 <c>"liquid"</c> 也不会激活液态层。
+    /// v1.9.49 起「面板材质」只剩「默认」一项：液态选项已删除，且「默认」就是面板
+    /// 默认使用的外观。所有入口（首次打开 / 没设置过 / 设置页）都落到这一个值；
+    /// 旧配置里用户上一个版本选过的那一项（<c>"liquid"</c> 等）由加载归一化强制归回它，
+    /// 序列化前也会再钉一次（见 <c>SettingsStore.Normalize</c> 与
+    /// <c>SettingsStore.SerializeLocked</c>），所以旧值既不会当默认值生效，也不会被回写。
+    /// </summary>
+    public const string DefaultMaterial = "default";
+
+    /// <summary>
+    /// Qbar 面板材质的**兼容字段**（旧配置里可能是 <c>"default"</c> / <c>"liquid"</c>）。
+    ///
+    /// v1.9.49 起界面上「面板材质」只保留「默认」一项（液态磨砂选项已删除），这个字段
+    /// 因此**恒等于 <see cref="DefaultMaterial"/>**：读旧配置时被归一化强制归回，写盘前
+    /// 再钉一次。属性留着不删只为配置往返兼容（旧文件里这个键读得进来，格式也稳定）；
+    /// 下面那组 <c>Liquid*</c> 字段同理，只作兼容读写、不驱动渲染。
     ///
     /// 存字符串而不是枚举：老配置文件里没有这个键，反序列化出来就是 null，
     /// 按"默认"处理即可；用枚举反而要额外写一个迁移。
     /// </summary>
-    public string Material { get; set; } = "default";
-
-    /// <summary>
-    /// 运行期是否走「液态磨砂」材质。
-    ///
-    /// **v1.9.47 起恒为 false**：设置页已经没有任何材质入口，运行期固定回落到默认材质
-    /// （WPF 面板 + 系统亚克力）。这里刻意保留成"单一入口"而不是删掉属性，是为了让
-    /// <c>AppHost.Windows.cs</c>（<c>new QbarWindow(this, Settings.Qbar.IsLiquid)</c>）和
-    /// <c>QbarWindow.LiquidMaterial</c> 自然落到 default 分支，且不必改动渲染侧代码。
-    /// </summary>
-    public bool IsLiquid => false;
+    public string Material { get; set; } = DefaultMaterial;
 
     /// <summary>
     /// 液态磨砂的**材质档位**：<c>"thin"</c> / <c>"regular"</c> / <c>"thick"</c> / <c>"custom"</c>。
@@ -1452,7 +1452,7 @@ public sealed class QbarOptions
     /// 只有 <c>"custom"</c> 才会读下面这些 <c>Liquid*</c> 滑杆字段。
     ///
     /// v1.9.47 起界面已移除「面板材质 / 材质档位」设置项：这个字段只作兼容读写，
-    /// 不再驱动渲染（见 <see cref="IsLiquid"/>）。
+    /// 不再驱动渲染（面板材质只剩 <see cref="DefaultMaterial"/> 一项）。
     /// </summary>
     public string LiquidPreset { get; set; } = "regular";
 
@@ -1470,7 +1470,7 @@ public sealed class QbarOptions
      * 点「自定义」时，应用会把当前预设档的完整参数抄进来作为起点（SeedCustomFrom）。
      *
      * v1.9.47 起界面已移除「面板材质」整块设置（含这 10 个滑杆）：字段全部保留只为
-     * 配置往返兼容，运行期固定走默认材质（见 IsLiquid 恒 false），这些值不再驱动渲染。 */
+     * 配置往返兼容，面板材质只剩「默认」一项（见 DefaultMaterial），这些值不再驱动渲染。 */
 
     /// <summary>
     /// 「液态磨砂」的模糊强度倍率（0.3~3.0，1 = 参考默认）。

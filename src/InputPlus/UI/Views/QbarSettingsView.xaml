@@ -1246,6 +1246,17 @@
                         </StackPanel>
 
 
+                        <!-- 面板材质：只剩「默认」一项（v1.9.49）。另一个选项（液态）已经删掉
+                             连同它的档位/滑杆一起删，所以这一项就是面板的默认外观 ——
+                             界面上只有一个可点的按钮，恒选中。 -->
+                        <TextBlock Text="{loc:T '面板材质'}" Style="{StaticResource Text.Secondary}" Margin="0,14,0,6" />
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="MaterialDefault" GroupName="QbarMaterial"
+                                         Content="{loc:T '默认'}" IsChecked="True"
+                                         Checked="OnMaterialDefaultChecked" />
+                        </StackPanel>
+
+
                         <TextBlock Text="{loc:T '列表显示行数'}" Style="{StaticResource Text.Secondary}" Margin="0,14,0,6" />
                         <Slider x:Name="ListCountSlider" Minimum="3" Maximum="12" TickFrequency="1"
                                 IsSnapToTickEnabled="True" ValueChanged="OnAppearanceChanged" />

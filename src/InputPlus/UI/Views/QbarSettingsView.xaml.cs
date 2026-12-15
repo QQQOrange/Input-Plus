@@ -236,9 +236,9 @@ public partial class QbarSettingsView : UserControl
          * 而它在 Win11 26H1 上已退化成"填一块实心浅色"，WPF 那层薄雾叠上去
          * 肉眼分不出来。参数改成固定值，见 QbarOptions.FixedPanelOpacity /
          * FixedBlurStrength；界面不再摆"调了也没用"的旋钮。 */
-        /* 面板材质：v1.9.47 起界面整块移除（用户要求："保留当前默认值，且默认值也不在界面显示"）。
-         * 设置里的 Material / Liquid* 字段留着做配置往返兼容，但运行期固定走默认材质
-         * （见 QbarOptions.IsLiquid 恒 false），所以这里没有任何材质控件要刷。 */
+        /* 面板材质：只剩「默认」一项（v1.9.49：液态选项已删除，只保留「默认」并把它设为
+         * 面板默认外观）。这里把它钉成选中 —— 当前在 _suppress 期间，Checked 不会回头写设置。 */
+        MaterialDefault.IsChecked = true;
         FontSizeSlider.Value = _host.Settings.Qbar.TextFontSize;
         UpdateFontPreview();
         ShowIconsBox.IsChecked = _host.Settings.Qbar.ShowIcons;
@@ -1442,6 +1442,24 @@ public partial class QbarSettingsView : UserControl
         _editing.RunAsAdmin = AdminBox.IsChecked == true;
         _editing.Arguments = ArgumentsBox.Text.Trim();
         _host.SaveSettings();
+    }
+
+    /// <summary>
+    /// 「面板材质」现在只有「默认」这一项：选中它就把材质写回 <c>"default"</c>。
+    ///
+    /// 液态那个选项连同它的档位/滑杆一起删了（v1.9.49），所以这里只有一个分支 ——
+    /// 但既然它还摆在界面上，点下去就得真的把设置写成 "default"（旧配置里可能是
+    /// 上一个版本选过的那一项），然后走既有的保存 + 重画玻璃通道。
+    /// 已经是 "default" 时直接返回，不重复写文件。
+    /// </summary>
+    private void OnMaterialDefaultChecked(object sender, RoutedEventArgs e)
+    {
+        if (_host == null || _suppress) return;
+        if (string.Equals(_host.Settings.Qbar.Material, QbarOptions.DefaultMaterial,
+                          StringComparison.Ordinal)) return;
+        _host.Settings.Qbar.Material = QbarOptions.DefaultMaterial;
+        _host.SaveSettings();
+        _host.RefreshQbarGlass();
     }
 
     private void OnAppearanceChanged(object sender, RoutedEventArgs e)

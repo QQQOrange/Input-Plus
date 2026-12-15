@@ -1025,9 +1025,9 @@ public static partial class SelfTest
            下面那排滑杆决定，换档等于没换；现在预设档隐藏滑杆、只读档位，另加「自定义」档。 */
         T(nameof(TestLiquidPresets), TestLiquidPresets);
 
-        /* v1.9.47：设置页「面板材质」整块删除（默认 / 液态磨砂 + 10 条液态滑杆）。
-           界面没有任何材质入口了，默认值（默认材质）留在设置里但不显示，
-           运行期 QbarOptions.IsLiquid 恒 false —— 旧配置写着 "liquid" 也不激活液态层。 */
+        /* v1.9.49：设置页「面板材质」只保留「默认」一项（液态磨砂选项连同档位/滑杆删除），
+           默认项设为面板默认外观；旧配置里选过的那一项（"liquid" 等）在加载归一化与
+           落盘前两处都被强制归回 "default"，QbarWindow.LiquidMaterial 恒 false。 */
         T(nameof(TestQbarMaterialSettingRemoved), TestQbarMaterialSettingRemoved);
 
         /* 2026-12-15：「指针在哪台屏 / 这台屏的矩形 / 这台屏的 DPI」收成一处真值。

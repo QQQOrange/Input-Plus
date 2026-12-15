@@ -732,6 +732,11 @@ public static class SettingsStore
 
         try
         {
+            /* 面板材质只剩「默认」一项：落盘前再钉一次。
+             * Normalize 已经在加载路径归过一次，这里是第二道 —— 任何绕过 Normalize 的
+             * 对象（手改内存 / 导入流程 / 以后新加的入口）也只会把 "default" 写进文件，
+             * 旧版本选过的 "liquid" 不会被当成有效值回写出去。 */
+            if (settings.Qbar != null) settings.Qbar.Material = QbarOptions.DefaultMaterial;
             return JsonSerializer.Serialize(settings, JsonOptions);
         }
         catch (Exception ex)
@@ -739,6 +744,16 @@ public static class SettingsStore
             CoreLog.Error("序列化设置失败", ex);
             return null;
         }
+    }
+
+    /// <summary>
+    /// 自检用：走和 <see cref="Save"/> 完全相同的序列化通道，只返回 JSON 不落盘。
+    /// 返回 null = 这次不该写盘（只读保护 / 加密未解锁）。
+    /// 存在的意义是让自检能钉住"落盘内容"这一层，而不是只钉内存里的字段。
+    /// </summary>
+    internal static string? SerializeForTest(AppSettings settings)
+    {
+        lock (Gate) return SerializeLocked(settings);
     }
 
     /// <summary>
@@ -1809,6 +1824,16 @@ public static class SettingsStore
 
         s.Global ??= new GlobalOptions();
         s.Qbar ??= new QbarOptions();
+        /* 面板材质只剩「默认」一项（v1.9.49）—— 旧配置里这个键可能写着 "liquid" /
+         * "LIQUID" / 空白 / null（那是用户**上一个版本**选过的那一项），它既不能当默认值
+         * 生效，也不能被原样回写。所以这里不看旧值、无条件归回 DefaultMaterial：
+         * 加载路径（Load / TryLoadFile）都会过这一趟，内存里的材质从此恒为 "default"。
+         *
+         * 注意 SanitizeNulls 会把 null 字符串补成空串，所以"没设置过"和"手改成垃圾值"
+         * 在这一行之前长得一样 —— 无条件赋值正好一起覆盖。
+         * 下面那 15 个 Liquid* 兼容字段保持原样回写（往返兼容，不丢数据）。
+         * 序列化前还有第二道（SerializeLocked），保证任何写盘路径都只落 "default"。 */
+        s.Qbar.Material = QbarOptions.DefaultMaterial;
         s.Qbar.Pinned ??= new List<QEntry>();
         s.Qbar.Search ??= new Core.Qbar.Search.QbarSearchOptions();
         NormalizeQbarBackend(s.Qbar.Search);

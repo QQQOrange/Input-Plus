@@ -710,10 +710,13 @@ public partial class QbarWindow : Window, IComponentConnector
 	}
 
 	/// <param name="layered">
-	/// 「液态磨砂」主题必须走分层窗口（WPF 的 <c>AllowsTransparency</c>）：面板底板要真的透，
-	/// 才能看见下面那层原生玻璃；而系统亚克力（默认主题）要求**非**分层窗口。
-	/// 两者互斥，所以由创建方按当前主题决定 —— AppHost.EnsureQbar 里就是这么传的，
-	/// 用户切主题时窗口会被重建一次（关闭 → 下次唤出按新参数新建）。
+	/// 分层窗口（WPF 的 <c>AllowsTransparency</c>）：给"面板底板要真的透、底下还有一层
+	/// 原生玻璃"的材质用；系统亚克力（现在的「默认」材质，也是**唯一**的材质）要求
+	/// **非**分层窗口。两者互斥，只能在建 HWND 之前定。
+	///
+	/// v1.9.49 起「面板材质」只剩「默认」一项（液态选项已删除），所以唯一的创建方
+	/// <c>AppHost.EnsureQbar</c> 走的是无参重载（= 非分层）；这个重载留着是为了让
+	/// 那层液态渲染代码保持可编译、可阅读（它现在不可达），不再由设置推导。
 	/// </param>
 	public QbarWindow(AppHost host, bool layered)
 	{
@@ -1900,9 +1903,9 @@ public partial class QbarWindow : Window, IComponentConnector
 		try
 		{
 			Color color = ResolvePanelColor();
-			/* ★ T1：色板现在依赖 LiquidMaterial（强制浅色外观那一套），所以材质开关必须进 stamp。
-			 * 以前 stamp 里没有它 —— 设置页从「默认」切到「液态磨砂」时 ApplyStyle 会早退，
-			 * 玻璃换了一套底色而字色还停在旧色板上。 */
+			/* ★ T1：色板依赖 LiquidMaterial（强制浅色外观那一套），所以材质必须进 stamp。
+			 * v1.9.49 起材质只剩「默认」一项、LiquidMaterial 恒 false，这一段因此恒为
+			 * 同一个值；保留它是为了别去动色板的缓存键规则（改了要重新验证 T1 的对比度）。 */
 			string text = $"{qbar.AccentColor}|{color}|{InputPlus.Core.Settings.QbarOptions.FixedPanelOpacity}|{InputPlus.Core.Settings.QbarOptions.FixedBlurStrength}|{qbar.TextFontSize}|{qbar.LineHeight}|{qbar.ListCount}|{ThemeStamp()}|liquid={LiquidMaterial}";
 			if (!(text == _styleStamp))
 			{
@@ -2081,8 +2084,16 @@ public partial class QbarWindow : Window, IComponentConnector
 
 	// ---------------- 「液态磨砂」原生玻璃层 ----------------
 
-	/// <summary>当前是否走液态磨砂（且窗口确实是分层窗口 —— 不是就说明建窗时选的是默认主题）。</summary>
-	private bool LiquidMaterial => _host.Settings.Qbar.IsLiquid && AllowsTransparency;
+	/// <summary>
+	/// 当前是否走液态磨砂。
+	///
+	/// **v1.9.49 起恒为 false**：面板材质只剩「默认」一项（液态选项已从设置页删除），
+	/// 窗口也一律按非分层创建，所以这里不再读任何设置（旧配置里写的 "liquid" 已在
+	/// 加载归一化时被归回 "default"）。下方的玻璃层渲染代码保留但不可达 —— 不删是因为
+	/// 它是 <c>src/ipglass</c> 那一整套渲染的唯一托管入口，删掉会连带扯断 DPI / 失败计数
+	/// 等已被自检覆盖的纯函数。
+	/// </summary>
+	private bool LiquidMaterial => false;
 
 	/// <summary>玻璃的染色（AARRGGBB）：alpha 决定"雾"的厚度，色相跟面板主色走。</summary>
 	private uint GlassTint()

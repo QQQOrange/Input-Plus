@@ -2,6 +2,31 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.49 — Qbar 面板材质只剩「默认」一项且默认值在所有入口一致；默认外观逐行核对 v1.9.1（仍是原生亚克力 accent state=4，未偏离）+ 默认外观路径源码守卫（2026-12-15）
+
+> 来源：用户要求「删除液态磨砂选项、只保留设置里的『默认』并把它设为面板默认外观，默认值在所有入口一致生效」，
+> 随后要求核对 Qbar 默认外观（“我要的是一点九点一版本当中的默认”）。
+
+### 面板材质：只保留「默认」，选择逻辑不再引用液态
+
+- 设置页 `QbarSettingsView.xaml/.xaml.cs`：恢复「面板材质」块只留一个 `MaterialDefault` 单选（`GroupName="QbarMaterial"`）；13 个液态成员（`MaterialLiquid`/`LiquidPanel`/`LiquidTunePanel`/四档/10 滑杆/3 读数及处理器）未恢复；`Refresh()` 恒把 `MaterialDefault.IsChecked = true`，`OnMaterialDefaultChecked` 幂等写回 `"default"`。
+- `QbarOptions`：`DefaultMaterial = "default"`、`Material` 默认 `DefaultMaterial`、`IsLiquid` 属性删除（不再由旧配置的 "liquid" 决定外观）。
+- `SettingsStore`：`Normalize` 与 `SerializeLocked` 都把 `Qbar.Material` 归一/写死为 `DefaultMaterial`；旧配置里的 `"liquid"` 一律回到 `"default"`（15 个 `Liquid*` 兼容字段原样保留读写）。
+- `AppHost.EnsureQbar`：改 `new QbarWindow(this)`（非分层，与 v1.9.1 默认材质同一建窗方式）；`QbarWindow.LiquidMaterial` 恒 `false`（不再读设置/分层状态）。
+- 自检 `SelfTest.QbarMaterial.cs`：反射组 + 模型/真实加载序列化组 + 源码文本组 36 条守卫。
+
+### Qbar 默认外观核对：与 v1.9.1 的「默认」逐行同构，无偏离、无需回退
+
+- 对比 `v1.9.1`（`eab24f4`）与当前 `QbarWindow.xaml/.xaml.cs`、`AppHost.Windows.cs`、`WindowChrome.cs`、`AppSettings.cs`、`Theme/*.xaml`：
+  - 建窗：非分层（`AllowsTransparency=False`，与 v1.9.1 `Material="default"` 的 `new QbarWindow(this, false)` 相同）；
+  - `OnSourceInitialized`：`CompositionTarget.BackgroundColor = Colors.Transparent` → `WS_EX_TOOLWINDOW` → `WindowChrome.EnableRounded(this)`（DWM 原生圆角 `DWMWA_WINDOW_CORNER_PREFERENCE=33`）→ `ApplyPanelTint()`；
+  - `ApplyPanelTint` 默认分支：`TintFill` = 面板色 alpha 55（`FixedPanelOpacity=0.31`、`FixedBlurStrength=50` 不变），`Panel.Background=Transparent` → `ApplyAccent()`；
+  - `ApplyAccent → EnableAccent`：`SetWindowCompositionAttribute(Attribute=19, AccentState=4 ACCENT_ENABLE_ACRYLICBLURBEHIND, AccentFlags=2, GradientColor=0x40|B<<16|G<<8|R)`；`RefreshBackdrop() => ApplyAccent()`；
+  - 主题色 `Brush.SurfaceAlt`/`Brush.OverlayBorder`/`Brush.OverlayCard` 资源自 v1.9.1 未改动。
+- 本机（Win11 26H1 build 28000.3782，3840×2160 200%）探针实测：accent state=4 产出有色半透明模糊（面板区 mean≈65.8 / std 2.7 / 梯度 1.03），无 accent 时 mean≈6.8，`DWMWA_SYSTEMBACKDROP_TYPE=3(Acrylic)`（含 +`DwmExtendFrameIntoClientArea(-1)`）只给均匀实色 tint（mean≈172.8 / std 0.0）。因此 v1.9.1 默认材质依赖的正是 accent 路径，**保持它、不改用 DWMWA 38**；`ThinAcrylic` 仍未被任何运行期代码接线。
+- 当前 Debug 构建实跑 `--qbar`：截屏面板区 mean≈56.6 / std 16.4，与 accent 探针一致（无 accent 会接近 6.8），确认默认路径在运行期真的生效。
+- 新增 2 条源码守卫（`SelfTest.QbarMaterial.cs` C 组 ③）：`QbarWindow.xaml.cs` 必须含 `EnableAccent(handle, flag ? 4 : 0, flag ? AccentGradient() : 0u);`、`Attribute = 19`、`CompositionTarget.BackgroundColor = Colors.Transparent`、`WindowChrome.EnableRounded(this)`，且不得出现 `DwmSetWindowAttribute` / `TrySetBackdrop` / `ThinAcrylic`。
+
 ## v1.9.48 — 优化审查十项（F01–F10）全部落地：启动只加载一次设置、更新失败可自动回滚、目录监视可取消、Lua 单槽、玻璃层与钩子热路径减负（2026-12-15）
 
 > 来源：对 v1.9.46/v1.9.47 的只读优化审查（架构视角）给出 10 条发现 F01–F10，本轮全部实现并逐条配自检断言。
