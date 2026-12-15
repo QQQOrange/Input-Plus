@@ -988,7 +988,7 @@ impl Glass {
         /* 贴图那一半（去重 / GDI 面 / ULW）全在 `Presenter` 里：它只认
          * "一帧紧凑 BGRA + 窗口矩形"，不需要设备，也不需要材质。 */
         self.presenter
-            .blit(self.hwnd, self.x, self.y, self.w, self.h, &self.blit, &self.diag)
+            .blit(self.hwnd, self.x, self.y, self.w, self.h, &mut self.blit, &self.diag)
     }
 }
 
@@ -1007,8 +1007,8 @@ impl Glass {
 /// 纹理却还攥着它的引用，于是旧 device 永远不真正释放（显存泄漏，重建几次就爆）。
 /// 所以顺序必须写在这里。
 ///
-/// `Presenter` 不参与：它是 GDI 对象，与设备无关（也正因为如此，它的 `reset()`
-/// 在设备重建时只清 `last_blit`，不动那张 DIB）。
+/// `Presenter` 不参与：它是 GDI 对象，与设备无关（也正因为如此，重建时
+/// `presenter.reset()` 只清去重基准与当前帧归属，不动那张 DIB）。
 impl Drop for Glass {
     fn drop(&mut self) {
         self.dctx.unbind();            // 1) context 松手
@@ -1304,6 +1304,9 @@ fn ipglass_set_rect_impl(g: *mut Glass, x: i32, y: i32, w: u32, h: u32) {
             gl.dctx.final_tex = Target::empty();
             gl.duplicator.drop_staging();
             gl.blit.clear();
+            /* F07：blit 已清空，读侧归属必须拨回 frame 侧 —— 否则 `current()` 还会去读
+             * `last_blit` 里的旧帧（调试像素 / 导出拿到的是上一个尺寸的画面）。 */
+            gl.presenter.invalidate_current();
         }
         gl.needs_compose = true;
     }
@@ -1424,6 +1427,8 @@ fn ipglass_set_material_impl(g: *mut Glass, desc: *const MaterialDesc) {
         gl.dctx.final_tex = Target::empty();
         gl.duplicator.drop_staging();
         gl.blit.clear();
+        /* F07：同 set_rect —— blit 清空后读侧归属拨回 frame 侧（不能读旧帧）。 */
+        gl.presenter.invalidate_current();
     }
     gl.needs_compose = true;
 }
@@ -1519,7 +1524,7 @@ impl Glass {
     ///     "已经有帧了"，拿一张空的 `desktop` 去合成（症状：重建后第一帧灰板/黑块）；
     ///   · `idle_ticks` —— 不清的话可能正好落在"降频"的那几拍上，
     ///     重建后的第一帧根本不试抓屏，直接回 `-2`；
-    ///   · `last_blit` —— 贴图去重缓冲。不清的话"新画面 == 旧画面"会把第一次
+    ///   · `presenter.reset()`（去重基准 `last_blit` 与当前帧归属）—— 不清的话"新画面 == 旧画面"会把第一次
     ///     `UpdateLayeredWindow` 省掉，窗口在 DWM 重新合成之前停在上一个驱动的旧内容上。
     fn rebuild_device(&mut self) -> Result<(), DeviceError> {
         /* ★ 顺序是有意的：**先把挂在旧设备上的资源放掉，再换设备**。
@@ -1671,9 +1676,12 @@ pub extern "C" fn ipglass_debug_pixel(g: *mut Glass) -> u32 {
 fn ipglass_debug_pixel_impl(g: *mut Glass) -> u32 {
     if let Some(gl) = unsafe { g.as_ref() } {
         let (w, h) = (gl.w as usize, gl.h as usize);
-        if w > 0 && h > 0 && gl.blit.len() >= w * 4 * h {
+        /* F07：贴图成功后 `gl.blit` 与 `presenter.last_blit` 会交换 —— 当前帧只能走
+         * 唯一入口 `current()`（直接读 gl.blit 会读到上一帧的旧缓冲）。 */
+        let cur = gl.presenter.current(&gl.blit);
+        if w > 0 && h > 0 && cur.len() >= w * 4 * h {
             let idx = (h / 2) * w * 4 + (w / 2) * 4;
-            return u32::from_le_bytes([gl.blit[idx], gl.blit[idx + 1], gl.blit[idx + 2], gl.blit[idx + 3]]);
+            return u32::from_le_bytes([cur[idx], cur[idx + 1], cur[idx + 2], cur[idx + 3]]);
         }
     }
     0
@@ -1715,8 +1723,10 @@ fn ipglass_debug_save_bmp_impl(g: *mut Glass, path: *const u8) -> i32 {
         Some(x) => x,
         None => return -1,
     };
+    /* F07：当前帧可能在上屏器手里（贴图成功后做过 swap）—— 统一走 current()。 */
+    let cur = gl.presenter.current(&gl.blit);
     let (w, h) = (gl.w as usize, gl.h as usize);
-    if w == 0 || h == 0 || gl.blit.len() < w * 4 * h || path.is_null() {
+    if w == 0 || h == 0 || cur.len() < w * 4 * h || path.is_null() {
         return -1;
     }
     let path = unsafe { std::ffi::CStr::from_ptr(path as *const i8) }
@@ -1741,7 +1751,7 @@ fn ipglass_debug_save_bmp_impl(g: *mut Glass, path: *const u8) -> i32 {
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
     for y in (0..h).rev() {
-        out.extend_from_slice(&gl.blit[y * row..y * row + row]);
+        out.extend_from_slice(&cur[y * row..y * row + row]);
     }
     match std::fs::write(&path, &out) {
         Ok(_) => 0,

@@ -39,7 +39,12 @@ internal static class QbarIndexWatcher
     private const int ErrorNotifyEnumDir = 1022;      // 缓冲溢出：内核丢了一段记录
     private const int ErrorOperationAborted = 995;     // 读被中断（句柄正在关 / 盘走了）
     private const int ErrorInvalidHandle = 6;          // 句柄已经废了
+    private const int ErrorIoPending = 997;            // F02：异步读正常进入"进行中"（不是失败）
+    private const int ErrorUnexpected = -1;            // 自造：等待本身失败（不属于上面任何一档错误码）
     private const int MaxConsecutiveFailures = 5;      // 其它错误连续几次就认输
+    private const uint InfiniteWait = 0xFFFFFFFF;      // WaitForMultipleObjects 的 INFINITE
+    private const uint WaitObject0 = 0;                // 第 0 个句柄（io 完成事件）被激活
+    private const uint WaitFailed = 0xFFFFFFFF;        // WaitForMultipleObjects 自己失败
     private const int BackoffBaseMs = 1000;
     private const int BackoffCapMs = 30_000;
     /// <summary>
@@ -64,6 +69,16 @@ internal static class QbarIndexWatcher
         => what != WatcherRecovery.Rescan
            || lastRescanTick == 0
            || nowTick - lastRescanTick >= RescanMinIntervalMs;
+
+    /// <summary>
+    /// F02 判据：这一次 <c>Degrade</c> 要不要计入全局"不实时"计数。
+    ///
+    /// 已经请求停止（<c>Stop()</c> 置位）之后记的"降级"只是"被我们打断"的收尾，
+    /// 不是真的降级 —— 计进去的后果是 StopAll 之后状态字符串永久挂着"1 个根不实时"，
+    /// 排查"文件搜不到"时这句话会把方向带偏。
+    /// </summary>
+    internal static bool DegradeCounts(bool stopRequested, bool alreadyCounted)
+        => !stopRequested && !alreadyCounted;
 
     /// <summary>读变更失败之后该干什么。</summary>
     internal enum WatcherRecovery
@@ -196,14 +211,14 @@ internal static class QbarIndexWatcher
     }
 
     internal static void Start(string[] roots, CancellationToken token,
-        Action<WatcherBatch> onBatch, Action<string> onDirty)
+        Action<WatcherBatch> onBatch, Action<string> onDirty, int generation = 0)
     {
         lock (Gate)
         {
             StopAllLocked();
             foreach (string root in roots)
             {
-                var watcher = new Watcher(root, token, onBatch, onDirty);
+                var watcher = new Watcher(root, token, onBatch, onDirty, generation);
                 Watchers.Add(watcher);
                 watcher.Start();
                 /* 等它把句柄打开再返回：这样"StartWatchers 之后"再发生的变化一条都不会丢。
@@ -213,6 +228,17 @@ internal static class QbarIndexWatcher
             _status = $"{Watchers.Count} 个根目录正在监视（{DescribeFallbacks()}）";
         }
     }
+
+    /// <summary>
+    /// F02/F06：把监视批次的落库交给**单一写线程**（见 <see cref="WatcherWriteQueue"/>）。
+    ///
+    /// 自检用：等队列排空。批次不再在监视线程上同步落库，于是"喂一批 → 断言索引里有"
+    /// 之间必须等这一下。
+    /// </summary>
+    internal static bool WaitWriteQueueIdleForTest(int timeoutMs) => WatcherWriteQueue.WaitIdle(timeoutMs);
+
+    /// <summary>F02：全局"不实时"的根数（自检用；<see cref="StatusText"/> 读的是同一个值）。</summary>
+    internal static int DegradedForTest => Volatile.Read(ref _degraded);
 
     internal static void StopAll()
     {
@@ -250,8 +276,20 @@ internal static class QbarIndexWatcher
         private readonly CancellationToken _token;
         private readonly Action<WatcherBatch> _onBatch;
         private readonly Action<string> _onDirty;
+        private readonly int _generation;
         private readonly Thread _thread;
-        private readonly ManualResetEventSlim _stop = new(false);
+
+        /// <summary>
+        /// 停止信号。
+        ///
+        /// F02：从 <c>ManualResetEventSlim</c> 换成 <c>ManualResetEvent</c> —— 后者有真正的
+        /// 内核句柄，能进 <c>WaitForMultipleObjects([io 完成, 停止])</c>，于是"停止请求"能
+        /// **叫醒**卡在目录读上的监视线程（以前同步 ReadDirectoryChangesW 睡着，Stop 只能
+        /// 干等 Join(500) 超时，那 500ms 是白等的）。
+        /// 不显式 Dispose：Stop() 可能正从别的线程 Set 它，Dispose 会竞态；它的
+        /// SafeWaitHandle 有终结器，随对象一起回收。
+        /// </summary>
+        private readonly ManualResetEvent _stop = new(false);
         private readonly List<string> _upsert = new();
         private readonly List<string> _deleted = new();
 
@@ -304,15 +342,36 @@ internal static class QbarIndexWatcher
         /// </summary>
         private int _degradedCounted;
 
+        // ── F02：异步（overlapped）读要用的内核对象 ────────────────────────────
+
+        /// <summary>io 完成事件（CreateEventW，手动重置）。每次发起读之前 ResetEvent。</summary>
+        private IntPtr _ioEvent;
+
         /// <summary>
-        /// 这个根进入"不实时"状态：记进全局计数，让状态字符串说得出来。
+        /// 固定在**非托管堆**上的 OVERLAPPED（<see cref="RawOverlapped"/>）。
         ///
-        /// 用计数而不是让 StatusText 遍历所有根：StatusText 被界面线程高频调用，
-        /// 而遍历要拿 Gate 锁，`Start` 正持着它在 `WaitArmed` 上等（最长 N×2 秒）。
+        /// 为什么不能用托管对象/栈上的地址：内核在 I/O 完成之前一直持有这个指针，
+        /// GC 一搬或者栈帧一退，内核就回写到野内存里（静默损坏 / 蓝屏级）。
+        /// 所以 AllocHGlobal 一次、与句柄同生命周期，只在 <see cref="ReleaseIoResources"/> 里释放。
+        /// </summary>
+        private IntPtr _ovlPtr;
+
+        /// <summary>WaitForMultipleObjects 的句柄数组：[0]=io 完成事件，[1]=停止信号。建一次复用。</summary>
+        private IntPtr[]? _waitHandles;
+
+        /// <summary>
+        /// F02：这一次 <c>Degrade</c> 要不要计入全局"不实时"计数。
+        ///
+        /// 已经请求停止（<c>Stop()</c> 置位）之后记的"降级"只是"被我们打断"的收尾，
+        /// 不是真的降级 —— 计进去的后果是 StopAll 之后状态字符串永久挂着"1 个根不实时"，
+        /// 排查"文件搜不到"时这句话会把方向带偏。
         /// </summary>
         private void Degrade(string reason)
         {
             _health = reason;
+            bool stopRequested = _stop.WaitOne(0);
+            bool alreadyCounted = Volatile.Read(ref _degradedCounted) != 0;
+            if (!QbarIndexWatcher.DegradeCounts(stopRequested, alreadyCounted)) return;
             if (Interlocked.Exchange(ref _degradedCounted, 1) == 1) return;
             _degradedReason = _root + "：" + reason;
             Interlocked.Increment(ref _degraded);
@@ -326,12 +385,13 @@ internal static class QbarIndexWatcher
             Interlocked.Decrement(ref _degraded);
         }
 
-        internal Watcher(string root, CancellationToken token, Action<WatcherBatch> onBatch, Action<string> onDirty)
+        internal Watcher(string root, CancellationToken token, Action<WatcherBatch> onBatch, Action<string> onDirty, int generation)
         {
             _root = root;
             _token = token;
             _onBatch = onBatch;
             _onDirty = onDirty;
+            _generation = generation;
             _thread = new Thread(Run) { IsBackground = true, Name = "qbar-watch:" + root };
         }
 
@@ -352,11 +412,14 @@ internal static class QbarIndexWatcher
 
         internal void Stop()
         {
+            /* F02：先叫醒内核等待（WaitForMultipleObjects），再叫醒可能正等退避/轮询的
+             * 那边（_stop.Wait）—— 两个走的是同一个 _stop，Set 一次两边都醒。
+             * 结果是"停止请求 → 取消在途读 → 线程从循环里出来"，线程真的退出，
+             * Join 不再吃满 500ms 的空等。 */
             _stop.Set();
             try { _thread.Join(500); } catch { }
-            /* 线程已经被叫停：把它占着的那一票"不实时"还回去，
-             * 否则 StopAll 之后状态字符串还挂着"1 个根不实时"，看起来像还有线程在跑。 */
-            Recover();
+            /* F02：**不在这里** Recover —— 线程自己退出时（Run 的 finally）恰好结清一次。
+             * 在这里减的话，Join 超时（线程还活着、稍后还会自己退出）就会减两遍。 */
         }
 
         private void Run()
@@ -370,6 +433,13 @@ internal static class QbarIndexWatcher
                 Degrade("监视线程异常退出");
                 _onDirty(_root);
             }
+            finally
+            {
+                /* F02：线程退出时**恰好一次**把自己那一票"不实时"结清
+                 * （Recover 内部有 counted 门控，重复调用是无副作用的空操作）。 */
+                Recover();
+                ReleaseIoResources();
+            }
         }
 
         private void RunCore()
@@ -377,30 +447,35 @@ internal static class QbarIndexWatcher
             SafeFileHandle handle = OpenRoot();
             if (handle.IsInvalid)
             {
+                handle.Dispose();
                 _polling = true;
                 _arming.Set();
                 PollLoop();
-                handle.Dispose();
                 return;
             }
 
             _arming.Set();
             var buffer = new byte[BufferBytes];
+            GCHandle bufferPin = default;
+            bool ioPending = false;
             int fails = 0;
             try
             {
-                while (!_token.IsCancellationRequested && !_stop.IsSet)
+                /* 读缓冲要交给内核异步写 → 必须**钉住**（GCHandle Pinned），否则 GC 搬一下就写野了。
+                 * 只在读循环活着的这段时间钉，finally 里一定放开。 */
+                bufferPin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+                IntPtr bufPtr = bufferPin.AddrOfPinnedObject();
+                EnsureIoResources();
+
+                while (!_token.IsCancellationRequested && !_stop.WaitOne(0))
                 {
-                    int bytes;
-                    bool ok = Native.ReadDirectoryChangesW(
-                        handle, buffer, BufferBytes, watchSubtree: true,
-                        notify: FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME
-                                | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE,
-                        out bytes, IntPtr.Zero, IntPtr.Zero);
+                    /* F02：一次"发起读 + 等完成（或被停止叫醒）"。
+                     * 返回 false = 收到停止请求（在途读已取消并等它落地）→ 直接收尾。 */
+                    if (!ReadOnce(handle, bufPtr, ref ioPending, out bool ok, out int bytes, out int err))
+                        break;
 
                     if (!ok)
                     {
-                        int err = Marshal.GetLastWin32Error();
                         _lastError = err;
 
                         /* ★ 2026-12-16：这里以前是 `return` —— 溢出一次，这条根的
@@ -433,8 +508,9 @@ internal static class QbarIndexWatcher
                         if (what == WatcherRecovery.Reopen)
                         {
                             fails = 0;
-                            handle.Dispose();
-                            handle = OpenRoot();
+                            /* 重开前把旧句柄关干净（**唯一**关句柄路径：先取消在途读、等它落地，再关）。 */
+                            handle = ReopenRoot(handle, ioPending);
+                            ioPending = false;
                             if (handle.IsInvalid)
                             {
                                 /* 重开也失败（盘拔了 / 权限变了）：退化成轮询，
@@ -448,7 +524,7 @@ internal static class QbarIndexWatcher
                                 return;
                             }
                             /* 缓冲重置：上一次的残余记录不能被下一次读当成新变更。 */
-                            buffer = new byte[BufferBytes];
+                            Array.Clear(buffer, 0, buffer.Length);
                             Recover();
                             continue;
                         }
@@ -458,9 +534,9 @@ internal static class QbarIndexWatcher
                             Degrade($"读取失败 {fails} 次（错误 {err}），退避重试中");
                             int waitMs = BackoffMsFor(fails - 1);
                             CoreLog.Warn($"[索引] 目录监视读取失败（{_root}，错误 {err}，连续 {fails} 次）：{waitMs}ms 后重试");
-                            /* 用 _stop.Wait 而不是 Thread.Sleep：停止请求要能立刻生效，
+                            /* 用 _stop.WaitOne 而不是 Thread.Sleep：停止请求要能立刻生效，
                              * 否则 StopAll 会卡在退避里（最长 30 秒）。 */
-                            if (_stop.Wait(waitMs)) return;
+                            if (_stop.WaitOne(waitMs)) break;
                             continue;
                         }
 
@@ -489,14 +565,203 @@ internal static class QbarIndexWatcher
                  * 和异常两条路都会跳过去 —— 已经解析出来、还没到 1500ms 去抖窗口的条目
                  * 就这么丢了，而且丢的正是"出事前最后那几次变更"，最该被索引的那些。 */
                 Flush();
-                handle.Dispose();
+                CloseRoot(handle, ioPending);
+                if (bufferPin.IsAllocated) bufferPin.Free();
             }
         }
 
-        /// <summary>开这个根的目录句柄（打不开 = 该根走轮询）。</summary>
+        /// <summary>
+        /// F02：发起一次异步目录读，并等"读完成"或"停止请求"（<c>WaitForMultipleObjects</c>）。
+        ///
+        /// 返回 false = 收到停止请求（在途读已取消、并已等到它落地），调用方应当退出循环。
+        /// 返回 true 时 <paramref name="ok"/>/<paramref name="bytes"/>/<paramref name="err"/> 是这次读的结果。
+        /// </summary>
+        private bool ReadOnce(SafeFileHandle handle, IntPtr bufPtr, ref bool ioPending,
+            out bool ok, out int bytes, out int err)
+        {
+            ok = false;
+            bytes = 0;
+            err = 0;
+
+            IntPtr h = handle.DangerousGetHandle();
+
+            /* 每一轮发起新读之前：清 io 完成事件、把 OVERLAPPED 复位（hEvent 重新填上）。
+             * 不复位 InternalLow/High 的话内核会以为上一次的完成状态还算数。 */
+            Native.ResetEvent(_ioEvent);
+            ResetOverlapped();
+
+            bool started = Native.ReadDirectoryChangesW(h, bufPtr, BufferBytes, true, NotifyFilter,
+                IntPtr.Zero, _ovlPtr, IntPtr.Zero);
+            if (!started)
+            {
+                int err0 = Marshal.GetLastWin32Error();
+                if (err0 != ErrorIoPending)
+                {
+                    /* 立即失败（句柄已废 / 盘走了 / 参数不对）：交给 Decide 处置，与异步失败同一条路。 */
+                    err = err0;
+                    return true;
+                }
+                /* 997 = 正常：请求已经排队，完成时 io 事件会被置位。 */
+            }
+
+            ioPending = true;
+            uint wr = Native.WaitForMultipleObjects(2, _waitHandles!, false, InfiniteWait);
+            if (wr == WaitObject0)
+            {
+                /* io 事件被置位：这笔读完成了（成功或失败都由 GetOverlappedResult 说了算）。 */
+                ok = Native.GetOverlappedResult(h, _ovlPtr, out bytes, false);
+                ioPending = false;
+                if (!ok)
+                {
+                    bytes = 0;
+                    err = Marshal.GetLastWin32Error();
+                }
+                return true;
+            }
+
+            /* QA 第 2 轮：WAIT_FAILED 的错误码**必须在取消之前**取 —— CancelPendingRead 里
+             * 的 CancelIoEx / GetOverlappedResult 会把线程的 last error 覆盖成它们自己的
+             * （通常是 0/成功），于是真正的原因（句柄失效 / 事件被毁）被丢掉、还恒报 -1。 */
+            int waitErr = wr == WaitFailed ? Marshal.GetLastWin32Error() : 0;
+
+            /* 取消在途读并**等它真的完成** —— 只 CancelIoEx 不等的话，内核可能在我们
+             * 交还这块 OVERLAPPED 之后才回写它。 */
+            CancelPendingRead(h);
+            ioPending = false;
+            if (wr == WaitFailed)
+            {
+                err = waitErr;
+                if (err == 0) err = ErrorUnexpected;
+                return true;        // 等待本身失败：当成一次失败交给 Decide（重试还是退避由它定）
+            }
+            return false;           // 停止请求（WAIT_OBJECT_0 + 1）：收尾退出
+        }
+
+        /// <summary>
+        /// F02：**唯一**的关句柄路径。
+        ///
+        /// 有在途异步读时必须先 <c>CancelIoEx</c> 再 <c>GetOverlappedResult(bWait: true)</c>
+        /// 等它落地 —— 只取消不等就关句柄，内核可能稍后往已经被释放的 OVERLAPPED 里写完成状态。
+        /// </summary>
+        private void CloseRoot(SafeFileHandle? handle, bool ioPending)
+        {
+            if (handle == null) return;
+            try
+            {
+                if (ioPending && !handle.IsInvalid && _ovlPtr != IntPtr.Zero)
+                {
+                    IntPtr h = handle.DangerousGetHandle();
+                    Native.CancelIoEx(h, _ovlPtr);
+                    Native.GetOverlappedResult(h, _ovlPtr, out _, true);
+                }
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "取消目录监视读"); }
+            try { handle.Dispose(); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "关闭目录监视句柄"); }
+        }
+
+        /// <summary>F02：关掉旧句柄、重开一个（Reopen 分支用）。重开失败返回的句柄是无效的 → 调用方降级到轮询。</summary>
+        private SafeFileHandle ReopenRoot(SafeFileHandle old, bool ioPending)
+        {
+            CloseRoot(old, ioPending);
+            return OpenRoot();
+        }
+
+        /// <summary>取消当前这一笔异步读，并等它真的结束（不关心结果）。</summary>
+        private void CancelPendingRead(IntPtr handle)
+        {
+            try
+            {
+                if (_ovlPtr == IntPtr.Zero || handle == IntPtr.Zero) return;
+                Native.CancelIoEx(handle, _ovlPtr);
+                /* bWait: true —— 等这一笔 I/O 真的走到完成状态。返回 false（ERROR_OPERATION_ABORTED）
+                 * 是预期的：我们刚把它取消了。 */
+                Native.GetOverlappedResult(handle, _ovlPtr, out _, true);
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "取消目录监视读"); }
+        }
+
+        /// <summary>
+        /// F02：把"异步读"要用的内核对象准备好（io 完成事件 + 固定在非托管堆上的 OVERLAPPED + 等待句柄数组）。
+        /// 一个 Watcher 只准备一次；释放统一在 <see cref="ReleaseIoResources"/>。
+        /// </summary>
+        private void EnsureIoResources()
+        {
+            if (_ovlPtr == IntPtr.Zero)
+            {
+                int size = Marshal.SizeOf<RawOverlapped>();
+                _ovlPtr = Marshal.AllocHGlobal(size);
+                Marshal.Copy(new byte[size], 0, _ovlPtr, size);
+            }
+
+            if (_ioEvent == IntPtr.Zero)
+                _ioEvent = Native.CreateEventW(IntPtr.Zero, true, false, IntPtr.Zero);
+
+            if (_waitHandles == null)
+                _waitHandles = new[] { _ioEvent, _stop.SafeWaitHandle.DangerousGetHandle() };
+
+            ResetOverlapped();
+        }
+
+        /// <summary>把 OVERLAPPED 清零并填上 hEvent（每次发起读之前调）。</summary>
+        private void ResetOverlapped()
+        {
+            if (_ovlPtr == IntPtr.Zero) return;
+            var raw = new RawOverlapped { EventHandle = _ioEvent };
+            Marshal.StructureToPtr(raw, _ovlPtr, false);
+        }
+
+        /// <summary>释放异步读的内核对象（线程退出时调一次）。</summary>
+        private void ReleaseIoResources()
+        {
+            if (_ovlPtr != IntPtr.Zero)
+            {
+                try { Marshal.FreeHGlobal(_ovlPtr); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "释放目录监视 OVERLAPPED"); }
+                _ovlPtr = IntPtr.Zero;
+            }
+            if (_ioEvent != IntPtr.Zero)
+            {
+                try { Native.CloseHandle(_ioEvent); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "关闭目录监视 io 事件"); }
+                _ioEvent = IntPtr.Zero;
+            }
+            _waitHandles = null;
+        }
+
+        /// <summary>
+        /// 自己声明的 OVERLAPPED 布局（等价于 Win32 的 OVERLAPPED）。
+        ///
+        /// 为什么不用 <see cref="Overlapped"/>：那个是托管类，地址不能直接交给内核
+        /// （GC 会搬），要固定它得走 <c>Pack</c>（那条路要 IOCP 回调契约）。
+        /// 我们只用得上 hEvent 这一个字段，自己按字段顺序摆出来、放非托管堆上最省事。
+        /// </summary>
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RawOverlapped
+        {
+            public IntPtr InternalLow;
+            public IntPtr InternalHigh;
+            public uint OffsetLow;
+            public uint OffsetHigh;
+            public IntPtr EventHandle;
+        }
+
+        /// <summary>
+        /// 通知内核"看这些变化"的掩码（原样从旧代码搬来）。
+        /// </summary>
+        private const int NotifyFilter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME
+                                         | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
+
+        /// <summary>
+        /// 开这个根的目录句柄（打不开 = 该根走轮询）。
+        ///
+        /// F02：加上 <c>FILE_FLAG_OVERLAPPED</c> —— 只有异步句柄才能把 <c>ReadDirectoryChangesW</c>
+        /// 挂成一个可取消的请求（配合 io 完成事件 + <c>WaitForMultipleObjects([io, 停止])</c>），
+        /// 于是"停止"能叫醒卡在读上的线程，而不是干等 Join(500) 超时。
+        /// </summary>
         private SafeFileHandle OpenRoot() => Native.CreateFileW(
             _root, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
+            IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, IntPtr.Zero);
 
         private void Parse(byte[] buffer, int bytes)
         {
@@ -664,8 +929,15 @@ internal static class QbarIndexWatcher
             batch.Upserted.AddRange(upserted);
             batch.Deleted.AddRange(deleted);
             batch.DeletedPrefixes.AddRange(prefixes);
-            try { _onBatch(batch); }
-            catch (Exception ex) { CoreLog.Swallow(ex, "处理目录变更批次"); }
+
+            /* F06：**不再**在监视线程上同步调 `_onBatch`。
+             *
+             * 为什么：`_onBatch`（→ OnWatcherBatch → Upsert/Delete/DeletePrefix → tantivy 提交）
+             * 慢起来是几十上百毫秒，而这正跑在"监视线程"上 —— 期间目录变更全部积压在内核缓冲里，
+             * 溢出就丢事件（就是上面 ErrorNotifyEnumDir 那条）。改成入单消费者写队列
+             * （FIFO 保序 + 代次过滤 + 溢出丢最旧并交由重扫兜底）。 */
+            WatcherWriteQueue.Enqueue(new WatcherWriteQueue.Item(
+                batch, _token, _generation, _onBatch, () => _onDirty(_root)));
         }
 
         /// <summary>这条路径是否落在被删的某一棵旧子树里（判据本身在 <see cref="QbarIndex.IsUnderPrefix"/>）。</summary>
@@ -681,9 +953,9 @@ internal static class QbarIndexWatcher
         private void PollLoop()
         {
             var snapshot = new Dictionary<string, (DateTime Mtime, int Count)>(StringComparer.OrdinalIgnoreCase);
-            while (!_token.IsCancellationRequested && !_stop.IsSet)
+            while (!_token.IsCancellationRequested && !_stop.WaitOne(0))
             {
-                if (_stop.Wait(PollInterval)) return;
+                if (_stop.WaitOne(PollInterval)) return;
                 try
                 {
                     bool changed = false;
@@ -730,6 +1002,7 @@ internal static class QbarIndexWatcher
     private const int FILE_SHARE_DELETE = 0x00000004;
     private const int OPEN_EXISTING = 3;
     private const int FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+    private const int FILE_FLAG_OVERLAPPED = 0x40000000;
 
     private const int FILE_NOTIFY_CHANGE_FILE_NAME = 0x00000001;
     private const int FILE_NOTIFY_CHANGE_DIR_NAME = 0x00000002;
@@ -743,11 +1016,46 @@ internal static class QbarIndexWatcher
             string fileName, int desiredAccess, int shareMode, IntPtr security,
             int creation, int flags, IntPtr template);
 
+        /// <summary>
+        /// F02：异步版的目录读。
+        ///
+        /// 与旧签名的区别：缓冲与 OVERLAPPED 都传裸指针（内核要在调用返回**之后**继续写它们），
+        /// <c>lpBytesReturned</c> 传 NULL（异步时这个参数本来就不该用 —— 字节数由
+        /// <see cref="GetOverlappedResult"/> 给）。
+        /// </summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool ReadDirectoryChangesW(
-            SafeFileHandle handle, byte[] buffer, int bufferLength,
+            IntPtr handle, IntPtr buffer, int bufferLength,
             [MarshalAs(UnmanagedType.Bool)] bool watchSubtree, int notify,
-            out int bytesReturned, IntPtr overlapped, IntPtr completionRoutine);
+            IntPtr bytesReturned, IntPtr overlapped, IntPtr completionRoutine);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern IntPtr CreateEventW(
+            IntPtr eventAttributes, [MarshalAs(UnmanagedType.Bool)] bool manualReset,
+            [MarshalAs(UnmanagedType.Bool)] bool initialState, IntPtr name);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool ResetEvent(IntPtr hEvent);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool CloseHandle(IntPtr hObject);
+
+        /// <summary>取消这一笔（<c>lpOverlapped</c> 指定的）异步读。没发起/已完成时返回 false + ERROR_NOT_FOUND，可忽略。</summary>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool CancelIoEx(IntPtr hFile, IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool GetOverlappedResult(
+            IntPtr hFile, IntPtr lpOverlapped, out int bytesTransferred,
+            [MarshalAs(UnmanagedType.Bool)] bool wait);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern uint WaitForMultipleObjects(
+            uint count, IntPtr[] handles, [MarshalAs(UnmanagedType.Bool)] bool waitAll, uint milliseconds);
     }
 }

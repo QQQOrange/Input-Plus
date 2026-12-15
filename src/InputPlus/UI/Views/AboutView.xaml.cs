@@ -594,6 +594,19 @@ public partial class AboutView : UserControl
         UpdateInfo? target = _pending;
         if (target == null) return;
 
+        /* F04：摘要硬要求 —— 发布方没给完整的 SHA-256 就**在下载之前**拦下来并说清楚。
+         *
+         * 为什么前置：否则用户要等下载完才看到"替换失败"，而且失败原因还看不出是
+         * "这个包根本没给摘要"。这里直接改成"打开下载页"，让他手动下。 */
+        if (!UpdateService.DigestAllowsAutoApply(target.Sha256))
+        {
+            SetStatus(Loc.T("这个发布包缺少 SHA-256 摘要，为安全起见不自动下载安装。请点「打开下载页」手动下载。"), "", isError: true);
+            DownloadButton.Content = Loc.T("打开下载页");
+            DownloadButton.Click -= OnDownloadInstall;
+            DownloadButton.Click += (_, _) => OpenUrl(UpdateService.ReleasesUrl);
+            return;
+        }
+
         _busy = true;
         _cts = new CancellationTokenSource();
         CancellationToken ct = _cts.Token;
@@ -627,7 +640,7 @@ public partial class AboutView : UserControl
             SetStatus(Loc.T("下载完成，正在替换并重启…"), "");
             await Task.Delay(400, ct);
 
-            if (UpdateService.ApplyAndRestart(path, target.Sha256))
+            if (UpdateService.ApplyAndRestart(path, target.Sha256, target.Version))
             {
                 _host?.ExitApp();
                 return;

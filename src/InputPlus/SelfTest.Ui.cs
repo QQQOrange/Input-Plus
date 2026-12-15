@@ -159,6 +159,188 @@ public static partial class SelfTest
     }
 
     /// <summary>
+    /// F08：Qbar 首次打开 —— Show() 之前按目标屏（前台窗口所在屏）的 DIP 工作区一次算对 Left/Top；
+    /// Show() 之后不再二段式瞬移（只有拿不到工作区才回退旧 PlaceAt/Place）；SettleFirstFrame 合并布局轮次。
+    ///
+    /// 数值断言把 ComputeDipPosition（DIP 口径）与 ComputePoint / ComputeFractionXY（物理像素口径）
+    /// 按 scale 互校：任何一边单独改动都会对不上。真实窗口起不来（会起整台程序），
+    /// 接线用 IL 方法调用解析钉住 —— 不靠 Skip。
+    /// </summary>
+    private static void TestQbarDipFirstOpen()
+    {
+        static Core.Interop.NativeMethods.RECT R(int l, int t, int r, int b) =>
+            new() { Left = l, Top = t, Right = r, Bottom = b };
+
+        var sp = typeof(Core.Windows.ScreenPlacement);
+
+        // ---- 1：scale=1：UpperCenter 与 ComputePoint 逐值相等 ----
+        var work1 = new System.Windows.Rect(0, 0, 1920, 1040);
+        var (l1, t1) = Core.Windows.ScreenPlacement.ComputeDipPosition(work1, 760, 0, false, 0, 0);
+        var phys1 = Core.Windows.ScreenPlacement.ComputePoint(
+            Core.Windows.ScreenPlacement.Anchor.UpperCenter, R(0, 0, 1920, 1040), 760, 0, 0, 0);
+        CheckEqual("DIP 定位：UpperCenter scale=1 数值", ((int)Math.Round(l1), (int)Math.Round(t1)), (580, 229));
+        CheckEqual("DIP 定位：UpperCenter 与 ComputePoint 逐值相等（scale=1）",
+            ((int)Math.Round(l1), (int)Math.Round(t1)), phys1);
+
+        // ---- 2：scale=1.5：按目标屏 DIP 换算与物理互校（≤1px） ----
+        var work15 = new System.Windows.Rect(0, 0, 1280, 693.33);
+        var (l2, t2) = Core.Windows.ScreenPlacement.ComputeDipPosition(work15, 760, 0, false, 0, 0);
+        Check("DIP 定位：scale=1.5 的 DIP 结果", l2 == 260 && t2 == 153, $"{l2},{t2}");
+        var phys2 = Core.Windows.ScreenPlacement.ComputePoint(
+            Core.Windows.ScreenPlacement.Anchor.UpperCenter, R(0, 0, 1920, 1040), 1140, 0, 0, 0);
+        Check("DIP 定位：scale=1.5 与物理互校 ≤1px",
+            Math.Abs(l2 * 1.5 - phys2.X) <= 1.0 && Math.Abs(t2 * 1.5 - phys2.Y) <= 1.0,
+            $"{l2 * 1.5:F1} vs {phys2.X}; {t2 * 1.5:F1} vs {phys2.Y}");
+
+        // ---- 3：CustomPosition 比例映射与 ComputeFractionXY 对齐 ----
+        var (l3, t3) = Core.Windows.ScreenPlacement.ComputeDipPosition(work15, 760, 0, true, 0.25, 0.5);
+        var phys3 = Core.Windows.ScreenPlacement.ComputeFractionXY(R(0, 0, 1920, 1040), 1140, 0, 0.25, 0.5);
+        Check("DIP 定位：CustomPosition 比例映射数值", l3 == 320 && t3 == 347, $"{l3},{t3}");
+        Check("DIP 定位：CustomPosition 与 ComputeFractionXY 互校 ≤1px",
+            Math.Abs(l3 * 1.5 - phys3.X) <= 1.0 && Math.Abs(t3 * 1.5 - phys3.Y) <= 1.0,
+            $"{l3 * 1.5:F1} vs {phys3.X}; {t3 * 1.5:F1} vs {phys3.Y}");
+
+        // ---- 4：CustomPosition 比例越界夹到 [0,1] 后仍在工作区内 ----
+        var (l4a, _) = Core.Windows.ScreenPlacement.ComputeDipPosition(work15, 760, 0, true, -1, -1);
+        var (l4b, _) = Core.Windows.ScreenPlacement.ComputeDipPosition(work15, 760, 0, true, 2, 2);
+        CheckEqual("DIP 定位：比例 -1 夹到工作区左边", l4a, work15.Left);
+        Check("DIP 定位：比例 2 夹回工作区内（Left + Width <= Right）",
+            l4b == 520 && l4b + 760 <= work15.Right, l4b.ToString());
+
+        // ---- 5：副屏负坐标不丢负号 ----
+        var workNeg = new System.Windows.Rect(-1920, 0, 1920, 1040);
+        var (l5, t5) = Core.Windows.ScreenPlacement.ComputeDipPosition(workNeg, 760, 0, false, 0, 0);
+        Check("DIP 定位：副屏负坐标保持负号", l5 == -1340 && t5 == 229, $"{l5},{t5}");
+        var phys5 = Core.Windows.ScreenPlacement.ComputePoint(
+            Core.Windows.ScreenPlacement.Anchor.UpperCenter, R(-2880, 0, 0, 1560), 1140, 0, 0, 0);
+        Check("DIP 定位：副屏 DIP 与物理互校 ≤1px",
+            Math.Abs(l5 * 1.5 - phys5.X) <= 1.0 && Math.Abs(t5 * 1.5 - phys5.Y) <= 1.0,
+            $"{l5 * 1.5:F1} vs {phys5.X}; {t5 * 1.5:F1} vs {phys5.Y}");
+
+        // ---- 6：拿不到窗口/前台时返回 false、不抛（调用方 haveDip 闸走旧降级） ----
+        bool dipOk = true;
+        var rect6 = new System.Windows.Rect(1, 1, 1, 1);
+        bool noThrow = true;
+        try { dipOk = Core.Windows.ScreenPlacement.TryGetWorkAreaDipFor(null!, IntPtr.Zero, out rect6); }
+        catch { noThrow = false; }
+        Check("DIP 定位：无窗口/无前台时返回 false 且不抛异常",
+            noThrow && !dipOk && rect6.IsEmpty, noThrow ? dipOk.ToString() : "threw");
+
+        // ---- 7：接线断言（真实方法体）：Open 先解析目标屏 DIP；PlaceAt/Place 只留作 fallback ----
+        var open = typeof(UI.Windows.QbarWindow).GetMethod("Open",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public |
+            System.Reflection.BindingFlags.NonPublic, null, new[] { typeof(string) }, null);
+        var dipFor = sp.GetMethod("TryGetWorkAreaDipFor",
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+        var dipPos = sp.GetMethod("ComputeDipPosition",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        var placeAt = sp.GetMethod("PlaceAt", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+        var place = sp.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .FirstOrDefault(m => m.Name == "Place");
+        int cDipFor = (open != null && dipFor != null) ? CountIlCalls(open!, dipFor!) : -1;
+        int cDipPos = (open != null && dipPos != null) ? CountIlCalls(open!, dipPos!) : -1;
+        int cPlaceAt = (open != null && placeAt != null) ? CountIlCalls(open!, placeAt!) : -1;
+        int cPlace = (open != null && place != null) ? CountIlCalls(open!, place!) : -1;
+        Check("DIP 定位接线：Open 里调用了 TryGetWorkAreaDipFor + ComputeDipPosition",
+            open != null && dipFor != null && dipPos != null && cDipFor == 1 && cDipPos == 1,
+            open == null ? "Open 缺失" : $"for×{cDipFor} dip×{cDipPos}");
+        Check("DIP 定位接线：旧二段式仅保留为 fallback（PlaceAt/Place 仍在但各只一处）",
+            cPlaceAt == 1 && cPlace == 1, $"placeAt×{cPlaceAt} place×{cPlace}");
+
+        // ---- 8：SettleFirstFrame 合并布局轮次：UpdateLayout 从 3 轮降到 2 轮 ----
+        var settle = typeof(UI.Windows.QbarWindow).GetMethod("SettleFirstFrame",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var updateLayout = typeof(System.Windows.UIElement).GetMethod("UpdateLayout",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);
+        int cUpdate = (settle != null && updateLayout != null) ? CountIlCalls(settle!, updateLayout!) : -1;
+        Check("首帧：SettleFirstFrame 的布局轮次合并为 2 轮（原 3 轮）",
+            settle != null && updateLayout != null && cUpdate == 2,
+            settle == null ? "方法缺失" : $"UpdateLayout×{cUpdate}");
+    }
+
+    /// <summary>
+    /// F08：数 <paramref name="caller"/> 的 IL 里对 <paramref name="callee"/> 的调用次数。
+    /// 走 opcode 表逐条推进，再用 <c>Module.ResolveMethod</c> 解析 call/callvirt 的令牌 ——
+    /// 直接比令牌字节跨表（MethodDef 0x06 / MemberRef 0x0A）会对不上。
+    /// </summary>
+    private static int CountIlCalls(System.Reflection.MethodBase caller, System.Reflection.MethodBase callee)
+    {
+        try
+        {
+            var il = caller.GetMethodBody()?.GetILAsByteArray();
+            if (il == null) return 0;
+
+            var one = new System.Reflection.Emit.OpCode[256];
+            var two = new System.Reflection.Emit.OpCode[256];
+            foreach (var f in typeof(System.Reflection.Emit.OpCodes).GetFields(
+                         System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
+            {
+                if (f.GetValue(null) is System.Reflection.Emit.OpCode op)
+                {
+                    if (op.Size == 1) one[op.Value & 0xFF] = op;
+                    else two[op.Value & 0xFF] = op;
+                }
+            }
+
+            int count = 0;
+            int i = 0;
+            while (i < il.Length)
+            {
+                byte b = il[i++];
+                System.Reflection.Emit.OpCode op;
+                if (b == 0xFE)
+                {
+                    if (i >= il.Length) break;
+                    op = two[il[i++]];
+                }
+                else op = one[b];
+
+                switch (op.OperandType)
+                {
+                    case System.Reflection.Emit.OperandType.InlineNone:
+                        break;
+                    case System.Reflection.Emit.OperandType.ShortInlineBrTarget:
+                    case System.Reflection.Emit.OperandType.ShortInlineI:
+                    case System.Reflection.Emit.OperandType.ShortInlineVar:
+                        i += 1;
+                        break;
+                    case System.Reflection.Emit.OperandType.InlineVar:
+                        i += 2;
+                        break;
+                    case System.Reflection.Emit.OperandType.InlineI8:
+                    case System.Reflection.Emit.OperandType.InlineR:
+                        i += 8;
+                        break;
+                    case System.Reflection.Emit.OperandType.InlineSwitch:
+                        if (i + 4 > il.Length) { i = il.Length; break; }
+                        int n = BitConverter.ToInt32(il, i);
+                        i += 4 + 4 * n;
+                        break;
+                    case System.Reflection.Emit.OperandType.InlineMethod:
+                        if (i + 4 <= il.Length)
+                        {
+                            int tok = BitConverter.ToInt32(il, i);
+                            try
+                            {
+                                var m = caller.Module.ResolveMethod(tok);
+                                if (m != null && m.Module == callee.Module && m.MetadataToken == callee.MetadataToken)
+                                    count++;
+                            }
+                            catch { /* 非方法令牌 / 解析失败：忽略 */ }
+                        }
+                        i += 4;
+                        break;
+                    default:
+                        i += 4;   // 其余操作数都是 4 字节（token / 分支偏移 / 常量）
+                        break;
+                }
+            }
+            return count;
+        }
+        catch { return 0; }
+    }
+
+    /// <summary>
     /// 窗口搜索缓存（v4.20.5）。
     ///
     /// Qbar 每敲一个字符都会拿窗口列表做匹配，而枚举窗口要为每个顶层窗口

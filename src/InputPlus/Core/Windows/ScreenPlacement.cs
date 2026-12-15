@@ -252,6 +252,57 @@ public static class ScreenPlacement
     }
 
     /// <summary>
+    /// F08：按**目标窗口所在屏**取工作区，并换算成该屏 DPI 下的 DIP（WPF 的 Left/Top 单位）。
+    /// target == 0 / 解析失败 → 退回窗口自身屏（TryGetWorkAreaDip）；再失败 → false（调用方用 SystemParameters.WorkArea）。
+    /// </summary>
+    public static bool TryGetWorkAreaDipFor(Window window, IntPtr target, out Rect workAreaDip)
+    {
+        workAreaDip = Rect.Empty;
+        try
+        {
+            if (target != IntPtr.Zero && TryResolveWork(window, target, out _, out var work, out double scale) && scale > 0)
+            {
+                workAreaDip = new Rect(work.Left / scale, work.Top / scale, work.Width / scale, work.Height / scale);
+                if (workAreaDip.Width > 0 && workAreaDip.Height > 0) return true;
+            }
+        }
+        catch { /* 落到下面的自身屏回退 */ }
+        return TryGetWorkAreaDip(window, out workAreaDip);
+    }
+
+    /// <summary>
+    /// F08 纯函数：按"工作区 DIP + 比例/锚点"算窗口 Left/Top（WPF DIP）。
+    /// 与 ComputePoint(UpperCenter) / ComputeFractionXY 同一口径（含 NaN 默认值与夹取），
+    /// 差别只是全程用 DIP；物理 ↔ DIP 互校误差 ≤1px（整数取整顺序差）。
+    ///
+    /// ⚠ windowDipH 在 Show() 前因 SizeToContent=Height 拿不到 → 调用方传 0：
+    /// 只影响纵向夹取的底部上界（变成 workDip.Bottom）。面板固定行数不会比工作区还高，
+    /// 若将来 Qbar 允许超高，需在 SettleFirstFrame 后补一次夹取。
+    /// </summary>
+    /// <param name="custom">true = CustomPosition（fx/fy 为工作区比例，NaN 走 0.5/0.3）；false = UpperCenter。</param>
+    /// <param name="windowDipH">窗口高度 DIP；Show() 前 SizeToContent=Height 拿不到 → 传 0。</param>
+    internal static (double Left, double Top) ComputeDipPosition(Rect workDip, double widthDip, double windowDipH,
+        bool custom, double fx, double fy)
+    {
+        if (custom)
+        {
+            double px = double.IsNaN(fx) ? 0.5 : Math.Clamp(fx, 0.0, 1.0);
+            double py = double.IsNaN(fy) ? 0.3 : Math.Clamp(fy, 0.0, 1.0);
+            double lx = workDip.Left + Math.Round(workDip.Width * px);
+            double ty = workDip.Top + Math.Round(workDip.Height * py);
+            double maxX = Math.Max(workDip.Left, workDip.Right - widthDip);
+            double maxY = Math.Max(workDip.Top, workDip.Bottom - windowDipH);
+            return (Math.Clamp(lx, workDip.Left, maxX), Math.Clamp(ty, workDip.Top, maxY));
+        }
+        // UpperCenter：x 居中（整数除语义在 DIP 下同样取整），y = 0.22 处，再夹取
+        double x = workDip.Left + Math.Truncate((workDip.Width - widthDip) / 2.0);
+        double y = workDip.Top + Math.Round(workDip.Height * 0.22);
+        double mx = Math.Max(workDip.Left, workDip.Right - widthDip);
+        double my = Math.Max(workDip.Top, workDip.Bottom - windowDipH);
+        return (Math.Clamp(x, workDip.Left, mx), Math.Clamp(y, workDip.Top, my));
+    }
+
+    /// <summary>
     /// 取窗口当前所在显示器的工作区，单位是**该显示器 DPI 下的 DIP**。
     /// 主窗口夹取尺寸、按键页计算最小宽度都用它，避免再混用主屏 WorkArea。
     /// </summary>

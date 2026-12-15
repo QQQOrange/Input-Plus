@@ -56,14 +56,60 @@ impl LayeredSurface {
 /// 1.5 MB 的 memcmp 比一次 ULW 便宜两个数量级。
 pub(crate) struct Presenter {
     layered: LayeredSurface,
-    /// 上一帧已经贴出去的内容（与 `Glass::blit` 等长）。
+    /// 上一帧真正贴出去的内容（去重基准）。与 `Glass::blit` 组成一对双缓冲，**轮换**使用：
+    /// 贴成功一帧后两者交换（`swap`），下一次 readback 直接写进换回来的那块（不分配、不拷贝）。
     last_blit: Vec<u8>,
+    /// 当前帧在哪一块：true = 在 `last_blit`（刚贴完、已 swap），false = 在调用方的 `frame`（= `Glass::blit`）。
+    /// 读侧（`ipglass_debug_pixel` / 导出）统一走 `current(&frame)`，**不允许**再假设 `gl.blit` 一定是当前帧。
+    current_is_last: bool,
+    /// 缓存的屏 DC（`GetDC(None)`）。ULW 只需要一个 hdcDst 做调色板匹配，每帧取还纯属浪费。
+    screen_dc: Option<HDC>,
+}
+
+/// 去重判据：画面和上一帧是否完全一致（与旧实现 `len == len && ==` 等价）。
+pub(crate) fn frame_unchanged(prev: &[u8], cur: &[u8]) -> bool {
+    prev.len() == cur.len() && prev == cur
 }
 
 impl Presenter {
     /// 空的上屏器：还没有 GDI 面，也没有"上一帧"。
     pub(crate) fn empty() -> Self {
-        Self { layered: LayeredSurface::empty(), last_blit: Vec::new() }
+        Self {
+            layered: LayeredSurface::empty(),
+            last_blit: Vec::new(),
+            current_is_last: false,
+            screen_dc: None,
+        }
+    }
+
+    /// 丢弃缓存的屏 DC（失败/重置/重建时调用；下一次 blit 会重新取）。
+    pub(crate) fn invalidate_screen_dc(&mut self) {
+        if let Some(dc) = self.screen_dc.take() {
+            unsafe {
+                let _ = ReleaseDC(None, dc);
+            }
+        }
+    }
+
+    /// 读侧唯一入口：返回"最近一次贴图/回读后的当前帧"。
+    /// `current_is_last` 的写入点共四处：命中 → false、成功 swap → true、失败/reset → false、
+    /// `invalidate_current()`（`blit.clear()` 之后）→ false。
+    pub(crate) fn current<'a>(&'a self, frame: &'a Vec<u8>) -> &'a [u8] {
+        if self.current_is_last {
+            &self.last_blit
+        } else {
+            frame
+        }
+    }
+
+    /// F07（第二轮）：只把"当前帧归属"拨回调用方的 `frame` 一侧，**不动任何帧数据、不碰 GDI 面**。
+    ///
+    /// 用途：`set_rect` 尺寸变化 / `set_material` 的 dpi 变化把 `Glass::blit` 清空之后。
+    /// 那两处 `current_is_last` 还是上一帧留下的 true —— 读侧（调试像素 / 导出）会去读
+    /// `last_blit` 里的**旧帧**，而调用方手里 `blit` 已经是空缓冲。这里只改归属位；
+    /// 不用 `reset()`（那是设备重建/收起用的，会清 `last_blit`、丢屏 DC，这里不需要）。
+    pub(crate) fn invalidate_current(&mut self) {
+        self.current_is_last = false;
     }
 
     /// **设备重建后复位**：只忘掉"上一帧贴出去的内容"。
@@ -80,11 +126,13 @@ impl Presenter {
     /// 那里要的同样是"忘掉上一帧"，否则下次显示会拿上一轮的旧画面去比"有没有变化"。
     pub(crate) fn reset(&mut self) {
         self.last_blit.clear();
+        self.current_is_last = false;   // 读侧回到"当前帧在 frame(= Glass::blit)"分支
+        self.invalidate_screen_dc();
     }
 
-    /// 贴一帧。返回 `false` = 这一帧没能贴上去（调用方按 `-3` 报失败）。
-    ///
-    /// `blit` 是紧凑的 BGRA（宽×4 字节一行，`Duplicator::readback` 的产物）。
+    /// 贴一帧。`frame` 是"紧凑 BGRA（w*4 行宽）"的工作缓冲，**所有权交换**：
+    /// 返回后 `frame` 里装的是上一帧贴出去的旧缓冲（下次回读直接写它，不重新分配）。
+    /// 返回 `false` = 这一帧没能贴上去（调用方按 `-3` 报失败）。
     pub(crate) fn blit(
         &mut self,
         hwnd: HWND,
@@ -92,15 +140,15 @@ impl Presenter {
         y: i32,
         w: u32,
         h: u32,
-        blit: &[u8],
+        frame: &mut Vec<u8>,
         diag: &Diag,
     ) -> bool {
-        /* ★ 画面和上一帧一模一样时**不要**再调 UpdateLayeredWindow（见类型上的注释）。 */
-        if self.last_blit.len() == blit.len() && self.last_blit == blit {
+        /* ★ 画面和上一帧一模一样时**不要**再调 UpdateLayeredWindow（见类型上的注释）。
+         * F07：命中时当前帧归到调用方的 frame 侧（两块字节相等，读侧走哪块都对）。 */
+        if frame_unchanged(&self.last_blit, frame) {
+            self.current_is_last = false;
             return true;
         }
-        self.last_blit.clear();
-        self.last_blit.extend_from_slice(blit);
 
         /* ★★ 这里是"透明度调不动"的根因所在，2026-11-30 修。
          *
@@ -114,8 +162,76 @@ impl Presenter {
          * per-pixel alpha 的呈现路径（要求窗口带 WS_EX_LAYERED、像素预乘）。
          * 圆角之外 alpha=0 → 桌面直接透出来，这才是"玻璃"。 */
         if !self.ensure_layered(w, h, diag) {
+            self.current_is_last = false;   // 没有 swap → 当前帧仍在 frame
             return false;
         }
+        if !self.write_dib_frame(frame, w, h, diag) {
+            self.current_is_last = false;
+            return false;
+        }
+
+        unsafe {
+            let src_dc = match self.layered.dc {
+                Some(d) => d,
+                None => {
+                    self.current_is_last = false;
+                    return false;
+                }
+            };
+            let pt_dst = POINT { x: x - SHADOW_PAD, y: y - SHADOW_PAD };
+            let size = SIZE { cx: w as i32, cy: h as i32 };
+            let pt_src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: 0,          // AC_SRC_OVER
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: 1,      // AC_SRC_ALPHA：源像素已预乘
+            };
+            /* F07：缓存屏 DC（ULW 只拿它做调色板匹配）。失败/重置会丢掉缓存、下次重取。 */
+            let screen = match self.screen_dc {
+                Some(dc) if !dc.is_invalid() => dc,
+                _ => {
+                    let dc = GetDC(None);
+                    if dc.is_invalid() {
+                        diag.note("GetDC(screen) 失败");
+                        self.current_is_last = false;
+                        return false;
+                    }
+                    self.screen_dc = Some(dc);
+                    dc
+                }
+            };
+            let lay = UpdateLayeredWindow(
+                hwnd,
+                Some(screen),
+                Some(&pt_dst),
+                Some(&size),
+                Some(src_dc),
+                Some(&pt_src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            if let Err(e) = lay {
+                /* 把错误码留下来：ULW 失败时窗口是"有 WS_EX_LAYERED 但没有有效表面"，
+                 * DWM 会把它显示成一片品红 —— 极易被误判成"着色器算错了"。 */
+                diag.note(&format!(
+                    "UpdateLayeredWindow failed: 0x{:08X}",
+                    e.code().0 as u32
+                ));
+                self.invalidate_screen_dc();    // 失败：丢缓存 DC（可能换了桌面/会话），下次重取
+                self.current_is_last = false;   // 没有 swap → 当前帧仍在 frame
+                return false;
+            }
+        }
+        std::mem::swap(&mut self.last_blit, frame);   // 零拷贝：刚贴出去的那份成为 last_blit
+        self.current_is_last = true;                  // 当前帧此刻在 last_blit
+        true
+    }
+
+    /// 把一帧紧凑 BGRA 倒行写进 DIB 并刷 GDI 批处理（F07：读调用方的 frame，不再读 last_blit）。
+    /// 返回 `false` = 写不进去（调用方按 `-3` 报失败）。
+    fn write_dib_frame(&self, blit: &[u8], w: u32, h: u32, diag: &Diag) -> bool {
         let row_bytes = w as usize * 4;
         let rows = h as usize;
         unsafe {
@@ -141,45 +257,6 @@ impl Presenter {
             /* 把 GDI 的批处理刷出去再交给 UpdateLayeredWindow：
              * 这一步在部分驱动上是必需的（否则 ULW 读到的还是上一批的旧表面）。 */
             let _ = GdiFlush();
-            let src_dc = match self.layered.dc {
-                Some(d) => d,
-                None => return false,
-            };
-            let pt_dst = POINT { x: x - SHADOW_PAD, y: y - SHADOW_PAD };
-            let size = SIZE { cx: w as i32, cy: h as i32 };
-            let pt_src = POINT { x: 0, y: 0 };
-            let blend = BLENDFUNCTION {
-                BlendOp: 0,          // AC_SRC_OVER
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: 1,      // AC_SRC_ALPHA：源像素已预乘
-            };
-            let screen = GetDC(None);
-            if screen.is_invalid() {
-                diag.note("GetDC(screen) 失败");
-                return false;
-            }
-            let lay = UpdateLayeredWindow(
-                hwnd,
-                Some(screen),
-                Some(&pt_dst),
-                Some(&size),
-                Some(src_dc),
-                Some(&pt_src),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            );
-            let _ = ReleaseDC(None, screen);
-            if let Err(e) = lay {
-                /* 把错误码留下来：ULW 失败时窗口是"有 WS_EX_LAYERED 但没有有效表面"，
-                 * DWM 会把它显示成一片品红 —— 极易被误判成"着色器算错了"。 */
-                diag.note(&format!(
-                    "UpdateLayeredWindow failed: 0x{:08X}",
-                    e.code().0 as u32
-                ));
-                return false;
-            }
         }
         true
     }
@@ -254,6 +331,13 @@ impl Presenter {
     }
 }
 
+/// F07：析构时把缓存的屏 DC 还掉（只还屏 DC；`LayeredSurface` 自身的 Drop 不动）。
+impl Drop for Presenter {
+    fn drop(&mut self) {
+        self.invalidate_screen_dc();
+    }
+}
+
 // ---------- 单元测试（不建窗口、不碰 GPU） ----------
 
 #[cfg(test)]
@@ -294,5 +378,85 @@ mod tests {
 
         assert_eq!((p.layered.w, p.layered.h), (824, 447));
         assert!(p.layered.bits.is_null(), "reset 不该凭空造出 DIB");
+    }
+
+    /// F07：去重判据与旧实现 `len == len && ==` 等价（同内容 / 不同长 / 不同内容）。
+    #[test]
+    fn frame_unchanged_dedups_identical_frames() {
+        assert!(frame_unchanged(&[1, 2, 3, 4], &[1, 2, 3, 4]), "同内容必须判为没变");
+        assert!(!frame_unchanged(&[1, 2, 3, 4], &[1, 2, 3]), "不同长度必须判为变了");
+        assert!(!frame_unchanged(&[1, 2, 3, 4], &[1, 2, 3, 5]), "不同内容必须判为变了");
+        assert!(frame_unchanged(&[], &[]), "两个空缓冲也算没变（长度相等且逐字节相等）");
+    }
+
+    /// F07：所有权交换不拷贝 —— 新帧成为 `last_blit`，旧帧缓冲被交回调用方复用。
+    #[test]
+    fn swap_keeps_both_buffers_without_copying() {
+        let mut p = Presenter::empty();
+        p.last_blit = vec![1, 2, 3, 4];
+        let mut frame = vec![9, 9, 9, 9];
+        let cap_before = frame.capacity();
+        std::mem::swap(&mut p.last_blit, &mut frame);
+        assert_eq!(p.last_blit, vec![9, 9, 9, 9]);   // 新帧成为"上一帧"
+        assert_eq!(frame, vec![1, 2, 3, 4]);         // 旧帧缓冲被交回去复用
+        assert!(frame.capacity() >= cap_before);     // 不重新分配
+    }
+
+    /// F07：没缓存屏 DC 时 `invalidate_screen_dc()` 是空操作（不造假 handle）。
+    #[test]
+    fn invalidate_screen_dc_without_dc_is_noop() {
+        let mut p = Presenter::empty();
+        p.screen_dc = None;
+        p.invalidate_screen_dc();
+        assert!(p.screen_dc.is_none());
+    }
+
+    /// F07：`reset()` 连带清掉"当前帧归属"与缓存的屏 DC（不构造真 HDC）。
+    #[test]
+    fn reset_drops_cached_screen_dc_state() {
+        let mut p = Presenter::empty();
+        p.last_blit.extend_from_slice(&[0xAA, 0xBB]);
+        p.current_is_last = true;
+        p.screen_dc = None;
+
+        p.reset();
+
+        assert!(p.last_blit.is_empty(), "reset 后去重基准必须清空");
+        assert!(!p.current_is_last, "reset 后当前帧归属回到调用方的 frame 侧");
+        assert!(p.screen_dc.is_none());
+    }
+
+    /// F07：读侧唯一入口 `current()` 跟随 swap 状态；`reset()` 后回到 `frame` 侧。
+    #[test]
+    fn presenter_current_frame_follows_swap_state() {
+        let mut p = Presenter::empty();
+        p.last_blit = vec![7];
+        let frame = vec![9];
+
+        p.current_is_last = true;
+        assert_eq!(p.current(&frame), &[7], "已 swap：当前帧在 last_blit");
+        p.current_is_last = false;
+        assert_eq!(p.current(&frame), &[9], "未 swap：当前帧在调用方的 frame");
+
+        p.current_is_last = true;
+        p.reset();
+        assert_eq!(p.current(&frame), &[9], "reset 后读侧回到 frame");
+    }
+
+    /// F07（第二轮）：`invalidate_current()` 只拨归属位 —— `current()` 回到 `frame` 分支，
+    /// 帧数据原样（`last_blit` 不清）、屏 DC 不动。用于 `blit.clear()` 之后防止读侧读旧帧。
+    #[test]
+    fn invalidate_current_returns_reader_to_frame_branch() {
+        let mut p = Presenter::empty();
+        p.last_blit = vec![0xAA, 0xBB, 0xCC, 0xFF];
+        p.current_is_last = true;
+        let frame = vec![0x01, 0x02, 0x03, 0x04];
+        assert_eq!(p.current(&frame), &[0xAA, 0xBB, 0xCC, 0xFF], "作废前：读侧还在 last_blit");
+
+        p.invalidate_current();
+
+        assert_eq!(p.current(&frame), &[0x01, 0x02, 0x03, 0x04], "作废后：读侧必须回到 frame");
+        assert_eq!(p.last_blit, vec![0xAA, 0xBB, 0xCC, 0xFF], "只拨归属：last_blit 数据不动");
+        assert!(!p.current_is_last);
     }
 }

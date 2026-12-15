@@ -2,6 +2,83 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.48 — 优化审查十项（F01–F10）全部落地：启动只加载一次设置、更新失败可自动回滚、目录监视可取消、Lua 单槽、玻璃层与钩子热路径减负（2026-12-15）
+
+> 来源：对 v1.9.46/v1.9.47 的只读优化审查（架构视角）给出 10 条发现 F01–F10，本轮全部实现并逐条配自检断言。
+> 只增不改契约：既有断言零删除（3 条与新语义冲突的旧断言按新语义改写为等价/更强），Release/Debug 均 0 警告 0 错误。
+
+### F01 启动不再把整套加密设置加载两遍
+
+- `App.xaml.cs` 新增 `ResolveStartupSettings(load, decideRelaunch)`：提权判定与正式加载共用**同一次** `SettingsStore.Load()`（原先 `OnStartup` 里两次完整 Load：解密 + 反序列化 + Normalize + 3 个迁移 + 快照目录枚举 + 2 次全文复读 + 明文清理）。
+- `SettingsStore`：`Load()` 入口计数探针 `LoadCallCountForTest`；`ShouldPurgePlaintextCopies` 门控（`_purgeScanned` 只扫一次）；`NeedsEncrypt(raw0, …)` 复用函数开头读到的原文，不再复读两遍整文件。
+- `SnippetRecovery.SnapshotFile()`：当日快照文件已存在即返回（不再每次枚举目录 + 排序 + 清理 >30 份）。
+- 自检 `TestStartupLoadsOnce`（25 条）：启动路径只进一次 Load、快照幂等、明文清理只扫一次、`NeedsEncrypt` 各输入组合。
+
+### F02 + F06 目录监视：可取消的 overlapped 读 + 写队列离开监视线程 + 代次闸
+
+- `QbarIndexWatcher` 读端改用 `FILE_FLAG_OVERLAPPED` + 自建事件：`ReadDirectoryChangesW` 发起后 `WaitForMultipleObjects([ioEvent, stopEvent])`，`Stop()` 只 `_stop.Set()` + `CancelIoEx`，**不再** `Join(500)` 串行阻塞（原最坏 N×500ms 挡在 `lock(Gate)` 里）；`CloseRoot` 是唯一关句柄路径（`CancelIoEx` + `GetOverlappedResult(bWait:true)`）；`Recover()` 只在 `Run()` 的 `finally` 恰好一次 —— 修掉「Stop 后线程走退避分支 `Degrade` 把全局不实时计数永久 +1」。
+- 关键细节（QA 第 1 轮修订）：等待返回失败时**先取** `Marshal.GetLastWin32Error()` 再 `CancelPendingRead`，否则错误码被覆盖成 `ERROR_OPERATION_ABORTED` 而丢失真实原因。
+- 新增 `Core/Qbar/WatcherWriteQueue.cs`：`Flush()` 改为把批次入队（`MaxPending=64`，单消费者 FIFO，溢出丢最旧并回退整根重扫，异常计数 + `WarnOnce`，空闲线程自退），监视线程不再同步做索引写入与 commit（避免慢提交溢出 64 KB 内核缓冲 → 反复整根重扫）。
+- `QbarIndex.StartWatchers` 给 `onBatch` 也捕获 `token/generation`，`OnWatcherBatch(batch, token, generation)` 开头过代次闸（旧轮解析结果不再落进新轮索引）；`QbarIndex.Build.cs` `IsRoundStale` 改 `internal`；测试钩子保留无参重载 + 新 3 参重载。
+- 自检：`SelfTest.QbarIndexLifecycle.cs` `DegradeCounts` 4 条 + `TestQbarWatcherStop` 3 条 + `TestQbarWriteQueue` 13 条；`SelfTest.QbarIndex.cs` 代次闸 3 条。
+
+### F03 Lua 脚本单槽：超时死循环不再叠加
+
+- `LuaRunner`：`Interlocked.CompareExchange(ref _running, 1, 0)` 占槽；被拒的新运行直接返回失败 + 明确文案「上一次脚本还没结束（可能卡在死循环里）。请在任务管理器结束本进程后重试，或等它自己结束；本次没有启动新脚本。」；超时 `Abandon()` **不释槽**（纯计算死循环取消令牌打不断，MoonSharp 2.0.0 无指令数上限，本轮不做 `IDebugger` 中断，见本轮设计 §8.1/§14）；`Execute` 最外层 `finally` 正常结束才释槽。
+- 测试入口 `RunForTest(code, timeoutMs)` / `ResetForTest` / `RunningForTest` / `RejectedCountForTest`。
+- 自检 `TestLuaSingleSlot` 19 条：死循环短超时后第二次被拒、正常脚本释槽、Sleep 可被取消、并发拒绝计数等。
+
+### F04 自动更新：换岗后健康校验 + 失败自动回滚 + 空摘要拒绝
+
+- 换岗 `ApplyAndRestart` 成功后写 `<exe>.update-pending`（`UpdatePending{ OldFileName, FromVersion, ToVersion, AtUnixSeconds, Attempts, StartAttempted }`）；摘要校验硬拒：`DigestAllowsAutoApply(sha256)` 要求规范化后 64 位十六进制，缺摘要/短摘要/非 hex 一律不自动下载（转打开下载页提示）；二次校验失败在 `using` 外删 `.new`。
+- 启动最早期（任何界面/解锁之前）`CheckPendingAtStartup()` → 纯决策 `DecidePending(markerExists, currentVersion, toVersion, attempts, startAttempted)` 五档：
+  - `None`：无标记；
+  - `FirstLaunch`：`current == ToVersion && !startAttempted` —— 新版第一次起来，写回 `StartAttempted=true` 放行（**修掉第 1 轮「首次启动被误判回滚」的阻塞缺陷**）；
+  - `Confirm`：`current != ToVersion`（已回滚到旧版）→ 到成功点按提示「上次更新未成功，已回滚到 X」；
+  - `Rollback`：`current == ToVersion && startAttempted` → `TryRollbackAndRestart`（新版本已拉起来过一次却没能走到成功点）；
+  - `GiveUp`：`attempts >= 1` 仍到回滚点 → 记 Error 不再回环。
+- `ConfirmHealthyStart()` 到成功点才删标记并清理 `.old-* / .bad-* / .new`；`CleanupLeftoversIn` 的清理门控改为 `ReadPending(currentExe) != null`（**有效**标记才保护旧版源文件；损坏标记不再永久卡住清理）。
+- `TryRollbackAndRestartCore` 可注入 `launch` / `beforeLaunch` / `move`（生产为 `ExternalLaunch.ForTarget` + `--elevated`（不带 `--updated`）+ `SingleInstance.Release` + `File.Move`）；失败分支：旧版缺失→删标记+false；改名失败→保留标记+false；旧版就位失败→移回恢复现场+保留标记+false；拉起失败→不回退文件（换名已完成、标记已写回 `Attempts+=1/StartAttempted=true`）+false。
+- 已知边界（`App.xaml.cs` 注释）：带启动密码的机器首次更新停在密码门、或 `--render`/`--macro-e2e` 等早退路径未到成功点退出 → 下次同版启动按设计回滚（「未到成功点即视为失败」的既定取舍，宁可偶发多回滚一次，也不让真起不来的新版占着程序名）；启动最早期即崩无法自愈。
+- 自检 `TestUpdatePendingRollback` 75 条（`--only`）：决策表、旧 JSON 兼容、`CheckPendingAtStartupCore` 7 条、`ApplyAndRestartCore` 联动 4 条、`TryRollbackAndRestartCore` 16 条、损坏/有效标记清理 8 条。变异实测：删 `m.Attempts += 1;` → 73/2 红；清理门控改回 `File.Exists` → 74/1 红；删坏标记分支 `TryDeletePending` → 73/2 红。
+
+### F05 平滑滚动回声冷却计数：CAS 只清自己减出的负数
+
+- `SmoothScrollService`：`if (leftNotches < 0) Interlocked.CompareExchange(ref _passNotches, 0, leftNotches);`（原 `Exchange(0)` 可能抹掉注入失败刚写下的冷却 `k`，在 UIPI 拦注入的坏环境里把「滚不动」窗口拉长）；新增纯判据 `CooldownClearAllowed` 与计数探针。
+- 自检 `TestEchoCooldownClearRace`（`SelfTest.Scroll.cs`）。
+
+### F07 液态磨砂出图（`src/ipglass`）：去整帧拷贝、缓存屏 DC、帧去重
+
+- `presenter.rs`：`frame_unchanged` 判据；`blit` 改为 `std::mem::swap(&mut last_blit, frame)` 所有权交换（去掉每帧 `extend_from_slice` 整帧拷贝）；`current(&frame)` 唯一读入口 + `current_is_last` 状态；`invalidate_current()`（只置状态，写点共四处）；`screen_dc` 缓存 + `invalidate_screen_dc` + `impl Drop`。
+- `lib.rs` 两处读侧改 `presenter.current(&gl.blit)`；`set_rect` 的 `size_changed`（`blit.clear()` 后）与 `set_material` 的 `dpi_changed` 分支 `invalidate_current()`；`duplicator.rs` `present(&mut self.blit)` 且 `readback` 去掉 `staging.clone()`。
+- Rust 单测 6 → **12 passed / 0 failed**（新增 6 条：swap 双缓冲不拷贝、相同帧去重、读入口跟随 swap、reset 不碰 GDI 面、渲染码语义、invalidate 后回帧分支）。
+- `QbarWindow` GlassLoop 注释里过期的 60fps/16ms 更正为 30fps/33ms（`Sleep(33)` 未变）。
+
+### F08 Qbar 首次打开按目标屏一次定位
+
+- `ScreenPlacement.TryGetWorkAreaDipFor(Window, IntPtr target, out Rect)` + `ComputeDipPosition(...)`：`QbarWindow.Open()` 在 `Show()` 之前按 `GetForegroundWindow()` 所在屏的 DPI 算好 `Left/Top`（拿不到前台窗才回落旧 `PlaceAt/Place`）—— 副屏/混合 DPI 不再先出现在主屏再瞬移。
+- `SettleFirstFrame` 合并冗余布局轮次（`Results.UpdateLayout(); UpdateLayout();`）。
+- 自检 `TestQbarDipFirstOpen` 14 条 + `CountIlCalls` IL 调用计数接线断言。
+
+### F09 钩子/热键热路径减负
+
+- `KeyboardHook`：鼠标回调的 GC 暂停读数改为 50ms 摊销采样（`ShouldRefreshGcMark` / `ClampGcDelta` / `IsGcAttributed` 纯函数，`ObserveMouseCallbackCost(t0)`；首次 `_gcMarkTick==0` 时增量记 0 只挪基线）；`_mCallbackStartedTick` 改 `Volatile.Write`。
+- `HotkeyEngine`：`TriggerMark` 快照数组（`TriggerSnap` record struct）替代每次 `new StringBuilder(32)` 拼串 + LINQ；`IsTrigger` 改 for 循环；`KeyEvents` 同一按键事件只算一次 `isTrigger`。
+- 自检 `TestHookHotPath` 26 条（含 `TriggerEvalCountForTest` 证明同事件只评估一次）。
+
+### F10 手势边沿采样去委托分配 + 环序号 int→long
+
+- `GestureService`：缓存 `_edgeSampleAction`（构造时一次 `new Action(OnEdgeSampleTick)`，不再每次采样入队新建闭包）；`_moveWrite/_moveRead` 改 `long` + `Volatile.Read/Write`；`MoveRingCap` 改 `internal const`；探针 `MoveRingOverrun/MoveRingIndex/EdgeSampleActionForTest`。
+- 自检 `TestGestureMoveRing` 16–21 条（含分配不增、环绕多圈序号单调）。
+
+### 验收
+
+- `dotnet build -c Debug` / `-c Release`：**各 0 警告 0 错误**。
+- `InputPlus.exe --selftest`（全量，Release）：**通过 10944–10945 项，失败 0 项，跳过 0 项**，退出码 0（±1 为既有「读取选区」环境条件分支）。相对 v1.9.47 基线 10746/0/0：真实业务新增 **199** 条断言（第 1/2 轮 175 + 第 3 轮 24），自检源码相对 v1.9.47 纯增 1416 行、删除 0 行。
+- `cargo test --offline`（`src/ipglass`）：12 passed / 0 failed / 0 ignored；其余 crate 无改动（`iphook`/`ipidx` 未触碰）。
+- 变异抽检 4 项全部变红后还原（见 F04 段；另含 `invalidate_current()` 赋值变异第 2 轮已验证）。
+- 剩余非阻塞观察：`CleanupLeftoversIn` 把「有效标记读不出来（IO 异常）」与「无标记/坏标记」同样按 `pending=false` 处理，读异常瞬间会清掉 `.old-*`（概率极低，坏标记被删前同一次启动即清）；如需更稳可让 `ReadPending` 区分「不存在」与「读异常」。
+
 ## v1.9.47 — 设置页移除 Qbar「面板材质」整块（默认 / 液态磨砂 + 档位 + 10 条液态滑杆），运行期固定默认材质（2026-12-15）
 
 > 用户要求：删除 qbar 面板里“面板材质”处的液态磨砂值设置项，**保留当前默认值，且该默认值也不在界面中显示**。

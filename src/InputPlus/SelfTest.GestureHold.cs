@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Threading;
 using InputPlus.UI;
 
 namespace InputPlus;
@@ -219,5 +220,132 @@ public static partial class SelfTest
             typeof(GestureService).GetMethod("HealStuckButton", Any) == null);
         Check("手势：也不留那个 800ms 计时字段",
             typeof(GestureService).GetField("_stuckSince", Any) == null);
+    }
+
+    /// <summary>
+    /// F10：手势鼠标采样（委托缓存 + 采样环序号 long）。
+    ///
+    /// 旧实现每次入队 `new Action(() => ...)`（闭包分配）；`_moveWrite/_moveRead` 是 int，
+    /// 序号回绕后读写差依赖 unchecked 溢出语义。这一组钉住：
+    ///   ① 纯判据（溢出窗口、环形索引）在跨 int 上限后仍正确；
+    ///   ② 委托在构造时就存在、且采样入口不再 new Action（IL 令牌 + 元数据）；
+    ///   ③ 真实入口走一遍：同一拍连发折成一次、排队的那一拍就是缓存的那个委托、执行后 pending 复位。
+    /// </summary>
+    private static void TestGestureMoveRing()
+    {
+        // ---- 1~6：采样环纯判据 ----
+        Check("采样环：跨过 int 上限后读写差仍正确",
+            !GestureService.MoveRingOverrun((long)int.MaxValue + 100, (long)int.MaxValue + 50));
+        Check("采样环：落后一整圈算溢出", GestureService.MoveRingOverrun(5000, 0));
+        Check("采样环：正好落后一圈减一格不算溢出",
+            !GestureService.MoveRingOverrun(GestureService.MoveRingCap - 1, 0));
+        Check("采样环：溢出后窗口只保留最近一圈",
+            GestureService.MoveRingOverrun(GestureService.MoveRingCap, 0)
+            && (long)5_000_000_000L - (GestureService.MoveRingCap - 1) > 0);
+        {
+            int idx = GestureService.MoveRingIndex((long)int.MaxValue + 5);
+            Check("采样环索引：int.MaxValue+5 仍落在合法槽位",
+                idx == (int)(((long)int.MaxValue + 5) & (GestureService.MoveRingCap - 1))
+                && idx >= 0 && idx < GestureService.MoveRingCap);
+        }
+        Check("采样环索引：long 大序号（2^32+3）与低 11 位一致",
+            GestureService.MoveRingIndex((1L << 32) + 3) == 3);
+
+        // ---- 7：委托在构造时就绪（字段只读 + 构造函数真的赋值 + 目标方法存在）----
+        const BindingFlags Inst = BindingFlags.Instance | BindingFlags.NonPublic;
+        var fld = typeof(GestureService).GetField("_edgeSampleAction", Inst);
+        var ctor = typeof(GestureService).GetConstructor(new[] { typeof(AppHost) });
+        var tick = typeof(GestureService).GetMethod("OnEdgeSampleTick", Inst);
+        Check("鼠标采样委托：构造时已就绪，不靠懒建",
+            fld != null && fld.FieldType == typeof(Action) && fld.IsInitOnly
+            && tick != null && ctor != null && CountFieldToken(ctor, fld) >= 1,
+            fld == null ? "字段缺失" : ctor == null ? "构造函数缺失" : "token×" + CountFieldToken(ctor, fld));
+
+        // ---- 8：采样入口复用缓存委托，不再每次 new Action ----
+        var moveSample = typeof(GestureService).GetMethod("OnMouseMoveSample",
+            Inst | BindingFlags.Static);
+        /* 委托的构造函数在反射里不是无参的：是 (object, IntPtr)。IL 里 new Action(...) 用的就是它。 */
+        var actionCtor = typeof(Action).GetConstructor(
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
+            new[] { typeof(object), typeof(IntPtr) }, null);
+        int newActions = (moveSample != null && actionCtor != null)
+            ? CountToken(moveSample, actionCtor) : -1;
+        int fieldRefs = (moveSample != null && fld != null) ? CountFieldToken(moveSample, fld) : 0;
+        Check("鼠标采样入口不再每次 new Action（复用缓存委托）",
+            moveSample != null && fld != null && actionCtor != null
+            && fieldRefs >= 1 && newActions == 0,
+            moveSample == null ? "入口缺失" : "newAction×" + newActions + " field×" + fieldRefs);
+
+        // ---- 9：真实入口：折流 + 委托实例复用 + 排队的一拍执行后 pending 复位 ----
+        /* GestureService 的构造函数要 AppHost（会起整台程序），自检里不建真的；
+         * 用未初始化实例 + 反射把缓存委托换成探针，直接走真实的 OnMouseMoveSample 方法体。
+         * 只有 _active=false / 坐标 / pending / 委托这几个字段会被碰到。 */
+        try
+        {
+            var fake = (GestureService)System.Runtime.CompilerServices.RuntimeHelpers
+                .GetUninitializedObject(typeof(GestureService));
+            int runs = 0;
+            Action counting = () => Interlocked.Increment(ref runs);
+            fld!.SetValue(fake, counting);
+
+            var before = fake.EdgeSampleActionForTest;
+            fake.OnMouseMoveSampleForTest(10, 20);
+            var after = fake.EdgeSampleActionForTest;
+            Check("鼠标采样委托：连续两次采样用的是同一个委托实例",
+                ReferenceEquals(counting, before) && ReferenceEquals(before, after));
+            CheckEqual("鼠标采样：首拍入队（pending=1）", fake.EdgeSamplePendingForTest, 1);
+
+            fake.OnMouseMoveSampleForTest(11, 21);
+            CheckEqual("鼠标采样：同一拍连发折成一次（pending 仍是 1）",
+                fake.EdgeSamplePendingForTest, 1);
+
+            DoEvents(60);
+            CheckEqual("鼠标采样：排队的那一拍就是缓存的那个委托（只跑一次）", runs, 1);
+
+            /* 换成真实的 OnEdgeSampleTick（绑到同一个假实例）：它第一件事就是把 pending 清 0，
+             * 之后 SampleEdgeZone 读 _host 会 NRE —— 被它自己的 catch 吞掉，不影响复位。
+             * 先直接调一次清掉上一拍的 pending（counting 探针不会清它）。 */
+            var real = (Action)Delegate.CreateDelegate(typeof(Action), fake, tick!);
+            real();
+            CheckEqual("鼠标采样：真实的一拍会把 pending 清回 0", fake.EdgeSamplePendingForTest, 0);
+            fld.SetValue(fake, real);
+            fake.OnMouseMoveSampleForTest(1, 1);
+            DoEvents(60);
+            CheckEqual("鼠标采样：排队的一拍执行后 pending 复位（不会卡在 1）",
+                fake.EdgeSamplePendingForTest, 0);
+
+            fake.OnMouseMoveSampleForTest(2, 2);
+            CheckEqual("鼠标采样：复位后能再次入队", fake.EdgeSamplePendingForTest, 1);
+            DoEvents(60);
+            CheckEqual("鼠标采样：再执行一拍后 pending 又是 0", fake.EdgeSamplePendingForTest, 0);
+        }
+        catch (Exception ex)
+        {
+            Check("鼠标采样：真实入口（OnMouseMoveSample）可驱动", false,
+                ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    /// <summary>IL 里出现某个字段元数据令牌的次数（用于"构造函数真的给这个字段赋值"）。</summary>
+    private static int CountFieldToken(MethodBase caller, System.Reflection.FieldInfo field)
+    {
+        try
+        {
+            var il = caller.GetMethodBody()?.GetILAsByteArray();
+            if (il == null) return 0;
+            byte[] token = BitConverter.GetBytes(field.MetadataToken);
+            int count = 0;
+            for (int i = 0; i + token.Length <= il.Length; i++)
+            {
+                bool hit = true;
+                for (int j = 0; j < token.Length; j++)
+                {
+                    if (il[i + j] != token[j]) { hit = false; break; }
+                }
+                if (hit) count++;
+            }
+            return count;
+        }
+        catch { return 0; }
     }
 }

@@ -484,6 +484,7 @@ public static partial class SelfTest
         T(nameof(TestGestureOverlayPerMonitor), TestGestureOverlayPerMonitor);
         T(nameof(TestCornerSingleBinding), TestCornerSingleBinding);
         T(nameof(TestGestureHold), TestGestureHold);
+        T(nameof(TestGestureMoveRing), TestGestureMoveRing);
         T(nameof(TestGestureChordIdentity), TestGestureChordIdentity);
         T(nameof(TestGestureEngine), TestGestureEngine);
         T(nameof(TestGestureMargin), TestGestureMargin);
@@ -557,6 +558,12 @@ public static partial class SelfTest
         /* 读变更失败之后该怎么处置：溢出（1022）不许让监视线程退出、句柄失效要重开、
            说不清的错误退避 1s→30s、连续 5 次才认输（以前溢出一次就 return，状态还写"全部实时"）。 */
         T(nameof(TestQbarWatcherRecovery), TestQbarWatcherRecovery);
+        /* v1.9.48 F02：停止请求要能**叫醒**卡在内核里的目录读（overlapped + io 事件 +
+           WaitForMultipleObjects），线程退出时自己结清那一票"降级"（Stop 不再替它调 Recover）。 */
+        T(nameof(TestQbarWatcherStop), TestQbarWatcherStop);
+        /* v1.9.48 F06：Flush 不再在监视线程上同步调 _onBatch —— 入单消费者写队列
+           （FIFO 保序 + 代次过滤 + 溢出丢最旧 + 失败限流 + 空闲不常驻）。 */
+        T(nameof(TestQbarWriteQueue), TestQbarWriteQueue);
         /* 索引「按前缀删除」（TD-10）：目录改名/递归删除之后，旧路径底下的整棵子树
            必须一次清掉。以前 `case 4` 靠 `ExpandChildren` —— 而旧路径已经不在磁盘上，
            `Directory.Exists` 恒假、恒返回空表，于是"改名一个文件夹"留下一整棵脏子树。 */
@@ -612,6 +619,7 @@ public static partial class SelfTest
 
         Section("平滑滚动");
         T(nameof(TestSmoothScroll), TestSmoothScroll);
+        T(nameof(TestEchoCooldownClearRace), TestEchoCooldownClearRace);
 
         Section("按住拖拽");
         T(nameof(TestHoldDrag), TestHoldDrag);
@@ -660,6 +668,10 @@ public static partial class SelfTest
         T(nameof(TestSettings), TestSettings);
         T(nameof(TestNotificationStyle), TestNotificationStyle);
         T(nameof(TestDataLocationAndEncryptedExport), TestDataLocationAndEncryptedExport);
+        T(nameof(TestStartupLoadsOnce), TestStartupLoadsOnce);
+        // v1.9.48 F04：更新健康校验 —— pending 标记 + 启动最早期决策（None/Confirm/Rollback/GiveUp）
+        // + 回滚只一次（防回环）+ 摘要硬要求 + ApplyAndRestartCore/CleanupLeftoversIn 隔离目录真实 IO。
+        T(nameof(TestUpdatePendingRollback), TestUpdatePendingRollback);
 
         Section("开机自启");
         T(nameof(TestStartupModeDecision), TestStartupModeDecision);
@@ -811,6 +823,7 @@ public static partial class SelfTest
         T(nameof(TestWindowBindings), TestWindowBindings);
         T(nameof(TestCapsloxLayer), TestCapsloxLayer);
         T(nameof(TestScreenPlacement), TestScreenPlacement);
+        T(nameof(TestQbarDipFirstOpen), TestQbarDipFirstOpen);
         T(nameof(TestWindowSearchCache), TestWindowSearchCache);
         T(nameof(TestCloseBehavior), TestCloseBehavior);
 
@@ -1156,6 +1169,7 @@ public static partial class SelfTest
         /* 重装额度是「每 10 分钟两次」而不是一辈子两次；录制中优先挂起；「句柄在但投递停」与
            「句柄失效」必须分开说（v1.9.20：现场句柄在、投递停，却被报成"被摘/正常"）。 */
         T(nameof(TestHookHygiene), TestHookHygiene);
+        T(nameof(TestHookHotPath), TestHookHotPath);
         /* 旧钩子线程退出不许改新一代的生命周期（Stop 的 Join 超时后两条线程共存：
            以前旧线程无条件写 `_running=false; _threadId=0`，把新一代直接打死）。 */
         T(nameof(TestHookRunGeneration), TestHookRunGeneration);

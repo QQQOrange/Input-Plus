@@ -1,5 +1,7 @@
 using System.Collections.Generic;
+using InputPlus.Core;
 using InputPlus.Core.Input;
+using InputPlus.Core.Settings;
 
 namespace InputPlus;
 
@@ -535,6 +537,151 @@ public static partial class SelfTest
         finally
         {
             NativeHook.SwallowMaskWriterForTest = null;
+        }
+    }
+
+    /// <summary>
+    /// F09：钩子热路径（鼠标回调 GC 采样摊销 / 触发键指纹无分配 / 一次事件只算一次 IsTrigger）。
+    ///
+    /// 旧实现在**每一条鼠标消息**入口读一次 `GC.GetTotalPauseDuration()`（QCall），
+    /// 鼠标移动一秒上千次时"十几纳秒可以忽略"的键盘论证不成立；
+    /// `TriggerStamp` 每次按键都要 `new StringBuilder` + `ToString` + LINQ；
+    /// `OnKeyEventCoreInner` 里 `IsTrigger` 一次事件被调两次。
+    /// 这一组把三个纯判据 + 触发键缓存的失配条件 + 真实 SimulateKey 入口的调用次数一起钉住。
+    /// </summary>
+    private static void TestHookHotPath()
+    {
+        // ---- 1~9：GC 采样摊销与归因纯判据 ----
+        Check("GC 采样摊销：刚采过不重复采",
+            !KeyboardHook.ShouldRefreshGcMark(1000, 1000) && !KeyboardHook.ShouldRefreshGcMark(1049, 1000));
+        Check("GC 采样摊销：满 50ms 才再采", KeyboardHook.ShouldRefreshGcMark(1050, 1000));
+
+        {
+            long mark = 0;
+            int n = 0;
+            for (int i = 0; i < 1000; i++)
+                if (KeyboardHook.ShouldRefreshGcMark(5000, mark)) { n++; mark = 5000; }
+            CheckEqual("GC 采样摊销：同一时刻连来 1000 个事件只采 1 次（模拟）", n, 1);
+        }
+
+        Check("GC 差值夹取：负增量当 0", KeyboardHook.ClampGcDelta(10, 12, 40) == 0);
+        Check("GC 差值夹取：超过窗口只算窗口", KeyboardHook.ClampGcDelta(100, 0, 40) == 40);
+        Check("GC 差值夹取：窗口内原样返回", KeyboardHook.ClampGcDelta(30, 10, 40) == 20);
+        Check("GC 归因：占大头算 GC", KeyboardHook.IsGcAttributed(40, 30));
+        Check("GC 归因：零头不算 GC", !KeyboardHook.IsGcAttributed(40, 10));
+        Check("GC 归因：刚好 60% 算 GC（边界与原实现一致）", KeyboardHook.IsGcAttributed(50, 30));
+
+        // ---- 10~15：触发键缓存（(Enabled, Key 引用) 快照）----
+        var s = DefaultSettings.Create();
+        s.Triggers.Clear();
+        s.Triggers.Add(new TriggerKey
+        {
+            Key = "f5",
+            LayerId = 1,
+            HoldMs = 3000,
+            TapAction = "doNothing",
+            Enabled = true,
+        });
+        var queue = new ActionQueue();
+        using (var engine = new HotkeyEngine(queue, () => s, (_, _) => true))
+        {
+            var first = engine.TriggerMatchListForTest(s);
+            var second = engine.TriggerMatchListForTest(s);
+            Check("触发键缓存：配置不变复用同一实例", ReferenceEquals(first, second));
+
+            /* 改 Key：F6 = 0x75（设计稿写的 0x76 是 F7，按实际 VK 表取 0x75） */
+            s.Triggers[0].Key = "f6";
+            var rebuilt = engine.TriggerMatchListForTest(s);
+            Check("触发键缓存：改 Key 后重建（旧键不再算触发）",
+                !ReferenceEquals(first, rebuilt)
+                && !engine.IsTriggerForTest(s, 0x74) && engine.IsTriggerForTest(s, 0x75));
+
+            s.Triggers[0].Enabled = false;
+            Check("触发键缓存：只改 Enabled 也重建", !engine.IsTriggerForTest(s, 0x75));
+
+            s.Triggers[0].Enabled = true;
+            s.Triggers.Add(new TriggerKey { Key = "f7", Enabled = true });
+            Check("触发键缓存：增/删条目重建",
+                engine.IsTriggerForTest(s, 0x76));
+            s.Triggers.Clear();
+            Check("触发键缓存：清空后全 false", !engine.IsTriggerForTest(s, 0x76));
+
+            // 14：Combo 写法仍按主键匹配（老配置不失效）
+            s.Triggers.Add(new TriggerKey { Key = "caps_ctrl_k", Enabled = true });
+            Check("触发键缓存：Combo 写法仍按主键匹配（老配置不失效）",
+                engine.IsTriggerForTest(s, 0x4B));
+
+            // 15：修饰键等价（SameKey 语义保留）
+            s.Triggers.Clear();
+            s.Triggers.Add(new TriggerKey { Key = "ralt", Enabled = true });
+            Check("触发键缓存：修饰键等价（SameKey 语义保留）",
+                engine.IsTriggerForTest(s, 0x12) && engine.IsTriggerForTest(s, 0xA5)
+                && !engine.IsTriggerForTest(s, 0xA4));
+        }
+        queue.Dispose();
+
+        // ---- 16~19：一次按键事件只算一次 IsTrigger + 零分配 ----
+        var s2 = DefaultSettings.Create();
+        s2.Triggers.Clear();
+        s2.Triggers.Add(new TriggerKey
+        {
+            Key = "f5",
+            LayerId = 1,
+            HoldMs = 3000,
+            TapAction = "doNothing",
+            Enabled = true,
+        });
+        var queue2 = new ActionQueue();
+        using (var engine = new HotkeyEngine(queue2, () => s2, (_, _) => true))
+        {
+            /* 16：非触发键（F8 = 0x77）按下 → IsTrigger 恰好求值 1 次 */
+            int b = engine.TriggerEvalCountForTest;
+            engine.SimulateKey(0x77, true);
+            CheckEqual("同一按键事件只算一次 IsTrigger（非触发键，按下）",
+                1, engine.TriggerEvalCountForTest - b);
+            engine.SimulateKey(0x77, false);
+
+            /* 17：触发键（F5 = 0x74）按下 → 同样只算 1 次 */
+            b = engine.TriggerEvalCountForTest;
+            engine.SimulateKey(0x74, true);
+            CheckEqual("同一按键事件只算一次 IsTrigger（触发键，按下）",
+                1, engine.TriggerEvalCountForTest - b);
+            engine.SimulateKey(0x74, false);
+
+            /* 18：IsTrigger 1000 次零分配（先预热让缓存建好） */
+            for (int i = 0; i < 50; i++)
+            {
+                engine.IsTriggerForTest(s2, 0x74);
+                engine.IsTriggerForTest(s2, 0x30);
+            }
+            long a0 = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1000; i++)
+            {
+                engine.IsTriggerForTest(s2, 0x74);
+                engine.IsTriggerForTest(s2, 0x30);
+            }
+            long alloc = GC.GetAllocatedBytesForCurrentThread() - a0;
+            CheckEqual("IsTrigger 1000 次零分配", 0L, alloc);
+
+            /* 19：改配置后第一次求值允许分配、之后不再分配 */
+            s2.Triggers[0].Key = "f6";
+            engine.IsTriggerForTest(s2, 0x75);       // 这一次重建（允许分配）
+            long a1 = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1000; i++)
+            {
+                engine.IsTriggerForTest(s2, 0x75);
+                engine.IsTriggerForTest(s2, 0x30);
+            }
+            CheckEqual("改配置后第一次求值允许分配、之后不再分配",
+                0L, GC.GetAllocatedBytesForCurrentThread() - a1);
+        }
+        queue2.Dispose();
+
+        // ---- 20：对外探针属性没被删 ----
+        using (var hook = new KeyboardHook())
+        {
+            Check("鼠标回调入口仍在（探针属性还在）",
+                hook.MaxMouseCallbackCostMs >= 0 && hook.MouseCallbackStuckMs == 0 && hook.MouseStuckMsg == 0);
         }
     }
 }

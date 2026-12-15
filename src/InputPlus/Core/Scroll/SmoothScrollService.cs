@@ -161,6 +161,19 @@ public sealed class SmoothScrollService : IDisposable
     /// </summary>
     private int _passNotches;
 
+    /// <summary>F05 接线探针：EchoCooldown 分支"减成负数后尝试清 0"的次数（只增，自检读）。</summary>
+    private int _cooldownClearAttempts;
+    internal int CooldownClearAttemptsForTest => Volatile.Read(ref _cooldownClearAttempts);
+
+    /// <summary>
+    /// F05 判据：回声冷却递减后允许清 0 的条件。
+    /// 只有"减出来的就是负数，而且此刻槽里仍是这个负数"才允许清 0；
+    /// 槽里已经是别的值（Send/ EchoDead 写入的冷却）就绝不能动它。
+    /// </summary>
+    internal static bool CooldownClearAllowed(int observedValue, int leftNotches)
+        => leftNotches < 0 && observedValue == leftNotches;
+
+
     /// <summary>
     /// 多久看不到注入回响就判定"注了也不响"。150ms 是**故意压短**的：
     /// 健康链路第一帧就在 8~16ms 内进队列，150ms 已经是十帧左右；
@@ -373,7 +386,16 @@ public sealed class SmoothScrollService : IDisposable
                 case WheelBranch.EchoCooldown:
                 {
                     int leftNotches = Interlocked.Decrement(ref _passNotches);
-                    if (leftNotches < 0) Interlocked.Exchange(ref _passNotches, 0);
+                    if (leftNotches < 0)
+                    {
+                        /* F05：只清"我自己减出来的那个负数"。
+                         * 原来这里无条件 Exchange(0)：只要 Send()（帧线程，lock(SendGate) 内）或
+                         * EchoDead 分支恰好在 Decrement 与 Exchange 之间写入 EchoCoolOffNotches，
+                         * 冷却就被抹成 0 —— 而 Send() 写冷却的原因正是"注入一直失败"，
+                         * 抹掉 = 坏环境里回响连发、滚轮炸裂。CAS 在槽值已被别人改过时直接失败，什么都不动。 */
+                        Interlocked.Increment(ref _cooldownClearAttempts);
+                        Interlocked.CompareExchange(ref _passNotches, 0, leftNotches);
+                    }
                     break;
                 }
                 case WheelBranch.EchoDead:
@@ -1078,6 +1100,13 @@ public sealed class SmoothScrollService : IDisposable
         Volatile.Write(ref _pendingSince, 0);
         Interlocked.Exchange(ref _lastEcho, 0);
         Interlocked.Exchange(ref _passNotches, 0);
+    }
+
+    /// <summary>仅供自检：读/写回声冷却剩余格数（F05 接线断言要构造"求值后槽被别人改掉"的窗口）。</summary>
+    internal int PassNotchesForTest
+    {
+        get => Volatile.Read(ref _passNotches);
+        set => Interlocked.Exchange(ref _passNotches, value);
     }
 
     /// <summary>

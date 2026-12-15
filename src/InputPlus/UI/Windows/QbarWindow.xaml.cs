@@ -470,7 +470,7 @@ public partial class QbarWindow : Window, IComponentConnector
 	/// `InvalidOperationException: 调用线程无法访问此对象`。
 	/// 2026-11-30 现场（事件日志 1026 / CLR20r3）：
 	/// `WindowInteropHelper.get_Handle() ← SyncGlassRectLocked() ← GlassLoop()`，
-	/// 出图线程每 16ms 问一次窗口句柄，撞上窗口正在创建/重开的那一刻就抛，
+	/// 出图线程每 33ms 问一次窗口句柄，撞上窗口正在创建/重开的那一刻就抛，
 	/// 裸 Thread 上没人接这个异常 → **整个进程当场消失**。
 	/// 用户看到的是「调着参数软件自己重启了」；其实就是崩了。
 	/// 缓存成 IntPtr 之后，渲染线程只碰 Win32，不碰任何 WPF 对象。
@@ -519,7 +519,7 @@ public partial class QbarWindow : Window, IComponentConnector
 	/// 为什么必须离开界面线程：一拍里要做"抓屏 → 6+5 级 Kawase → 合成 → 回读贴图"，
 	/// 放 DispatcherTimer 上就等于占着 UI 线程干活，刷新率被界面拖到十几帧 ——
 	/// 背后内容一动，玻璃要几十上百毫秒才跟上（2026-11-30 现场："有延迟"）。
-	/// 现在独立线程跑到 60fps，界面线程完全不参与。
+	/// 现在独立线程跑到 30fps，界面线程完全不参与。
 	/// </summary>
 	private System.Threading.Thread? _glassThread;
 
@@ -817,7 +817,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		 * 那把锁正被渲染线程持着做抓屏+模糊，于是 UI 线程每次移动/改高度都排队等它：
 		 * 现场感受就是"调一下参数，界面无端卡一下"。
 		 *
-		 * 渲染线程本来就每 16ms 自己重新 GetWindowRect（见 GlassLoop 里的注释），
+		 * 渲染线程本来就每 33ms 自己重新 GetWindowRect（见 GlassLoop 里的注释），
 		 * 事件这条线纯属重复，而且是最贵的那条。删掉它，玻璃照样跟手，界面不再等锁。 */
 		_suggestTimer = new DispatcherTimer
 		{
@@ -2191,21 +2191,21 @@ public partial class QbarWindow : Window, IComponentConnector
 		{
 			IsBackground = true,
 			Name = "ipglass-render",
-			/* **Normal，不是 AboveNormal。** 这个循环每 16ms 醒一次、干活几毫秒，
+			/* **Normal，不是 AboveNormal。** 这个循环每 33ms 醒一次、干活几毫秒，
 			 * 提到 AboveNormal 只会跟界面线程抢核：用户打字、拖窗口、改参数时
 			 * 那些"无端卡一下"里，有一部分就是被它顶掉的。
-			 * 60fps 的出图在 Normal 下照样跑满，墙钟由 Sleep(16) 决定，不由优先级决定。 */
+			 * 30fps 的出图在 Normal 下照样跑满，墙钟由 Sleep(33) 决定，不由优先级决定。 */
 			Priority = System.Threading.ThreadPriority.Normal,
 		};
 		_glassThread.Start();
 	}
 
 	/// <summary>
-	/// 出图循环：约 60fps。
+	/// 出图循环：约 30fps（Sleep(33)）。
 	///
 	/// 每帧都抓一次；原生层自己会在"这一拍桌面没有新帧"时跳过模糊与合成
 	/// （AcquireNextFrame 超时直接返回上一帧），所以空闲时几乎不花 GPU，
-	/// 一旦背后有东西动，下一拍（16ms）就带上来了。
+	/// 一旦背后有东西动，下一拍（33ms）就带上来了。
 	///
 	/// ★ 架构 2.6：循环条件从 `while (true)` 改成 `while (!_glassThreadExit)`。
 	/// 这条线程以前一旦建起来就永不结束 —— 收起后每秒醒 40 次空转到进程退出，
@@ -2301,7 +2301,7 @@ public partial class QbarWindow : Window, IComponentConnector
 					 * Qbar 是 SizeToContent=Height：内容一变高度就变，事件与我们的绘制
 					 * 谁先谁后不确定；等事件的那几十毫秒里，玻璃还是旧高度 ——
 					 * 屏幕上就是"上半截有玻璃、下半截没有"（点一下才统一）。
-					 * GetWindowRect 是微秒级调用，按 60fps 问完全无所谓。
+					 * GetWindowRect 是微秒级调用，按 30fps 问完全无所谓。
 					 *
 					 * 注意这里只碰 Win32 + 原生层，用的是缓存的 _glassHwnd ——
 					 * 绝不在这里 new WindowInteropHelper(this)（那是 DispatcherObject 的地盘）。 */
@@ -3085,9 +3085,29 @@ public partial class QbarWindow : Window, IComponentConnector
 		WindowService.InvalidateWindowSearchCache();
 		if (!IsVisible)
 		{
-			Rect workArea = SystemParameters.WorkArea;
-			Left = workArea.Left + (workArea.Width - Width) / 2.0;
-			Top = workArea.Top + workArea.Height * 0.22;
+			QbarOptions qbar = _host.Settings.Qbar;
+			/* F08：目标屏 = 前台窗口所在屏（拿不到 → 降级到自身屏/主屏）。 */
+			nint foregroundWindow = NativeMethods.GetForegroundWindow();
+			Rect workDip;
+			bool haveDip = ScreenPlacement.TryGetWorkAreaDipFor(this, foregroundWindow, out workDip);
+			bool dipPlaced = false;
+			if (haveDip)
+			{
+				double widthDip = double.IsNaN(Width) || Width <= 0 ? 760.0 : Width;   // XAML: Width=760
+				var (left, top) = ScreenPlacement.ComputeDipPosition(workDip, widthDip, windowDipH: 0,
+					custom: qbar.CustomPosition, fx: qbar.PositionX, fy: qbar.PositionY);
+				Left = left;
+				Top = top;
+				dipPlaced = true;
+			}
+			else
+			{
+				/* 原降级：主屏工作区（系统 DPI 的 DIP）。只在"目标屏解析不出来"时走到。 */
+				Rect workArea = SystemParameters.WorkArea;
+				Left = workArea.Left + (workArea.Width - Width) / 2.0;
+				Top = workArea.Top + workArea.Height * 0.22;
+			}
+
 			Show();
 			try
 			{
@@ -3096,14 +3116,18 @@ public partial class QbarWindow : Window, IComponentConnector
 			catch
 			{
 			}
-			nint foregroundWindow = NativeMethods.GetForegroundWindow();
-			QbarOptions qbar = _host.Settings.Qbar;
-			if (qbar.CustomPosition)
+
+			/* F08：Show() 前已经把位置算对 → 不再 PlaceAt/Place 二次瞬移。
+			 * 只有在 DIP 定位不可用（拿不到工作区）时才回退旧的二段式（保留为 fallback，不删）。 */
+			if (!dipPlaced)
 			{
-				ScreenPlacement.PlaceAt(this, qbar.PositionX, qbar.PositionY, foregroundWindow);
+				if (qbar.CustomPosition)
+				{
+					ScreenPlacement.PlaceAt(this, qbar.PositionX, qbar.PositionY, foregroundWindow);
+				}
+				else
+					ScreenPlacement.Place(this, ScreenPlacement.Anchor.UpperCenter, 12.0, 12.0, foregroundWindow);
 			}
-			else
-				ScreenPlacement.Place(this, ScreenPlacement.Anchor.UpperCenter, 12.0, 12.0, foregroundWindow);
 		}
 		_openedAt = DateTime.Now;
 		AttachEscInterceptor();
@@ -3170,8 +3194,11 @@ public partial class QbarWindow : Window, IComponentConnector
 			/* 窗口级重排：SizeToContent=Height 在这里结算成最终高度。
 			 * 调两次是故意的：第一次让 ItemsControl 的虚拟化容器生成，
 			 * 第二次让"容器生成后列表自己量出来的高度"再传回窗口。 */
+			/* F08：原来是 UpdateLayout(); Results.UpdateLayout(); UpdateLayout(); —— 三轮。
+			 * UpdateLayout() 已同步走完整个可视树的 Measure/Arrange（含 Results），
+			 * 中间那次 Results.UpdateLayout() 只是把它被父级 invalidate 的容器再排一次；
+			 * 顺序调成"先让 Results 排、再整体收口一次"，保留高度观测日志。 */
 			double before = ActualHeight;
-			UpdateLayout();
 			Results.UpdateLayout();
 			UpdateLayout();
 

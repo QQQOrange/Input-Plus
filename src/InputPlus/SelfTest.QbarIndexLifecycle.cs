@@ -300,6 +300,178 @@ public static partial class SelfTest
         Check("目录监视：距上次正好 500ms 的溢出照常重扫（边界含等号）",
             QbarIndexWatcher.ShouldRescanNow(QbarIndexWatcher.WatcherRecovery.Rescan, 10_500, 10_000));
         CheckEqual("目录监视：重扫限速间隔就是 500ms", QbarIndexWatcher.RescanMinIntervalMs, 500);
+
+        /* ── F02：停止请求之后不许再记"降级"（v1.9.48）─────────────────────────
+         *
+         * 现场：`Stop()` 里 `_stop.Set()` 之后线程被叫醒、跑失败分支里的 `Degrade(...)`，
+         * 把全局"不实时"计数 +1；然后再由 Stop 里的 `Recover()` 减回来 —— 一旦 Join 超时
+         * （线程还活着、稍后自己退出）就会减两遍，状态字符串于是印出 "-1 个根不实时"；
+         * 另一种顺序下干脆永久 +1，StopAll 之后还挂着"1 个根不实时"。
+         * 现在：`Degrade` 在已请求停止时直接不计（判据是纯函数），`Recover()` 由线程退出时恰好一次。 */
+        Check("F02 降级计数：已请求停止时 Degrade 不计",
+            !QbarIndexWatcher.DegradeCounts(stopRequested: true, alreadyCounted: false));
+        Check("F02 降级计数：未停止且未计数时才计",
+            QbarIndexWatcher.DegradeCounts(false, false));
+        Check("F02 降级计数：已经计过一次的不重复计（每个根恰好 +1）",
+            !QbarIndexWatcher.DegradeCounts(false, true));
+        Check("F02 降级计数：已停止 + 已计数同样不计",
+            !QbarIndexWatcher.DegradeCounts(true, true));
+    }
+
+    /// <summary>
+    /// F02：目录监视线程"能被叫醒、退出时自己结清那一票降级"。
+    ///
+    /// 用**真的** <see cref="QbarIndexWatcher.Start"/> 挂一个临时目录（不打假 watcher）：
+    /// 起线程 → 打开目录句柄 → 等异步读。然后：
+    ///   · `StopAll()` 必须在 400ms 内返回（旧实现是同步 ReadDirectoryChangesW 睡在内核里，
+    ///     Stop 只能干等 `Join(500)` 超过 500ms）；
+    ///   · 反复 10 轮之后全局"不实时"计数**不增**（Stop 之后不该假报降级）；
+    ///   · 状态文案里不出现"不实时"。
+    ///
+    /// ⚠ 这会接管全局的 watcher 列表（`Start` 内部先 `StopAllLocked`）——所以放在
+    /// `--only=Qbar` 的子集里跑没问题，全量里它排在其他 Qbar 用例之后（注册顺序即执行顺序）。
+    /// </summary>
+    private static void TestQbarWatcherStop()
+    {
+        Section("v1.9.48 F02 目录监视：停止能叫醒、退出结清");
+
+        string root = Path.Combine(Path.GetTempPath(), "inputplus-watchstop-" + Environment.ProcessId);
+        Directory.CreateDirectory(root);
+        int degradedBefore = QbarIndexWatcher.DegradedForTest;
+        long worstMs = 0;
+        bool allStopped = true;
+
+        try
+        {
+            for (int round = 0; round < 10; round++)
+            {
+                QbarIndexWatcher.Start(new[] { root }, CancellationToken.None, _ => { }, _ => { });
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                QbarIndexWatcher.StopAll();
+                sw.Stop();
+                if (sw.ElapsedMilliseconds > worstMs) worstMs = sw.ElapsedMilliseconds;
+                if (QbarIndexWatcher.DegradedForTest != degradedBefore) allStopped = false;
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+
+        Check("F02 停止：StopAll 在 400ms 内返回（线程被叫醒，不是干等 Join(500)）",
+            worstMs < 400, "最慢 " + worstMs + "ms");
+        Check("F02 停止：10 轮 Start/Stop 之后全局降级计数没涨（不会假报'1 个根不实时'）",
+            allStopped && QbarIndexWatcher.DegradedForTest == degradedBefore,
+            degradedBefore + " → " + QbarIndexWatcher.DegradedForTest);
+        Check("F02 停止：状态文案里没有'不实时'",
+            !QbarIndexWatcher.StatusText.Contains("不实时"), QbarIndexWatcher.StatusText);
+    }
+
+    /// <summary>
+    /// F06：目录监视的**单消费者写队列**（<see cref="WatcherWriteQueue"/>）。
+    ///
+    /// 现场：`Flush()` 在监视线程上同步调 `_onBatch`（含 tantivy 提交），慢回调把监视线程
+    /// 按在钩子路径上 —— 期间目录变更全部积压、溢出即丢事件。
+    ///
+    /// 这一组全部走真实 `Enqueue` / 真实消费线程，只用"计数差量"断言（队列是进程级静态，
+    /// 别的用例也可能往里塞条目，绝对值不可信）。
+    /// </summary>
+    private static void TestQbarWriteQueue()
+    {
+        Section("v1.9.48 F06 目录监视写队列");
+
+        /* 1) 入队不阻塞：处理一条 200ms 的批次期间连塞 3 条，Enqueue 总耗时要远小于处理耗时。 */
+        WatcherWriteQueue.WaitIdle(3000);
+        /* 代次必须用**当前代数**（不能写 0）：全量/`--only=Qbar` 里排在前面的用例已经换过几代，
+         * 写 0 的条目会被出队时的代次闸当过期丢掉 —— 单跑这条用例时 gen 恰好是 0 才看不出来。 */
+        int liveGen = QbarIndex.CurrentGenerationForTest;
+        var slowDone = new ManualResetEventSlim(false);
+        WatcherWriteQueue.Enqueue(new WatcherWriteQueue.Item(
+            new WatcherBatch(), CancellationToken.None, liveGen,
+            _ => { Thread.Sleep(200); slowDone.Set(); }));
+        var enqueueWatch = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 3; i++)
+            WatcherWriteQueue.Enqueue(new WatcherWriteQueue.Item(
+                new WatcherBatch(), CancellationToken.None, liveGen, _ => { }));
+        enqueueWatch.Stop();
+        Check("F06 写队列：慢 _onBatch 不阻塞 Enqueue（监视线程不会被按死）",
+            enqueueWatch.ElapsedMilliseconds < 50, enqueueWatch.ElapsedMilliseconds + "ms");
+        slowDone.Wait(3000);
+        WatcherWriteQueue.WaitIdle(3000);
+
+        /* 2) FIFO 保序 */
+        var order = new List<int>();
+        WatcherWriteQueue.WaitIdle(3000);      // 先把上一步的尾巴清干净
+        for (int i = 1; i <= 3; i++)
+        {
+            int n = i;
+            WatcherWriteQueue.Enqueue(new WatcherWriteQueue.Item(
+                new WatcherBatch(), CancellationToken.None,
+                QbarIndex.CurrentGenerationForTest, _ => { lock (order) order.Add(n); }));
+        }
+        Check("F06 写队列：等得到排空", WatcherWriteQueue.WaitIdle(3000));
+        lock (order)
+        {
+            CheckEqual("F06 写队列：FIFO 保序（1,2,3）", string.Join(",", order), "1,2,3");
+        }
+
+        /* 3) 过期代次的条目出队即丢，不计入 Handled */
+        int handledBefore = WatcherWriteQueue.HandledForTest;
+        int staleBefore = WatcherWriteQueue.DroppedStaleForTest;
+        int gen = QbarIndex.CurrentGenerationForTest;
+        int staleApplied = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            WatcherWriteQueue.Enqueue(new WatcherWriteQueue.Item(
+                new WatcherBatch(), CancellationToken.None, gen - 1, _ => Interlocked.Increment(ref staleApplied)));
+        }
+        WatcherWriteQueue.Enqueue(new WatcherWriteQueue.Item(
+            new WatcherBatch(), CancellationToken.None, gen, _ => { }));
+        WatcherWriteQueue.WaitIdle(3000);
+        CheckEqual("F06 写队列：过期代次的条目一条都没被执行", staleApplied, 0);
+        Check("F06 写队列：过期代次的条目被丢弃并计数（≥3）",
+            WatcherWriteQueue.DroppedStaleForTest - staleBefore >= 3,
+            (WatcherWriteQueue.DroppedStaleForTest - staleBefore).ToString());
+        Check("F06 写队列：当前代次的那条照常处理（Handled +1）",
+            WatcherWriteQueue.HandledForTest - handledBefore == 1,
+            (WatcherWriteQueue.HandledForTest - handledBefore).ToString());
+
+        /* 4) handler 抛异常不打断后续条目 */
+        int failedBefore = WatcherWriteQueue.FailedForTest;
+        int handled2 = WatcherWriteQueue.HandledForTest;
+        WatcherWriteQueue.Enqueue(new WatcherWriteQueue.Item(
+            new WatcherBatch(), CancellationToken.None, gen, _ => throw new InvalidOperationException("selftest")));
+        WatcherWriteQueue.Enqueue(new WatcherWriteQueue.Item(
+            new WatcherBatch(), CancellationToken.None, gen, _ => { }));
+        Check("F06 写队列：等得到排空（异常之后仍能处理完）", WatcherWriteQueue.WaitIdle(3000));
+        Check("F06 写队列：handler 抛异常被吞掉并计数", WatcherWriteQueue.FailedForTest - failedBefore == 1);
+        Check("F06 写队列：抛异常之后的下一条照常处理", WatcherWriteQueue.HandledForTest - handled2 == 1);
+
+        /* 5) 溢出：丢最旧、保最新，而且计数说得出丢了几条 */
+        WatcherWriteQueue.WaitIdle(3000);
+        int oldestBefore = WatcherWriteQueue.DroppedOldestForTest;
+        /* 先塞一条 300ms 的占位，让后面的条目在队列里堆起来 */
+        WatcherWriteQueue.Enqueue(new WatcherWriteQueue.Item(
+            new WatcherBatch(), CancellationToken.None, gen, _ => Thread.Sleep(300)));
+        for (int i = 0; i < WatcherWriteQueue.MaxPendingForTest + 5; i++)
+        {
+            WatcherWriteQueue.Enqueue(new WatcherWriteQueue.Item(
+                new WatcherBatch(), CancellationToken.None, gen, _ => { }));
+        }
+        Check("F06 写队列：溢出之后仍能排空（队列不会卡死）", WatcherWriteQueue.WaitIdle(5000));
+        Check("F06 写队列：超过上限丢的是最旧的（丢弃计数 ≥5）",
+            WatcherWriteQueue.DroppedOldestForTest - oldestBefore >= 5,
+            (WatcherWriteQueue.DroppedOldestForTest - oldestBefore).ToString());
+        CheckEqual("F06 写队列：队列上限就是 64 批", WatcherWriteQueue.MaxPendingForTest, 64);
+
+        /* 6) 空闲即退出线程（不常驻）：排空之后最多等 1s 线程就该没了 */
+        bool exited = false;
+        for (int i = 0; i < 100 && !exited; i++)
+        {
+            exited = !WatcherWriteQueue.WorkerAliveForTest;
+            if (!exited) Thread.Sleep(10);
+        }
+        Check("F06 写队列：空闲后消费线程退出（不常驻一个核）", exited);
     }
 
     /// <summary>

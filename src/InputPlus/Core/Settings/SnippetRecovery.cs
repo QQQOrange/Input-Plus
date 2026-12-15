@@ -196,11 +196,14 @@ public static class SnippetRecovery
 
             Directory.CreateDirectory(SnapshotDir);
             string target = Path.Combine(SnapshotDir, "settings-" + DateTime.Now.ToString("yyyyMMdd") + ".json");
-            if (!File.Exists(target))
-            {
-                File.Copy(source, target, false);
-                CoreLog.Info("已保存今天的设置快照：" + Path.GetFileName(target));
-            }
+            /* F01：当天已经拍过快照 → **整体返回**（不再复制、不再枚举/排序/清理）。
+             * 原实现每次 Load 都会 GetFiles + OrderByDescending + Skip(30)：一天最多一份快照，
+             * 却每次启动都做一遍枚举与排序（还读 30 个文件的 LastWriteTime）。
+             * 清理（>30 份）改成"当天第一次 Load 时做一次"——语义不变：每天只增一份。 */
+            if (File.Exists(target)) return;
+
+            File.Copy(source, target, false);
+            CoreLog.Info("已保存今天的设置快照：" + Path.GetFileName(target));
 
             var stale = Directory.GetFiles(SnapshotDir, "settings-*.json")
                 .OrderByDescending(SafeTime)

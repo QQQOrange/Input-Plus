@@ -658,6 +658,38 @@ public static partial class SelfTest
                 !ghostHits.Hits.Any(h => string.Equals(h.Path, ghostPath, StringComparison.OrdinalIgnoreCase)),
                 "命中 " + ghostHits.Hits.Count + " 条");
 
+            /* ---- F02：批次的**代次闸**（v1.9.48）----
+             *
+             * 现场：`onDirty` 早就捕获了本轮自己的 token/generation（G-04），而 `onBatch` 是
+             * 裸方法组传进 watcher 的 —— 上一轮残余的批次会被写进新一轮（或已清空）的索引，
+             * 同一文件于是能搜出两条。这里直接打生产入口 `OnWatcherBatch`：
+             * 过期代次 / 已取消令牌的批次必须一条都不落库，当前轮的照常落（对照组）。 */
+            string stalePath = Path.Combine(liveDir, "zombie-stalegate.txt");
+            File.WriteAllText(stalePath, "stale", Encoding.UTF8);
+            var staleBatch = new WatcherBatch();
+            staleBatch.Upserted.Add(stalePath);
+
+            bool HasStale()
+            {
+                IndexSearchResult r = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
+                    Spec(new List<string> { "zombie" })), 20);
+                return r.Hits.Any(h => string.Equals(h.Path, stalePath, StringComparison.OrdinalIgnoreCase));
+            }
+
+            int gateGeneration = QbarIndex.CurrentGenerationForTest;
+            QbarIndex.OnWatcherBatchForTest(staleBatch, CancellationToken.None, gateGeneration - 1);
+            Check("F02 代次闸：上一轮的过期批次不落进索引（同一个文件不会搜出两条）", !HasStale());
+
+            using (var gateCts = new CancellationTokenSource())
+            {
+                gateCts.Cancel();
+                QbarIndex.OnWatcherBatchForTest(staleBatch, gateCts.Token, gateGeneration);
+                Check("F02 代次闸：令牌已取消的批次不落进索引", !HasStale());
+            }
+
+            QbarIndex.OnWatcherBatchForTest(staleBatch);       // 无参重载 = 当前轮 → 必须放行
+            Check("F02 代次闸：当前轮的批次照常落库（对照组，闸不能把正常路也挡住）", HasStale());
+
             string parallelDir = Path.Combine(liveDir, "并发200");
             Directory.CreateDirectory(parallelDir);
             long docsBeforeParallel = QbarIndex.DocCount;

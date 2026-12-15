@@ -728,4 +728,106 @@ public static partial class SelfTest
             }
         }
     }
+
+    /* ── F05：回声冷却递减后清 0 的 CAS（Decrement → Exchange(0) 读改写竞态） ──
+     *
+     * 旧实现在 `leftNotches < 0` 时**无条件** Exchange(0)：只要 Send()（帧线程）或
+     * EchoDead 分支恰好在 Decrement 与 Exchange 之间写入 EchoCoolOffNotches（注入一直失败
+     * 的冷却），这次清零就把冷却抹掉了 —— 坏环境里回响连发、滚轮炸裂。
+     * 判据抽成纯函数 `CooldownClearAllowed`，OnWheel 用 CompareExchange 做原子实现；
+     * 最后一组用真实 OnWheel 入口钉"这条判据还接在回声冷却分支上"。 */
+    private static void TestEchoCooldownClearRace()
+    {
+        // 1~4：纯判据
+        Check("回声冷却清零点：自己减出的负数允许清 0",
+            SmoothScrollService.CooldownClearAllowed(-1, -1));
+        Check("回声冷却清零点：写侧刚写冷却值后不得清 0",
+            !SmoothScrollService.CooldownClearAllowed(WheelGate.EchoCoolOffNotches, -1));
+        Check("回声冷却清零点：任意正数都不允许清 0",
+            !SmoothScrollService.CooldownClearAllowed(3, -1)
+            && !SmoothScrollService.CooldownClearAllowed(0, -1));
+        Check("回声冷却清零点：非负 leftNotches 一律不允许清 0",
+            !SmoothScrollService.CooldownClearAllowed(0, 0));
+
+        // 5：对照断言 —— 旧写法（无条件 Exchange(0)）真的会把冷却抹掉
+        {
+            int slot = 0;
+            int left = Interlocked.Decrement(ref slot);
+            Interlocked.Exchange(ref slot, WheelGate.EchoCoolOffNotches);   // 写侧刚写冷却
+            Interlocked.Exchange(ref slot, 0);                               // 旧写法：无条件清 0
+            CheckEqual("旧实现会挂：Decrement 后写侧写冷却，无条件 Exchange(0) 会把冷却抹掉",
+                0, slot);
+            Check("对照：left 确实是负数（旧写法走到清零分支）", left < 0);
+        }
+
+        // 6：新写法（CAS + 判据）在同样时序下不动冷却
+        {
+            int slot = 0;
+            int left = Interlocked.Decrement(ref slot);
+            Interlocked.Exchange(ref slot, WheelGate.EchoCoolOffNotches);
+            if (SmoothScrollService.CooldownClearAllowed(Volatile.Read(ref slot), left))
+                Interlocked.CompareExchange(ref slot, 0, left);
+            CheckEqual("新实现：Decrement 后写侧写冷却，CAS 不动它",
+                WheelGate.EchoCoolOffNotches, slot);
+        }
+
+        // 7：没有并发写时，负值照旧被清回 0（无并发语义不变）
+        {
+            int slot = 0;
+            int left = Interlocked.Decrement(ref slot);
+            if (SmoothScrollService.CooldownClearAllowed(Volatile.Read(ref slot), left))
+                Interlocked.CompareExchange(ref slot, 0, left);
+            CheckEqual("新实现：没有并发写时负值被清回 0", 0, slot);
+        }
+
+        // 8：接线 —— 走真实 OnWheel 入口进 EchoCooldown 分支并触发清零尝试
+        {
+            var raceSettings = new AppSettings
+            {
+                Scroll = new ScrollOptions { Enabled = true, AnimationTime = 60, HorizontalShift = false },
+            };
+            var savedTarget = SmoothScrollService.DefaultTargetForTest;
+            var savedKeys = SmoothScrollService.DefaultIsKeyDownForTest;
+            SmoothScrollService.SendForTest = (_, _) => { };
+            SmoothScrollService.DefaultTargetForTest = ("Chrome_WidgetWin_1", @"C:\Apps\chrome.exe");
+            SmoothScrollService.DefaultIsKeyDownForTest = _ => false;
+
+            try
+            {
+                long echo = 0;
+                SmoothScrollService? svcRef = null;
+                using var svc = new SmoothScrollService(() => raceSettings)
+                {
+                    InjectedEcho = () =>
+                    {
+                        /* 模拟"读完 NotchesLeft 之后、Decrement 之前，另一条线程把槽改掉"：
+                         * 求值那一刻槽里是 1（>0 → EchoCooldown 分支），到 Decrement 时已经是 0。 */
+                        if (svcRef is { } r) r.PassNotchesForTest = 0;
+                        return Volatile.Read(ref echo);
+                    },
+                };
+                svcRef = svc;
+                svc.ResetEchoForTest();
+
+                /* ① 先吞一格让 NoteSwallow 记下"等回响"（echo 不动，pendingSince 被写） */
+                Check("回声冷却接线：第一格照常接管", svc.OnWheel(120, false, false));
+                Thread.Sleep(220);   // 超过 EchoDeadlineMs(150)，EchoLooksDead 才会真的调 echo()
+
+                /* ② 摆出竞态窗口：求值时槽=1，echo 回调里改成 0 → Decrement 得到 -1 */
+                svc.PassNotchesForTest = 1;
+                int a0 = svc.CooldownClearAttemptsForTest;
+                bool taken = svc.OnWheel(120, false, false);
+                Check("回声冷却接线：冷却中这一格放行（不被平滑接管）", !taken);
+                Check("回声冷却分支仍走清零判据（接线）",
+                    svc.CooldownClearAttemptsForTest > a0);
+                CheckEqual("回声冷却接线：没有并发写冷却时槽被清回 0", 0, svc.PassNotchesForTest);
+            }
+            finally
+            {
+                SmoothScrollService.DefaultTargetForTest = savedTarget;
+                SmoothScrollService.DefaultIsKeyDownForTest = savedKeys;
+                SmoothScrollService.SendForTest = null;
+            }
+        }
+    }
 }

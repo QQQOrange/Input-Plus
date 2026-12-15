@@ -201,8 +201,18 @@ internal static partial class QbarIndex
         return deleted;
     }
 
-    /// <summary>自检专用：直接喂一个 watcher 批次给写入路径（不依赖真实文件系统事件）。</summary>
-    internal static void OnWatcherBatchForTest(WatcherBatch batch) => OnWatcherBatch(batch);
+    /// <summary>
+    /// 自检专用：直接喂一个 watcher 批次给写入路径（不依赖真实文件系统事件）。
+    ///
+    /// F02：等价于"当前轮"的批次 —— 令牌未取消 + 当前代次，所以代次闸放行，行为与旧版一致。
+    /// 要造"上一轮的过期批次"请用带 token/generation 的重载。
+    /// </summary>
+    internal static void OnWatcherBatchForTest(WatcherBatch batch)
+        => OnWatcherBatch(batch, CancellationToken.None, Volatile.Read(ref _generation));
+
+    /// <summary>自检专用：显式指定代次（用来断言"过期批次被拒"/"令牌已取消的批次被拒"）。</summary>
+    internal static void OnWatcherBatchForTest(WatcherBatch batch, CancellationToken token, int generation)
+        => OnWatcherBatch(batch, token, generation);
 
     /// <summary>自检专用：走一次唯一写入口并返回真正写进去的条数。</summary>
     internal static int UpsertForTest(IReadOnlyList<string> paths) => ApplyUpsert(paths);

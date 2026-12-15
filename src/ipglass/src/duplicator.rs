@@ -431,20 +431,21 @@ impl Duplicator {
         h: usize,
         out: &mut Vec<u8>,
     ) -> Result<(), Option<u32>> {
-        let staging = match &self.staging {
-            Some(s) => s.clone(),
-            None => return Err(None),
+        /* F07：不再 `self.staging.clone()`（每帧一次 COM AddRef/Release）——
+         * `readback` 是 `&mut self`，只读借用 `self.staging` 与 `out` 无冲突。 */
+        let Some(staging) = self.staging.as_ref() else {
+            return Err(None);
         };
         let row_bytes = w * 4;
         if out.len() != row_bytes * h {
             out.resize(row_bytes * h, 0);
         }
         unsafe {
-            dctx.ctx.CopyResource(&staging, final_tex);
+            dctx.ctx.CopyResource(staging, final_tex);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             if dctx
                 .ctx
-                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .is_err()
             {
                 return Err(dctx.device_lost_reason());
@@ -459,7 +460,7 @@ impl Duplicator {
                 let dst = out.as_mut_ptr().add(y * row_bytes);
                 std::ptr::copy_nonoverlapping(src, dst, row_bytes);
             }
-            dctx.ctx.Unmap(&staging, 0);
+            dctx.ctx.Unmap(staging, 0);
         }
         Ok(())
     }

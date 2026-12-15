@@ -353,6 +353,11 @@ public sealed partial class HotkeyEngine
 
         var settings = _settings();
 
+        /* F09：同一事件只算一次触发键判定。下面 0.1（弹出物独占）与 §1（触发键分支）
+         * 两处原来各调一次 IsTrigger → 每次都重走 TriggerMatchList（旧实现还要重拼一次
+         * StringBuilder）。IsTrigger 是纯查询，两次结果必相同，合并无行为差异。 */
+        bool isTriggerKey = IsTrigger(settings, vk);
+
         /* ---- 0.1 弹出物独占键鼠（附加菜单）：层暂停，但**只放行、不吞** ----
          *
          * 从层里唤出附加菜单时，触发键通常还按着（Caps+某键 = 层里绑的「附加菜单」），
@@ -370,7 +375,7 @@ public sealed partial class HotkeyEngine
          * 菜单关掉之后层还"按着"，整台机器的键继续被吞，比原问题更糟。
          * 只用一个 IsTrigger 判断而不是"当前会话的触发键"，是为了让新的触发键按下
          * 也走正常路径（否则它会漏给系统，把 CapsLock 真切一下）。 */
-        if (PopupPassthroughApplies(PopupInputGate.IsOpen, IsTrigger(settings, vk)))
+        if (PopupPassthroughApplies(PopupInputGate.IsOpen, isTriggerKey))
         {
             LastDecision = "弹出物独占键鼠";
             /* 菜单开着期间键鼠**全部放行**，可原生吞键表那边并不会因为菜单开了就
@@ -481,7 +486,7 @@ public sealed partial class HotkeyEngine
          * 现在只在"这个键被引擎吃掉"的地方做**记账**：把缓冲标记为不可信
          * （下一次 token 边界会回读控件真实文本校对），内容不再清空 ——
          * 被吞掉的键本来就不该参与拼接，但屏幕上的字不会因为我们吞了键而消失。 */
-        if (IsTrigger(settings, vk))
+        if (isTriggerKey)
         {
             /* 标记不可信，而不是清空：这个键被我们吞了、前台没收到，
              * 但屏幕上的字（以及用户接下来可能按的退格）仍然成立。

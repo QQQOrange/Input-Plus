@@ -91,7 +91,7 @@ internal static partial class QbarIndex
     /// </summary>
     /// <param name="token">这一轮自己的取消令牌。</param>
     /// <param name="generation">这一轮自己的代数（由 <c>ClaimWorkerSlot</c> 唯一自增）。</param>
-    private static bool IsRoundStale(CancellationToken token, int generation)
+    internal static bool IsRoundStale(CancellationToken token, int generation)
         => token.IsCancellationRequested || generation != Volatile.Read(ref _generation);
 
     /// <summary>

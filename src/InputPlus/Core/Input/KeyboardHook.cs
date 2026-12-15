@@ -988,7 +988,7 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
         try { vk = (int)Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam).vkCode; } catch { }
 
         double gcMs = GC.GetTotalPauseDuration().TotalMilliseconds - gcPauseMs0;
-        string why = gcMs >= ms * 0.6
+        string why = IsGcAttributed(ms, gcMs)
             ? $"其中 GC 停顿 {gcMs:F0}ms —— 不是回调里的活，不用改代码"
             : "GC 没停，是本进程或别的钩子占住了这条线程";
         CoreLog.Warn($"钩子回调耗时 {ms:F0}ms（vk=0x{vk:X2}）：{why}；"
@@ -1125,7 +1125,34 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
 
     private long _lastMouseSlowLogAt;
 
-    private void ObserveMouseCallbackCost(long t0, double gcPauseMs0)
+    /// <summary>GC 累计停顿（毫秒）的最近一次采样值。F09：热路径不再逐事件读 QCall。</summary>
+    private double _gcMarkMs;
+    /// <summary>上次采样时的 Environment.TickCount64。</summary>
+    private long _gcMarkTick;
+    /// <summary>两条采样之间至少隔多久（毫秒）。50ms 时最坏 20 次 QCall/秒，与事件频率无关。</summary>
+    private const long GcMarkIntervalMs = 50;
+
+    /// <summary>F09：是否该刷新 GC 采样标记（摊销）。与事件频率无关：高频时 ≤20 次/秒；稀疏时每个事件入口都会刷新（此刻差值最准）。</summary>
+    internal static bool ShouldRefreshGcMark(long nowTick, long markTick)
+        => nowTick - markTick >= GcMarkIntervalMs;
+
+    /// <summary>
+    /// F09：把"当前 GC 累计停顿 - 采样标记"夹进回调窗口 [0, ms]。
+    /// 标记保证不早于入口 50ms 之前（稀疏时就是入口本身），所以差值是一个**上界**，
+    /// 误差上界 = 一个采样间隔（≤50ms）；夹取保证不会报出"GC 停顿比回调本身还长"。
+    /// </summary>
+    internal static double ClampGcDelta(double gcNowMs, double markMs, double windowMs)
+    {
+        double d = gcNowMs - markMs;
+        if (d < 0) return 0;
+        if (d > windowMs) return windowMs;
+        return d;
+    }
+
+    /// <summary>F09：慢回调的归因判据（与原 `gcMs >= ms * 0.6` 同口径，抽出来给鼠标/键盘共用 + 自检）。</summary>
+    internal static bool IsGcAttributed(double callbackMs, double gcMs) => gcMs >= callbackMs * 0.6;
+
+    private void ObserveMouseCallbackCost(long t0)
     {
         double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
         if (ms > MaxMouseCallbackCostMs) MaxMouseCallbackCostMs = ms;
@@ -1141,8 +1168,16 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
          * 移动消息尤其要分开：它下面只有一次 O(1) 写环和一次 BeginInvoke，
          * 而且 BeginInvoke 是"同一时刻最多排一个"（_edgeSamplePending 挡着），
          * 这条路上根本不存在能跑出几十毫秒的代码 —— 慢只可能是被抢占或 GC。 */
-        double gcMs = GC.GetTotalPauseDuration().TotalMilliseconds - gcPauseMs0;
-        string why = gcMs >= ms * 0.6
+        /* 走到这里才读 GC（慢日志已限流到 ≥5s 一条，读一次 QCall 完全无所谓）。 */
+        double gcNow = GC.GetTotalPauseDuration().TotalMilliseconds;
+        /* QA 第 2 轮：`_gcMarkMs` 初值是 0，若此刻还没采过样（`_gcMarkTick == 0`，进程刚起
+         * 且本次慢回调竟是第一条事件），差分会把进程累计 GC 当成本次回调的增量。
+         * 没采过样就不归因（增量记 0），并把基线挪到当前值。 */
+        bool neverSampled = Volatile.Read(ref _gcMarkTick) == 0;
+        double gcMs = neverSampled ? 0 : ClampGcDelta(gcNow, Volatile.Read(ref _gcMarkMs), ms);
+        Volatile.Write(ref _gcMarkMs, gcNow);   // 已"消费"到此刻：下次慢回调不会把老账再算一遍
+
+        string why = IsGcAttributed(ms, gcMs)
             ? $"其中 GC 停顿 {gcMs:F0}ms —— 不是回调里的活，不用改代码"
             : msg == 512
                 ? "GC 没停；移动路径只有 O(1) 写环 + 一次 BeginInvoke，慢在这里是线程被抢占"
@@ -1158,22 +1193,31 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
     {
         /* 计时 + 计数 + 卡点打点。
          *
-         * 这条回调在整台机器的输入路径上，鼠标移动最高能到每秒上千次 ——
-         * 它一慢就是"点了没反应 / 滚一格卡一下"，所以这里每一笔都要有数。
-         * 慢的原因分两类（自己的活 / GC 挂起），入口这一行就是为了区分它们。 */
+         * F09：入口原来每条鼠标消息都读一次 GC.GetTotalPauseDuration()（QCall）。
+         * 键盘那条路（HookCallback）一秒才十几次，这里一秒能到上千次 —— 同一句
+         * "十几纳秒可以忽略"在鼠标移动上不成立。现在改成**按 50ms 摊销采样**：
+         *   · 采样标记 _gcMarkMs 不早于本事件入口 50ms（稀疏事件时就在入口刷新，最准）；
+         *   · 慢回调（ms>=30，且过了 5s 限流）才读一次当前值做差，夹进窗口；
+         *   · 差值口径与原实现一致（gcMs >= ms*0.6 判 GC），误差上界一个采样间隔。 */
         long t0 = Stopwatch.GetTimestamp();
-        double gcPauseMs0 = GC.GetTotalPauseDuration().TotalMilliseconds;
+        long nowTick = Environment.TickCount64;          // 只取一次，下面两处复用
         Interlocked.Increment(ref _mouseEvents);
         Volatile.Write(ref _mCallbackMsg, (int)wParam);
-        Interlocked.Exchange(ref _mCallbackStartedTick, Environment.TickCount64);
+        /* 写侧只有钩子线程；x64 上 8 字节对齐写是原子的。读侧（MouseCallbackStuckMs）照旧。 */
+        Volatile.Write(ref _mCallbackStartedTick, nowTick);
+        if (ShouldRefreshGcMark(nowTick, Volatile.Read(ref _gcMarkTick)))
+        {
+            Volatile.Write(ref _gcMarkMs, GC.GetTotalPauseDuration().TotalMilliseconds);
+            Volatile.Write(ref _gcMarkTick, nowTick);
+        }
         try
         {
             return MouseCallbackCore(nCode, wParam, lParam);
         }
         finally
         {
-            Interlocked.Exchange(ref _mCallbackStartedTick, 0);
-            ObserveMouseCallbackCost(t0, gcPauseMs0);
+            Volatile.Write(ref _mCallbackStartedTick, 0);
+            ObserveMouseCallbackCost(t0);
         }
     }
 

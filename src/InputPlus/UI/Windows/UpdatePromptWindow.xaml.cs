@@ -232,6 +232,17 @@ public partial class UpdatePromptWindow : Window
     private async Task RunDownloadAsync()
     {
         if (_busy) return;
+
+        /* F04：摘要硬要求 —— 发布包缺少完整的 SHA-256 时不下载、不安装，
+         * 直接引到 Releases 页面手动下载（与关于页同一条规矩）。 */
+        if (!UpdateService.DigestAllowsAutoApply(_info.Sha256))
+        {
+            StatusText.Text = Loc.T("这个发布包缺少 SHA-256 摘要，为安全起见不自动下载安装。请到 Releases 页面手动下载。");
+            Progress.Visibility = Visibility.Collapsed;
+            ShowOpenPageFallback();
+            return;
+        }
+
         _busy = true;
         _cts = new CancellationTokenSource();
         CancellationToken ct = _cts.Token;
@@ -272,7 +283,7 @@ public partial class UpdatePromptWindow : Window
             await Task.Delay(400, ct);
             if (_closed) return;
 
-            if (UpdateService.ApplyAndRestart(path, _info.Sha256))
+            if (UpdateService.ApplyAndRestart(path, _info.Sha256, _info.Version))
             {
                 _closed = true;   // 主程序马上退出，后续不许再碰界面
                 _host.ExitApp();

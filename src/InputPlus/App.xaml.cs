@@ -69,6 +69,31 @@ public partial class App : Application
         catch { /* 关机路径上任何异常都不该冒出来 */ }
     }
 
+    /// <summary>
+    /// F01：启动时的设置解析 —— 提权判定与正式加载**共用同一份** AppSettings（原来 Load 两遍）。
+    /// 异常语义与旧代码一致：Load 抛异常 → 记日志、按普通权限继续（再尝试一次正式 Load）；
+    /// 提权判定抛异常 → 记日志、按普通权限继续。
+    /// </summary>
+    internal static (AppSettings? Settings, bool Relaunched) ResolveStartupSettings(
+        Func<AppSettings> load, Func<AppSettings, bool> decideRelaunch)
+    {
+        AppSettings? first = null;
+        try { first = load(); }
+        catch (Exception ex) { CoreLog.Error("提权重启失败，将按普通权限继续", ex); }
+
+        bool relaunched = false;
+        if (first != null)
+        {
+            try { relaunched = decideRelaunch(first); }
+            catch (Exception ex) { CoreLog.Error("提权重启失败，将按普通权限继续", ex); }
+        }
+
+        if (relaunched) return (first, true);
+        /* first == null（Load 抛过异常）时在 try 外再 Load 一次 —— 与旧代码第二遍 Load 的
+         * 位置/异常语义一致：再抛就让它冒出去。 */
+        return (first ?? load(), false);
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -936,6 +961,55 @@ public partial class App : Application
          * 现在只有用户明确在「设置」里勾了"以管理员身份运行"才提权。
          * 默认普通权限运行，取词、窗口绑定等全都正常；
          * 确实需要操作提权窗口时再手动开。 */
+        /* F04：更新健康校验（pending 标记）—— 必须在任何设置读取、任何界面之前做。
+         *
+         * 换岗前（ApplyAndRestart）在 exe 旁边写下 <exe>.update-pending（StartAttempted=false）。
+         * 此后每次启动按标记决定（见 DecidePending）：
+         *   · FirstLaunch —— 刚换岗后的**第一次**启动 → 放行（绝不回滚）；同时把 StartAttempted=true 写回标记；
+         *   · Rollback    —— 当前就是标记里的目标版本、且上次启动没到成功点就退出了 → 自动回滚并拉起旧版；
+         *   · GiveUp      —— 已经回滚过一次仍起不来 → 不再回滚（防回环），交成功点收尾；
+         *   · Confirm     —— 当前版本不是标记里的目标版本（已回滚到的旧版 / 用户手装了别的版本）
+         *                    → 不动文件，交成功点删标记并提示"更新未成功，已回滚到 X"。
+         * 自检/诊断模式不走这里（--selftest 在前面已 return；--dump-triggers 同理）。 */
+        UpdateService.UpdatePending? rolledBackFrom = null;
+        try
+        {
+            var (pendingAction, pendingMark) = UpdateService.CheckPendingAtStartup();
+            if (pendingAction == UpdateService.UpdatePendingAction.Rollback && pendingMark != null)
+            {
+                CoreLog.Warn($"检测到上次更新到 {pendingMark.ToVersion} 未成功启动：自动回滚到 {pendingMark.FromVersion}");
+                if (UpdateService.TryRollbackAndRestart(pendingMark))
+                {
+                    try { Core.Health.CrashGuard.MarkCleanExit(Core.AppPaths.DataDir); } catch { }
+                    Environment.Exit(0);
+                    return;
+                }
+                CoreLog.Error("更新回滚未能执行，继续以当前版本启动");
+            }
+            else if (pendingAction == UpdateService.UpdatePendingAction.FirstLaunch && pendingMark != null)
+            {
+                /* QA 第 2 轮：刚换岗后的第一次启动 —— **只放行、不回滚**，也不设 rolledBackFrom
+                 * （提示"已回滚"由真正的回滚路径取 Confirm 分支时弹）。标记已在
+                 * CheckPendingAtStartup 里写成 StartAttempted=true：这次若到不了成功点就退出，
+                 * 下次启动就是 Rollback。
+                 *
+                 * 已知边界（既定取舍，"未到成功点即视为失败"）：带启动密码的机器上，首次更新启动
+                 * 停在密码门（取消 / 输错退出），或走 `--render` / `--macro-e2e` 等早退路径没到成功点
+                 * 就退出 → 下次以同一版本启动会被判 Rollback 回滚到旧版（用户需再更新一次）。
+                 * 宁可偶发多回滚一次，也不要让真正起不来的新版本永远占着程序名。 */
+                CoreLog.Info($"已更新到 {pendingMark.ToVersion}（来自 {pendingMark.FromVersion}）：首次启动，等待健康确认");
+            }
+            else if (pendingAction == UpdateService.UpdatePendingAction.GiveUp && pendingMark != null)
+            {
+                CoreLog.Error($"更新回滚已尝试过一次仍未成功（目标 {pendingMark.ToVersion}）：不再重复回滚，请手动重新安装");
+            }
+            else if (pendingAction == UpdateService.UpdatePendingAction.Confirm && pendingMark != null)
+            {
+                rolledBackFrom = pendingMark;   // 成功点弹"上次更新未成功，已回滚到 X"
+            }
+        }
+        catch (Exception ex) { CoreLog.Error("更新回滚检查失败（继续正常启动）", ex); }
+
         /* 本地数据加密：先解锁再读设置。
          *
          * 日常路径走 Windows DPAPI 缓存的密钥，**不会**弹密码框；
@@ -944,26 +1018,26 @@ public partial class App : Application
          * 不会用空白配置覆盖掉那份还等着解锁的数据。 */
         EnsureVaultUnlocked();
 
-        bool relaunched = false;
-        try
+        /* F01：提权判定与正式加载共用同一份 AppSettings（原来这里 Load 两遍）。
+         * `startupArgs` 先捕获：ResolveStartupSettings 的委托里拿不到 e。 */
+        var startupArgs = e.Args;
+        var (resolved, relaunched) = ResolveStartupSettings(SettingsStore.Load, s =>
         {
-            var s = SettingsStore.Load();
             /* CLP_SKIP_ELEVATE=1：本次运行**不提权**。
              *
              * 用途：管理员模式下键盘钩子装不上时（实测该环境下钩子收不到任何按键），
              * 程序会带着这个变量用普通权限重启自己 —— 普通权限下钩子是正常的。 */
             bool skipElevate = Environment.GetEnvironmentVariable("CLP_SKIP_ELEVATE") == "1";
             if (s.Global.RunAsAdmin && skipElevate)
+            {
                 CoreLog.Warn("设置了 CLP_SKIP_ELEVATE=1：本次以普通权限运行（管理员模式下钩子收不到按键时用来自救）");
-            else if (s.Global.RunAsAdmin)
-                relaunched = ElevationHelper.TryRelaunchElevated(e.Args);
-            else
-                CoreLog.Info("以普通权限运行（设置里未开启管理员模式）");
-        }
-        catch (Exception ex)
-        {
-            CoreLog.Error("提权重启失败，将按普通权限继续", ex);
-        }
+                return false;
+            }
+            if (s.Global.RunAsAdmin)
+                return ElevationHelper.TryRelaunchElevated(startupArgs);
+            CoreLog.Info("以普通权限运行（设置里未开启管理员模式）");
+            return false;
+        });
         if (relaunched)
         {
             CoreLog.Info("已拉起提权实例，当前进程退出");
@@ -972,7 +1046,9 @@ public partial class App : Application
             return;
         }
 
-        var settings = SettingsStore.Load();
+        /* ResolveStartupSettings 只会在首读异常时再调一次 load()（声明为非空），
+         * 这里用 ! 收口 —— 与旧代码 `var settings = SettingsStore.Load();` 拿到的是同一份。 */
+        var settings = resolved!;
 
         /* 老动作换成正式动作（openUrl → webPage、六个键码重复项 → key:XX）。
          *
@@ -1325,6 +1401,26 @@ public partial class App : Application
             else
                 CoreLog.Info($"已更新到 {UpdateService.CurrentVersion}（提示已在设置中关闭）");
         }
+
+        /* F04：启动成功点 —— Host 已 Start、主窗已按分支显示之后。
+         *
+         * 有 pending 标记才动作：删标记 + 清掉 .old-* / .bad-* / .new（回滚的唯一源，所以只能
+         * 到这里才删）。没有标记时这一步什么都不做（常态）。
+         * rolledBackFrom != null = 这是"自动回滚之后重新起来的那一版" → 如实告诉用户
+         * "上次更新未成功，已回滚到 X"，别让他以为更新成功了。 */
+        try
+        {
+            bool confirmed = UpdateService.ConfirmHealthyStart();
+            if (confirmed && rolledBackFrom != null)
+            {
+                if (settings.Global.ShowUpdateToast)
+                    Host.Notify(Loc.F("上次更新未成功，已回滚到 {0}", UpdateService.CurrentVersion));
+                else
+                    CoreLog.Info($"上次更新未成功，已回滚到 {UpdateService.CurrentVersion}（提示已在设置中关闭）");
+            }
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "更新健康确认"); }
+
         // 自动更新：延迟几秒再检查，避免和首屏抢资源
         Host.ScheduleUpdateCheck();
 

@@ -631,14 +631,42 @@ public sealed class UpdateService
     /// 做法：当前 exe 先改名（Windows 允许给运行中的 exe 改名），
     /// 再把新文件放到原路径，然后启动新进程并退出。
     /// </summary>
-    public static bool ApplyAndRestart(string downloadedPath, string? expectedSha256 = null)
+    /// <param name="downloadedPath">下载好的新版本安装包。</param>
+    /// <param name="expectedSha256">发布方给的 SHA-256（**必须**是完整的 64 位十六进制，否则拒绝自动替换）。</param>
+    /// <param name="targetVersion">目标版本号（写进 pending 标记；回滚判定靠它认"这就是刚换岗过来的那一版"）。</param>
+    public static bool ApplyAndRestart(string downloadedPath, string? expectedSha256 = null, string? targetVersion = null)
+    {
+        string? current = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(current) || !File.Exists(current)) return false;
+        return ApplyAndRestartCore(current, downloadedPath, expectedSha256, targetVersion);
+    }
+
+    /// <summary>
+    /// F04：<see cref="ApplyAndRestart"/> 的实现体。
+    ///
+    /// 把"当前 exe 路径"和"怎么启动新进程"变成可注入的参数 —— 自检要在隔离目录里
+    /// 走完整条换名/回滚流程，**绝不能**真动部署里的 exe、也不能真拉起进程。
+    /// 生产路径：<c>ApplyAndRestart</c> → 本方法（<paramref name="start"/> = null → 真 <c>Process.Start</c>）。
+    /// </summary>
+    internal static bool ApplyAndRestartCore(string current, string downloadedPath, string? expectedSha256,
+        string? targetVersion = null, Action<ProcessStartInfo>? start = null)
     {
         try
         {
-            string? current = Environment.ProcessPath;
-            if (string.IsNullOrEmpty(current) || !File.Exists(current))
-                return false;
+            if (string.IsNullOrEmpty(current) || !File.Exists(current)) return false;
             if (!File.Exists(downloadedPath)) return false;
+
+            /* F04：摘要硬要求 —— 发布方必须给出**完整的 SHA-256（64 位十六进制）**，否则拒绝自动替换。
+             *
+             * 为什么不是"大小 + PE 版本交叉校验"：缺 digest 时 size 只能防截断、版本号可被任意构造，
+             * 那等于给了一条"看起来校验了"的假安全路径。拒绝发生在写 staged 之前 →
+             * 一个字节都不动，不会留下半截状态。 */
+            string expected = NormalizeDigest(expectedSha256);
+            if (!DigestAllowsAutoApply(expected))
+            {
+                CoreLog.Error("拒绝自动替换：发布资产缺少可用的 SHA-256 摘要（应为 64 位十六进制）");
+                return false;
+            }
 
             string dir = System.IO.Path.GetDirectoryName(current)!;
             string old = System.IO.Path.Combine(dir,
@@ -652,16 +680,18 @@ public sealed class UpdateService
             File.Copy(downloadedPath, staged, true);
 
             /* 下载目录是当前用户可写的，下载校验与真正替换之间可能被改写（TOCTOU）。
-             * 真正落位前再对 staged 复核一次；不通过就绝不替换正在运行的程序。 */
-            string expected = NormalizeDigest(expectedSha256);
-            if (expected.Length > 0)
+             * 真正落位前再对 staged 复核一次；不通过就绝不替换正在运行的程序。
+             * F04：不再有"摘要为空就跳过校验"这一档（上面已经硬拒）。 */
             {
-                using var check = File.Open(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
-                string actual = Convert.ToHexString(SHA256.HashData(check));
+                string actual;
+                using (var check = File.Open(staged, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    actual = Convert.ToHexString(SHA256.HashData(check));
+                /* 删除必须在 using 块**之外**：句柄还开着时 File.Delete 会因共享冲突失败，
+                 * 被 catch 吞掉之后 .new 就留在程序目录里了（自检抓到的真实残留）。 */
                 if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
                 {
                     CoreLog.Error($"更新包二次校验失败（期望 {expected[..12]}…，实际 {actual[..12]}…）");
-                    try { File.Delete(staged); } catch { }
+                    try { if (File.Exists(staged)) File.Delete(staged); } catch { }
                     return false;
                 }
             }
@@ -703,6 +733,21 @@ public sealed class UpdateService
                 return false;
             }
 
+            /* F04：换岗前写 pending 标记 —— 新版本如果起不来（崩在启动早期 / 主窗没出来），
+             * 下一次启动读它就能自动回滚（见 CheckPendingAtStartup / TryRollbackAndRestart）。
+             * 写不进去（只读目录 / 杀软）不阻止换岗，但没有它就没有自动回滚 → 记 Warn。 */
+            TryWritePending(current, new UpdatePending
+            {
+                OldFileName = System.IO.Path.GetFileName(old),
+                FromVersion = CurrentVersion,
+                ToVersion = targetVersion ?? "",
+                AtUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                Attempts = 0,
+                /* QA 第 2 轮：刚换岗 → 新版本还没启动过。首次启动必须放行（FirstLaunch），
+                 * 只有它没到成功点就退出后（写回 true）下一次才判回滚。 */
+                StartAttempted = false,
+            });
+
             // 3) 启动新版本（只有一个 exe，就是它自己）。
             //    先释放单实例互斥体：否则新进程会等旧实例退出，遇到“退出同步”
             //    最长 8 秒时可能超时，最终两个进程都没了。
@@ -711,7 +756,24 @@ public sealed class UpdateService
             var psi = ExternalLaunch.ForTarget(current);
             psi.ArgumentList.Add("--elevated");
             psi.ArgumentList.Add("--updated");
-            Process.Start(psi);
+
+            /* F04：拉起新版本失败 → 把现场倒回去（新文件删掉 / 旧文件移回原路径）、删标记，
+             * 否则用户手上既没有旧程序也没有新程序。 */
+            try
+            {
+                if (start != null) start(psi);
+                else Process.Start(psi);
+            }
+            catch (Exception startEx)
+            {
+                CoreLog.Error("拉起新版本失败，已回滚到原程序：" + startEx.Message);
+                try { File.Delete(current); } catch { }
+                try { if (!File.Exists(current)) File.Move(old, current, true); }
+                catch (Exception rollbackEx) { CoreLog.Error("回滚失败 —— 程序文件可能在 " + old, rollbackEx); }
+                TryDeletePending(current);
+                return false;
+            }
+
             return true;
         }
         catch (Exception ex)
@@ -721,30 +783,318 @@ public sealed class UpdateService
         }
     }
 
+    // ─────────────────────────── F04：更新健康校验（pending 标记 / 自动回滚）───────────────────────────
+
+    /// <summary>F04：启动时对"上次更新是否成功"的判定结果。</summary>
+    public enum UpdatePendingAction
+    {
+        /// <summary>没有标记：正常启动。</summary>
+        None = 0,
+        /// <summary>标记在，但当前版本不是"刚换岗过来的那一版"（已回滚 / 用户手装了别的版本）→ 到成功点删标记。</summary>
+        Confirm = 1,
+        /// <summary>标记在 + 当前就是新版本 + 上次启动已经过了首次放行（没到成功点就退出了）且还没回滚过 → 自动回滚并拉起旧版。</summary>
+        Rollback = 2,
+        /// <summary>已经回滚过一次仍起不来 → 不再重复回滚（防回环），到成功点删标记。</summary>
+        GiveUp = 3,
+        /// <summary>
+        /// QA 第 2 轮：换岗后的**第一次**启动（`Attempts == 0 && !StartAttempted`）→ 放行正常启动，绝不回滚。
+        /// 这一次启动会把 `StartAttempted = true` 写回标记：若它没到成功点就退出/崩了，
+        /// 下一次启动读到 `StartAttempted == true` 才判 <see cref="Rollback"/>。
+        /// （没有这一档时：换岗后的首次启动 current==ToVersion 直接判回滚 → 新版本永远到不了成功点。）
+        /// </summary>
+        FirstLaunch = 4,
+    }
+
+    /// <summary>F04：换岗前写下的 pending 标记（<c>&lt;exe&gt;.update-pending</c>，JSON）。</summary>
+    public sealed class UpdatePending
+    {
+        /// <summary>换岗时被改名的旧 exe 的**文件名**（与 current 同目录）。</summary>
+        public string OldFileName { get; set; } = "";
+
+        /// <summary>换岗前的版本号。</summary>
+        public string FromVersion { get; set; } = "";
+
+        /// <summary>换岗到的目标版本号。</summary>
+        public string ToVersion { get; set; } = "";
+
+        /// <summary>写标记的时刻（Unix 秒）。</summary>
+        public long AtUnixSeconds { get; set; }
+
+        /// <summary>回滚尝试次数（0 = 还没回滚过；≥1 就不再回滚第二次，防回环）。</summary>
+        public int Attempts { get; set; }
+
+        /// <summary>
+        /// QA 第 2 轮：新版本是否已经**启动过一次**（首次放行时写回 true）。
+        /// `false` + `Attempts == 0` + current==ToVersion = 刚换岗后的第一次启动（放行，不回滚）；
+        /// `true` + current==ToVersion = 上次启动没到成功点就退出了（崩溃 / 被杀）→ 回滚。
+        /// 旧标记（本轮之前写的 JSON）缺这个字段 → 反序列化默认 false，与"刚换岗"同义。
+        /// </summary>
+        public bool StartAttempted { get; set; }
+    }
+
+    /// <summary>
+    /// F04：标记放在程序旁边（与 exe 换岗同一次原子动作、不受数据目录重定向影响）；
+    /// 扩展名不是 .exe，所以 <see cref="CleanupLeftovers"/> 的 <c>*.old-*.exe</c> 不会碰它。
+    /// </summary>
+    internal static string PendingMarkerPath(string currentExe) => currentExe + ".update-pending";
+
+    /// <summary>
+    /// F04 纯决策表（自检重点；QA 第 2 轮加入 <paramref name="startAttempted"/> 区分"首次启动 vs 崩溃后重启"）。规则：
+    ///   · 没有标记 → <see cref="UpdatePendingAction.None"/>；
+    ///   · 有标记 且 currentVersion == ToVersion → 这是"刚换岗过来的新版本"：
+    ///       attempts ≥ 1 → <see cref="UpdatePendingAction.GiveUp"/>（已回滚过一次仍起不来，防回环）；
+    ///       startAttempted == true → <see cref="UpdatePendingAction.Rollback"/>（上次启动没到成功点就退了 → 视为更新失败）；
+    ///       否则（attempts == 0 && !startAttempted）→ <see cref="UpdatePendingAction.FirstLaunch"/>（刚换岗后的第一次启动：放行）；
+    ///   · 有标记 且 currentVersion != ToVersion → 这是"回滚后的旧版本 / 用户手装的别的版本"
+    ///       → <see cref="UpdatePendingAction.Confirm"/>（视为已稳定：到成功点删标记、清理、提示已回滚）。
+    /// </summary>
+    internal static UpdatePendingAction DecidePending(bool markerExists, string? currentVersion,
+        string toVersion, int attempts, bool startAttempted)
+    {
+        if (!markerExists) return UpdatePendingAction.None;
+        if (string.Equals(currentVersion, toVersion, StringComparison.OrdinalIgnoreCase))
+        {
+            if (attempts >= 1) return UpdatePendingAction.GiveUp;
+            return startAttempted ? UpdatePendingAction.Rollback : UpdatePendingAction.FirstLaunch;
+        }
+        return UpdatePendingAction.Confirm;
+    }
+
+    /// <summary>F04 清理门控：有 pending 标记时不许删旧 exe（它是回滚唯一的源）。</summary>
+    internal static bool CanCleanupOldExe(bool pendingExists) => !pendingExists;
+
+    /// <summary>
+    /// F04 摘要策略：自动替换要求发布方给出**完整的 SHA-256（64 位十六进制）**。
+    /// 空、太短、含非十六进制字符一律拒绝（GitHub 的 <c>sha256:</c> 前缀由 <see cref="NormalizeDigest"/> 剥掉）。
+    /// </summary>
+    internal static bool DigestAllowsAutoApply(string? sha256)
+    {
+        string d = NormalizeDigest(sha256);
+        if (d.Length != 64) return false;
+        for (int i = 0; i < d.Length; i++)
+        {
+            char c = d[i];
+            bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    }
+
+    /// <summary>F04：读 pending 标记。读不到 / 坏 JSON 一律按"无标记"处理（不抛、不拦启动）。</summary>
+    internal static UpdatePending? ReadPending(string currentExe)
+    {
+        try
+        {
+            string p = PendingMarkerPath(currentExe);
+            if (!File.Exists(p)) return null;
+            return JsonSerializer.Deserialize<UpdatePending>(File.ReadAllText(p));
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("更新 pending 标记读取失败（按无标记处理）：" + ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>F04：写 pending 标记。失败返回 false（调用方只记 Warn，不阻止换岗）。</summary>
+    internal static bool TryWritePending(string currentExe, UpdatePending m)
+    {
+        try
+        {
+            File.WriteAllText(PendingMarkerPath(currentExe), JsonSerializer.Serialize(m));
+            return true;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("更新 pending 标记写入失败（新版本若起不来将无法自动回滚）：" + ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>F04：删 pending 标记（幂等、不抛）。</summary>
+    internal static void TryDeletePending(string currentExe)
+    {
+        try
+        {
+            string p = PendingMarkerPath(currentExe);
+            if (File.Exists(p)) File.Delete(p);
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "删除更新 pending 标记"); }
+    }
+
+    /// <summary>
+    /// F04：启动最早期调用。只读标记 + 决策（回滚由 <see cref="TryRollbackAndRestart"/> 做）。
+    ///
+    /// QA 第 2 轮：结果为 <see cref="UpdatePendingAction.FirstLaunch"/> 时，把 <c>StartAttempted = true</c>
+    /// 写回标记 —— 那表示"这一版已经开始过第一次了"：这次若没到成功点就退出/崩溃，
+    /// 下一次启动就是 <see cref="UpdatePendingAction.Rollback"/>。写不进去只记 Warn，不拦启动。
+    /// </summary>
+    public static (UpdatePendingAction Action, UpdatePending? Pending) CheckPendingAtStartup()
+    {
+        string? cur = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(cur)) return (UpdatePendingAction.None, null);
+        return CheckPendingAtStartupCore(cur, CurrentVersion);
+    }
+
+    /// <summary>F04：<see cref="CheckPendingAtStartup"/> 的可注入实现（自检在隔离目录里打真实标记读写）。</summary>
+    internal static (UpdatePendingAction Action, UpdatePending? Pending) CheckPendingAtStartupCore(
+        string currentExe, string? currentVersion)
+    {
+        UpdatePending? m = ReadPending(currentExe);
+        if (m == null) return (UpdatePendingAction.None, null);
+        UpdatePendingAction act = DecidePending(markerExists: true, currentVersion, m.ToVersion,
+            m.Attempts, m.StartAttempted);
+        if (act == UpdatePendingAction.FirstLaunch)
+        {
+            m.StartAttempted = true;                    // 下次再以这一版启动 = 崩溃后重启 → Rollback
+            TryWritePending(currentExe, m);
+        }
+        return (act, m);
+    }
+
+    /// <summary>
+    /// F04：把旧版移回原位并拉起它。成功返回 true 时，调用方应立刻 <c>Environment.Exit(0)</c>。
+    /// </summary>
+    /// <remarks>
+    /// 只加 <c>--elevated</c>（免 UAC），**不加** <c>--updated</c> —— 旧版本不该弹"已更新到 X"。
+    /// 回滚完成后把 <c>Attempts</c> 写成 1、<c>StartAttempted</c> 写成 true：新版本要是又起不来，
+    /// 下次启动走 GiveUp 不再回滚（防回环）；旧版启动时 current != ToVersion → Confirm（到成功点删标记）。
+    /// </remarks>
+    public static bool TryRollbackAndRestart(UpdatePending m)
+    {
+        string? cur = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(cur)) return false;
+        return TryRollbackAndRestartCore(cur, m, startExe =>
+        {
+            var psi = ExternalLaunch.ForTarget(startExe);
+            psi.ArgumentList.Add("--elevated"); // 免 UAC；NoElevateArgs 已含；不加 --updated
+            Process.Start(psi);
+        }, beforeLaunch: () => { try { SingleInstance.Release(); } catch { /* 幂等，已释放也无妨 */ } });
+    }
+
+    /// <summary>
+    /// F04：<see cref="TryRollbackAndRestart"/> 的核心（QA 第 3 轮可测化 —— 自检要在隔离目录里
+    /// 走**真实换名 / 真实标记写回**，绝不能动部署里的 exe、也不能真拉起进程）。
+    ///
+    /// <paramref name="launch"/>：怎么拉起旧版（生产 = <c>ExternalLaunch.ForTarget</c> + <c>--elevated</c> + <c>Process.Start</c>）。
+    /// <paramref name="beforeLaunch"/>：换名/写标记都成功之后、拉起之前调用（生产 = 释放单实例互斥体）。
+    /// <paramref name="move"/>：改名的缝（生产 = <c>File.Move(src, dst, overwrite: false)</c>，自检可注入"第 2 次抛"验证恢复现场）。
+    ///
+    /// 顺序与旧实现一致：旧版缺失 → 删标记 + false；当前版改名失败 → 保留标记 + false；
+    /// 旧版就位失败 → 把坏版本改回原位 + false（标记保留，下次启动还能再试）；
+    /// 成功后就地写回 <c>Attempts += 1</c> / <c>StartAttempted = true</c>（防回环 + 旧版起不来时下次走 GiveUp）。
+    /// </summary>
+    internal static bool TryRollbackAndRestartCore(string currentExe, UpdatePending m, Action<string> launch,
+        Action? beforeLaunch = null, Action<string, string>? move = null)
+    {
+        if (string.IsNullOrEmpty(currentExe)) return false;
+
+        void Move(string src, string dst)
+        {
+            if (move != null) move(src, dst);
+            else File.Move(src, dst, false);
+        }
+
+        string dir = System.IO.Path.GetDirectoryName(currentExe)!;
+        string oldPath = System.IO.Path.Combine(dir, m.OldFileName);
+        if (!File.Exists(oldPath))
+        {
+            CoreLog.Error("更新回滚失败：旧版本文件不存在（" + oldPath + "）");
+            TryDeletePending(currentExe);      // 没得回滚 → 清标记，避免每次启动都再试
+            return false;
+        }
+
+        string bad = System.IO.Path.Combine(dir,
+            System.IO.Path.GetFileNameWithoutExtension(currentExe) + $".bad-{DateTime.Now:HHmmss}.exe");
+        try
+        {
+            Move(currentExe, bad);     // Windows 允许给运行中的 exe 改名（ApplyAndRestart 已证明可行）
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("更新回滚失败：无法给当前版本改名", ex);
+            return false;
+        }
+
+        try
+        {
+            Move(oldPath, currentExe);
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Error("更新回滚失败：旧版本就位失败，正在恢复现场", ex);
+            try { Move(bad, currentExe); } catch (Exception restoreEx) { CoreLog.Error("恢复现场失败", restoreEx); }
+            return false;
+        }
+
+        m.Attempts += 1;
+        m.StartAttempted = true;
+        TryWritePending(currentExe, m);     // 防回环：新版本再起不来时不再回滚第二次
+
+        if (beforeLaunch != null)
+        {
+            try { beforeLaunch(); } catch (Exception ex) { CoreLog.Swallow(ex, "回滚拉起前释放单实例"); }
+        }
+        try { launch(currentExe); }
+        catch (Exception ex)
+        {
+            CoreLog.Error("更新回滚后拉起旧版本失败，请手动启动：" + currentExe, ex);
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// F04：启动成功点 —— Host 已 Start 且主窗已显示后调用。有 pending 标记才做清理：
+    /// 删标记 + <see cref="CleanupLeftovers"/>（现在才允许删 <c>.old-*</c> / <c>.bad-*</c>）。
+    /// 返回 true = 这次真的清掉了一个标记（调用方据此提示"更新未成功，已回滚到 X"）。
+    /// </summary>
+    public static bool ConfirmHealthyStart()
+    {
+        string? cur = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(cur)) return false;
+        bool cleared = ConfirmHealthyStartCore(cur);
+        /* 下载目录里超过 6 小时的残留安装包仍走原入口（程序目录的清理 Core 已做，再清一次幂等）。 */
+        if (cleared) CleanupLeftovers();
+        return cleared;
+    }
+
+    /// <summary>
+    /// F04：<see cref="ConfirmHealthyStart"/> 的核心（QA 第 3 轮：抽出可注入 exe 路径的版本，自检在隔离目录里测真实 IO）。
+    ///
+    /// 三种情形：
+    ///   · 标记文件不存在 → 返回 false，**零副作用**（常态）；
+    ///   · 标记文件存在但读不出（坏 JSON / 读取异常，<see cref="ReadPending"/> 返回 null）→
+    ///     记 Warn、删掉坏标记、清程序目录残留、返回 true。**不能**像旧写法那样直接 return false：
+    ///     那样坏标记永远留在盘上，<see cref="CleanupLeftoversIn"/> 的门控恒真，`.old-*/.bad-*/.new` 永远清不掉。
+    ///     返回 true = "这次真的清掉了一个标记"，而坏标记没有可用的 FromVersion/ToVersion（App 侧
+    ///     <c>rolledBackFrom</c> 为 null）→ 不会误弹"上次更新未成功，已回滚到 X"。
+    ///   · 有效标记 → 删标记 + Info 日志 + 清程序目录残留，返回 true（与原逻辑同义）。
+    /// </summary>
+    internal static bool ConfirmHealthyStartCore(string currentExe)
+    {
+        string marker = PendingMarkerPath(currentExe);
+        if (!File.Exists(marker)) return false;         // 常态：没有标记，什么都不做
+        string dir = System.IO.Path.GetDirectoryName(currentExe)!;
+        if (ReadPending(currentExe) == null)
+        {
+            CoreLog.Warn("更新 pending 标记损坏（无法解析）：按已处理清除，并清理旧版本残留");
+            TryDeletePending(currentExe);
+            CleanupLeftoversIn(dir, currentExe);
+            return true;
+        }
+        TryDeletePending(currentExe);
+        CoreLog.Info("更新健康校验通过：清除更新标记并清理旧版本文件");
+        CleanupLeftoversIn(dir, currentExe);
+        return true;
+    }
+
     /// <summary>启动时清理上次更新留下的 .old-*.exe 与下载残留。</summary>
     public static void CleanupLeftovers()
     {
         string? current = Environment.ProcessPath;
-
-        // 1) 程序目录里上一次替换留下的旧文件
-        try
-        {
-            if (!string.IsNullOrEmpty(current))
-            {
-                string dir = System.IO.Path.GetDirectoryName(current)!;
-                foreach (var f in Directory.GetFiles(dir, "*.old-*.exe"))
-                {
-                    try { File.Delete(f); } catch { /* 可能仍被占用，下次再删 */ }
-                }
-                // 换岗没走完留下的 .new（见 ApplyAndRestart 的暂存逻辑）
-                string stagedNew = current + ".new";
-                try { if (File.Exists(stagedNew)) File.Delete(stagedNew); } catch { }
-            }
-        }
-        catch (Exception ex)
-        {
-            CoreLog.Warn("清理旧版本残留失败：" + ex.Message);
-        }
+        if (!string.IsNullOrEmpty(current))
+            CleanupLeftoversIn(System.IO.Path.GetDirectoryName(current)!, current);
 
         // 2) 下载目录里超过 6 小时的残留安装包
         foreach (var dir in new[] { System.IO.Path.Combine(AppPaths.DataDir, "updates"),
@@ -766,6 +1116,46 @@ public sealed class UpdateService
             {
                 CoreLog.Warn($"清理下载残留失败（{dir}）：{ex.Message}");
             }
+        }
+    }
+
+    /// <summary>
+    /// F04：清程序目录里的换岗残留（自检可在隔离目录里打真实 IO —— 所以路径可注入）。
+    ///
+    /// 有 pending 标记时**不删** <c>*.old-*.exe</c> / <c>*.bad-*.exe</c> / <c>.new</c>：
+    /// 旧 exe 是自动回滚唯一的源，删了就没有退路了。
+    /// </summary>
+    internal static void CleanupLeftoversIn(string dir, string currentExe)
+    {
+        try
+        {
+            /* QA 第 3 轮：门控改成"**有效** pending 标记"才保护旧文件。
+             * 旧写法只看 `File.Exists`：坏 JSON 标记（ReadPending 返回 null，根本没法用来回滚）
+             * 也会把 .old-* / .bad-* / .new 永远护住、清不掉。没有标记时 ReadPending 直接返回 null（不打日志）。 */
+            bool pending = ReadPending(currentExe) != null;
+            if (CanCleanupOldExe(pending))
+            {
+                foreach (var f in Directory.GetFiles(dir, "*.old-*.exe"))
+                {
+                    try { File.Delete(f); } catch { /* 可能仍被占用，下次再删 */ }
+                }
+                /* F04：回滚失败留下的坏版本（TryRollbackAndRestart 的 .bad-*）。同样只在无标记时清。 */
+                foreach (var f in Directory.GetFiles(dir, "*.bad-*.exe"))
+                {
+                    try { File.Delete(f); } catch { /* 可能仍被占用，下次再删 */ }
+                }
+                // 换岗没走完留下的 .new（见 ApplyAndRestart 的暂存逻辑）
+                string stagedNew = currentExe + ".new";
+                try { if (File.Exists(stagedNew)) File.Delete(stagedNew); } catch { }
+            }
+            else
+            {
+                CoreLog.Info("发现更新 pending 标记：暂不清理旧版本文件（回滚还要用）");
+            }
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Warn("清理旧版本残留失败：" + ex.Message);
         }
     }
 

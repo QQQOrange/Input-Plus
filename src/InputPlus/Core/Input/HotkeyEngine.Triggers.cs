@@ -47,17 +47,29 @@ public sealed partial class HotkeyEngine
     /// 只看那两项会导致"改了触发键不生效"。指纹里带上每个键名和启用状态。
     /// </summary>
     private List<TriggerMatch>? _triggerMatchCache;
-    private string _triggerVkCacheStamp = "";
 
-    private static string TriggerStamp(List<TriggerKey> list)
+    /// <summary>触发键列表的比对快照：只看 (Enabled, Key 引用)。Key 是不可变 string ⇒ 引用相同内容必相同；引用变了就是换了配置，必须重建。</summary>
+    private readonly record struct TriggerSnap(bool Enabled, string? Key);
+    private TriggerSnap[] _triggerSnap = Array.Empty<TriggerSnap>();
+
+    /// <summary>F09 接线探针：IsTrigger 被求值的次数（自检用来钉"一次按键事件只算一次"）。</summary>
+    private int _triggerEvals;
+    internal int TriggerEvalCountForTest => Volatile.Read(ref _triggerEvals);
+    internal bool IsTriggerForTest(AppSettings s, int vk) => IsTrigger(s, vk);
+    /// <summary>返回缓存 List 的引用（TriggerMatch 是私有类型，这里用 object 暴露给自检做同一性判断）。</summary>
+    internal object TriggerMatchListForTest(AppSettings s) => TriggerMatchList(s);
+
+    /// <summary>F09：不分配地判断"配置是否没变"。逐项比，拼串与 LINQ 都去掉。</summary>
+    private bool TriggerSnapMatches(List<TriggerKey> list)
     {
-        // 参数很少（通常 1~3 个），拼串开销远小于每次按键都查字典
-        var sb = new System.Text.StringBuilder(32);
-        foreach (var t in list)
+        var snap = _triggerSnap;
+        if (snap.Length != list.Count) return false;
+        for (int i = 0; i < snap.Length; i++)
         {
-            sb.Append(t.Enabled ? '1' : '0').Append(t.Key).Append('|');
+            var t = list[i];
+            if (snap[i].Enabled != t.Enabled || !ReferenceEquals(snap[i].Key, t.Key)) return false;
         }
-        return sb.ToString();
+        return true;
     }
 
     /// <summary>
@@ -83,19 +95,21 @@ public sealed partial class HotkeyEngine
     private List<TriggerMatch> TriggerMatchList(AppSettings s)
     {
         var list = s.Triggers;
-        string stamp = TriggerStamp(list);
-        if (_triggerMatchCache != null && _triggerVkCacheStamp == stamp)
+        if (_triggerMatchCache != null && TriggerSnapMatches(list))
             return _triggerMatchCache;
 
-        var matches = new List<TriggerMatch>();
-        foreach (var t in list)
+        /* 重建（配置变了）才分配：数组 + List。之后每次按键只是逐项比较 + for 循环。 */
+        var snap = new TriggerSnap[list.Count];
+        var matches = new List<TriggerMatch>(list.Count);
+        for (int i = 0; i < list.Count; i++)
         {
+            var t = list[i];
+            snap[i] = new TriggerSnap(t.Enabled, t.Key);
             if (!t.Enabled) continue;
             if (ParseTrigger(t.Key) is { } m) matches.Add(m);
         }
-
         _triggerMatchCache = matches;
-        _triggerVkCacheStamp = stamp;
+        _triggerSnap = snap;
         return matches;
     }
 
@@ -284,7 +298,11 @@ public sealed partial class HotkeyEngine
 
     private bool IsTrigger(AppSettings s, int vk)
     {
-        return TriggerMatchList(s).Any(m => m.Matches(vk));
+        _triggerEvals++;                       // F09 接线探针（只钩子线程/自检单线程写，不 Interlocked）
+        var matches = TriggerMatchList(s);
+        for (int i = 0; i < matches.Count; i++)
+            if (matches[i].Matches(vk)) return true;
+        return false;
     }
 
     /// <summary>找出这个 VK 对应的触发键配置（组合键也认）。</summary>

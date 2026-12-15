@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows.Media;
 using InputPlus.Core;
 using InputPlus.Core.Actions;
@@ -2310,5 +2311,573 @@ public static partial class SelfTest
         var labelFallback = GestureLabelStyles.Current!;
         CheckEqual("手势名称外观：摘掉宿主后回到出厂值", labelFallback.ColorNormal, Core.Gestures.Wg2Color.LabelColorNormal);
         Check("提示条外观：摘掉宿主后仍然有出厂值", ToastStyles.Current != null);
+    }
+
+    /// <summary>
+    /// F01：启动只加载一次设置 + SnapshotFile 当日短路 + 明文副本清理门控 + needsEncrypt 用入口原文。
+    ///
+    /// 原来 OnStartup 里 `SettingsStore.Load()` 调了两遍（提权判定一遍、正式加载一遍），
+    /// 每遍都整文件复读 480KB、枚举并排序 30 个快照文件、迁移/加密判定又复读两遍文件。
+    /// 这里把"只加载一次"的启动单元（走真实 App.ResolveStartupSettings）和几条纯判据钉死，
+    /// 防止以后有人改回去。
+    /// </summary>
+    private static void TestStartupLoadsOnce()
+    {
+        // ---------- ResolveStartupSettings：走真实入口的启动单元 ----------
+        {
+            int calls = 0;
+            var (s, re) = App.ResolveStartupSettings(
+                () => { calls++; return DefaultSettings.Create(); }, _ => false);
+            CheckEqual("启动设置解析：Load 只调一次", calls, 1);
+            Check("启动设置解析：拿到设置且未提权重启", s != null && !re);
+        }
+        {
+            int calls = 0;
+            var (s2, re2) = App.ResolveStartupSettings(
+                () => { calls++; return DefaultSettings.Create(); }, _ => true);
+            CheckEqual("启动设置解析：提权分支复用同一次 Load 的结果", calls, 1);
+            Check("启动设置解析：提权分支返回 Relaunched=true", re2 && s2 != null);
+        }
+        {
+            int n = 0;
+            var (s3, re3) = App.ResolveStartupSettings(
+                () => { n++; if (n == 1) throw new InvalidOperationException("x"); return DefaultSettings.Create(); },
+                _ => false);
+            CheckEqual("启动设置解析：Load 抛异常时回退再 Load 一次（仍不中断启动）", n, 2);
+            Check("启动设置解析：回退后拿到设置且未重启", s3 != null && !re3);
+        }
+        {
+            int calls = 0;
+            var (s4, re4) = App.ResolveStartupSettings(
+                () => { calls++; return DefaultSettings.Create(); },
+                _ => throw new InvalidOperationException("x"));
+            CheckEqual("启动设置解析：提权判定抛异常时只 Load 一次", calls, 1);
+            Check("启动设置解析：提权判定抛异常按普通权限继续", !re4 && s4 != null);
+        }
+
+        // ---------- Load 调用计数探针：只计数、不改变 Load 行为 ----------
+        SettingsStore.ResetLoadCallCountForTest();
+        var l1 = SettingsStore.Load();
+        var l2 = SettingsStore.Load();
+        CheckEqual("Load 计数探针：Reset 后逐次递增", SettingsStore.LoadCallCountForTest, 2);
+        Check("Load 计数探针：只是计数器，连续 Load 两次不被禁止", l1 != null && l2 != null);
+
+        // 真实接线：启动解析走真实 SettingsStore.Load，只让它被调一次
+        SettingsStore.ResetLoadCallCountForTest();
+        var (s5, re5) = App.ResolveStartupSettings(SettingsStore.Load, _ => false);
+        Check("启动设置解析：真实 SettingsStore.Load 接线只加载一次",
+            SettingsStore.LoadCallCountForTest == 1, SettingsStore.LoadCallCountForTest.ToString());
+        Check("启动设置解析：真实接线拿到设置且未重启", s5 != null && !re5);
+
+        // ---------- SnapshotFile：当天已有快照 → 整体短路（不复制、不枚举、不改文件时间） ----------
+        string snapDir = SnippetRecovery.SnapshotDir;
+        string snapFile = Path.Combine(snapDir, "settings-" + DateTime.Now.ToString("yyyyMMdd") + ".json");
+        string settingsFile = AppPaths.SettingsFile;
+        bool hadSettings = File.Exists(settingsFile);
+        try
+        {
+            Directory.CreateDirectory(AppPaths.DataDir);
+            if (AppPaths.DataDirIsSelfTest && File.Exists(snapFile))
+                File.Delete(snapFile);   // 隔离目录里可以重来：先测"没有会创建"
+            if (!File.Exists(settingsFile))
+                File.WriteAllText(settingsFile, "{\"Global\":{}}");
+
+            if (!File.Exists(snapFile))
+            {
+                SnippetRecovery.SnapshotFile();
+                Check("设置快照：没有当天快照时会创建", File.Exists(snapFile));
+            }
+            DateTime t1 = File.GetLastWriteTimeUtc(snapFile);
+            byte[] b1 = File.ReadAllBytes(snapFile);
+            Thread.Sleep(30);
+            SnippetRecovery.SnapshotFile();
+            Check("设置快照：当天已有快照时不改文件时间", File.GetLastWriteTimeUtc(snapFile) == t1);
+            Check("设置快照：当天已有快照时不重写内容",
+                File.ReadAllBytes(snapFile).AsSpan().SequenceEqual(b1));
+        }
+        catch (Exception ex)
+        {
+            Check("设置快照：当日短路", false, ex.GetType().Name + ": " + ex.Message);
+        }
+        finally
+        {
+            try
+            {
+                if (!hadSettings && File.Exists(settingsFile)) File.Delete(settingsFile);
+            }
+            catch { /* 自检目录，清理失败不影响结论 */ }
+        }
+
+        // ---------- 明文副本清理门控（每进程最多扫一次；迁移/加密那次必扫） ----------
+        Check("明文清理门控：每进程第一次会扫",
+            SettingsStore.ShouldPurgePlaintextCopies(true, true, false, false, false));
+        Check("明文清理门控：扫过之后常态不再扫",
+            !SettingsStore.ShouldPurgePlaintextCopies(true, true, false, false, true));
+        Check("明文清理门控：迁移/需要加密那次必扫（即使已扫过）",
+            SettingsStore.ShouldPurgePlaintextCopies(true, true, true, false, true)
+            && SettingsStore.ShouldPurgePlaintextCopies(true, true, false, true, true));
+        Check("明文清理门控：vault 未启用/未解锁一律不碰",
+            !SettingsStore.ShouldPurgePlaintextCopies(false, true, true, true, false)
+            && !SettingsStore.ShouldPurgePlaintextCopies(true, false, true, true, false));
+
+        // ---------- needsEncrypt 用入口原文判定的枚举表（与旧口径一致） ----------
+        Check("原文判定：CLP2 密文不再加密",
+            !SettingsStore.NeedsEncrypt("CLP2:abcdef", vaultEnabled: true, vaultUnlocked: true));
+        Check("原文判定：vault 信封（启用且已解锁）不再加密",
+            !SettingsStore.NeedsEncrypt("{\"clpVault\":1,\"nonce\":\"x\"}", vaultEnabled: true, vaultUnlocked: true));
+        Check("原文判定：明文 JSON 需要加密",
+            SettingsStore.NeedsEncrypt("{\"Global\":{}}", vaultEnabled: true, vaultUnlocked: true));
+        Check("原文判定：vault 未解锁时明文仍判为需要加密（与旧口径一致）",
+            SettingsStore.NeedsEncrypt("{\"Global\":{}}", vaultEnabled: true, vaultUnlocked: false));
+        Check("原文判定：vault 信封但未解锁时按旧口径仍算需要加密",
+            SettingsStore.NeedsEncrypt("{\"clpVault\":1,\"nonce\":\"x\"}", vaultEnabled: true, vaultUnlocked: false));
+    }
+
+    /// <summary>
+    /// F04：更新健康校验 —— pending 标记 / 决策表 / 自动回滚 / 摘要硬要求。
+    ///
+    /// ## 缺陷现场
+    ///
+    /// `ApplyAndRestart` 换岗之后就什么都不记得了：新 exe 起不来（启动早期崩、缺 DLL、
+    /// 被杀软拦下）时，用户手上是**一个打不开的程序**，旧版本还躺在旁边叫
+    /// `InputPlus.old-HHmmss.exe`，却没有任何东西会把它拿回来。
+    /// 另外摘要为空时自动更新照走（"release 没给 digest 就不校验"），等于一条假安全路径。
+    ///
+    /// ## 这一组断言守什么
+    ///
+    ///   ① 决策表逐格：什么时候自动回滚、什么时候认输（防回环）、什么时候只删标记；
+    ///   ② 标记读写/坏 JSON/删除（隔离目录，不碰真实 exe）；
+    ///   ③ **真实 IO 接线**：`CleanupLeftoversIn` 有标记时一个旧 exe 都不删（回滚的源）；
+    ///   ④ `ApplyAndRestartCore` 走完整条换名/回滚流程（把 current 与 start 注入成参数，
+    ///      **绝不**用 `Environment.ProcessPath`、**绝不**真拉进程）：
+    ///      空摘要拒绝 → 摘要不匹配拒绝 → 成功换岗写标记 → 拉起失败倒回现场。
+    /// </summary>
+    private static void TestUpdatePendingRollback()
+    {
+        // ---------- ① 决策表（QA 第 2 轮：加 StartAttempted 区分"首次启动 vs 崩溃后重启"） ----------
+        Check("更新决策：无标记 → None",
+            UpdateService.DecidePending(false, "1.9.47", "1.9.48", 0, false) == UpdateService.UpdatePendingAction.None);
+        Check("更新决策：换岗后的新版本首次启动 → 放行（FirstLaunch，不是回滚）",
+            UpdateService.DecidePending(true, "1.9.48", "1.9.48", 0, false) == UpdateService.UpdatePendingAction.FirstLaunch);
+        Check("更新决策：首次启动后崩溃重启（StartAttempted=true）→ 回滚",
+            UpdateService.DecidePending(true, "1.9.48", "1.9.48", 0, true) == UpdateService.UpdatePendingAction.Rollback);
+        Check("更新决策：已回滚过一次仍起不来 → 认输（防回环）",
+            UpdateService.DecidePending(true, "1.9.48", "1.9.48", 1, false) == UpdateService.UpdatePendingAction.GiveUp
+            && UpdateService.DecidePending(true, "1.9.48", "1.9.48", 1, true) == UpdateService.UpdatePendingAction.GiveUp);
+        Check("更新决策：当前是旧版本（已回滚到的）→ 确认（删标记）",
+            UpdateService.DecidePending(true, "1.9.47", "1.9.48", 1, false) == UpdateService.UpdatePendingAction.Confirm
+            && UpdateService.DecidePending(true, "1.9.47", "1.9.48", 0, true) == UpdateService.UpdatePendingAction.Confirm);
+        Check("更新决策：用户手装了更高版本 → 确认（不动文件）",
+            UpdateService.DecidePending(true, "1.9.49", "1.9.48", 0, false) == UpdateService.UpdatePendingAction.Confirm);
+        Check("更新决策：版本号比较大小写不敏感（首次放行与崩溃后回滚都认）",
+            UpdateService.DecidePending(true, "v1.9.48", "V1.9.48", 0, false) == UpdateService.UpdatePendingAction.FirstLaunch
+            && UpdateService.DecidePending(true, "v1.9.48", "V1.9.48", 0, true) == UpdateService.UpdatePendingAction.Rollback);
+
+        // ---------- ② 清理门控（纯判据） ----------
+        Check("更新清理：有 pending 标记时不许删旧 exe（回滚唯一的源）", !UpdateService.CanCleanupOldExe(true));
+        Check("更新清理：没有标记才允许清理", UpdateService.CanCleanupOldExe(false));
+
+        // ---------- ③ 摘要策略 ----------
+        Check("摘要策略：64 位十六进制接受", UpdateService.DigestAllowsAutoApply(new string('a', 64)));
+        Check("摘要策略：空 / 短 / 非十六进制一律拒绝",
+            !UpdateService.DigestAllowsAutoApply("") && !UpdateService.DigestAllowsAutoApply(null)
+            && !UpdateService.DigestAllowsAutoApply("abc")
+            && !UpdateService.DigestAllowsAutoApply(new string('z', 64)));
+        Check("摘要策略：GitHub 的 sha256: 前缀归一化后接受",
+            UpdateService.DigestAllowsAutoApply("sha256:" + new string('A', 64)));
+        Check("摘要策略：63 位 / 65 位都不算完整摘要",
+            !UpdateService.DigestAllowsAutoApply(new string('a', 63))
+            && !UpdateService.DigestAllowsAutoApply(new string('a', 65)));
+
+        string dir = Path.Combine(Path.GetTempPath(), "inputplus-upd-" + Environment.ProcessId);
+        try
+        {
+            Directory.CreateDirectory(dir);
+        }
+        catch (Exception ex)
+        {
+            Check("更新健康校验：能建临时目录", false, ex.Message);
+            return;
+        }
+
+        try
+        {
+            // ---------- ④ 标记读写（隔离目录） ----------
+            string fake = Path.Combine(dir, "Fake.exe");
+            CheckEqual("pending 标记：路径就在程序旁边（<exe>.update-pending）",
+                UpdateService.PendingMarkerPath(fake), fake + ".update-pending");
+            Check("pending 标记：没写过时读回 null", UpdateService.ReadPending(fake) == null);
+
+            var mark = new UpdateService.UpdatePending
+            {
+                OldFileName = "Fake.old-120000.exe",
+                FromVersion = "1.9.47",
+                ToVersion = "1.9.48",
+                AtUnixSeconds = 1_700_000_000,
+                Attempts = 0,
+            };
+            Check("pending 标记：能写入", UpdateService.TryWritePending(fake, mark));
+            UpdateService.UpdatePending? back = UpdateService.ReadPending(fake);
+            Check("pending 标记：写→读回字段全等",
+                back != null && back.OldFileName == mark.OldFileName && back.FromVersion == mark.FromVersion
+                && back.ToVersion == mark.ToVersion && back.AtUnixSeconds == mark.AtUnixSeconds
+                && back.Attempts == mark.Attempts && back.StartAttempted == mark.StartAttempted);
+
+            File.WriteAllText(UpdateService.PendingMarkerPath(fake), "{ 这不是 JSON");
+            Check("pending 标记：坏 JSON 按无标记处理（不抛、不拦启动）", UpdateService.ReadPending(fake) == null);
+
+            /* QA 第 2 轮：本轮之前写下的旧标记没有 StartAttempted 字段 —— 必须能反序列化，且按 false 读回
+             * （= 与"刚换岗"同义 → 首次启动照样放行，不会因为升级前留下的标记被误回滚）。 */
+            File.WriteAllText(UpdateService.PendingMarkerPath(fake),
+                "{\"OldFileName\":\"Fake.old-120000.exe\",\"FromVersion\":\"1.9.47\","
+                + "\"ToVersion\":\"1.9.48\",\"AtUnixSeconds\":1,\"Attempts\":0}");
+            UpdateService.UpdatePending? legacy = UpdateService.ReadPending(fake);
+            Check("pending 标记：旧版 JSON（缺 StartAttempted 字段）按 false 读回",
+                legacy != null && !legacy.StartAttempted && legacy.Attempts == 0
+                && legacy.OldFileName == "Fake.old-120000.exe");
+
+            UpdateService.TryWritePending(fake, mark);
+            UpdateService.TryDeletePending(fake);
+            Check("pending 标记：删掉之后读回 null", UpdateService.ReadPending(fake) == null);
+
+            // ---------- ④' 真实启动流程：换岗 → 首次放行 → 崩溃重启回滚 → 回滚后确认 / 认输 ----------
+            {
+                string flowExe = Path.Combine(dir, "Flow.exe");
+                File.WriteAllText(flowExe, "flow");
+                string flowMk = UpdateService.PendingMarkerPath(flowExe);
+                string curVer = UpdateService.CurrentVersion;   // 模拟"刚换岗到当前版本"
+                var fm = new UpdateService.UpdatePending
+                {
+                    OldFileName = "Flow.old-000000.exe",
+                    FromVersion = "1.9.46",
+                    ToVersion = curVer,
+                    AtUnixSeconds = 1,
+                    Attempts = 0,
+                    StartAttempted = false,
+                };
+                UpdateService.TryWritePending(flowExe, fm);
+
+                var (launch1, _) = UpdateService.CheckPendingAtStartupCore(flowExe, curVer);
+                Check("更新启动流程：换岗后第一次启动 → 放行（FirstLaunch），标记不删",
+                    launch1 == UpdateService.UpdatePendingAction.FirstLaunch && File.Exists(flowMk));
+                UpdateService.UpdatePending? after1 = UpdateService.ReadPending(flowExe);
+                Check("更新启动流程：首次启动把 StartAttempted 写回标记（Attempts 仍为 0）",
+                    after1 != null && after1.StartAttempted && after1.Attempts == 0);
+
+                /* 同一版再启动一次 = 上一次没到成功点就退出（崩溃 / 被杀）→ 必须回滚。 */
+                var (launch2, _) = UpdateService.CheckPendingAtStartupCore(flowExe, curVer);
+                Check("更新启动流程：首次启动没到成功点，第二次以同一版启动 → 回滚（Rollback）",
+                    launch2 == UpdateService.UpdatePendingAction.Rollback);
+                UpdateService.UpdatePending? after2 = UpdateService.ReadPending(flowExe);
+                Check("更新启动流程：判回滚时不动标记（Attempts 仍是 0，交给回滚去 +1）",
+                    after2 != null && after2.Attempts == 0 && after2.StartAttempted);
+
+                /* 模拟 TryRollbackAndRestart 的写回：回滚后 Attempts=1 + StartAttempted=true，
+                 * 且此刻 current 已经是旧版（!= ToVersion）→ 下一次启动必是 Confirm。 */
+                fm.Attempts += 1;
+                fm.StartAttempted = true;
+                UpdateService.TryWritePending(flowExe, fm);
+                /* 注意：这里比较的是"旧版版本号"与 ToVersion 不同 —— 当前仓库版本恰好仍是 1.9.47，
+                 * 所以旧版用 "1.9.46"（不能用 "1.9.47"，那会等于 ToVersion 走 GiveUp 档）。 */
+                var (launch3, _) = UpdateService.CheckPendingAtStartupCore(flowExe, "1.9.46");
+                Check("更新启动流程：回滚到旧版后再启动（current=旧版 != ToVersion）→ 确认（成功点删标记）",
+                    launch3 == UpdateService.UpdatePendingAction.Confirm);
+
+                /* 防回环：回滚标记（Attempts=1）还在、却又是以目标版启动（杀软把旧版删了 / 手又换回新版）。 */
+                fm.ToVersion = curVer;
+                fm.Attempts = 1;
+                fm.StartAttempted = true;
+                UpdateService.TryWritePending(flowExe, fm);
+                var (launch4, _) = UpdateService.CheckPendingAtStartupCore(flowExe, curVer);
+                Check("更新启动流程：已回滚过一次仍以目标版启动 → 认输（GiveUp，不再回滚第二次）",
+                    launch4 == UpdateService.UpdatePendingAction.GiveUp);
+                Check("更新启动流程：认输路径不改写标记（Attempts 还是 1，StartAttempted 还是 true）",
+                    UpdateService.ReadPending(flowExe) is { Attempts: 1, StartAttempted: true });
+                UpdateService.TryDeletePending(flowExe);
+            }
+
+            // ---------- ⑤ 清理门控的真实 IO 接线 ----------
+            string cleanDir = Path.Combine(dir, "cleanup");
+            Directory.CreateDirectory(cleanDir);
+            string cleanExe = Path.Combine(cleanDir, "Fake.exe");
+            string oldFile = Path.Combine(cleanDir, "Fake.old-010101.exe");
+            string badFile = Path.Combine(cleanDir, "Fake.bad-020202.exe");
+            File.WriteAllText(cleanExe, "current");
+            File.WriteAllText(oldFile, "old");
+            File.WriteAllText(badFile, "bad");
+            File.WriteAllText(cleanExe + ".new", "new");
+
+            UpdateService.TryWritePending(cleanExe, mark);
+            UpdateService.CleanupLeftoversIn(cleanDir, cleanExe);
+            Check("清理门控真实接线：有 pending 时不删 .old-* / .bad-* / .new",
+                File.Exists(oldFile) && File.Exists(badFile) && File.Exists(cleanExe + ".new"));
+
+            UpdateService.TryDeletePending(cleanExe);
+            UpdateService.CleanupLeftoversIn(cleanDir, cleanExe);
+            Check("清理门控真实接线：没有 pending 时清掉 .old-* / .bad-* / .new（当前 exe 留着）",
+                !File.Exists(oldFile) && !File.Exists(badFile) && !File.Exists(cleanExe + ".new")
+                && File.Exists(cleanExe));
+
+            // ---------- ⑥ ApplyAndRestartCore：真实换名 / 回滚流程（隔离目录） ----------
+            string dl = Path.Combine(dir, "InputPlus-new.exe");
+            File.WriteAllText(dl, "NEW-VERSION-BYTES");
+            string goodSha = Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(dl)));
+
+            string applyDir = Path.Combine(dir, "apply");
+            Directory.CreateDirectory(applyDir);
+            string cur = Path.Combine(applyDir, "InputPlus.exe");
+            File.WriteAllText(cur, "OLD-VERSION-BYTES");
+
+            // 空摘要：直接拒绝，一个字节都不动
+            Check("ApplyAndRestartCore：空摘要拒绝自动替换",
+                !UpdateService.ApplyAndRestartCore(cur, dl, "", "1.9.48", _ => { }));
+            Check("ApplyAndRestartCore：空摘要被拒后现场原样（exe 没改名、无 .new、无标记）",
+                File.ReadAllText(cur) == "OLD-VERSION-BYTES"
+                && Directory.GetFiles(applyDir, "*.old-*.exe").Length == 0
+                && !File.Exists(cur + ".new") && !File.Exists(cur + ".update-pending"));
+
+            // 摘要不匹配：二次校验失败 → 不换岗
+            Check("ApplyAndRestartCore：摘要不匹配拒绝自动替换",
+                !UpdateService.ApplyAndRestartCore(cur, dl, new string('0', 64), "1.9.48", _ => { }));
+            Check("ApplyAndRestartCore：摘要不匹配时不换岗、不留残留",
+                File.ReadAllText(cur) == "OLD-VERSION-BYTES"
+                && Directory.GetFiles(applyDir, "*.old-*.exe").Length == 0
+                && !File.Exists(cur + ".new") && !File.Exists(cur + ".update-pending"));
+
+            // 摘要正确：换岗成功 + 写 pending 标记
+            bool started = false;
+            bool applied = UpdateService.ApplyAndRestartCore(cur, dl, goodSha, "1.9.48", _ => { started = true; });
+            Check("ApplyAndRestartCore：摘要正确 → 换岗成功并拉起新版本", applied && started);
+            Check("ApplyAndRestartCore：新版本已就位", File.ReadAllText(cur) == "NEW-VERSION-BYTES");
+            UpdateService.UpdatePending? pending = UpdateService.ReadPending(cur);
+            Check("ApplyAndRestartCore：换岗后写下 pending 标记（目标版本 / 尝试次数 / 旧文件名）",
+                pending != null && pending.ToVersion == "1.9.48" && pending.Attempts == 0
+                && pending.FromVersion == UpdateService.CurrentVersion
+                && pending.OldFileName.StartsWith("InputPlus.old-", StringComparison.OrdinalIgnoreCase),
+                pending == null ? "没有标记" : pending.OldFileName + " / " + pending.ToVersion);
+            Check("ApplyAndRestartCore：换岗后的标记 StartAttempted=false（新版本第一次启动必须放行）",
+                pending != null && !pending.StartAttempted);
+            Check("ApplyAndRestartCore：旧版本改名留着（回滚的源，不能删）",
+                Directory.GetFiles(applyDir, "*.old-*.exe").Length == 1);
+            Check("更新决策接线：换岗后的标记 + 当前就是那一版 → 首次启动放行（FirstLaunch，不是回滚）",
+                pending != null
+                && UpdateService.DecidePending(true, pending.ToVersion, pending.ToVersion, pending.Attempts,
+                       pending.StartAttempted) == UpdateService.UpdatePendingAction.FirstLaunch);
+
+            /* 真实换岗产物（cur 旁边的标记）走完整条启动决策：
+             * 第一次 FirstLaunch（并写回 StartAttempted）→ 第二次 Rollback（= 崩溃重启）。 */
+            string targetVer = pending?.ToVersion ?? "1.9.48";
+            var (firstAct, firstMark) = UpdateService.CheckPendingAtStartupCore(cur, targetVer);
+            Check("ApplyAndRestartCore 联动：换岗后第一次启动放行（FirstLaunch）",
+                firstAct == UpdateService.UpdatePendingAction.FirstLaunch && firstMark != null);
+            UpdateService.UpdatePending? afterFirst = UpdateService.ReadPending(cur);
+            Check("ApplyAndRestartCore 联动：首次启动把 StartAttempted 写回真实标记",
+                afterFirst is { StartAttempted: true, Attempts: 0 });
+            var (secondAct, _) = UpdateService.CheckPendingAtStartupCore(cur, targetVer);
+            Check("ApplyAndRestartCore 联动：首次启动没到成功点 → 第二次启动判回滚（Rollback）",
+                secondAct == UpdateService.UpdatePendingAction.Rollback);
+
+            // 拉起新版本抛异常：把现场倒回去 + 删标记
+            string applyDir2 = Path.Combine(dir, "apply2");
+            Directory.CreateDirectory(applyDir2);
+            string cur2 = Path.Combine(applyDir2, "InputPlus.exe");
+            File.WriteAllText(cur2, "OLD-VERSION-BYTES-2");
+            bool applied2 = UpdateService.ApplyAndRestartCore(cur2, dl, goodSha, "1.9.48",
+                _ => throw new IOException("selftest"));
+            Check("ApplyAndRestartCore：拉起新版本失败 → 返回 false", !applied2);
+            Check("ApplyAndRestartCore：拉起失败已回滚到原程序（内容还是旧的）",
+                File.Exists(cur2) && File.ReadAllText(cur2) == "OLD-VERSION-BYTES-2");
+            Check("ApplyAndRestartCore：拉起失败后 pending 标记被清掉", !File.Exists(cur2 + ".update-pending"));
+            Check("ApplyAndRestartCore：拉起失败后不留 .new / .old 残留",
+                !File.Exists(cur2 + ".new") && Directory.GetFiles(applyDir2, "*.old-*.exe").Length == 0);
+
+            // ---------- ⑦ TryRollbackAndRestartCore：真实换名 / 真实标记写回 / 失败现场（隔离目录） ----------
+            {
+                /* 成功回滚：缺了 `m.Attempts += 1`、`m.StartAttempted = true` 或 `TryWritePending(...)`
+                 * 任何一处，下面这组断言都会变红（QA MUT3 的闭环）。 */
+                string rollDir = Path.Combine(dir, "rollback");
+                Directory.CreateDirectory(rollDir);
+                string rollExe = Path.Combine(rollDir, "InputPlus.exe");
+                string oldFileName = "InputPlus.old-120000.exe";
+                string oldFull = Path.Combine(rollDir, oldFileName);
+                File.WriteAllText(rollExe, "NEW-BAD-VERSION");
+                File.WriteAllText(oldFull, "OLD-GOOD-VERSION");
+                var rm = new UpdateService.UpdatePending
+                {
+                    OldFileName = oldFileName,
+                    FromVersion = "1.9.46",
+                    ToVersion = UpdateService.CurrentVersion,
+                    AtUnixSeconds = 1,
+                    Attempts = 0,
+                    StartAttempted = true,
+                };
+                UpdateService.TryWritePending(rollExe, rm);
+
+                string? launchedPath = null;
+                bool rolled = UpdateService.TryRollbackAndRestartCore(rollExe, rm, p => launchedPath = p);
+                Check("回滚核心：成功回滚返回 true，launch 拿到 current 路径（拉起的是旧版位置）",
+                    rolled && launchedPath == rollExe);
+                Check("回滚核心：旧版内容已就位到 current",
+                    File.Exists(rollExe) && File.ReadAllText(rollExe) == "OLD-GOOD-VERSION");
+                string[] badFiles = Directory.GetFiles(rollDir, "*.bad-*.exe");
+                Check("回滚核心：坏版本改名成 .bad-*.exe 留着（内容是刚换上的那版）",
+                    badFiles.Length == 1 && File.ReadAllText(badFiles[0]) == "NEW-BAD-VERSION");
+                UpdateService.UpdatePending? afterRoll = UpdateService.ReadPending(rollExe);
+                Check("回滚核心：真实写回标记 Attempts == 1 && StartAttempted == true",
+                    afterRoll != null && afterRoll.Attempts == 1 && afterRoll.StartAttempted,
+                    afterRoll == null ? "标记没了"
+                        : $"Attempts={afterRoll.Attempts} StartAttempted={afterRoll.StartAttempted}");
+                Check("回滚核心：写回的标记保留原字段（旧文件名 / 目标版本）",
+                    afterRoll != null && afterRoll.OldFileName == oldFileName
+                    && afterRoll.ToVersion == rm.ToVersion && afterRoll.FromVersion == rm.FromVersion);
+                var (actAfterRoll, _) = UpdateService.CheckPendingAtStartupCore(rollExe, "1.9.46");
+                Check("回滚核心联动：回滚后的旧版（!= ToVersion）再启动 → 确认（到成功点删标记）",
+                    actAfterRoll == UpdateService.UpdatePendingAction.Confirm);
+
+                // 旧版文件缺失：返回 false、删标记、current 一个字节都不动
+                string missDir = Path.Combine(dir, "rollback-missing");
+                Directory.CreateDirectory(missDir);
+                string missExe = Path.Combine(missDir, "InputPlus.exe");
+                File.WriteAllText(missExe, "CURRENT-STAYS");
+                var mm = new UpdateService.UpdatePending
+                {
+                    OldFileName = "InputPlus.old-999999.exe",
+                    FromVersion = "1.9.46",
+                    ToVersion = "1.9.47",
+                    AtUnixSeconds = 1,
+                    Attempts = 0,
+                    StartAttempted = true,
+                };
+                UpdateService.TryWritePending(missExe, mm);
+                bool missLaunched = false;
+                bool missOk = UpdateService.TryRollbackAndRestartCore(missExe, mm, _ => missLaunched = true);
+                Check("回滚核心：旧版文件缺失 → 返回 false 且不拉起", !missOk && !missLaunched);
+                Check("回滚核心：旧版缺失时标记被删（避免每次启动都再试）",
+                    !File.Exists(UpdateService.PendingMarkerPath(missExe)));
+                Check("回滚核心：旧版缺失时 current 原样未动（没改名、没 .bad）",
+                    File.Exists(missExe) && File.ReadAllText(missExe) == "CURRENT-STAYS"
+                    && Directory.GetFiles(missDir, "*.bad-*.exe").Length == 0);
+
+                // launch 抛异常：返回 false；此时文件已换完、标记已写回（记录此语义：只差起进程）
+                string thrDir = Path.Combine(dir, "rollback-throw");
+                Directory.CreateDirectory(thrDir);
+                string thrExe = Path.Combine(thrDir, "InputPlus.exe");
+                string thrOldName = "InputPlus.old-111111.exe";
+                File.WriteAllText(thrExe, "NEW-BAD-THROW");
+                File.WriteAllText(Path.Combine(thrDir, thrOldName), "OLD-GOOD-THROW");
+                var tm = new UpdateService.UpdatePending
+                {
+                    OldFileName = thrOldName,
+                    FromVersion = "1.9.46",
+                    ToVersion = "1.9.47",
+                    AtUnixSeconds = 1,
+                    Attempts = 0,
+                    StartAttempted = true,
+                };
+                UpdateService.TryWritePending(thrExe, tm);
+                bool thrOk = UpdateService.TryRollbackAndRestartCore(thrExe,
+                    tm, _ => throw new IOException("selftest"));
+                Check("回滚核心：拉起旧版抛异常 → 返回 false", !thrOk);
+                Check("回滚核心：拉起失败时旧版已就位（不回退文件：换名已成功，只差起进程）",
+                    File.Exists(thrExe) && File.ReadAllText(thrExe) == "OLD-GOOD-THROW");
+                UpdateService.UpdatePending? afterThr = UpdateService.ReadPending(thrExe);
+                Check("回滚核心：拉起失败时标记已是 Attempts=1 / StartAttempted=true（防再次回滚）",
+                    afterThr is { Attempts: 1, StartAttempted: true });
+
+                // 旧版就位那一步（第 2 次 move）失败：恢复现场（bad → current）+ 标记保留
+                string mvDir = Path.Combine(dir, "rollback-movefail");
+                Directory.CreateDirectory(mvDir);
+                string mvExe = Path.Combine(mvDir, "InputPlus.exe");
+                string mvOldName = "InputPlus.old-222222.exe";
+                File.WriteAllText(mvExe, "NEW-BAD-MOVE");
+                File.WriteAllText(Path.Combine(mvDir, mvOldName), "OLD-GOOD-MOVE");
+                var mv = new UpdateService.UpdatePending
+                {
+                    OldFileName = mvOldName,
+                    FromVersion = "1.9.46",
+                    ToVersion = "1.9.47",
+                    AtUnixSeconds = 1,
+                    Attempts = 0,
+                    StartAttempted = true,
+                };
+                UpdateService.TryWritePending(mvExe, mv);
+                int moveCalls = 0;
+                bool mvLaunched = false;
+                bool mvOk = UpdateService.TryRollbackAndRestartCore(mvExe, mv, _ => mvLaunched = true,
+                    move: (src, dst) =>
+                    {
+                        moveCalls++;
+                        if (moveCalls == 2) throw new IOException("selftest: 旧版就位失败");
+                        File.Move(src, dst, false);
+                    });
+                Check("回滚核心：旧版就位失败（第 2 次 move 抛）→ 返回 false 且不拉起",
+                    !mvOk && !mvLaunched && moveCalls == 3);
+                Check("回滚核心：旧版就位失败时已恢复现场（current 恢复成新版本内容）",
+                    File.Exists(mvExe) && File.ReadAllText(mvExe) == "NEW-BAD-MOVE");
+                Check("回滚核心：现场恢复后标记保留（下次启动还能再试回滚，Attempts 仍为 0）",
+                    UpdateService.ReadPending(mvExe) is { Attempts: 0, StartAttempted: true });
+                Check("回滚核心：现场恢复后不留 .bad 残留（被移回 current）",
+                    Directory.GetFiles(mvDir, "*.bad-*.exe").Length == 0);
+            }
+
+            // ---------- ⑧ 损坏 pending 标记不阻断清理（QA 第 3 轮：坏 JSON 也要清得掉） ----------
+            {
+                string corDir = Path.Combine(dir, "corrupt");
+                Directory.CreateDirectory(corDir);
+                string corExe = Path.Combine(corDir, "InputPlus.exe");
+                string corOld = Path.Combine(corDir, "InputPlus.old-030303.exe");
+                string corBad = Path.Combine(corDir, "InputPlus.bad-040404.exe");
+                string corNew = corExe + ".new";
+                File.WriteAllText(corExe, "cur");
+                File.WriteAllText(corOld, "old");
+                File.WriteAllText(corBad, "bad");
+                File.WriteAllText(corNew, "new");
+                File.WriteAllText(UpdateService.PendingMarkerPath(corExe), "{ 坏标记，不是 JSON");
+
+                UpdateService.CleanupLeftoversIn(corDir, corExe);
+                Check("损坏标记：CleanupLeftoversIn 不再被坏 JSON 卡住，清掉 .old/.bad/.new",
+                    !File.Exists(corOld) && !File.Exists(corBad) && !File.Exists(corNew)
+                    && File.Exists(corExe) && File.Exists(UpdateService.PendingMarkerPath(corExe)));
+
+                File.WriteAllText(corOld, "old2");
+                File.WriteAllText(corBad, "bad2");
+                File.WriteAllText(corNew, "new2");
+                bool corCleared = UpdateService.ConfirmHealthyStartCore(corExe);
+                Check("损坏标记：ConfirmHealthyStartCore 返回 true（真的清掉了一个标记）", corCleared);
+                Check("损坏标记：ConfirmHealthyStartCore 删掉坏标记",
+                    !File.Exists(UpdateService.PendingMarkerPath(corExe)));
+                Check("损坏标记：ConfirmHealthyStartCore 同时清掉程序目录残留",
+                    !File.Exists(corOld) && !File.Exists(corBad) && !File.Exists(corNew));
+                Check("确认健康：没有标记时 ConfirmHealthyStartCore 返回 false（零副作用、零清理）",
+                    !UpdateService.ConfirmHealthyStartCore(corExe));
+
+                File.WriteAllText(corOld, "old3");
+                File.WriteAllText(corBad, "bad3");
+                File.WriteAllText(corNew, "new3");
+                var vm = new UpdateService.UpdatePending
+                {
+                    OldFileName = "InputPlus.old-030303.exe",
+                    FromVersion = "1.9.46",
+                    ToVersion = "1.9.47",
+                    AtUnixSeconds = 1,
+                    Attempts = 0,
+                    StartAttempted = true,
+                };
+                UpdateService.TryWritePending(corExe, vm);
+                UpdateService.CleanupLeftoversIn(corDir, corExe);
+                Check("有效标记：CleanupLeftoversIn 仍然保护 .old/.bad/.new（回滚的源）",
+                    File.Exists(corOld) && File.Exists(corBad) && File.Exists(corNew));
+                bool valCleared = UpdateService.ConfirmHealthyStartCore(corExe);
+                Check("有效标记：ConfirmHealthyStartCore 返回 true 且删标记、清残留",
+                    valCleared && !File.Exists(UpdateService.PendingMarkerPath(corExe))
+                    && !File.Exists(corOld) && !File.Exists(corBad) && !File.Exists(corNew));
+                Check("有效标记：清理后 current 仍在（当前 exe 绝不会被清理误删）", File.Exists(corExe));
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* 自检临时目录，删不掉不影响结论 */ }
+        }
     }
 }

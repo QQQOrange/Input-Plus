@@ -1,6 +1,7 @@
 using InputPlus.Core.Security;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using InputPlus.Core.Gestures;
 using InputPlus.Core.Input;
 using InputPlus.Core.Settings;
@@ -189,7 +190,42 @@ public static class SettingsStore
     /// </summary>
     public static string? LoadFailure { get; private set; }
 
-    public static AppSettings Load()    {
+    /// <summary>F01：Load() 被调用的总次数（只增）。自检用它钉"启动只加载一次"。</summary>
+    private static int _loadCalls;
+
+    /// <summary>F01：Load() 调用计数探针（只读）。</summary>
+    internal static int LoadCallCountForTest => Volatile.Read(ref _loadCalls);
+
+    /// <summary>F01：把调用计数清零（仅供自检隔离使用）。</summary>
+    internal static void ResetLoadCallCountForTest() => Interlocked.Exchange(ref _loadCalls, 0);
+
+    /// <summary>F01：进程内"扫描式清理明文副本"是否已经跑过（1=跑过）。每进程最多扫一次。</summary>
+    private static int _purgeScanned;
+
+    /// <summary>
+    /// F01 判据：这次 Load 要不要去扫明文副本（.bak/.broken/.tmp 三份整文件读）。
+    /// · vault 没启用 / 没解锁 → 什么都不做（没权力也没意义）；
+    /// · 这次真的做了迁移或需要加密（needsEncrypt）→ 必做（刚写出明文，必须清）；
+    /// · 否则：每进程第一次 Load 做一次（兜历史遗留的明文副本），之后不再做。
+    /// </summary>
+    internal static bool ShouldPurgePlaintextCopies(bool vaultEnabled, bool vaultUnlocked,
+        bool migrated, bool needsEncrypt, bool alreadyScanned)
+        => vaultEnabled && vaultUnlocked && (migrated || needsEncrypt || !alreadyScanned);
+
+    /// <summary>
+    /// F01 判据：落盘原文是否需要以加密形式重存（去掉两次整文件复读后的纯函数）。
+    /// 原文本身就是 CLP2 密文，或 vault 启用且已解锁、原文是 vault 信封 → 不需要；
+    /// 其余（明文 JSON）→ 需要。
+    /// </summary>
+    internal static bool NeedsEncrypt(string raw, bool vaultEnabled, bool vaultUnlocked)
+        => !LocalCrypto.IsEncrypted(raw)
+           && !(vaultEnabled && vaultUnlocked && DataVault.LooksEncrypted(raw));
+
+    public static AppSettings Load()
+    {
+        /* F01：纯计数探针（只增、不改行为），放在 lock 之前 —— 只为了钉住
+         * "启动只加载一次"这一条，不参与任何判断。 */
+        Interlocked.Increment(ref _loadCalls);
         lock (Gate)
         {
             LoadFailure = null;
@@ -228,6 +264,9 @@ public static class SettingsStore
                 SnippetRecovery.SnapshotFile();
 
                 string raw = File.ReadAllText(AppPaths.SettingsFile);
+                /* F01：入口原文（任何解密/替换 raw 之前先存一份）。
+                 * 下面 needsEncrypt 用它判，不再两次 File.ReadAllText 复读 480KB。 */
+                string raw0 = raw;
 
                 /* 没有设置备份密码时也会用**本机密钥**加密（CLP2:）——
                  * 保证"任何情况下设置都不落明文"。 */
@@ -313,9 +352,9 @@ public static class SettingsStore
 
                 /* 已经设了备份密码、但这份文件还是明文的旧数据 → 立刻以加密形式重存，
                  * 让"设了密码就不再留明文"当场生效，而不是等下一次改设置。 */
-                bool needsEncrypt = !LocalCrypto.IsEncrypted(File.ReadAllText(AppPaths.SettingsFile))
-                                    && !(DataVault.IsEnabled && DataVault.IsUnlocked
-                                         && DataVault.LooksEncrypted(File.ReadAllText(AppPaths.SettingsFile)));
+                /* F01：用入口读到的原文 raw0 判，不再 File.ReadAllText 两次（每次 480KB）。
+                 * raw0 是"落盘文件此刻的内容"，与旧逻辑复读的文件一致（整段都在 lock(Gate) 内）。 */
+                bool needsEncrypt = NeedsEncrypt(raw0, DataVault.IsEnabled, DataVault.IsUnlocked);
 
                 if (migrated || needsEncrypt) Save(s);
 
@@ -323,9 +362,19 @@ public static class SettingsStore
                  *
                  * 每次都清而不是只在"用户改密码"时清：数据目录可能刚被迁移过，
                  * 老目录里的明文 .bak 会跟着搬进来；程序也可能在崩溃时留下明文 .tmp。
-                 * 只要加密是开着的，这些文件就不该存在于磁盘上。 */
+                 * 只要加密是开着的，这些文件就不该存在于磁盘上。
+                 *
+                 * F01：常态启动每进程只扫一次（三份整文件读）——只有迁移/需要加密那次
+                 * 必扫（刚写出了明文，必须清）；之后的 ReloadAll 直接跳过。 */
                 if (DataVault.IsEnabled && DataVault.IsUnlocked)
-                    DataVault.PurgePlaintextCopies(AppPaths.SettingsFile);
+                {
+                    bool already = Volatile.Read(ref _purgeScanned) != 0;
+                    if (ShouldPurgePlaintextCopies(vaultEnabled: true, vaultUnlocked: true, migrated, needsEncrypt, already))
+                    {
+                        if (Interlocked.Exchange(ref _purgeScanned, 1) == 0 || migrated || needsEncrypt)
+                            DataVault.PurgePlaintextCopies(AppPaths.SettingsFile);
+                    }
+                }
 
                 return s;
             }

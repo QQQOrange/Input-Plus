@@ -51,6 +51,28 @@ public static class LuaRunner
     /// <summary>单个脚本最多跑多久（毫秒）。超时后调用方立刻拿到结果，脚本线程被丢在后台收尾。</summary>
     public const int TimeoutMs = 5000;
 
+    /// <summary>
+    /// F03：进程级单脚本槽（0 = 空闲，1 = 有脚本在跑）。
+    ///
+    /// 为什么要有槽：超时的死循环线程**打断不了**（MoonSharp 的调试器钩子会给每条指令加一次
+    /// 虚调用，且 pcall 会不会把中断异常吞掉没有实测证据，见设计 §8.1），它会在后台一直转到
+    /// 进程退出。用户每点一次「运行测试」就多一条 100% CPU 的线程，直到机器卡死。
+    /// 所以：槽只由**线程退出时**（<see cref="Execute"/> 的 finally）释放，超时**不**释放。
+    /// </summary>
+    private static int _running;
+
+    /// <summary>F03：槽被拒的次数（只增；自检与日志用）。</summary>
+    private static int _rejected;
+
+    /// <summary>F03 判据：现在能不能开一次新运行。纯函数，便于自检。</summary>
+    internal static bool CanStartRun(int slot) => slot == 0;
+
+    /// <summary>F03 自检探针：当前槽是否被占着（1 = 有脚本在跑）。</summary>
+    internal static int RunningForTest => Volatile.Read(ref _running);
+
+    /// <summary>F03 自检探针：被拒次数。</summary>
+    internal static int RejectedCountForTest => Volatile.Read(ref _rejected);
+
     /// <summary>输出最多保留多少字符，超了截断并补一句提示。</summary>
     public const int MaxOutputChars = 8000;
 
@@ -157,11 +179,47 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
     /// <param name="invoke">转发给 ActionCatalog 执行动作的回调，为 null 时 ip.action 恒为 false。</param>
     /// <param name="arg">动作参数（脚本里是 <c>ip.arg</c>）。</param>
     public static LuaRunResult Run(string code, string scriptName, ActionContext? ctx, Func<string, string, bool>? invoke, string arg = "")
+        => RunCore(code, scriptName, ctx, invoke, arg, TimeoutMs);
+
+    /// <summary>
+    /// F03：自检用 —— 可指定超时的 Run（生产路径永远是 <see cref="TimeoutMs"/> = 5 秒）。
+    /// 语义与 <see cref="Run(string, string, ActionContext?, Func{string, string, bool}?, string)"/> 完全相同，只是超时可调，
+    /// 否则"超时死循环后第二次被拒"这条断言要真等 5 秒。
+    /// </summary>
+    internal static LuaRunResult RunForTest(string code, int timeoutMs, string scriptName = "selftest")
+        => RunCore(code, scriptName, ctx: null, invoke: null, arg: "", timeoutMs: timeoutMs);
+
+    /// <summary>
+    /// <see cref="Run(string, string, ActionContext?, Func{string, string, bool}?, string)"/> 的实现体 + 可配超时。
+    /// </summary>
+    /// <remarks>
+    /// F03 槽的生命周期（写死，别"顺手"简化）：
+    ///   · 入口 CAS 占槽；占不到 → 拒绝（不启线程、不动任何东西，如实告诉用户上一次还没结束）；
+    ///   · 线程正常结束 / 出异常 / 超时后被放弃 —— 都由 <see cref="Execute"/> 最外层 finally 清槽；
+    ///   · 超时返回时线程还在跑 → 槽**继续占着**（这就是"上次没结束就拒绝新运行"的物理实现）；
+    ///   · 线程根本没起来（<see cref="Thread.Start"/> 抛异常）→ 这里清槽，否则槽永久占死。
+    /// </remarks>
+    private static LuaRunResult RunCore(string code, string scriptName, ActionContext? ctx,
+        Func<string, string, bool>? invoke, string arg, int timeoutMs)
     {
         if (string.IsNullOrWhiteSpace(code))
         {
-            /* 空脚本算成功：新建的脚本还没写内容时点「运行测试」，不该报错。 */
+            /* 空脚本算成功：新建的脚本还没写内容时点「运行测试」，不该报错。
+             * 它不启线程，也不占槽 —— 被后台死循环挡住时"空脚本"照样是成功，不制造意外。 */
             return new LuaRunResult { Ok = true };
+        }
+
+        if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
+        {
+            Interlocked.Increment(ref _rejected);
+            CoreLog.Warn("Lua 脚本被拒绝：上一次脚本仍在运行（可能已超时但线程未结束）");
+            return new LuaRunResult
+            {
+                Ok = false,
+                Output = "",
+                Error = Loc.T("上一次脚本还没结束（可能卡在死循环里）。请在任务管理器结束本进程后重试，或等它自己结束；本次没有启动新脚本。"),
+                ElapsedMs = 0,
+            };
         }
 
         var stopwatch = Stopwatch.StartNew();
@@ -173,17 +231,19 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
             Name = "InputPlus.Lua",
         };
 
-        /* STA：ip.text.get / ip.text.set 走的是 WPF 剪贴板，必须是 STA 公寓。
-         * 非 Windows 平台没有公寓概念（SetApartmentState 会抛 NotSupportedException），跳过即可。 */
-        try { worker.SetApartmentState(ApartmentState.STA); }
-        catch (NotSupportedException) { }
-
         try
         {
+            /* STA：ip.text.get / ip.text.set 走的是 WPF 剪贴板，必须是 STA 公寓。
+             * 非 Windows 平台没有公寓概念（SetApartmentState 会抛 NotSupportedException），跳过即可。 */
+            try { worker.SetApartmentState(ApartmentState.STA); }
+            catch (NotSupportedException) { }
+
             worker.Start();
         }
         catch (Exception ex)
         {
+            /* 线程没起来 → 槽必须还回去（Execute 的 finally 不会跑）。 */
+            Interlocked.Exchange(ref _running, 0);
             return new LuaRunResult
             {
                 Ok = false,
@@ -192,13 +252,15 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
             };
         }
 
-        if (worker.Join(TimeoutMs))
+        if (worker.Join(timeoutMs))
         {
+            /* Join 返回 ⇒ 线程已终止 ⇒ Execute 的 finally 已跑完 ⇒ 槽已清。 */
             return state.BuildResult(stopwatch.Elapsed.TotalMilliseconds);
         }
 
         /* 超时：先通知脚本线程收手（ip.sleep / 后续 API 会立刻空转），然后马上返回。
-         * 线程是后台线程，就算它还在慢慢收尾也不会拖住程序退出。 */
+         * 线程是后台线程，就算它还在慢慢收尾也不会拖住程序退出；**槽继续占着**，
+         * 由那个线程真正退出时（Execute 的 finally）释放。 */
         state.Abandon();
         return new LuaRunResult
         {
@@ -210,13 +272,15 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
     }
 
     /// <summary>
-    /// 自检用：清掉跨次运行的静态状态。
+    /// 自检用：清掉跨次运行的静态状态（F03 起的单槽 + 拒绝计数）。
     ///
-    /// 目前每次运行的状态全在 <see cref="RunState"/> 里，Runner 自身不存东西，
-    /// 所以这里是空实现 —— 留着这个入口，以后真加了缓存（比如编译结果）不用改自检。
+    /// 只解绑槽、不清后台线程 —— 超时的死循环线程本轮就是停不下来（见设计 §8.1），
+    /// 自检把它故意留在后台，用完必须把槽还回来，否则后面所有用例都会被"上一次还没结束"拒掉。
     /// </summary>
     public static void ResetForTest()
     {
+        Interlocked.Exchange(ref _running, 0);
+        Interlocked.Exchange(ref _rejected, 0);
     }
 
     /// <summary>脚本线程的主体：搭沙盒 → 挂 ip 表 → 执行 → 把结果写回 state。</summary>
@@ -224,30 +288,39 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
     {
         try
         {
-            /* 硬沙盒 + ErrorHandling：没有 io / os / dofile / loadfile / require / load，
-             * 但 pcall / xpcall 可用（用户写"容错调用"时这是常识工具）。 */
-            var script = new Script(CoreModules.Preset_HardSandbox | CoreModules.ErrorHandling);
+            try
+            {
+                /* 硬沙盒 + ErrorHandling：没有 io / os / dofile / loadfile / require / load，
+                 * 但 pcall / xpcall 可用（用户写"容错调用"时这是常识工具）。 */
+                var script = new Script(CoreModules.Preset_HardSandbox | CoreModules.ErrorHandling);
 
-            /* print 也进「运行结果」：用户最熟悉 print，不能让它石沉大海。 */
-            script.Options.DebugPrint = text => state.Append(text);
+                /* print 也进「运行结果」：用户最熟悉 print，不能让它石沉大海。 */
+                script.Options.DebugPrint = text => state.Append(text);
 
-            script.Globals.Set("ip", DynValue.NewTable(BuildApi(script, state)));
+                script.Globals.Set("ip", DynValue.NewTable(BuildApi(script, state)));
 
-            string chunkName = string.IsNullOrWhiteSpace(state.ScriptName) ? "lua" : state.ScriptName;
-            script.DoString(code, null, chunkName);
-            state.Complete(true, "");
+                string chunkName = string.IsNullOrWhiteSpace(state.ScriptName) ? "lua" : state.ScriptName;
+                script.DoString(code, null, chunkName);
+                state.Complete(true, "");
+            }
+            catch (SyntaxErrorException ex)
+            {
+                state.Complete(false, Loc.T("语法错误：") + Explain(ex));
+            }
+            catch (ScriptRuntimeException ex)
+            {
+                state.Complete(false, Loc.T("脚本出错：") + Explain(ex));
+            }
+            catch (Exception ex)
+            {
+                state.Complete(false, Loc.T("运行失败：") + ex.Message);
+            }
         }
-        catch (SyntaxErrorException ex)
+        finally
         {
-            state.Complete(false, Loc.T("语法错误：") + Explain(ex));
-        }
-        catch (ScriptRuntimeException ex)
-        {
-            state.Complete(false, Loc.T("脚本出错：") + Explain(ex));
-        }
-        catch (Exception ex)
-        {
-            state.Complete(false, Loc.T("运行失败：") + ex.Message);
+            /* F03：脚本线程走到头（正常 / 异常 / 超时被放弃后自己收尾）才还槽。
+             * 这是槽的唯一释放点（另一个是 RunCore 里 worker.Start() 失败时的回滚）。 */
+            Interlocked.Exchange(ref _running, 0);
         }
     }
 

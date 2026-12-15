@@ -401,6 +401,9 @@ public sealed partial class GestureService : IDisposable
     /// <summary>已经有一个"界面线程采样"排着队了（0/1，Interlocked）。</summary>
     private int _edgeSamplePending;
 
+    /// <summary>F10：鼠标移动采样入队用的委托，构造时建一次。原来每次入队 new Action(闭包)。</summary>
+    private readonly Action _edgeSampleAction;
+
     /* 鼠标手势总开关的全局热键。用 RegisterHotKey 而不是键盘钩子：
      * 钩子已经被Input Plus主引擎占用，手势服务自己再装一颗会重复收键；
      * RegisterHotKey 不抢输入、也不需要管理员权限。 */
@@ -547,6 +550,8 @@ public sealed partial class GestureService : IDisposable
     public GestureService(AppHost host)
     {
         _host = host;
+        /* F10：鼠标移动采样入队的委托在构造时建一次（原来每个移动事件 new Action(闭包)）。 */
+        _edgeSampleAction = OnEdgeSampleTick;
 
         /* 两个"延迟收起"定时器必须建在**界面线程**上。
          *
@@ -1777,18 +1782,27 @@ public sealed partial class GestureService : IDisposable
                 return;
             }
 
-            dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
-            {
-                Volatile.Write(ref _edgeSamplePending, 0);
-                try
-                {
-                    SampleEdgeZone(Volatile.Read(ref _edgeSampleX), Volatile.Read(ref _edgeSampleY), allowFire: true);
-                }
-                catch (Exception ex) { CoreLog.Swallow(ex, "边角手势采样"); }
-            }));
+            dispatcher.BeginInvoke(DispatcherPriority.Input, _edgeSampleAction);
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "边角手势采样排队"); }
     }
+
+    /// <summary>界面线程：被 OnMouseMoveSample 排队的那一拍 —— 读最新坐标跑一次边角判定。</summary>
+    private void OnEdgeSampleTick()
+    {
+        Volatile.Write(ref _edgeSamplePending, 0);
+        try
+        {
+            SampleEdgeZone(Volatile.Read(ref _edgeSampleX), Volatile.Read(ref _edgeSampleY), allowFire: true);
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "边角手势采样"); }
+    }
+
+    /// <summary>仅供自检：缓存的采样委托（构造时就绪）、采样入口、折流标志与写入序号。</summary>
+    internal Action EdgeSampleActionForTest => _edgeSampleAction;
+    internal void OnMouseMoveSampleForTest(int x, int y) => OnMouseMoveSample(x, y);
+    internal int EdgeSamplePendingForTest => Volatile.Read(ref _edgeSamplePending);
+    internal long MoveWriteForTest => Volatile.Read(ref _moveWrite);
 
     /* ── 笔画采样环（2026-12-03）────────────────────────────────────────
      *
@@ -1812,19 +1826,29 @@ public sealed partial class GestureService : IDisposable
      * 界面线程每拍把"上一次消费之后新来的"全部按顺序取走。定长环 + 单生产者，
      * 不需要锁（钩子回调里加锁就是自找 LowLevelHooksTimeout）。
      */
-    private const int MoveRingCap = 2048;          // 必须是 2 的幂
+    internal const int MoveRingCap = 2048;          // 必须是 2 的幂
 
     private readonly int[] _moveRing = new int[MoveRingCap * 2];
-    /// <summary>已写入的采样点数（只有钩子线程写，单调递增）。</summary>
-    private int _moveWrite;
+    /// <summary>
+    /// 已写入的采样点数（只有钩子线程写，单调递增）。F10：改 long —— 序号永远不再回绕，
+    /// 读写差不再依赖 unchecked 溢出语义。（64 位进程上 Volatile 读写 long 是原子的；
+    /// 仓库只发布 win-x64，若将来有 x86 目标需改用 Interlocked.Read。）
+    /// </summary>
+    private long _moveWrite;
     /// <summary>已消费到的序号（只有界面线程写）。</summary>
-    private int _moveRead;
+    private long _moveRead;
+
+    /// <summary>F10 判据：读写差是否超过一整圈（超过就必须只取最近一圈，否则读到半新半旧的槽）。</summary>
+    internal static bool MoveRingOverrun(long write, long read) => write - read > MoveRingCap - 1;
+
+    /// <summary>F10：序号到环形数组名的映射（必须是 2 的幂掩码）。</summary>
+    internal static int MoveRingIndex(long seq) => (int)(seq & (MoveRingCap - 1));
 
     /// <summary>钩子线程：记一个移动点。单生产者，写完再发布序号。</summary>
     private void PushMoveSample(int x, int y)
     {
-        int w = _moveWrite;
-        int at = (w & (MoveRingCap - 1)) * 2;
+        long w = _moveWrite;
+        int at = MoveRingIndex(w) * 2;
         _moveRing[at] = x;
         _moveRing[at + 1] = y;
         /* 发布。Release 写 + 读侧的 Acquire 读，保证对面看到序号时数据已经写好。
@@ -1972,18 +1996,18 @@ public sealed partial class GestureService : IDisposable
     /// </summary>
     private int DrainMoveSamples(List<GestureMath.Pt> into, ref GestureMath.Pt last)
     {
-        int w = Volatile.Read(ref _moveWrite);
-        int read = _moveRead;
+        long w = Volatile.Read(ref _moveWrite);
+        long read = _moveRead;
         /* 落后超过一整圈就只取最近一圈。
          * 这里用 Cap-1 而不是 Cap：正好落后一整圈时，"最老那一格"和
          * "钩子下一次要写的那一格"是同一个槽位，读它就有机会读到半新半旧的
          * (x,y)（x 是新的、y 还是旧的）。少读一格就没有这个窗口，代价可以忽略。 */
-        if (w - read > MoveRingCap - 1) read = w - (MoveRingCap - 1);
+        if (MoveRingOverrun(w, read)) read = w - (MoveRingCap - 1);
 
         int added = 0;
         for (; read < w; read++)
         {
-            int at = (read & (MoveRingCap - 1)) * 2;
+            int at = MoveRingIndex(read) * 2;
             int x = _moveRing[at];
             int y = _moveRing[at + 1];
             double dx = x - last.X, dy = y - last.Y;

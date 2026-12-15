@@ -1729,8 +1729,9 @@ internal static partial class QbarIndex
              * "上一轮遗留的脏目录重扫"会拿着**新一轮**的 token 继续 Flush(force:true)，
              * 与 TryClearIndex 删段文件并发 → 留下一份 meta 引用已删段文件的半删目录。
              * 在闭包里捕获就锁死了"这一趟重扫属于哪一轮"。 */
-            QbarIndexWatcher.Start(final.ToArray(), token, OnWatcherBatch,
-                root => MarkDirtyAndRescan(root, token, generation));
+            QbarIndexWatcher.Start(final.ToArray(), token,
+                (batch) => OnWatcherBatch(batch, token, generation),
+                root => MarkDirtyAndRescan(root, token, generation), generation);
         }
         catch (Exception ex)
         {
@@ -1757,8 +1758,18 @@ internal static partial class QbarIndex
         yield return Environment.GetEnvironmentVariable("PUBLIC");
     }
 
-    private static void OnWatcherBatch(WatcherBatch batch)
+    /// <summary>
+    /// F02：watcher 批次落库 —— 带**代次闸**。
+    ///
+    /// onDirty 早就捕获了本轮自己的 token/generation（见 StartWatchers 的注释 G-04），
+    /// 而 onBatch 以前是裸方法组传进来的（不认代次）：上一轮残余的批次会被写进新一轮的索引，
+    /// 重建后同一个文件能搜出两条。批次入的是 <see cref="WatcherWriteQueue"/> 的单消费队列，
+    /// 队列出队时已经按代次判过一次（<see cref="IsRoundStale"/>），这里是第二道闸
+    /// （队列线程与直接调用两条路都要挡住）。
+    /// </summary>
+    private static void OnWatcherBatch(WatcherBatch batch, CancellationToken token, int generation)
     {
+        if (IsRoundStale(token, generation)) return;
         try
         {
             /* 顺序是"先加后删"：两批里出现同一路径时，以删为准 ——

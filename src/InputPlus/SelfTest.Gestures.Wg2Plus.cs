@@ -32,6 +32,76 @@ public static partial class SelfTest
         TestWg2PlusOptions();
         TestLuaScripts();
         TestLuaTemplates();
+        TestLuaSingleSlot();
+    }
+
+    /// <summary>
+    /// F03：Lua 进程级单脚本槽 —— 上一次脚本没结束（超时死循环留在后台）就拒绝新运行，并如实提示。
+    ///
+    /// ⚠ 顺序约束（改这个用例前先读完）：本方法里的「超时死循环」用例会**永久**留下一条 100% CPU
+    /// 的后台线程（MoonSharp 的调试器钩子每指令一次虚调用 + pcall 语义风险，本轮不做中断，见设计 §8.1）。
+    /// 所以它必须排在本方法最后，之后只允许 ResetForTest() 解绑槽 + 跑一条最短的正常脚本确认可用；
+    /// 全仓其它会真跑 Lua 的用例都在 TestLuaScripts()，排在本方法之前。
+    /// </summary>
+    private static void TestLuaSingleSlot()
+    {
+        Section("v1.9.48 F03 Lua 单脚本槽");
+
+        // 1) 判据：只有空槽能进（RunCore 入口用的就是这条判据）
+        Core.Scripting.LuaRunner.ResetForTest();
+        Check("Lua 单槽：空闲时可以进", Core.Scripting.LuaRunner.CanStartRun(0));
+        Check("Lua 单槽：占用时拒绝", !Core.Scripting.LuaRunner.CanStartRun(1));
+
+        // 2) 正常脚本：跑完槽就还回来，紧接着还能再跑一个
+        var slotFirst = Core.Scripting.LuaRunner.RunForTest("local a = 1", 2000);
+        Check("Lua 单槽：第一条正常脚本能跑完", slotFirst.Ok, slotFirst.Error);
+        CheckEqual("Lua 单槽：正常脚本结束后槽已释放（探针）", Core.Scripting.LuaRunner.RunningForTest, 0);
+        var slotSecond = Core.Scripting.LuaRunner.RunForTest("local b = 2", 2000);
+        Check("Lua 单槽：上一个正常结束后槽已释放，第二个也能跑", slotSecond.Ok, slotSecond.Error);
+
+        // 3) 超时死循环：返回失败、槽继续占着（线程还没退出）
+        int rejectedBefore = Core.Scripting.LuaRunner.RejectedCountForTest;
+        var hang = Core.Scripting.LuaRunner.RunForTest("while true do end", 100);
+        Check("Lua 单槽：短超时死循环返回失败", !hang.Ok);
+        Check("Lua 单槽：超时提示仍是原来的文案（未被本轮改动）",
+            hang.Error.Contains("超过") && hang.Error.Contains("已放弃"), hang.Error);
+        Check("Lua 单槽：超时后槽仍被那条线程占着",
+            Core.Scripting.LuaRunner.RunningForTest == 1, Core.Scripting.LuaRunner.RunningForTest.ToString());
+
+        // 4) 后台死循环没结束时，第二次 Run 被拒 + 文案如实 + 不产生"跑了一半"的结果
+        var rejected = Core.Scripting.LuaRunner.RunForTest("local x = 1", 100);
+        Check("Lua 单槽：后台死循环未结束时第二次 Run 被拒", !rejected.Ok);
+        Check("Lua 单槽：被拒文案说清楚是上一次还没结束",
+            rejected.Error.Contains("上一次脚本还没结束"), rejected.Error);
+        CheckEqual("Lua 单槽：被拒时 Output 为空", rejected.Output, "");
+        CheckEqual("Lua 单槽：被拒时 ElapsedMs 为 0", rejected.ElapsedMs, 0.0);
+        Check("Lua 单槽：被拒计数 +1",
+            Core.Scripting.LuaRunner.RejectedCountForTest == rejectedBefore + 1,
+            Core.Scripting.LuaRunner.RejectedCountForTest.ToString());
+
+        // 5) 被拒 = 什么都没干：连续 20 次被拒，线程数不增（读数本身会抖，放宽到 ≤2）
+        int threads0 = System.Diagnostics.Process.GetCurrentProcess().Threads.Count;
+        int rejectedAgain = 0;
+        for (int i = 0; i < 20; i++)
+        {
+            var again = Core.Scripting.LuaRunner.RunForTest("local z = " + i, 100);
+            if (!again.Ok && again.Error.Contains("上一次脚本还没结束")) rejectedAgain++;
+        }
+        int threads1 = System.Diagnostics.Process.GetCurrentProcess().Threads.Count;
+        CheckEqual("Lua 单槽：连续 20 次请求全部被拒（没有一次挤进去）", rejectedAgain, 20);
+        Check("Lua 单槽：被拒的请求不启线程（线程数增量 ≤2）",
+            threads1 - threads0 <= 2, $"{threads0} → {threads1}");
+
+        // 6) 空脚本不占槽也不受槽限制（它压根不启线程）：被占着时照样是"成功"
+        var emptyWhileBusy = Core.Scripting.LuaRunner.RunForTest("", 100);
+        Check("Lua 单槽：被占着时空脚本仍算成功（不启线程）", emptyWhileBusy.Ok, emptyWhileBusy.Error);
+
+        // 7) ResetForTest 解绑被遗留的槽 → 又能正常跑（之后不再真跑 Lua）
+        Core.Scripting.LuaRunner.ResetForTest();
+        CheckEqual("Lua 单槽：ResetForTest 解绑后槽是空的", Core.Scripting.LuaRunner.RunningForTest, 0);
+        var afterReset = Core.Scripting.LuaRunner.RunForTest("local y = 1", 2000);
+        Check("Lua 单槽：解绑后可以再跑", afterReset.Ok, afterReset.Error);
+        CheckEqual("Lua 单槽：这条跑完槽又还回来了", Core.Scripting.LuaRunner.RunningForTest, 0);
     }
 
     /// <summary>把一串屏幕坐标按录制口径做成"一笔"的步骤（归一化 + 扁平化）。</summary>
