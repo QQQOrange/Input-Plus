@@ -253,6 +253,15 @@ public static class ScreenPlacement
 
     /// <summary>
     /// F08：按**目标窗口所在屏**取工作区，并换算成该屏 DPI 下的 DIP（WPF 的 Left/Top 单位）。
+    ///
+    /// ★ v1.9.50 回归修复：Qbar 在 Show() 前调用这里算 Left/Top，**绝不能**借道
+    /// <c>TryResolveWork</c> / <c>WindowInteropHelper.EnsureHandle()</c> 提前建 Qbar 的 HWND。
+    /// Qbar 的默认外观靠全部窗口显示流程中 <c>OnSourceInitialized</c> 给窗口挂系统亚克力
+    /// （SetWindowCompositionAttribute / ACCENT_ENABLE_ACRYLICBLURBEHIND）。如果 Show() 之前
+    /// 为了量工作区先建了 HWND，OnSourceInitialized 会在窗口尚未显示时跑完，系统亚克力不生效 ——
+    /// 显示后窗口底层是黑的，α≈55 的浅色 TintFill 叠上去就成了深灰一块（v1.9.48 F08 的现场）。
+    /// 所以这里只拿外部 target 的句柄查显示器，从头到尾不碰 window 自己的句柄。
+    ///
     /// target == 0 / 解析失败 → 退回窗口自身屏（TryGetWorkAreaDip）；再失败 → false（调用方用 SystemParameters.WorkArea）。
     /// </summary>
     public static bool TryGetWorkAreaDipFor(Window window, IntPtr target, out Rect workAreaDip)
@@ -260,10 +269,28 @@ public static class ScreenPlacement
         workAreaDip = Rect.Empty;
         try
         {
-            if (target != IntPtr.Zero && TryResolveWork(window, target, out _, out var work, out double scale) && scale > 0)
+            if (target != IntPtr.Zero)
             {
-                workAreaDip = new Rect(work.Left / scale, work.Top / scale, work.Width / scale, work.Height / scale);
-                if (workAreaDip.Width > 0 && workAreaDip.Height > 0) return true;
+                IntPtr monitor = NativeMethods.MonitorFromWindow(target, NativeMethods.MONITOR_DEFAULTTONEAREST);
+                if (monitor != IntPtr.Zero)
+                {
+                    var mi = new NativeMethods.MONITORINFO
+                    {
+                        cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.MONITORINFO>(),
+                    };
+                    if (NativeMethods.GetMonitorInfo(monitor, ref mi))
+                    {
+                        var work = mi.rcWork;
+                        if (work.Width > 0 && work.Height > 0)
+                        {
+                            double scale = ScaleOf(monitor, target);
+                            workAreaDip = new Rect(
+                                work.Left / scale, work.Top / scale,
+                                work.Width / scale, work.Height / scale);
+                            if (workAreaDip.Width > 0 && workAreaDip.Height > 0) return true;
+                        }
+                    }
+                }
             }
         }
         catch { /* 落到下面的自身屏回退 */ }
@@ -311,9 +338,12 @@ public static class ScreenPlacement
         workArea = Rect.Empty;
         try
         {
+            /* 同 TryGetWorkAreaDipFor：只读已存在的句柄，**不要 EnsureHandle 提前建窗**。
+             * Qbar 的 Show() 前定位会走到这里作回退；提前建 HWND 会让系统亚克力在窗口
+             * 显示前就被应用掉、随后失效（滑块底色退化成黑底叠浅色，见 v1.9.50 修复说明）。
+             * 句柄还没建好就返回 false，调用方各自有 SystemParameters.WorkArea 兜底。 */
             var helper = new WindowInteropHelper(window);
             IntPtr hwnd = helper.Handle;
-            if (hwnd == IntPtr.Zero) hwnd = helper.EnsureHandle();
             if (hwnd == IntPtr.Zero) return false;
 
             IntPtr monitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);

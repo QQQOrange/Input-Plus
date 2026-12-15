@@ -2,6 +2,34 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.50 — 修复 Qbar 默认外观回归：Show() 前定位不再提前创建 HWND，恢复 v1.9.1 的浅色系统亚克力磨砂（2026-12-15）
+
+> 来源：用户反馈「之前删掉液态磨砂之后把 Qbar 外观搞坏了，删掉之前版本的默认几乎就是想要的（v1.9.1 的默认外观）」。
+> 根因在 v1.9.48 F08 的「Qbar 首开按目标屏定位」，v1.9.49 的默认外观路径本身（Attr=19 / state=4 / TintFill / 圆角）没有被改坏。
+
+### 根因：F08 预定位在 Show() 前借 EnsureHandle 提前建了 Qbar 的 HWND
+
+- v1.9.48 F08 让 `QbarWindow.Open()` 在 `Show()` **之前**调用 `ScreenPlacement.TryGetWorkAreaDipFor(this, foregroundWindow, out workDip)` 按目标屏（前台窗口所在显示器）算 `Left/Top`。
+- 该函数内部走 `TryResolveWork(window, target, …)`，第一件事是 `hwnd = helper.Handle; if (hwnd == IntPtr.Zero) hwnd = helper.EnsureHandle();` —— **提前创建了 Qbar 的 HWND**。
+- Qbar 的默认材质是 Win32 亚克力：`OnSourceInitialized` → `ApplyPanelTint` → `ApplyAccent` → `SetWindowCompositionAttribute(Attr=19, AccentState=4, AccentFlags=2)`。由于 HWND 在 `Show()` 前已建好，`OnSourceInitialized` 在窗口尚未显示时就跑完了；随后 `Show()` 显示出来的窗口底层是黑色，α≈55 的浅色 `TintFill`（`#37F5F8FC`）叠在黑底上变成 `(53,53,54)` 的深灰面板。
+- 现场对比（全新隔离配置目录，同一条截屏探针）：v1.9.46 面板均值 `[237.6,238.0,240.4]`、亮像素占比 0.994（浅色磨砂）；v1.9.49 均值 `[60.8,61.4,63.5]`、中心 `(53,53,54)`、亮像素占比 0.04（深灰）。对已显示的 v1.9.49 窗口从外部改 WCA 的 state/gradient 像素均不再变化，证明显示时系统亚克力未挂上。
+- 对照实验：把 `Open()` 完全回退到 v1.9.46 的 Show 后定位流程，面板立即恢复浅色磨砂；仅在 Show 后再补一次 `Place/PlaceAt`（保留 Show 前预定位）仍为深灰，确认关键就是 Show 前提前建 HWND。
+
+### 修复：量工作区只读已存在的句柄，不再碰 Qbar 自己的 HWND
+
+- `Core/Windows/ScreenPlacement.cs`
+  - `TryGetWorkAreaDipFor(window, target, out workAreaDip)`：不再调用 `TryResolveWork`。直接用外部 `target` 句柄 `MonitorFromWindow(target)` → `GetMonitorInfo` 取工作区，`ScaleOf(monitor, target)` 取目标屏缩放（`GetDpiForMonitor` 优先，不依赖窗口句柄），全程不创建 Qbar 的 HWND。`target == 0` 或解析失败时仍回退 `TryGetWorkAreaDip`（对象仍是同一块屏的自身句柄回退）。
+  - `TryGetWorkAreaDip(window, out workArea)`：去掉 `if (hwnd == IntPtr.Zero) hwnd = helper.EnsureHandle();`，句柄尚未建立时直接返回 false，由调用方各自的 `SystemParameters.WorkArea` 兜底（MainWindow 的 Clamp / ApplyPageMinimum、KeysView 均有既有兜底）。
+  - `TryResolveWork` 的 `EnsureHandle` 保留给 `Place/PlaceAt/PlaceByFraction/TryGetFraction`（它们需要在 `SetWindowPos/GetWindowRect` 前有 hwnd；Qbar 的调用点都在 Show 之后）。
+- `UI/Windows/QbarWindow.xaml.cs`：保持 v1.9.49/v1.9.1 的默认外观实现不变（`TintFill` α=55、`ApplyAccent` state=4、`EnableRounded`、`CompositionTarget.BackgroundColor=Transparent`）；F08 的 Show 前目标屏定位保留 —— 由于不再提前建窗，`Show()` 时 `OnSourceInitialized` 正常挂上系统亚克力，且仍无 Show 后二次瞬移。
+- `SelfTest.QbarMaterial.cs` C 组新增 1 条定位时序源码守卫：`TryGetWorkAreaDipFor` / `TryGetWorkAreaDip` 方法体内不得出现 `TryResolveWork(window` 或 `helper.EnsureHandle()`。
+
+### 验证
+
+- Release 构建 0 警告 0 错误；全量自检 10973 通过 / 0 失败 / 0 跳过（含新增定位时序守卫 PASS）。
+- 隔离配置 `--noelevate --qbar` 截屏探针：面板区均值 `[238.2,238.2,240.6]`、亮像素占比 0.994、四角 `(245..251)` —— 与同机现场对照的 v1.9.46 基线 `[237.6,238.0,240.4]` / 0.994 一致，恢复为 v1.9.1 那一栏的浅色系统亚克力磨砂。
+- 未恢复「液态磨砂」选项与设置页其它改动（按用户要求保持删除）。
+
 ## v1.9.49 — Qbar 面板材质只剩「默认」一项且默认值在所有入口一致；默认外观逐行核对 v1.9.1（仍是原生亚克力 accent state=4，未偏离）+ 默认外观路径源码守卫（2026-12-15）
 
 > 来源：用户要求「删除液态磨砂选项、只保留设置里的『默认』并把它设为面板默认外观，默认值在所有入口一致生效」，

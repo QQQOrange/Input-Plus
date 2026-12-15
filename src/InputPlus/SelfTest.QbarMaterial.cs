@@ -429,6 +429,30 @@ public static partial class SelfTest
             Check("Qbar 默认外观：没有偏离到 DWMWA_SYSTEMBACKDROP_TYPE / ThinAcrylic 回退分支（v1.9.1 默认材质没有这两条）",
                 drift.Count == 0, string.Join(" / ", drift));
         }
+
+        /* ④ 定位时序守卫（v1.9.50）：Qbar 默认外观靠 Show() → OnSourceInitialized 挂系统亚克力；
+         * F08 的 Show() 前定位若借 TryResolveWork / EnsureHandle 提前建 Qbar 的 HWND，
+         * 亚克力会在窗口尚未显示时就被应用掉、随后失效 —— 显示后底层成黑色，
+         * α≈55 的浅色 TintFill 叠上去变成深灰一块。钉死这两个量工作区的方法只读已存在句柄。 */
+        string? placeSrc = ReadRepoSrc(Path.Combine("src", "InputPlus", "Core", "Windows", "ScreenPlacement.cs"));
+        if (placeSrc == null)
+        {
+            Skip("Qbar 默认外观：Show() 前量目标屏工作区不提前建 Qbar 的 HWND（F08 定位不破坏亚克力）",
+                "找不到/读不到 ScreenPlacement.cs（非开发目录运行，按设计跳过）");
+        }
+        else
+        {
+            int begin = placeSrc.IndexOf("public static bool TryGetWorkAreaDipFor(", StringComparison.Ordinal);
+            int end = begin >= 0 ? placeSrc.IndexOf("internal static (int X, int Y) ComputePoint(", begin, StringComparison.Ordinal) : -1;
+            string region = begin >= 0 && end > begin ? placeSrc.Substring(begin, end - begin) : "";
+            bool clean = region.Length > 0
+                         && !region.Contains("TryResolveWork(window", StringComparison.Ordinal)
+                         && !region.Contains("helper.EnsureHandle()", StringComparison.Ordinal);
+            Check("Qbar 默认外观：Show() 前量目标屏工作区不提前建 Qbar 的 HWND（F08 定位不破坏亚克力）",
+                clean, region.Length == 0
+                    ? "找不到 TryGetWorkAreaDipFor / TryGetWorkAreaDip 方法体"
+                    : "TryGetWorkAreaDipFor/TryGetWorkAreaDip 仍经 TryResolveWork/EnsureHandle 提前建窗");
+        }
     }
 
     /// <summary>读仓库里的源文件；找不到 / 读不到都返回 null（调用方按 Skip 处理）。</summary>
