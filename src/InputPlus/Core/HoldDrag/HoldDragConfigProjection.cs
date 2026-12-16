@@ -123,6 +123,7 @@ internal sealed class HoldDragDocument
     // ---- 拖动观感 / 节流 ----
     public int MoveTrans { get; set; } = 255;
     public int MoveRate { get; set; } = 2;
+    // 仅读写保留，不参与投影（投影取 ZoomFrac）。
     public int ResizeRate { get; set; } = 5;
     public bool WheelResize { get; set; } = true;
     public int ZoomFrac { get; set; } = 20;
@@ -176,7 +177,7 @@ internal sealed class HoldDragDocument
         if (string.IsNullOrWhiteSpace(TriggerKey)) TriggerKey = HoldDragKeyText.DefaultTrigger;
         else TriggerKey = TriggerKey.Trim();
 
-        TriggerHoldMs = Math.Clamp(TriggerHoldMs, 0, 5000);
+        TriggerHoldMs = Math.Clamp(TriggerHoldMs, 0, 2000);
         Device = HoldDragDeviceScope.Join(HoldDragDeviceScope.Split(Device));
         ActionLeft = HoldDragActions.Normalize(ActionLeft);
         ActionMiddle = HoldDragActions.Normalize(ActionMiddle);
@@ -435,30 +436,50 @@ internal static class HoldDragConfigProjection
     }
 
     /// <summary>
-    /// 旧的两份文本名单（进程名 / "进程或标题|窗口类"）+ 新引擎黑名单并成一份规则表。
+    /// 旧的两份文本名单（进程名 / "左边|窗口类"）+ 新引擎黑名单并成一份规则表。
+    ///
+    /// 窗口例外的旧语义（基线 <c>AppRules.MatchesWindows</c>）：左边对**进程名、去掉 .exe
+    /// 的进程名或窗口标题**三者 OR，右边对窗口类名，**两边同时命中**才拦；左右任意一侧
+    /// 为空或 <c>*</c> 都是"任意"。所以这里必须投影成 <see cref="BlacklistRule"/> 的
+    /// 复合规则（<c>ClassPattern</c> 非 null），不能把 `左|右` 拆成两条独立规则 ——
+    /// 那样默认名册里的 `Volume Control|Windows.UI.Core.CoreWindow` 会变成
+    /// "拦一切 UWP 类窗口"。
     ///
     /// 默认窗口名册沿用旧版那串（<see cref="HoldDragDocument.LegacyDefaultWindowBlacklist"/>），
-    /// 不换成新库自带的那 5 条 —— 用户升级后默认被排除的窗口必须一模一样。
+    /// 不换成新库自带的那 6 条 —— 用户升级后默认被排除的窗口必须一模一样。
     /// </summary>
     private static Blacklist BuildBlacklist(HoldDragDocument doc)
     {
         var rules = new List<BlacklistRule>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        void Add(string pattern, string reason)
+        void AddSimple(string pattern, string reason)
         {
             string p = pattern.Trim();
-            if (p.Length == 0 || p == "*") return;
-            if (seen.Add(p)) rules.Add(new BlacklistRule(p, BlockedActions.Both, reason));
+            if (p.Length == 0) return;
+            // `*` 是"任意窗口"，照旧生效，不能整行丢掉。
+            if (seen.Add("s:" + p)) rules.Add(new BlacklistRule(p, BlockedActions.Both, reason));
+        }
+
+        void AddWindow(string left, string right, string reason)
+        {
+            string l = left.Trim();
+            string r = right.Trim();
+            // 左边空 / * = 任何进程或标题；右边空 / * = 任何窗口类。两侧都空就是"任意窗口全拦"
+            // （旧实现里写 `*` 或 `|` 就是这个意思），同样不能丢。
+            if (seen.Add("c:" + l + "|" + r))
+            {
+                rules.Add(new BlacklistRule(l, BlockedActions.Both, reason, r));
+            }
         }
 
         foreach (string row in HoldDragGlob.Rows(doc.ProcessBlacklist))
         {
-            Add(row, "程序例外");
+            AddSimple(row, "程序例外");
             // 平台报的进程名没有 .exe，而旧名单里用户习惯写 game*.exe —— 两种写法都收。
             if (row.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             {
-                Add(row[..^4], "程序例外");
+                AddSimple(row[..^4], "程序例外");
             }
         }
 
@@ -467,22 +488,11 @@ internal static class HoldDragConfigProjection
             int bar = row.IndexOf('|');
             if (bar < 0)
             {
-                string pattern = row.Trim();
-                if (pattern.Length > 0 && pattern != "*") Add(pattern, "窗口例外");
+                // 没有 `|` 的旧条目只按左段（进程 / 去 .exe / 标题）匹配，类名一侧为"任意"。
+                AddWindow(row, "", "窗口例外");
                 continue;
             }
-            string left = row[..bar].Trim();
-            string right = row[(bar + 1)..].Trim();
-            // 左边空或 * = 任何进程的这类窗口都排除；否则进程名与窗口类名各成一条规则。
-            if (left.Length == 0 || left == "*")
-            {
-                if (right.Length > 0) Add(right, "窗口例外");
-            }
-            else
-            {
-                Add(left, "窗口例外");
-                if (right.Length > 0) Add(right, "窗口例外");
-            }
+            AddWindow(row[..bar], row[(bar + 1)..], "窗口例外");
         }
 
         return new Blacklist(rules);

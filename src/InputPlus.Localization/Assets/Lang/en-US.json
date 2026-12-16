@@ -2588,7 +2588,6 @@
   "按住触发键即可使用全部功能。": "Hold the trigger key to use every feature.",
   "按住触发键双击右键 = 关闭窗口（点右上角那块区域才算）。": "Hold the trigger key and double-click the right button to close the window (only in the top-right area).",
   "按住触发键双击左键 = 最大化 / 还原。": "Hold the trigger key and double-click the left button to maximize or restore.",
-  "按住触发键双击左键：窗口最大化/还原。双击右键：按现在的窗口大小贴成半屏或四分之一屏。": "Double-click the left button while holding the trigger to maximize/restore. Double-click the right button to snap to a half or a quarter of the screen.",
   "按住触发键后：← 左半屏、→ 右半屏、↑ 最大化、↓ 还原、1-9 九宫格、0 居中": "With the trigger key held: ← left half, → right half, ↑ maximize, ↓ restore, 1-9 grid, 0 center",
   "按住触发键就是功能键：字母键移动 / 选择光标，数字键切换窗口。": "Hold the trigger key to turn it into a function key: letter keys move the caret or select, number keys switch windows.",
   "按住触发键就是功能键：字母键移动 / 选择光标，数字键切换窗口，Q 打开搜索面板。": "Hold the trigger key and it becomes a function key: letters move or select the caret, digits switch windows, Q opens the search panel.",
@@ -5629,5 +5628,11 @@
   "先选分类再在这一类里搜索": "Pick a category first, then search within it",
   "例如 ipconfig 或 notepad.exe D:\\笔记.txt": "e.g. ipconfig or notepad.exe D:\\notes.txt",
   "当前功能「{0}」不在这个列表里；重新选一个才会替换它": "The current action \"{0}\" is not in this list; pick one to replace it",
-  "点「录制按键」抓一个键；这里的键名是只读的，要改键请重新录制": "Click \"Record keys\" to capture a key. The key name here is read-only; record again to change it"
+  "点「录制按键」抓一个键；这里的键名是只读的，要改键请重新录制": "Click \"Record keys\" to capture a key. The key name here is read-only; record again to change it",
+  "再加别的窗口": "Also snap to other windows",
+  "吸附成功之后离边缘留多少像素。正数往里留缝、0 就是紧贴。只管贴屏幕边和贴窗口。": "Pixels kept between the window and the edge after snapping. Positive leaves a gap, 0 sits flush. Applies to screen edges and neighbouring windows.",
+  "按住触发键拖动窗口时把窗口压到这一档透明度，松手立刻还原。0 和 255 都表示关闭，有效值 1-254：1 几乎全透明，254 几乎看不出来。最小化 / 居中 / 置顶这些按键动作不会让窗口变透明。": "While you hold the trigger key and drag a window, its opacity is lowered to this level and restored as soon as you let go. 0 and 255 both mean off; valid values are 1-254: 1 is almost transparent, 254 is barely noticeable. One-shot actions such as minimize / center / always on top do not dim the window.",
+  "拖的时候按住 Shift 锁定单轴（只横着或只竖着动），按住 Ctrl 把窗口限制在当前屏幕里。": "While dragging, hold Shift to lock to one axis (move only horizontally or only vertically), and hold Ctrl to keep the window inside the current screen.",
+  "按住 Ctrl 拖：窗口被限制在当前这块屏幕的工作区里。": "Hold Ctrl while dragging: the window is kept inside the work area of the current screen.",
+  "按住触发键双击左键：窗口最大化/还原。双击右键：贴成四分之一屏（四角）。": "Double-click the left button while holding the trigger: maximize/restore the window. Double-click the right button: snap to a quarter of the screen (one of the four corners)."
 }

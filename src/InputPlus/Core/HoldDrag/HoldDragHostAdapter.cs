@@ -497,8 +497,8 @@ internal sealed class HoldDragHostAdapter : IDisposable
             BuildSnapshot(), eff.Tuning, _ledger, eff.Snap, null, eff.Blacklist);
         controller.SetNeighbors(CollectNeighbors(hwnd));
         DragStep step = maximized
-            ? controller.PointerDownMaximized(hwnd, visible, restored, position, _triggerDownUs, window.ClassName, window.ProcessName, forced)
-            : controller.PointerDown(hwnd, visible, position, _triggerDownUs, window.ClassName, window.ProcessName, forced);
+            ? controller.PointerDownMaximized(hwnd, visible, restored, position, _triggerDownUs, window.ClassName, window.ProcessName, forced, window.Title)
+            : controller.PointerDown(hwnd, visible, position, _triggerDownUs, window.ClassName, window.ProcessName, forced, window.Title);
         if (step.Phase == DragPhase.Idle) return false; // 黑名单拦下了：这颗键放回去
 
         _controller = controller;
@@ -556,7 +556,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
         if (hwnd == nint.Zero) return false;
         if (!OwnWindowRegistry.IsAllowed(hwnd) && !(IsOwnProcess(window) && HasCaption(hwnd))) return false;
         HoldDragEffective eff = _effective!;
-        if (eff.Blacklist.IsBlocked(window.ClassName, window.ProcessName, BlockedActions.Move, out _)) return false;
+        if (eff.Blacklist.IsBlocked(window.ClassName, window.ProcessName, window.Title, BlockedActions.Move, out _)) return false;
 
         try
         {

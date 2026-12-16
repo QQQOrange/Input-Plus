@@ -195,8 +195,9 @@ public sealed class DragController
         long atUs,
         string? className = null,
         string? processName = null,
-        DragMode forced = DragMode.None) =>
-        StartSession(windowId, windowRect, windowRect, RestoreEntry.Normal(windowRect, atUs), position, atUs, className, processName, forced);
+        DragMode forced = DragMode.None,
+        string? title = null) =>
+        StartSession(windowId, windowRect, windowRect, RestoreEntry.Normal(windowRect, atUs), position, atUs, className, processName, title, forced);
 
     /// <summary>
     /// Begin a session on a maximized window: the visible frame is the maximized
@@ -211,7 +212,8 @@ public sealed class DragController
         long atUs,
         string? className = null,
         string? processName = null,
-        DragMode forced = DragMode.None) =>
+        DragMode forced = DragMode.None,
+        string? title = null) =>
         StartSession(
             windowId,
             maximizedRect,
@@ -221,6 +223,7 @@ public sealed class DragController
             atUs,
             className,
             processName,
+            title,
             forced);
 
     /// <summary>Begin a session that restores a maximized or minimized window before dragging.</summary>
@@ -232,8 +235,9 @@ public sealed class DragController
         long atUs,
         string? className = null,
         string? processName = null,
-        DragMode forced = DragMode.None) =>
-        StartSession(windowId, currentBounds, RestoreAnchor.Restore(currentBounds, prior.Original, position), prior, position, atUs, className, processName, forced);
+        DragMode forced = DragMode.None,
+        string? title = null) =>
+        StartSession(windowId, currentBounds, RestoreAnchor.Restore(currentBounds, prior.Original, position), prior, position, atUs, className, processName, title, forced);
 
     public DragStep Tick(long atUs)
     {
@@ -357,11 +361,12 @@ public sealed class DragController
         long atUs,
         string? className,
         string? processName,
+        string? title,
         DragMode forced)
     {
         LastBlockedRule = null;
         _forced = forced;
-        _blocked = ResolveBlocked(className, processName);
+        _blocked = ResolveBlocked(className, processName, title);
         if (_blocked == BlockedActions.Both)
         {
             return new DragStep(_machine.Phase, new[] { DragEffect.None });
@@ -414,16 +419,16 @@ public sealed class DragController
             _tuning.ResizeBothAxes);
     }
 
-    /// <summary>Union of the blacklisted actions for a window's class and process names.</summary>
-    private BlockedActions ResolveBlocked(string? className, string? processName)
+    /// <summary>Union of the blacklisted actions for a window's class, process and title.</summary>
+    private BlockedActions ResolveBlocked(string? className, string? processName, string? title)
     {
         BlockedActions blocked = BlockedActions.None;
-        if (_blacklist.IsBlocked(className, processName, BlockedActions.Move, out BlacklistRule? moveRule))
+        if (_blacklist.IsBlocked(className, processName, title, BlockedActions.Move, out BlacklistRule? moveRule))
         {
             blocked |= BlockedActions.Move;
             LastBlockedRule = moveRule;
         }
-        if (_blacklist.IsBlocked(className, processName, BlockedActions.Resize, out BlacklistRule? resizeRule))
+        if (_blacklist.IsBlocked(className, processName, title, BlockedActions.Resize, out BlacklistRule? resizeRule))
         {
             blocked |= BlockedActions.Resize;
             LastBlockedRule ??= resizeRule;

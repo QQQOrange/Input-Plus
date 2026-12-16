@@ -151,7 +151,7 @@ public static partial class SelfTest
         Check("W4 触发键：TryParseLegacy 认小写 K:0xNN", KeyName.TryParseLegacy("K:0x0d", out int vk0d) && vk0d == 0x0D);
 
         // 黑名单：默认沿用旧窗口名册（不换新库自带那 5 条）；进程名带 .exe 两种写法都收。
-        CheckEqual("W4 黑名单：默认 6 条（沿用旧窗口名册）", fresh.Blacklist.Count, 6);
+        CheckEqual("W4 黑名单：默认 5 条（沿用旧窗口名册，一条一名册项）", fresh.Blacklist.Count, 5);
         Check("W4 黑名单：任务视图窗口照旧排除", fresh.Blacklist.IsBlocked("MultitaskingViewFrame", "", BlockedActions.Both));
         Check("W4 黑名单：任务栏切换窗口照旧排除", fresh.Blacklist.IsBlocked("TaskSwitcherWnd", "", BlockedActions.Both));
         Check("W4 黑名单：普通窗口不拦", !fresh.Blacklist.IsBlocked("Chrome_WidgetWin_1", "chrome", BlockedActions.Both));
@@ -159,7 +159,25 @@ public static partial class SelfTest
         Check("W4 黑名单：进程名带 .exe 两种写法都收",
             procRule.Blacklist.IsBlocked("", "game1", BlockedActions.Both)
             && procRule.Blacklist.IsBlocked("", "game1.exe", BlockedActions.Both));
-        CheckEqual("W4 黑名单：新库自带 5 条默认不混进旧名册", Blacklist.Default.Count, 5);
+        CheckEqual("W4 黑名单：新库自带 6 条默认不混进旧名册", Blacklist.Default.Count, 6);
+
+        // F-01 修订：窗口例外是「左（进程 / 去 .exe / 标题，三者 OR）且 右（窗口类）」的复合规则；
+        // 默认名册的 Volume Control|Windows.UI.Core.CoreWindow 只拦音量控件，不拦一切 UWP 窗口。
+        HoldDragEffective composite = HoldDragConfigProjection.Project(
+            "{\"WindowBlacklist\":\"Notepad|NotepadClass,标题提示*|TitleClass\"}");
+        Check("W4 黑名单：进程|类名 需两者同时才拦",
+            composite.Blacklist.IsBlocked("NotepadClass", "notepad", BlockedActions.Both)
+            && composite.Blacklist.IsBlocked("NotepadClass", "Notepad.exe", BlockedActions.Both)
+            && !composite.Blacklist.IsBlocked("NotepadClass", "chrome", BlockedActions.Both)
+            && !composite.Blacklist.IsBlocked("OtherClass", "notepad", BlockedActions.Both));
+        Check("W4 黑名单：左边可按窗口标题匹配（仍要与类名同时命中）",
+            composite.Blacklist.IsBlocked("TitleClass", "chrome", "标题提示 - 记事本", BlockedActions.Both)
+            && !composite.Blacklist.IsBlocked("TitleClass", "chrome", "别的标题", BlockedActions.Both)
+            && !composite.Blacklist.IsBlocked("OtherClass", "chrome", "标题提示 - 记事本", BlockedActions.Both));
+        Check("W4 黑名单：默认名册只拦音量控件，不把 Windows.UI.Core.CoreWindow 整类拦",
+            !fresh.Blacklist.IsBlocked("Windows.UI.Core.CoreWindow", "calc", "计算器", BlockedActions.Both)
+            && fresh.Blacklist.IsBlocked("Windows.UI.Core.CoreWindow", "SystemSettings", "Volume Control", BlockedActions.Both)
+            && fresh.Blacklist.IsBlocked("#32770", "anything", BlockedActions.Both));
 
         // SnapList：无标题窗口类仍按旧名单投影给宿主。
         CheckEqual("W4 SnapList：默认 5 个无标题窗口类", fresh.CaptionlessSnapClasses.Count, 5);
@@ -170,7 +188,7 @@ public static partial class SelfTest
         CheckEqual("W4 文档：坏 JSON 退回出厂文档", bad.TriggerHoldMs, 150);
         HoldDragDocument clamped = HoldDragDocument.Parse(
             "{\"TriggerHoldMs\":99999,\"AutoSnap\":9,\"SnapGap\":999,\"ResizeCenter\":9,\"MoveTrans\":-5}");
-        CheckEqual("W4 文档：长按夹到 5000", clamped.TriggerHoldMs, 5000);
+        CheckEqual("W4 文档：长按夹到 2000（与 DragTuning.Normalize 一致）", clamped.TriggerHoldMs, 2000);
         CheckEqual("W4 文档：AutoSnap 夹到 3", clamped.AutoSnap, 3);
         CheckEqual("W4 文档：SnapGap 夹到 127", clamped.SnapGap, 127);
         CheckEqual("W4 文档：ResizeCenter 夹到 3", clamped.ResizeCenter, 3);

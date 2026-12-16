@@ -501,7 +501,7 @@
                         <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,10,0,0"
                                    Text="{loc:T '拖的时候按住 Shift 锁定单轴（只横着或只竖着动），按住 Ctrl 把窗口限制在当前屏幕里。'}" />
                         <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,10,0,0"
-                                   Text="{loc:T '按住触发键双击左键：窗口最大化/还原。双击右键：按现在的窗口大小贴成半屏或四分之一屏。'}" />
+                                   Text="{loc:T '按住触发键双击左键：窗口最大化/还原。双击右键：贴成四分之一屏（四角）。'}" />
                         <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,10,0,0"
                                    Text="{loc:T '按住 Ctrl 拖：窗口被限制在当前这块屏幕的工作区里。'}" />
                         <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,10,0,0"

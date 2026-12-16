@@ -3177,3 +3177,9 @@ Qbar：{0}	Qbar: {0}
 （想打完触发词自动展开，用侧栏的「文本替换」。）	 (To expand while typing, use "Text substitutions" in the sidebar.)
 （新片段）	(new snippet)
 （锁屏状态下任何用户态程序都无法使用快捷键，\n	(On the lock screen no user-mode app can use hotkeys at all,\n
+再加别的窗口	Also snap to other windows
+吸附成功之后离边缘留多少像素。正数往里留缝、0 就是紧贴。只管贴屏幕边和贴窗口。	Pixels kept between the window and the edge after snapping. Positive leaves a gap, 0 sits flush. Applies to screen edges and neighbouring windows.
+按住触发键拖动窗口时把窗口压到这一档透明度，松手立刻还原。0 和 255 都表示关闭，有效值 1-254：1 几乎全透明，254 几乎看不出来。最小化 / 居中 / 置顶这些按键动作不会让窗口变透明。	While you hold the trigger key and drag a window, its opacity is lowered to this level and restored as soon as you let go. 0 and 255 both mean off; valid values are 1-254: 1 is almost transparent, 254 is barely noticeable. One-shot actions such as minimize / center / always on top do not dim the window.
+拖的时候按住 Shift 锁定单轴（只横着或只竖着动），按住 Ctrl 把窗口限制在当前屏幕里。	While dragging, hold Shift to lock to one axis (move only horizontally or only vertically), and hold Ctrl to keep the window inside the current screen.
+按住 Ctrl 拖：窗口被限制在当前这块屏幕的工作区里。	Hold Ctrl while dragging: the window is kept inside the work area of the current screen.
+按住触发键双击左键：窗口最大化/还原。双击右键：贴成四分之一屏（四角）。	Double-click the left button while holding the trigger: maximize/restore the window. Double-click the right button: snap to a quarter of the screen (one of the four corners).

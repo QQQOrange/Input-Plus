@@ -49,7 +49,7 @@ internal static class HoldDragConfigCli
         try
         {
             string file = System.IO.Path.Combine(AppPaths.DataDir, HoldDragConfigCliContract.ReportFileName);
-            System.IO.File.WriteAllText(file, result.Report, Encoding.UTF8);
+            System.IO.File.WriteAllText(file, result.Report, new UTF8Encoding(false));
         }
         catch
         {
