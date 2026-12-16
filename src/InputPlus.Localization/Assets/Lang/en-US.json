@@ -3176,7 +3176,6 @@
   "没有找到可用的播放设备，静音切不了": "No playback device found, mute cannot be toggled",
   "没有找到可用的播放设备，音量调不了": "No playback device found, the volume cannot be changed",
   "没有找到窗口：把鼠标移到目标窗口上再点": "No window found — move the mouse over the target window and click again",
-  "没有找到需要修复的 Quick Achieve 宏。": "No Quick Achieve macro needed fixing.",
   "没有找到：": "Not found: ",
   "没有拿到前台窗口的程序路径": "Could not get the program path of the foreground window",
   "没有新增内容：这 {0} 项都已存在": "Nothing new: all {0} item(s) already exist",

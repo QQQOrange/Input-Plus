@@ -458,13 +458,6 @@ public partial class App : Application
             return;
         }
 
-        /* `--repair-quickachieve-macro`：补上只录到修饰键的 Quick Achieve 网格宏。 */
-        if (Core.CliFlags.Has(e.Args, "--repair-quickachieve-macro"))
-        {
-            Environment.Exit(Core.MacroRepair.Run(e.Args));
-            return;
-        }
-
         /* `--capture-test`：打开自定义按键捕获窗并自检三路输入来源（诊断"按什么都没反应"）。 */
         if (Core.CliFlags.Has(e.Args, "--capture-test"))
         {

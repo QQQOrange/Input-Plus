@@ -132,7 +132,7 @@ public static partial class SelfTest
          * 比对分不清"自检自己写的"和"外部进程写的"。这台机器上常驻 Chromium 和
          * 剪贴板管理器，它们在自检期间写一次真实剪贴板，门禁就红一次 —— 而自检
          * 本身一个字节都没碰它。实测形态：进=[QS-LEASE-SENTINEL-…] 出=[请核查位于
-         * D:\Local AI\git\Quick Achieve 源代码 …]。
+         * 某目录 …]。
          *
          * ## 为什么不能照字面"让护栏从 ClipboardAccess.Current 取后端"
          *
