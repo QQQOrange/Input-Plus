@@ -14,7 +14,7 @@
 | --- | --- | --- | --- |
 | **G1 无残留表达（三个 P0）** | 手势、按住拖拽、平滑滚动的新实现中不存在旧实现的标识符、常量组合与来源引述 | 孵化仓 `tools/gates/g1_residual_terms.py` 机检（74 文件、0 命中、14 条白名单）+ 人工抽查 | **孵化仓通过**；批次 1 已把 W2（平滑滚动）接入主仓并删除旧滚轮内核 5 文件 + 4 个旧自检；**Wave E 已把 W3（手势）/ W4（按住拖拽）接入 `InputPlus.{Gestures,HoldDrag,Host}` 三净室库并退役旧实现**（36 删 / 52 增 / 63 改；见 §6 与 §8.2） |
 | **G2 许可可切换** | 律师 memo：无 GPL 派生面；clean-room 协议与声明有效 | 律师签字 | **未闭合（外部依赖）** |
-| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 106/106 逻辑/数值测试通过（Wave G 后：S4 补 1 条虚分派）；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**；**Wave G 后 10715 项通过 0 失败**（实测见 §8.4）（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2；QA2 F-13 后复跑仍 10685）；**真机清单未执行（外部环境）** |
+| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 106/106 逻辑/数值测试通过（Wave G 后：S4 补 1 条虚分派）；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**；**Wave G 后 10715–10717 项通过 0 失败**（S7 时点 10715、S9 实测 10717；差 2 为前台焦点相关的取词断言，实测见 §8.4）（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2；QA2 F-13 后复跑仍 10685）；**真机清单未执行（外部环境）** |
 | **G4 声明完整** | NOTICES 含 tantivy / liquidDX11(poncipp) / AHK 说明；发行目录含 LICENSE + NOTICES + 许可证全文 + SBOM；Cargo license 字段一致；已发布 `dist/<ver>/` 未被回填 | 解包检查 + `tools/check_dist.py` 守卫 | **本分支已完成可做部分**：NOTICES 已补；Cargo license 已修正；`dist/1.9.50` 未动，补发文本见 `dist/1.9.50+lic/`；下一版本打包脚本已接入守卫 |
 | **G5 灰区登记** | 键盘钩子 Track A 完成、Track B 明确决策；`upstream/` 已处置；349 个站点图标已替换；`Wg2*` / `WGestures*` / `LiquidGlass` 命名清理 | 决策记录 + 资产清单 + 走查 | Track A 完成（见 §2）；Track B **明确决策：暂不做**（P2，非发布阻断）；`upstream/` 已加来源说明；图标已替换为自绘 monogram 并纳入脚本；`Wg2*` / `WGestures*` / `AltDrag*` / `AltSnap*` 类名已随 Wave E 退役（只留 3 个历史配置键 + 6 条互操作文案 + `%APPDATA%\WGestures2` 导入目录，见 `GATE-RULE-W3W4`）；**Wave G G6a 已把内部类型与文件名改名（`LiquidGlass`→`GlassSurface`、`LiquidPresets`→`GlassPresets`、`LiquidRuntime`→`GlassLook`、`LiquidPreset`→`GlassPreset`，11 个文件）并去掉上游引述（零持久化键名、零 UI 文案、零数值改动；`QbarOptions` 的 14 个 `Liquid*` 键保留）；三档预设数值重设（G6b）留 P2（D-WG-2）** |
 | **G6 FTO** | 手势 / 滚动 / 吸附相关专利检索完成并有结论 | 检索报告 | **未闭合（外部依赖）** |
@@ -112,7 +112,7 @@ INPUTPLUS_DATA=<临时目录> dotnet run --project src/InputPlus/InputPlus.cspro
 - Wave E（第二波：W4 按住拖拽 → W3 手势接线并退役旧实现）提交链（`compliance/w0-w1`，S6 提交时点）：
   `43e4766` S1 三库迁入 → `a0f6428` S2 前置（三库同步孵化仓 `7805fe2`：强制拖拽模式 + 配置报告契约）→ `d2e54cf` S2 W4 接线 →
   `d95049a` S3 W3 引擎层 → `0e21910` S4 编排/UI/文案 → `8350f61` S5 自检收口 → `a911e0f` S6 账本 + GATE + 门禁收窄 → `349f271` S7 验收证据 → `3478784` S7 补记（G3 自检条数口径）→ **`7f8a935` Wave E-QA1（QA 修订：F-01 黑名单复合语义两仓同改 + F-02/F-03 文案本地化 + F-05/F-08 小修）** → 文档修订（`1bf00ea`：本节 §8.2 数字、§6 `PRODUCT-GAP-05` / `DEFERRED: drag-sim` / `GATE-RULE-W3W4` 边界、`README.md` 14 处、`PROVENANCE-LEDGER.csv` 打包行）→ 文档小修 `bdd9619`（QA2：F-11 `README.md` 旧引擎自述 12 行清零 / F-12 自检区间 `10683–10685`）→ **`a59c5eb` Wave E-QA2 F-13**（Esc 在回退钩子模式不再吞键：`HoldDragHostAdapter.cs:307` `return down;` → `return false;`）→ 文档修订（本提交）。
-- **Wave G（第三波：合规资产与语义收口）**提交链（`compliance/w0-w1`，S8 提交时点）：`a857a6e` S1（G5 golden 脱敏）→ `f64001f` S2（G1 SBOM 证据）→ `7b0d929` S3（G2 账本 + `ledger_check.py`）→ `ff1df3c` S4（G4 规则语义还原）→ `a63ab3f` S5（G3 `ScrollOptions` int 化 + wire 迁入）→ `a7e174a` S6（G6a 纯内部类型改名）→ `e27ce6b` S7（G7 `--drag-sim` + golden）→ S8（本提交，GATE 同步）→ S9（全量验证与证据归档，收尾提交）。孵化仓 S4 / S5 对应提交 `44703ff` / `7a91c4c`（HEAD `7a91c4c`；三库 `.cs` 与主仓逐字节一致）。
+- **Wave G（第三波：合规资产与语义收口）**提交链（`compliance/w0-w1`，S8 提交时点）：`a857a6e` S1（G5 golden 脱敏）→ `f64001f` S2（G1 SBOM 证据）→ `7b0d929` S3（G2 账本 + `ledger_check.py`）→ `ff1df3c` S4（G4 规则语义还原）→ `a63ab3f` S5（G3 `ScrollOptions` int 化 + wire 迁入）→ `a7e174a` S6（G6a 纯内部类型改名）→ `e27ce6b` S7（G7 `--drag-sim` + golden）→ `e5803a0` S8（GATE 同步）→ S9（本提交：收尾，GATE 数字回填 + `docs/PROVENANCE-LEDGER.auto.csv` 两行 loc 刷新；Q1–Q20 证据落 `input-plus-wave-g/evidence/`）。孵化仓 S4 / S5 对应提交 `44703ff` / `7a91c4c`（HEAD `7a91c4c`；三库 `.cs` 与主仓逐字节一致）。
 - 孵化仓 `InputPlus-Next` 在 Wave E 施工期间的 HEAD 为 `7805fe2`（干净）；主干（`src/InputPlus.{HoldDrag,Gestures,Host}`）与孵化仓三库源码逐字节一致（S1 迁入时除 csproj 外）- 孵化仓 `InputPlus-Next`（已移到 `D:/Local AI/git/InputPlus-Next`）的 git 历史**始于 2026-12-16**，晚于其代码写作时间；详见该仓 `docs/GATE.md` 的 `## Git 时间线`。不要把本仓或被仓的 commit 日期当作隔离/先后的证据。
 
 
@@ -207,7 +207,7 @@ Wave E 提交链：`43e4766` S1 → `a0f6428` S2 前置 → `d2e54cf` S2 → `d9
 | Q23 `git status --porcelain dist/` / `ls -l D:/software/myself/InputPlus.exe` | 空 / 20,378,149 B（2026-12-15 13:09，未动） | `gate_wavee_misc.txt` |
 | Q24 `git log origin/main..HEAD` / `git status --porcelain` | S7 时点 16 条本地提交；QA1 代码 + 文档修订后 20 条；**QA2 文档 `bdd9619` + F-13 代码 `a59c5eb` + F-13 文档（本提交）后 23 条**（`origin/main` 仍在 `46d4a59`，未 push、本轮未打 tag）/ 空 | `gate_wavee_misc.txt` / `qa_rev_misc.txt` |
 
-**自检条数口径**：S7 时点 10680（证据跑）与 10682（开发期复跑）差 2；QA 修订后 **10683–10685**（QA 修订证据跑 10683、开发期复跑 10684、QA 复核复跑 10685），波动来自前台焦点相关的环境依赖断言：取词预览 3 条（抢到前台时各记 1 条 PASS，抢不到时合并成 1 条「（环境限制）窗口没抢到前台焦点，跳过取词验证」），以及 `SelfTest.Input.cs:737` 的 `TestCopyChordEndToEnd`（前台被占 / Ctrl+C 没生效时记「环境限制」并通过，可多出 1 条）——与 Wave E 代码无关，同一份代码换个桌面环境就能差 1~2 条。与批次 1 的 10798 条之差，是被删旧 W3/W4 自检断言与新增契约断言（`SelfTest.W4` 145 条 + `SelfTest.W3` 243 条；W4 含 QA1 新增 3 条）相抵后的净值。**Wave G 后上界：10715**（Debug，隔离 `INPUTPLUS_DATA`；S6 时点 10702，+13 = G7 `--drag-sim` Q16 11 条 + 新诊断旗标三连断言 3 条 − 环境相关 1 条，明细见 §8.4）；孵化仓 `total=106 passed=106 failed=0`。
+**自检条数口径**：S7 时点 10680（证据跑）与 10682（开发期复跑）差 2；QA 修订后 **10683–10685**（QA 修订证据跑 10683、开发期复跑 10684、QA 复核复跑 10685），波动来自前台焦点相关的环境依赖断言：取词预览 3 条（抢到前台时各记 1 条 PASS，抢不到时合并成 1 条「（环境限制）窗口没抢到前台焦点，跳过取词验证」），以及 `SelfTest.Input.cs:737` 的 `TestCopyChordEndToEnd`（前台被占 / Ctrl+C 没生效时记「环境限制」并通过，可多出 1 条）——与 Wave E 代码无关，同一份代码换个桌面环境就能差 1~2 条。与批次 1 的 10798 条之差，是被删旧 W3/W4 自检断言与新增契约断言（`SelfTest.W4` 145 条 + `SelfTest.W3` 243 条；W4 含 QA1 新增 3 条）相抵后的净值。**Wave G 后上界：10717**（Debug，隔离 `INPUTPLUS_DATA`；S9 实测 10717、S7 时点 10715，差 2 = 前台焦点相关的取词断言 3 条 vs 合并 1 条；S6 时点 10702 + 13（G7 `--drag-sim` Q16 11 条 + 新诊断旗标三连断言 3 条 − 环境相关 1 条）= 10715，明细见 §8.4）；孵化仓 `total=106 passed=106 failed=0`。
 
 ### 8.2.1 Wave E QA 修订（`7f8a935` / 孵化仓 `be3f631`）
 
@@ -269,7 +269,7 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 | 命令 | 结果 | 证据文件 |
 | --- | --- | --- |
 | 主仓三配置构建（Debug / Release / Release `-p:IncludeDiagnostics=false`） | 均 0 警告 0 错误 | `wg_q9_build.txt` |
-| 主仓 `--selftest`（Debug，隔离 `INPUTPLUS_DATA`） | `==== 通过 10715 项，失败 0 项，按设计跳过 1 项 ====`（S6 时点 10702；+13 = G7 Q16 11 条 + 新诊断旗标三连断言 3 条 − 环境相关 1 条） | `wg_q10_selftest.txt` |
+| 主仓 `--selftest`（Debug，隔离 `INPUTPLUS_DATA`） | `==== 通过 10717 项，失败 0 项，按设计跳过 1 项 ====`（S9 实测，本机抢到前台焦点：取词断言各记 1 条；S7 时点 10715，+2 为前台焦点相关的取词断言 3 条 vs 合并 1 条；S6 时点 10702 + 13（G7 Q16 11 条 + 新诊断旗标三连断言 3 条 − 环境相关 1 条）= 10715） | `wg_q10_selftest.txt` |
 | `InputPlus.exe --drag-sim <脚本>` ×2 | 两次 stdout 861 字节、md5 同为 `734252b0df0826b709f2f4997842c36e`，rc=0；坏脚本 rc=1、缺参 rc=2；`--out` 落盘与 stdout 一致 | `wg_q18_drag_sim.txt` |
 | `--drag-sim` 报告 vs `docs/golden/drag-sim.golden.txt` | 逐字节相同（12 行 / 861 字节，CRLF、UTF-8 无 BOM） | `wg_q18_drag_sim.txt` |
 | 孵化仓 `dotnet run --project tests/InputPlus.Tests -c Release` | `total=106 passed=106 failed=0`（Wave E 后 105 + S4 `router.table_override_dispatch` 1） | `wg_q11_incubator.txt` |
@@ -279,4 +279,10 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 | `git grep -l` 本机用户名字面 | 7 文件（§8.3 清单；`src/` 与 `docs/qbar/golden/` 0 命中） | Q19 证据（evidence/） |
 | 两仓共享库 `WheelRouting.cs` / `ScrollOptionsWire.cs` | 逐字节一致（`cmp` 无差异） | `wg_q12_two_repo_diff.txt` |
 | `--settings-dump` 滚动段 | 新段 1 行摘要 + 11 行 key = value（来自 `ToWire(ToTuning(Scroll))`） | `wg_q14_settings_dump.txt` |
-| `--holddrag-config` vs `docs/golden/holddrag-config.golden.txt` | 目录占位归一后逐字节相同（QA 复核：无 BOM、1616 B、CRLF×33） | `wg_q18_holddrag_config.txt` |
+| `--holddrag-config` vs `docs/golden/holddrag-config.golden.txt` | 输出 33 行 CRLF（无 BOM）；目录占位归一后 1584 B / 33 行 CRLF，逐字节相同（S9 实测；实跑原始输出为控制台代码页字节 1339 B，按该页解码并把首行目录换回 `C:\InputPlusData` 后 UTF-8 编码即 1584 B = golden） | `wg_q18_holddrag_config.txt` |
+| 四探针冒烟（`--scroll-probe` / `--suggestions-probe` / `--filedialog-e2e` / `--qbar-command`） | 3 项 rc=0（`--scroll-probe` 989 B、`--suggestions-probe` 6903 B、`--qbar-command` 1336 B）；`--filedialog-e2e` rc=1：真实文件对话框被系统确认框打断（「对话框返回 (未返回 OK)」），按其契约退出 1、未崩溃 | `wg_q18_probes.txt` |
+| `--gesture-prefs <prefs.json>`（`--dry` ×2 → 实跑 → 再跑 → 不存在路径） | `--dry` rc=0 不写盘（settings.json md5 不变、无 `.bak`）；实跑 rc=0，7 项「旧值 → 新值」并写盘（旧版轮换 `.bak`）；再跑「与你现在的设置一致，没有改动」rc=0；不存在路径 rc=2 | `wg_q16_gesture_prefs.txt` |
+| `--gesture-import <gestures-builtin.json / .wg28bw> [--keep]` | 内置包 rc=0 导入 52 条 / 跳过 0 条（报告落 `<DataDir>/gesture-import.txt`）；`.wg28bw`（zip 内 gestures.json + prefs.json）rc=0、导入 52 条 + 偏好「轨迹粗细 2 → 1.5」；`--keep` 在已含同表时导入 0 条 → rc=1（契约 1 = 导入 0 条）；缺文件 / 缺参 rc=2 | `wg_q16_gesture_import.txt` |
+| `--selftest` 的 10 条 `[观测]` 逐条核（Q17） | 9 条已核/符合（其中 1 条环境相关：屏幕几何 1 台 3840×2160 @2x）；1 条存疑（非阻塞、Wave E 既有观测：内存宿主 SaveSettings 1 次 vs 括号「应为 0 次」，本轮零改动该路径）；0 条不可机检、0 条 FAIL；另有 6 条缩进 `[观测]` 安全演练子项亦自洽 | `wg_q17_observations.txt` |
+| `qbar-golden-compare` 真跑（Q15，QA 项） | 未跑 + 原因：单次 `--qbar-query "doc: 报表"` rc=0、等待索引 68962 ms（Everything 索引 250,000 文件 / 163,476 目录上限截断、索引不全），24+ 组全跑不构成可靠回归；脱敏已由 Q1 / Q3 机检覆盖 | `wg_q15_golden_compare.txt` |
+| 范围守护（Q20） | S1–S8 共 8 个提交 81 文件（证据采集时点 HEAD = `e5803a0`）；禁改前缀（`dist/` `src-tauri/` `src/iphook/` `src/ipglass/` `src/ipidx/` `docs/archive`）与禁改文件命中 0；`QbarOptions` 14 个 `Liquid*` 键名与基线一致；`SettingsStore.cs` 未动；`UseNewEngine` 0 命中；`tools/symbols_allowlist.txt` 生效条目 0、新增 `g1-allow:` 0 | `wg_q20_scope_guard.txt` |

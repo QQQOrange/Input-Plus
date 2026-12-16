@@ -4,10 +4,10 @@
 path,loc,hit_terms,first_hit_line
 src/InputPlus.Gestures/GesturePrefsCliContract.cs,284,wg2,46
 src/InputPlus.Localization/Assets/Lang/en-US.json,5638,tantivy|wgestures,243
-src/InputPlus/App.xaml.cs,1701,tantivy|wg2|wgestures,341
+src/InputPlus/App.xaml.cs,1708,tantivy|wg2|wgestures,341
 src/InputPlus/Assets/gestures-builtin.json,2569,wgestures,27
 src/InputPlus/Core/Actions/WindowActions.cs,63,wgestures,51
-src/InputPlus/Core/CliFlags.cs,278,wg2|wgestures,69
+src/InputPlus/Core/CliFlags.cs,279,wg2|wgestures,69
 src/InputPlus/Core/FileDialog/DialogSearchCli.cs,97,tantivy,72
 src/InputPlus/Core/FileDialog/DialogSearchProvider.cs,211,tantivy,33
 src/InputPlus/Core/Gestures/BuiltinGestures.cs,71,wgestures,11
