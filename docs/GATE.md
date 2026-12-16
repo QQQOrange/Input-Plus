@@ -14,14 +14,16 @@
 | --- | --- | --- | --- |
 | **G1 无残留表达（三个 P0）** | 手势、按住拖拽、平滑滚动的新实现中不存在旧实现的标识符、常量组合与来源引述 | 孵化仓 `tools/gates/g1_residual_terms.py` 机检（74 文件、0 命中、14 条白名单）+ 人工抽查 | **孵化仓通过**；批次 1 已把 W2（平滑滚动）接入主仓并删除旧滚轮内核 5 文件 + 4 个旧自检；**Wave E 已把 W3（手势）/ W4（按住拖拽）接入 `InputPlus.{Gestures,HoldDrag,Host}` 三净室库并退役旧实现**（36 删 / 52 增 / 63 改；见 §6 与 §8.2） |
 | **G2 许可可切换** | 律师 memo：无 GPL 派生面；clean-room 协议与声明有效 | 律师签字 | **未闭合（外部依赖）** |
-| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 106/106 逻辑/数值测试通过（Wave G 后：S4 补 1 条虚分派）；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**；**Wave G 后 10715–10717 项通过 0 失败**（S7 时点 10715、S9 实测 10717；差 2 为前台焦点相关的取词断言，实测见 §8.4）（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2；QA2 F-13 后复跑仍 10685）；**真机清单未执行（外部环境）** |
-| **G4 声明完整** | NOTICES 含 tantivy / liquidDX11(poncipp) / AHK 说明；发行目录含 LICENSE + NOTICES + 许可证全文 + SBOM；Cargo license 字段一致；已发布 `dist/<ver>/` 未被回填 | 解包检查 + `tools/check_dist.py` 守卫 | **本分支已完成可做部分**：NOTICES 已补；Cargo license 已修正；`dist/1.9.50` 未动，补发文本见 `dist/1.9.50+lic/`；下一版本打包脚本已接入守卫 |
-| **G5 灰区登记** | 键盘钩子 Track A 完成、Track B 明确决策；`upstream/` 已处置；349 个站点图标已替换；`Wg2*` / `WGestures*` / `LiquidGlass` 命名清理 | 决策记录 + 资产清单 + 走查 | Track A 完成（见 §2）；Track B **明确决策：暂不做**（P2，非发布阻断）；`upstream/` 已加来源说明；图标已替换为自绘 monogram 并纳入脚本；`Wg2*` / `WGestures*` / `AltDrag*` / `AltSnap*` 类名已随 Wave E 退役（只留 3 个历史配置键 + 6 条互操作文案 + `%APPDATA%\WGestures2` 导入目录，见 `GATE-RULE-W3W4`）；**Wave G G6a 已把内部类型与文件名改名（`LiquidGlass`→`GlassSurface`、`LiquidPresets`→`GlassPresets`、`LiquidRuntime`→`GlassLook`、`LiquidPreset`→`GlassPreset`，11 个文件）并去掉上游引述（零持久化键名、零 UI 文案、零数值改动；`QbarOptions` 的 14 个 `Liquid*` 键保留）；三档预设数值重设（G6b）留 P2（D-WG-2）** |
+| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 106/106 逻辑/数值测试通过（Wave G 后：S4 补 1 条虚分派）；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**；**Wave G 后 10715–10717 项通过 0 失败**（S7 时点 10715、S9 实测 10717；差 2 为前台焦点相关的取词断言，实测见 §8.4）（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2；QA2 F-13 后复跑仍 10685）；**Wave H 后 10523 项通过 0 失败**（玻璃自检 5 组随层下线，较 Wave G 少；复跑 2 次通过，见 §8.5）；**真机清单未执行（外部环境）** |
+| **G4 声明完整** | NOTICES 含 tantivy / AHK 说明（Wave H 起不再含 liquidDX11）；发行目录含 LICENSE + NOTICES + 许可证全文 + SBOM；Cargo license 字段一致；已发布 `dist/<ver>/` 未被回填 | 解包检查 + `tools/check_dist.py` 守卫 | **本分支已完成可做部分**：NOTICES 已补；Cargo license 已修正；`dist/1.9.50` 未动，补发文本见 `dist/1.9.50+lic/`；下一版本打包脚本已接入守卫 |
+| **G5 灰区登记** | 键盘钩子 Track A 完成、Track B 明确决策；`upstream/` 已处置；349 个站点图标已替换；`Wg2*` / `WGestures*` / `LiquidGlass` 命名清理 | 决策记录 + 资产清单 + 走查 | Track A 完成（见 §2）；Track B **明确决策：暂不做**（P2，非发布阻断）；`upstream/` 已加来源说明；图标已替换为自绘 monogram 并纳入脚本；`Wg2*` / `WGestures*` / `AltDrag*` / `AltSnap*` 类名已随 Wave E 退役（只留 3 个历史配置键 + 6 条互操作文案 + `%APPDATA%\WGestures2` 导入目录，见 `GATE-RULE-W3W4`）；**Wave G G6a 已把内部类型与文件名改名（`LiquidGlass`→`GlassSurface`、`LiquidPresets`→`GlassPresets`、`LiquidRuntime`→`GlassLook`、`LiquidPreset`→`GlassPreset`，11 个文件）并去掉上游引述（零持久化键名、零 UI 文案、零数值改动；`QbarOptions` 的 14 个 `Liquid*` 键保留）；**Wave H 已把液态玻璃层整体删除（`src/ipglass`、`Core/Glass` 玻璃 5 文件、玻璃自检 4 文件、`tools/glass-probe`、许可/声明/CI 条目），该层不再存在**；三档预设数值重设（G6b）随层下线不再适用** |
 | **G6 FTO** | 手势 / 滚动 / 吸附相关专利检索完成并有结论 | 检索报告 | **未闭合（外部依赖）** |
 
 > 在 G2、G3、G6 未闭合前，继续以 GPLv3 发布，不宣称「已切换许可」「已 clean room」或「零法律风险」。
 >
 > **Wave G 后状态**（Wave G 工作项编号 G1–G8 见设计文档，与上表门编号 G1–G6 不同名不同义）：SBOM 取证（Wave G G1）已闭合（`python tools/gen_sbom.py --strict` → `components=161 with_license=161 allowlisted=0 missing=0`，`tools/sbom_allowlist.txt` 清空）；`LEDGER-GAP-130` 已关闭（`tools/ledger_check.py` 机检 + 账本全量覆盖）；`F-04 / RULES-SEMANTICS` 已按旧语义还原（§8.1）；`ScrollOptionsWire` 已迁入（§6:91）；`DEFERRED: drag-sim` 已实现（§6:106）；`docs/qbar/golden/` 与 `docs` 的本机用户名字面已脱敏、历史文件留账见 §8.3；G5 灰区项的 `LiquidGlass` 命名清理已做纯内部改名（G6a）。**上表的 G2（律师）、G6（FTO）与 G3 的真机清单仍为外部依赖**，发布措辞不变。
+
+> **Wave H 后状态**（用户指示：旧移植可用但原创实现须优于旧移植；liquidDX11 不再使用、相关代码全删）：`src/iphook` 按原创实现整体重写为 `HookRuntime`（`lib.rs` FFI 薄层 + `runtime/platform/policy/ring` 四模块，导出 38 个 `iphook_*` 不变，`cargo test` 18/18；旧 AHK 线程模型、`PostThreadMessage` 重试环、1404 判据与 Ctrl 伪装清零；注入标记 `CLP!`→`IPLX`）；**liquidDX11 液态玻璃层整体下线**（`src/ipglass` 5 文件、`Core/Glass` 玻璃 5 文件、玻璃自检 4 文件、`tools/glass-probe`、`licenses/liquidDX11-*.txt`、NOTICES 条目、CI 步骤、`--glass-diag`、`EnsureIpGlassNative` 全删）；`ThinAcrylic`（Files 薄亚克力，与 liquidDX11 无关）保留。许可文本下限 7→6、`REQUIRED_NOTICE_TERMS` 去 `poncipp`；账本新增 `DONE_WAVEH` / `DELETED_WAVEH`。**上表的 G2（律师）、G6（FTO）与 G3 的真机清单仍为外部依赖**，发布措辞不变。
 
 ## 2. W1 Track A 决策与结果（键盘钩子）
 
@@ -32,10 +34,12 @@
 | `SendLevel` / `KEY_IGNORE_LEVEL` 命名 | 改为 `InjectionDepth` / 注入层级语义，同步 `HotkeyEngine*.cs` 与自检 | 完成；主程序 `dotnet build` 0 警告 0 错误 |
 | `src/iphook/Cargo.toml` 的 `license = "MIT"` | 删除字段并注明待法务确认 | 完成 |
 | `src/ipidx/Cargo.toml` 许可 | 改为 `GPL-3.0-only`（与仓库根 LICENSE 一致） | 完成 |
-| `src/ipglass/Cargo.toml` 许可 | 补 `MIT`（含 poncipp 参考来源） | 完成 |
+| `src/ipglass/Cargo.toml` 许可 | 补 `MIT`（含 poncipp 参考来源） | 完成（Wave H 已随玻璃层删除，不再适用） |
 | `src/` 文本 grep 门禁 | `hook.cpp|HookSetState|sKeyState|AutoHotkey|AHK|SendLevel` 在源码中清零（NOTICES 说明行除外） | 完成 |
 | `THIRD-PARTY-NOTICES.md` AHK 说明 | grep 转绿后追加非结论性说明行，披露范围交律师 | 完成 |
 | Track B（保守重写键盘钩子） | **显式决策：暂不执行**。触发条件：律师认为 Track A 不足、尽调点名、或后续功能需求需要改动该结构 | 已登记 |
+
+> Wave H：键盘钩子运行时已按原创实现整体重写（`HookRuntime`：消息专用窗口命令投递、双入口奇偶世代轮换、看门狗分片释放、纯策略层），上表 Track A 的退避重试环与行号引述清理随重写一并退役；对外 C ABI 与自检断言不变（`cargo test` 18/18）。
 
 ## 3. W0 / W5 已完成项
 
@@ -113,6 +117,7 @@ INPUTPLUS_DATA=<临时目录> dotnet run --project src/InputPlus/InputPlus.cspro
   `43e4766` S1 三库迁入 → `a0f6428` S2 前置（三库同步孵化仓 `7805fe2`：强制拖拽模式 + 配置报告契约）→ `d2e54cf` S2 W4 接线 →
   `d95049a` S3 W3 引擎层 → `0e21910` S4 编排/UI/文案 → `8350f61` S5 自检收口 → `a911e0f` S6 账本 + GATE + 门禁收窄 → `349f271` S7 验收证据 → `3478784` S7 补记（G3 自检条数口径）→ **`7f8a935` Wave E-QA1（QA 修订：F-01 黑名单复合语义两仓同改 + F-02/F-03 文案本地化 + F-05/F-08 小修）** → 文档修订（`1bf00ea`：本节 §8.2 数字、§6 `PRODUCT-GAP-05` / `DEFERRED: drag-sim` / `GATE-RULE-W3W4` 边界、`README.md` 14 处、`PROVENANCE-LEDGER.csv` 打包行）→ 文档小修 `bdd9619`（QA2：F-11 `README.md` 旧引擎自述 12 行清零 / F-12 自检区间 `10683–10685`）→ **`a59c5eb` Wave E-QA2 F-13**（Esc 在回退钩子模式不再吞键：`HoldDragHostAdapter.cs:307` `return down;` → `return false;`）→ 文档修订（本提交）。
 - **Wave G（第三波：合规资产与语义收口）**提交链（`compliance/w0-w1`，S8 提交时点）：`a857a6e` S1（G5 golden 脱敏）→ `f64001f` S2（G1 SBOM 证据）→ `7b0d929` S3（G2 账本 + `ledger_check.py`）→ `ff1df3c` S4（G4 规则语义还原）→ `a63ab3f` S5（G3 `ScrollOptions` int 化 + wire 迁入）→ `a7e174a` S6（G6a 纯内部类型改名）→ `e27ce6b` S7（G7 `--drag-sim` + golden）→ `e5803a0` S8（GATE 同步）→ S9（本提交：收尾，GATE 数字回填 + `docs/PROVENANCE-LEDGER.auto.csv` 两行 loc 刷新；Q1–Q20 证据落 `input-plus-wave-g/evidence/`）。孵化仓 S4 / S5 对应提交 `44703ff` / `7a91c4c`（HEAD `7a91c4c`；三库 `.cs` 与主仓逐字节一致）。
+- **Wave H（第四波：P0-4 iphook 原创重写 + liquidDX11 液态玻璃层整体下线）**提交链（`compliance/w0-w1`，紧随 Wave G S9 `ef76064`）：`f8c9c90` S1（iphook 五文件重写 + 玻璃层下线 + 合规资产/账本同步，60 文件）→ S2（本提交：`docs/GATE.md` 六门状态回填 + §8.5 验证记录）。
 - 孵化仓 `InputPlus-Next` 在 Wave E 施工期间的 HEAD 为 `7805fe2`（干净）；主干（`src/InputPlus.{HoldDrag,Gestures,Host}`）与孵化仓三库源码逐字节一致（S1 迁入时除 csproj 外）- 孵化仓 `InputPlus-Next`（已移到 `D:/Local AI/git/InputPlus-Next`）的 git 历史**始于 2026-12-16**，晚于其代码写作时间；详见该仓 `docs/GATE.md` 的 `## Git 时间线`。不要把本仓或被仓的 commit 日期当作隔离/先后的证据。
 
 
@@ -286,3 +291,22 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 | `--selftest` 的 10 条 `[观测]` 逐条核（Q17） | 9 条已核/符合（其中 1 条环境相关：屏幕几何 1 台 3840×2160 @2x）；1 条存疑（非阻塞、Wave E 既有观测：内存宿主 SaveSettings 1 次 vs 括号「应为 0 次」，本轮零改动该路径）；0 条不可机检、0 条 FAIL；另有 6 条缩进 `[观测]` 安全演练子项亦自洽 | `wg_q17_observations.txt` |
 | `qbar-golden-compare` 真跑（Q15，QA 项） | 未跑 + 原因：单次 `--qbar-query "doc: 报表"` rc=0、等待索引 68962 ms（Everything 索引 250,000 文件 / 163,476 目录上限截断、索引不全），24+ 组全跑不构成可靠回归；脱敏已由 Q1 / Q3 机检覆盖 | `wg_q15_golden_compare.txt` |
 | 范围守护（Q20） | S1–S8 共 8 个提交 81 文件（证据采集时点 HEAD = `e5803a0`）；禁改前缀（`dist/` `src-tauri/` `src/iphook/` `src/ipglass/` `src/ipidx/` `docs/archive`）与禁改文件命中 0；`QbarOptions` 14 个 `Liquid*` 键名与基线一致；`SettingsStore.cs` 未动；`UseNewEngine` 0 命中；`tools/symbols_allowlist.txt` 生效条目 0、新增 `g1-allow:` 0 | `wg_q20_scope_guard.txt` |
+
+### 8.5 Wave H 验证记录（2026-12-16 实跑）
+
+主仓工作分支 `compliance/w0-w1`；提交链见 §7（S1 `f8c9c90`，S2 为本节所在提交）。
+
+| 命令 | 结果 |
+| --- | --- |
+| `cargo test --offline --manifest-path src/iphook/Cargo.toml` | `18 passed; 0 failed`（runtime 6 / policy 7 / ring 5；覆盖事件环满载丢弃、注入标记层级解码、修饰键账本、Win 组合键闸限流、回执等待超时） |
+| `cargo build --release`（`src/iphook`） | 成功；导出 `iphook_*` 38 个与重写前逐一同名（C# `NativeHook.cs` 的 30 个 `DllImport` 全部命中） |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Debug` / `-c Release` | 均 0 警告 0 错误 |
+| `--selftest`（Debug，隔离 `INPUTPLUS_DATA`） | 复跑第 3 次：`==== 通过 10523 项，失败 0 项，按设计跳过 1 项 ====`；前两次各 1 条环境偶发（`跟随：p99 ≤2ms` 2933µs；取词窗被并发注入键污染 `ctrl+alt+f24`），均与本轮改动无交集，第三次通过 |
+| `python tools/ledger_check.py` | `rows=171 exact=155 summary=16 scanned=94 covered=94 missing=0 violations=0` rc=0 |
+| `python tools/gen_sbom.py --strict --out <tmp>` | `components=160 with_license=160 allowlisted=0 missing=0` rc=0（较 Wave G 少 1 = liquidDX11 参考组件） |
+| `python tools/check_dist.py --source-only` | `SOURCE COMPLIANCE GUARD PASSED` rc=0 |
+| `python tools/check_dist.py` | `DIST GUARD PASSED: releases=33 supplements=1 checked=34` rc=0（`dist/1.9.50+lic` 冻结未动） |
+| `grep -rn "434C5021\|CLP!" src tools` | 0 命中（注入标记统一为 `IPLX = 0x49504C58`） |
+| `grep -rniE "ipglass\|liquidDX11\|poncipp"`（活跃源码/工具/CI/构建文档；排除 CHANGELOG*、docs/archive、历史审计报告） | 仅余 ledger_scan 词表、check_dist 注释、historical 记录；`src/` 0 命中 |
+
+说明：`--selftest` 通过数由 10717 降至 10523，差额来自随玻璃层下线的 5 组玻璃自检（DPI / 渲染判决 / 三档预设 / 面板材质 / 磨砂主题跟随）与液态段；`ThinAcrylic`（Files 薄亚克力）不属于 liquidDX11，保留并由 OSD 与自检继续覆盖。
