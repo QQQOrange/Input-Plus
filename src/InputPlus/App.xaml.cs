@@ -497,54 +497,12 @@ public partial class App : Application
             return;
         }
 
-        /* `--drag-e2e`：端到端验证「按住拖拽」—— 真装钩子、真发左右键、量窗口位移。
-         *
-         * 为什么要它：「按住 Enter 拖不动」这类问题读代码读不出来，钩子到底有没有
-         * 收到按键、按下之后有没有起手，只有真跑一遍才知道。默认只读配置副本，
-         * 带 --live 才用用户当前的设置（触发键、长按阈值、设备范围都照真实来）。 */
-        /* `--drag-target <句柄文件>`：给 --drag-e2e 当靶子的窗口进程。
-         *
-         * 见 Core/DragTarget.cs 里的说明：现成的候选程序（提权的 regedit、商店版记事本、
-         * 跑在 Windows Terminal 里的 cmd）在这台机器上都不适合当靶子，自己开一个最干净的窗口。 */
-        if (Core.CliFlags.Has(e.Args, "--drag-target"))
-        {
-            string? targetFile = null;
-            foreach (string arg in e.Args)
-            {
-                if (!arg.StartsWith("-", StringComparison.Ordinal))
-                {
-                    targetFile = arg;
-                }
-            }
-            Environment.Exit(Core.DragTarget.Run(targetFile));
-            return;
-        }
-
         /* --holddrag-config：打印「按住拖拽」的运行期真实配置，并演算九宫格选边。
          * 选边只看 CenterFraction / ResizeCenter 两个值，而它们在设置界面里没有暴露 ——
          * 「右键缩放只能单轴」这类问题必须先把用户手上那组值打出来才谈得上修。 */
         if (Core.CliFlags.Has(e.Args, "--holddrag-config"))
         {
             Environment.Exit(Core.HoldDrag.HoldDragConfigCli.Run(e.Args));
-            return;
-        }
-
-        if (Core.CliFlags.Has(e.Args, "--drag-e2e"))
-        {
-            string? dragOut = null;
-            bool dragLive = false;
-            foreach (string arg in e.Args)
-            {
-                if (arg.Equals("--live", StringComparison.OrdinalIgnoreCase))
-                {
-                    dragLive = true;
-                }
-                else if (!arg.StartsWith("-", StringComparison.Ordinal))
-                {
-                    dragOut = arg;
-                }
-            }
-            Environment.Exit(Core.DragE2E.Run(dragOut, dragLive));
             return;
         }
 

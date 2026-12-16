@@ -617,10 +617,6 @@ public static partial class SelfTest
         Section("轨迹校正");
         T(nameof(TestGestureCanonical), TestGestureCanonical);
 
-        Section("按住拖拽");
-        T(nameof(TestHoldDrag), TestHoldDrag);
-        T(nameof(TestHoldDragOwnWindow), TestHoldDragOwnWindow);
-
         Section("搜索引擎");
         T(nameof(TestSearchEngines), TestSearchEngines);
         T(nameof(TestEngineMigration), TestEngineMigration);

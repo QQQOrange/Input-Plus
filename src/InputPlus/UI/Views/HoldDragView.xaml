@@ -30,7 +30,7 @@
                     </Border>
                     <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                         <TextBlock Text="{loc:T '按住拖拽'}" Style="{StaticResource Text.H3}" />
-                        <TextBlock Text="{loc:T '按住触发键不放，左键拖动窗口、右键改大小；贴边半屏、拖到别的屏自动最大化。引擎照搬 AltDrag。'}"
+                        <TextBlock Text="{loc:T '按住触发键不放，左键拖动窗口、右键改大小；窗口边靠近屏幕边、别的窗口时自动贴上去。'}"
                                    Style="{StaticResource Text.Tertiary}" Margin="0,3,0,0" TextWrapping="Wrap" />
                     </StackPanel>
                 </StackPanel>
@@ -271,7 +271,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,8,16,8">
                             <TextBlock Text="{loc:T '吸附距离'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '离边缘多远以内算「贴上了」，就是 AltDrag.ini 里的 SnapThreshold。'}"
+                            <TextBlock Text="{loc:T '离边缘多远以内算「贴上了」。出厂 14 像素（升级保留你原来的数值）。'}"
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -292,7 +292,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,8,16,8">
                             <TextBlock Text="{loc:T '吸附留缝'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '吸附成功之后离边缘留多少像素（AltSnap 的 SnapGap）。正数往里留缝、负数溢出屏幕、0 就是紧贴。只管贴屏幕边和贴窗口，不管 Aero 半屏/最大化。'}"
+                            <TextBlock Text="{loc:T '吸附成功之后离边缘留多少像素。正数往里留缝、0 就是紧贴。只管贴屏幕边和贴窗口。'}"
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -306,7 +306,7 @@
 
                     <Border Style="{StaticResource Divider}" />
 
-                    <!-- 拖动时半透明（AltSnap 的 [General] MoveTrans / hooks.c:632-666）。
+                    <!-- 拖动时半透明（MoveTrans）。
                          和上面「吸附留缝」挨着放：两个都是"拖动时窗口长什么样"的观感项，
                          都不影响功能正确性，用户调的时候在同一屏里能看到效果。 -->
                     <Grid>
@@ -316,7 +316,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,8,16,8">
                             <TextBlock Text="{loc:T '拖动时半透明'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '按住触发键拖动窗口时把窗口压到这一档透明度，松手立刻还原（AltSnap 的 MoveTrans）。0 和 255 都表示关闭，有效值 1-254：1 几乎全透明，254 几乎看不出来。最小化 / 居中 / 置顶这些按键动作不会让窗口变透明。'}"
+                            <TextBlock Text="{loc:T '按住触发键拖动窗口时把窗口压到这一档透明度，松手立刻还原。0 和 255 都表示关闭，有效值 1-254：1 几乎全透明，254 几乎看不出来。最小化 / 居中 / 置顶这些按键动作不会让窗口变透明。'}"
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -330,24 +330,8 @@
 
                     <Border Style="{StaticResource Divider}" />
 
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
-                            <TextBlock Text="{loc:T 'Aero 贴边'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '拖到屏幕顶边最大化、拖到左右边或顶角各占半屏/四分之一屏。'}"
-                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
-                        </StackPanel>
-                        <CheckBox Grid.Column="1" x:Name="AeroBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Click="OnToggleChanged" Tag="AeroSnap" />
-                    </Grid>
-
-                    <Border Style="{StaticResource Divider}" />
-
-                    <!-- 滚轮缩放（AltSnap 的 AC_ZOOM / hooks.c:3649-3732）。
-                         上游是"按绑定表"的功能：绑了 AC_ZOOM 才有，没有单独的开关；
+                    <!-- 滚轮缩放。
+                         旧版是"按绑定表"的功能：绑了才有，没有单独的开关；
                          我们这里给一个能关的闸 —— 吞滚轮没有后悔药。 -->
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -382,63 +366,6 @@
                             <TextBlock Text="{loc:T '分之一'}" Style="{StaticResource Text.Tertiary}" Margin="6,0,0,0"
                                        VerticalAlignment="Center" />
                         </StackPanel>
-                    </Grid>
-
-                    <Border Style="{StaticResource Divider}" />
-
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
-                            <TextBlock Text="{loc:T '滚轮缩放步长（按住 Shift）'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '按住 Shift 滚的时候用这个分母做细调。64 = 每格约 1.5%。'}"
-                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBox x:Name="ZoomFracShiftBox" Style="{StaticResource TextBox.Base}" Width="70"
-                                     MinHeight="30" Padding="8,2" VerticalContentAlignment="Center"
-                                     TextChanged="OnNumberChanged" Tag="ZoomFracShift" />
-                            <TextBlock Text="{loc:T '分之一'}" Style="{StaticResource Text.Tertiary}" Margin="6,0,0,0"
-                                       VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Grid>
-
-                    <Border Style="{StaticResource Divider}" />
-
-                    <TextBlock Text="{loc:T '多显示器与焦点'}" Style="{StaticResource Text.Secondary}" FontWeight="SemiBold"
-                               Margin="0,10,0,2" />
-
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
-                            <TextBlock Text="{loc:T '拖到别的屏幕就最大化'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '把最大化的窗口拖到另一块屏上，直接在那块屏上最大化（AutoRemaximize）。'}"
-                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
-                        </StackPanel>
-                        <ComboBox Grid.Column="1" x:Name="AutoRemaxBox" Width="240" HorizontalAlignment="Right" Style="{StaticResource ComboBox.Base}"
-                                  VerticalAlignment="Center"
-                                  SelectionChanged="OnComboChanged" Tag="AutoRemaximize" />
-                    </Grid>
-
-                    <Border Style="{StaticResource Divider}" />
-
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
-                            <TextBlock Text="{loc:T '起拖时激活窗口'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '按下鼠标就把目标窗口提到最前（AutoFocus=1）。'}"
-                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
-                        </StackPanel>
-                        <CheckBox Grid.Column="1" x:Name="AutoFocusBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Click="OnToggleChanged" Tag="AutoFocus" />
                     </Grid>
 
                     <TextBlock Text="{loc:T '刷新率'}" Style="{StaticResource Text.Secondary}" FontWeight="SemiBold"
@@ -483,35 +410,6 @@
                                        VerticalAlignment="Center" />
                         </StackPanel>
                     </Grid>
-
-                    <Border Style="{StaticResource Divider}" />
-
-                    <!-- 拖动过程中的刷新节流（AltSnap hooks.c:1496 的 `if (conf.RefreshRate) ASleep(conf.RefreshRate);`）。
-                         上游只有这一档：用户手填「两次重绘之间的最小间隔（毫秒）」，出厂 0 = 不限制。
-                         上游没有「自动 / 跟随屏幕」模式，也不读显示器刷新率，所以这里没有模式选择器。 -->
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Margin="0,8,16,8">
-                            <TextBlock Text="{loc:T '拖动过程中的刷新节流'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '刷新越快越跟手，但也更吃 CPU'}"
-                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
-                            <TextBlock Text="{loc:T '两次重绘之间至少隔这么久；60Hz 屏填 16 即可'}"
-                                       Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBox x:Name="RefreshRateBox" Style="{StaticResource TextBox.Base}" Width="70"
-                                     MinHeight="30" Padding="8,2" VerticalContentAlignment="Center"
-                                     TextChanged="OnNumberChanged" Tag="RefreshRate" />
-                            <TextBlock Text="{loc:T '毫秒'}" Style="{StaticResource Text.Tertiary}" Margin="6,0,0,0"
-                                       VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Grid>
-
-                    <TextBlock Text="{loc:T '0 = 不限制；上限 255。填得越大越省 CPU，但每帧停顿越久 —— 超过 180 可能让系统判定钩子卡死并摘掉键盘钩子（表现为按键失灵）。60Hz 屏填 16 即可。'}"
-                               Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,8" />
 
                 </StackPanel>
             </ScrollViewer>
@@ -601,11 +499,11 @@
                         <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,6,0,0"
                                    Text="{loc:T '按住触发键不放，然后用鼠标左键拖窗口、右键改大小。拖的时候松不松触发键都行，松鼠标才算结束。'}" />
                         <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,10,0,0"
-                                   Text="{loc:T '拖的时候按住 Shift 强制贴边（比设置里的档位更高一档），按住空格临时关掉贴边。'}" />
+                                   Text="{loc:T '拖的时候按住 Shift 锁定单轴（只横着或只竖着动），按住 Ctrl 把窗口限制在当前屏幕里。'}" />
                         <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,10,0,0"
                                    Text="{loc:T '按住触发键双击左键：窗口最大化/还原。双击右键：按现在的窗口大小贴成半屏或四分之一屏。'}" />
                         <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,10,0,0"
-                                   Text="{loc:T '按住 Ctrl 拖：光标被锁在当前这块屏幕里。按住触发键时按一下 Ctrl，会让接下来拖的那个窗口重新接管一次。'}" />
+                                   Text="{loc:T '按住 Ctrl 拖：窗口被限制在当前这块屏幕的工作区里。'}" />
                         <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,10,0,0"
                                    Text="{loc:T '拖动中按 Esc 立刻收手（窗口停在原地，不会继续跟着走）。'}" />
 

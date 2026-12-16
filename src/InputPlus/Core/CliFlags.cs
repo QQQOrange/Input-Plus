@@ -27,7 +27,7 @@ public static class CliFlags
         "--hwtest", "--webdav-test", "--svg2png", "--reveal", "--pick-test",
         "--help", "--hooktest", "--dump-triggers", "--dump-bindings",
         "--probe-key", "--selection-test", "--gesture-probe", "--gesture-import", "--gesture-prefs",
-        "--drag-e2e", "--drag-target", "--qbar-query", "--qbar-bench",
+        "--qbar-query", "--qbar-bench",
         "--index-status", "--settings-dump", "--qbar-command", "--dict", "--holddrag-config",
         "--content-status", "--content-build", "--content-query", "--content-extract",
         "--shell-probe", "--dialogprobe", "--filedialog-e2e", "--dialog-search", "--suggestions-probe", "--scroll-probe",
@@ -71,8 +71,6 @@ public static class CliFlags
         "  --hwtest                        硬件测试：真的调一次音量与亮度（会出声/变亮）\n" +
         "  --pick-test <结果文件>           验证「选中文字直接搜索」的取词链路，结果写进文件\n" +
         "  --selection-test <结果文件>      在本进程读一次当前选区（UIA/复制各通道），结果写进文件\n" +
-        "  --drag-e2e [结果文件] [--live]    端到端验证「按住拖拽」：真装钩子、真发左右键，看窗口动不动\n" +
-        "  --drag-target <句柄文件>        给 --drag-e2e 当靶子的窗口进程（由 e2e 自己拉起，不用手敲）\n" +
         "  --holddrag-config               打印「按住拖拽」的运行期真实配置 + 九宫格选边演算（缩放只能单轴时用）\n" +
         "  --shell-probe [文件] [--dismiss] 前台是不是开始菜单/搜索这类 shell 浮层，并试收起一次\n" +
         "  --dialogprobe                  打印当前所有文件对话框的子控件清单与判型结果（写数据目录 logs\\dialog-probe.txt）\n" +

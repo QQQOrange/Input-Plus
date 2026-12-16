@@ -211,6 +211,115 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
     /// </summary>
     public Func<int, bool, bool, bool>? ScrollWheelEvent;
 
+    /// <summary>
+    /// 优先订阅的鼠标键回调：(vk, down, injected, x, y) → 是否吞掉。
+    ///
+    /// 为什么不挂到 <see cref="MouseButtonEvent"/> 上：那是多播委托，返回值只取**最后一个**
+    /// 订阅者的 —— 两个消费者挂上去，前一个的"吞"会被后一个的"不吞"冲掉。这里单独一张
+    /// 按 priority 升序的表（小的先问），任一返回 true 就吞掉，后面的手势/改键不再看到它。
+    /// 目前只有「按住拖拽」用（priority = 10）。
+    /// </summary>
+    private readonly List<(int Priority, Func<int, bool, bool, int, int, bool> Handler)> _priorityMouse = new();
+
+    /// <summary>优先订阅的滚轮回调：(原始 delta, injected, 是否水平) → 是否吞掉。同上，只有按住拖拽在用。</summary>
+    private readonly List<(int Priority, Func<int, bool, bool, bool> Handler)> _priorityWheel = new();
+
+    private readonly object _priorityGate = new();
+
+    internal void AddPriorityMouseHook(int priority, Func<int, bool, bool, int, int, bool> handler)
+    {
+        lock (_priorityGate)
+        {
+            _priorityMouse.Add((priority, handler));
+            _priorityMouse.Sort((a, b) => a.Priority.CompareTo(b.Priority));
+        }
+    }
+
+    internal void RemovePriorityMouseHook(Func<int, bool, bool, int, int, bool> handler)
+    {
+        lock (_priorityGate) _priorityMouse.RemoveAll(e => e.Handler == handler);
+    }
+
+    internal void AddPriorityWheelHook(int priority, Func<int, bool, bool, bool> handler)
+    {
+        lock (_priorityGate)
+        {
+            _priorityWheel.Add((priority, handler));
+            _priorityWheel.Sort((a, b) => a.Priority.CompareTo(b.Priority));
+        }
+    }
+
+    internal void RemovePriorityWheelHook(Func<int, bool, bool, bool> handler)
+    {
+        lock (_priorityGate) _priorityWheel.RemoveAll(e => e.Handler == handler);
+    }
+
+    private bool RaisePriorityMouse(int vk, bool down, bool injected, int x, int y)
+    {
+        (int Priority, Func<int, bool, bool, int, int, bool> Handler)[] snapshot;
+        lock (_priorityGate)
+        {
+            if (_priorityMouse.Count == 0) return false;
+            snapshot = _priorityMouse.ToArray();
+        }
+        foreach ((int _, Func<int, bool, bool, int, int, bool> handler) in snapshot)
+        {
+            try
+            {
+                if (handler(vk, down, injected, x, y)) return true;
+            }
+            catch (Exception ex)
+            {
+                CoreLog.Error("优先鼠标回调异常", ex);
+            }
+        }
+        return false;
+    }
+
+    private bool RaisePriorityWheel(int delta, bool injected, bool horizontal)
+    {
+        (int Priority, Func<int, bool, bool, bool> Handler)[] snapshot;
+        lock (_priorityGate)
+        {
+            if (_priorityWheel.Count == 0) return false;
+            snapshot = _priorityWheel.ToArray();
+        }
+        foreach ((int _, Func<int, bool, bool, bool> handler) in snapshot)
+        {
+            try
+            {
+                if (handler(delta, injected, horizontal)) return true;
+            }
+            catch (Exception ex)
+            {
+                CoreLog.Error("优先滚轮回调异常", ex);
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 把 <see cref="KeyEvent"/> 的多播委托**逐个**调用，任一返回 true 即视为吞掉。
+    ///
+    /// 不能直接 <c>?.Invoke</c>：多播只返回**最后一个**订阅者的结果 —— 按住拖拽
+    /// （吞触发键）排在改键引擎前面时，它的"吞"会被后面那位返回的 false 冲掉。
+    /// </summary>
+    private bool RaiseKeyEvent(int vk, bool down, int injectionLevel, uint nativeFlags)
+    {
+        Func<int, bool, int, uint, bool>? handler = KeyEvent;
+        if (handler is null) return false;
+        bool swallowed = false;
+        Delegate[] list = handler.GetInvocationList();
+        for (int i = 0; i < list.Length; i++)
+        {
+            if (list[i] is Func<int, bool, int, uint, bool> callback && callback(vk, down, injectionLevel, nativeFlags))
+            {
+                swallowed = true;
+            }
+        }
+        return swallowed;
+    }
+
     private HookProc? _mouseProc;
     private IntPtr _mouseHook = IntPtr.Zero;
 
@@ -897,7 +1006,7 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
                      * 托管这条路却丢 —— 于是"这颗键是不是别的程序注入的"在两条路上
                      * 答案不一样，排查"没人按却触发了功能"时完全没法对齐。
                      * flags 传下去不影响吞键：`SwallowedByNativeFlag` 只看 bit31。 */
-                    swallow = KeyEvent?.Invoke((int)data.vkCode, isDown, injectLevel, data.flags) ?? false;
+                    swallow = RaiseKeyEvent((int)data.vkCode, isDown, injectLevel, data.flags);
                 }
                 catch (Exception ex)
                 {
@@ -1223,12 +1332,6 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
 
     private IntPtr MouseCallbackCore(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        // 探针：确认钩子宿主到底有没有收到这次鼠标事件（排查"按住拖拽收不到鼠标"）。
-        // 探针关着时连字符串都不拼 —— 这是鼠标钩子回调里，每次点击/滚轮都会走到的位置。
-        if (wParam.ToInt64() != 512 && Modules.HoldDrag.HookProbe.Enabled)
-        {
-            Modules.HoldDrag.HookProbe.W("HOST-MS nCode=" + nCode + " msg=" + wParam.ToInt64());
-        }
         if (nCode < 0) return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
         try
         {
@@ -1252,6 +1355,9 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
                     int delta = (short)((data.mouseData >> 16) & 0xFFFF);
                     if (delta != 0)
                     {
+                        /* 按住拖拽先问：拖拽中滚轮是"缩放窗口"，不是滚动 —— 它吞掉就不再往下走。 */
+                        if (RaisePriorityWheel(delta, false, false)) return new IntPtr(1);
+
                         /* 手势优先：按住起始键时滚轮可能是一条手势。
                          * 手势没接手才往下走原有的滚动逻辑。
                          *
@@ -1293,6 +1399,7 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
                     bool injected = InputSender.LevelOf(data.dwExtraInfo) >= 0;
                     if (injected) Interlocked.Increment(ref _injectedWheelEvents);
                     else Interlocked.Increment(ref _physicalWheelEvents);
+                    if (!injected && RaisePriorityWheel(delta, false, true)) return new IntPtr(1);
                     if (GestureWheelEvent is { } gestureWheel
                         && gestureWheel(delta > 0 ? 1 : -1, injected, true))
                         return new IntPtr(1);
@@ -1312,13 +1419,14 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
             {
                 bool injected = InputSender.LevelOf(data.dwExtraInfo) >= 0;
 
+                /* 按住拖拽优先于手势与改键：触发键按着的时候，这颗鼠标键归拖窗口/改大小。 */
+                if (RaisePriorityMouse(vk, down, injected, data.pt.X, data.pt.Y)) return new IntPtr(1);
+
                 /* 手势优先级最高：起点键一旦被某条手势占用，就由手势服务接管
                  * 这颗键的按下/抬起（识别失败时它会补发一次单击，用户不会
                  * 丢掉"右键菜单"这类基本操作）。 */
                 if (GestureButtonEvent is { } gestureButton && gestureButton(vk, down, injected))
                 {
-                    if (Modules.HoldDrag.HookProbe.Enabled)
-                        Modules.HoldDrag.HookProbe.W("HOST-MS 被手势吞掉 vk=" + vk + " down=" + down + " injected=" + injected);
                     return new IntPtr(1);
                 }
 
@@ -1335,12 +1443,7 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
                  * 观察必须先看到原始事件。 */
                 if (MouseButtonEvent is { } handler)
                 {
-                    if (handler(vk, down, injected))
-                    {
-                        if (Modules.HoldDrag.HookProbe.Enabled)
-                            Modules.HoldDrag.HookProbe.W("HOST-MS 被改键吞掉 vk=" + vk + " down=" + down + " injected=" + injected);
-                        return new IntPtr(1);
-                    }
+                    if (handler(vk, down, injected)) return new IntPtr(1);
                 }
             }
         }

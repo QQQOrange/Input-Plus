@@ -1,0 +1,921 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using InputPlus.Core.Input;
+using InputPlus.Core.Interop;
+using InputPlus.Core.Settings;
+using InputPlus.Core.Windows;
+using InputPlus.HoldDrag;
+using Host = InputPlus.Host;
+
+namespace InputPlus.Core.HoldDrag;
+
+/// <summary>
+/// 「按住拖拽」的宿主适配层 —— 唯一同时认识 <c>InputPlus.HoldDrag</c> / <c>InputPlus.Host</c>
+/// 两个库与主仓设置、钩子栈的文件。
+///
+/// 事件链（每条都是实测过的接线次序）：
+///   1. 触发键按下（键盘走 <see cref="KeyboardHook.KeyEvent"/>，鼠标侧键走优先鼠标表）且设备匹配
+///      → <c>_triggerDown = true</c>，记下 <c>_triggerDownUs</c>（长按计时从这里起算）；
+///   2. 鼠标键按下、触发键正按着、该键被配成 Move / Resize
+///      → <see cref="DragController.PointerDown"/>（最大化窗口走 <c>PointerDownMaximized</c>），
+///        并把"这颗键被配成移动还是缩放"作为 <see cref="DragMode"/> 强制意图传下去（D2）；
+///        配成 Close / Minimize / Lower / AlwaysOnTop / Center 的直接执行一次，不进引擎；
+///   3. 鼠标移动 → <c>controller.PointerMove(逻辑坐标, nowUs, 修饰键)</c>；
+///   4. 滚轮 → 仅当 <c>WheelResize</c> 为真且正在拖/缩 → <c>controller.PointerWheel(原始 delta, nowUs)</c>；
+///   5. 鼠标键抬起 → <c>controller.PointerUp</c>；Esc → <c>controller.Cancel()</c>；
+///   6. 每 8 ms <see cref="OnTick"/> → <c>controller.Tick(nowUs)</c>，并把 <c>Committer</c> 新提交的矩形下发。
+///
+/// 坐标约定：进 <see cref="DragController"/> 的一切坐标/矩形都是**逻辑单位**（按所在显示器的
+/// DPI 用 <see cref="DragTap.ToLogical"/> 换算），出 <c>Committer.Committed</c> 后按同一比例转回
+/// 物理像素再 <c>TryMoveWindow</c>。
+///
+/// 透明度兜底：引擎的 <c>OpacityLedger</c> 是实例字段，进程崩了没人还原；适配层在自己压暗一个
+/// 窗口之前先记下它的原始 alpha（<see cref="Dimmed"/>），<see cref="RestoreAllAlphas"/> 在
+/// <see cref="WindowService.RestoreAllOpacity"/> 的同位置与 <see cref="Dispose"/> 各还原一次。
+/// </summary>
+internal sealed class HoldDragHostAdapter : IDisposable
+{
+    /// <summary>优先钩子表里的序号：小的先问。按住拖拽排在鼠标手势（尚未接入时也是 20）之前。</summary>
+    public const int Priority = 10;
+
+    private const int TickIntervalMs = 8;
+    private const int VkShift = 0x10;
+    private const int VkControl = 0x11;
+    private const int VkMenu = 0x12;
+    private const int VkEscape = 0x1B;
+    private const int SwMinimize = 6;
+    private const int SwMaximize = 3;
+    private const int SwRestore = 9;
+    private const int WsExTopMost = 0x00000008;
+    private const int MaxNeighbors = 48;
+
+    private static readonly Stopwatch Clock = Stopwatch.StartNew();
+
+    /// <summary>被本程序压暗过、还没还原的窗口 → 它的原始 alpha。</summary>
+    private static readonly Dictionary<nint, byte> Dimmed = new();
+
+    private static readonly object DimGate = new();
+
+    private readonly Func<AppSettings> _settings;
+    private readonly Host.IHostPlatform _platform;
+    private readonly object _gate = new();
+    private readonly List<Host.MonitorInfo> _monitors = new();
+    private readonly WindowRestoreLedger _ledger = new();
+    private readonly Timer _timer;
+
+    private KeyboardHook? _hook;
+    private HoldDragEffective? _effective;
+    private bool _suspended;
+    private bool _active;
+    private bool _disposed;
+    private string _lastError = "";
+    private int _rearms;
+
+    // ---- 触发键状态 ----
+    private bool _triggerDown;
+    private long _triggerDownUs;
+
+    // ---- 当前会话 ----
+    private DragController? _controller;
+    private nint _sessionHwnd;
+    private int _sessionVk;
+    private HoldDragAction _sessionAction;
+    private int _appliedCount;
+    private int _alphaOnWindow = 255;
+    private double _activeScale = 1.0;
+    private int _cursorX;
+    private int _cursorY;
+
+    // ---- 双击判据（第一次抬键时窗口没动才算一下点击） ----
+    private long _tapAtMs;
+    private nint _tapHwnd;
+    private int _tapVk;
+
+    public HoldDragHostAdapter(Func<AppSettings> settings, Host.IHostPlatform platform)
+    {
+        _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _platform = platform ?? throw new ArgumentNullException(nameof(platform));
+        _timer = new Timer(_ => OnTick(), null, Timeout.Infinite, Timeout.Infinite);
+        RefreshMonitors();
+    }
+
+    /// <summary>按设备区分触发键（AppHost 接的是 KeyboardDeviceTracker）。返回 null 表示认不出来。</summary>
+    public Func<int, string?>? DeviceResolver { get; set; }
+
+    /// <summary>钩子装着且开关开着（界面状态行用）。</summary>
+    public bool Installed => _hook is not null && _active;
+
+    /// <summary>触发键按着，或者正在拖 / 缩 —— 鼠标手势看到它就这一笔让路。</summary>
+    public bool TriggerHeld
+    {
+        get
+        {
+            lock (_gate) return _triggerDown || _controller is not null;
+        }
+    }
+
+    /// <summary>钩子被系统重装（自愈）的次数。</summary>
+    public int Rearms
+    {
+        get
+        {
+            lock (_gate) return _rearms;
+        }
+    }
+
+    /// <summary>最后一次出错的原因，空串表示没出过问题。</summary>
+    public string LastError
+    {
+        get
+        {
+            lock (_gate) return _lastError;
+        }
+    }
+
+    /// <summary>全局暂停（标题栏的「暂停」按钮）：保持订阅，但一概不接管。</summary>
+    public void Suspend(bool on)
+    {
+        lock (_gate) _suspended = on;
+        Apply();
+    }
+
+    /// <summary>按当前设置刷新投影：开关、触发键、tuning、黑名单都以这一份为准。</summary>
+    public void Apply()
+    {
+        if (_disposed) return;
+        lock (_gate)
+        {
+            try
+            {
+                AppSettings? settings = _settings();
+                bool enabled = settings is not null && settings.HoldDragEnabled && !_suspended;
+                _effective = HoldDragConfigProjection.Project(settings?.HoldDragJson);
+                _active = enabled && _hook is not null;
+                if (!_active)
+                {
+                    if (_controller is not null) EndSession(_cursorX, _cursorY, NowUs(), cancel: true);
+                    _triggerDown = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                Report(ex, "应用按住拖拽设置");
+            }
+        }
+    }
+
+    /// <summary>
+    /// 挂到主仓的钩子栈上（与手势共用同一条 WH_MOUSE_LL 与 WH_KEYBOARD_LL）。
+    /// 幂等：同一个 hook 再调一次只刷新投影；换 hook 会先把旧的退订干净。
+    /// </summary>
+    public void Attach(KeyboardHook? hook)
+    {
+        if (_disposed) return;
+        lock (_gate)
+        {
+            if (ReferenceEquals(_hook, hook))
+            {
+                // 同一条钩子：不重复订阅，交给下面的 Apply 刷新投影。
+            }
+            else
+            {
+                DetachHookLocked();
+                if (hook is not null)
+                {
+                    _hook = hook;
+                    hook.KeyEvent += OnKeyHook;
+                    hook.MouseMoveEvent += OnMoveHook;
+                    hook.AddPriorityMouseHook(Priority, OnMousePriority);
+                    hook.AddPriorityWheelHook(Priority, OnWheelPriority);
+                    hook.Rearmed += OnHookRearmed;
+                }
+            }
+            if (_hook is not null) _timer.Change(TickIntervalMs, TickIntervalMs);
+            else _timer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+        Apply();
+    }
+
+    /// <summary>计时器回调：长按到点（HoldWait → Armed）与 <c>WindowCommitter</c> 的 8 ms 合并提交。</summary>
+    internal void OnTick()
+    {
+        lock (_gate)
+        {
+            if (!_active || _disposed) return;
+            DragController? controller = _controller;
+            if (controller is null) return;
+            try
+            {
+                controller.Tick(NowUs());
+                SyncFromController();
+            }
+            catch (Exception ex)
+            {
+                Report(ex, "按住拖拽计时");
+            }
+        }
+    }
+
+    /// <summary>
+    /// 进程退出 / 崩溃兜底：把所有被我们压暗过的窗口还原成它们原来的 alpha。
+    /// 在 <see cref="WindowService.RestoreAllOpacity"/> 的第一遍与 <see cref="Dispose"/> 各调一次。
+    /// </summary>
+    internal static List<WindowService.OpacityRestore> RestoreAllAlphas()
+    {
+        var done = new List<WindowService.OpacityRestore>();
+        nint[] handles;
+        byte[] originals;
+        lock (DimGate)
+        {
+            if (Dimmed.Count == 0) return done;
+            handles = new nint[Dimmed.Count];
+            originals = new byte[Dimmed.Count];
+            int i = 0;
+            foreach (KeyValuePair<nint, byte> pair in Dimmed)
+            {
+                handles[i] = pair.Key;
+                originals[i] = pair.Value;
+                i++;
+            }
+            Dimmed.Clear();
+        }
+
+        for (int i = 0; i < handles.Length; i++)
+        {
+            nint hwnd = handles[i];
+            try
+            {
+                if (hwnd == nint.Zero || !NativeMethods.IsWindow(hwnd)) continue;
+                if (!NativeMethods.SetLayeredWindowAttributes(hwnd, 0, originals[i], 0x2 /*LWA_ALPHA*/)) continue;
+                string proc = "";
+                string title = "";
+                try
+                {
+                    WindowInfo? info = WindowService.Describe(hwnd);
+                    if (info is not null)
+                    {
+                        proc = info.ExeName ?? "";
+                        title = info.Title ?? "";
+                    }
+                }
+                catch
+                {
+                }
+                done.Add(new WindowService.OpacityRestore(hwnd, 0, originals[i], proc, title));
+            }
+            catch
+            {
+                // 单个窗口失败不能中断整轮：剩下的还得救。
+            }
+        }
+        return done;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        lock (_gate)
+        {
+            if (_controller is not null) EndSession(_cursorX, _cursorY, NowUs(), cancel: true);
+            DetachHookLocked();
+            _timer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+        try { _timer.Dispose(); } catch { }
+        RestoreAllAlphas();
+    }
+
+    // ---------------- 钩子回调 ----------------
+
+    /// <summary>键盘：触发键 / Esc 取消。返回 true 表示吞掉这颗键。</summary>
+    private bool OnKeyHook(int vk, bool down, int injectionLevel, uint nativeFlags)
+    {
+        lock (_gate)
+        {
+            if (!_active || _effective is null) return false;
+            bool injected = injectionLevel >= 0;
+            long now = NowUs();
+            try
+            {
+                if (_controller is not null && vk == VkEscape)
+                {
+                    if (down) EndSession(_cursorX, _cursorY, now, cancel: true);
+                    return down;
+                }
+                if (_effective.TriggerIsMouse) return false;
+                if (vk != _effective.TriggerVk) return false;
+                if (injected) return false;
+                HandleTrigger(down, vk, now);
+                return _effective.Document.SwallowTrigger && _triggerDown;
+            }
+            catch (Exception ex)
+            {
+                Report(ex, "处理按住拖拽按键");
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 优先鼠标键回调（先于手势与改键）：(vk, down, injected, 屏幕 x, 屏幕 y) → 是否吞掉。
+    /// 这是"按住拖拽先挑、手势再挑"的落点 —— 不靠订阅先后，靠显式 priority。
+    /// </summary>
+    private bool OnMousePriority(int vk, bool down, bool injected, int x, int y)
+    {
+        lock (_gate)
+        {
+            if (!_active || _effective is null) return false;
+            long now = NowUs();
+            try
+            {
+                if (_effective.TriggerIsMouse && vk == _effective.TriggerVk)
+                {
+                    if (injected) return false;
+                    HandleTrigger(down, vk, now);
+                    return _effective.Document.SwallowTrigger && _triggerDown;
+                }
+                if (injected) return false;
+
+                if (!down)
+                {
+                    if (_controller is not null && vk == _sessionVk)
+                    {
+                        EndSession(x, y, now, cancel: false);
+                        return true;
+                    }
+                    return false;
+                }
+
+                if (!_triggerDown) return false;
+
+                HoldDragAction action = HoldDragActions.ToAction(_effective.Document.ActionFor(vk));
+                switch (action)
+                {
+                    case HoldDragAction.Move:
+                    case HoldDragAction.Resize:
+                        return BeginSession(vk, action, x, y);
+                    case HoldDragAction.Close:
+                    case HoldDragAction.Minimize:
+                    case HoldDragAction.Lower:
+                    case HoldDragAction.AlwaysOnTop:
+                    case HoldDragAction.Center:
+                        return RunOneShot(action, vk, x, y);
+                    default:
+                        return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                Report(ex, "处理按住拖拽鼠标键");
+                return false;
+            }
+        }
+    }
+
+    /// <summary>优先滚轮回调：拖 / 缩期间滚一格 = 按最近边缩放一档（<c>WheelResize</c> 为闸）。</summary>
+    private bool OnWheelPriority(int delta, bool injected, bool horizontal)
+    {
+        lock (_gate)
+        {
+            if (!_active || _effective is null || injected || horizontal) return false;
+            if (_controller is null || !_effective.Document.WheelResize || delta == 0) return false;
+            DragPhase phase = _controller.Phase;
+            if (phase is not (DragPhase.Dragging or DragPhase.Resizing)) return false;
+            try
+            {
+                _controller.PointerWheel(delta, NowUs());
+                SyncFromController();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Report(ex, "处理按住拖拽滚轮");
+                return false;
+            }
+        }
+    }
+
+    /// <summary>鼠标移动：只有会话进行中才喂引擎；镜像坐标记下来给抬起/取消时用。</summary>
+    private void OnMoveHook(int x, int y)
+    {
+        lock (_gate)
+        {
+            _cursorX = x;
+            _cursorY = y;
+            if (!_active || _controller is null) return;
+            try
+            {
+                PointD position = ToLogicalPoint(x, y);
+                _controller.PointerMove(position, NowUs(), ReadModifiers());
+                SyncFromController();
+            }
+            catch (Exception ex)
+            {
+                Report(ex, "处理按住拖拽移动");
+            }
+        }
+    }
+
+    private void OnHookRearmed()
+    {
+        lock (_gate)
+        {
+            // 钩子重装缝隙里的按键都丢了：把"按下过"的状态清掉，否则会留下一个永远收不到
+            // 抬起的触发键（表现就是"按住触发键点鼠标没反应"）。
+            _triggerDown = false;
+            _rearms++;
+        }
+    }
+
+    // ---------------- 触发键与动作 ----------------
+
+    private void HandleTrigger(bool down, int vk, long nowUs)
+    {
+        HoldDragDocument doc = _effective!.Document;
+        if (down)
+        {
+            if (_triggerDown) return; // 自动重复：不重置长按计时
+            string? device = null;
+            try { device = DeviceResolver?.Invoke(vk); }
+            catch { }
+            if (!HoldDragDeviceScope.Allows(doc.Device, device)) return;
+            _triggerDown = true;
+            _triggerDownUs = nowUs;
+            return;
+        }
+
+        if (!_triggerDown) return;
+        _triggerDown = false;
+        if (_controller is not null) return; // 拖拽中松触发键不算结束：松鼠标键才算
+
+        if (doc.SwallowTrigger && !_effective.TriggerIsMouse)
+        {
+            // 短按（没拖）的那一下在松手时补发一次，Enter 照常能打字。
+            try
+            {
+                InputSender.KeyDown(vk);
+                InputSender.KeyUp(vk);
+            }
+            catch (Exception ex)
+            {
+                Report(ex, "补发触发键");
+            }
+        }
+    }
+
+    private bool BeginSession(int vk, HoldDragAction action, int x, int y)
+    {
+        HoldDragEffective eff = _effective!;
+        if (!_platform.TryGetForegroundWindow(out Host.WindowSnapshot window)) return false;
+        nint hwnd = (nint)window.Handle;
+        if (hwnd == nint.Zero) return false;
+        if (!OwnWindowRegistry.IsAllowed(hwnd))
+        {
+            // 自家窗口：登记过的主窗口放行；其余只放行有系统标题栏的（设置窗、对话框），
+            // 附加菜单 / 覆盖层 / Toast 一律不拖。
+            if (!IsOwnProcess(window) || !HasCaption(hwnd)) return false;
+        }
+        if (NativeMethods.IsIconic(hwnd)) return false; // 最小化窗口不接管
+
+        if (TryDoubleTap(vk, action, hwnd, x, y)) return true;
+
+        RefreshMonitors();
+        Host.MonitorInfo monitor = MonitorFor(x, y);
+        double scale = monitor.Dpi > 0 ? monitor.Dpi / 96.0 : 1.0;
+        PointD position = new DragTap(x, y, 0).ToLogical(ToHdMonitor(monitor));
+        Rect visible = ToLogicalRect(window.Bounds, scale);
+        Rect restored = visible;
+        bool maximized = NativeMethods.IsZoomed(hwnd);
+        if (maximized && !TryGetNormalBounds(hwnd, out restored, scale)) return false;
+
+        DragMode forced = action == HoldDragAction.Resize ? DragMode.Resize : DragMode.Move;
+        var controller = new DragController(
+            BuildSnapshot(), eff.Tuning, _ledger, eff.Snap, null, eff.Blacklist);
+        controller.SetNeighbors(CollectNeighbors(hwnd));
+        DragStep step = maximized
+            ? controller.PointerDownMaximized(hwnd, visible, restored, position, _triggerDownUs, window.ClassName, window.ProcessName, forced)
+            : controller.PointerDown(hwnd, visible, position, _triggerDownUs, window.ClassName, window.ProcessName, forced);
+        if (step.Phase == DragPhase.Idle) return false; // 黑名单拦下了：这颗键放回去
+
+        _controller = controller;
+        _sessionHwnd = hwnd;
+        _sessionVk = vk;
+        _sessionAction = action;
+        _appliedCount = 0;
+        _cursorX = x;
+        _cursorY = y;
+        _activeScale = scale;
+        _alphaOnWindow = ReadAlpha(hwnd);
+        controller.SetWindowAlpha(_alphaOnWindow);
+        return true;
+    }
+
+    private void EndSession(int x, int y, long nowUs, bool cancel)
+    {
+        DragController? controller = _controller;
+        if (controller is null) return;
+        try
+        {
+            PointD position = ToLogicalPoint(x, y);
+            if (cancel) controller.Cancel();
+            else controller.PointerUp(position, nowUs, ReadModifiers());
+            SyncFromController();
+
+            if (_sessionAction is HoldDragAction.Move or HoldDragAction.Resize && controller.Committer.AppliedCount == 0)
+            {
+                // 没挪过 = 一下点击，双击判据从这一刻起算。
+                _tapAtMs = NowMs();
+                _tapHwnd = _sessionHwnd;
+                _tapVk = _sessionVk;
+            }
+            else
+            {
+                _tapAtMs = 0;
+            }
+        }
+        catch (Exception ex)
+        {
+            Report(ex, "结束按住拖拽");
+        }
+        finally
+        {
+            _controller = null;
+            _sessionHwnd = nint.Zero;
+            _sessionVk = 0;
+        }
+    }
+
+    private bool RunOneShot(HoldDragAction action, int vk, int x, int y)
+    {
+        if (!_platform.TryGetForegroundWindow(out Host.WindowSnapshot window)) return false;
+        nint hwnd = (nint)window.Handle;
+        if (hwnd == nint.Zero) return false;
+        if (!OwnWindowRegistry.IsAllowed(hwnd) && !(IsOwnProcess(window) && HasCaption(hwnd))) return false;
+        HoldDragEffective eff = _effective!;
+        if (eff.Blacklist.IsBlocked(window.ClassName, window.ProcessName, BlockedActions.Move, out _)) return false;
+
+        try
+        {
+            switch (action)
+            {
+                case HoldDragAction.Close:
+                    NativeMethods.PostMessage(hwnd, 0x0010 /*WM_CLOSE*/, IntPtr.Zero, IntPtr.Zero);
+                    return true;
+                case HoldDragAction.Minimize:
+                    NativeMethods.ShowWindow(hwnd, SwMinimize);
+                    return true;
+                case HoldDragAction.Lower:
+                    NativeMethods.SetWindowPos(
+                        hwnd, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                    return true;
+                case HoldDragAction.AlwaysOnTop:
+                {
+                    bool topMost = (NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE) & WsExTopMost) != 0;
+                    NativeMethods.SetWindowPos(
+                        hwnd, topMost ? NativeMethods.HWND_NOTOPMOST : NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                    return true;
+                }
+                case HoldDragAction.Center:
+                    WindowService.Center(hwnd);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        catch (Exception ex)
+        {
+            Report(ex, "执行按住拖拽一次性动作");
+            return false;
+        }
+    }
+
+    private bool TryDoubleTap(int vk, HoldDragAction action, nint hwnd, int x, int y)
+    {
+        if (_tapAtMs == 0 || _tapHwnd != hwnd || _tapVk != vk) return false;
+        long nowMs = NowMs();
+        long window = (long)GetDoubleClickTime();
+        if (window <= 0) window = 500;
+        if (nowMs - _tapAtMs > window)
+        {
+            _tapAtMs = 0;
+            return false;
+        }
+        _tapAtMs = 0;
+        _tapHwnd = 0;
+        _tapVk = 0;
+
+        if (action == HoldDragAction.Move)
+        {
+            NativeMethods.ShowWindow(hwnd, NativeMethods.IsZoomed(hwnd) ? SwRestore : SwMaximize);
+        }
+        else
+        {
+            RefreshMonitors();
+            Host.MonitorInfo monitor = MonitorFor(x, y);
+            int midX = (monitor.WorkArea.Left + monitor.WorkArea.Right) / 2;
+            int midY = (monitor.WorkArea.Top + monitor.WorkArea.Bottom) / 2;
+            bool left = x < midX;
+            bool top = y < midY;
+            WindowService.Snap(hwnd, left
+                ? (top ? SnapSide.TopLeft : SnapSide.BottomLeft)
+                : (top ? SnapSide.TopRight : SnapSide.BottomRight));
+        }
+        return true;
+    }
+
+    // ---------------- 引擎 → 窗口 ----------------
+
+    /// <summary>把 <c>Committer</c> 新提交的矩形与引擎当前的 alpha 落到窗口上。</summary>
+    private void SyncFromController()
+    {
+        DragController controller = _controller!;
+        try
+        {
+            if (controller.Committer.AppliedCount != _appliedCount)
+            {
+                _appliedCount = controller.Committer.AppliedCount;
+                Rect logical = controller.CommittedRect;
+                var physical = new Host.PixelRect(
+                    (int)Math.Round(logical.X * _activeScale),
+                    (int)Math.Round(logical.Y * _activeScale),
+                    (int)Math.Round((logical.X + logical.Width) * _activeScale),
+                    (int)Math.Round((logical.Y + logical.Height) * _activeScale));
+                _platform.TryMoveWindow(_sessionHwnd, physical);
+            }
+
+            int alpha = controller.AppliedAlpha;
+            if (alpha != _alphaOnWindow)
+            {
+                if (alpha < 255) Remember(hwnd: _sessionHwnd, original: _alphaOnWindow);
+                _platform.TrySetLayeredAlpha(_sessionHwnd, (byte)alpha);
+                _alphaOnWindow = alpha;
+                if (alpha >= 255) Forget(_sessionHwnd);
+            }
+        }
+        catch (Exception ex)
+        {
+            Report(ex, "提交按住拖拽几何");
+        }
+    }
+
+    private void Remember(nint hwnd, int original)
+    {
+        lock (DimGate)
+        {
+            if (!Dimmed.ContainsKey(hwnd)) Dimmed[hwnd] = (byte)Math.Clamp(original, 0, 255);
+        }
+    }
+
+    private void Forget(nint hwnd)
+    {
+        lock (DimGate) Dimmed.Remove(hwnd);
+    }
+
+    // ---------------- 平台小工具 ----------------
+
+    private void RefreshMonitors()
+    {
+        try
+        {
+            IReadOnlyList<Host.MonitorInfo> fresh = _platform.EnumerateMonitors();
+            if (fresh.Count == 0) return;
+            _monitors.Clear();
+            _monitors.AddRange(fresh);
+        }
+        catch (Exception ex)
+        {
+            Report(ex, "枚举显示器");
+        }
+    }
+
+    private Host.MonitorInfo MonitorFor(int x, int y)
+    {
+        if (_monitors.Count == 0) RefreshMonitors();
+        if (_monitors.Count == 0) return new Host.MonitorInfo("", new Host.PixelRect(0, 0, 1920, 1080), new Host.PixelRect(0, 0, 1920, 1040), 96);
+        var point = new Host.PixelPoint(x, y);
+        foreach (Host.MonitorInfo monitor in _monitors)
+        {
+            if (monitor.Bounds.Contains(point)) return monitor;
+        }
+        return _monitors[0];
+    }
+
+    private DesktopSnapshot BuildSnapshot()
+    {
+        var monitors = new List<InputPlus.HoldDrag.MonitorInfo>(_monitors.Count);
+        foreach (Host.MonitorInfo monitor in _monitors)
+        {
+            double scale = monitor.Dpi > 0 ? monitor.Dpi / 96.0 : 1.0;
+            monitors.Add(new InputPlus.HoldDrag.MonitorInfo(
+                ToLogicalRect(monitor.Bounds, scale),
+                ToLogicalRect(monitor.WorkArea, scale),
+                monitor.Dpi > 0 ? (int)monitor.Dpi : 96));
+        }
+        if (monitors.Count == 0)
+        {
+            monitors.Add(new InputPlus.HoldDrag.MonitorInfo(
+                new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1040), 96));
+        }
+        return new DesktopSnapshot(monitors);
+    }
+
+    private static InputPlus.HoldDrag.MonitorInfo ToHdMonitor(Host.MonitorInfo monitor)
+    {
+        double scale = monitor.Dpi > 0 ? monitor.Dpi / 96.0 : 1.0;
+        return new InputPlus.HoldDrag.MonitorInfo(
+            ToLogicalRect(monitor.Bounds, scale),
+            ToLogicalRect(monitor.WorkArea, scale),
+            monitor.Dpi > 0 ? (int)monitor.Dpi : 96);
+    }
+
+    private PointD ToLogicalPoint(int x, int y)
+    {
+        Host.MonitorInfo monitor = MonitorFor(x, y);
+        _activeScale = monitor.Dpi > 0 ? monitor.Dpi / 96.0 : 1.0;
+        return new DragTap(x, y, 0).ToLogical(ToHdMonitor(monitor));
+    }
+
+    private static Rect ToLogicalRect(Host.PixelRect rect, double scale)
+    {
+        double factor = scale > 0 ? scale : 1.0;
+        return new Rect(rect.Left / factor, rect.Top / factor, rect.Width / factor, rect.Height / factor);
+    }
+
+    private static bool TryGetNormalBounds(nint hwnd, out Rect logical, double scale)
+    {
+        logical = default;
+        var placement = new WindowPlacement { Length = Marshal.SizeOf<WindowPlacement>() };
+        if (!GetWindowPlacement(hwnd, ref placement)) return false;
+        Rect placementRect = new(
+            placement.NormalPosition.Left,
+            placement.NormalPosition.Top,
+            Math.Max(0, placement.NormalPosition.Right - placement.NormalPosition.Left),
+            Math.Max(0, placement.NormalPosition.Bottom - placement.NormalPosition.Top));
+        logical = ToLogicalRect(
+            new Host.PixelRect(
+                placement.NormalPosition.Left,
+                placement.NormalPosition.Top,
+                placement.NormalPosition.Right,
+                placement.NormalPosition.Bottom),
+            scale);
+        return placementRect.Width > 0 && placementRect.Height > 0;
+    }
+
+    private List<Rect> CollectNeighbors(nint dragged)
+    {
+        var result = new List<Rect>();
+        List<string> allow = _effective?.CaptionlessSnapClasses ?? new List<string>();
+        try
+        {
+            NativeMethods.EnumWindows((hwnd, _) =>
+            {
+                try
+                {
+                    if (hwnd == dragged || hwnd == nint.Zero) return true;
+                    if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd)) return true;
+                    int style = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_STYLE);
+                    if ((style & NativeMethods.WS_CAPTION) != NativeMethods.WS_CAPTION && !MatchesAny(allow, hwnd)) return true;
+                    if (!NativeMethods.GetWindowRect(hwnd, out NativeMethods.RECT rect)) return true;
+                    if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) return true;
+                    var pixel = new Host.PixelRect(rect.Left, rect.Top, rect.Right, rect.Bottom);
+                    Host.MonitorInfo monitor = MonitorFor((rect.Left + rect.Right) / 2, (rect.Top + rect.Bottom) / 2);
+                    double scale = monitor.Dpi > 0 ? monitor.Dpi / 96.0 : 1.0;
+                    result.Add(ToLogicalRect(pixel, scale));
+                    return result.Count < MaxNeighbors;
+                }
+                catch
+                {
+                    return true;
+                }
+            }, nint.Zero);
+        }
+        catch (Exception ex)
+        {
+            Report(ex, "枚举吸附邻居窗口");
+        }
+        return result;
+    }
+
+    private static bool MatchesAny(List<string> patterns, nint hwnd)
+    {
+        if (patterns.Count == 0) return false;
+        var buffer = new StringBuilder(256);
+        int length = NativeMethods.GetClassName(hwnd, buffer, buffer.Capacity);
+        if (length <= 0) return false;
+        string className = buffer.ToString(0, length);
+        foreach (string pattern in patterns)
+        {
+            if (HoldDragGlob.IsMatch(pattern, className)) return true;
+        }
+        return false;
+    }
+
+    private static int ReadAlpha(nint hwnd)
+    {
+        try
+        {
+            if ((NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE) & NativeMethods.WS_EX_LAYERED) == 0) return 255;
+            if (!NativeMethods.GetLayeredWindowAttributes(hwnd, out _, out byte alpha, out uint flags)) return 255;
+            return (flags & 0x2 /*LWA_ALPHA*/) != 0 ? alpha : 255;
+        }
+        catch
+        {
+            return 255;
+        }
+    }
+
+    private static bool IsOwnProcess(Host.WindowSnapshot window)
+    {
+        try
+        {
+            return window.ProcessId == (uint)Environment.ProcessId;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool HasCaption(nint hwnd)
+    {
+        try
+        {
+            int style = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_STYLE);
+            return (style & NativeMethods.WS_CAPTION) == NativeMethods.WS_CAPTION;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static DragModifiers ReadModifiers()
+    {
+        DragModifiers modifiers = DragModifiers.None;
+        if ((NativeMethods.GetAsyncKeyState(VkShift) & 0x8000) != 0) modifiers |= DragModifiers.Shift;
+        if ((NativeMethods.GetAsyncKeyState(VkControl) & 0x8000) != 0) modifiers |= DragModifiers.Control;
+        if ((NativeMethods.GetAsyncKeyState(VkMenu) & 0x8000) != 0) modifiers |= DragModifiers.Alt;
+        return modifiers;
+    }
+
+    private void DetachHookLocked()
+    {
+        KeyboardHook? hook = _hook;
+        _hook = null;
+        if (hook is null) return;
+        try { hook.KeyEvent -= OnKeyHook; } catch { }
+        try { hook.MouseMoveEvent -= OnMoveHook; } catch { }
+        try { hook.RemovePriorityMouseHook(OnMousePriority); } catch { }
+        try { hook.RemovePriorityWheelHook(OnWheelPriority); } catch { }
+        try { hook.Rearmed -= OnHookRearmed; } catch { }
+    }
+
+    private void Report(Exception ex, string what)
+    {
+        _lastError = what + "：" + ex.Message;
+        try { CoreLog.Swallow(ex, what); } catch { }
+    }
+
+    private static long NowUs() => (long)(Clock.ElapsedTicks * 1_000_000.0 / Stopwatch.Frequency);
+
+    private static long NowMs() => Environment.TickCount64;
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowPlacement(nint hWnd, ref WindowPlacement placement);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Win32Point
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Win32Rect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPlacement
+    {
+        public int Length;
+        public int Flags;
+        public int ShowCommand;
+        public Win32Point MinPosition;
+        public Win32Point MaxPosition;
+        public Win32Rect NormalPosition;
+    }
+}

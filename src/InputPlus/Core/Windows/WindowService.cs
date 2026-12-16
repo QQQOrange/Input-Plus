@@ -536,7 +536,7 @@ public static class WindowService
         var done = new List<OpacityRestore>();
         try
         {
-            /* ---- 第一遍：按「拖动半透明」的盘上账本还原（AltSnap 的 MoveTrans）----
+            /* ---- 第一遍：按「拖动半透明」的进程内账本还原（MoveTrans 档）----
              *
              * 必须先于下面那趟 EnumWindows。原因很硬：EnumWindows 的判据是
              * IsOurOpacityStep(alpha)，只认 215/175/135/90 四档；而拖动半透明的 alpha
@@ -545,11 +545,10 @@ public static class WindowService
              * 而且更难查 —— 用户根本没按过 winTransparent，怎么也想不通是谁改的。
              *
              * MoveTrans 绝对不能加进 OurOpacitySteps：那会让下面那趟也去动这些窗口，
-             * 两遍互相打。账本（drag-opacity.ledger）是这件事的唯一权威，
-             * 里面有原始 alpha 和写入时的 pid（防 HWND 被别的进程复用）。
+             * 两遍互相打。宿主适配层记下来的「压暗前的原始 alpha」是这件事的唯一权威。
              *
              * 一旦第一遍把 alpha 改回原值，第二遍看到的就是「不是我们那四档」，自然跳过。 */
-            done.AddRange(InputPlus.Modules.HoldDrag.DragOpacityLedger.RestoreAll());
+            done.AddRange(InputPlus.Core.HoldDrag.HoldDragHostAdapter.RestoreAllAlphas());
 
             /* 参数名不能写 `_`：EnumWindows 的 lambda 第二个参数就叫 `_`（nint），
              * `out _` 会被绑到那个变量上，编译期报"无法从 out nint 转换"。 */

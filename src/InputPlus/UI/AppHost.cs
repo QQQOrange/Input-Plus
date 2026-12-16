@@ -198,19 +198,22 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
             try { FileDialogBar.Apply(); } catch (Exception ex) { CoreLog.Swallow(ex, "应用文件对话框浮层设置"); }
         };
 
-        /* 按住拖拽：独立的一套键盘/鼠标钩子（引擎是 HoldDrag 原样搬过来的），
-         * 开关在「按住拖拽」页。配置存在设置里，所以它也随备份/同步/导入导出走。
+        /* 按住拖拽：挂在手势共用那条钩子上（不再自建第二套键鼠钩子），开关在「按住拖拽」页。
+         * 配置存在设置里，所以它也随备份/同步/导入导出走。
          * 设成关的时候这里什么都不做 —— 出厂是关的：它的触发键默认是长按 Enter，
          * 默认就接管会让人以为键盘坏了。 */
         HoldDrag = new Core.HoldDrag.HoldDragService(
             () => Settings,
             settings => { try { SettingsStore.RequestSave(settings); } catch { } });
-        /* 拖拽钩子装好时那条"全机几套钩子"的日志要知道主钩子此刻在谁手里（v1.9.5 A2）。
-         * 用 Func 传**实时**值：钩子归属会在运行中变（宿主崩 → 本进程接管 → 再交还）。 */
-        Modules.HoldDrag.HookEngine.MainHookInHostProcess = () => Engine.HookDelegatedToHost;
+        HoldDrag.Attach(Gestures.Hook);
         SettingsChanged += () =>
         {
-            try { HoldDrag.ApplySettings(); } catch (Exception ex) { CoreLog.Swallow(ex, "应用按住拖拽设置"); }
+            try
+            {
+                HoldDrag.Attach(Gestures.Hook);
+                HoldDrag.ApplySettings();
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "应用按住拖拽设置"); }
         };
         try { HoldDrag.ApplySettings(); } catch (Exception ex) { CoreLog.Swallow(ex, "启动按住拖拽"); }
 
@@ -442,6 +445,7 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
             if (Gestures.Hook is { MouseHookInstalled: true } hook)
             {
                 Scroll.Attach(hook);
+                HoldDrag?.Attach(hook);
                 if (attempt > 0)
                     CoreLog.Info($"平滑滚动：第 {attempt} 次重试把订阅补上了（之前钩子没建起来/没装上）");
                 StopScrollAttachTimer();

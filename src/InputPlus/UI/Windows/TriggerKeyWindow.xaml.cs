@@ -1,6 +1,6 @@
 using System.Windows;
 using System.Windows.Input;
-using InputPlus.Modules.HoldDrag;
+using InputPlus.Core.HoldDrag;
 using Loc = InputPlus.Core.Localization.Loc;
 
 namespace InputPlus.UI.Windows;
@@ -8,14 +8,14 @@ namespace InputPlus.UI.Windows;
 /// <summary>
 /// 单键捕获窗：按哪个键就返回哪个键，<b>不做组合键</b>。
 ///
-/// AltDrag 的触发键就是一组虚拟键码（ini 里 Hotkeys=A4 A5），单个键就够；所以这里
+/// 触发键在配置里就是一个键名串（<c>K:0x0D</c> / <c>K:LShift</c> / <c>M:1</c>），单个键就够；所以这里
 /// 和「按键映射」那套 KeyCaptureWindow（组合键 + 前缀键）分开写，换来两件事：
 /// · Enter / 空格 / Tab 这些在组合键捕获里会被当成"确认/取消"的键，在这里能正常选；
 /// · Esc 也能被选成触发键（要取消就点按钮，键盘上不留取消键，避免和触发键抢）。
 /// </summary>
 public partial class TriggerKeyWindow : Window
 {
-    /// <summary>选中的键（KeysUtil 的 id 形式，如 K:0x0D / K:LShift）；取消时为 null。</summary>
+    /// <summary>选中的键（配置里的键名形式，如 K:0x0D / K:LShift）；取消时为 null。</summary>
     public string? SelectedKey { get; private set; }
 
     public TriggerKeyWindow(string? current)
@@ -23,7 +23,7 @@ public partial class TriggerKeyWindow : Window
         InitializeComponent();
         CurrentText.Text = string.IsNullOrEmpty(current)
             ? Loc.T("现在是：未设置。")
-            : Loc.T("现在是：") + KeysUtil.DisplayName(current!);
+            : Loc.T("现在是：") + HoldDragKeyText.DisplayName(current!);
         Loaded += (_, _) =>
         {
             Activate();
@@ -50,13 +50,8 @@ public partial class TriggerKeyWindow : Window
 
     private void OnPreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
-        // 鼠标侧键也允许当触发键（AltDrag 的 Hotkeys 只能写键盘码，这是本移植的扩展）。
-        string? id = KeysUtil.FromMouseButton(e.ChangedButton switch
-        {
-            System.Windows.Input.MouseButton.XButton1 => System.Windows.Forms.MouseButtons.XButton1,
-            System.Windows.Input.MouseButton.XButton2 => System.Windows.Forms.MouseButtons.XButton2,
-            _ => System.Windows.Forms.MouseButtons.None,
-        });
+        // 鼠标侧键也允许当触发键（旧版触发键只认键盘码，这里是本软件的扩展）。
+        string? id = IdOfMouseButton(e.ChangedButton);
         if (id == null)
         {
             return;
@@ -68,7 +63,7 @@ public partial class TriggerKeyWindow : Window
     private void Accept(string id)
     {
         SelectedKey = id;
-        KeyText.Text = KeysUtil.DisplayName(id);
+        KeyText.Text = HoldDragKeyText.DisplayName(id);
         DialogResult = true;
     }
 
@@ -77,7 +72,29 @@ public partial class TriggerKeyWindow : Window
         DialogResult = false;
     }
 
-    /// <summary>把 WPF 的按键翻译成 KeysUtil 的 id。返回空串表示这个键不记（纯修饰状态、IME 合成等）。</summary>
+    /// <summary>鼠标侧键 → 触发键名：只有 X1 / X2 两颗，其它鼠标键不当触发键。</summary>
+    private static string? IdOfMouseButton(System.Windows.Input.MouseButton button) => button switch
+    {
+        System.Windows.Input.MouseButton.XButton1 => "M:1",
+        System.Windows.Input.MouseButton.XButton2 => "M:2",
+        _ => null,
+    };
+
+    /// <summary>修饰键与 Win 键的固定键名（与旧版配置里的写法一字不差）。</summary>
+    private static string IdOfModifier(Key key) => key switch
+    {
+        Key.LeftShift => "K:LShift",
+        Key.RightShift => "K:RShift",
+        Key.LeftCtrl => "K:LCtrl",
+        Key.RightCtrl => "K:RCtrl",
+        Key.LeftAlt => "K:LAlt",
+        Key.RightAlt => "K:RAlt",
+        Key.LWin => "K:0x5B",
+        Key.RWin => "K:0x5C",
+        _ => string.Empty,
+    };
+
+    /// <summary>把 WPF 的按键翻译成配置里的键名。返回空串表示这个键不记（纯修饰状态、IME 合成等）。</summary>
     private static string IdOf(KeyEventArgs e)
     {
         Key key = e.Key == Key.System ? e.SystemKey : e.Key;
@@ -91,7 +108,7 @@ public partial class TriggerKeyWindow : Window
             case Key.RightAlt:
             case Key.LWin:
             case Key.RWin:
-                return KeysUtil.FromWinFormsKey((System.Windows.Forms.Keys)KeyInterop.VirtualKeyFromKey(key));
+                return IdOfModifier(key);
             case Key.ImeProcessed:
             case Key.DeadCharProcessed:
             case Key.None:

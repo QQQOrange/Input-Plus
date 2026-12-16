@@ -414,6 +414,38 @@ public static class KeyName
         KeyModifiers.Win => "caps_win_" + key,
         _ => "caps_" + key,
     };
+
+    /// <summary>
+    /// 解析旧版「按住拖拽」存下来的按键写法（<c>K:0x0D</c> / <c>K:LShift</c> / <c>M:1</c>）。
+    ///
+    /// 为什么只有解析没有生成：那个功能的配置里历史存的全是这种串，迁移期把它当
+    /// 唯一真源来读（界面选键也直接产出这种串），于是同一颗键不会有两个名字。
+    /// 不认识就返回 false，调用方按"未设置"处理（出厂默认见 <c>K:0x0D</c>）。
+    /// </summary>
+    public static bool TryParseLegacy(string? legacyId, out int vk)
+    {
+        vk = 0;
+        if (string.IsNullOrWhiteSpace(legacyId)) return false;
+        string id = legacyId.Trim();
+        if (id.Equals("K:LAlt", StringComparison.OrdinalIgnoreCase)) { vk = VK.LMenu; return true; }
+        if (id.Equals("K:RAlt", StringComparison.OrdinalIgnoreCase)) { vk = VK.RMenu; return true; }
+        if (id.Equals("K:LCtrl", StringComparison.OrdinalIgnoreCase)) { vk = VK.LControl; return true; }
+        if (id.Equals("K:RCtrl", StringComparison.OrdinalIgnoreCase)) { vk = VK.RControl; return true; }
+        if (id.Equals("K:LShift", StringComparison.OrdinalIgnoreCase)) { vk = VK.LShift; return true; }
+        if (id.Equals("K:RShift", StringComparison.OrdinalIgnoreCase)) { vk = VK.RShift; return true; }
+        if (id.Equals("M:1", StringComparison.OrdinalIgnoreCase)) { vk = 0x05; return true; }
+        if (id.Equals("M:2", StringComparison.OrdinalIgnoreCase)) { vk = 0x06; return true; }
+        if (id.Length > 4
+            && (id[0] == 'K' || id[0] == 'k') && id[1] == ':'
+            && id.AsSpan(2).StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            && byte.TryParse(id.AsSpan(4), System.Globalization.NumberStyles.HexNumber, null, out byte raw)
+            && raw != 0)
+        {
+            vk = raw;
+            return true;
+        }
+        return false;
+    }
 }
 
 /// <summary>

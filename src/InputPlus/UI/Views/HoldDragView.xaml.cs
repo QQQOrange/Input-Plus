@@ -7,7 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using InputPlus.Core;
 using InputPlus.Core.Input;
-using InputPlus.Modules.HoldDrag;
+using InputPlus.Core.HoldDrag;
 using Loc = InputPlus.Core.Localization.Loc;
 
 namespace InputPlus.UI.Views;
@@ -15,13 +15,12 @@ namespace InputPlus.UI.Views;
 /// <summary>
 /// 「按住拖拽」页。
 ///
-/// 引擎是 AltDrag 的 hooks.c 原样搬进来的（<see cref="AltDragSink"/> + <see cref="HookEngine"/>），
-/// 这一页只做两件事：开关它、把它的参数摆出来。
+/// 引擎是 <c>InputPlus.HoldDrag</c> 那套纯托管库，这一页只做两件事：开关它、把它的参数摆出来。
 ///
 /// 参数不是一对一镜像成 InputPlus 的字段，而是整份 JSON 存在
 /// <see cref="Core.Settings.AppSettings.HoldDragJson"/> 里：
-///   · 引擎自己那份 <see cref="AppConfig"/> 是唯一真相，页面拿它的副本编辑；
-///   · 改完写回 JSON → 引擎重新解析，<b>不重装钩子</b>
+///   · 页面拿一份 <see cref="HoldDragDocument"/> 的副本编辑，它是这份 JSON 的内存形态；
+///   · 改完写回 JSON → 引擎按投影重算 tuning/黑名单，<b>不重装钩子</b>
 ///     （触发键、阈值、黑名单都是每次事件现读，重装只会让正在拖的窗口断掉）；
 ///   · 于是它天然跟着密码库、云端备份、整份导入导出走。
 /// </summary>
@@ -30,7 +29,7 @@ internal partial class HoldDragView : UserControl
     private AppHost? _host;
 
     /// <summary>正在编辑的副本（改完才写回设置）。</summary>
-    private AppConfig? _cfg;
+    private HoldDragDocument? _cfg;
 
     /// <summary>回填控件时置位：避免把程序化赋值当成用户操作再存一遍。</summary>
     private bool _sync;
@@ -61,14 +60,11 @@ internal partial class HoldDragView : UserControl
         FillActionBox(X1Box);
         FillActionBox(X2Box);
 
+        // 旧版的第四档（"再加别的窗口的内侧"）在新引擎里没有等价物，已并进第三档；
+        // 盘上还写着 3 的老配置按 2 显示（投影时 2 与 3 也走同一条路）。
         AutoSnapBox.Items.Add(Item(Loc.T("关"), "0"));
         AutoSnapBox.Items.Add(Item(Loc.T("只贴屏幕边和任务栏"), "1"));
-        AutoSnapBox.Items.Add(Item(Loc.T("再加别的窗口的外侧"), "2"));
-        AutoSnapBox.Items.Add(Item(Loc.T("再加别的窗口的内侧（默认）"), "3"));
-
-        AutoRemaxBox.Items.Add(Item(Loc.T("关"), "0"));
-        AutoRemaxBox.Items.Add(Item(Loc.T("开（拖到别的屏上就最大化）"), "1"));
-        AutoRemaxBox.Items.Add(Item(Loc.T("开，并且一秒后自动还原大小"), "2"));
+        AutoSnapBox.Items.Add(Item(Loc.T("再加别的窗口"), "2"));
     }
 
     private static ComboBoxItem Item(string text, string tag) =>
@@ -76,9 +72,9 @@ internal partial class HoldDragView : UserControl
 
     private static void FillActionBox(ComboBox box)
     {
-        foreach (string id in Actions.All)
+        foreach (string id in HoldDragActions.All)
         {
-            box.Items.Add(Item(Actions.DisplayName(id), id));
+            box.Items.Add(Item(HoldDragActions.DisplayName(id), id));
         }
     }
 
@@ -117,12 +113,12 @@ internal partial class HoldDragView : UserControl
     private void Fill()
     {
         if (_host == null || _cfg == null) return;
-        AppConfig cfg = _cfg;
+        HoldDragDocument cfg = _cfg;
         _sync = true;
         try
         {
             EnabledBox.IsChecked = _host.Settings.HoldDragEnabled;
-            TriggerKeyButton.Content = KeysUtil.DisplayName(cfg.TriggerKey);
+            TriggerKeyButton.Content = HoldDragKeyText.DisplayName(cfg.TriggerKey);
             TriggerHoldBox.Text = Num(cfg.TriggerHoldMs);
             SwallowTriggerBox.IsChecked = cfg.SwallowTrigger;
             FillDeviceScope(cfg.Device);
@@ -131,21 +127,16 @@ internal partial class HoldDragView : UserControl
             Select(MiddleBox, cfg.ActionMiddle);
             Select(X1Box, cfg.ActionX1);
             Select(X2Box, cfg.ActionX2);
-            Select(AutoSnapBox, Num(cfg.AutoSnap));
+            Select(AutoSnapBox, Num(Math.Min(cfg.AutoSnap, 2)));
             SnapThresholdBox.Text = Num(cfg.SnapThreshold);
             SnapGapBox.Text = Num(cfg.SnapGap);
-            // 拖动半透明：0 与 255 都是"关"（上游 hooks.c:636），所以这里按字段原值显示，
+            // 拖动半透明：0 与 255 都是"关"，所以这里按字段原值显示，
             // 不做任何"255 → 空"之类的美化 —— 用户看到的就是配置里的数。
             MoveTransBox.Text = Num(cfg.MoveTrans);
-            AeroBox.IsChecked = cfg.AeroSnap;
             WheelResizeBox.IsChecked = cfg.WheelResize;
             ZoomFracBox.Text = Num(cfg.ZoomFrac);
-            ZoomFracShiftBox.Text = Num(cfg.ZoomFracShift);
-            Select(AutoRemaxBox, Num(cfg.AutoRemaximize));
-            AutoFocusBox.IsChecked = cfg.AutoFocus;
             MoveRateBox.Text = Num(cfg.MoveRate);
             ResizeRateBox.Text = Num(cfg.ResizeRate);
-            RefreshRateBox.Text = Num(cfg.RefreshRate);
             ProcessBlacklistBox.Text = cfg.ProcessBlacklist;
             WindowBlacklistBox.Text = cfg.WindowBlacklist;
         }
@@ -160,14 +151,14 @@ internal partial class HoldDragView : UserControl
     /// <summary>
     /// 把「程序例外」那串文本摊成一行一条的清单。
     ///
-    /// 清单是只读投影，真相永远是 <see cref="AppConfig.ProcessBlacklist"/> 那串文本
+    /// 清单是只读投影，真相永远是 <see cref="HoldDragDocument.ProcessBlacklist"/> 那串文本
     /// （引擎也读那一份）；所以手输框改一个字，这里跟着重画一遍就够了。
     /// </summary>
     private void RefreshProcessList()
     {
         if (_cfg == null || ProcessExceptionList == null) return;
         var rows = new System.Collections.Generic.List<HoldDragExceptionRow>();
-        foreach (string name in AppRules.Rows(_cfg.ProcessBlacklist))
+        foreach (string name in HoldDragGlob.Rows(_cfg.ProcessBlacklist))
         {
             rows.Add(new HoldDragExceptionRow(name, Loc.T("完全不接管"), name));
         }
@@ -253,15 +244,15 @@ internal partial class HoldDragView : UserControl
         if (Window.GetWindow(this) is { } owner) win.Owner = owner;
         if (win.ShowDialog() != true || string.IsNullOrEmpty(win.SelectedKey)) return;
         _cfg.TriggerKey = win.SelectedKey!;
-        TriggerKeyButton.Content = KeysUtil.DisplayName(_cfg.TriggerKey);
+        TriggerKeyButton.Content = HoldDragKeyText.DisplayName(_cfg.TriggerKey);
         ScheduleCommit();
     }
 
     private void OnResetTriggerKey(object sender, RoutedEventArgs e)
     {
         if (_sync || _cfg == null) return;
-        _cfg.TriggerKey = KeysUtil.DefaultTrigger;
-        TriggerKeyButton.Content = KeysUtil.DisplayName(_cfg.TriggerKey);
+        _cfg.TriggerKey = HoldDragKeyText.DefaultTrigger;
+        TriggerKeyButton.Content = HoldDragKeyText.DisplayName(_cfg.TriggerKey);
         ScheduleCommit();
     }
 
@@ -278,16 +269,16 @@ internal partial class HoldDragView : UserControl
         if (DeviceList == null) return;
 
         DeviceList.Items.Clear();
-        string[] keys = AppConfig.SplitDevices(configured);
+        string[] keys = HoldDragDeviceScope.Split(configured);
 
-        /* 三态：留空 = 所有键盘、清单 = 只认这几台、AppConfig.NoDevice = 一台都不认。
+        /* 三态：留空 = 所有键盘、清单 = 只认这几台、HoldDragDocument.NoDevice = 一台都不认。
          *
          * 「所有键盘」这一行是总开关：勾着的时候下面每台都打勾（"它们全在生效"）。
          * 取消它 → 变成"一台都不认"，下面的勾跟着一起消失。
          *
          * 之所以要有 NoDevice 这个哨兵：取消完如果存成空串，下一帧读回来又是
          * "所有键盘"，勾会啪地全打回去（v1.6.3 的鬼畜就是这么来的）。 */
-        bool none = AppConfig.DeviceScopeIsNone(configured);
+        bool none = HoldDragDeviceScope.IsNone(configured);
         bool all = !none && keys.Length == 0;
 
         // 第一行是"不挑设备"：勾上它就等于清空下面的选择。
@@ -321,7 +312,7 @@ internal partial class HoldDragView : UserControl
         foreach (string key in keys)
         {
             // "none" 是"一台都不勾"的哨兵值，不是设备；当成设备列出来会多一行「none 这次没接上」。
-            if (AppConfig.DeviceScopeIsNone(key)) continue;
+            if (HoldDragDeviceScope.IsNone(key)) continue;
             if (known.Contains(key)) continue;
             DeviceList.Items.Add(DeviceRow(key, InputDevices.DisplayNameOf(key), Loc.T("这次没接上"), false, true, ++index));
         }
@@ -449,7 +440,7 @@ internal partial class HoldDragView : UserControl
         string key = (box.Tag as string) ?? "";
         bool on = box.IsChecked == true;
 
-        /* 三态与级联全交给 AppConfig.ApplyDeviceToggle 这个纯函数（那边有自检）：
+        /* 三态与级联全交给 HoldDragDeviceScope.Toggle 这个纯函数（那边有自检）：
          *
          *   勾「所有键盘」        → 留空，下面每台都显示打勾（all 由配置推出来）
          *   取消「所有键盘」      → "none"，下面勾一起消失
@@ -458,7 +449,7 @@ internal partial class HoldDragView : UserControl
          *
          * 设备名单要现场读一次：从"所有键盘"里摘掉一台时需要知道"其余那些"是谁。 */
         var present = InputDevices.All().Where(d => d.HasKeyboard).Select(d => d.Key).ToList();
-        _cfg.Device = AppConfig.ApplyDeviceToggle(_cfg.Device, key, on, present);
+        _cfg.Device = HoldDragDeviceScope.Toggle(_cfg.Device, key, on, present);
         FillDeviceScope(_cfg.Device);
         ScheduleCommit();
     }
@@ -493,9 +484,6 @@ internal partial class HoldDragView : UserControl
             case "AutoSnap":
                 _cfg.AutoSnap = ParseInt(value, _cfg.AutoSnap);
                 break;
-            case "AutoRemaximize":
-                _cfg.AutoRemaximize = ParseInt(value, _cfg.AutoRemaximize);
-                break;
             default: return;
         }
         ScheduleCommit();
@@ -508,9 +496,7 @@ internal partial class HoldDragView : UserControl
         bool on = box.IsChecked == true;
         switch (box.Tag as string)
         {
-            case "AeroSnap": _cfg.AeroSnap = on; break;
             case "WheelResize": _cfg.WheelResize = on; break;
-            case "AutoFocus": _cfg.AutoFocus = on; break;
             case "SwallowTrigger": _cfg.SwallowTrigger = on; break;
             default: return;
         }
@@ -525,19 +511,16 @@ internal partial class HoldDragView : UserControl
         switch (box.Tag as string)
         {
             case "SnapThreshold": _cfg.SnapThreshold = Math.Clamp(n, 0, 200); break;
-            // 上游字段是 char，-128..127 是它的物理边界（altsnap.c:81 的 CLAMP）。
-            case "SnapGap": _cfg.SnapGap = Math.Clamp(n, AppConfig.SnapGapMin, AppConfig.SnapGapMax); break;
-            // 拖动半透明：上游是 UCHAR（0..255），其中 0 与 255 都表示关闭（hooks.c:636），
-            // 有效区间 1..254 由 DragOpacity.Decide 判，界面上不替用户"顺手改成关闭值"。
+            // 留缝是 8 位整数（-128..127）。
+            case "SnapGap": _cfg.SnapGap = Math.Clamp(n, HoldDragDocument.SnapGapMin, HoldDragDocument.SnapGapMax); break;
+            // 拖动半透明：0..255，其中 0 与 255 都表示关闭；
+            // 有效区间 1..254 由引擎判，界面上不替用户"顺手改成关闭值"。
             case "MoveTrans": _cfg.MoveTrans = Math.Clamp(n, 0, 255); break;
             case "TriggerHoldMs": _cfg.TriggerHoldMs = Math.Clamp(n, 0, 5000); break;
             case "MoveRate": _cfg.MoveRate = Math.Clamp(n, 1, 8); break;
             case "ResizeRate": _cfg.ResizeRate = Math.Clamp(n, 1, 8); break;
-            // 上游是 UCHAR（0..255 毫秒），**没有下限钳制** —— 只有上限 255。
-            case "RefreshRate": _cfg.RefreshRate = Math.Clamp(n, 0, AppConfig.RefreshRateMaxMs); break;
-            // 滚轮缩放的两个分母：上游 hooks.c:6734-6735 的 max(2, …)，上限是 UCHAR 的物理边界 255。
+            // 滚轮缩放的分母：max(2, …)，上限是 8 位无符号整数的物理边界 255。
             case "ZoomFrac": _cfg.ZoomFrac = Math.Clamp(n, 2, 255); break;
-            case "ZoomFracShift": _cfg.ZoomFracShift = Math.Clamp(n, 2, 255); break;
             default: return;
         }
         ScheduleCommit();
@@ -563,7 +546,7 @@ internal partial class HoldDragView : UserControl
     private void OnResetDefaults(object sender, RoutedEventArgs e)
     {
         if (_host == null) return;
-        var fresh = new AppConfig();
+        var fresh = new HoldDragDocument();
         _cfg = fresh;
         Fill();
         CommitNow();
@@ -581,7 +564,7 @@ internal partial class HoldDragView : UserControl
         if (_host == null || _cfg == null) return;
         if (sender is not FrameworkElement el || el.Tag is not string value || value.Length == 0) return;
 
-        var lines = new System.Collections.Generic.List<string>(AppRules.Rows(_cfg.ProcessBlacklist));
+        var lines = new System.Collections.Generic.List<string>(HoldDragGlob.Rows(_cfg.ProcessBlacklist));
         if (lines.RemoveAll(s => string.Equals(s, value, StringComparison.OrdinalIgnoreCase)) == 0) return;
         _cfg.ProcessBlacklist = string.Join("\n", lines);
         ProcessBlacklistBox.Text = _cfg.ProcessBlacklist;   // TextChanged 会再写一次 _cfg 并安排落盘
@@ -592,7 +575,7 @@ internal partial class HoldDragView : UserControl
     private void AddProcess(string name)
     {
         if (_host == null || _cfg == null || string.IsNullOrWhiteSpace(name)) return;
-        var lines = new System.Collections.Generic.List<string>(AppRules.Rows(_cfg.ProcessBlacklist));
+        var lines = new System.Collections.Generic.List<string>(HoldDragGlob.Rows(_cfg.ProcessBlacklist));
         if (lines.Exists(s => string.Equals(s, name, StringComparison.OrdinalIgnoreCase)))
         {
             _host.Notify(Loc.T("这个程序已经在例外列表里了"));
@@ -656,23 +639,20 @@ internal partial class HoldDragView : UserControl
         }
         _cfg.TriggerKey = "K:LAlt";
         _cfg.SwallowTrigger = false;
-        _cfg.ActionLeft = Actions.Move;
-        _cfg.ActionMiddle = Actions.Resize;
-        _cfg.ActionRight = Actions.Resize;
-        _cfg.ActionX1 = Actions.Center;
-        _cfg.ActionX2 = Actions.Nothing;
-        _cfg.AutoSnap = 3;
-        _cfg.SnapThreshold = 20;
-        _cfg.SnapGap = 0;
-        _cfg.MoveTrans = AppConfig.DefaultMoveTrans;
+        _cfg.ActionLeft = HoldDragActions.Move;
+        _cfg.ActionMiddle = HoldDragActions.Resize;
+        _cfg.ActionRight = HoldDragActions.Resize;
+        _cfg.ActionX1 = HoldDragActions.Center;
+        _cfg.ActionX2 = HoldDragActions.Nothing;
+        _cfg.AutoSnap = 2;
+        _cfg.SnapThreshold = 14;
+        _cfg.SnapGap = 10;
+        _cfg.MoveTrans = 255;
         _cfg.AeroSnap = true;
         _cfg.WheelResize = true;
-        _cfg.ZoomFrac = AppConfig.DefaultZoomFrac;
-        _cfg.ZoomFracShift = AppConfig.DefaultZoomFracShift;
-        _cfg.AutoRemaximize = 1;
-        _cfg.AutoFocus = false;
-        _cfg.MoveRate = AppConfig.DefaultMoveRate;
-        _cfg.ResizeRate = AppConfig.DefaultResizeRate;
+        _cfg.ZoomFrac = 20;
+        _cfg.MoveRate = 2;
+        _cfg.ResizeRate = 5;
         _cfg.ProcessBlacklist = "wps.exe" + Environment.NewLine + "code.exe";
         Fill();
         RefreshStatus();

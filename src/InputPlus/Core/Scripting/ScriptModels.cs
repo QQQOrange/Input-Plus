@@ -123,7 +123,7 @@ public sealed class GestureMenuDef
     /// ★ 为什么"输入处已经夹过了"这里还要再来一次：`Columns` 是这一版新加的字段，
     /// 老配置文件里根本没有它 —— 反序列化后是 0，而 0 不是合法列数；
     /// 手改过配置、或者从新版回退到老版再回来，也都不经过输入框。
-    /// 两份钳位的道理同 `AppConfig.SnapGap`：**入口会漏，读盘这一处才是兜底**。
+    /// 两份钳位的道理同 `HoldDragJson` 里的 `SnapGap`：**入口会漏，读盘这一处才是兜底**。
     /// </summary>
     public void Normalize() => Columns = ClampColumns(Columns);
 

@@ -456,7 +456,7 @@ public static class RenderTools
                     Pump(260);
                     Save(main, Path.Combine(outDir, "holddrag-sample.png"));
 
-                    /* 吸附档位：AltDrag 的 AutoSnap 四档 + 阈值 + Aero 开关，
+                    /* 吸附档位：三档吸附 + 阈值 + 留缝，
                        在首屏之外，单独拍一张，回归时才看得见它们到底排成什么样。 */
                     try
                     {

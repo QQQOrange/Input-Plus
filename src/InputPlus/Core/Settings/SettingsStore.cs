@@ -2108,7 +2108,7 @@ public static class SettingsStore
          * 它会让菜单排不出网格、也说不清自己是几列。除了这一处，
          * 编辑器输入框里也会夹一次 —— **两处都要**：手改过的配置文件、
          * 跨版本回退再回来、导入进来的设置，都不经过那个输入框。
-         * （同 `AppConfig.SnapGap` 的双份钳位，`AppConfig.cs:588` 附近有原始理由。） */
+         * （同 `HoldDragJson` 里 `SnapGap` 的双份钳位。） */
         s.GestureMenus ??= new();
         foreach (var menu in s.GestureMenus) menu?.Normalize();
 
