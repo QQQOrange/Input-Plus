@@ -1,0 +1,30 @@
+# SBOM 许可取证表 · Wave G（SBOM-GAP-23）· 2026-12-16
+# 来源：crates.io 公开 API https://crates.io/api/v1/crates/{name}/{version}（UA: inputplus-sbom-forensics/1.0；license_file 均 null）
+# 用途：tools/gen_sbom.py 的 cargo 分支在本地 ~/.cargo/registry 读不到 license 时按 name@version 回退查本表（licenseSource=evidence）
+# 复跑：python tools/gen_sbom.py --strict --out <临时文件>
+# 口径：spdx 列是写进 SBOM 的表达式（仅 winapi-*-pc-windows-gnu 由原文字面 MIT/Apache-2.0 归一为 SPDX OR 写法）；license_field 列照抄 crates.io 原文
+# 合规：表达式如实记录上游声明（含 r-efi 的 LGPL-2.1-or-later 选项），是否需律师复核走 docs/GATE.md §1 律师门（G2）
+name@version	spdx	license_field	repository	api_url	queried_at
+bumpalo@3.20.4	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/fitzgen/bumpalo	https://crates.io/api/v1/crates/bumpalo/3.20.4	2026-12-16
+errno@0.3.15	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/lambda-fairy/rust-errno	https://crates.io/api/v1/crates/errno/0.3.15	2026-12-16
+js-sys@0.3.107	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys	https://crates.io/api/v1/crates/js-sys/0.3.107	2026-12-16
+linux-raw-sys@0.12.1	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	https://github.com/sunfishcode/linux-raw-sys	https://crates.io/api/v1/crates/linux-raw-sys/0.12.1	2026-12-16
+r-efi@5.3.0	MIT OR Apache-2.0 OR LGPL-2.1-or-later	MIT OR Apache-2.0 OR LGPL-2.1-or-later	https://github.com/r-efi/r-efi	https://crates.io/api/v1/crates/r-efi/5.3.0	2026-12-16
+r-efi@6.0.0	MIT OR Apache-2.0 OR LGPL-2.1-or-later	MIT OR Apache-2.0 OR LGPL-2.1-or-later	https://github.com/r-efi/r-efi	https://crates.io/api/v1/crates/r-efi/6.0.0	2026-12-16
+rustix@1.1.6	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	https://github.com/bytecodealliance/rustix	https://crates.io/api/v1/crates/rustix/1.1.6	2026-12-16
+wasip2@1.0.4+wasi-0.2.12	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	https://github.com/bytecodealliance/wasi-rs	https://crates.io/api/v1/crates/wasip2/1.0.4%2Bwasi-0.2.12	2026-12-16
+wasm-bindgen@0.2.130	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/wasm-bindgen/wasm-bindgen	https://crates.io/api/v1/crates/wasm-bindgen/0.2.130	2026-12-16
+wasm-bindgen-macro@0.2.130	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro	https://crates.io/api/v1/crates/wasm-bindgen-macro/0.2.130	2026-12-16
+wasm-bindgen-macro-support@0.2.130	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support	https://crates.io/api/v1/crates/wasm-bindgen-macro-support/0.2.130	2026-12-16
+wasm-bindgen-shared@0.2.130	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared	https://crates.io/api/v1/crates/wasm-bindgen-shared/0.2.130	2026-12-16
+winapi-i686-pc-windows-gnu@0.4.0	MIT OR Apache-2.0	MIT/Apache-2.0	https://github.com/retep998/winapi-rs	https://crates.io/api/v1/crates/winapi-i686-pc-windows-gnu/0.4.0	2026-12-16
+winapi-x86_64-pc-windows-gnu@0.4.0	MIT OR Apache-2.0	MIT/Apache-2.0	https://github.com/retep998/winapi-rs	https://crates.io/api/v1/crates/winapi-x86_64-pc-windows-gnu/0.4.0	2026-12-16
+windows_aarch64_gnullvm@0.52.6	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs	https://crates.io/api/v1/crates/windows_aarch64_gnullvm/0.52.6	2026-12-16
+windows_aarch64_msvc@0.52.6	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs	https://crates.io/api/v1/crates/windows_aarch64_msvc/0.52.6	2026-12-16
+windows_i686_gnu@0.52.6	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs	https://crates.io/api/v1/crates/windows_i686_gnu/0.52.6	2026-12-16
+windows_i686_gnullvm@0.52.6	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs	https://crates.io/api/v1/crates/windows_i686_gnullvm/0.52.6	2026-12-16
+windows_i686_msvc@0.52.6	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs	https://crates.io/api/v1/crates/windows_i686_msvc/0.52.6	2026-12-16
+windows_x86_64_gnu@0.52.6	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs	https://crates.io/api/v1/crates/windows_x86_64_gnu/0.52.6	2026-12-16
+windows_x86_64_gnullvm@0.52.6	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs	https://crates.io/api/v1/crates/windows_x86_64_gnullvm/0.52.6	2026-12-16
+wit-bindgen@0.57.1	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	https://github.com/bytecodealliance/wit-bindgen	https://crates.io/api/v1/crates/wit-bindgen/0.57.1	2026-12-16
+zerocopy-derive@0.8.64	BSD-2-Clause OR Apache-2.0 OR MIT	BSD-2-Clause OR Apache-2.0 OR MIT	https://github.com/google/zerocopy	https://crates.io/api/v1/crates/zerocopy-derive/0.8.64	2026-12-16

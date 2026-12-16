@@ -49,7 +49,7 @@ src/InputPlus/SelfTest.WheelInjection.cs,116,低,自研（注入语义自检）,
 tools/check_symbols.py,210,低,自研（发行物符号门禁）,D,新增（批次 1）+ 改（Wave E S6）：ASCII + UTF-16LE 双搜；判据收窄逐名列举（GATE-RULE-W3W4），放过 3 个历史键 + 6 条互操作文案；白名单仍空表,合规改造组,DONE_WAVEE
 tools/symbols_allowlist.txt,11,低,自研（符号门禁白名单）,D,新增：首版空表；禁止行内自授权,合规改造组,DONE_BATCH1
 tools/license.sha256,12,低,自研（许可文本登记表）,D,新增：LICENSE + licenses/*.txt 的 sha256 登记；发布链重算,合规改造组,DONE_BATCH1
-tools/sbom_allowlist.txt,34,低,自研（SBOM 无许可组件登记）,D,新增：22 个名字覆盖 23 个 Rust 传递项（SBOM-GAP-23）,合规改造组,DONE_BATCH1
+tools/sbom_allowlist.txt,14,低,自研（SBOM 无许可组件登记）,D,新增：22 个名字覆盖 23 个 Rust 传递项（SBOM-GAP-23）；Wave G G1：23 项已由 docs/SBOM-EVIDENCE-WAVE-G.tsv 取证补齐 SPDX，本表清空（保留文件，读取路径不动）,合规改造组,DONE_BATCH1
 tools/ledger_scan.py,96,低,自研（只读账本生成器）,D,新增：扫 src/ 产出 docs/PROVENANCE-LEDGER.auto.csv（不入账本本体）,合规改造组,DONE_BATCH1
 licenses/,7 份,高,第三方许可全文（NuGet / 参考实现 / 上游库）,—,补 5 份 NuGet 原文（BSD-3 / Apache-2.0 / MIT x3）；>=1.9.51 起下限 7 份,合规改造组,DONE_BATCH1
 dist-notes/,3 个对象,中,归档（移出 dist 的非发行物）,—,只移不删：ci-1.9.48 / e2e-1.9.20 / app-log-1.9.45.txt；不得回填 dist/；大二进制不入 git,合规改造组,DONE_BATCH1

@@ -5,6 +5,8 @@
   · csproj 里的 <Version> 与 <PackageReference>；
   · src/ipidx、src/iphook、src/ipglass 的 Cargo.lock（全部解析到的 crate）；
   · 本地 NuGet 包缓存里的 .nuspec 与 Cargo registry 源码目录里的 Cargo.toml（尽力读取 license）；
+  · `docs/SBOM-EVIDENCE-WAVE-G.tsv`（Wave G 取证：本地读不到 license 的 Rust 传递项按
+    name@version 回退查该表，`licenseSource=evidence`）；
   · 主仓内置/参考的第三方组件表（AltSnap / AltDrag / tantivy / liquidDX11 / CapsLock+ / AutoHotkey）。
 
 用法：
@@ -37,6 +39,36 @@ SPDX_OVERRIDE: dict[str, str] = {
     "TinyPinyin.Net": "MIT",
 }
 ALLOWLIST_PATH = os.path.join(ROOT, "tools", "sbom_allowlist.txt")
+
+# Wave G（SBOM-GAP-23）：23 个 Rust 传递项的 license 不在本地 registry，
+# 按 docs/SBOM-EVIDENCE-WAVE-G.tsv 的 crates.io 取证补齐（licenseSource=evidence）；
+# tools/sbom_allowlist.txt 自此清空，保留文件只为不动读取路径。
+CARGO_EVIDENCE_PATH = os.path.join(ROOT, "docs", "SBOM-EVIDENCE-WAVE-G.tsv")
+
+
+def load_cargo_license_evidence() -> dict[str, str]:
+    """读 `docs/SBOM-EVIDENCE-WAVE-G.tsv`：`name@version` -> SPDX 表达式。
+
+    表格式：`name@version<TAB>spdx<TAB>license_field<TAB>repository<TAB>api_url<TAB>queried_at`，
+    `#` 开头的整行与空行忽略，表头行（首列 `name@version`）跳过。
+    文件不存在 → 返回 `{}`（不抛）：行为退回取证前状态（`--strict` 会自曝，不静默）。
+    """
+    entries: dict[str, str] = {}
+    if not os.path.exists(CARGO_EVIDENCE_PATH):
+        return entries
+    with open(CARGO_EVIDENCE_PATH, encoding="utf-8-sig") as f:
+        for lineno, raw in enumerate(f, start=1):
+            line = raw.rstrip("\n")
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 2 or not parts[0].strip() or not parts[1].strip():
+                raise SystemExit(f"{CARGO_EVIDENCE_PATH}:{lineno}: 每行必须形如 name@version<TAB>spdx<TAB>…")
+            key = parts[0].strip()
+            if key == "name@version":
+                continue  # 表头
+            entries[key] = parts[1].strip()
+    return entries
 
 
 def load_allowlist() -> dict[str, tuple[str, str, str]]:
@@ -196,6 +228,7 @@ def build_sbom(version: str) -> dict:
 
     # Rust 依赖（来自 Cargo.lock）
     own = {"ipidx", "iphook", "ipglass"}
+    evidence = load_cargo_license_evidence()
     for pair, source in parse_cargo_locks():
         name, ver = pair.split("@", 1)
         if name in own:
@@ -203,12 +236,17 @@ def build_sbom(version: str) -> dict:
         lic = "GPL-3.0-only" if name == "tantivy" else cargo_license(name, ver)
         if name == "tantivy":
             continue  # 已由上面的具名组件表示
+        lic_src = "cargo" if lic else "missing"
+        if not lic:
+            lic = evidence.get(f"{name}@{ver}")
+            if lic:
+                lic_src = "evidence"
         scope = "required" if source != "path" else "workspace"
         if source == "path":
             continue  # 本地路径依赖（tantivy 已是具名组件）
         comps.append(component(
             name, ver, "library", f"pkg:cargo/{name}@{ver}", lic,
-            {"scope": scope, "licenseSource": "cargo" if lic else "missing"},
+            {"scope": scope, "licenseSource": lic_src},
         ))
 
     # 去重并按 purl 排序
