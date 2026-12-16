@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using InputPlus.UI;
 
 namespace InputPlus.Core.Gestures;
 
@@ -39,7 +40,7 @@ public static class StrokeCanonicalizer
         /// <summary>合并近点的距离（去抖）。</summary>
         public double MergeDistance { get; set; } = 2.0;
 
-        /// <summary>RDP 抽稀阈值，和 GestureEngine.Simplify 的默认口径一致。</summary>
+        /// <summary>RDP 抽稀阈值，和 GestureEngineAdapter.Simplify 的默认口径一致。</summary>
         public double SimplifyEpsilon { get; set; } = 2.0;
 
         /// <summary>相邻两段夹角超过这个度数就切成两段（拐角）。</summary>
@@ -83,7 +84,7 @@ public static class StrokeCanonicalizer
         var o = options ?? new CanonicalizeOptions();
 
         // 1) 去抖 + 抽稀：复用引擎自己的口径，别另造一套。
-        var thin = GestureEngine.Simplify(MergeNear(original, o.MergeDistance), o.SimplifyEpsilon);
+        var thin = GestureEngineAdapter.Simplify(MergeNear(original, o.MergeDistance), o.SimplifyEpsilon);
         if (thin.Count < 2) return original;
 
         // 2) 按转角切段。

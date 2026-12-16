@@ -55,10 +55,10 @@ internal enum PreviewVerdictKind
     /// <summary>还没到能判的时候（点太少 / 没有候选）：什么都不显示。</summary>
     Empty,
 
-    /// <summary>会认成某条手势（<see cref="GestureEngine.Match"/> 给出了非空命中）。</summary>
+    /// <summary>会认成某条手势（<see cref="GestureEngineAdapter.Match"/> 给出了非空命中）。</summary>
     Recognized,
 
-    /// <summary>有过阈值的候选，但 <see cref="GestureEngine.Match"/> 因为两条太像判了歧义 —— 不猜。</summary>
+    /// <summary>有过阈值的候选，但 <see cref="GestureEngineAdapter.Match"/> 因为两条太像判了歧义 —— 不猜。</summary>
     Ambiguous,
 
     /// <summary>
@@ -97,22 +97,22 @@ internal readonly record struct PreviewVerdict(
 /// <summary>
 /// 把"权威命中结论 + 排名"折成一句该显示什么。
 ///
-/// ★ 这里**不另发明一套判据**：命中与否只认 <see cref="GestureEngine.Match"/> 的返回；
+/// ★ 这里**不另发明一套判据**：命中与否只认 <see cref="GestureEngineAdapter.Match"/> 的返回；
 /// 本类只负责在它返回 null 时，借助排名把那句"为什么没认出来"说清楚（歧义 / 不够近）。
 ///
 /// 为什么"命中为 null 且第一名过阈值"就一定是歧义（而不是别的原因）：
-/// <see cref="GestureEngine.Match"/> 里，只要存在一条 &lt;= 阈值的可比候选（bestDistance &lt;= threshold），
-/// 返回 null 的唯一路径就是那条 tie 分支（<c>GestureEngine.cs:597</c>：bestDistance &gt; tie 且
+/// <see cref="GestureEngineAdapter.Match"/> 里，只要存在一条 &lt;= 阈值的可比候选（bestDistance &lt;= threshold），
+/// 返回 null 的唯一路径就是那条 tie 分支（<c>GestureEngineAdapter.cs:597</c>：bestDistance &gt; tie 且
 /// 次佳 - 最佳 &lt;= tie）。所以"null + 第一名过阈值"⟺ 歧义，可由此判定，不必另开诊断出口。
 /// </summary>
 internal static class GesturePreview
 {
     /// <summary>"接近"的展示阈值：最近一条的 d/T 落在这以内就算"还不太像"，否则"不像"。
-    /// 纯展示口径，**不参与任何行为判定**（结算只看 <see cref="GestureEngine.Match"/>）。</summary>
+    /// 纯展示口径，**不参与任何行为判定**（结算只看 <see cref="GestureEngineAdapter.Match"/>）。</summary>
     public const double CloseRatio = 1.3;
 
     /// <summary>从权威命中与排名折出该显示的结论。</summary>
-    /// <param name="hit">结算同一个 <see cref="GestureEngine.Match"/> 的命中（null = 没认出来）。</param>
+    /// <param name="hit">结算同一个 <see cref="GestureEngineAdapter.Match"/> 的命中（null = 没认出来）。</param>
     /// <param name="ranking">同一批点、同一批候选的排名（<see cref="GestureRanking.TopN"/>）。</param>
     /// <param name="wildcard">
     /// 那一桶里的通配手势（<see cref="GestureRanking.WildcardForStroke"/>），没有就传 <c>null</c>。

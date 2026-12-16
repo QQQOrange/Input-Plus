@@ -131,7 +131,7 @@ public partial class ToastWindow : Window
                 ? theme.Color
                 : Color.FromArgb(0xF2, 0x16, 0x1A, 0x23);
             w.Card.Background = new SolidColorBrush(
-                Core.Gestures.Wg2Color.Parse(style.Color, fallback));
+                Core.Gestures.RgbaColorText.Parse(style.Color, fallback));
         }
 
         // 圆角回到主题卡片的 12（Overlay.CardAlt），不再写死 v1.6.3 的 14。

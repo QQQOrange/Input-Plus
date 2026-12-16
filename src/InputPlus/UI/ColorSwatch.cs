@@ -29,7 +29,7 @@ internal static class ColorSwatch
     /// <summary>把 #RRGGBBAA 画到小色块上（alpha 不低于 0x66）。</summary>
     public static void Apply(Border swatch, string hex)
     {
-        var c = Wg2Color.Parse(hex, Colors.Magenta);
+        var c = RgbaColorText.Parse(hex, Colors.Magenta);
         byte a = Math.Max(c.A, (byte)0x66);
         swatch.Background = new SolidColorBrush(Color.FromArgb(a, c.R, c.G, c.B));
         swatch.ToolTip = hex.ToUpperInvariant();
@@ -43,7 +43,7 @@ internal static class ColorSwatch
     /// </summary>
     public static string? PickRgba(string current)
     {
-        var before = Wg2Color.Parse(current, Colors.Magenta);
+        var before = RgbaColorText.Parse(current, Colors.Magenta);
         /* 打开对话框时的初始色带上原 alpha：ColorDialog 会忽略它，
          * 但 `ColorTranslator.FromHtml` 认 #AARRGGBB，颜色本身不会因此走样。 */
         var picked = Pick($"#{before.A:X2}{before.R:X2}{before.G:X2}{before.B:X2}");
@@ -58,7 +58,7 @@ internal static class ColorSwatch
     /// </summary>
     public static string? PickOpaqueRgba(string current)
     {
-        var before = Wg2Color.Parse(current, Colors.Magenta);
+        var before = RgbaColorText.Parse(current, Colors.Magenta);
         var picked = Pick($"#{before.A:X2}{before.R:X2}{before.G:X2}{before.B:X2}");
         if (picked == null) return null;
         return ToOpaqueRgba(Color.FromRgb(picked.Value.R, picked.Value.G, picked.Value.B));
@@ -71,7 +71,7 @@ internal static class ColorSwatch
     /// 这两处没有别的浓淡控件，alpha 是用户唯一的表达方式，不能被取色抹掉。
     /// </summary>
     internal static string ToKeepAlphaRgba(Color picked, Color before)
-        => Wg2Color.Format(Color.FromArgb(before.A, picked.R, picked.G, picked.B));
+        => RgbaColorText.Format(Color.FromArgb(before.A, picked.R, picked.G, picked.B));
 
     /// <summary>
     /// 取色框选中的 RGB → 上屏用的 <c>#RRGGBBAA</c>：**固定不透明**。
@@ -84,7 +84,7 @@ internal static class ColorSwatch
     /// （见 SelfTest.Gestures 的「手势轨迹色 · 从配置到上屏」一组）。
     /// </summary>
     internal static string ToOpaqueRgba(Color picked)
-        => Wg2Color.Format(Color.FromArgb(0xFF, picked.R, picked.G, picked.B));
+        => RgbaColorText.Format(Color.FromArgb(0xFF, picked.R, picked.G, picked.B));
 
     /// <summary>原生取色对话框（WinForms 的，WPF 没有）。</summary>
     public static System.Drawing.Color? Pick(string initial)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using InputPlus.Core.Gestures;
+using InputPlus.UI;
 
 namespace InputPlus;
 
@@ -177,19 +178,19 @@ public static partial class SelfTest
         var off = MakeTemplate();
         var drawn = Stroke(new GestureMath.Pt(500, 300), Ray(new GestureMath.Pt(500, 300), 102, 400));   // 偏 12°
 
-        var (hit, score) = GestureEngine.Match(new[] { on }, drawn, GestureOptions.Default);
-        double dOn = GestureEngine.Distance(on, drawn);
+        var (hit, score) = GestureEngineAdapter.Match(new[] { on }, drawn, GestureOptions.Default);
+        double dOn = GestureEngineAdapter.Distance(on, drawn);
 
         double dOff;
-        bool flag = GestureEngine.CanonicalizeEnabled;
+        bool flag = GestureEngineAdapter.CanonicalizeEnabled;
         try
         {
-            GestureEngine.CanonicalizeEnabled = false;
-            dOff = GestureEngine.Distance(off, drawn);
+            GestureEngineAdapter.CanonicalizeEnabled = false;
+            dOff = GestureEngineAdapter.Distance(off, drawn);
         }
         finally
         {
-            GestureEngine.CanonicalizeEnabled = flag;
+            GestureEngineAdapter.CanonicalizeEnabled = flag;
         }
 
         Check("画歪 12° 的竖线仍命中严格竖直模板", ReferenceEquals(hit, on),

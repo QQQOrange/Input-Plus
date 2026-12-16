@@ -24,7 +24,7 @@ public static partial class SelfTest
 
         /* ---- 有彩色：#3B82F6（旧的「正在画」色，也是分键取色框的初始值）----
          * 这是"压暗但还认得出是同一个颜色"的主用例。 */
-        var day = Wg2Color.Parse("#3B82F6", Colors.Black);
+        var day = RgbaColorText.Parse("#3B82F6", Colors.Black);
         var night = TrailNightColor.Darken(day);
         var dayHsl = TrailNightColor.ToHsl(day);
         var nightHsl = TrailNightColor.ToHsl(night);
@@ -45,10 +45,10 @@ public static partial class SelfTest
         /* ---- 出厂「未识别」色：#00000030 ----
          * 19% 的黑，L 已经是 0，落在下限以下 —— 必须原样返回。
          * 这条要是挂了，屏幕上就是"未识别的淡灰变成了实心黑"。 */
-        var faint = Wg2Color.Parse(Wg2Color.PathColorNormal, Colors.Black);
+        var faint = RgbaColorText.Parse(RgbaColorText.PathColorNormal, Colors.Black);
         Check("夜间色 #00000030：原样不动（纯黑不提亮也不变实）",
             TrailNightColor.Darken(faint) == faint,
-            $"{Wg2Color.Format(faint)} → {Wg2Color.Format(TrailNightColor.Darken(faint))}");
+            $"{RgbaColorText.Format(faint)} → {RgbaColorText.Format(TrailNightColor.Darken(faint))}");
 
         /* ---- 极端亮色：#FFFFFF ----
          * 压到下限为止，不能一路乘到底（乘到底会变成"看得见的灰"但离黑只剩一步）。
@@ -71,10 +71,10 @@ public static partial class SelfTest
          * 那样 ScRGB 分量也参与比较，读起来反而看不出到底在验什么。 */
         var daySamples = new[]
         {
-            Wg2Color.Parse("#3B82F6", Colors.Black),
-            Wg2Color.Parse("#FF5900FF", Colors.Black),
-            Wg2Color.Parse("#FFD400", Colors.Black),
-            Wg2Color.Parse(Wg2Color.PathColorNormal, Colors.Black),
+            RgbaColorText.Parse("#3B82F6", Colors.Black),
+            RgbaColorText.Parse("#FF5900FF", Colors.Black),
+            RgbaColorText.Parse("#FFD400", Colors.Black),
+            RgbaColorText.Parse(RgbaColorText.PathColorNormal, Colors.Black),
             Colors.White,
             Colors.Black,
             Color.FromArgb(0x7F, 0x00, 0xFF, 0x00),
@@ -87,7 +87,7 @@ public static partial class SelfTest
             if (kept.A == sample.A && kept.R == sample.R && kept.G == sample.G && kept.B == sample.B)
                 continue;
             dayExact = false;
-            dayDetail = $"{Wg2Color.Format(sample)} → {Wg2Color.Format(kept)}";
+            dayDetail = $"{RgbaColorText.Format(sample)} → {RgbaColorText.Format(kept)}";
             break;
         }
         Check("日间路径：逐字节等于输入（白天一点都不变）", dayExact, dayDetail);
@@ -108,7 +108,7 @@ public static partial class SelfTest
                     double after = TrailNightColor.ToHsl(n).L;
                     if (after <= before + 1e-9) continue;
                     neverBrighter = false;
-                    brighterDetail = $"{Wg2Color.Format(c)}：L {before:F4} → {after:F4}";
+                    brighterDetail = $"{RgbaColorText.Format(c)}：L {before:F4} → {after:F4}";
                 }
             }
         }
@@ -148,7 +148,7 @@ public static partial class SelfTest
             Math.Abs(whiteNight.R - gray) <= 2 &&
             Math.Abs(whiteNight.G - gray) <= 2 &&
             Math.Abs(whiteNight.B - gray) <= 2,
-            $"{Wg2Color.Format(whiteNight)}，期望 ≈{gray}");
+            $"{RgbaColorText.Format(whiteNight)}，期望 ≈{gray}");
 
         /* A 全程不变：从 alpha 0x01 到 0xFF 扫一遍，任一档都不许被改动。
          * `#00000030`（19%）与名称框的 `#8C` 都靠这一条活着。 */
@@ -184,7 +184,7 @@ public static partial class SelfTest
                     if (n1.A != n2.A || n1.R != n2.R || n1.G != n2.G || n1.B != n2.B)
                     {
                         repeatSame = false;
-                        repeatDetail = $"{Wg2Color.Format(c)}：{Wg2Color.Format(n1)} vs {Wg2Color.Format(n2)}";
+                        repeatDetail = $"{RgbaColorText.Format(c)}：{RgbaColorText.Format(n1)} vs {RgbaColorText.Format(n2)}";
                         continue;
                     }
 
@@ -193,7 +193,7 @@ public static partial class SelfTest
                     int dr = Math.Abs(back.R - c.R), dg = Math.Abs(back.G - c.G), db = Math.Abs(back.B - c.B);
                     if (dr <= 1 && dg <= 1 && db <= 1) continue;
                     roundTripTight = false;
-                    roundTripDetail = $"{Wg2Color.Format(c)} → {Wg2Color.Format(back)}（ΔR{dr} ΔG{dg} ΔB{db}）";
+                    roundTripDetail = $"{RgbaColorText.Format(c)} → {RgbaColorText.Format(back)}（ΔR{dr} ΔG{dg} ΔB{db}）";
                 }
             }
         }
@@ -214,11 +214,11 @@ public static partial class SelfTest
         /* ---- 出厂「已识别」色：#FF5900FF（橙红）----
          * 夜间还得是暖色：R 仍是最大分量。压暗要是把色相带跑偏了，
          * 用户看到的就是"我设的橙红夜里变紫了"。 */
-        var red = Wg2Color.Parse(Wg2Color.PathColorRecognized, Colors.Black);
+        var red = RgbaColorText.Parse(RgbaColorText.PathColorRecognized, Colors.Black);
         var redNight = TrailNightColor.Darken(red);
         Check("夜间色 #FF5900FF：压暗后仍是暖色（R 最大）",
             redNight.R > redNight.G && redNight.G >= redNight.B,
-            $"{Wg2Color.Format(redNight)}");
+            $"{RgbaColorText.Format(redNight)}");
         Check("夜间色 #FF5900FF：明度确实降了",
             TrailNightColor.ToHsl(redNight).L < TrailNightColor.ToHsl(red).L,
             $"{TrailNightColor.ToHsl(red).L:F3} → {TrailNightColor.ToHsl(redNight).L:F3}");

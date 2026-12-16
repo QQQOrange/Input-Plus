@@ -554,7 +554,7 @@ public partial class GestureRecordWindow : Window
     /// 算这一笔现在的结论，并贴到界面上。
     ///
     /// 只有两样东西各算一次，**不是**每条候选各跑一遍整条管线：
-    ///   · <see cref="GestureEngine.Match"/> —— 权威结论（命中 / 歧义），和松手后结算同一个函数；
+    ///   · <see cref="GestureEngineAdapter.Match"/> —— 权威结论（命中 / 歧义），和松手后结算同一个函数；
     ///   · <see cref="GestureRanking.TopN"/> —— 排名，用来在没命中时说清"是两条太像"还是"不够近"。
     /// Match 内部自己建一次路径，这里再建一次给排名用（一次刷新共两条管线，而不是 N 条）——
     /// 这正是 <see cref="GestureRanking"/> 存在的理由。
@@ -573,10 +573,10 @@ public partial class GestureRecordWindow : Window
         try
         {
             var opts = Options;
-            double threshold = GestureEngine.ThresholdOf(opts, immediate: false);
-            var plain = GestureEngine.DrawnPath(_points);
+            double threshold = GestureEngineAdapter.ThresholdOf(opts, immediate: false);
+            var plain = GestureEngineAdapter.DrawnShape(_points);
             var ranking = GestureRanking.TopN(_liveCandidates, plain, null, threshold, PreviewTopN);
-            var (hit, _) = GestureEngine.Match(_liveCandidates, _points, opts);
+            var (hit, _) = GestureEngineAdapter.Match(_liveCandidates, _points, opts);
 
             string text = PreviewTextFor(GesturePreview.Decide(hit, ranking, _liveWildcard));
             PreviewText.Text = text;

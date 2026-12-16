@@ -488,9 +488,8 @@ public static partial class SelfTest
         T(nameof(TestGestureChordIdentity), TestGestureChordIdentity);
         T(nameof(TestGestureEngine), TestGestureEngine);
         T(nameof(TestGestureMargin), TestGestureMargin);
-        T(nameof(TestWGesturesEngine), TestWGesturesEngine);
-        T(nameof(TestWgImportEdgeCorner), TestWgImportEdgeCorner);
-        T(nameof(TestWgPrefs), TestWgPrefs);
+        /* 旧引擎内部结构断言（SelfTest.Gestures.WG.cs）已随旧引擎退役，
+           行为断言在 SelfTest.W3.cs 的 W3 契约节里重写。 */
         /* 手势菜单（v1.9.38）—— 三件事性质不同，故意拆成三条：
          *   · 「导入」是真 bug：`TranslateCommand` 少一个 `Menu` 分支 = 静默死条目，会吞手势；
          *   · 「列数」是外观追平：`Columns == 1` 必须**一个字节都不变**，所以判据抽成了纯函数；
@@ -500,7 +499,8 @@ public static partial class SelfTest
         T(nameof(TestWgImportMenu), TestWgImportMenu);
         T(nameof(TestMenuColumns), TestMenuColumns);
         T(nameof(TestMenuGridLayout), TestMenuGridLayout);
-        T(nameof(TestStartConstraint), TestStartConstraint);
+        /* 起手位置约束（原 TestStartConstraint）与判拖拽（原 TestDragTimeout）的
+           旧断言随旧引擎退役，行为断言在 SelfTest.W3.cs 重写。 */
         T(nameof(TestCornerLeaveAndTap), TestCornerLeaveAndTap);
         T(nameof(TestGestureLabelLook), TestGestureLabelLook);
         /* 录制窗实时预览（v1.9.37）：排名 → 同源 → 歧义 → 候选过滤 → 通配 → 节流 → 界面结构。
@@ -514,7 +514,6 @@ public static partial class SelfTest
         T(nameof(TestLivePreviewWindow), TestLivePreviewWindow);
         T(nameof(TestGestureCornerBorrow), TestGestureCornerBorrow);
         T(nameof(TestGestureScopeOrder), TestGestureScopeOrder);
-        T(nameof(TestDragTimeout), TestDragTimeout);
         T(nameof(TestWg2Layer), TestWg2Layer);
         T(nameof(TestTrailNightColor), TestTrailNightColor);
         /* v1.9.13：名称框跟着轨迹一起压暗（"以相同的程度" = 同一个 DefaultFactor）。 */

@@ -21,7 +21,7 @@ namespace InputPlus.Core.Gestures;
 ///   "夜间 = 更暗"的反面不是"夜间 = 更亮"。</item>
 /// </list>
 ///
-/// 为什么单独一个文件而不是塞进 <see cref="Wg2Color"/>：那一层是 WGestures 2 的
+/// 为什么单独一个文件而不是塞进 <see cref="RgbaColorText"/>：那一层是 WGestures 2 的
 /// 颜色串口径（解析 / 格式化 / 归一化），昼夜变形是我们自己的派生规则，
 /// 两者混在一起以后谁都不敢改其中一个。
 ///

@@ -1239,7 +1239,7 @@ public partial class SettingsView : UserControl
         var style = _host.Settings.Toasts;
         string current = style.Color;
         if (string.IsNullOrWhiteSpace(current))
-            current = Core.Gestures.Wg2Color.Format(ToastThemeColor());
+            current = Core.Gestures.RgbaColorText.Format(ToastThemeColor());
         if (ColorSwatch.PickRgba(current) is not { } hex) return;
         style.Color = hex;
         Save();

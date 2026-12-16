@@ -116,7 +116,7 @@ public sealed partial class GestureService
     ///
     /// 2026-12-04 把这一行删掉过一次，注释里的前提是错的：它说
     /// "`PickStroke` 只要够 MinMove（30px）就一定给出最像的那一条"。实际不是 ——
-    /// <see cref="GestureEngine.Match"/> 判两件事：距离必须 **≤ 阈值**（`bestDistance > threshold`
+    /// <see cref="GestureEngineAdapter.Match"/> 判两件事：距离必须 **≤ 阈值**（`bestDistance > threshold`
     /// 直接返回 null），且与次佳的差距要超过容差（"两条都像"也不给结论）。
     /// 所以"预览出名字" ⟺ "真的认出来了"，与上游的意图判定是同一套刻度。
     ///
@@ -236,9 +236,9 @@ public sealed partial class GestureService
 
         /* 立即执行要更保守：WGestures 引擎的阈值再收紧一档、对"两条都像"零容忍
          * —— 画到一半猜错就是误触发。 */
-        var (immediateHit, immediateScore) = GestureEngine.Match(scoped, points, opts, immediate: true);
+        var (immediateHit, immediateScore) = GestureEngineAdapter.Match(scoped, points, opts, immediate: true);
         if (immediateHit == null)
-            (immediateHit, immediateScore) = GestureEngine.Match(global, points, opts, immediate: true);
+            (immediateHit, immediateScore) = GestureEngineAdapter.Match(global, points, opts, immediate: true);
         if (immediateHit != null) { hit = immediateHit; score = immediateScore; }
 
         /* 通配手势只认形状真正匹配的，不能像 PickStroke 那样兜底取第一条：
@@ -248,9 +248,9 @@ public sealed partial class GestureService
         {
             foreach (var bucket in new[] { scoped, global })
             {
-                var wild = bucket.Where(g => g.IsWildcard && GestureEngine.CanMatch(g)).ToList();
+                var wild = bucket.Where(g => g.IsWildcard && GestureEngineAdapter.CanMatch(g)).ToList();
                 if (wild.Count == 0) continue;
-                var (candidate, matchScore) = GestureEngine.Match(wild, points, opts, immediate: true);
+                var (candidate, matchScore) = GestureEngineAdapter.Match(wild, points, opts, immediate: true);
                 if (candidate != null) { hit = candidate; score = matchScore; break; }
             }
         }

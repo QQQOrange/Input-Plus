@@ -268,7 +268,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     /// </summary>
     private Color NormalColor()
         => TrailNightColor.Resolve(
-            Wg2Color.Parse(_opts.PathColorNormal, Colors.Black), ThemeManager.IsDarkNow);
+            RgbaColorText.Parse(_opts.PathColorNormal, Colors.Black), ThemeManager.IsDarkNow);
 
     /// <summary>
     /// 识别之后的色（上游 <c>PathColorRecognized</c>）：取「轨迹颜色 → 轨迹色」那一格，
@@ -295,7 +295,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
             _opts.ButtonTrailColors.TryGetValue(_button!, out string? value) &&
             !string.IsNullOrWhiteSpace(value))
             custom = value;
-        return Wg2Color.Parse(custom, Wg2Color.Parse(configKey, fallback));
+        return RgbaColorText.Parse(custom, RgbaColorText.Parse(configKey, fallback));
     }
 
     /* 描边和阴影不是独立的配置项，而是主色的两个派生：
@@ -402,7 +402,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     /// </summary>
     internal static void ApplyLabelLook(Border box, GestureLabelStyle style, bool executed)
     {
-        var color = Wg2Color.Parse(
+        var color = RgbaColorText.Parse(
             executed ? style.ColorExecuted : style.ColorNormal,
             executed ? Color.FromRgb(0x59, 0x00, 0xFF) : Color.FromArgb(0x55, 0, 0, 0));
 

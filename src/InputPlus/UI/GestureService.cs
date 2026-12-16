@@ -137,7 +137,7 @@ public sealed partial class GestureService : IDisposable
      * 离这次离开不到 100ms 就直接拿那个角当起点开笔，不看此刻指针在哪。
      * 没有这一条，用户"从角上滑出去再按回来"就会另起一笔 —— 角落手势不响。
      *
-     * 掩码与 `Wg2EdgeTrack.Current` 同一套（上1/右2/下4/左8，角 = 两位）。
+     * 掩码与 `EdgeZone.Current` 同一套（上1/右2/下4/左8，角 = 两位）。
      * 0 = 还没离开过任何角。 */
     private long _cornerLeftAt;
     private int _cornerLeftMask;
@@ -328,7 +328,7 @@ public sealed partial class GestureService : IDisposable
     /* ── 边缘手势（屏幕四角悬停 + 贴边滚轮）的边/角判定 ───────────────────
      *
      * 这一整块现在是 **WGestures 2 <c>src/A/O.cs</c> 的逐行移植**（见
-     * <see cref="Wg2EdgeTrack"/>）。以前那套"进角 8px 触发、离开 24px 的方块"
+     * <see cref="EdgeZone"/>）。以前那套"进角 8px 触发、离开 24px 的方块"
      * 是自己调出来的数字，来回改了四版（离角 60 → 220 → 24 → 方块）现场还是连响/不响，
      * 所以整段按 WG2 的模型重写：进 6px、离开边 16px、离开角 20px、
      * 角/边的分界是 100px 的方块。
@@ -341,7 +341,7 @@ public sealed partial class GestureService : IDisposable
      *
      * 触发时机只有"**状态变了**"这一条：停在角上不动、或者沿边滑动都不会重复触发，
      * 要再触发一次必须真的离开那个区再回来 —— 这是 WG2 的原样行为。 */
-    private readonly Wg2EdgeTrack _edgeTrack = new();
+    private readonly EdgeZone _edgeTrack = new();
     private DispatcherTimer? _hotWatch;
 
     /// <summary>下一次采样只记录状态、不触发（启动 / 挂起恢复时置上）：
@@ -366,7 +366,7 @@ public sealed partial class GestureService : IDisposable
     ///
     /// 上游 <c>A/K.cs:491-512</c> 的判据就是这个位移：`dist &lt; 阈值` 才
     /// `fire_async(true)`，否则只复位、什么都不做。`dist` 来自 `B/E.cs:74-92`，
-    /// 是"离开那一刻指针到最近一条边的距离"，和我们 <see cref="Wg2EdgeTrack.LastDistance"/> 同源。
+    /// 是"离开那一刻指针到最近一条边的距离"，和我们 <see cref="EdgeZone.LastDistance"/> 同源。
     ///
     /// 为什么必须留这个阈值（抄漏了就出事）：从角上**划出去**一大段的那一笔属于
     /// **笔画手势**（`↘`/`↓` 这类从角落起手的形状），不是角落手势。只看"离开就执行"
@@ -375,9 +375,9 @@ public sealed partial class GestureService : IDisposable
     /// 取 60 的依据：
     ///   · 沿边滑（贴着上边往右走）时 `dist` 里有一条恒为 0，永远 ≤ 60 → 照常结算，这是对的；
     ///   · 一次 125Hz 的鼠标事件里，人手快速斜着甩出去通常已经越过 60px —— 交给笔画手势；
-    ///   · 慢速离开（20~60px，恰好是 <see cref="Wg2EdgeTrack.LeaveCornerPx"/> = 20 触发状态变化
+    ///   · 慢速离开（20~60px，恰好是 <see cref="EdgeZone.LeaveCornerPx"/> = 20 触发状态变化
     ///     之后的一两帧）仍然算角落手势，和 WG2 的手感一致。
-    /// 这个值必须大于 <see cref="Wg2EdgeTrack.LeaveCornerPx"/>（20），否则连"正常松手"都结算不了。
+    /// 这个值必须大于 <see cref="EdgeZone.LeaveCornerPx"/>（20），否则连"正常松手"都结算不了。
     /// </summary>
     internal const double CornerLeaveFirePx = 60.0;
 
@@ -1289,7 +1289,7 @@ public sealed partial class GestureService : IDisposable
                     ?? (edgeDoubleTap ? CornerCandidateFor(candidates, NearestCorner(px, py)) : null);
                 /* 借用来的角还要当**起手约束**用：这一步是上游 `A_f11.A(A_f13.ec, pos)`
                  * 给路径加的那个角步。不加的话，带起手约束的笔画在借用这一拍会比不起来。 */
-                _startZoneOverride = borrowedCorner != 0 ? Wg2Triggers.MaskOfCorner(borrowedCorner) : 0;
+                _startZoneOverride = borrowedCorner != 0 ? TriggerKeys.MaskOfCorner(borrowedCorner) : 0;
                 /* 新的一笔：上一笔"已按离开角结算"的印记必须清掉，否则按过一次之后
                  * 这个角永久失效（_active 那次已经被结算收掉，抬手路径不会走到 ResetActive）。 */
                 _cornerFired = false;
@@ -1423,11 +1423,11 @@ public sealed partial class GestureService : IDisposable
            WGestures 里音量/亮度那几条就是这个形状，导入后 Button 留空，
            所以这里单独给"没按住键"的情况开一条路。
 
-           边角用**同一套** WG2 判定（<see cref="Wg2EdgeTrack"/>）：
+           边角用**同一套** WG2 判定（<see cref="EdgeZone"/>）：
            在角上就是角（不按"先看边"的顺序抢），在纯边上才算边 ——
            以前这里用固定的 CornerSize/EdgeSize 两个同心带，角上永远是"边"先命中。 */
         int zone = SampleEdgeZone(cx, cy, allowFire: false);
-        int corner = Wg2EdgeTrack.MaskCorner(zone);
+        int corner = EdgeZone.MaskCorner(zone);
         if (corner != 0)
         {
             var cornerHit = settings.Gestures.FirstOrDefault(g =>
@@ -1450,7 +1450,7 @@ public sealed partial class GestureService : IDisposable
          *
          * 贴着哪条边同样由 WG2 的判定给（6px 进、16px 离开、离角 100px 以里不算边）——
          * 以前这里是 3px 的死带子，稍微往里一点点就"不贴边"了。 */
-        int edge = Wg2EdgeTrack.MaskEdge(zone);
+        int edge = EdgeZone.MaskEdge(zone);
         if (edge != 0)
         {
             var edgeHit = settings.Gestures.FirstOrDefault(g =>
@@ -2049,8 +2049,8 @@ public sealed partial class GestureService : IDisposable
          *   2. 在 `TryFireCornerOnLeave` 之前 —— 那条路径会把这一笔结算掉，但
          *      "从角上滑出去、松手、100ms 内又按回来"是**下一笔**的事，照样要记得。 */
         if (zone != before
-            && Wg2EdgeTrack.MaskCorner(before) != 0
-            && Wg2EdgeTrack.MaskCorner(zone) != Wg2EdgeTrack.MaskCorner(before))
+            && EdgeZone.MaskCorner(before) != 0
+            && EdgeZone.MaskCorner(zone) != EdgeZone.MaskCorner(before))
         {
             _cornerLeftAt = Environment.TickCount64;
             _cornerLeftMask = before;
@@ -2091,7 +2091,7 @@ public sealed partial class GestureService : IDisposable
          * 松手后也不会因为迟到的补发再触发一次（要再触发得真的离开再进来）。 */
         if (opts is not { Enabled: true } || Suspended || IsTracking) return zone;
 
-        int corner = Wg2EdgeTrack.MaskCorner(zone);
+        int corner = EdgeZone.MaskCorner(zone);
         if (corner == 0) return zone;                        // 纯边：悬停不动不做任何事（边只配滚轮）
 
         /* 进角那一瞬间按着鼠标键 = 正在拖窗口/选择：这一次不算。
@@ -2188,7 +2188,7 @@ public sealed partial class GestureService : IDisposable
          * （不 Stop 也没漏 —— _poll 已经停了，下一笔会重新起）。 */
         if (armed == null) return false;
 
-        int wasCorner = Wg2EdgeTrack.MaskCorner(before);
+        int wasCorner = EdgeZone.MaskCorner(before);
         Execute(armed, px, py);
         SettleOverlay(armed, px, py, immediate: true);
         CoreLog.Info($"离开角落即执行：角 {wasCorner}「{armed.Title(ActionCatalogTitle(armed))}」"
@@ -2211,16 +2211,16 @@ public sealed partial class GestureService : IDisposable
     /// <param name="hasCandidate">按下那一刻是否找到了这个角上的角落手势。</param>
     /// <param name="hasSteps">那条手势是不是多步（多步的要靠停顿/按键往下走，不能在此结算）。</param>
     /// <param name="mouseDown">此刻是否真有一个鼠标键按着。</param>
-    /// <param name="lastDistance">离开那一拍"到最近一条边的距离"（<see cref="Wg2EdgeTrack.LastDistance"/>）。</param>
+    /// <param name="lastDistance">离开那一拍"到最近一条边的距离"（<see cref="EdgeZone.LastDistance"/>）。</param>
     /// <param name="opts">手势选项（要 <c>Enabled</c>）。</param>
     /// <param name="suspended">手势被挂起（锁屏/演示/用户暂停）。</param>
     internal static bool CornerLeaveVerdict(
         int before, int zone, bool active, bool fired, bool hasCandidate, bool hasSteps,
         bool mouseDown, double lastDistance, GestureOptions opts, bool suspended)
     {
-        int wasCorner = Wg2EdgeTrack.MaskCorner(before);
+        int wasCorner = EdgeZone.MaskCorner(before);
         if (wasCorner == 0) return false;                             // 之前不在角里：没有可结算的
-        if (Wg2EdgeTrack.MaskCorner(zone) == wasCorner) return false;  // 还在同一个角
+        if (EdgeZone.MaskCorner(zone) == wasCorner) return false;  // 还在同一个角
         if (!active || fired || !hasCandidate) return false;
         if (opts is not { Enabled: true } || suspended) return false;
         /* 必须是"按着键"的那一笔 —— 光把指针从角上移开（悬停）不归这里管，
@@ -2257,13 +2257,13 @@ public sealed partial class GestureService : IDisposable
     /// </summary>
     private void TryEdgeSlideStep(double px, double py, int zone)
     {
-        if (!Wg2EdgeTrack.IsEdge(zone))
+        if (!EdgeZone.IsEdge(zone))
         {
             _edgeSlideRef = double.NaN;      // 不在纯边上：下一次进边重新取参考点
             return;
         }
 
-        int edge = Wg2EdgeTrack.MaskEdge(zone);          // 1 上 / 2 右 / 3 下 / 4 左
+        int edge = EdgeZone.MaskEdge(zone);          // 1 上 / 2 右 / 3 下 / 4 左
         double along = edge is 1 or 3 ? px : py;         // 上下边看 x，左右边看 y
         if (double.IsNaN(_edgeSlideRef))
         {
@@ -2338,7 +2338,7 @@ public sealed partial class GestureService : IDisposable
         if (cornerAtPointer != 0) return 0;                 // 指针就在角上：不用借
         if (cornerLeftMask == 0 || leftAt == 0) return 0;    // 没离开过任何角
         if (nowMs - leftAt > BorrowCornerMs) return 0;       // 超过 100ms：不借（上游同一个数）
-        return Wg2EdgeTrack.MaskCorner(cornerLeftMask);      // 借它（1~4）
+        return EdgeZone.MaskCorner(cornerLeftMask);      // 借它（1~4）
     }
 
     /// <summary>
@@ -2359,7 +2359,7 @@ public sealed partial class GestureService : IDisposable
     }
 
     /// <summary>
-    /// 把指针位置喂给 <see cref="Wg2EdgeTrack"/>，返回更新后的边/角掩码。
+    /// 把指针位置喂给 <see cref="EdgeZone"/>，返回更新后的边/角掩码。
     ///
     /// 矩形取**指针所在的那块显示器**（WG2 也是按显示器算的，见 <c>B/E.cs</c> 的
     /// <c>a.F.A(pos).C()</c>）：多屏时每块屏都有自己的四条边和四个角，

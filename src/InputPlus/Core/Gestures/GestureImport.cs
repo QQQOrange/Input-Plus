@@ -66,7 +66,7 @@ internal static class GestureImport
                 sb.AppendLine("已清空原有手势（--keep 可改成追加）");
             }
 
-            var (imported, skipped) = WGesturesImporter.ImportFile(json, settings);
+            var (imported, skipped) = GesturePackTranslator.ImportFile(json, settings);
             sb.AppendLine($"导入：{imported} 条；跳过：{skipped} 条（翻译不了的动作，或分组的成员一个都还原不出来）");
 
             /* ★ v1.7.115：外观/时序偏好也要搬。
@@ -78,11 +78,11 @@ internal static class GestureImport
              *
              * 只在**文件里真的写了**的项上动手，并在报告里逐项留痕（旧值 → 新值）。 */
             string? prefsPath = PrefsPath(source, ref tempPrefs, sb);
-            var prefs = prefsPath == null ? null : WGesturesPrefs.ReadFile(prefsPath);
+            var prefs = prefsPath == null ? null : GesturePrefsTranslator.ReadFile(prefsPath);
             if (prefs != null)
             {
                 var skippedPrefs = new List<string>();
-                var changes = WGesturesPrefs.Apply(prefs, settings, skippedPrefs);
+                var changes = GesturePrefsTranslator.Apply(prefs, settings, skippedPrefs);
                 sb.AppendLine();
                 sb.AppendLine($"== 外观/时序偏好（prefs.json，认出 {prefs.Count} 项） ==");
                 if (changes.Count == 0)
@@ -175,7 +175,7 @@ internal static class GestureImport
                 sb.AppendLine($"  {g.Name}　[{where}]　{trigger}　→ {g.Action}");
             }
 
-            /* 导入器已经不再写老动作了（见 WGesturesImporter），这里再兜一次底：
+            /* 导入器已经不再写老动作了（见 GesturePackTranslator），这里再兜一次底：
              * 保证落盘的每一条都是界面上选得出来的正式动作，不会留下"旧功能"。 */
             int migrated = InputPlus.Core.Actions.LegacyActionMigration.Apply(settings);
             if (migrated > 0)

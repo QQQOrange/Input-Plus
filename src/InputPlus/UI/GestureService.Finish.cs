@@ -85,7 +85,7 @@ public sealed partial class GestureService
          * 缩略图用的那份点"，不动屏幕上正在画的那一笔。那段平滑已经删了：
          * 收尾这条路现在只负责把原始点交出去。
          *
-         * 为什么删（原话见 Core/Gestures/GestureEngine.cs 的 StrokeOf，:309-318）：
+         * 为什么删（原话见 Core/Gestures/GestureEngineAdapter.cs 的 StrokeOf，:309-318）：
          * WG2 的识别输入就是「32 设备像素门槛采样出来的点」直接过 18° 合并，
          * 中间没有等距化、也没有滑动平均。InputPlus 以前多做了 Resample + Smooth 两件事，
          * 删掉是为了让"你画什么"和"模板是什么"严格同源 —— 平滑会把直角磨圆、
@@ -93,7 +93,7 @@ public sealed partial class GestureService
          * （那边现在的 Dejitter 不是"平滑"：它是把上游采点阶段本来就抹掉的抖动补回来，
          *  位置不同、等价。）
          *
-         * 将来真要加平滑，**加在 GestureEngine.StrokeOf 里，别加在这里**：
+         * 将来真要加平滑，**加在 GestureEngineAdapter.StrokeOf 里，别加在这里**：
          * 模板和手绘必须过同一个函数。只平滑手绘这一侧，就会变成"干净直线 vs 抖动模板"，
          * 距离反而更大；而且这里动的是交出去的点、跟屏幕显示的点是两套，
          * "比对形状用的点"和"显示用的点"一旦分叉，阈值就更对不上了。 */
@@ -227,7 +227,7 @@ public sealed partial class GestureService
                 {
                     var bucket = Candidates(Settings(), vk, app, includeWheel: false, _specialDesktop, _specialTaskbar)
                         .Where(g => g.Kind == "stroke").ToList();
-                    why = "；" + GestureEngine.Explain(bucket, points, opts);
+                    why = "；" + GestureEngineAdapter.Explain(bucket, points, opts);
                 }
                 catch (Exception ex) { CoreLog.Swallow(ex, "手势未命中说明"); }
                 CoreLog.Info($"手势未命中（偏差 {score:0.000}）{why}");
@@ -459,13 +459,13 @@ public sealed partial class GestureService
     /// <summary>
     /// 这一笔按下的「触发方式」键，格式和 WGestures 2 的 TriggerDef 一致：
     /// 普通按下是 <c>mouse:C</c>；在屏幕边角按下是 <c>edge:V:mouse:C</c>
-    /// （V 是 RectEdge/RectCorner 的位掩码，见 <see cref="Wg2Triggers.MaskOfCorner"/>）。
+    /// （V 是 RectEdge/RectCorner 的位掩码，见 <see cref="TriggerKeys.MaskOfCorner"/>）。
     /// </summary>
     internal static string TriggerKeyOf(int vk, int cornerAt)
     {
-        string mouse = Wg2Triggers.MouseKeyOfVk(vk);
+        string mouse = TriggerKeys.MouseKeyOfVk(vk);
         if (mouse.Length == 0) return "";
-        return cornerAt == 0 ? mouse : "edge:" + Wg2Triggers.MaskOfCorner(cornerAt) + ":" + mouse;
+        return cornerAt == 0 ? mouse : "edge:" + TriggerKeys.MaskOfCorner(cornerAt) + ":" + mouse;
     }
 
     /// <summary>鼠标位置下的顶层窗口；属于本进程（设置页/浮窗）时返回 0，不去切它。</summary>

@@ -36,12 +36,12 @@ public static partial class SelfTest
         /* 阈值必须比"离开一个角"的距离大：否则状态机刚判定"离开"，
          * 这一刻的位移就已经超过阈值，等于这一族永远结算不了。 */
         Check("离开即结算：阈值大于「离开角」的距离",
-            GestureService.CornerLeaveFirePx > Wg2EdgeTrack.LeaveCornerPx,
-            $"{GestureService.CornerLeaveFirePx} vs {Wg2EdgeTrack.LeaveCornerPx}");
+            GestureService.CornerLeaveFirePx > EdgeZone.LeaveCornerPx,
+            $"{GestureService.CornerLeaveFirePx} vs {EdgeZone.LeaveCornerPx}");
         /* 也别大到把"划出去"的笔画手势吃掉：一次快甩通常在 60~120px 之间就已经离开。 */
-        Check("离开即结算：阈值不超过角地盘的半径（100px）",
-            GestureService.CornerLeaveFirePx <= Wg2EdgeTrack.CornerBlockPx,
-            $"{GestureService.CornerLeaveFirePx} vs {Wg2EdgeTrack.CornerBlockPx}");
+        Check("离开即结算：阈值不超过近边屏蔽带（100px）",
+            GestureService.CornerLeaveFirePx <= InputPlus.Gestures.ZoneContract.Default.NearPx,
+            $"{GestureService.CornerLeaveFirePx} vs {InputPlus.Gestures.ZoneContract.Default.NearPx}");
 
         /* ── 2. 核心：离开角那一拍就结算，不用抬手 ─────────────────────── */
         Check("离开即结算：左上角滑到左边缘中段 → 当场执行（手指还按着）",
@@ -77,7 +77,7 @@ public static partial class SelfTest
 
         /* ── 5. 零笔画「贴边 + 按键」（Kind="tap"） ───────────────────── */
         const double W = 1920, H = 1080;
-        int Zone(double x, double y) => Wg2EdgeTrack.ZoneOf(0, 0, W, H, x, y);
+        int Zone(double x, double y) => EdgeZone.ZoneOf(0, 0, W, H, x, y);
 
         int zoneLeft = Zone(2, H / 2);        // 纯左边缘 → 8
         int zoneTopLeft = Zone(2, 2);         // 左上角 → 9
@@ -177,7 +177,7 @@ public static partial class SelfTest
          *
          * ⚠ `KeyDown Key="MOUSE:n"` 的 n 是 **Windows 鼠标数据编号**：
          *   0 左 / 1 右 / 2 中 / 3 侧键1 / 4 侧键2。
-         *   它和 `Wg2Triggers` 里那套"触发串"编号（1 左 / 2 右 / 0 中）**不是同一套** ——
+         *   它和 `TriggerKeys` 里那套"触发串"编号（1 左 / 2 右 / 0 中）**不是同一套** ——
          *   同一个文件里两套编号并存，抄错一次「静音」就从"中键"变成"左键"。
          *   下面第 3 条断言就是专门钉这个的（拿 WG2 自带的 Mute = MOUSE:2 当样本）。 */
         const string json = """
@@ -205,7 +205,7 @@ public static partial class SelfTest
         try
         {
             var settings = new Core.Settings.AppSettings();
-            WGesturesImporter.ImportFile(path, settings);
+            GesturePackTranslator.ImportFile(path, settings);
 
             MouseGesture? Find(string n) => settings.Gestures.Find(g => g.Name == n);
 

@@ -593,7 +593,7 @@ public sealed class GestureOptions
      *
      * 这一段是照着 WGestures 2 的偏好页抄的：一条不多、一条不少。
      * 字段名用 WG2 的叫法（Path/Label/GestureName），值也用它出厂默认值，
-     * 这样两边截图放在一起能一一对上。颜色串是 RGBA（见 <see cref="Wg2Color"/>）。
+     * 这样两边截图放在一起能一一对上。颜色串是 RGBA（见 <see cref="RgbaColorText"/>）。
      */
 
     /// <summary>
@@ -619,7 +619,7 @@ public sealed class GestureOptions
     /// 起手、滑动、认出之后一律用 <see cref="PathColorRecognized"/>，见
     /// <c>GestureOverlayWindow.MainColor</c>。
     /// </summary>
-    public string PathColorNormal { get; set; } = Wg2Color.PathColorNormal;
+    public string PathColorNormal { get; set; } = RgbaColorText.PathColorNormal;
 
     /// <summary>
     /// 【已停用，只为兼容老配置保留】「正在画」的轨迹颜色，RGBA。
@@ -636,7 +636,7 @@ public sealed class GestureOptions
     /// 也白白丢掉用户的取值（将来若真的要区分三态，这个键还在）。界面从来没有暴露过它
     /// （设置页只有「轨迹色 / 未识别」两个色块），所以不存在"面板上调了没反应"的问题。
     /// </summary>
-    public string PathColorDrawing { get; set; } = Wg2Color.PathColorDrawing;
+    public string PathColorDrawing { get; set; } = RgbaColorText.PathColorDrawing;
 
     /// <summary>
     /// 轨迹主色，RGBA。默认 #FF5900FF = WGestures 的橙红。设置页上叫「轨迹色」。
@@ -645,7 +645,7 @@ public sealed class GestureOptions
     /// 用户要的是"从上手开始就是我配的颜色"。分键颜色
     /// （<see cref="ButtonTrailColors"/>）在这支上优先。
     /// </summary>
-    public string PathColorRecognized { get; set; } = Wg2Color.PathColorRecognized;
+    public string PathColorRecognized { get; set; } = RgbaColorText.PathColorRecognized;
 
     /// <summary>
     /// 轨迹粗细（WG2 的 PathLineWidth，界面范围 1~4）。
@@ -673,10 +673,10 @@ public sealed class GestureOptions
     public double LabelBorderWidth { get; set; } = 1;
 
     /// <summary>未识别标签的颜色，RGBA（WG2 的 LabelColorNormal）。</summary>
-    public string LabelColorNormal { get; set; } = Wg2Color.LabelColorNormal;
+    public string LabelColorNormal { get; set; } = RgbaColorText.LabelColorNormal;
 
     /// <summary>已执行标签的颜色，RGBA（WG2 的 LabelColorExecuted）。</summary>
-    public string LabelColorExecuted { get; set; } = Wg2Color.LabelColorExecuted;
+    public string LabelColorExecuted { get; set; } = RgbaColorText.LabelColorExecuted;
 
     /// <summary>手势名称在屏幕上的位置：0 = 贴底，1 = 贴顶，默认 0.25（距底 25%）。</summary>
     public double GestureNamePos { get; set; } = 0.25;

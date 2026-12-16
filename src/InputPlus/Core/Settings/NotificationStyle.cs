@@ -25,10 +25,10 @@ public sealed class GestureLabelStyle
     public double BorderWidth { get; set; } = 1;
 
     /// <summary>平时的底色，RGBA（WG2 写法的 <c>#RRGGBBAA</c>），默认 <c>#00000030</c>。</summary>
-    public string ColorNormal { get; set; } = Wg2Color.LabelColorNormal;
+    public string ColorNormal { get; set; } = RgbaColorText.LabelColorNormal;
 
     /// <summary>执行完成后的底色：动作跑完了，名称框换成这一档。</summary>
-    public string ColorExecuted { get; set; } = Wg2Color.LabelColorExecuted;
+    public string ColorExecuted { get; set; } = RgbaColorText.LabelColorExecuted;
 
     /// <summary>
     /// 贴在屏幕的哪个高度：0 = 贴底，1 = 贴顶，水平居中 ——
@@ -116,10 +116,10 @@ public sealed class NotificationStyle
     public double BorderWidth { get; set; } = 1;
 
     /// <summary>平时的底色，RGBA。</summary>
-    public string ColorNormal { get; set; } = Wg2Color.LabelColorNormal;
+    public string ColorNormal { get; set; } = RgbaColorText.LabelColorNormal;
 
     /// <summary>执行完成后的底色。</summary>
-    public string ColorExecuted { get; set; } = Wg2Color.LabelColorExecuted;
+    public string ColorExecuted { get; set; } = RgbaColorText.LabelColorExecuted;
 
     /// <summary>贴在屏幕的哪个高度（0 贴底、1 贴顶）。</summary>
     public double Position { get; set; } = 0.25;

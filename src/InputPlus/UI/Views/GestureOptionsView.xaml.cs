@@ -179,7 +179,7 @@ public partial class GestureOptionsView : UserControl
     }
 
     /// <summary>两个色块：轨迹（已识别 / 未识别）。名称的颜色是另一组字段，由 OnPickLabelColor 处理。</summary>
-    private void OnPickWg2Color(object sender, RoutedEventArgs e)
+    private void OnPickRgbaColorText(object sender, RoutedEventArgs e)
     {
         if (_loading || _host == null || sender is not FrameworkElement el) return;
         var o = _host.Settings.GestureOptions;

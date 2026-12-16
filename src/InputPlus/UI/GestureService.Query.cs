@@ -101,7 +101,7 @@ public sealed partial class GestureService
     /// 笔画匹配：应用手势优先。给某个程序单独配过的手势，先只在"这个程序的"里找；
     /// 找不到再退回全局的 —— 否则全局的"↑ 上滚"会抢在浏览器的"↑ 新标签页"前面。
     ///
-    /// 识别只有一套：<see cref="GestureEngine"/>（WGestures 2 的笔画引擎）。
+    /// 识别只有一套：<see cref="GestureEngineAdapter"/>（形状相似度）。
     /// 记过轨迹的手势直接比形状；只有方向串的存量手势由 <see cref="GesturePattern.Sketch"/>
     /// 把方向串画成等长折线，进同一个引擎、同一个阈值 —— v5.13 起没有
     /// "形状没中就退回方向串"的第二层判定，也不再出现两套刻度谁更像。
@@ -119,9 +119,9 @@ public sealed partial class GestureService
     /// <summary>
     /// 这一笔是从哪个边/角起手的（掩码，0 = 不在任何边角上）。
     ///
-    /// 用**第一个点**判：它就是用户按下去的地方。没有用 <see cref="Wg2EdgeTrack"/>
+    /// 用**第一个点**判：它就是用户按下去的地方。没有用 <see cref="EdgeZone"/>
     /// 那个有状态的对象 —— 识别是"事后"算的，再喂一次指针位置会把真实的边角状态搞乱。
-    /// 判定规则看过 <see cref="Wg2EdgeTrack.ZoneOf"/>（和 O.cs 的进入分支逐条一致）。
+    /// 判定规则看过 <see cref="EdgeZone.ZoneOf"/>（和 O.cs 的进入分支逐条一致）。
     /// </summary>
     private static int StartZoneMask(IReadOnlyList<GestureMath.Pt> points)
     {
@@ -129,7 +129,7 @@ public sealed partial class GestureService
         var p = points[0];
         if (!RectAt(p.X, p.Y, out double left, out double top, out double right, out double bottom))
             return 0;
-        return Wg2EdgeTrack.ZoneOf(left, top, right, bottom, p.X, p.Y);
+        return EdgeZone.ZoneOf(left, top, right, bottom, p.X, p.Y);
     }
 
     /// <summary>
@@ -173,7 +173,7 @@ public sealed partial class GestureService
     internal static (MouseGesture? Hit, double Score) MatchLayered(
         List<MouseGesture> strokes, IReadOnlyList<GestureMath.Pt> points,
         GestureOptions opts, int startMask)
-        => MatchLayered(strokes, points, opts, GestureEngine.ZoneOfMask(startMask));
+        => MatchLayered(strokes, points, opts, GestureEngineAdapter.ZoneOfMask(startMask));
 
     /// <summary>
     /// <param name="zone">已经解好的起手边/角（`--gesture-probe` 用这条路，
@@ -181,7 +181,7 @@ public sealed partial class GestureService
     /// </summary>
     internal static (MouseGesture? Hit, double Score) MatchLayered(
         List<MouseGesture> strokes, IReadOnlyList<GestureMath.Pt> points,
-        GestureOptions opts, InputPlus.Core.Gestures.WG.WgCorner zone)
+        GestureOptions opts, InputPlus.Core.Gestures.GestureAnchor zone)
     {
         bool IsScoped(MouseGesture g) => !string.IsNullOrWhiteSpace(g.AppPath);
 

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using InputPlus.Core.Gestures;
+using InputPlus.UI;
 
 namespace InputPlus;
 
@@ -14,7 +15,7 @@ namespace InputPlus;
 /// 这一份守四件事，每件都可能悄悄坏掉：
 /// <list type="number">
 /// <item><b>排名</b>：<see cref="GestureRanking.TopN"/> 按距离升序、按 max 截断、空输入不抛；</item>
-/// <item><b>同源</b>：预览的"过了阈值"必须和结算的 <see cref="GestureEngine.Match"/> 逐点一致 ——
+/// <item><b>同源</b>：预览的"过了阈值"必须和结算的 <see cref="GestureEngineAdapter.Match"/> 逐点一致 ——
 ///       否则界面上说"会认成它"、松手却没反应，比不显示还糟；</item>
 /// <item><b>歧义</b>：两条候选都过阈值且差在容差内时，预览要说"太像，认不出来"，
 ///       **不许**挑一条说"会认成 A"；</item>
@@ -62,7 +63,7 @@ public static partial class SelfTest
         Section("录制窗实时预览：排名（一次建路径、按距离升序取前 N）");
 
         var opts = GestureOptions.Default;
-        double threshold = GestureEngine.ThresholdOf(opts, false);
+        double threshold = GestureEngineAdapter.ThresholdOf(opts, false);
         var points = PreviewStroke();
 
         var same = PreviewSameGesture();
@@ -73,9 +74,9 @@ public static partial class SelfTest
         upright.Name = "竖直";
         var bucket = new List<MouseGesture> { upright, bent, same };   // 故意打乱顺序
 
-        /* 进排名的是**已经建好的一笔**：DrawnPath 只建一次，每条候选只做一次 DistanceTo。
+        /* 进排名的是**已经建好的一笔**：DrawnShape 只建一次，每条候选只做一次 DistanceTo。
          * 这正是 GestureRanking 存在的理由（对 N 条候选各调一次 Distance 会把整条管线跑 N 遍）。 */
-        var plain = GestureEngine.DrawnPath(points);
+        var plain = GestureEngineAdapter.DrawnShape(points);
         Check("实时预览排名：这一笔能建出可比路径", plain != null);
 
         var top = GestureRanking.TopN(bucket, plain, null, threshold, 3);
@@ -128,9 +129,9 @@ public static partial class SelfTest
         Section("录制窗实时预览：结论与结算同源（Match 说了算）");
 
         var opts = GestureOptions.Default;
-        double threshold = GestureEngine.ThresholdOf(opts, false);
+        double threshold = GestureEngineAdapter.ThresholdOf(opts, false);
         var points = PreviewStroke();
-        var plain = GestureEngine.DrawnPath(points);
+        var plain = GestureEngineAdapter.DrawnShape(points);
 
         /* ★ 单候选的桶里不可能有歧义（tie 分支要次佳），所以这里
          * "第一名过阈值" 与 "Match 命中" 必须**严格等价**，一个方向都不许漏：
@@ -145,7 +146,7 @@ public static partial class SelfTest
                  })
         {
             var bucket = new List<MouseGesture> { g };
-            var (hit, _) = GestureEngine.Match(bucket, points, opts);
+            var (hit, _) = GestureEngineAdapter.Match(bucket, points, opts);
             var ranking = GestureRanking.TopN(bucket, plain, null, threshold, 3);
             var verdict = GesturePreview.Decide(hit, ranking, null);
 
@@ -164,7 +165,7 @@ public static partial class SelfTest
         {
             PreviewSameGesture(), PreviewBentGesture(), PreviewUprightGesture(),
         };
-        var (mixedHit, _) = GestureEngine.Match(mixed, points, opts);
+        var (mixedHit, _) = GestureEngineAdapter.Match(mixed, points, opts);
         var mixedRanking = GestureRanking.TopN(mixed, plain, null, threshold, 3);
         var mixedVerdict = GesturePreview.Decide(mixedHit, mixedRanking, null);
         Check("实时预览一致：多候选时命中同样意味着第一名过阈值",
@@ -182,7 +183,7 @@ public static partial class SelfTest
         Section("录制窗实时预览：两条太像时不许猜");
 
         var opts = GestureOptions.Default;
-        double threshold = GestureEngine.ThresholdOf(opts, false);
+        double threshold = GestureEngineAdapter.ThresholdOf(opts, false);
         double tie = opts.WgTieMargin > 0 ? opts.WgTieMargin : 0.01;
 
         /* 造一对"双胞胎"：同一个模板复制两份。它们对任何一笔的距离都**完全相等**，
@@ -202,7 +203,7 @@ public static partial class SelfTest
         for (int wobble = 1; wobble <= 600 && probe == null; wobble++)
         {
             var candidate = Pts((0, 0), (60, 0), (120, 0), (180, wobble), (240, 120), (300, 120));
-            double d = GestureEngine.Distance(twinA, candidate);
+            double d = GestureEngineAdapter.Distance(twinA, candidate);
             if (!double.IsNaN(d) && !double.IsPositiveInfinity(d) && d > tie + 1e-4 && d <= threshold * 0.95)
             {
                 probe = candidate;
@@ -214,9 +215,9 @@ public static partial class SelfTest
             probe == null ? "扫了 600 个变形都没落进那条缝" : $"距离 {probeDistance:0.0000}");
         if (probe == null) return;
 
-        var plain = GestureEngine.DrawnPath(probe);
+        var plain = GestureEngineAdapter.DrawnShape(probe);
         var ranking = GestureRanking.TopN(twins, plain, null, threshold, 3);
-        var (hit, _) = GestureEngine.Match(twins, probe, opts);
+        var (hit, _) = GestureEngineAdapter.Match(twins, probe, opts);
         var verdict = GesturePreview.Decide(hit, ranking, null);
         string text = InputPlus.UI.Windows.GestureRecordWindow.PreviewTextFor(verdict);
 
@@ -231,7 +232,7 @@ public static partial class SelfTest
         /* 反过来：同一个模板**只留一条**时，这一笔必须认得出 —— 证明上面那条 null
          * 是"两条也太像"造成的，而不是这一笔本来就画歪了。 */
         var single = new List<MouseGesture> { twinA };
-        var (singleHit, _) = GestureEngine.Match(single, probe, opts);
+        var (singleHit, _) = GestureEngineAdapter.Match(single, probe, opts);
         Check("实时预览歧义：去掉一条后同一笔就认得出（证明 null 是并列造成的）",
             singleHit != null && ReferenceEquals(singleHit, twinA));
     }
@@ -292,7 +293,7 @@ public static partial class SelfTest
         Section("录制窗实时预览：有通配时不许说「没有相似的手势」");
 
         var opts = GestureOptions.Default;
-        double threshold = GestureEngine.ThresholdOf(opts, false);
+        double threshold = GestureEngineAdapter.ThresholdOf(opts, false);
         var points = PreviewStroke();
         var upright = PreviewUprightGesture();
         var wildcard = new MouseGesture
@@ -303,9 +304,9 @@ public static partial class SelfTest
             Pattern = GesturePattern.Wildcard,
         };
 
-        var plain = GestureEngine.DrawnPath(points);
+        var plain = GestureEngineAdapter.DrawnShape(points);
         var ranking = GestureRanking.TopN(new List<MouseGesture> { upright }, plain, null, threshold, 3);
-        var (hit, _) = GestureEngine.Match(new List<MouseGesture> { upright }, points, opts);
+        var (hit, _) = GestureEngineAdapter.Match(new List<MouseGesture> { upright }, points, opts);
 
         var without = GesturePreview.Decide(hit, ranking, null);
         var with = GesturePreview.Decide(hit, ranking, wildcard);

@@ -8,7 +8,7 @@ using InputPlus.UI;
 namespace InputPlus;
 
 /// <summary>
-/// 自检：WGestures 2 的「作用目标 / 触发方式 / 外观偏好」这一层（Core/Gestures/Wg2Triggers.cs）。
+/// 自检：WGestures 2 的「作用目标 / 触发方式 / 外观偏好」这一层（Core/Gestures/TriggerKeys.cs）。
 ///
 /// 这一层不改识别，改的是"这一笔算不算数、画的时候长什么样"，所以用例盯的是
 /// 继承顺序与三态覆盖 —— 顺序错了，用户把某个键在某个程序里关掉也不会生效。
@@ -20,39 +20,39 @@ public static partial class SelfTest
         Section("WGestures 2 作用目标与触发方式");
 
         // ---- 颜色：WG2 存的是 RGBA，WPF 用的是 ARGB，顺序搞反就是一片透明 ----
-        var purple = Wg2Color.Parse(Wg2Color.PathColorRecognized, Colors.Black);
+        var purple = RgbaColorText.Parse(RgbaColorText.PathColorRecognized, Colors.Black);
         // #FF5900FF 按 RGBA 读是"不透明的橙红"；按 WPF 的 ARGB 读会变成紫蓝 —— 这一条就是防这个。
         Check("WG2 颜色：RGBA 解析（#FF5900FF 是橙红，不是紫蓝）",
             purple.A == 0xFF && purple.R == 0xFF && purple.G == 0x59 && purple.B == 0x00,
             $"{purple.A:X2}{purple.R:X2}{purple.G:X2}{purple.B:X2}");
         CheckEqual("WG2 颜色：解析再格式化还是原串",
-            Wg2Color.Format(purple), Wg2Color.PathColorRecognized);
+            RgbaColorText.Format(purple), RgbaColorText.PathColorRecognized);
 
-        var faint = Wg2Color.Parse(Wg2Color.PathColorNormal, Colors.Black);
+        var faint = RgbaColorText.Parse(RgbaColorText.PathColorNormal, Colors.Black);
         Check("WG2 颜色：默认未识别色是 0x30 的透明度（A 在最后两位）",
             faint.A == 0x30, $"{faint.A:X2}");
 
         CheckEqual("WG2 颜色：坏值退回默认色",
-            Wg2Color.Normalize("不是颜色", Wg2Color.PathColorNormal), Wg2Color.PathColorNormal);
+            RgbaColorText.Normalize("不是颜色", RgbaColorText.PathColorNormal), RgbaColorText.PathColorNormal);
 
         // ---- 触发方式：61 条 = 5 鼠标键 + 8 个位置 ×（滑动 + 滚轮 + 5 键）----
-        CheckEqual("WG2 触发方式：一共 61 条", Wg2Triggers.All.Count, 61);
+        CheckEqual("WG2 触发方式：一共 61 条", TriggerKeys.All.Count, 61);
         CheckEqual("WG2 触发方式：没有重复",
-            Wg2Triggers.All.Distinct(StringComparer.Ordinal).Count(), 61);
+            TriggerKeys.All.Distinct(StringComparer.Ordinal).Count(), 61);
         Check("WG2 触发方式：每条都有中文名",
-            Wg2Triggers.All.All(k => Wg2Triggers.Label(k).Length > 0 && !Wg2Triggers.Label(k).Contains(':')),
-            Wg2Triggers.All.FirstOrDefault(k => Wg2Triggers.Label(k).Contains(':') || Wg2Triggers.Label(k).Length == 0));
-        CheckEqual("WG2 触发方式：8 个位置（4 边 + 4 角）", Wg2Triggers.Positions.Length, 8);
+            TriggerKeys.All.All(k => TriggerKeys.Label(k).Length > 0 && !TriggerKeys.Label(k).Contains(':')),
+            TriggerKeys.All.FirstOrDefault(k => TriggerKeys.Label(k).Contains(':') || TriggerKeys.Label(k).Length == 0));
+        CheckEqual("WG2 触发方式：8 个位置（4 边 + 4 角）", TriggerKeys.Positions.Length, 8);
         CheckEqual("WG2 触发方式：角落编号对位掩码",
-            string.Join(",", new[] { 1, 2, 3, 4 }.Select(Wg2Triggers.MaskOfCorner)), "9,3,12,6");
+            string.Join(",", new[] { 1, 2, 3, 4 }.Select(TriggerKeys.MaskOfCorner)), "9,3,12,6");
         CheckEqual("WG2 触发方式：虚拟键码对鼠标键编号",
-            string.Join(",", new[] { 0x01, 0x02, 0x04, 0x05, 0x06 }.Select(Wg2Triggers.MouseKeyOfVk)),
+            string.Join(",", new[] { 0x01, 0x02, 0x04, 0x05, 0x06 }.Select(TriggerKeys.MouseKeyOfVk)),
             "mouse:1,mouse:2,mouse:0,mouse:3,mouse:4");
         CheckEqual("WG2 触发方式：键盘键码不算鼠标触发方式",
-            Wg2Triggers.MouseKeyOfVk(0x41), "");
+            TriggerKeys.MouseKeyOfVk(0x41), "");
         CheckEqual("WG2 触发方式：位置 · 动作的拼法",
-            Wg2Triggers.Label("edge:1:scroll"),
-            Wg2Triggers.PositionName(Wg2Triggers.EdgeTop) + " · " + Loc.T("滚轮"));
+            TriggerKeys.Label("edge:1:scroll"),
+            TriggerKeys.PositionName(TriggerKeys.EdgeTop) + " · " + Loc.T("滚轮"));
 
         // ---- 作用目标：全局 + 桌面 + 任务栏是出厂三件套 ----
         var fresh = GestureTargetDefaults.All();

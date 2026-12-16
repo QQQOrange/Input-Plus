@@ -88,19 +88,19 @@ public sealed partial class GestureService
 
     /// <summary>
     /// 一个点落在哪个边/角上（**无状态**，只看距离）。
-    /// 与 <see cref="UpdateEdgeZone"/> 的区别：不改 <see cref="Wg2EdgeTrack"/> 的状态，
+    /// 与 <see cref="UpdateEdgeZone"/> 的区别：不改 <see cref="EdgeZone"/> 的状态，
     /// 也不做 16/20px 迟滞 —— 回答的是"此刻指针贴着什么"，不是"状态机走到哪了"。
     /// </summary>
     private static int ZoneAt(double px, double py)
         => RectAt(px, py, out double left, out double top, out double right, out double bottom)
-            ? Wg2EdgeTrack.ZoneOf(left, top, right, bottom, px, py)
+            ? EdgeZone.ZoneOf(left, top, right, bottom, px, py)
             : 0;
 
     /// <summary>
     /// 这条手势算不算「贴边/角落 + 按键」（<c>Kind="tap"</c> + 位置，v1.7.120）。
     /// 纯函数 —— 真跑起来要输入钩子，自检里只能靠它验矩阵。
     /// </summary>
-    /// <param name="zone">此刻指针的边角掩码（<see cref="ZoneAt"/> 或 <see cref="Wg2EdgeTrack.ZoneOf"/>）。</param>
+    /// <param name="zone">此刻指针的边角掩码（<see cref="ZoneAt"/> 或 <see cref="EdgeZone.ZoneOf"/>）。</param>
     internal static bool TapMatches(MouseGesture g, string button, int zone, string app, GestureOptions opts,
         bool desktop = false, bool taskbar = false)
     {
@@ -114,8 +114,8 @@ public sealed partial class GestureService
         if (g.Edge == 0 && g.Corner == 0) return false;
         /* 贴边按**掩码位**比，不要求"纯边"：指针在角上时两条边都算贴着，
          * 于是「贴左边缘」在左上角附近也会触发（WG2 就是这么判的，见 MaskOfEdge）。 */
-        if (g.Edge != 0 && (zone & Wg2EdgeTrack.MaskOfEdge(g.Edge)) == 0) return false;
-        if (g.Corner != 0 && Wg2EdgeTrack.MaskCorner(zone) != g.Corner) return false;
+        if (g.Edge != 0 && (zone & EdgeZone.MaskOfEdge(g.Edge)) == 0) return false;
+        if (g.Corner != 0 && EdgeZone.MaskCorner(zone) != g.Corner) return false;
         return AppMatches(g, app, opts, desktop, taskbar);
     }
 
@@ -151,8 +151,8 @@ public sealed partial class GestureService
         if (!string.Equals(g.Button, button, StringComparison.OrdinalIgnoreCase)) return false;
         if (!string.Equals(g.Chord, chord, StringComparison.OrdinalIgnoreCase)) return false;
         if (g.HasSteps) return false;
-        if (g.Edge != 0 && (zone & Wg2EdgeTrack.MaskOfEdge(g.Edge)) == 0) return false;
-        if (g.Corner != 0 && Wg2EdgeTrack.MaskCorner(zone) != g.Corner) return false;
+        if (g.Edge != 0 && (zone & EdgeZone.MaskOfEdge(g.Edge)) == 0) return false;
+        if (g.Corner != 0 && EdgeZone.MaskCorner(zone) != g.Corner) return false;
         return AppMatches(g, app, opts, desktop, taskbar);
     }
 }

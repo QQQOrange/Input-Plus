@@ -2020,7 +2020,7 @@ public static class SettingsStore
         {
             if (s.Toasts.ShowBorder
                 && Math.Abs(s.Toasts.BorderWidth - 1.0) < 0.0001
-                && string.Equals(s.Toasts.Color, Wg2Color.LabelColorNormal, StringComparison.OrdinalIgnoreCase))
+                && string.Equals(s.Toasts.Color, RgbaColorText.LabelColorNormal, StringComparison.OrdinalIgnoreCase))
             {
                 s.Toasts.ShowBorder = false;
                 s.Toasts.BorderWidth = 0.5;

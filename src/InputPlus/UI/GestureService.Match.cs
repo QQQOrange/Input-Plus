@@ -195,12 +195,12 @@ public sealed partial class GestureService
     /// </summary>
     internal static (MouseGesture? Hit, double Score) MatchWithScope(
         List<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> points, GestureOptions opts,
-        InputPlus.Core.Gestures.WG.WgCorner startZone = InputPlus.Core.Gestures.WG.WgCorner.None)
+        InputPlus.Core.Gestures.GestureAnchor startZone = InputPlus.Core.Gestures.GestureAnchor.None)
     {
-        var (hit, score) = GestureEngine.Match(bucket, points, opts, false, startZone);
+        var (hit, score) = GestureEngineAdapter.Match(bucket, points, opts, false, startZone);
         if (hit == null) return (null, score);
 
-        double threshold = Math.Max(GestureEngine.ThresholdOf(opts, false), 1e-6);
+        double threshold = Math.Max(GestureEngineAdapter.ThresholdOf(opts, false), 1e-6);
 
         /* ① 每一档留一条最优。d 顺手算一次就存下来 —— 下面还要拿它做 |Δ分数|，
          *    重复算一遍等于把每条候选的 DP 再跑一次（钱包手势 20 条就是 20 次）。 */
@@ -208,11 +208,11 @@ public sealed partial class GestureService
         foreach (var g in bucket)
         {
             if (g == null || g.IsWildcard) continue;
-            if (!GestureEngine.CanMatch(g)) continue;
+            if (!GestureEngineAdapter.CanMatch(g)) continue;
 
             double d = ReferenceEquals(g, hit)
-                ? GestureEngine.Distance(hit, points, startZone)
-                : GestureEngine.Distance(g, points, startZone);
+                ? GestureEngineAdapter.Distance(hit, points, startZone)
+                : GestureEngineAdapter.Distance(g, points, startZone);
             if (!(d <= threshold)) continue;      // 上游 `if (!(num > b()))` 的反面
 
             int rank = ScopeRank(g);
@@ -259,7 +259,7 @@ public sealed partial class GestureService
 
     /// <summary>
     /// 「近似」判据的门槛（上游 `A/m.cs:129` 的 `a_f = 0.01`，setter 在 `:328`）。
-    /// 和 <see cref="GestureEngine"/> 的距离用同一把尺：上游的 `b()` 阈值也是 0.05
+    /// 和 <see cref="GestureEngineAdapter"/> 的距离用同一把尺：上游的 `b()` 阈值也是 0.05
     /// （`A/m.cs:126`），我们的 `WgThreshold` 默认值就是 0.05，所以这个 0.01
     /// 可以原样搬过来，不需要换算。
     /// </summary>
@@ -276,20 +276,20 @@ public sealed partial class GestureService
         if (a.HasStartConstraint || b.HasStartConstraint) return double.PositiveInfinity;
         if (!a.HasPath || !b.HasPath) return double.PositiveInfinity;
         if (ReferenceEquals(a, b)) return 0;
-        /* 方向照抄引擎：模板是 receiver、另一条的路径当 drawn（见 GestureEngine.Distance）。 */
-        double d = GestureEngine.Distance(b, a.Points());
+        /* 方向照抄引擎：模板是 receiver、另一条的路径当 drawn（见 GestureEngineAdapter.Distance）。 */
+        double d = GestureEngineAdapter.Distance(b, a.Points());
         return double.IsNaN(d) ? double.PositiveInfinity : d;
     }
 
     /// <summary>
-    /// 一步与模板一步的距离：类型必须一样；笔画比形状（同一套 WG 引擎、同一个阈值），
+    /// 一步与模板一步的距离：类型必须一样；笔画比形状（同一套形状引擎、同一个阈值），
     /// 按键比组合，滚轮比方向，角落/边比编号。任何一项对不上就是无穷远。
     /// </summary>
     internal static double StepDistance(MouseGesture g, IReadOnlyList<GestureStep> drawn, GestureOptions opts)
     {
         if (g?.Steps == null || drawn == null || g.Steps.Count != drawn.Count) return double.MaxValue;
 
-        double threshold = Math.Max(GestureEngine.ThresholdOf(opts, false), 1e-6);
+        double threshold = Math.Max(GestureEngineAdapter.ThresholdOf(opts, false), 1e-6);
         double worst = 0;
 
         for (int i = 0; i < drawn.Count; i++)
@@ -306,8 +306,8 @@ public sealed partial class GestureService
                 {
                     if (!t.HasPath || !d.HasPath) return double.MaxValue;
                     var tpl = new MouseGesture { Kind = "stroke", Path = new List<int>(t.Path) };
-                    if (!GestureEngine.CanMatch(tpl)) return double.MaxValue;
-                    double dist = GestureEngine.Distance(tpl, d.Points());
+                    if (!GestureEngineAdapter.CanMatch(tpl)) return double.MaxValue;
+                    double dist = GestureEngineAdapter.Distance(tpl, d.Points());
                     if (double.IsNaN(dist) || dist > threshold) return double.MaxValue;
                     worst = Math.Max(worst, dist / threshold);
                     break;
@@ -516,7 +516,7 @@ public sealed partial class GestureService
     /// 而双屏下的行为恰恰是要盯的东西（见 <see cref="RectAt"/> 的注释）——
     /// 拆成纯函数才能在自检里喂一组假的显示器矩形，不用真的插两块屏。
     ///
-    /// `size` 是用户的「角落大小」（`opts.CornerSize`），**不是** `Wg2EdgeTrack`
+    /// `size` 是用户的「角落大小」（`opts.CornerSize`），**不是** `EdgeZone`
     /// 那套 6/16/20 的迟滞 —— 那是另一台状态机，两者不该混。
     /// </summary>
     internal static int CornerIn(double left, double top, double right, double bottom,

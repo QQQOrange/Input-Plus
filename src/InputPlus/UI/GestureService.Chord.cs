@@ -117,7 +117,7 @@ public sealed partial class GestureService
          * 通配（"*"）没有形状，跟 PickStroke 一样只当最后兜底。 */
         foreach (var g in sameKey) g.EnsurePattern();
         var shaped = sameKey.Where(g => !g.IsWildcard).ToList();
-        MouseGesture? hit = shaped.Count > 0 ? GestureEngine.Match(shaped, drawn, opts).Hit : null;
+        MouseGesture? hit = shaped.Count > 0 ? GestureEngineAdapter.Match(shaped, drawn, opts).Hit : null;
         hit ??= sameKey.FirstOrDefault(g => g.IsWildcard);
 
         if (hit == null) return false;
@@ -151,7 +151,7 @@ public sealed partial class GestureService
     /// <summary>
     /// 这一笔有没有"同形状、带组合键"的另一条候选。
     ///
-    /// 判据和 <see cref="TryChord"/> 一样走 <see cref="GestureEngine.Match"/>：
+    /// 判据和 <see cref="TryChord"/> 一样走 <see cref="GestureEngineAdapter.Match"/>：
     /// 只要这一笔**认得出**某条组合手势（同一颗起手键 + 同一个作用目标 + 形状在阈值内），
     /// 就说明"用户可能还想补一下第二颗键"，值得等 ChordGraceMs。
     /// 通配（"*"）没有形状可比，但它的语义是"任何笔画 + 这颗键"，照样要等。
@@ -165,7 +165,7 @@ public sealed partial class GestureService
         if (twins.Any(g => g.IsWildcard)) return true;
 
         foreach (var g in twins) g.EnsurePattern();
-        return GestureEngine.Match(twins, points, opts).Hit != null;
+        return GestureEngineAdapter.Match(twins, points, opts).Hit != null;
     }
 
     /// <summary>
@@ -267,7 +267,7 @@ public sealed partial class GestureService
         {
             foreach (var g in chordCandidates) g.EnsurePattern();
             var shaped = chordCandidates.Where(g => !g.IsWildcard).ToList();
-            hit = shaped.Count > 0 ? GestureEngine.Match(shaped, points, opts).Hit : null;
+            hit = shaped.Count > 0 ? GestureEngineAdapter.Match(shaped, points, opts).Hit : null;
             hit ??= chordCandidates.FirstOrDefault(g => g.IsWildcard);
         }
 

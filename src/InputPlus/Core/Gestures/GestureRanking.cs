@@ -1,13 +1,13 @@
 using System;
 using System.Collections.Generic;
-using InputPlus.Core.Gestures.WG;
+using InputPlus.UI;
 
 namespace InputPlus.Core.Gestures;
 
 /// <summary>
 /// 一条候选对某一笔的排名结果：手势 + 原始形状距离 + 当时的识别阈值。
 ///
-/// <see cref="Ratio"/> = 距离 / 阈值，**与结算同一个刻度**（<see cref="GestureEngine.Match"/>
+/// <see cref="Ratio"/> = 距离 / 阈值，**与结算同一个刻度**（<see cref="GestureEngineAdapter.Match"/>
 /// 里 <c>Score = bestDistance / threshold</c>，1.0 = 刚好卡在阈上）。
 /// 界面上**不许**把它显示成"相似度 92%"：92% 听上去很像，实际含义是"刚好还差一点才认得出"，
 /// 那是这套项目一直在清的那类"代码在说谎"。要显示结论，就走 <see cref="GesturePreview.Decide"/>。
@@ -24,13 +24,13 @@ internal readonly record struct RankedGesture(MouseGesture Gesture, double Dista
 /// <summary>
 /// 录制窗实时预览的"纯排名"：给定**已经建好的一笔**和一组候选，按形状距离升序取前 N 名。
 ///
-/// ★ 为什么要一个专门的类：<see cref="GestureEngine.Distance"/> 每次调用都会把整条盘点集
-/// 重新走一遍 DrawnPath（抽稀 + Dejitter RDP + 轨迹校正 + 归一化 + 18° 合并），
+/// ★ 为什么要一个专门的类：<see cref="GestureEngineAdapter.Distance"/> 每次调用都会把整条盘点集
+/// 重新走一遍形状加工（抽稀 + 去抖 + 轨迹校正 + 归一化 + 重采样），
 /// 对着 N 条候选循环调它 = O(N × 整条管线)。录制窗要在鼠标移动里跑这个，不能接受。
-/// 所以这里的入参是**已经建好的 path**（<see cref="GestureEngine.DrawnPath"/> 建一次），
-/// 每条候选只做一次 <see cref="WgPath.DistanceTo"/>（模板侧走缓存）。
+/// 所以这里的入参是**已经建好的形状**（<see cref="GestureEngineAdapter.DrawnShape"/> 建一次），
+/// 每条候选只做一次 <see cref="GestureShape.DistanceTo"/>（模板侧走缓存）。
 ///
-/// 本类的逐条判据**逐字照抄** <see cref="GestureEngine.Match"/> 的候选循环（跳过 null / 通配 /
+/// 本类的逐条判据**逐字照抄** <see cref="GestureEngineAdapter.Match"/> 的候选循环（跳过 null / 通配 /
 /// 无模板 / 不可比），这样"预览的排名"和"结算的结论"读到的是同一批距离，
 /// 自检里那条一致性断言（TopN 过阈值 ⟺ Match 命中）才有意义。
 /// </summary>
@@ -39,18 +39,18 @@ internal static class GestureRanking
     /// <summary>
     /// 按距离升序取前 <paramref name="max"/> 名。
     /// </summary>
-    /// <param name="bucket">候选集（与 <see cref="GestureEngine.Match"/> 传同一份）。</param>
-    /// <param name="plain">用户这一笔的普通单步路径（<see cref="GestureEngine.DrawnPath"/>）。</param>
+    /// <param name="bucket">候选集（与 <see cref="GestureEngineAdapter.Match"/> 传同一份）。</param>
+    /// <param name="plain">用户这一笔的普通形状（<see cref="GestureEngineAdapter.DrawnShape"/>）。</param>
     /// <param name="started">
-    /// "从某个边/角起手"的两步路径（<see cref="GestureEngine.DrawnWithStart"/>）；
-    /// 录制窗没有边角概念，传 <c>null</c> —— 带起手约束的手势因此不可比（与结算一致）。
+    /// 满足起手约束（从某个边/角起手）时这一笔的形状；录制窗没有边角概念，传 <c>null</c> ——
+    /// 带起手约束的手势因此不可比（与结算一致）。
     /// </param>
-    /// <param name="threshold">识别阈值（<see cref="GestureEngine.ThresholdOf"/>，immediate=false 那一档）。</param>
+    /// <param name="threshold">识别阈值（<see cref="GestureEngineAdapter.ThresholdOf"/>，immediate=false 那一档）。</param>
     /// <param name="max">最多返回几条。</param>
     public static List<RankedGesture> TopN(
         IReadOnlyList<MouseGesture>? bucket,
-        WgPath? plain,
-        WgPath? started,
+        GestureShape? plain,
+        GestureShape? started,
         double threshold,
         int max)
     {
@@ -63,10 +63,10 @@ internal static class GestureRanking
             /* 与 Match 的循环同口径：通配不参与形状比较，模板为空/不可比的跳过。 */
             if (g == null || g.IsWildcard) continue;
 
-            var tpl = GestureEngine.TemplateFor(g);
+            var tpl = GestureEngineAdapter.TemplateFor(g);
             if (tpl == null) continue;
 
-            /* 带起手约束的手势只跟"两步路径"比；录制窗 started 恒为 null，
+            /* 带起手约束的手势只有拿到"已满足起手"的那一版形状才可比；录制窗 started 恒为 null，
              * 所以它们在这里一律不可比 —— 和 Match 在 startZone=None 时的行为一致。 */
             var drawn = g.HasStartConstraint ? started : plain;
             if (drawn == null) continue;
@@ -93,7 +93,7 @@ internal static class GestureRanking
     ///   · <c>Kind=="stroke"</c> 且不是多步（画一步只可能命中单笔手势，多步走 PickSteps）；
     ///   · 全局（录制出来的手势作用域此刻还没定，先按全局比；程序专属的手势不参与）；
     ///   · 起始键 == 这一笔按下的那颗键（<see cref="GestureButtons.ToVk"/>）；
-    ///   · 几何上真能比（<see cref="GestureEngine.CanMatch"/>，空轨迹/合成不出来的排除）。
+    ///   · 几何上真能比（<see cref="GestureEngineAdapter.CanMatch"/>，空轨迹/合成不出来的排除）。
     ///
     /// 纯函数、不碰任何手势的可变状态（不调 <c>EnsurePattern</c>：那会就地改 Pattern）。
     /// </summary>
@@ -109,7 +109,7 @@ internal static class GestureRanking
             if (g.Kind != "stroke" || g.HasSteps) continue;
             if (!string.IsNullOrEmpty(g.AppPath)) continue;
             if (GestureButtons.ToVk(g.Button) != vk) continue;
-            if (!GestureEngine.CanMatch(g)) continue;
+            if (!GestureEngineAdapter.CanMatch(g)) continue;
             list.Add(g);
         }
         return list;

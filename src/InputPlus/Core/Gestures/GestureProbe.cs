@@ -3,8 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
-using InputPlus.Core.Gestures.WG;
 using InputPlus.Core.Settings;
+using InputPlus.UI;
 
 namespace InputPlus.Core.Gestures;
 
@@ -44,17 +44,17 @@ internal static class GestureProbe
                 .Where(g => g != null && string.Equals(g.Kind, "stroke", StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
-            double threshold = GestureEngine.ThresholdOf(opts, immediate: false);
-            sb.AppendLine($"阈值 {threshold:0.0000}（立即执行 {GestureEngine.ThresholdOf(opts, true):0.0000}）· 歧义容差 {(opts.WgTieMargin > 0 ? opts.WgTieMargin : 0.01):0.0000}");
-            sb.AppendLine($"笔画手势 {strokes.Count} 条，其中 {strokes.Count(g => GestureEngine.CanMatch(g))} 条有几何模板");
+            double threshold = GestureEngineAdapter.ThresholdOf(opts, immediate: false);
+            sb.AppendLine($"阈值 {threshold:0.0000}（立即执行 {GestureEngineAdapter.ThresholdOf(opts, true):0.0000}）· 歧义容差 {(opts.WgTieMargin > 0 ? opts.WgTieMargin : 0.01):0.0000}");
+            sb.AppendLine($"笔画手势 {strokes.Count} 条，其中 {strokes.Count(g => GestureEngineAdapter.CanMatch(g))} 条有几何模板");
             sb.AppendLine();
 
             sb.AppendLine("== 自己画自己：每条的识别率 ==");
             int okAll = 0, total = 0;
             var failures = new List<string>();
-            foreach (var g in strokes.Where(GestureEngine.CanMatch).OrderBy(g => g.Name, StringComparer.Ordinal))
+            foreach (var g in strokes.Where(GestureEngineAdapter.CanMatch).OrderBy(g => g.Name, StringComparer.Ordinal))
             {
-                var shape = GestureEngine.ShapeOf(g);
+                var shape = GestureEngineAdapter.ShapeOf(g);
                 if (shape == null) continue;
 
                 var bucket = Bucket(strokes, g);
@@ -62,7 +62,7 @@ internal static class GestureProbe
                 /* 模拟"从这条手势自己要求的位置起手"：带起手约束的那两条
                  * （休眠 / 任务管理器）模板是两步，不从这里起手就永远不可比 ——
                  * 那会把它们一律报成 0/3，其实是诊断没模拟对。 */
-                var startZone = GestureEngine.StartZoneOf(g);
+                var startZone = GestureEngineAdapter.StartZoneOf(g);
 
                 int ok = 0;
                 var notes = new List<string>();
@@ -114,8 +114,8 @@ internal static class GestureProbe
                     if (!string.Equals(strokes[i].Button ?? "", strokes[j].Button ?? "", StringComparison.OrdinalIgnoreCase) ||
                         !string.Equals(strokes[i].Chord ?? "", strokes[j].Chord ?? "", StringComparison.OrdinalIgnoreCase))
                         continue;                                   // 起手键不同，运行时不会互相抢
-                    var ta = GestureEngine.TemplateFor(strokes[i]);
-                    var tb = GestureEngine.TemplateFor(strokes[j]);
+                    var ta = GestureEngineAdapter.TemplateFor(strokes[i]);
+                    var tb = GestureEngineAdapter.TemplateFor(strokes[j]);
                     if (ta == null || tb == null) continue;
                     double d = ta.DistanceTo(tb);
                     if (double.IsNaN(d) || double.IsPositiveInfinity(d) || d > threshold) continue;
@@ -136,7 +136,7 @@ internal static class GestureProbe
                 Write(outPath, sb);
                 return 2;
             }
-            var targetShape = GestureEngine.ShapeOf(target);
+            var targetShape = GestureEngineAdapter.ShapeOf(target);
             if (targetShape == null)
             {
                 sb.AppendLine($"目标手势 {target.Name} 没有几何模板。");
@@ -148,9 +148,9 @@ internal static class GestureProbe
             sb.AppendLine($"方向串：{(string.IsNullOrEmpty(target.Pattern) ? "-" : target.Pattern)}");
             sb.AppendLine();
             var targetBucket = Bucket(strokes, target);
-            var targetZone = GestureEngine.StartZoneOf(target);
-            if (targetZone != WgCorner.None)
-                sb.AppendLine($"起手位置：{targetZone}（这条手势要求先从那里起手，模板是两步）");
+            var targetZone = GestureEngineAdapter.StartZoneOf(target);
+            if (targetZone != GestureAnchor.None)
+                sb.AppendLine($"起手位置：{targetZone}（这条手势要求先从那里起手）");
             var trials = new (string Label, double Jitter, double Scale, double Rotate, int Seed)[]
             {
                 ("一模一样", 0.0, 1.00, 0, 1),
@@ -168,7 +168,7 @@ internal static class GestureProbe
             {
                 double step = trial.Label.Contains("画快") ? 4.0 : 2.0;
                 var drawn = Simulate(targetShape, trial.Jitter, trial.Scale, trial.Rotate, trial.Seed, step);
-                var st = GestureEngine.DrawnStroke(drawn);
+                var st = GestureEngineAdapter.DrawnShape(drawn);
                 var measured = Measure(targetBucket, drawn, targetZone);
                 var (hit, score) = RuntimeMatch(targetBucket, drawn, opts, targetZone);
 
@@ -181,7 +181,7 @@ internal static class GestureProbe
                 else
                     verdict = $"未识别：最近 {measured[0].G.Name} {measured[0].D:0.0000} 超阈 {threshold:0.0000}";
 
-                sb.AppendLine($"[{trial.Label}] 手绘折点 {(st?.Count.ToString() ?? "0")}　{verdict}　分数 {score:0.000}");
+                sb.AppendLine($"[{trial.Label}] 手绘折点 {(st?.SourcePoints.ToString() ?? "0")}　{verdict}　分数 {score:0.000}");
                 if (measured.Count > 0)
                     sb.AppendLine("    最近五条：" + string.Join("，", measured.Take(5).Select(m => $"{m.G.Name} {m.D:0.0000}")));
             }
@@ -206,7 +206,7 @@ internal static class GestureProbe
     /// 其实是两条手势压根不用同一颗键起手。
     /// </summary>
     private static List<MouseGesture> Bucket(List<MouseGesture> all, MouseGesture target) =>
-        all.Where(g => !g.IsWildcard && GestureEngine.CanMatch(g))
+        all.Where(g => !g.IsWildcard && GestureEngineAdapter.CanMatch(g))
             .Where(g => string.IsNullOrEmpty(g.AppPath) || g.AppPath == target.AppPath)
             .Where(g => string.Equals(g.Button ?? "", target.Button ?? "", StringComparison.OrdinalIgnoreCase))
             .Where(g => string.Equals(g.Chord ?? "", target.Chord ?? "", StringComparison.OrdinalIgnoreCase))
@@ -222,7 +222,7 @@ internal static class GestureProbe
     /// </summary>
     private static (MouseGesture? Hit, double Score) RuntimeMatch(
         List<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> drawn, GestureOptions opts,
-        WgCorner startZone)
+        GestureAnchor startZone)
         => InputPlus.UI.GestureService.MatchLayered(bucket, drawn, opts, startZone);
 
     /// <summary>
@@ -231,12 +231,12 @@ internal static class GestureProbe
     /// 看起来像"模板是空的"，实际只是没从它要求的位置起手。
     /// </summary>
     private static List<(MouseGesture G, double D)> Measure(
-        List<MouseGesture> bucket, List<GestureMath.Pt> drawn, WgCorner startZone)
+        List<MouseGesture> bucket, List<GestureMath.Pt> drawn, GestureAnchor startZone)
     {
         var measured = new List<(MouseGesture G, double D)>();
         foreach (var g in bucket)
         {
-            double d = GestureEngine.Distance(g, drawn, startZone);
+            double d = GestureEngineAdapter.Distance(g, drawn, startZone);
             if (!double.IsNaN(d) && !double.IsPositiveInfinity(d)) measured.Add((g, d));
         }
         measured.Sort((a, b) => a.D.CompareTo(b.D));
@@ -244,26 +244,18 @@ internal static class GestureProbe
     }
 
     private static int TemplateCount(MouseGesture g)
-    {
-        var path = GestureEngine.TemplateFor(g);
-        if (path == null) return 0;
-        foreach (var step in path.Steps)
-            if (step is WgStrokeStep s) return s.Stroke.Count;
-        return 0;
-    }
+        => GestureEngineAdapter.TemplateFor(g)?.SourcePoints ?? 0;
 
-    /// <summary>说清"为什么这条跟手绘不可比"：点太多、点数差太多、还是模板本身为空。</summary>
+    /// <summary>说清"为什么这条跟手绘不可比"：点太多、还是模板本身为空。</summary>
     private static string Reason(MouseGesture g, List<GestureMath.Pt> drawn)
     {
-        var stroke = GestureEngine.DrawnStroke(drawn);
+        var shape = GestureEngineAdapter.DrawnShape(drawn);
         int tc = TemplateCount(g);
-        if (stroke == null) return "手绘太短，压不成一笔";
+        if (shape == null) return "手绘太短，压不成一笔";
         if (tc == 0) return "模板是空的";
-        if (stroke.Count > WgStroke.MaxPoints)
-            return $"手绘折点 {stroke.Count} 个，超过引擎上限 {WgStroke.MaxPoints}";
-        if (tc > stroke.Count * WgStroke.MaxPointRatio || stroke.Count > tc * WgStroke.MaxPointRatio)
-            return $"模板 {tc} 点、手绘 {stroke.Count} 点，差超过 {WgStroke.MaxPointRatio} 倍";
-        return $"模板 {tc} 点、手绘 {stroke.Count} 点，距离算出来不是有限值";
+        if (shape.SourcePoints > GestureEngineAdapter.MaxTemplatePoints)
+            return $"手绘折点 {shape.SourcePoints} 个，超过引擎基准上限 {GestureEngineAdapter.MaxTemplatePoints}";
+        return $"模板 {tc} 点、手绘 {shape.SourcePoints} 点，距离算出来不是有限值";
     }
 
     private static void Write(string path, StringBuilder sb)

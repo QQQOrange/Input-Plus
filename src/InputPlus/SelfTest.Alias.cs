@@ -1009,6 +1009,16 @@ public static partial class SelfTest
         Exception? firstThrow = null;
         bool stop = false;
 
+        /* 写侧封顶：列表长度在 1..<see cref="GestureListCap"/> 之间摆动。
+         *
+         * 这条用例压的是"读侧遍历活集合不抛异常"，与列表有多长无关。原先写侧是
+         * 不封顶的随机游走（一半加、一半删），只要主线程每一轮变慢，写线程就有更多
+         * 时间把列表堆高，堆高又让主线程更慢 —— 正反馈。旧引擎每条候选只比一次方向串，
+         * 主线程再慢也追得上；换成形状引擎（<see cref="GestureEngineAdapter"/>）后
+         * 每条候选都要做一次 64×64 的 DTW 对齐，一旦列表滚到上万条就再也收不回来。
+         * 真实用户的手势是十几到几十条，封顶到这里既不失真，也让这条用例保持在秒级。 */
+        const int GestureListCap = 48;
+
         var writer = new Thread(() =>
         {
             var rnd = new Random(20261203);
@@ -1018,6 +1028,7 @@ public static partial class SelfTest
                 {
                     if (rnd.Next(2) == 0)
                     {
+                        if (settings.Gestures.Count >= GestureListCap) continue;
                         settings.Gestures.Add(new MouseGesture
                         {
                             Id = "selftest-" + rnd.Next(1000),

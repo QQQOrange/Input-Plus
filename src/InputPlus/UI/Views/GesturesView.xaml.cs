@@ -2006,9 +2006,9 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
     {
         if (_host == null) return;
         var target = TargetFor(_scope, create: false);
-        var rows = new List<TriggerRow>(Wg2Triggers.All.Count);
+        var rows = new List<TriggerRow>(TriggerKeys.All.Count);
         int on = 0, off = 0;
-        foreach (string key in Wg2Triggers.All)
+        foreach (string key in TriggerKeys.All)
         {
             bool? state = target?.TriggerOf(key);
             if (state == true) on++;
@@ -2019,7 +2019,7 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
                 false => (Loc.T("禁用"), PillOffBg, PillOffFg, Loc.T("点一下改回默认")),
                 _ => (Loc.T("默认"), PillAutoBg, PillAutoFg, Loc.T("点一下改成启用")),
             };
-            rows.Add(new TriggerRow(key, Wg2Triggers.Label(key), text, bg, fg, tip));
+            rows.Add(new TriggerRow(key, TriggerKeys.Label(key), text, bg, fg, tip));
         }
         TriggerList.ItemsSource = null;
         TriggerList.ItemsSource = rows;
@@ -2058,7 +2058,7 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
         };
         var target = TargetFor(_scope, create: value != null);
         if (target == null) return;
-        foreach (string key in Wg2Triggers.All) target.SetTrigger(key, value);
+        foreach (string key in TriggerKeys.All) target.SetTrigger(key, value);
         _host.SaveSettings();
         BuildTriggers();
     }

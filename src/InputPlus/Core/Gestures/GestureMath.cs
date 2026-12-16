@@ -195,7 +195,7 @@ public static class GestureMath
     public static bool IsLoop(IReadOnlyList<Pt> points) => Math.Abs(NetTurning(points)) >= LoopTurn;
     /* 方向串的编辑距离（v5.10.6 那套"形状优先 + 方向串兜底"的第二层）v5.13 退休：
      * 只有方向串、没存过轨迹的存量手势改由 GesturePattern.Sketch 合成折线，
-     * 和手绘的一起进 WGestures 引擎比形状 —— 全项目只剩一套判定，见 GestureEngine。
+     * 和手绘的一起进形状引擎比形状 —— 全项目只剩一套判定，见 GestureEngineAdapter。
      * 这里不再保留任何方向串比对代码，删掉是为了不让"第二套打分"有机会复活。 */
 
 

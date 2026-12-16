@@ -176,7 +176,7 @@ public static class GesturePattern
 
     /// <summary>
     /// 把方向串画成一条折线（每段等长），给「只有方向串、没存过轨迹」的存量手势
-    /// 合成几何模板用 —— 识别只剩 <see cref="GestureEngine"/> 一套之后，
+    /// 合成几何模板用 —— 识别只剩 <see cref="InputPlus.UI.GestureEngineAdapter"/> 一套之后，
     /// 这类手势也得有个形状才能进引擎比。
     ///
     /// 为什么这样合出来的模板能和手绘比：引擎先把一笔按 18° 合并成折线，

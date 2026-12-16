@@ -72,7 +72,7 @@ public static partial class SelfTest
         try
         {
             var settings = new Core.Settings.AppSettings();
-            var (imported, skipped) = WGesturesImporter.ImportFile(path, settings);
+            var (imported, skipped) = GesturePackTranslator.ImportFile(path, settings);
 
             MouseGesture? Find(string n) => settings.Gestures.Find(g => g.Name == n);
 
@@ -164,7 +164,7 @@ public static partial class SelfTest
 
             /* 幂等：`ReadIntents` 的签名去重在 `Parse` **之后**才生效，所以这里必须靠
              * 菜单自己的内容指纹去重，否则第二次导入会造孤儿菜单。 */
-            var again = WGesturesImporter.ImportFile(path, settings);
+            var again = GesturePackTranslator.ImportFile(path, settings);
             CheckEqual("WG 菜单导入：重复导入不重复建菜单（仍 3 份）", settings.GestureMenus.Count, 3);
             CheckEqual("WG 菜单导入：重复导入手势也不翻倍", settings.Gestures.Count, 3);
             CheckEqual("WG 菜单导入：重复导入一条都不算新导入", again.Imported, 0);

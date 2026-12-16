@@ -46,7 +46,7 @@ public static partial class SelfTest
         {
             /* 一个**彩色**的日间底色：出厂色是纯黑，压暗对它无效（L 已经是 0），
              * 只有彩色才能同时验到"RGB 变了"和"色相没变"。
-             * ⚠ WG2 的颜色串是 `#RRGGBBAA`（末两位才是 alpha，见 Wg2Color.Parse），
+             * ⚠ WG2 的颜色串是 `#RRGGBBAA`（末两位才是 alpha，见 RgbaColorText.Parse），
              * 不是 WPF 的 `#AARRGGBB` —— 写成 "#FF3B82F6" 在这里是**粉红**，不是蓝。 */
             const string ColoredNormal = "#3B82F6FF";
             var colored = new GestureLabelStyle
@@ -55,7 +55,7 @@ public static partial class SelfTest
                 ShowBorder = true,
                 BorderWidth = 1,
             };
-            var coloredDay = Wg2Color.Parse(ColoredNormal, Colors.Black);
+            var coloredDay = RgbaColorText.Parse(ColoredNormal, Colors.Black);
 
             // ───────── 1. 夜间底色：先压暗、后钳位 ─────────
             ThemeManager.DarkForTest = true;
@@ -65,10 +65,10 @@ public static partial class SelfTest
             var nightBg = (nightBox.Background as SolidColorBrush)?.Color ?? default;
 
             CheckEqual("名称框夜间：底色 = Darken(日间色)（逐通道）",
-                Wg2Color.Format(nightBg), Wg2Color.Format(TrailNightColor.Darken(coloredDay)));
+                RgbaColorText.Format(nightBg), RgbaColorText.Format(TrailNightColor.Darken(coloredDay)));
             Check("名称框夜间：彩色底确实暗了（没有原样传下去）",
                 nightBg.R != coloredDay.R || nightBg.G != coloredDay.G || nightBg.B != coloredDay.B,
-                $"{Wg2Color.Format(coloredDay)} → {Wg2Color.Format(nightBg)}");
+                $"{RgbaColorText.Format(coloredDay)} → {RgbaColorText.Format(nightBg)}");
 
             /* 色相是 0..360 的环：跨 0/360 时要按环距比，不能直接相减。 */
             double hueDelta = Math.Abs(
@@ -85,27 +85,27 @@ public static partial class SelfTest
             var nightDefault = new Border();
             GestureOverlayWindow.ApplyLabelLook(nightDefault, factory, executed: false);
             CheckEqual("名称框夜间：出厂纯黑底压不暗，只剩钳到 0x8C",
-                Wg2Color.Format((nightDefault.Background as SolidColorBrush)?.Color ?? default),
-                Wg2Color.Format(Color.FromArgb(
+                RgbaColorText.Format((nightDefault.Background as SolidColorBrush)?.Color ?? default),
+                RgbaColorText.Format(Color.FromArgb(
                     GestureOverlayWindow.LabelMinBackgroundAlpha, 0, 0, 0)));
 
             /* 「已执行」那一支（出厂 `#FF5900FF`）走的是同一个 color 变量，必须一起压。
              * 用户说的是"名称框整体暗几度"，不是"平时那一档暗"。 */
             var nightExecuted = new Border();
             GestureOverlayWindow.ApplyLabelLook(nightExecuted, colored, executed: true);
-            var executedDay = Wg2Color.Parse(factory.ColorExecuted, Colors.Black);
+            var executedDay = RgbaColorText.Parse(factory.ColorExecuted, Colors.Black);
             CheckEqual("名称框夜间：已执行那一档同样被压暗",
-                Wg2Color.Format((nightExecuted.Background as SolidColorBrush)?.Color ?? default),
-                Wg2Color.Format(TrailNightColor.Darken(executedDay)));
+                RgbaColorText.Format((nightExecuted.Background as SolidColorBrush)?.Color ?? default),
+                RgbaColorText.Format(TrailNightColor.Darken(executedDay)));
             var executedNight = TrailNightColor.Darken(executedDay);
             Check("名称框夜间：已执行那一档确实变了（不是碰巧同色）",
-                Wg2Color.Format(executedNight) != Wg2Color.Format(executedDay),
-                $"{Wg2Color.Format(executedDay)} → {Wg2Color.Format(executedNight)}");
+                RgbaColorText.Format(executedNight) != RgbaColorText.Format(executedDay),
+                $"{RgbaColorText.Format(executedDay)} → {RgbaColorText.Format(executedNight)}");
 
             // ───────── 2. 夜间字色 ─────────
             var nightText = (GestureOverlayWindow.LabelTextBrush() as SolidColorBrush)?.Color ?? default;
             CheckEqual("名称框夜间：字色 = Darken(白)（与轨迹同一个系数）",
-                Wg2Color.Format(nightText), Wg2Color.Format(TrailNightColor.Darken(Colors.White)));
+                RgbaColorText.Format(nightText), RgbaColorText.Format(TrailNightColor.Darken(Colors.White)));
 
             /* 不写死 "#C7C7C7"：断言的是"≈ 255×系数"，系数改了这条要跟着成立。
              * ±2 的容差留给 8bit 取整（255×0.78 = 198.9 → 199）。 */
@@ -124,19 +124,19 @@ public static partial class SelfTest
             var dayBox = new Border();
             GestureOverlayWindow.ApplyLabelLook(dayBox, colored, executed: false);
             CheckEqual("名称框日间：彩色底逐字节等于配置色（与 v1.9.12 相同）",
-                Wg2Color.Format((dayBox.Background as SolidColorBrush)?.Color ?? default),
-                Wg2Color.Format(coloredDay));
+                RgbaColorText.Format((dayBox.Background as SolidColorBrush)?.Color ?? default),
+                RgbaColorText.Format(coloredDay));
 
             var dayDefault = new Border();
             GestureOverlayWindow.ApplyLabelLook(dayDefault, factory, executed: false);
             CheckEqual("名称框日间：出厂底色仍是 #8C000000（与 v1.9.12 逐字节相同）",
-                Wg2Color.Format((dayDefault.Background as SolidColorBrush)?.Color ?? default),
-                Wg2Color.Format(Color.FromArgb(
+                RgbaColorText.Format((dayDefault.Background as SolidColorBrush)?.Color ?? default),
+                RgbaColorText.Format(Color.FromArgb(
                     GestureOverlayWindow.LabelMinBackgroundAlpha, 0, 0, 0)));
 
             var dayText = (GestureOverlayWindow.LabelTextBrush() as SolidColorBrush)?.Color ?? default;
             CheckEqual("名称框日间：字色仍是纯白（与 v1.9.12 逐字节相同）",
-                Wg2Color.Format(dayText), Wg2Color.Format(Colors.White));
+                RgbaColorText.Format(dayText), RgbaColorText.Format(Colors.White));
 
             /* ───────── 4. 三块屏同一份字色：预览两个 Border ─────────
              * 设置页预览的 Border.Child 也是 TextBlock，走的是同一个 ApplyLabelLook
@@ -153,7 +153,7 @@ public static partial class SelfTest
                 CheckEqual(dark
                         ? "预览（夜间）：TextBlock.Foreground == LabelTextBrush()"
                         : "预览（日间）：TextBlock.Foreground == LabelTextBrush()",
-                    Wg2Color.Format(got), Wg2Color.Format(want));
+                    RgbaColorText.Format(got), RgbaColorText.Format(want));
             }
 
             /* ───────── 5. 运行时真框：真的 ShowLabel 一次 ─────────
@@ -170,7 +170,7 @@ public static partial class SelfTest
                     if (box != null && text != null)
                     {
                         var current = GestureLabelStyles.Current;
-                        var parsed = Wg2Color.Parse(current.ColorNormal, Color.FromArgb(0x55, 0, 0, 0));
+                        var parsed = RgbaColorText.Parse(current.ColorNormal, Color.FromArgb(0x55, 0, 0, 0));
 
                         /* 期望值按生产顺序算：**先压暗**（Darken 不动 A）→ **后钳 alpha**。 */
                         var expectedNight = TrailNightColor.Darken(parsed);
@@ -184,11 +184,11 @@ public static partial class SelfTest
                         ThemeManager.DarkForTest = true;
                         overlay.ShowLabel("上一层", 300, 300);
                         CheckEqual("名称框运行时（夜间）：底色 == 先压后钳",
-                            Wg2Color.Format((box.Background as SolidColorBrush)?.Color ?? default),
-                            Wg2Color.Format(expectedNight));
+                            RgbaColorText.Format((box.Background as SolidColorBrush)?.Color ?? default),
+                            RgbaColorText.Format(expectedNight));
                         CheckEqual("名称框运行时（夜间）：字色 == Darken(白)",
-                            Wg2Color.Format((text.Foreground as SolidColorBrush)?.Color ?? default),
-                            Wg2Color.Format(TrailNightColor.Darken(Colors.White)));
+                            RgbaColorText.Format((text.Foreground as SolidColorBrush)?.Color ?? default),
+                            RgbaColorText.Format(TrailNightColor.Darken(Colors.White)));
 
                         /* 同一天再走一次日间：底色回到"只钳不压"、字回到纯白。 */
                         var expectedDay = parsed.A < GestureOverlayWindow.LabelMinBackgroundAlpha
@@ -198,11 +198,11 @@ public static partial class SelfTest
                         ThemeManager.DarkForTest = false;
                         overlay.ShowLabel("上一层", 300, 300);
                         CheckEqual("名称框运行时（日间）：底色 == 只钳不压（v1.9.12 行为）",
-                            Wg2Color.Format((box.Background as SolidColorBrush)?.Color ?? default),
-                            Wg2Color.Format(expectedDay));
+                            RgbaColorText.Format((box.Background as SolidColorBrush)?.Color ?? default),
+                            RgbaColorText.Format(expectedDay));
                         CheckEqual("名称框运行时（日间）：字色 == 纯白",
-                            Wg2Color.Format((text.Foreground as SolidColorBrush)?.Color ?? default),
-                            Wg2Color.Format(Colors.White));
+                            RgbaColorText.Format((text.Foreground as SolidColorBrush)?.Color ?? default),
+                            RgbaColorText.Format(Colors.White));
                     }
                 }
                 finally

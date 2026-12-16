@@ -52,18 +52,18 @@ public static partial class SelfTest
             Arg = "ctrl+v",
             Path = GestureMath.ToFlat(GestureMath.Normalize(down))
         };
-        var (hit, _) = GestureEngine.Match(new[] { right, downward }, big, GestureOptions.Default);
+        var (hit, _) = GestureEngineAdapter.Match(new[] { right, downward }, big, GestureOptions.Default);
         CheckEqual("手势匹配选中同方向的那条", hit?.Id, "right");
 
-        var (miss, _) = GestureEngine.Match(new[] { downward }, big, GestureOptions.Default);
+        var (miss, _) = GestureEngineAdapter.Match(new[] { downward }, big, GestureOptions.Default);
         Check("方向不符时宁可不认", miss == null);
 
         // ---- 按键串 → 本软件的序列写法 ----
-        CheckEqual("^v 翻译成 ctrl+v", WGesturesImporter.ConvertKeys("^v"), "ctrl+v");
-        CheckEqual("{LCtrl}(c) 翻译成 ctrl+c", WGesturesImporter.ConvertKeys("{LCtrl}(c)"), "ctrl+c");
-        CheckEqual("%{F4} 翻译成 alt+f4", WGesturesImporter.ConvertKeys("%{F4}"), "alt+f4");
-        CheckEqual("粘贴后回车是两段", WGesturesImporter.ConvertKeys("^v{ENTER}"), "ctrl+v enter");
-        CheckEqual("带次数的音量键展开", WGesturesImporter.ConvertKeys("{VOLUME_DOWN 2}"), "volumedown volumedown");
+        CheckEqual("^v 翻译成 ctrl+v", GesturePackTranslator.ConvertKeys("^v"), "ctrl+v");
+        CheckEqual("{LCtrl}(c) 翻译成 ctrl+c", GesturePackTranslator.ConvertKeys("{LCtrl}(c)"), "ctrl+c");
+        CheckEqual("%{F4} 翻译成 alt+f4", GesturePackTranslator.ConvertKeys("%{F4}"), "alt+f4");
+        CheckEqual("粘贴后回车是两段", GesturePackTranslator.ConvertKeys("^v{ENTER}"), "ctrl+v enter");
+        CheckEqual("带次数的音量键展开", GesturePackTranslator.ConvertKeys("{VOLUME_DOWN 2}"), "volumedown volumedown");
 
         // ---- 导入：一份最小配置，覆盖三种触发与两种命令 ----
         /* 注意「任务管理器」那条：EdgeCorner 是位掩码（1=左 2=上 4=右 8=下），
@@ -211,7 +211,7 @@ public static partial class SelfTest
         File.WriteAllText(path, json, new UTF8Encoding(false));
 
         var settings = new AppSettings();
-        var (imported, skipped) = WGesturesImporter.ImportFile(path, settings);
+        var (imported, skipped) = GesturePackTranslator.ImportFile(path, settings);
         /* ★ v1.7.120：这里的期望从 2/3 改成 3/2 ——「右键加左键」不再被丢掉。
          * 它不是"纯单击"，而是**零笔画组合**（WG2 的「新建」就是这一族），
          * 现在落成 Kind="tap" + Chord（见下面的断言）。
@@ -321,7 +321,7 @@ public static partial class SelfTest
             GestureIdentity.Signature(new MouseGesture { Kind = "stroke", Button = "right", AppPath = GestureTarget.DesktopId })
             != GestureIdentity.Signature(new MouseGesture { Kind = "stroke", Button = "right", AppPath = "" }));
 
-        var again = WGesturesImporter.ImportFile(path, settings);
+        var again = GesturePackTranslator.ImportFile(path, settings);
         CheckEqual("重复导入不产生重复手势", again.Imported, 0);
         /* 分组目标同样要幂等：WG2 的备份用户可能连着导两次，
          * 第二次不能再长出一条同名目标、也不能把同一个成员塞两遍
@@ -519,10 +519,10 @@ public static partial class SelfTest
 
         /* ---- 闭环容错：同一个圈从哪儿起笔、正着绕还是反着绕都得认 ----
          * 这是"QQ 手势画了 Q 却不触发"的正题：引擎按"起笔固定的 (弧长, 方向)"比曲线，
-         * 换个地方起笔、反着绕一圈曲线就完全不同；容错在 GestureEngine.Match 里
+         * 换个地方起笔、反着绕一圈曲线就完全不同；容错在 GestureEngineAdapter.Match 里
          * （闭环 8 个起点 × 正反共 16 条变体取最小距离，见 LoopVariants）。 */
-        Check("同一个圈自己比自己：距离 0", GestureEngine.Distance(loopGesture, loopPts) < 0.01,
-            GestureEngine.Distance(loopGesture, loopPts).ToString("F3"));
+        Check("同一个圈自己比自己：距离 0", GestureEngineAdapter.Distance(loopGesture, loopPts) < 0.01,
+            GestureEngineAdapter.Distance(loopGesture, loopPts).ToString("F3"));
 
         // 从圆上 40% 处起笔再画一遍（用户每次画 Q 的起笔位置都不一样）
         var offsetLoop = new List<GestureMath.Pt>();
@@ -554,8 +554,8 @@ public static partial class SelfTest
         {
             new(1000, 100), new(500, 400), new(1000, 700),   // ↘ ↙ ↘
         };
-        Check("Q 和 Z 字手势不像", GestureEngine.Distance(loopGesture, zPts) > 0.05,
-            GestureEngine.Distance(loopGesture, zPts).ToString("F3"));
+        Check("Q 和 Z 字手势不像", GestureEngineAdapter.Distance(loopGesture, zPts) > 0.05,
+            GestureEngineAdapter.Distance(loopGesture, zPts).ToString("F3"));
 
         // 只有一条直线的老手势不能参与形状兜底：一条直线压成包围盒后跟 S 只差 0.14，
         // 一旦参与，画 S 就会被判成「最大化」。
@@ -820,7 +820,7 @@ public static partial class SelfTest
         var v9Down = v9.Gestures.First(g => g.Id == "v9-down");
         Check("v10：只有方向串的手势合成了轨迹", v9Down.HasPath, v9Down.Path.Count + " 个坐标");
         CheckEqual("v10：方向串原样留着（只是不再参与判定）", v9Down.Pattern, "↓");
-        Check("v10：合成出来的轨迹能进引擎", GestureEngine.CanMatch(v9Down));
+        Check("v10：合成出来的轨迹能进引擎", GestureEngineAdapter.CanMatch(v9Down));
         CheckEqual("v10：迁移后版本号提到最新", v9.GestureOptions.BuiltinsVersion, GestureDefaults.Version);
         var v9Path = new List<int>(v9Down.Path);
         GestureDefaults.Ensure(v9);
@@ -832,7 +832,7 @@ public static partial class SelfTest
         var v9Draw = new List<GestureMath.Pt>();
         for (int i = 0; i <= 40; i++)
             v9Draw.Add(new GestureMath.Pt(500 + 1.5 * Math.Sin(i * 0.3), 200 + i * 12 + 0.8 * Math.Cos(i * 0.4)));
-        var v9Hit = GestureEngine.Match(
+        var v9Hit = GestureEngineAdapter.Match(
             new[] { v9Down, v9.Gestures.First(g => g.Id == "v9-two") }, v9Draw, v9.GestureOptions);
         CheckEqual("v10：往下画一笔命中合成出来的 ↓", v9Hit.Hit?.Id, "v9-down");
 
@@ -843,10 +843,10 @@ public static partial class SelfTest
         var noisy = new List<GestureMath.Pt>();
         for (int i = 0; i <= 500; i++)
             noisy.Add(new GestureMath.Pt(100 + i, 300 + 1.2 * Math.Sin(i * 2.1)));
-        var noisyStroke = GestureEngine.DrawnStroke(noisy);
+        var noisyStroke = GestureEngineAdapter.DrawnShape(noisy);
         Check("5.15：500 个抖动点的直线压得进引擎上限",
-            noisyStroke != null && noisyStroke.Count <= InputPlus.Core.Gestures.WG.WgStroke.MaxPoints,
-            noisyStroke?.Count.ToString() ?? "null");
+            noisyStroke != null && noisyStroke.Stroke.Count <= GestureEngineAdapter.MaxTemplatePoints,
+            noisyStroke?.Stroke.Count.ToString() ?? "null");
 
         /* 3 点折线模板 vs 同形手绘：平滑必须按"几何"而不是按"点数"，
          * 否则同样半径对 3 点模板就是整条链一起抹，直角被削成斜坡 —— 实测距离 0.12，超阈两倍多。 */
@@ -860,13 +860,13 @@ public static partial class SelfTest
             cornerDraw.Add(new GestureMath.Pt(i, 1000 + 0.8 * Math.Sin(i * 1.7)));
         for (int i = 2; i <= 1000; i += 2)
             cornerDraw.Add(new GestureMath.Pt(600 + 0.8 * Math.Cos(i * 1.3), 1000 - i));
-        double cornerDistance = GestureEngine.Distance(cornerTpl, cornerDraw);
+        double cornerDistance = GestureEngineAdapter.Distance(cornerTpl, cornerDraw);
         Check("5.15：三点折线模板与同形手绘的距离近似为零", cornerDistance < 0.01, cornerDistance.ToString("F4"));
 
         var dense = new List<GestureMath.Pt>();
         for (int i = 0; i <= 600; i += 8) dense.Add(new GestureMath.Pt(i, 1000));
         for (int i = 8; i <= 1000; i += 8) dense.Add(new GestureMath.Pt(600, 1000 - i));
-        double denseDistance = GestureEngine.Distance(cornerTpl, dense);
+        double denseDistance = GestureEngineAdapter.Distance(cornerTpl, dense);
         Check("5.15：画快画慢（采样密度差 4 倍）不影响判定", denseDistance < 0.01, denseDistance.ToString("F4"));
 
         /* v1.7.6：识别前的滑动平均已删（WG2 的 A/P.cs 里没有这一步）。 */
@@ -1425,8 +1425,8 @@ public static partial class SelfTest
             var beginOpts = new GestureOptions();
             beginOverlay.Begin(beginOpts);
             var beginColor = beginOverlay.TrailColorForTest;
-            var mainColor = Wg2Color.Parse(beginOpts.PathColorRecognized, System.Windows.Media.Colors.Black);
-            var normalColor = Wg2Color.Parse(beginOpts.PathColorNormal, System.Windows.Media.Colors.Black);
+            var mainColor = RgbaColorText.Parse(beginOpts.PathColorRecognized, System.Windows.Media.Colors.Black);
+            var normalColor = RgbaColorText.Parse(beginOpts.PathColorNormal, System.Windows.Media.Colors.Black);
             byte expectedA = (byte)Math.Clamp(
                 Math.Round(normalColor.A * 1.0 * Math.Clamp(beginOpts.TrailOpacity, 0.05, 1.0)), 0, 255);
 
@@ -1555,20 +1555,20 @@ public static partial class SelfTest
         string pickedRed = InputPlus.UI.ColorSwatch.ToOpaqueRgba(System.Windows.Media.Color.FromRgb(0xFF, 0, 0));
         CheckEqual("轨迹色：挑正红 → 存盘口径是不透明的红", pickedRed, "#FF0000FF");
         Check("轨迹色：不再继承出厂的 19% alpha（回归指向）",
-            Wg2Color.Parse(pickedRed, System.Windows.Media.Colors.Black).A == 0xFF,
-            "A=0x" + Wg2Color.Parse(pickedRed, System.Windows.Media.Colors.Black).A.ToString("X2"));
+            RgbaColorText.Parse(pickedRed, System.Windows.Media.Colors.Black).A == 0xFF,
+            "A=0x" + RgbaColorText.Parse(pickedRed, System.Windows.Media.Colors.Black).A.ToString("X2"));
 
         /* ★ 2026-12-04（T5 复核）：`PickOpaqueRgba` 只管**轨迹色**。取色器是三个地方共用的，
          * 另外两处（手势名称框底色 / 提示条底色）**必须保留原 alpha** ——
          * 它们没有「不透明度」控件，alpha 是唯一的浓淡表达（出厂都是 #00000030）。
          * 这两条是护栏：以后谁再想把"一律不透明"写回公共路径，自检立刻红。 */
-        var labelBefore = Wg2Color.Parse(InputPlus.Core.Gestures.Wg2Color.LabelColorNormal,
+        var labelBefore = RgbaColorText.Parse(InputPlus.Core.Gestures.RgbaColorText.LabelColorNormal,
             System.Windows.Media.Colors.Black);
         string labelAfter = InputPlus.UI.ColorSwatch.ToKeepAlphaRgba(
             System.Windows.Media.Color.FromRgb(0xFF, 0, 0), labelBefore);
         CheckEqual("名称框底色：挑完保留原 0x30 的 alpha", labelAfter, "#FF000030");
 
-        var toastBefore = Wg2Color.Parse("#00000030", System.Windows.Media.Colors.Black);
+        var toastBefore = RgbaColorText.Parse("#00000030", System.Windows.Media.Colors.Black);
         string toastAfter = InputPlus.UI.ColorSwatch.ToKeepAlphaRgba(
             System.Windows.Media.Color.FromRgb(0x12, 0x34, 0x56), toastBefore);
         CheckEqual("提示条底色：挑完保留原 alpha", toastAfter, "#12345630");
@@ -1633,7 +1633,7 @@ public static partial class SelfTest
                 {
                     var restore = SettingsStore.Load();
                     restore.GestureOptions.PathColorRecognized = originalRecognized.Length > 0
-                        ? originalRecognized : InputPlus.Core.Gestures.Wg2Color.PathColorRecognized;
+                        ? originalRecognized : InputPlus.Core.Gestures.RgbaColorText.PathColorRecognized;
                     restore.GestureOptions.ButtonTrailColors.Remove("right");
                     SettingsStore.Save(restore);
                 }
@@ -1793,50 +1793,57 @@ public static partial class SelfTest
             hot.Count(g => g.Corner == 1) == 1 && hot.First(g => g.Corner == 1).Name == "通知");
         CheckEqual("角落：合并之后四角齐全（缺的角由默认值补上）", hot.Count, 4);
 
-        /* ── 触发侧：边/角判定整套是 WGestures 2 <c>src/A/O.cs</c> 的移植
-         *    （见 Wg2EdgeTrack）。这里逐条钉住它的四个数和每一次状态迁移 ——
+        /* ── 触发侧：边/角判定走 InputPlus.Gestures 的 CornerEdgeTracker（见 EdgeZone）。
+         *    这里逐条钉住 ZoneContract 的 8 个数和每一次状态迁移 ——
          *    这些数字被随手改回去，就是用户抱怨的"沿边蹭一下连响 / 有时候不触发"。 */
-        CheckEqual("边角：进入距离 6px（WG2 O.cs:6.0）", InputPlus.Core.Gestures.Wg2EdgeTrack.EnterPx, 6.0);
-        CheckEqual("边角：离开一条边 16px（WG2 O.cs:16.0）", InputPlus.Core.Gestures.Wg2EdgeTrack.LeaveEdgePx, 16.0);
-        CheckEqual("边角：离开一个角 20px（WG2 O.cs:20.0）", InputPlus.Core.Gestures.Wg2EdgeTrack.LeaveCornerPx, 20.0);
-        CheckEqual("边角：角/边的方块尺寸 100px（WG2 O.cs:100.0）", InputPlus.Core.Gestures.Wg2EdgeTrack.CornerBlockPx, 100.0);
+        var zc = InputPlus.Gestures.ZoneContract.Default;
+        CheckEqual("边角：进入距离 6px", EdgeZone.EnterPx, 6.0);
+        CheckEqual("边角：契约进入距离 6px", zc.EnterPx, 6);
+        CheckEqual("边角：离开一条边 16px", zc.EdgeExitPx, 16);
+        CheckEqual("边角：离开一个角 20px", EdgeZone.LeaveCornerPx, 20.0);
+        CheckEqual("边角：角迟滞 20px", zc.CornerExitPx, 20);
+        CheckEqual("边角：近边屏蔽带 100px", zc.NearPx, 100);
+        CheckEqual("边角：离角 60px 内松手仍算角", zc.CornerLeaveFirePx, 60);
+        CheckEqual("边角：离角 100ms 内按下仍借这个角", zc.CornerBorrowMs, 100);
+        CheckEqual("边角：沿边滑 20px 触发", zc.EdgeSlidePx, 20);
+        CheckEqual("边角：沿边滑窗口 250ms", zc.EdgeSlideMs, 250);
 
         const double L = 0, T = 0, R = 1920, B = 1080;
 
         /* 上边缘正中间：进 6px 是"边"，走开 16px 就离开，来回 100 次都只算边。 */
-        var track = new InputPlus.Core.Gestures.Wg2EdgeTrack();
+        var track = new EdgeZone();
         Check("边角：离上边缘 7px 还不算贴边", !track.Update(L, T, R, B, 960, 7));
         CheckEqual("边角：离上边缘 7px 时状态为空", track.Current, 0);
         Check("边角：贴到上边缘 6px 进「上边」", track.Update(L, T, R, B, 960, 6));
-        CheckEqual("边角：状态 = 上边缘掩码 1", track.Current, InputPlus.Core.Gestures.Wg2Triggers.EdgeTop);
+        CheckEqual("边角：状态 = 上边缘掩码 1", track.Current, TriggerKeys.EdgeTop);
         Check("边角：在边带里挪动不算状态变化（不重复触发）", !track.Update(L, T, R, B, 1000, 5));
         Check("边角：走开 15px 还想赖在边上", !track.Update(L, T, R, B, 1000, 15));
         Check("边角：走开 17px 才算离开", track.Update(L, T, R, B, 1000, 17));
         CheckEqual("边角：离开后状态为空", track.Current, 0);
 
         /* 角：两个方向都进 6px 才成角；**任一方向**出 20px 就离开（单向迟滞）。 */
-        track = new InputPlus.Core.Gestures.Wg2EdgeTrack();
+        track = new EdgeZone();
         Check("边角：左上角 6px 内进角", track.Update(L, T, R, B, 5, 5));
         CheckEqual("边角：状态 = 左上角掩码 9", track.Current, 9);
-        CheckEqual("边角：掩码 9 就是角 1", InputPlus.Core.Gestures.Wg2EdgeTrack.MaskCorner(9), 1);
+        CheckEqual("边角：掩码 9 就是角 1", EdgeZone.MaskCorner(9), 1);
         Check("边角：沿上边缘往右滑 200px 已经离开角（x 越过 20px）",
             track.Update(L, T, R, B, 200, 5));
         CheckEqual("边角：离角 200px 又不贴边，状态为空", track.Current, 0);
 
-        /* 「离角不到 100px 的地方不算边」—— 这是 WG2 的方块模型，也是"沿边蹭不连响"的关键：
-         * 从左上角往右滑到 x=50、y=2，既不是角（x 太远）也不是边（离左边不到 100px）。 */
-        track = new InputPlus.Core.Gestures.Wg2EdgeTrack();
+        /* 新追踪器没有"离角 100px 内不算边"的方块模型：离开角（任一方向 > 20px）
+         * 的那一次采样只结算"离开角"，下一次采样按贴边（≤ 6px）进入边。 */
+        track = new EdgeZone();
         track.Update(L, T, R, B, 2, 2);
         CheckEqual("边角：先从角里出发", track.Current, 9);
         track.Update(L, T, R, B, 50, 2);
-        CheckEqual("边角：贴边但离角不到 100px → 两条都不是（状态为空）", track.Current, 0);
+        CheckEqual("边角：贴边但刚离开角（x 越过 20px）→ 这一次状态为空", track.Current, 0);
         track.Update(L, T, R, B, 500, 2);
-        CheckEqual("边角：滑到离角 100px 以外才算纯上边",
-            track.Current, InputPlus.Core.Gestures.Wg2Triggers.EdgeTop);
-        /* 手搭在角上原地抖（全程离两条边都 < 20px）：**一次都不该再触发**。
+        CheckEqual("边角：下一次采样还在边带里才算纯上边",
+            track.Current, TriggerKeys.EdgeTop);
+        /* 手搭在角上原地抖（全程都在角 20px 见方内）：**一次都不该再触发**。
          * 现场 14:07:13.495 / .888 / 14:07:14.262 那三条 390ms 间隔的连响，
          * 就是"沿边蹭 + 稍微抖回来"造成的 —— 这条用例把它钉死。 */
-        track = new InputPlus.Core.Gestures.Wg2EdgeTrack();
+        track = new EdgeZone();
         track.Update(L, T, R, B, 2, 2);                  // 进左上角
         int fired = 0;
         int prev = track.Current;
@@ -1847,19 +1854,19 @@ public static partial class SelfTest
             prev = track.Current;
         }
         CheckEqual("边角：手在角上原地抖（全程 < 20px）不再触发", fired, 0);
-        CheckEqual("边角：抖完仍然停在角 1", InputPlus.Core.Gestures.Wg2EdgeTrack.MaskCorner(track.Current), 1);
+        CheckEqual("边角：抖完仍然停在角 1", EdgeZone.MaskCorner(track.Current), 1);
 
-        /* 换区要**两次采样**：WG2 的 O.cs 一次只做一件事 —— 先"离开当前区"，
+        /* 换区要**两次采样**：追踪器一次只做一件事 —— 先"离开当前区"，
          * 下一次采样才"进入新区"。真机上每次移动都会来一次采样，所以感觉不到；
          * 这里必须照这个顺序喂，别写成"一步到位"把语义改坏了。 */
-        Check("边角：从上边直接跳到右下角，这一次只是「离开上边」",
+        Check("边角：从左上角直接跳到右下角，这一次只是「离开角」",
             track.Update(L, T, R, B, 1919, 1080 - 3));
         CheckEqual("边角：离开后状态为空（还没进新角）", track.Current, 0);
         Check("边角：下一次采样才进右下角", track.Update(L, T, R, B, 1919, 1080 - 3));
         CheckEqual("边角：右下角掩码 6 就是角 4",
-            InputPlus.Core.Gestures.Wg2EdgeTrack.MaskCorner(track.Current), 4);
+            EdgeZone.MaskCorner(track.Current), 4);
         CheckEqual("边角：下边缘掩码 4 就是「下」",
-            InputPlus.Core.Gestures.Wg2EdgeTrack.MaskEdge(InputPlus.Core.Gestures.Wg2Triggers.EdgeBottom), 3);
+            EdgeZone.MaskEdge(TriggerKeys.EdgeBottom), 3);
 
         /* ── 角落/贴边几何：必须按「指针所在那台显示器」算，不是整个虚拟桌面 ──
          *
