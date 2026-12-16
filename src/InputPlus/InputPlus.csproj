@@ -147,6 +147,14 @@
     <!-- 平滑滚动的原创引擎（净室重写，纯托管、只依赖 BCL）：路由 / 曲线核 / 分帧 / 取整。
          宿主侧（Core\Scroll\ScrollPump.cs）只做系统相关的闸门与注入，数学全部在那边。 -->
     <ProjectReference Include="..\InputPlus.Wheelflow\InputPlus.Wheelflow.csproj" />
+    <!-- 鼠标手势引擎（净室重写，纯托管）：预处理/DTW 匹配/边角热区/导入与偏好解析。
+         宿主侧 UI\GestureEngineAdapter.cs 只做候选筛选与结果映射。 -->
+    <ProjectReference Include="..\InputPlus.Gestures\InputPlus.Gestures.csproj" />
+    <!-- 按住拖拽引擎（净室重写，纯托管、只依赖 BCL）：九宫格意图/吸附/约束/提交合并。
+         宿主侧 Core\HoldDrag\HoldDragHostAdapter.cs 只做事件源与窗口落地。 -->
+    <ProjectReference Include="..\InputPlus.HoldDrag\InputPlus.HoldDrag.csproj" />
+    <!-- 宿主外壳：平台边界 IHostPlatform 与设置/报告落盘，不含业务算法。 -->
+    <ProjectReference Include="..\InputPlus.Host\InputPlus.Host.csproj" />
   </ItemGroup>
 
   <ItemGroup>

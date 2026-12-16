@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- 纯托管库：不带 -windows，宿主是唯一碰系统的层次 -->
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>InputPlus.Host</AssemblyName>
+    <RootNamespace>InputPlus.Host</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <IsPackable>false</IsPackable>
+    <Product>Input Plus</Product>
+    <Company>QQQOrange</Company>
+    <Version>1.9.50</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 宿主外壳只依赖三个纯托管引擎库，不引用主工程任何类型 -->
+    <ProjectReference Include="..\InputPlus.Wheelflow\InputPlus.Wheelflow.csproj" />
+    <ProjectReference Include="..\InputPlus.Gestures\InputPlus.Gestures.csproj" />
+    <ProjectReference Include="..\InputPlus.HoldDrag\InputPlus.HoldDrag.csproj" />
+  </ItemGroup>
+</Project>
