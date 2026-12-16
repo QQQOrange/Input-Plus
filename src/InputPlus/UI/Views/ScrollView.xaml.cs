@@ -57,18 +57,18 @@ public partial class ScrollView : UserControl
         _sync = true;
         try
         {
-            EnabledBox.IsChecked = o.Enabled;
-            StepBox.Text = o.StepSize.ToString("0", CultureInfo.InvariantCulture);
-            DurationBox.Text = o.AnimationTime.ToString("0", CultureInfo.InvariantCulture);
-            PulseSlider.Value = Math.Clamp(o.PulseScale, PulseSlider.Minimum, PulseSlider.Maximum);
-            PulseText.Text = o.PulseScale.ToString("0.0", CultureInfo.InvariantCulture);
-            AccelBox.IsChecked = o.Acceleration;
-            AccelDeltaBox.Text = o.AccelerationDelta.ToString("0", CultureInfo.InvariantCulture);
-            AccelMaxBox.Text = o.AccelerationMax.ToString("0.#", CultureInfo.InvariantCulture);
-            HorizontalBox.IsChecked = o.Horizontal;
-            ShiftBox.IsChecked = o.HorizontalShift;
-            ReverseBox.IsChecked = o.Reverse;
-            TouchpadBox.IsChecked = o.IgnoreTouchpad;
+            EnabledBox.IsChecked = o.Active;
+            StepBox.Text = o.StepPixels.ToString("0", CultureInfo.InvariantCulture);
+            DurationBox.Text = o.GlideMs.ToString("0", CultureInfo.InvariantCulture);
+            PulseSlider.Value = Math.Clamp(o.GlideTailRatio, PulseSlider.Minimum, PulseSlider.Maximum);
+            PulseText.Text = o.GlideTailRatio.ToString("0.0", CultureInfo.InvariantCulture);
+            AccelBox.IsChecked = o.BurstBoost;
+            AccelDeltaBox.Text = o.BurstWindowMs.ToString("0", CultureInfo.InvariantCulture);
+            AccelMaxBox.Text = o.BurstCeiling.ToString("0.#", CultureInfo.InvariantCulture);
+            HorizontalBox.IsChecked = o.AllowHorizontal;
+            ShiftBox.IsChecked = o.ShiftTurnsHorizontal;
+            ReverseBox.IsChecked = o.InvertDirection;
+            TouchpadBox.IsChecked = o.TouchpadPassThrough;
         }
         finally { _sync = false; }
 
@@ -110,7 +110,7 @@ public partial class ScrollView : UserControl
     private void OnEnabledChanged(object sender, RoutedEventArgs e)
     {
         if (_sync || _host == null) return;
-        Options.Enabled = EnabledBox.IsChecked == true;
+        Options.Active = EnabledBox.IsChecked == true;
         Save();
     }
 
@@ -126,10 +126,10 @@ public partial class ScrollView : UserControl
         string text = (sender as TextBox)?.Text ?? "";
         if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v)) return;
 
-        if (ReferenceEquals(sender, StepBox)) o.StepSize = StoreNumber(v, 10, 1000);
-        else if (ReferenceEquals(sender, DurationBox)) o.AnimationTime = StoreNumber(v, 40, 2000);
-        else if (ReferenceEquals(sender, AccelDeltaBox)) o.AccelerationDelta = StoreNumber(v, 5, 1000);
-        else if (ReferenceEquals(sender, AccelMaxBox)) o.AccelerationMax = StoreNumber(v, 1, 20);
+        if (ReferenceEquals(sender, StepBox)) o.StepPixels = StoreNumber(v, 10, 1000);
+        else if (ReferenceEquals(sender, DurationBox)) o.GlideMs = StoreNumber(v, 40, 2000);
+        else if (ReferenceEquals(sender, AccelDeltaBox)) o.BurstWindowMs = StoreNumber(v, 5, 1000);
+        else if (ReferenceEquals(sender, AccelMaxBox)) o.BurstCeiling = StoreNumber(v, 1, 20);
         else return;
 
         Save();
@@ -142,12 +142,12 @@ public partial class ScrollView : UserControl
     private void OnPulseChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_sync || _host == null) return;
-        Options.PulseScale = Math.Round(e.NewValue, 1);
-        if (PulseText != null) PulseText.Text = Options.PulseScale.ToString("0.0", CultureInfo.InvariantCulture);
+        Options.GlideTailRatio = Math.Round(e.NewValue, 1);
+        if (PulseText != null) PulseText.Text = Options.GlideTailRatio.ToString("0.0", CultureInfo.InvariantCulture);
         Save();
     }
 
-    /// <summary>开关类：Tag 就是 ScrollOptions 上的字段名，一个处理器全包。</summary>
+    /// <summary>开关类：Tag 就是 ScrollOptions 上的属性名（与 XAML Tag 一一对应），一个处理器全包。</summary>
     private void OnToggleField(object sender, RoutedEventArgs e)
     {
         if (_sync || _host == null) return;
@@ -157,14 +157,14 @@ public partial class ScrollView : UserControl
 
         switch (box?.Tag as string)
         {
-            case "Acceleration": o.Acceleration = on; break;
-            case "Horizontal": o.Horizontal = on; break;
-            case "HorizontalShift": o.HorizontalShift = on; break;
-            case "Reverse": o.Reverse = on; break;
-            case "IgnoreTouchpad": o.IgnoreTouchpad = on; break;
+            case "BurstBoost": o.BurstBoost = on; break;
+            case "AllowHorizontal": o.AllowHorizontal = on; break;
+            case "ShiftTurnsHorizontal": o.ShiftTurnsHorizontal = on; break;
+            case "InvertDirection": o.InvertDirection = on; break;
+            case "TouchpadPassThrough": o.TouchpadPassThrough = on; break;
             default: return;
         }
-        if (box?.Tag as string == "Acceleration") UpdateAccelRows();
+        if (box?.Tag as string == "BurstBoost") UpdateAccelRows();
         Save();
     }
 
@@ -183,8 +183,8 @@ public partial class ScrollView : UserControl
             rows.Add(new AppRow(
                 rule,
                 System.IO.Path.GetFileNameWithoutExtension(rule.AppPath),
-                rule.Enabled ? Loc.T("跟随全局参数") : Loc.T("不平滑，原样交给系统"),
-                rule.Enabled ? Loc.T("禁用") : Loc.T("恢复")));
+                rule.Active ? Loc.T("跟随全局参数") : Loc.T("不平滑，原样交给系统"),
+                rule.Active ? Loc.T("禁用") : Loc.T("恢复")));
         }
 
         AppList.ItemsSource = rows;
@@ -255,7 +255,7 @@ public partial class ScrollView : UserControl
     {
         if (_host == null) return;
         if ((sender as Button)?.Tag is not ScrollAppRule rule) return;
-        rule.Enabled = !rule.Enabled;
+        rule.Active = !rule.Active;
         Save();
         BuildApps();
     }
@@ -276,7 +276,7 @@ public partial class ScrollView : UserControl
         var list = Rules;
         list.Clear();
         list.Add(new ScrollAppRule { AppPath = "C:/Program Files/Adobe/Photoshop 2024/Photoshop.exe" });
-        list.Add(new ScrollAppRule { AppPath = "C:/Games/Starfield/Starfield.exe", Enabled = false, StepSize = 240 });
+        list.Add(new ScrollAppRule { AppPath = "C:/Games/Starfield/Starfield.exe", Active = false, StepPixels = 240 });
         BuildApps();
         UpdateLayout();
     }
@@ -297,7 +297,7 @@ public partial class ScrollView : UserControl
         if (_host == null || StatusText == null) return;
 
         var o = Options;
-        if (!o.Enabled)
+        if (!o.Active)
         {
             StatusText.Text = Loc.T("已关闭：滚轮事件原样交给系统，一个字节都不改。");
             return;

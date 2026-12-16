@@ -76,14 +76,14 @@ public sealed class HoldDragService : IDisposable
     public void Attach(KeyboardHook? hook) => _adapter.Attach(hook);
 
     /// <summary>界面编辑用的副本（改完再交给 <see cref="ApplyEditedConfig"/>）。</summary>
-    internal HoldDragDocument EditableConfig()
+    internal DragSettings EditableConfig()
     {
         AppSettings? settings = _settings();
-        return HoldDragDocument.Parse(settings?.HoldDragJson);
+        return DragSettings.Parse(settings?.HoldDragJson);
     }
 
     /// <summary>把界面上改好的参数写回设置并落盘，然后重投影到引擎（不重装钩子）。</summary>
-    internal bool ApplyEditedConfig(HoldDragDocument cfg)
+    internal bool ApplyEditedConfig(DragSettings cfg)
     {
         if (cfg is null || _disposed) return false;
         try
@@ -125,7 +125,7 @@ public sealed class HoldDragService : IDisposable
     }
 
     /// <summary>界面保存后的统一入口（写回设置 + 落盘 + 重投影）。</summary>
-    internal void SaveAndApply(HoldDragDocument edited)
+    internal void SaveAndApply(DragSettings edited)
     {
         if (edited is null) return;
         ApplyEditedConfig(edited);

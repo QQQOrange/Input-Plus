@@ -35,27 +35,27 @@ public static partial class SelfTest
     private static HoldDragCliConfig SampleHoldDragCliConfig(string holdDragJson, bool enabled = false)
     {
         HoldDragEffective effective = HoldDragConfigProjection.Project(holdDragJson);
-        HoldDragDocument doc = effective.Document;
+        DragSettings doc = effective.Document;
         return new HoldDragCliConfig(
             DataDirectory: HoldDragGoldenDataDir,
             HoldDragEnabled: enabled,
             HoldDragJson: holdDragJson,
-            TriggerKey: doc.TriggerKey,
-            TriggerDisplayName: HoldDragKeyText.DisplayName(doc.TriggerKey),
-            TriggerHoldMs: doc.TriggerHoldMs,
-            DeviceLabel: HoldDragDeviceScope.Label(doc.Device),
-            SwallowTrigger: doc.SwallowTrigger,
-            ActionLeft: doc.ActionLeft,
-            ActionRight: doc.ActionRight,
-            ActionMiddle: doc.ActionMiddle,
-            ActionX1: doc.ActionX1,
-            ActionX2: doc.ActionX2,
-            DefaultCenterFraction: HoldDragDocument.DefaultCenterFraction,
-            AutoSnap: doc.AutoSnap > 0,
-            SnapThreshold: doc.SnapThreshold,
+            TriggerKey: doc.TriggerChord,
+            TriggerDisplayName: HoldDragKeyText.DisplayName(doc.TriggerChord),
+            TriggerHoldMs: doc.HoldDelayMs,
+            DeviceLabel: HoldDragDeviceScope.Label(doc.DeviceScope),
+            SwallowTrigger: doc.ConsumeTrigger,
+            ActionLeft: doc.LeftButtonAction,
+            ActionRight: doc.RightButtonAction,
+            ActionMiddle: doc.MiddleButtonAction,
+            ActionX1: doc.Side1Action,
+            ActionX2: doc.Side2Action,
+            DefaultCenterFraction: DragSettings.DefaultCenterFraction,
+            AutoSnap: doc.SnapMode > 0,
+            SnapThreshold: doc.SnapEdgePx,
             Tuning: effective.Tuning)
         {
-            AutoSnapLevel = doc.AutoSnap,
+            AutoSnapLevel = doc.SnapMode,
         };
     }
 
@@ -147,7 +147,7 @@ public static partial class SelfTest
         CheckEqual("W4 触发键：K:LAlt 是左 Alt", HoldDragConfigProjection.Project("{\"TriggerKey\":\"K:LAlt\"}").TriggerVk, 0xA4);
         CheckEqual("W4 触发键：K:RShift 是右 Shift", HoldDragConfigProjection.Project("{\"TriggerKey\":\"K:RShift\"}").TriggerVk, 0xA1);
         CheckEqual("W4 触发键：认不出来的键退回回车", HoldDragConfigProjection.Project("{\"TriggerKey\":\"nonsense\"}").TriggerVk, 0x0D);
-        Check("W4 触发键：空配置的触发键是 K:0x0D", fresh.Document.TriggerKey == HoldDragKeyText.DefaultTrigger);
+        Check("W4 触发键：空配置的触发键是 K:0x0D", fresh.Document.TriggerChord == HoldDragKeyText.DefaultTrigger);
         Check("W4 触发键：TryParseLegacy 拒空串与坏串",
             !KeyName.TryParseLegacy("", out _) && !KeyName.TryParseLegacy("K:0x00", out _) && !KeyName.TryParseLegacy("X:1", out _));
         Check("W4 触发键：TryParseLegacy 认小写 K:0xNN", KeyName.TryParseLegacy("K:0x0d", out int vk0d) && vk0d == 0x0D);
@@ -186,18 +186,38 @@ public static partial class SelfTest
         Check("W4 SnapList：含 SpotifyMainWindow", fresh.CaptionlessSnapClasses.Contains("SpotifyMainWindow"));
 
         // 文档解析与夹取：坏 JSON 退回出厂值，越界值夹回旧版本认可的区间。
-        HoldDragDocument bad = HoldDragDocument.Parse("{ not json");
-        CheckEqual("W4 文档：坏 JSON 退回出厂文档", bad.TriggerHoldMs, 150);
-        HoldDragDocument clamped = HoldDragDocument.Parse(
+        DragSettings bad = DragSettings.Parse("{ not json");
+        CheckEqual("W4 文档：坏 JSON 退回出厂文档", bad.HoldDelayMs, 150);
+        DragSettings clamped = DragSettings.Parse(
             "{\"TriggerHoldMs\":99999,\"AutoSnap\":9,\"SnapGap\":999,\"ResizeCenter\":9,\"MoveTrans\":-5}");
-        CheckEqual("W4 文档：长按夹到 2000（与 DragTuning.Normalize 一致）", clamped.TriggerHoldMs, 2000);
-        CheckEqual("W4 文档：AutoSnap 夹到 3", clamped.AutoSnap, 3);
-        CheckEqual("W4 文档：SnapGap 夹到 127", clamped.SnapGap, 127);
-        CheckEqual("W4 文档：ResizeCenter 夹到 3", clamped.ResizeCenter, 3);
-        CheckEqual("W4 文档：MoveTrans 夹到 0", clamped.MoveTrans, 0);
-        Check("W4 文档：序列化再解析往返一致", HoldDragDocument.Parse(clamped.Serialize()).Serialize() == clamped.Serialize());
+        CheckEqual("W4 文档：长按夹到 2000（与 DragTuning.Normalize 一致）", clamped.HoldDelayMs, 2000);
+        CheckEqual("W4 文档：AutoSnap 夹到 3", clamped.SnapMode, 3);
+        CheckEqual("W4 文档：SnapGap 夹到 127", clamped.SnapGapPx, 127);
+        CheckEqual("W4 文档：ResizeCenter 夹到 3", clamped.CenterResizeMode, 3);
+        CheckEqual("W4 文档：MoveTrans 夹到 0", clamped.MoveOpacity, 0);
+        Check("W4 文档：序列化再解析往返一致", DragSettings.Parse(clamped.Serialize()).Serialize() == clamped.Serialize());
+
+        // Wave J：旧键只读新键 —— 旧 HoldDragJson 键名由 Compat/LegacyConfig 的 set-only 属性读入。
+        DragSettings migrated = DragSettings.Parse(
+            "{\"TriggerKey\":\"K:0x0D\",\"TriggerHoldMs\":321,\"AutoSnap\":1,"
+            + "\"SnapThreshold\":30,\"SnapGap\":-8,\"ZoomFrac\":10,\"MoveTrans\":200,\"CenterFraction\":40}");
+        Check("W4 旧键迁移：旧 JSON 键落到新属性",
+            migrated.TriggerChord == "K:0x0D" && migrated.HoldDelayMs == 321 && migrated.SnapMode == 1
+            && migrated.SnapEdgePx == 30 && migrated.SnapGapPx == -8 && migrated.ZoomDivisor == 10
+            && migrated.MoveOpacity == 200 && migrated.CenterBandPct == 40,
+            $"hold={migrated.HoldDelayMs} snap={migrated.SnapMode} zoom={migrated.ZoomDivisor} op={migrated.MoveOpacity}");
+        string migratedJson = migrated.Serialize();
+        Check("W4 旧键迁移：写回只有新键（TriggerChord / HoldDelayMs / ZoomDivisor …），旧键一个不写",
+            migratedJson.Contains("\"TriggerChord\":\"K:0x0D\"", StringComparison.Ordinal)
+            && migratedJson.Contains("\"HoldDelayMs\":321", StringComparison.Ordinal)
+            && migratedJson.Contains("\"ZoomDivisor\":10", StringComparison.Ordinal)
+            && !migratedJson.Contains("\"TriggerKey\"", StringComparison.Ordinal)
+            && !migratedJson.Contains("\"TriggerHoldMs\"", StringComparison.Ordinal)
+            && !migratedJson.Contains("\"AutoSnap\"", StringComparison.Ordinal)
+            && !migratedJson.Contains("\"ZoomFrac\"", StringComparison.Ordinal),
+            migratedJson);
         Check("W4 文档：出厂鼠标动作为 左=移动 右/中=缩放",
-            bad.ActionLeft == HoldDragActions.Move && bad.ActionRight == HoldDragActions.Resize && bad.ActionMiddle == HoldDragActions.Resize);
+            bad.LeftButtonAction == HoldDragActions.Move && bad.RightButtonAction == HoldDragActions.Resize && bad.MiddleButtonAction == HoldDragActions.Resize);
         CheckEqual("W4 动作：认不出来的动作 id 规整成 Nothing", HoldDragActions.Normalize("teleport"), HoldDragActions.Nothing);
     }
 

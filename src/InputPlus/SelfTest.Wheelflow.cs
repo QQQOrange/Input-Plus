@@ -21,7 +21,7 @@ namespace InputPlus;
 ///   ⑤ 关闭即冲刷：<c>Enabled=false</c> 的 Process → <c>Rejected=Disabled</c> 且 Settled 补齐余量，
 ///      <c>FlushAll()</c> 幂等（第二次为 0）；
 ///   ⑥ 路由分类：注入 / 设置关 / 例外禁用 / 触摸板 / 横向关 / 零增量 六种拒绝一一命中；
-///   ⑦ 投影：<c>ScrollOptions.Enabled=false</c> 必须投影成引擎 <c>Enabled=false</c>
+///   ⑦ 投影：<c>ScrollOptions.Active=false</c> 必须投影成引擎 <c>Enabled=false</c>
 ///      （引擎默认 true —— 这一条就是"升级后不突然开启"的机器断言）；
 ///   ⑧ 加速边界：间隔 == AccelerationDeltaMs 时倍数为 1、> 时 >1（含 Router 端到端）；
 ///   ⑨ 横向轴：<c>IsHorizontalWheel=true</c> → <c>Axis==Horizontal</c>，横向关 → <c>HorizontalDisabled</c>；
@@ -233,13 +233,13 @@ public static partial class SelfTest
         {
             var o = new ScrollOptions
             {
-                Enabled = false,
-                StepSize = 120,
-                AnimationTime = 360,
-                PulseScale = 4,
-                Acceleration = false,
-                AccelerationDelta = 70,
-                AccelerationMax = 7,
+                Active = false,
+                StepPixels = 120,
+                GlideMs = 360,
+                GlideTailRatio = 4,
+                BurstBoost = false,
+                BurstWindowMs = 70,
+                BurstCeiling = 7,
             };
             WheelTuning t = ScrollTuningProjection.ToTuning(o);
 
@@ -260,17 +260,17 @@ public static partial class SelfTest
         {
             Type so = typeof(ScrollOptions);
             Check("G3 类型：步长 / 动画时长 / 加速间隔 / 加速上限 都是 int",
-                so.GetProperty("StepSize")?.PropertyType == typeof(int)
-                && so.GetProperty("AnimationTime")?.PropertyType == typeof(int)
-                && so.GetProperty("AccelerationDelta")?.PropertyType == typeof(int)
-                && so.GetProperty("AccelerationMax")?.PropertyType == typeof(int));
-            Check("G3 类型：PulseScale 仍是 double（连续量）",
-                so.GetProperty("PulseScale")?.PropertyType == typeof(double));
+                so.GetProperty("StepPixels")?.PropertyType == typeof(int)
+                && so.GetProperty("GlideMs")?.PropertyType == typeof(int)
+                && so.GetProperty("BurstWindowMs")?.PropertyType == typeof(int)
+                && so.GetProperty("BurstCeiling")?.PropertyType == typeof(int));
+            Check("G3 类型：GlideTailRatio 仍是 double（连续量）",
+                so.GetProperty("GlideTailRatio")?.PropertyType == typeof(double));
 
             Type sr = typeof(ScrollAppRule);
             Check("G3 类型：ScrollAppRule 的两项覆盖是 int?",
-                sr.GetProperty("StepSize")?.PropertyType == typeof(int?)
-                && sr.GetProperty("AnimationTime")?.PropertyType == typeof(int?));
+                sr.GetProperty("StepPixels")?.PropertyType == typeof(int?)
+                && sr.GetProperty("GlideMs")?.PropertyType == typeof(int?));
 
             /* 旧配置里的小数（137.5 这类）不抛、不丢：直接反序列化，四舍五入（远离零）。
              * 用 SettingsStore.JsonOptions 但**不走 Load**（避免读写盘）。 */
@@ -279,25 +279,49 @@ public static partial class SelfTest
                 + "\"AccelerationMax\":7.5,\"PulseScale\":4.5}}";
             AppSettings oldParsed = JsonSerializer.Deserialize<AppSettings>(oldJson, SettingsStore.JsonOptions)!;
             Check("G3 旧小数：137.5→138 / 360.4→360 / 70.6→71 / 7.5→8，PulseScale 原样 double",
-                oldParsed.Scroll.StepSize == 138 && oldParsed.Scroll.AnimationTime == 360
-                && oldParsed.Scroll.AccelerationDelta == 71 && oldParsed.Scroll.AccelerationMax == 8
-                && Math.Abs(oldParsed.Scroll.PulseScale - 4.5) < 1e-9,
-                $"step={oldParsed.Scroll.StepSize} anim={oldParsed.Scroll.AnimationTime}"
-                + $" delta={oldParsed.Scroll.AccelerationDelta} max={oldParsed.Scroll.AccelerationMax}"
-                + $" pulse={oldParsed.Scroll.PulseScale}");
+                oldParsed.Scroll.StepPixels == 138 && oldParsed.Scroll.GlideMs == 360
+                && oldParsed.Scroll.BurstWindowMs == 71 && oldParsed.Scroll.BurstCeiling == 8
+                && Math.Abs(oldParsed.Scroll.GlideTailRatio - 4.5) < 1e-9,
+                $"step={oldParsed.Scroll.StepPixels} anim={oldParsed.Scroll.GlideMs}"
+                + $" delta={oldParsed.Scroll.BurstWindowMs} max={oldParsed.Scroll.BurstCeiling}"
+                + $" pulse={oldParsed.Scroll.GlideTailRatio}");
+
+            /* Wave J：旧键只读新键 —— 旧 JSON 读入落到新属性，写回只出现自有命名的新键。 */
+            string rewritten = JsonSerializer.Serialize(oldParsed, SettingsStore.JsonOptions);
+            using (JsonDocument jdoc = JsonDocument.Parse(rewritten))
+            {
+                JsonElement sc = jdoc.RootElement.GetProperty("Scroll");
+                bool newKeys = sc.TryGetProperty("Active", out _)
+                    && sc.TryGetProperty("StepPixels", out _) && sc.TryGetProperty("GlideMs", out _)
+                    && sc.TryGetProperty("BurstWindowMs", out _) && sc.TryGetProperty("BurstCeiling", out _)
+                    && sc.TryGetProperty("GlideTailRatio", out _);
+                bool noOldKeys = !sc.TryGetProperty("Enabled", out _) && !sc.TryGetProperty("StepSize", out _)
+                    && !sc.TryGetProperty("AnimationTime", out _) && !sc.TryGetProperty("AccelerationDelta", out _)
+                    && !sc.TryGetProperty("AccelerationMax", out _) && !sc.TryGetProperty("PulseScale", out _);
+                Check("G3 旧键只读新键：旧 JSON 读入后写回只出现新键（StepPixels / GlideMs …）",
+                    newKeys && noOldKeys, rewritten);
+            }
 
             const string appsJson =
                 "{\"ScrollApps\":[{\"AppPath\":\"C:/Tools/demo.exe\",\"StepSize\":55.5,\"AnimationTime\":499.5}]}";
             AppSettings appsParsed = JsonSerializer.Deserialize<AppSettings>(appsJson, SettingsStore.JsonOptions)!;
             ScrollAppRule parsedRule = appsParsed.ScrollApps[0];
             Check("G3 旧小数（例外规则）：StepSize 55.5→56、AnimationTime 499.5→500",
-                parsedRule.StepSize == 56 && parsedRule.AnimationTime == 500,
-                $"step={parsedRule.StepSize} anim={parsedRule.AnimationTime}");
+                parsedRule.StepPixels == 56 && parsedRule.GlideMs == 500,
+                $"step={parsedRule.StepPixels} anim={parsedRule.GlideMs}");
+
+            string appRewritten = JsonSerializer.Serialize(appsParsed.ScrollApps, SettingsStore.JsonOptions);
+            Check("G3 旧键只读新键（例外规则）：写回只出现 StepPixels / GlideMs",
+                appRewritten.Contains("\"StepPixels\": 56", StringComparison.Ordinal)
+                && appRewritten.Contains("\"GlideMs\": 500", StringComparison.Ordinal)
+                && !appRewritten.Contains("\"StepSize\"", StringComparison.Ordinal)
+                && !appRewritten.Contains("\"AnimationTime\"", StringComparison.Ordinal),
+                appRewritten);
 
             const string textJson = "{\"Scroll\":{\"StepSize\":\"137.5\"}}";
             AppSettings textParsed = JsonSerializer.Deserialize<AppSettings>(textJson, SettingsStore.JsonOptions)!;
-            Check("G3 字符串数字：\"137.5\" 也吸收成 138", textParsed.Scroll.StepSize == 138,
-                $"step={textParsed.Scroll.StepSize}");
+            Check("G3 字符串数字：\"137.5\" 也吸收成 138", textParsed.Scroll.StepPixels == 138,
+                $"step={textParsed.Scroll.StepPixels}");
 
             bool badThrew = false;
             try
@@ -308,7 +332,7 @@ public static partial class SelfTest
             Check("G3 坏值：解析不了的字符串仍抛 JsonException（不静默吞）", badThrew);
 
             WheelTuning wireSource = ScrollTuningProjection.ToTuning(
-                new ScrollOptions { StepSize = 240, AnimationTime = 500, AccelerationMax = 4 });
+                new ScrollOptions { StepPixels = 240, GlideMs = 500, BurstCeiling = 4 });
             Dictionary<string, string> wire = ScrollOptionsWire.ToWire(wireSource);
             Check("G3 wire：11 个键齐全",
                 wire.Count == 11 && ScrollOptionsWire.Keys.Length == 11, $"count={wire.Count}");
@@ -375,8 +399,8 @@ public static partial class SelfTest
             const string WpsExe = Office6Dir + @"\wps.exe";
             var apps = new List<ScrollAppRule>
             {
-                new() { AppPath = WpsExe, Enabled = false },
-                new() { AppPath = "code.exe", Enabled = true, StepSize = 137, AnimationTime = 500 },
+                new() { AppPath = WpsExe, Active = false },
+                new() { AppPath = "code.exe", Active = true, StepPixels = 137, GlideMs = 500 },
             };
             WheelRoutingTable table = ScrollTuningProjection.BuildTable(apps);
 
@@ -426,7 +450,7 @@ public static partial class SelfTest
 
             // 真值表 8 / 9：裸名规则没有安装根 → 非同族的套件不命中，前缀同族的套件命中
             WheelRoutingTable bareSuite = ScrollTuningProjection.BuildTable(
-                new List<ScrollAppRule> { new() { AppPath = "wps.exe", Enabled = false } });
+                new List<ScrollAppRule> { new() { AppPath = "wps.exe", Active = false } });
             WheelRule? bareEt = bareSuite.Match(Office6Dir + @"\et.exe");
             Check("W2 规则（表 8）：裸名规则没有安装根，非同族的套件程序（et）不命中",
                 bareEt is null, $"pattern={bareEt?.Pattern}");
@@ -436,14 +460,14 @@ public static partial class SelfTest
 
             // 真值表 11：主干不足 3 个字符不做同族
             WheelRoutingTable shortStemTable = ScrollTuningProjection.BuildTable(
-                new List<ScrollAppRule> { new() { AppPath = "a.exe", Enabled = false } });
+                new List<ScrollAppRule> { new() { AppPath = "a.exe", Active = false } });
             WheelRule? shortStemHit = shortStemTable.Match("ab.exe");
             Check("W2 规则（表 11）：主干不足 3 个字符不按同族匹配（a.exe 不命中 ab.exe）",
                 shortStemHit is null, $"pattern={shortStemHit?.Pattern}");
 
             // 真值表 13：? / * 是字面字符，不当通配
             WheelRoutingTable literalTable = ScrollTuningProjection.BuildTable(
-                new List<ScrollAppRule> { new() { AppPath = @"C:\x\a?.exe", Enabled = false } });
+                new List<ScrollAppRule> { new() { AppPath = @"C:\x\a?.exe", Active = false } });
             WheelRule? literalHit = literalTable.Match(@"C:\x\ab.exe");
             Check("W2 规则（表 13）：规则里的 ? 当字面量（C:\\x\\a?.exe 不命中 C:\\x\\ab.exe）",
                 literalHit is null, $"pattern={literalHit?.Pattern}");
@@ -452,7 +476,7 @@ public static partial class SelfTest
             WheelRoutingTable gameTable = ScrollTuningProjection.BuildTable(
                 new List<ScrollAppRule>
                 {
-                    new() { AppPath = @"C:\Games\Starfield\Starfield.exe", Enabled = false },
+                    new() { AppPath = @"C:\Games\Starfield\Starfield.exe", Active = false },
                 });
             WheelRule? otherGame = gameTable.Match(@"C:\Games\Starfield\other.exe");
             Check("W2 规则（表 14）：同目录的无关程序不命中（Starfield.exe 不命中 other.exe）",
@@ -462,8 +486,8 @@ public static partial class SelfTest
             WheelRoutingTable orderedTable = ScrollTuningProjection.BuildTable(
                 new List<ScrollAppRule>
                 {
-                    new() { AppPath = "code.exe", Enabled = false },
-                    new() { AppPath = @"D:\Tools\code.exe", Enabled = true },
+                    new() { AppPath = "code.exe", Active = false },
+                    new() { AppPath = @"D:\Tools\code.exe", Active = true },
                 });
             WheelRule? firstHit = orderedTable.Match(@"D:\Tools\code.exe");
             Check("W2 规则（表 12）：列表顺序第一命中（第一条裸名规则胜出，后面的精确规则不抢）",
@@ -518,7 +542,7 @@ public static partial class SelfTest
             }
 
             var settingsOn = new AppSettings();
-            settingsOn.Scroll.Enabled = true;
+            settingsOn.Scroll.Active = true;
             using (var pump = new ScrollPump(() => settingsOn) { IsKeyDownForTest = _ => false, TargetForTest = () => ("", "") })
             {
                 bool zero = pump.OnWheel(0, false, false);
@@ -554,7 +578,7 @@ public static partial class SelfTest
              * 横向没有这回事 —— 硬件 HWHEEL 本身就是小刻度，被判成触摸板会让横向平滑直接失效。
              * 旧实现（WheelVerdict.EvaluateTarget）就是在 `if (!x.Horizontal)` 里判的。 */
             var settingsHw = new AppSettings();
-            settingsHw.Scroll.Enabled = true;
+            settingsHw.Scroll.Active = true;
             ScrollPump.SendForTest = (_, _) => { };      // 拦掉真注入：这一条会真的进引擎并被接受
             try
             {

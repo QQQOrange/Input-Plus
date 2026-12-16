@@ -1917,18 +1917,18 @@ public static class SettingsStore
          * 不夹的话 0 会造成"一格滚 0 像素"—— 表现是"滚轮彻底失灵"，
          * 而用户只会觉得是软件坏了。范围与界面滑杆的物理范围一致。 */
         s.Scroll ??= new ScrollOptions();
-        s.Scroll.StepSize = Math.Clamp(s.Scroll.StepSize, 10, 1000);
-        s.Scroll.AnimationTime = Math.Clamp(s.Scroll.AnimationTime, 40, 2000);
-        s.Scroll.PulseScale = Math.Clamp(s.Scroll.PulseScale,
+        s.Scroll.StepPixels = Math.Clamp(s.Scroll.StepPixels, 10, 1000);
+        s.Scroll.GlideMs = Math.Clamp(s.Scroll.GlideMs, 40, 2000);
+        s.Scroll.GlideTailRatio = Math.Clamp(s.Scroll.GlideTailRatio,
             InputPlus.Wheelflow.GammaKernelTable.MinScale, InputPlus.Wheelflow.GammaKernelTable.MaxScale);
-        s.Scroll.AccelerationDelta = Math.Clamp(s.Scroll.AccelerationDelta, 5, 1000);
-        s.Scroll.AccelerationMax = Math.Clamp(s.Scroll.AccelerationMax, 1, 20);
+        s.Scroll.BurstWindowMs = Math.Clamp(s.Scroll.BurstWindowMs, 5, 1000);
+        s.Scroll.BurstCeiling = Math.Clamp(s.Scroll.BurstCeiling, 1, 20);
         s.ScrollApps ??= new List<ScrollAppRule>();
         s.ScrollApps.RemoveAll(r => r == null || string.IsNullOrWhiteSpace(r.AppPath));
         foreach (var rule in s.ScrollApps)
         {
-            if (rule.StepSize is { } stepSize) rule.StepSize = Math.Clamp(stepSize, 10, 1000);
-            if (rule.AnimationTime is { } animation) rule.AnimationTime = Math.Clamp(animation, 40, 2000);
+            if (rule.StepPixels is { } stepSize) rule.StepPixels = Math.Clamp(stepSize, 10, 1000);
+            if (rule.GlideMs is { } animation) rule.GlideMs = Math.Clamp(animation, 40, 2000);
         }
         /* 文件对话框浮层 / 搜索前建议（1.3.4 新增，1.3.5 调整默认值）。
          *

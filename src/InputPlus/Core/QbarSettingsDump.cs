@@ -86,7 +86,7 @@ internal static class QbarSettingsDump
          * 都会在这里现形），这也是 ScrollOptionsWire 在主仓的唯一真实消费点。 */
         sb.AppendLine();
         sb.AppendLine("--- 平滑滚动（引擎实际参数 / wire：ScrollOptionsWire）---");
-        sb.AppendLine("  Enabled(设置)=" + (s.Scroll?.Enabled ?? false)
+        sb.AppendLine("  Enabled(设置)=" + (s.Scroll?.Active ?? false)
                       + "  例外规则=" + (s.ScrollApps?.Count ?? 0) + " 条");
         foreach (KeyValuePair<string, string> kv in ScrollOptionsWire.ToWire(ScrollTuningProjection.ToTuning(s.Scroll)))
         {

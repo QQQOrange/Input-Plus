@@ -25,7 +25,7 @@ namespace InputPlus.Core.HoldDrag;
 ///        并把"这颗键被配成移动还是缩放"作为 <see cref="DragMode"/> 强制意图传下去（D2）；
 ///        配成 Close / Minimize / Lower / AlwaysOnTop / Center 的直接执行一次，不进引擎；
 ///   3. 鼠标移动 → <c>controller.PointerMove(逻辑坐标, nowUs, 修饰键)</c>；
-///   4. 滚轮 → 仅当 <c>WheelResize</c> 为真且正在拖/缩 → <c>controller.PointerWheel(原始 delta, nowUs)</c>；
+///   4. 滚轮 → 仅当 <c>WheelResizes</c> 为真且正在拖/缩 → <c>controller.PointerWheel(原始 delta, nowUs)</c>；
 ///   5. 鼠标键抬起 → <c>controller.PointerUp</c>；Esc → <c>controller.Cancel()</c>；
 ///   6. 每 8 ms <see cref="OnTick"/> → <c>controller.Tick(nowUs)</c>，并把 <c>Committer</c> 新提交的矩形下发。
 ///
@@ -311,7 +311,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 if (vk != _effective.TriggerVk) return false;
                 if (injected) return false;
                 HandleTrigger(down, vk, now);
-                return _effective.Document.SwallowTrigger && _triggerDown;
+                return _effective.Document.ConsumeTrigger && _triggerDown;
             }
             catch (Exception ex)
             {
@@ -337,7 +337,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 {
                     if (injected) return false;
                     HandleTrigger(down, vk, now);
-                    return _effective.Document.SwallowTrigger && _triggerDown;
+                    return _effective.Document.ConsumeTrigger && _triggerDown;
                 }
                 if (injected) return false;
 
@@ -377,13 +377,13 @@ internal sealed class HoldDragHostAdapter : IDisposable
         }
     }
 
-    /// <summary>优先滚轮回调：拖 / 缩期间滚一格 = 按最近边缩放一档（<c>WheelResize</c> 为闸）。</summary>
+    /// <summary>优先滚轮回调：拖 / 缩期间滚一格 = 按最近边缩放一档（<c>WheelResizes</c> 为闸）。</summary>
     private bool OnWheelPriority(int delta, bool injected, bool horizontal)
     {
         lock (_gate)
         {
             if (!_active || _effective is null || injected || horizontal) return false;
-            if (_controller is null || !_effective.Document.WheelResize || delta == 0) return false;
+            if (_controller is null || !_effective.Document.WheelResizes || delta == 0) return false;
             DragPhase phase = _controller.Phase;
             if (phase is not (DragPhase.Dragging or DragPhase.Resizing)) return false;
             try
@@ -436,14 +436,14 @@ internal sealed class HoldDragHostAdapter : IDisposable
 
     private void HandleTrigger(bool down, int vk, long nowUs)
     {
-        HoldDragDocument doc = _effective!.Document;
+        DragSettings doc = _effective!.Document;
         if (down)
         {
             if (_triggerDown) return; // 自动重复：不重置长按计时
             string? device = null;
             try { device = DeviceResolver?.Invoke(vk); }
             catch { }
-            if (!HoldDragDeviceScope.Allows(doc.Device, device)) return;
+            if (!HoldDragDeviceScope.Allows(doc.DeviceScope, device)) return;
             _triggerDown = true;
             _triggerDownUs = nowUs;
             return;
@@ -453,7 +453,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
         _triggerDown = false;
         if (_controller is not null) return; // 拖拽中松触发键不算结束：松鼠标键才算
 
-        if (doc.SwallowTrigger && !_effective.TriggerIsMouse)
+        if (doc.ConsumeTrigger && !_effective.TriggerIsMouse)
         {
             // 短按（没拖）的那一下在松手时补发一次，Enter 照常能打字。
             try

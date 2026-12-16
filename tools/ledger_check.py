@@ -20,7 +20,7 @@
 检查项
 ------
 C1 结构：首行 `#` 注释；表头 = 8 列固定（末尾可多一列 `commit`）；数据行列数 == 表头列数、前 8 列非空
-C2 状态枚举：`status` ∈ 已知取值（含 Wave G 新增 `DONE_WG` / `DELETED_WG`、Wave H 新增 `DONE_WAVEH` / `DELETED_WAVEH`）
+C2 状态枚举：`status` ∈ 已知取值（含 Wave G 新增 `DONE_WG` / `DELETED_WG`、Wave H 新增 `DONE_WAVEH` / `DELETED_WAVEH`、Wave J 新增 `DONE_WAVEJ`）
 C3 存在性：非集合行且 `status` 不以 `DELETED_` 开头 → `<仓根>/<path>` 必须存在
 C4 loc：非集合行 → `loc` 为整数且 == 该文件字节 `\\n` 计数
 C5 覆盖：`ledger_scan.scan(root)` 的每个命中文件必须有一条**字面行**（path 完全相等）；同一字面 path 不得重复
@@ -52,6 +52,7 @@ STATUSES = {
     "DONE_WAVEE", "DELETED_W2", "DELETED_WAVEE", "IN_PROGRESS",
     "DONE_WG", "DELETED_WG",
     "DONE_WAVEH", "DELETED_WAVEH",
+    "DONE_WAVEJ",
 }
 COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
 

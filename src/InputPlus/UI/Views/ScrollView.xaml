@@ -125,7 +125,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="AccelBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Tag="Acceleration" Click="OnToggleField" />
+                                  VerticalAlignment="Center" Tag="BurstBoost" Click="OnToggleField" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -183,7 +183,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="HorizontalBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Tag="Horizontal" Click="OnToggleField" />
+                                  VerticalAlignment="Center" Tag="AllowHorizontal" Click="OnToggleField" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -199,7 +199,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="ShiftBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Tag="HorizontalShift" Click="OnToggleField" />
+                                  VerticalAlignment="Center" Tag="ShiftTurnsHorizontal" Click="OnToggleField" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -215,7 +215,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="ReverseBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Tag="Reverse" Click="OnToggleField" />
+                                  VerticalAlignment="Center" Tag="InvertDirection" Click="OnToggleField" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -231,7 +231,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="TouchpadBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Tag="IgnoreTouchpad" Click="OnToggleField" />
+                                  VerticalAlignment="Center" Tag="TouchpadPassThrough" Click="OnToggleField" />
                     </Grid>
 
                 </StackPanel>

@@ -20,28 +20,28 @@ internal static class HoldDragConfigCli
         _ = args;
         AppSettings settings = SettingsStore.Load();
         HoldDragEffective effective = HoldDragConfigProjection.Project(settings.HoldDragJson);
-        HoldDragDocument doc = effective.Document;
+        DragSettings doc = effective.Document;
 
         var config = new HoldDragCliConfig(
             DataDirectory: AppPaths.DataDir,
             HoldDragEnabled: settings.HoldDragEnabled,
             HoldDragJson: settings.HoldDragJson,
-            TriggerKey: doc.TriggerKey,
-            TriggerDisplayName: HoldDragKeyText.DisplayName(doc.TriggerKey),
-            TriggerHoldMs: doc.TriggerHoldMs,
-            DeviceLabel: HoldDragDeviceScope.Label(doc.Device),
-            SwallowTrigger: doc.SwallowTrigger,
-            ActionLeft: doc.ActionLeft,
-            ActionRight: doc.ActionRight,
-            ActionMiddle: doc.ActionMiddle,
-            ActionX1: doc.ActionX1,
-            ActionX2: doc.ActionX2,
-            DefaultCenterFraction: HoldDragDocument.DefaultCenterFraction,
-            AutoSnap: doc.AutoSnap > 0,
-            SnapThreshold: doc.SnapThreshold,
+            TriggerKey: doc.TriggerChord,
+            TriggerDisplayName: HoldDragKeyText.DisplayName(doc.TriggerChord),
+            TriggerHoldMs: doc.HoldDelayMs,
+            DeviceLabel: HoldDragDeviceScope.Label(doc.DeviceScope),
+            SwallowTrigger: doc.ConsumeTrigger,
+            ActionLeft: doc.LeftButtonAction,
+            ActionRight: doc.RightButtonAction,
+            ActionMiddle: doc.MiddleButtonAction,
+            ActionX1: doc.Side1Action,
+            ActionX2: doc.Side2Action,
+            DefaultCenterFraction: DragSettings.DefaultCenterFraction,
+            AutoSnap: doc.SnapMode > 0,
+            SnapThreshold: doc.SnapEdgePx,
             Tuning: effective.Tuning)
         {
-            AutoSnapLevel = doc.AutoSnap,
+            AutoSnapLevel = doc.SnapMode,
         };
 
         HoldDragConfigCliResult result = HoldDragConfigCliContract.Build(config);

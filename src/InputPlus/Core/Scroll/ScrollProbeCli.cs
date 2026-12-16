@@ -54,7 +54,7 @@ internal static class ScrollProbeCli
             /* 探针自己的平滑必须关掉：否则"本进程的平滑滚动"也会发注入滚轮，
              * 就分不清看到的注入事件是"正在运行的那个 Input Plus"还是探针自己。
              * 只改内存里这一份 settings，不落盘。 */
-            o.Enabled = false;
+            o.Active = false;
 
             hook = new KeyboardHook();
             using var pump = new ScrollPump(() => settings);

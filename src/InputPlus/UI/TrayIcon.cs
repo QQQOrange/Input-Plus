@@ -310,10 +310,10 @@ public sealed class TrayIcon : IDisposable
         try
         {
             var scroll = _host.Settings.Scroll ??= new ScrollOptions();
-            scroll.Enabled = !scroll.Enabled;
+            scroll.Active = !scroll.Active;
             _host.SaveSettings();
             UpdateScrollState();
-            _host.Notify(scroll.Enabled ? Loc.T("平滑滚动已开启") : Loc.T("平滑滚动已关闭"));
+            _host.Notify(scroll.Active ? Loc.T("平滑滚动已开启") : Loc.T("平滑滚动已关闭"));
         }
         catch (Exception ex)
         {
@@ -326,7 +326,7 @@ public sealed class TrayIcon : IDisposable
     {
         try
         {
-            bool on = _host.Settings.Scroll?.Enabled == true;
+            bool on = _host.Settings.Scroll?.Active == true;
             _scrollItem.Checked = on;
             _scrollItem.Text = on ? Loc.T("平滑滚动：已开启") : Loc.T("平滑滚动：已关闭");
         }

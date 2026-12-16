@@ -1564,8 +1564,8 @@ public static partial class SelfTest
             Action = "copy",
         });
         gsrc.GestureOptions.MinMove = 42;
-        gsrc.Scroll.StepSize = 137;
-        gsrc.ScrollApps.Add(new Core.Settings.ScrollAppRule { AppPath = @"C:\Tools\demo.exe", StepSize = 55 });
+        gsrc.Scroll.StepPixels = 137;
+        gsrc.ScrollApps.Add(new Core.Settings.ScrollAppRule { AppPath = @"C:\Tools\demo.exe", StepPixels = 55 });
 
         var (tg, _) = Core.Sync.ExportImport.Build(gsrc, new[] { "gestures", "scroll" }, includeSecrets: true);
         var bundle = Core.Sync.ExportImport.Parse(tg);
@@ -1574,9 +1574,9 @@ public static partial class SelfTest
         Check("手势：名字与动作都导进来了",
             gdst.Gestures.Any(g => g.Name == "导出手势探针" && g.Action == "copy"));
         CheckEqual("手势：识别参数跟着来", (int)gdst.GestureOptions.MinMove, 42);
-        CheckEqual("滚动：步长跟着来", (int)gdst.Scroll.StepSize, 137);
+        CheckEqual("滚动：步长跟着来", (int)gdst.Scroll.StepPixels, 137);
         Check("滚动：按程序的例外规则也在",
-            gdst.ScrollApps.Any(r => (int)(r.StepSize ?? 0) == 55));
+            gdst.ScrollApps.Any(r => (int)(r.StepPixels ?? 0) == 55));
 
         // ---- ⑤ 不勾任何组：文件里不该有配置内容 ----
         var (t4, count4) = Core.Sync.ExportImport.Build(s, Array.Empty<string>(), includeSecrets: true);

@@ -87,7 +87,7 @@
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBox x:Name="TriggerHoldBox" Style="{StaticResource TextBox.Base}" Width="72"
-                                     TextChanged="OnNumberChanged" Tag="TriggerHoldMs" />
+                                     TextChanged="OnNumberChanged" Tag="HoldDelayMs" />
                             <TextBlock Text="{loc:T '毫秒'}" Style="{StaticResource Text.Tertiary}"
                                        VerticalAlignment="Center" Margin="6,0,0,0" />
                         </StackPanel>
@@ -108,7 +108,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox x:Name="SwallowTriggerBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Click="OnToggleChanged" Tag="SwallowTrigger"
+                                  VerticalAlignment="Center" Click="OnToggleChanged" Tag="ConsumeTrigger"
                                   ToolTip="{loc:T '打开后触发键不再送给前台窗口（短按会在松手时补发一次）'}" />
                     </Grid>
 
@@ -181,7 +181,7 @@
                         </StackPanel>
                         <ComboBox Grid.Column="1" x:Name="LeftBox" Style="{StaticResource ComboBox.Base}"
                                   Width="190" VerticalAlignment="Center"
-                                  SelectionChanged="OnComboChanged" Tag="ActionLeft" />
+                                  SelectionChanged="OnComboChanged" Tag="LeftButtonAction" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -196,7 +196,7 @@
                         </StackPanel>
                         <ComboBox Grid.Column="1" x:Name="RightBox" Style="{StaticResource ComboBox.Base}"
                                   Width="190" VerticalAlignment="Center"
-                                  SelectionChanged="OnComboChanged" Tag="ActionRight" />
+                                  SelectionChanged="OnComboChanged" Tag="RightButtonAction" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -211,7 +211,7 @@
                         </StackPanel>
                         <ComboBox Grid.Column="1" x:Name="MiddleBox" Style="{StaticResource ComboBox.Base}"
                                   Width="190" VerticalAlignment="Center"
-                                  SelectionChanged="OnComboChanged" Tag="ActionMiddle" />
+                                  SelectionChanged="OnComboChanged" Tag="MiddleButtonAction" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -226,7 +226,7 @@
                         </StackPanel>
                         <ComboBox Grid.Column="1" x:Name="X1Box" Style="{StaticResource ComboBox.Base}"
                                   Width="190" VerticalAlignment="Center"
-                                  SelectionChanged="OnComboChanged" Tag="ActionX1" />
+                                  SelectionChanged="OnComboChanged" Tag="Side1Action" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -241,7 +241,7 @@
                         </StackPanel>
                         <ComboBox Grid.Column="1" x:Name="X2Box" Style="{StaticResource ComboBox.Base}"
                                   Width="190" VerticalAlignment="Center"
-                                  SelectionChanged="OnComboChanged" Tag="ActionX2" />
+                                  SelectionChanged="OnComboChanged" Tag="Side2Action" />
                     </Grid>
 
                     <TextBlock Text="{loc:T '贴边'}" Style="{StaticResource Text.Secondary}" FontWeight="SemiBold"
@@ -259,7 +259,7 @@
                         </StackPanel>
                         <ComboBox Grid.Column="1" x:Name="AutoSnapBox" Width="240" HorizontalAlignment="Right" Style="{StaticResource ComboBox.Base}"
                                   VerticalAlignment="Center"
-                                  SelectionChanged="OnComboChanged" Tag="AutoSnap" />
+                                  SelectionChanged="OnComboChanged" Tag="SnapMode" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -277,7 +277,7 @@
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBox x:Name="SnapThresholdBox" Style="{StaticResource TextBox.Base}" Width="70"
                                      MinHeight="30" Padding="8,2" VerticalContentAlignment="Center"
-                                     TextChanged="OnNumberChanged" Tag="SnapThreshold" />
+                                     TextChanged="OnNumberChanged" Tag="SnapEdgePx" />
                             <TextBlock Text="{loc:T '像素'}" Style="{StaticResource Text.Tertiary}" Margin="6,0,0,0"
                                        VerticalAlignment="Center" />
                         </StackPanel>
@@ -298,7 +298,7 @@
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBox x:Name="SnapGapBox" Style="{StaticResource TextBox.Base}" Width="70"
                                      MinHeight="30" Padding="8,2" VerticalContentAlignment="Center"
-                                     TextChanged="OnNumberChanged" Tag="SnapGap" />
+                                     TextChanged="OnNumberChanged" Tag="SnapGapPx" />
                             <TextBlock Text="{loc:T '像素'}" Style="{StaticResource Text.Tertiary}" Margin="6,0,0,0"
                                        VerticalAlignment="Center" />
                         </StackPanel>
@@ -322,7 +322,7 @@
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBox x:Name="MoveTransBox" Style="{StaticResource TextBox.Base}" Width="70"
                                      MinHeight="30" Padding="8,2" VerticalContentAlignment="Center"
-                                     TextChanged="OnNumberChanged" Tag="MoveTrans" />
+                                     TextChanged="OnNumberChanged" Tag="MoveOpacity" />
                             <TextBlock Text="{loc:T '（255 = 关闭）'}" Style="{StaticResource Text.Tertiary}" Margin="6,0,0,0"
                                        VerticalAlignment="Center" />
                         </StackPanel>
@@ -344,7 +344,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="WheelResizeBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Click="OnToggleChanged" Tag="WheelResize" />
+                                  VerticalAlignment="Center" Click="OnToggleChanged" Tag="WheelResizes" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -362,7 +362,7 @@
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBox x:Name="ZoomFracBox" Style="{StaticResource TextBox.Base}" Width="70"
                                      MinHeight="30" Padding="8,2" VerticalContentAlignment="Center"
-                                     TextChanged="OnNumberChanged" Tag="ZoomFrac" />
+                                     TextChanged="OnNumberChanged" Tag="ZoomDivisor" />
                             <TextBlock Text="{loc:T '分之一'}" Style="{StaticResource Text.Tertiary}" Margin="6,0,0,0"
                                        VerticalAlignment="Center" />
                         </StackPanel>
@@ -384,7 +384,7 @@
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBox x:Name="MoveRateBox" Style="{StaticResource TextBox.Base}" Width="70"
                                      MinHeight="30" Padding="8,2" VerticalContentAlignment="Center"
-                                     TextChanged="OnNumberChanged" Tag="MoveRate" />
+                                     TextChanged="OnNumberChanged" Tag="MovePixelsPerTick" />
                             <TextBlock Text="{loc:T '个事件'}" Style="{StaticResource Text.Tertiary}" Margin="6,0,0,0"
                                        VerticalAlignment="Center" />
                         </StackPanel>
@@ -405,7 +405,7 @@
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBox x:Name="ResizeRateBox" Style="{StaticResource TextBox.Base}" Width="70"
                                      MinHeight="30" Padding="8,2" VerticalContentAlignment="Center"
-                                     TextChanged="OnNumberChanged" Tag="ResizeRate" />
+                                     TextChanged="OnNumberChanged" Tag="ResizePixelsPerTick" />
                             <TextBlock Text="{loc:T '个事件'}" Style="{StaticResource Text.Tertiary}" Margin="6,0,0,0"
                                        VerticalAlignment="Center" />
                         </StackPanel>
@@ -481,7 +481,7 @@
                         <TextBox x:Name="ProcessBlacklistBox" Style="{StaticResource TextBox.Base}" MinHeight="40"
                                  MaxHeight="64" Margin="0,0,0,0" AcceptsReturn="True" TextWrapping="NoWrap"
                                  VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
-                                 Padding="8,6" TextChanged="OnTextChanged" Tag="ProcessBlacklist" />
+                                 Padding="8,6" TextChanged="OnTextChanged" Tag="ExcludedProcesses" />
 
                         <Border Style="{StaticResource Divider}" Margin="0,14,0,4" />
 
@@ -491,7 +491,7 @@
                         <TextBox x:Name="WindowBlacklistBox" Style="{StaticResource TextBox.Base}" MinHeight="40"
                                  MaxHeight="64" Margin="0,8,0,0" AcceptsReturn="True" TextWrapping="Wrap"
                                  VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
-                                 Padding="8,6" TextChanged="OnTextChanged" Tag="WindowBlacklist" />
+                                 Padding="8,6" TextChanged="OnTextChanged" Tag="ExcludedWindows" />
 
                         <Border Style="{StaticResource Divider}" Margin="0,14,0,4" />
 

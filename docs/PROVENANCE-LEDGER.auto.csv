@@ -41,7 +41,6 @@ src/InputPlus/Core/Qbar/Search/QbarTantivyBackend.cs,468,tantivy,10
 src/InputPlus/Core/Qbar/Search/TantivyApi.cs,558,tantivy,116
 src/InputPlus/Core/Qbar/WatcherWriteQueue.cs,171,tantivy,11
 src/InputPlus/Core/QbarSearchCli.cs,870,tantivy,24
-src/InputPlus/Core/Scroll/VblankProbe.cs,54,smoothscroll,14
 src/InputPlus/Core/Search/GlobalSearch.cs,427,altdrag,82
 src/InputPlus/Core/Settings/AppSettings.cs,2107,tantivy,1643
 src/InputPlus/Core/Settings/SettingsStore.cs,3349,capslockplus|tantivy,1242
