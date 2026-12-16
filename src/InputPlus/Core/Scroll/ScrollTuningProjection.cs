@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using InputPlus.Core.Settings;
 using InputPlus.Wheelflow;
 
@@ -68,49 +67,23 @@ public static class ScrollTuningProjection
     }
 
     /// <summary>
-    /// 例外表 → 路由表。每条规则展开成 **1–2 条**：
-    ///   1. <c>Pattern = AppPath</c>（全路径或文件名的精确匹配）；
-    ///   2. 若 <c>AppPath</c> 是带目录的全路径 → 追加 <c>&lt;安装目录&gt;\*</c> 的通配，
-    ///      复现旧实现"同一份安装目录下的同族程序一起禁"（WPS 的 wps/et/wpp/wpspdf）。
-    /// <see cref="WheelRoutingTable.Match"/> 的"精确先于通配、同类最早胜"正好给出旧实现
-    /// "全路径优先、同族次之"的优先级。
+    /// 例外表 → 路由表（<see cref="ScrollAppRuleTable"/>）。**每条例外只投影成 1 条规则**，
+    /// 顺序即优先级；同族 / WPS 套件的展开与匹配全部在表的 <see cref="WheelRoutingTable.Match"/>
+    /// 里完成（Wave G 还原为老语义：规则带路径只认那一条全路径、裸名按主干、≥3 字母前缀同族、
+    /// WPS 套件同 <c>\office6\</c> 根互认、列表顺序第一命中；决策见 <c>docs/GATE.md §8.1</c>）。
+    /// 空表/空规则构造出的是"永不命中"的表。
     /// </summary>
     public static WheelRoutingTable BuildTable(List<ScrollAppRule>? rules)
     {
-        var table = new WheelRoutingTable();
-        if (rules is null || rules.Count == 0) return table;
+        if (rules is null || rules.Count == 0) return new ScrollAppRuleTable(Array.Empty<WheelRule>());
 
+        var projected = new List<WheelRule>(rules.Count);
         for (int i = 0; i < rules.Count; i++)
         {
-            WheelRule? exact = ToRule(rules[i]);
-            if (exact is null) continue;
-            table.Add(exact);
-
-            string? family = InstallFamilyPattern(exact.Pattern);
-            if (family is not null) table.Add(exact with { Pattern = family });
+            WheelRule? rule = ToRule(rules[i]);
+            if (rule is not null) projected.Add(rule);
         }
-        return table;
-    }
-
-    /// <summary>
-    /// 一条带目录的规则 → 安装目录通配（<c>目录\*</c>）。裸文件名（"code.exe"）没有
-    /// 可用的安装根，返回 null —— 与旧实现一致：只有全路径规则才有"同族"这一说。
-    /// </summary>
-    internal static string? InstallFamilyPattern(string? pattern)
-    {
-        if (string.IsNullOrWhiteSpace(pattern)) return null;
-        if (pattern!.IndexOf('\\') < 0 && pattern.IndexOf('/') < 0) return null;
-
-        string full;
-        try { full = Path.GetFullPath(pattern); }
-        catch { return null; }
-
-        string? directory;
-        try { directory = Path.GetDirectoryName(full); }
-        catch { return null; }
-        if (string.IsNullOrEmpty(directory)) return null;
-
-        return directory!.TrimEnd('\\', '/') + "\\*";
+        return new ScrollAppRuleTable(projected);
     }
 
     /// <summary>double → int 的投影：四舍五入（远离零），NaN/无穷给缺省值。</summary>

@@ -307,36 +307,105 @@ public static partial class SelfTest
                 $"accepted={vertShift.Accepted} axis={vertShift.Axis}");
         }
 
-        /* ── ⑩ 规则投影（全路径 + 同族 glob）────────────────────── */
+        /* ── ⑩ 规则投影（全路径 / 主干 / 同族 / WPS 套件，列表序第一命中）── */
         {
-            const string WpsDir = @"C:\Program Files\Kingsoft\WPS Office";
+            const string Office6Dir = @"C:\Program Files\Kingsoft\WPS Office\12\office6";
+            const string WpsExe = Office6Dir + @"\wps.exe";
             var apps = new List<ScrollAppRule>
             {
-                new() { AppPath = WpsDir + @"\wps.exe", Enabled = false },
+                new() { AppPath = WpsExe, Enabled = false },
                 new() { AppPath = "code.exe", Enabled = true, StepSize = 137, AnimationTime = 500 },
             };
             WheelRoutingTable table = ScrollTuningProjection.BuildTable(apps);
 
-            Check("W2 规则：带目录的规则展开成 2 条（精确 + 同族），裸文件名只 1 条 → 共 3 条",
-                table.Rules.Count == 3, $"count={table.Rules.Count}");
+            Check("W2 规则：每条例外只投影成 1 条规则（不再展开 <目录>\\*）→ 共 2 条",
+                table.Rules.Count == 2, $"count={table.Rules.Count}");
 
-            WheelRule? exact = table.Match(WpsDir + @"\wps.exe");
-            WheelRule? family = table.Match(WpsDir + @"\et.exe");
-            WheelRule? byName = table.Match("wps.exe");
-            WheelRule? otherDir = table.Match(@"D:\Elsewhere\wps.exe");
-            Check("W2 规则：全路径命中精确规则且 Enabled=false",
-                exact is not null && exact.Enabled == false && exact.Pattern == WpsDir + @"\wps.exe",
+            // 真值表 1：同一全路径相等（同时钉住 Enabled=false 原样投影）
+            WheelRule? exact = table.Match(WpsExe);
+            Check("W2 规则（表 1）：同一全路径命中，且 Enabled=false 原样投影",
+                exact is not null && exact.Enabled == false && exact.Pattern == WpsExe,
                 $"pattern={exact?.Pattern} enabled={exact?.Enabled}");
-            Check("W2 规则：同目录的其它程序命中同族 glob（<目录>\\*）且禁用",
-                family is not null && family.Enabled == false && family.Pattern == WpsDir + @"\*",
-                $"pattern={family?.Pattern} enabled={family?.Enabled}");
-            Check("W2 规则：带路径的规则只认那一条全路径（输入裸文件名不命中）", byName is null,
-                $"pattern={byName?.Pattern}");
+
+            // 真值表 2：同一 \office6\ 根下的 WPS 套件互认
+            WheelRule? suiteEt = table.Match(Office6Dir + @"\et.exe");
+            Check("W2 规则（表 2）：同 \\office6\\ 根下的 WPS 套件程序命中（wps 规则 → et.exe）",
+                suiteEt is not null && suiteEt.Pattern == WpsExe, $"pattern={suiteEt?.Pattern}");
+
+            // 真值表 3：同目录的无关程序不命中（撤销 <安装目录>\* 宽化）
+            WheelRule? sameDirOther = table.Match(Office6Dir + @"\notepad.exe");
+            Check("W2 规则（表 3）：同目录的无关程序不命中（不再有 <目录>\\* 宽化）",
+                sameDirOther is null, $"pattern={sameDirOther?.Pattern}");
+
+            // 真值表 4：别的目录的同名程序不命中（全路径精确不跨目录）
+            WheelRule? otherDir = table.Match(@"D:\Elsewhere\wps.exe");
+            Check("W2 规则（表 4）：别的目录的同名程序不命中（全路径精确不跨目录）",
+                otherDir is null, $"pattern={otherDir?.Pattern}");
+
+            // 真值表 5：裸名规则按主干命中任意目录的全路径
             WheelRule? bareFull = table.Match(@"D:\Tools\code.exe");
-            Check("W2 规则：裸文件名规则按文件名命中任意目录的全路径输入",
+            Check("W2 规则（表 5）：裸名规则按主干命中任意目录的全路径输入",
                 bareFull is not null && bareFull.Pattern == "code.exe", $"pattern={bareFull?.Pattern}");
-            Check("W2 规则：别的目录的同名 exe 不命中（全路径精确不跨目录）", otherDir is null,
-                $"pattern={otherDir?.Pattern}");
+
+            // 真值表 6：≥3 字母前缀同族（裸名规则不限安装目录）
+            WheelRule? codeOss = table.Match(@"D:\Tools\code-oss.exe");
+            Check("W2 规则（表 6）：裸名规则按前缀同族命中 code-oss.exe",
+                codeOss is not null && codeOss.Pattern == "code.exe", $"pattern={codeOss?.Pattern}");
+
+            // 真值表 7：裸名目标也命中裸名规则
+            WheelRule? bareTarget = table.Match("code.exe");
+            Check("W2 规则（表 7）：裸名目标命中裸名规则",
+                bareTarget is not null && bareTarget.Pattern == "code.exe", $"pattern={bareTarget?.Pattern}");
+
+            // 真值表 10：带路径规则 + 前缀同族 + 同一 \office6\ 根 → 命中
+            WheelRule? suitePdf = table.Match(Office6Dir + @"\wpspdf.exe");
+            Check("W2 规则（表 10）：带路径规则在同根下按前缀同族命中 wpspdf.exe",
+                suitePdf is not null && suitePdf.Pattern == WpsExe, $"pattern={suitePdf?.Pattern}");
+
+            // 真值表 8 / 9：裸名规则没有安装根 → 非同族的套件不命中，前缀同族的套件命中
+            WheelRoutingTable bareSuite = ScrollTuningProjection.BuildTable(
+                new List<ScrollAppRule> { new() { AppPath = "wps.exe", Enabled = false } });
+            WheelRule? bareEt = bareSuite.Match(Office6Dir + @"\et.exe");
+            Check("W2 规则（表 8）：裸名规则没有安装根，非同族的套件程序（et）不命中",
+                bareEt is null, $"pattern={bareEt?.Pattern}");
+            WheelRule? barePdf = bareSuite.Match(Office6Dir + @"\wpspdf.exe");
+            Check("W2 规则（表 9）：裸名规则按前缀同族命中 wpspdf.exe",
+                barePdf is not null && barePdf.Pattern == "wps.exe", $"pattern={barePdf?.Pattern}");
+
+            // 真值表 11：主干不足 3 个字符不做同族
+            WheelRoutingTable shortStemTable = ScrollTuningProjection.BuildTable(
+                new List<ScrollAppRule> { new() { AppPath = "a.exe", Enabled = false } });
+            WheelRule? shortStemHit = shortStemTable.Match("ab.exe");
+            Check("W2 规则（表 11）：主干不足 3 个字符不按同族匹配（a.exe 不命中 ab.exe）",
+                shortStemHit is null, $"pattern={shortStemHit?.Pattern}");
+
+            // 真值表 13：? / * 是字面字符，不当通配
+            WheelRoutingTable literalTable = ScrollTuningProjection.BuildTable(
+                new List<ScrollAppRule> { new() { AppPath = @"C:\x\a?.exe", Enabled = false } });
+            WheelRule? literalHit = literalTable.Match(@"C:\x\ab.exe");
+            Check("W2 规则（表 13）：规则里的 ? 当字面量（C:\\x\\a?.exe 不命中 C:\\x\\ab.exe）",
+                literalHit is null, $"pattern={literalHit?.Pattern}");
+
+            // 真值表 14：同目录的无关程序不命中（撤销 <安装目录>\* 宽化）
+            WheelRoutingTable gameTable = ScrollTuningProjection.BuildTable(
+                new List<ScrollAppRule>
+                {
+                    new() { AppPath = @"C:\Games\Starfield\Starfield.exe", Enabled = false },
+                });
+            WheelRule? otherGame = gameTable.Match(@"C:\Games\Starfield\other.exe");
+            Check("W2 规则（表 14）：同目录的无关程序不命中（Starfield.exe 不命中 other.exe）",
+                otherGame is null, $"pattern={otherGame?.Pattern}");
+
+            // 真值表 12：列表顺序第一命中（不再有「精确先于通配」的优先级）
+            WheelRoutingTable orderedTable = ScrollTuningProjection.BuildTable(
+                new List<ScrollAppRule>
+                {
+                    new() { AppPath = "code.exe", Enabled = false },
+                    new() { AppPath = @"D:\Tools\code.exe", Enabled = true },
+                });
+            WheelRule? firstHit = orderedTable.Match(@"D:\Tools\code.exe");
+            Check("W2 规则（表 12）：列表顺序第一命中（第一条裸名规则胜出，后面的精确规则不抢）",
+                firstHit is not null && firstHit.Pattern == "code.exe", $"pattern={firstHit?.Pattern}");
 
             WheelRule? code = table.Match("code.exe");
             Check("W2 规则：Enabled=true 的规则投影成继承全局（null），不单独开闸",
@@ -357,17 +426,17 @@ public static partial class SelfTest
                 codeGlobalOff.Reject == WheelReject.Disabled, $"reject={codeGlobalOff.Reject}");
 
             WheelRouteDecision etRoute = new WheelRouter().Route(
-                new WheelInput { Delta = 120, AtUs = T0, Application = WpsDir + @"\et.exe" }, baseTuning, table);
-            Check("W2 规则：同族程序命中禁用规则 → DisabledForApplication 且 MatchedRule 为同族 glob",
-                etRoute.Reject == WheelReject.DisabledForApplication && etRoute.MatchedRule == WpsDir + @"\*",
+                new WheelInput { Delta = 120, AtUs = T0, Application = Office6Dir + @"\et.exe" }, baseTuning, table);
+            Check("W2 规则：同根套件程序命中禁用规则 → DisabledForApplication 且 MatchedRule 为那条规则",
+                etRoute.Reject == WheelReject.DisabledForApplication && etRoute.MatchedRule == WpsExe,
                 $"reject={etRoute.Reject} matched={etRoute.MatchedRule}");
 
-            // 精确先于通配：通配排前面也不许抢走全路径精确规则。
+            // 基类语义（未覆写）：精确先于通配 —— 本表不走这条，但基类行为必须原样保留。
             var precedence = new WheelRoutingTable();
             precedence.Add(new WheelRule { Pattern = @"C:\Apps\*", Enabled = false });
             precedence.Add(new WheelRule { Pattern = "special.exe", Enabled = true });
             WheelRule? picked = precedence.Match(@"C:\Apps\special.exe");
-            Check("W2 规则：精确规则先于通配命中（通配排在前面也不抢）",
+            Check("W2 规则：基类精确规则先于通配命中（通配排在前面也不抢）",
                 picked is not null && picked.Pattern == "special.exe", $"pattern={picked?.Pattern}");
         }
 

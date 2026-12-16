@@ -48,7 +48,7 @@ public sealed record WheelRule
     public bool? HorizontalShift { get; init; }
 }
 
-public sealed class WheelRoutingTable
+public class WheelRoutingTable
 {
     private readonly List<WheelRule> _rules = new();
 
@@ -65,7 +65,7 @@ public sealed class WheelRoutingTable
     /// file name) take precedence over wildcard patterns regardless of order;
     /// within the same class the earliest rule wins.
     /// </summary>
-    public WheelRule? Match(string? application)
+    public virtual WheelRule? Match(string? application)
     {
         if (string.IsNullOrEmpty(application)) return null;
         string normalized = application.Replace('/', '\\').Trim();

@@ -76,7 +76,7 @@ public sealed class ScrollOptions
 /// </summary>
 public sealed class ScrollAppRule
 {
-    /// <summary>exe 全路径；匹配时也接受文件名（见 <c>Core.Scroll.ScrollTuningProjection.BuildTable</c>）。</summary>
+    /// <summary>exe 全路径或文件名；匹配语义（全路径 / 主干 / 同族 / WPS 套件）见 <c>docs/GATE.md §8.1</c>。</summary>
     public string AppPath { get; set; } = "";
 
     /// <summary>这个程序里要不要平滑滚动。false = 整个放行，交给系统。</summary>
