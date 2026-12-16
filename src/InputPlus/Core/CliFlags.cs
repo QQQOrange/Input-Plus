@@ -66,8 +66,8 @@ public static class CliFlags
          "  --menu-live-test                实机验收：真弹菜单 → 点卡片外必须收、中键再按必须关（含无引擎钩子，报告同上）\n" +
          "  --macro-e2e [毫秒]              真机验收「宏录制」：正常启动后自己录一次宏，把录到的写进设置并打印事件数（默认 3000，上限 60000；只允许隔离数据目录）\n" +
          "  --point-probe                   真机验收「鼠标落点」：真的移动光标到九处再读回来比对，跑完还原位置（写数据目录 logs\\point-probe.txt）\n" +
-        "  --gesture-import <文件> [--keep]  把手势表整表换成 WGestures 2 的配置（.wg28bw 或 gestures.json）\n" +
-        "  --gesture-prefs <路径> [--dry]   只搬 WGestures 2 的外观/时序偏好（线宽、颜色、标签位置、收尾节奏），一条手势都不动\n" +
+        "  --gesture-import <文件> [--keep]  把手势表整表换成旧版手势配置（.wg28bw 或 gestures.json）\n" +
+        "  --gesture-prefs <路径> [--dry]   只搬旧版手势配置的外观/时序偏好（线宽、颜色、标签位置、收尾节奏），一条手势都不动\n" +
         "  --hwtest                        硬件测试：真的调一次音量与亮度（会出声/变亮）\n" +
         "  --pick-test <结果文件>           验证「选中文字直接搜索」的取词链路，结果写进文件\n" +
         "  --selection-test <结果文件>      在本进程读一次当前选区（UIA/复制各通道），结果写进文件\n" +

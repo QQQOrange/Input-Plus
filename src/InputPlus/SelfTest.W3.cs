@@ -255,7 +255,23 @@ public static partial class SelfTest
             CheckEqual("W3 导入：导入跳过 0 条", skipped, 0);
             CheckEqual("W3 导入：导入后手势表 52 条", settings.Gestures.Count, 52);
             Check("W3 导入：导入的每条都标了「由导入而来」",
-                settings.Gestures.All(g => g.FromWGestures));
+                settings.Gestures.All(g => g.LegacyImported));
+
+            // 旧配置键名兼容：v1.x 存档里的 FromWGestures 仍能读进来，但写回时只写新键
+            MouseGesture? legacyMigrated = System.Text.Json.JsonSerializer.Deserialize<MouseGesture>(
+                "{\"Id\":\"m1\",\"Name\":\"旧配置\",\"FromWGestures\":true}",
+                InputPlus.Core.Settings.SettingsStore.JsonOptions);
+            Check("W3 迁移：旧存档键 FromWGestures 读入后落到 LegacyImported",
+                legacyMigrated != null && legacyMigrated.LegacyImported && legacyMigrated.Name == "旧配置");
+            string migratedText = System.Text.Json.JsonSerializer.Serialize(
+                legacyMigrated, InputPlus.Core.Settings.SettingsStore.JsonOptions);
+            using (System.Text.Json.JsonDocument migratedDoc = System.Text.Json.JsonDocument.Parse(migratedText))
+            {
+                bool hasNewKey = migratedDoc.RootElement.TryGetProperty("LegacyImported", out System.Text.Json.JsonElement newVal)
+                                 && newVal.ValueKind == System.Text.Json.JsonValueKind.True;
+                bool hasOldKey = migratedDoc.RootElement.TryGetProperty("FromWGestures", out _);
+                Check("W3 迁移：写回时只写新键 LegacyImported，不再出现旧键", hasNewKey && !hasOldKey, migratedText);
+            }
             Check("W3 导入：导入后 id 不重复",
                 settings.Gestures.Select(g => g.Id).Distinct(StringComparer.Ordinal).Count() == 52);
             Check("W3 导入：内置包里每一条都在（含「打开QQ」）",

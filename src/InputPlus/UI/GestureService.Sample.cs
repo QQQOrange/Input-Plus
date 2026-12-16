@@ -322,11 +322,11 @@ public sealed partial class GestureService
 
             /* ── G6（2026-12-03）：起手门限 + "判拖拽"闸 ────────────────────
              *
-             * 门限：`max(20, MinMove)`。WG2 里 20px 是常量（`A/H.cs:97`），
+             * 门限：`max(20, MinMove)`。旧版手势引擎里 20px 是常量，
              * 与可调的采样间隔是两件事；用户把最小识别距离调到 10 的时候，
              * 这 20px 就是挡住手抖误触的那道墙。
              *
-             * 判拖拽（WG2 `A/H.cs:85` 的 StartDragTimeout，默认关闭见选项注释）：
+             * 判拖拽（旧版手势引擎的 起手拖拽超时，默认关闭见选项注释）：
              * 越过门限的那一刻，如果**按下已经过去很久**，说明用户是在拖东西、
              * 只是先按住停了一下 —— 取消手势并补发点击，别把拖拽变成手势。 */
             if (!_startGateCrossed && extent >= startGate)
@@ -340,10 +340,10 @@ public sealed partial class GestureService
                     int dragVk = _vk;
                     ResetActive();
                     Interlocked.Exchange(ref _swallowUpVk, dragVk);
-                    /* ★ v1.7.117：**当场**补发这一次点击，不再等抬起（对齐 WG2）。
+                    /* ★ v1.7.117：**当场**补发这一次点击，不再等抬起（对齐 旧版手势引擎）。
                      *
-                     * 上游在移动处理里判出超时后走的就是"抬起"那条路径
-                     * （`B/d.cs:267-269` 调 `A()`，而 `A()` 是 B/d.cs:101 的抬起收尾），
+                     * 旧版实现在移动处理里判出超时后走的就是"抬起"那条路径
+                     * ，
                      * 于是右键菜单在**还按着**的时候就弹出来了。我们以前只挂
                      * `_replayClickOnUpVk`，补发要等到松手 —— 用户看到的是
                      * "按住右键停一下，菜单不出来"，这正是四类差别里的第三条。

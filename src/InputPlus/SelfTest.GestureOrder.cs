@@ -100,7 +100,7 @@ public static partial class SelfTest
         Check("微调：往下挪一格", GestureListOrder.StepWithin(all3, all3, 0, 1) && all3[1] == a);
         Check("微调：已经到底再往下不动", !GestureListOrder.StepWithin(all3, all3, 2, 1));
 
-        /* 左上角边缘手势为什么会丢：整表导入 WGestures 配置时，BuiltinsVersion 跟着
+        /* 左上角边缘手势为什么会丢：整表导入 旧版手势工具 配置时，BuiltinsVersion 跟着
          * 老配置一起变成 11，补种段一次都没跑。1.2 把 Version 抬到 12，这次升级会把
          * 四角悬停 + 八条贴边滚轮补回来。
          *
@@ -117,7 +117,7 @@ public static partial class SelfTest
             Corner = 1, Action = "volumeMute",
         });
         GestureDefaults.Ensure(imported);
-        Check("导入过 WGestures 配置的班子也会把左上角悬停补回来",
+        Check("导入过旧版手势配置的表也会把左上角悬停补回来",
             imported.Gestures.Any(g => g.Kind == "hotcorner" && g.Corner == 1),
             string.Join(",", imported.Gestures.Select(g => g.Kind + g.Corner)));
         Check("左上角悬停用的是原来那条「静音」的动作（不被默认值顶掉）",

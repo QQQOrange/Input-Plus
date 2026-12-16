@@ -10,9 +10,8 @@ namespace InputPlus.Core.Scroll;
 /// 只有"问 GDI 主屏刷新率多少"这一件真的碰系统 —— 其余是纯算术，已经交给引擎侧的
 /// <see cref="InputPlus.Wheelflow.FramePacer"/>。
 ///
-/// **旧实现起手时的"对齐到下一次 vblank 相位"没有迁入**（`FrameClock.WaitVblank` +
-/// `SmoothScrollService.AlignFramePhase`）：新节拍是自由跑的固定周期，只按刷新率取值。
-/// 记在 docs/GATE.md 的 `DEFERRED: vblank-align`（P3，观感项，非功能正确性）。
+/// **起手时的"对齐到下一次 vblank 相位"有意不做**：新节拍是自由跑的固定周期，
+/// 只按刷新率取值。记在 docs/GATE.md 的 `DEFERRED: vblank-align`（P3，观感项，非功能正确性）。
 ///
 /// 拿不到就照旧跑：远程桌面 / 虚拟机 / 驱动乱报时必须返回默认值，绝不能把平滑滚动整个停掉。
 /// </summary>

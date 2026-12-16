@@ -83,7 +83,7 @@ public sealed class GestureMenuEntry : INotifyPropertyChanged
          * 由窗口后台补齐 —— 补齐前显示字形兜底，回来后原地换成真图标。 */
         if (!deferIcon) Icon = ResolveIcon(item.IconPath ?? "", item.Action);
         NoteVisibility = Note.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        /* 初始的灰/亮照搬条目自己的 Enabled（构造时就已经定好了：见 MiddleMenuPolicy.Build）。 */
+        /* 初始的灰/亮沿用条目自己的 Enabled（构造时就已经定好了：见 MiddleMenuPolicy.Build）。*/
         _isEnabled = item.Enabled;
 
         /* 静态子项：老菜单里的二级（历史记录 / 命令）。

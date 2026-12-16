@@ -4,6 +4,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using InputPlus.Core;
 using InputPlus.UI.Windows;
+using InputPlus.Compat.CapsLock;
 using InputPlus.Core.Settings;
 using InputPlus.Core.Sync;
 using Microsoft.Win32;

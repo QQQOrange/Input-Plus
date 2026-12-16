@@ -448,7 +448,7 @@
                                     <TextBlock Text="{loc:T '搜索'}" Style="{StaticResource Text.Secondary}" Margin="0,0,0,7" />
                                     <Grid>
                                     <!-- 真正的搜索框：搜当前层已绑定的键（键名 / 功能名 / 备注 / 网址 / 程序名），
-                                         选中即跳到那条绑定。样式照抄其它页：左侧放大镜 + 空内容时的占位提示。 -->
+                                         选中即跳到那条绑定。样式沿用其它页：左侧放大镜 + 空内容时的占位提示。 -->
                                     <Grid Grid.Column="0" Margin="0,0,12,0" HorizontalAlignment="Stretch"
                                           VerticalAlignment="Top">
                                         <!-- 统一搜索框控件：放大镜 / 清空 / 分类下拉都在框里。

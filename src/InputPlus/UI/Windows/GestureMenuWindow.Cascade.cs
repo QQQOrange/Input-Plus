@@ -596,7 +596,7 @@ public partial class GestureMenuWindow
             /* row 与 entry 是 TryEntryAt 一起赋的一对（Cascade.cs:849 只有
              * row?.DataContext 命中才返回 true），所以 entry 非空时 row 必非空；
              * 这里把 row 也一起判掉，是为了让「传给 IsOverExpandButton 的 row 非空」
-             * 在调用点自己就成立，而不是靠读者去读上游实现。null 的语义 = 按在了
+             * 在调用点自己就成立，而不是靠读者去读旧版实现实现。null 的语义 = 按在了
              * 链外的空白/滚动条上，本来就不该激活任何条目。 */
             if (!TryEntryAt(level, p, out ListBoxItem? row, out GestureMenuEntry? entry) || row == null || entry == null) return;
             _pollPressValid = true;

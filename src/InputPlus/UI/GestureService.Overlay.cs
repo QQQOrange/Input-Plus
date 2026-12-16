@@ -190,8 +190,8 @@ public sealed partial class GestureService
              * （比如 Win+E 打开资源管理器），如果只在“首次显示”时置顶，
              * 新窗口会把胶囊压到下面，用户就只看到轨迹、看不到名字。 */
             host.ShowPassive();
-            /* 只留名称框，轨迹一律不留 —— WG2 的轨迹归轨迹、名称归名称：
-             * 轨迹在手势结束那一刻就整条清掉（A/T.cs:115-119），
+            /* 只留名称框，轨迹一律不留 —— 旧版手势引擎的轨迹归轨迹、名称归名称：
+             * 轨迹在手势结束那一刻就整条清掉，
              * 名称框按 FadeOutExecuted / 停留时间自己收。 */
             host.ShowLabel(text, px, py, keepTrail: false);
 
@@ -220,7 +220,7 @@ public sealed partial class GestureService
     /// <summary>
     /// 没有执行动作的提示（预览、滚轮换层）名称框在屏幕上停留多久。
     ///
-    /// **不包含轨迹**：轨迹在手势结束那一刻就已经清掉了（WG2 <c>A/T.cs:115-119</c>），
+    /// **不包含轨迹**：轨迹在手势结束那一刻就已经清掉了（旧版手势引擎），
     /// 这条时长只决定名称框自己留多久。
     /// </summary>
     internal static int LabelHoldMs(GestureOptions opts)
@@ -237,7 +237,7 @@ public sealed partial class GestureService
     /// 现在先换灰色（<see cref="MarkUnrecognized"/> 那支笔），再写文字，最后按排期收
     /// （灰色这一帧必须真的合成出去，否则等于没变）。
     ///
-    /// ⚠ 这是本项目**独有的增量**（上游没有超时提示），所以它不受
+    /// ⚠ 这是本项目**独有的增量**（旧版实现没有超时提示），所以它不受
     /// v1.7.122 那次「未识别同帧清空」的影响 —— 别顺手一起改成 0。
     /// </summary>
     private void ShowHoldTimeout(double px, double py)
@@ -296,16 +296,16 @@ public sealed partial class GestureService
     /// <summary>
     /// 「未识别」在屏幕上停留多久：**0**（v1.7.122 起）。
     ///
-    /// 上游抬起回调里只做两句（<c>A/T.cs:492-496</c>）：`A_f3.D()` 清轨迹 + `e()` 停名称停留；
+    /// 旧版实现抬起回调里只做两句： 清轨迹 + `e` 停名称停留；
     /// 未识别（intent == null）时名称框 `a(0)`（<c>:511</c>）**连字都不写**。
-    /// 所以上游是"松手即空屏"，没有任何停留 —— 这里也跟着是 0。
+    /// 所以旧版实现是"松手即空屏"，没有任何停留 —— 这里也跟着是 0。
     ///
     /// 历史（git 实证，行号见 <c>docs/analysis-gesture-2026-12-03.md</c> A.4）：
     ///   · v1.0.0（<c>8bc9380</c>）= 120ms —— 观感是"轨迹闪一下就没了"；
-    ///   · v1.2.4（<c>04b6470</c>）= 整段删掉（"完全照抄 WG2"，未命中时屏幕上什么都不留）；
+    /// · v1.2.4（<c>04b6470</c>）= 整段删掉（"完全沿用 旧版手势引擎"，未命中时屏幕上什么都不留）；
     ///   · v1.7.17（<c>9be3dbb</c>）= 500ms —— 恢复「变灰 + 未识别」；
     ///   · v1.7.x 某版 = 250ms —— 用户反馈"变灰后停留太久"；
-    ///   · **v1.7.122 = 0** —— 用户反馈"松手了线还赖着"，要求与上游一致；
+    /// · **v1.7.122 = 0** —— 用户反馈"松手了线还赖着"，要求与旧版实现一致；
     ///     至此「未识别」不再有任何屏幕停留（同帧清空）。
     ///
     /// ⚠ 常量留在这里是**给自检钉的**：谁要是又把停留加回来，`TestGestureLabelLook`
@@ -316,7 +316,7 @@ public sealed partial class GestureService
     /// <summary>
     /// 「手势超时」在屏幕上停留多久（v1.7.101）。
     ///
-    /// 它**不受** <see cref="UnrecognizedHoldMs"/> = 0 的影响：上游没有"按住超时"这回事，
+    /// 它**不受** <see cref="UnrecognizedHoldMs"/> = 0 的影响：旧版实现没有"按住超时"这回事，
     /// 这条提示是本项目独有的增量，用户 2026-12-04 明确要求过。留 600ms 的理由：
     ///   · 「超时」是"按住 8 秒没动"这种罕见状态，用户此刻已经等了 8 秒，
     ///     屏幕上突然变灰又立刻消失只会更困惑 —— 要留够读完三个字的时间；
@@ -326,15 +326,15 @@ public sealed partial class GestureService
     internal const int HoldTimeoutLingerMs = 600;
 
     /// <summary>
-    /// 命中并执行之后覆盖层怎么收 —— WGestures 2 的「执行后淡出」：
+    /// 命中并执行之后覆盖层怎么收 —— 旧版手势引擎的「执行后淡出」：
     /// 勾了 FadeOutExecuted（默认）→ 名称换「已执行」配色，停 100ms 后消失；
     /// 没勾 → 停 250ms（立即执行那条路是 50ms，见覆盖层的 <c>FadeOutTiming</c>），
     /// 再用 250ms 缓入淡出。手势自己勾了「执行时不显示手势名称」
     /// 或者全局关了「显示手势名称」，就当场清掉，一个像素都不留。
     /// </summary>
     /// <param name="immediate">
-    /// 这一笔是「识别即执行」（上游 <c>A/T.cs:519</c>）还是「松手才执行」（<c>:540</c>）。
-    /// 两者只在关掉「执行后淡出」时差 200ms 的延迟 —— 上游就是不对称的，照抄。
+    /// 这一笔是「识别即执行」（旧版实现）还是「松手才执行」。
+    /// 两者只在关掉「执行后淡出」时差 200ms 的延迟 —— 旧版实现就是不对称的，沿用。
     /// </param>
     private void SettleOverlay(MouseGesture g, double px, double py, bool immediate = false)
     {
@@ -352,9 +352,9 @@ public sealed partial class GestureService
         string title = g.Title(ActionCatalogTitle(g));
         /* ★ v1.7.123：轨迹要留到**抬起**那一拍，只有 immediate（= 还没松手）才留。
          *
-         * 上游 `A/T.cs:492-496` 是清轨迹的**唯一**地方（抬起回调里的 `A_f3.D()`）；
+         * 旧版实现 是清轨迹的**唯一**地方（抬起回调里）；
          * 识别到意图时（`:497-527`）结算的只有名称框。我们在结算这一拍连轨迹一起清，
-         * 用户看到的就是"认出来的瞬间线先没了"，比上游早一整段。
+         * 用户看到的就是"认出来的瞬间线先没了"，比旧版实现早一整段。
          * 松手才执行的（Finish 那条路）本来就在抬起这一拍，照旧同帧清 —— 不欠债。 */
         bool keepTrail = immediate;
         if (keepTrail) Volatile.Write(ref _trailUntilUp, 1);
@@ -409,10 +409,10 @@ public sealed partial class GestureService
     }
 
     /// <summary>
-    /// 抬起那一拍清轨迹（上游 <c>A/T.cs:492-496</c>：`A_f3.D()` + `e()`，
-    /// 那句是上游**唯一**清轨迹的地方）。
+    /// 抬起那一拍清轨迹（旧版实现： + `e`，
+    /// 那句是旧版实现**唯一**清轨迹的地方）。
     ///
-    /// 名称框如果还在淡出，让它自己走完 —— 上游 `e()` 停的是"停留计时器"，
+    /// 名称框如果还在淡出，让它自己走完 —— 旧版实现 `e` 停的是"停留计时器"，
     /// 名称框的淡出动画照样跑到头。
     /// </summary>
     private void ClearTrailAtUp(string why)
@@ -462,8 +462,8 @@ public sealed partial class GestureService
     }
 
     /// <summary>
-    /// 立刻开始淡出名称框，淡完再清窗口（WG2 的 <c>T.cs:141-150</c>）。
-    /// <paramref name="immediate"/> 透传给覆盖层，决定用 <c>A/T.cs:519</c>
+    /// 立刻开始淡出名称框，淡完再清窗口（旧版手势引擎的 <c>T.cs:141-150</c>）。
+    /// <paramref name="immediate"/> 透传给覆盖层，决定用 
     /// 还是 <c>:540</c> 那一档延迟（只在关掉「执行后淡出」时有差别）。
     /// </summary>
     private void HideOverlayFading(bool immediate = false)

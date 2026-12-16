@@ -23,27 +23,27 @@ public static partial class SelfTest
 {
     private static void TestGestureScopeOrder()
     {
-        Section("作用域排序 / 补点判据（照 WG2 的 A/m.cs 与 A/D.cs）");
+        Section("作用域排序 / 补点判据");
 
-        /* ── 1. 档位顺序（上游 P.Level()：10 / 100 / 1000 / 10000）─────────
+        /* ── 1. 档位顺序（旧版实现 P.Level：10 / 100 / 1000 / 10000）─────────
          * 数值不用一样，**顺序**必须一样：特殊目标最具体。 */
-        CheckEqual("档位：全局 0（上游 a.R = 10）",
+        CheckEqual("档位：全局 0（旧版实现 a.R = 10）",
             GestureService.ScopeRank(new MouseGesture { AppPath = "" }), 0);
-        CheckEqual("档位：分组 1（上游 a.r = 100）",
+        CheckEqual("档位：分组 1（旧版实现 a.r = 100）",
             GestureService.ScopeRank(new MouseGesture { AppPath = "group:dev" }), 1);
-        CheckEqual("档位：程序 2（上游 a.S = 1000）",
+        CheckEqual("档位：程序 2（旧版实现 a.S = 1000）",
             GestureService.ScopeRank(new MouseGesture { AppPath = @"C:\Apps\browser.exe" }), 2);
-        CheckEqual("档位：桌面 3（上游 a.s = 10000）",
+        CheckEqual("档位：桌面 3（旧版实现 a.s = 10000）",
             GestureService.ScopeRank(new MouseGesture { AppPath = GestureTarget.DesktopId }), 3);
         CheckEqual("档位：任务栏也是 3",
             GestureService.ScopeRank(new MouseGesture { AppPath = GestureTarget.TaskbarId }), 3);
 
-        /* ── 2. 近似判据的边界（上游 C() = 0.01，`<` 不是 `<=`）────────── */
+        /* ── 2. 近似判据的边界（旧版实现 C = 0.01，`<` 不是 `<=`）────────── */
         Check("近似：分数严格更好就赢（不看模板距离）",
             GestureService.PreferHigherScope(0.030, 0.040, double.PositiveInfinity));
         Check("近似：分数更差，但 |Δ分数| = 0.004 &lt; 0.01 → 赢",
             GestureService.PreferHigherScope(0.044, 0.040, double.PositiveInfinity));
-        Check("近似：|Δ分数| 正好 0.01 不算近似（上游是 &lt;）",
+        Check("近似：|Δ分数| 正好 0.01 不算近似（旧版实现是 &lt;）",
             !GestureService.PreferHigherScope(0.050, 0.040, double.PositiveInfinity));
         Check("近似：模板距离 0.008 &lt; 0.01 → 赢（形状一样就算同一件事）",
             GestureService.PreferHigherScope(0.900, 0.040, 0.008));
@@ -53,7 +53,7 @@ public static partial class SelfTest
             GestureService.PreferHigherScope(0.070, 0.040, 0.005));
 
         /* ── 3. 特殊目标的作用域匹配 ─────────────────────────────────────
-         * 上游 `B/F.cs:67-82` 按壳窗口判：指针在桌面上时「桌面」这条进候选、
+         * 旧版实现按壳窗口判：指针在桌面上时「桌面」这条进候选、
          * 「任务栏」不进 —— 两条互相不能串。 */
         var opts = new GestureOptions();
         var onDesktop = new MouseGesture { AppPath = GestureTarget.DesktopId };
@@ -109,7 +109,7 @@ public static partial class SelfTest
             settings, 0x02, @"C:\Windows\explorer.exe", pts, settings.GestureOptions, 0, false, true);
         CheckEqual("整链：任务栏上没有「任务栏」手势 → 退回全局那条", onDeskTaskbar.Hit?.Id, "global");
 
-        /* ── 5. 补点：ExtraInfo / 锚点 / 直线判据（上游 A/D.cs:176-185）──
+        /* ── 5. 补点：ExtraInfo / 锚点 / 直线判据──
          * 缓冲是倒序（[0] 最新）。这里手工摆一条"从 (0,0) 拉到 (200,0)"的跳。 */
         var buf = new NativeMethods.MOUSEMOVEPOINT[8];
         void Put(int i, int x, int y, IntPtr extra = default) =>
@@ -133,13 +133,13 @@ public static partial class SelfTest
         Check("补点：最后一个是 150（锚点自己不重复进）", picked.Count > 0 && picked[^1].X == 150);
         Check("补点：比锚点更新的点（210）不收", picked.TrueForAll(p => p.X != 210));
 
-        /* 注入的点：`SendInput` 造出来的移动不算用户画的（上游 :176 的 dwExtraInfo 判据）。 */
+        /* 注入的点：`SendInput` 造出来的移动不算用户画的（旧版实现 :176 的 dwExtraInfo 判据）。*/
         Put(2, 150, 0, new IntPtr(0x51));
         var noInjected = GestureService.SelectBackfill(buf, 6, 0, 0, 200, 0);
         CheckEqual("补点：dwExtraInfo != 0 的点被丢掉", noInjected.Count, 2);
         Check("补点：被丢掉的是注入那一个", noInjected.TrueForAll(p => p.X != 150));
 
-        /* 锚点不在缓冲里：这一跳和缓冲已经错位，一个都不补（上游不写 label 也不进环）。 */
+        /* 锚点不在缓冲里：这一跳和缓冲已经错位，一个都不补（旧版实现不写 label 也不进环）。*/
         CheckEqual("补点：缓冲里找不到当前点 → 一个不补",
             GestureService.SelectBackfill(buf, 6, 0, 0, 777, 0).Count, 0);
 
@@ -153,7 +153,7 @@ public static partial class SelfTest
         Check("补点：与起点几乎重合的点被丢掉",
             GestureService.SelectBackfill(buf, 6, 0, 0, 200, 0).TrueForAll(p => p.X >= 3));
 
-        /* 上限：一次最多 64 条（上游 `F.A(..., 64)`），这里用小 cap 验"截断真的生效"。 */
+        /* 上限：一次最多 64 条（旧版实现 `F.A(..., 64)`），这里用小 cap 验"截断真的生效"。*/
         var wide = new NativeMethods.MOUSEMOVEPOINT[80];
         wide[0] = new NativeMethods.MOUSEMOVEPOINT { X = 800, Y = 0 };
         for (int i = 1; i < 80; i++)

@@ -43,14 +43,12 @@ public static class StartupManager
     /// 而且哪个实例先抢到互斥体是随机的 —— 抢到的是普通权限那份时，
     /// 钩子宿主也提不了权，"开机后所有功能都不生效、退出重开才好"。
     ///
-    /// 产品改过名的历史：CapsLock+ → KeyboardEnhance → Input Plus。
+    /// 产品改过两次名，旧值名清单收在兼容层
+    /// <see cref="InputPlus.Compat.CapsLock.LegacyProductNames"/>。
     /// 旧名一个都不能留，而且**只要指向本程序 exe 的 Run 值，名字不认识也要清**。
     /// </summary>
     private static readonly string[] LegacyValueNames =
-    {
-        "KeyboardEnhance", "Input Plus", "CapsLock+", "CapslockPlus", "CapsLockPlus",
-        "CLP", "KeyboardEnhancer",
-    };
+        InputPlus.Compat.CapsLock.LegacyProductNames.StartupValueNames;
 
     /// <summary>是否存在**任意**一种自启项（计划任务也算）。</summary>
     public static bool IsEnabled()

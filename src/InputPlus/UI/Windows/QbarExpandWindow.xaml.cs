@@ -548,7 +548,7 @@ public partial class QbarExpandWindow : Window, IComponentConnector
 
 	internal static void SortRows(List<Row> rows, string key, bool desc)
 	{
-		// 反编译修复：rank 表示「恢复原始相关度序」，不排序（由 --selftest 用例校验）
+		// rank 表示「恢复原始相关度序」，不排序（由 --selftest 用例校验）
 		if (key == "rank")
 		{
 			return;

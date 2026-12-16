@@ -30,7 +30,7 @@ internal readonly record struct RankedGesture(MouseGesture Gesture, double Dista
 /// 所以这里的入参是**已经建好的形状**（<see cref="GestureEngineAdapter.DrawnShape"/> 建一次），
 /// 每条候选只做一次 <see cref="GestureShape.DistanceTo"/>（模板侧走缓存）。
 ///
-/// 本类的逐条判据**逐字照抄** <see cref="GestureEngineAdapter.Match"/> 的候选循环（跳过 null / 通配 /
+/// 本类的逐条判据**逐字沿用** <see cref="GestureEngineAdapter.Match"/> 的候选循环（跳过 null / 通配 /
 /// 无模板 / 不可比），这样"预览的排名"和"结算的结论"读到的是同一批距离，
 /// 自检里那条一致性断言（TopN 过阈值 ⟺ Match 命中）才有意义。
 /// </summary>

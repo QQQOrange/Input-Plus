@@ -91,13 +91,14 @@ public static class AppPaths
     /// <summary>
     /// 自定义数据目录的环境变量。
     ///
-    /// 1.0 改名时把 CAPSLOCKPLUS_DATA 换成了 INPUTPLUS_DATA；老脚本、老快捷方式
-    /// 还在用旧名字，**两个都认**，免得用户的便携启动脚本在升级后突然失效
+    /// 1.0 改名时换了环境变量名；老脚本、老快捷方式还在用旧名字，所以新名读不到时
+    /// 再到兼容层问旧名（<see cref="InputPlus.Compat.CapsLock.LegacyProductNames"/>），
+    /// 免得用户的便携启动脚本在升级后突然失效
     /// （表现会是"配置全没了"——其实只是读到了另一个目录）。
     /// </summary>
     private static string? EnvDataDir
         => Environment.GetEnvironmentVariable("INPUTPLUS_DATA")
-           ?? Environment.GetEnvironmentVariable("CAPSLOCKPLUS_DATA");
+           ?? InputPlus.Compat.CapsLock.LegacyProductNames.DataDirFromLegacyEnv();
 
     /// <summary>
     /// 数据目录是不是**用户那一份**。
@@ -224,9 +225,10 @@ public static class AppPaths
     /// <summary>
     /// 改名遗留的数据目录，按优先级排列。
     ///
-    /// 1.0 之前软件叫 KeyboardEnhance（更早叫 CapsLockPlus），数据目录也就跟着换过名字。
+    /// 1.0 之前软件改过两次名，数据目录也就跟着换过名字（旧名清单收在兼容层
+    /// <see cref="InputPlus.Compat.CapsLock.LegacyProductNames"/>）。
     /// 用户升级到 Input Plus 时，配置还在老名字的目录里 —— 不主动搬，
-    /// 表现就是"升级完所有设置全没了"。所以这里把所有用过的名字都列出来试一遍。
+    /// 表现就是"升级完所有设置全没了"。所以这里把用过的老目录名都列出来试一遍。
     ///
     /// 顺序讲究：**先软件旁边的目录，再 %LocalAppData%**。旁边那份是用户主动
     /// 放在软件目录里的（便携用法），比系统盘里可能几个月前的回落副本更可信。
@@ -236,14 +238,13 @@ public static class AppPaths
         string appDir = AppDomain.CurrentDomain.BaseDirectory;
 
         // ① 软件旁边的老目录名（DataFolderName 改名前叫这些）
-        yield return Path.Combine(appDir, "KeyboardEnhance Data");
-        yield return Path.Combine(appDir, "Keyboard Enhance Data");
-        yield return Path.Combine(appDir, "CapsLockPlus Data");
+        foreach (string name in InputPlus.Compat.CapsLock.LegacyProductNames.PortableDataDirNames)
+            yield return Path.Combine(appDir, name);
 
         // ② 软件目录不可写时%LocalAppData% 下的老目录名
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        yield return Path.Combine(local, "KeyboardEnhance");
-        yield return Path.Combine(local, "CapsLockPlus");
+        foreach (string name in InputPlus.Compat.CapsLock.LegacyProductNames.LocalDataDirNames)
+            yield return Path.Combine(local, name);
 
         // ③ 改名后、正式定名 "InputPlus Data" 之前，1.0 开发期间用过 InputPlus
         yield return Path.Combine(local, LegacyFolderName);

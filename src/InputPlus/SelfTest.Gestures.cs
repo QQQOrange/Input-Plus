@@ -11,7 +11,7 @@ using InputPlus.Core.Settings;
 namespace InputPlus;
 
 /// <summary>
-/// 自检：鼠标手势的形状数学、WGestures 按键翻译与导入。
+/// 自检：鼠标手势的形状数学、旧版手势工具 按键翻译与导入。
 ///
 /// 这些用例不碰钩子、不碰界面，跑在纯内存对象上 —— 手势识别最容易出错的
 /// 地方是"归一化和打分"，与有没有鼠标无关。
@@ -213,7 +213,7 @@ public static partial class SelfTest
         var settings = new AppSettings();
         var (imported, skipped) = GesturePackTranslator.ImportFile(path, settings);
         /* ★ v1.7.120：这里的期望从 2/3 改成 3/2 ——「右键加左键」不再被丢掉。
-         * 它不是"纯单击"，而是**零笔画组合**（WG2 的「新建」就是这一族），
+         * 它不是"纯单击"，而是**零笔画组合**（旧版手势引擎的「新建」就是这一族），
          * 现在落成 Kind="tap" + Chord（见下面的断言）。
          * 「静音」（只写了中键、没有位置也没有第二颗键）仍然不导：
          * 那是 Input Plus「单击也触发」那套的分工，导进来只会是一条触发不了的死条目。
@@ -248,9 +248,9 @@ public static partial class SelfTest
             settings.Gestures.Any(g => g.Name == "任务管理器" && g.Kind == "corner" &&
                                        g.Corner == 1 && g.Button == "x2" && g.Action == "runProgram"));
 
-        /* ★ v1.7.125：特殊目标（桌面 / 任务栏）—— WG2 设置根的第 4 个集合。
+        /* ★ v1.7.125：特殊目标（桌面 / 任务栏）—— 旧版手势引擎 设置根的第 4 个集合。
          *
-         * 以前只读 General + Apps，`Specials` 整块没人管：用户在 WG2 里配在桌面、
+         * 以前只读 General + Apps，`Specials` 整块没人管：用户在 旧版手势引擎里配在桌面、
          * 任务栏上的手势导进来**一条都没有**，而运行期（v1.7.124）和设置页那两栏早就
          * 认 `special:*` —— 功能看着做了，实际永远空着。 */
         var impDesktop = settings.Gestures.Find(g => g.Name == "桌面最小化");
@@ -270,10 +270,10 @@ public static partial class SelfTest
             !settings.Gestures.Any(g => g.Name == "认不出的特殊目标")
             && !settings.Gestures.Any(g => string.IsNullOrWhiteSpace(g.AppPath) && g.Name.Contains("开始菜单")));
 
-        /* ★ v1.7.126：Groups（分组层）—— WG2 设置根的第 2 个集合（`A/Q.cs:169-426`）。
+        /* ★ v1.7.126：Groups（分组层）—— 旧版手势引擎 设置根的第 2 个集合。
          *
-         * 分组的本意是"一组程序共用一套手势"，WG2 把成员记成 `RxSet<Guid> Children`
-         * （只存 App 的 Id，`A/R.cs:78-110`）。所以导入必须落成**两半**，缺一半这一层就是白导：
+         * 分组的本意是"一组程序共用一套手势"，旧版手势引擎 把成员记成 `标识集合 Children`
+         *（只存 App 的 Id）。所以导入必须落成**两半**，缺一半这一层就是白导：
          *   ① 手势的作用域写成 `group:<guid>`（可被去重、排序、界面认出来）；
          *   ② 目标清单里真有一条 Id 相同、**Members 非空**的 GestureTarget ——
          *      运行期 `GestureService.AppMatches` 的 `group:` 分支是
@@ -304,7 +304,7 @@ public static partial class SelfTest
             GestureIdentity.ScopeText(groupScope, settings.GestureOptions.Targets2()) == "办公",
             GestureIdentity.ScopeText(groupScope, settings.GestureOptions.Targets2()));
 
-        /* 坏分组：Children 全是查不到的 App（WG2 自己也这么清孤儿，`Q.cs:259-277`）——
+        /* 坏分组：Children 全是查不到的 App（旧版手势引擎 自己也这么清孤儿，`Q.cs:259-277`）——
          * Members 为空 → 整块跳过、**绝不**建一条空目标，更**绝不**退回全局导。
          * 降级成全局的后果是"只在这组程序里生效"变成"到处乱响"，比少导几条难查得多。 */
         string badScope = GestureIdentity.GroupId("{7A2B3C4D-5E6F-4A5B-9C8D-1E2F3A4B5C6D}");
@@ -323,7 +323,7 @@ public static partial class SelfTest
 
         var again = GesturePackTranslator.ImportFile(path, settings);
         CheckEqual("重复导入不产生重复手势", again.Imported, 0);
-        /* 分组目标同样要幂等：WG2 的备份用户可能连着导两次，
+        /* 分组目标同样要幂等：旧版手势引擎的备份用户可能连着导两次，
          * 第二次不能再长出一条同名目标、也不能把同一个成员塞两遍
          * （Members 里重复项不会导致误判，但会让设置页那一栏看着像出了 bug）。 */
         Check("重复导入不重复建分组目标、也不重复塞成员",
@@ -533,7 +533,7 @@ public static partial class SelfTest
             GesturePattern.FromPoints(offsetLoop) + " vs " + loopGesture.Pattern);
         var offsetHit = GestureService.PickStroke(
             loopSettings, 0x02, "", offsetLoop, loopSettings.GestureOptions);
-        Check("换个位置起笔画同一个圈，不再命中（WG2 没有闭环变体容错）", offsetHit.Hit?.Id != "qq",
+        Check("换个位置起笔画同一个圈，不再命中（不做闭环变体容错）", offsetHit.Hit?.Id != "qq",
             GesturePattern.FromPoints(offsetLoop) + " -> " + (offsetHit.Hit?.Id ?? "null"));
 
         // 反着绕一圈：顺时针和逆时针是同一个"圈"
@@ -628,7 +628,7 @@ public static partial class SelfTest
         Check("内置手势都带名字", lib.All(g => !string.IsNullOrWhiteSpace(g.Name)));
         Check("内置手势默认启用", lib.All(g => g.Enabled));
 
-        /* 「音量-」「音量+」是 WGestures 导入时留下的"屏幕角落 + 滚轮"音量手势，
+        /* 「音量-」「音量+」是 旧版手势工具 导入时留下的"屏幕角落 + 滚轮"音量手势，
          * 启动迁移（GestureDefaults 的 <9 段）会明确删掉它们 —— 贴边滚轮调音量更顺手。
          * 库里要是还带着这两条，铺进去又被删，条数就对不上了，所以这里也钉住。 */
         Check("内置手势里没有会被启动迁移删掉的音量滚轮",
@@ -706,7 +706,7 @@ public static partial class SelfTest
         Check("用户删掉默认热角后不会偷偷补回",
             !GestureDefaults.Ensure(fresh) && !fresh.Gestures.Any(g => g.Kind == "hotcorner"));
 
-        /* 「右键画 ↓ 再点左键」这个组合手势在 WGestures 2 的原配置里是"刷新"（发 F5），
+        /* 「右键画 ↓ 再点左键」这个组合手势在 旧版手势引擎的原配置里是"刷新"（发 F5），
          * 5.10.1 又按同名需求补过一条"粘贴并 Enter"。两者同一个形状，用户后来明确
          * 拍了板：**保留刷新、去掉粘贴并 Enter**（理由见 docs/手势识别诊断与修复.md）。
          *
@@ -869,7 +869,7 @@ public static partial class SelfTest
         double denseDistance = GestureEngineAdapter.Distance(cornerTpl, dense);
         Check("5.15：画快画慢（采样密度差 4 倍）不影响判定", denseDistance < 0.01, denseDistance.ToString("F4"));
 
-        /* v1.7.6：识别前的滑动平均已删（WG2 的 A/P.cs 里没有这一步）。 */
+        /* v1.7.6：识别前的滑动平均已删。*/
         /* ---- 5.10.6：手势表清理 + 老动作升级 ---- */
         var cleanup = new AppSettings();
         cleanup.GestureOptions.BuiltinsVersion = 8;
@@ -1366,17 +1366,17 @@ public static partial class SelfTest
         holdOpts.LabelLingerMs = -500;
         Check("配置写了负数也不会提前收", GestureService.LabelHoldMs(holdOpts) >= 1200);
 
-        /* 未识别的收尾：v1.7.122 起**同帧清空**，屏幕上什么都不留 —— 照上游。
+        /* 未识别的收尾：v1.7.122 起**同帧清空**，屏幕上什么都不留 —— 照旧版实现。
          *
-         * 上游的证据是两条，缺一不可：
-         *   · `A/T.cs:492-496` —— 抬起事件 `A_f7` 的唯一处理是 `A_f3.D()`（清轨迹）+ `e()`；
+         * 旧版实现的证据是两条，缺一不可：
+         * · —— 抬起事件 的唯一处理是 （清轨迹）+ `e`；
          *     它**不看**有没有识别出来，所有收尾都走这一句；
-         *   · `A/T.cs:509-514` —— 未识别（intent == null）时名称框 `a(0)`，连字都不写。
+         * · —— 未识别（intent == null）时名称框 `a(0)`，连字都不写。
          *
-         * 历史：v1.0.0 留 120ms、v1.2.4 整段删（照抄上游）、v1.7.17 恢复 500ms、
-         * 之后收到 250ms。这次用户实测"松手了线还赖着"，要求与上游一致 → 0。
+         * 历史：v1.0.0 留 120ms、v1.2.4 整段删（沿用旧版实现）、v1.7.17 恢复 500ms、
+         * 之后收到 250ms。这次用户实测"松手了线还赖着"，要求与旧版实现一致 → 0。
          * 这条断言就是**别再改回去**的闸门：非 0 就红。 */
-        CheckEqual("未识别：松手同帧清空（上游 A/T.cs:492-496 + :511）",
+        CheckEqual("未识别：松手同帧清空",
             GestureService.UnrecognizedHoldMs, 0);
         Check("覆盖层仍保留「变灰 + 一句话」这套笔（按住超时在用）",
             typeof(InputPlus.UI.Windows.GestureOverlayWindow).GetMethod("ShowUnrecognized") != null);
@@ -1388,7 +1388,7 @@ public static partial class SelfTest
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
         var grayFlash = typeof(GestureService).GetMethod("ShowGrayFlash",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-        Check("未识别：抬起收尾不再走「变灰 + 一句话」（上游 A/T.cs:492-496 同帧清）",
+        Check("未识别：抬起收尾不再走「变灰 + 一句话」",
             finishMethod != null && grayFlash != null && !CallsToken(finishMethod, grayFlash),
             finishMethod == null || grayFlash == null ? "方法缺失" : "调用了 ShowGrayFlash");
 
@@ -1411,13 +1411,13 @@ public static partial class SelfTest
 
         /* ---- 轨迹两色模型：起手/滑动 = PathColorNormal，认出来 = PathColorRecognized ----
          *
-         * 上游 WGestures 2 就是这么分工的：淡灰（出厂 #00000030）画的时候用，
-         * 识别结果一出来由 `A/T.cs:506` 的 `A_f3.A(c())` 换成 PathColorRecognized
+         * 旧版手势引擎就是这么分工的：淡灰（出厂 #00000030）画的时候用，
+         * 识别结果一出来由 的 `)` 换成 PathColorRecognized
          * （出厂 #FF5900FF 紫）。
          *
-         * ★ v1.7.112（用户 2026-12-08："各个方面都跟上游一致"）：这组断言整体反转。
+         * ★ v1.7.112（用户 2026-12-08："各个方面都跟旧版实现一致"）：这组断言整体反转。
          * 2026-12-04 晚的 T6 当时把起手改成了配置色（用户原话是"应从上手开始就使用
-         * 用户设定的颜色"），与上游正相反；现在起手必须是**灰**，认出之后才变色。
+         * 用户设定的颜色"），与旧版实现正相反；现在起手必须是**灰**，认出之后才变色。
          * 别再照着 T6 的注释把它改回去 —— 那一版的理由已经被这条新要求覆盖了。 */
         try
         {
@@ -1430,7 +1430,7 @@ public static partial class SelfTest
             byte expectedA = (byte)Math.Clamp(
                 Math.Round(normalColor.A * 1.0 * Math.Clamp(beginOpts.TrailOpacity, 0.05, 1.0)), 0, 255);
 
-            Check("起手：用的是「正在画」的色（上游 PathColorNormal）",
+            Check("起手：用的是「正在画」的色（旧版实现 PathColorNormal）",
                 beginColor.R == normalColor.R && beginColor.G == normalColor.G && beginColor.B == normalColor.B,
                 $"{beginColor} vs PathColorNormal {normalColor}");
             Check("起手：还不是配置的「轨迹色」（那要等认出来才换）",
@@ -1483,7 +1483,7 @@ public static partial class SelfTest
          * 而那一拍 `keepTrail:false` 把轨迹同帧清空，于是**颜色一次都不会变**：
          * 起手灰、收笔还是灰，只有名称框换了个底色。用户 2026-12-08 报的就是这个。
          *
-         * 上游是两处都换：`A/T.cs:506` 在识别事件里 `A_f3.A(intent != null ? c() : C())`，
+         * 旧版实现是两处都换：在识别事件里 ` : C)`，
          * 意图来了换、意图没了也换回去。这里把「预览标题变化」这层决策连同落地一起钉住：
          * 纯函数四个格子 + 真覆盖层上的颜色跳变 + 「关掉名称也照样换色」。 */
         CheckEqual("预览标题：从无到有 = 认出来了",
@@ -1521,7 +1521,7 @@ public static partial class SelfTest
             Check("预览换色：认出来又不像了，颜色跟着退回灰",
                 wireReverted.R == wireReverted.G && wireReverted.G == wireReverted.B, wireReverted.ToString());
 
-            /* 关掉「显示手势名称」只挡名字，不挡颜色 —— 上游换色那一行在 if 外面。 */
+            /* 关掉「显示手势名称」只挡名字，不挡颜色 —— 旧版实现换色那一行在 if 外面。*/
             GestureService.ApplyPreviewStep(wireHost, GestureService.PreviewTitleStep.Show, "右", showName: false, 300, 300);
             var wireNoName = wireOverlay.TrailColorForTest;
             Check("预览换色：关掉名称不影响换色", wireNoName.R == 0xFF && wireNoName.G == 0, wireNoName.ToString());
@@ -1597,7 +1597,7 @@ public static partial class SelfTest
                 /* 第 2 步：渲染（存盘对但画不对 = 渲染 bug）。两步分开报，才能定位。 */
                 var trailOverlay = new InputPlus.UI.Windows.GestureOverlayWindow();
                 trailOverlay.Begin(reloaded.GestureOptions, "right");
-                /* v1.7.112：起手铺的是灰（上游 PathColorNormal），配置色要等认出来。
+                /* v1.7.112：起手铺的是灰（旧版实现 PathColorNormal），配置色要等认出来。
                  * 这里必须显式走一步 MarkRecognized，否则量到的是灰。 */
                 trailOverlay.MarkRecognized();
                 var drawn = trailOverlay.TrailColorForTest;
@@ -1659,19 +1659,19 @@ public static partial class SelfTest
         /* 命中的手势是"命令已经发出去了"，用户要的是动作，不是名字。
          *
          * 收尾时长**不再有任何"停留 X 毫秒"的常量** —— 完全由覆盖层的
-         * FadeOutTiming 按上游 A/T.cs 的两处决定（出厂 FadeOutExecuted=true）：
+         * FadeOutTiming 按旧版实现的两处决定（出厂 FadeOutExecuted=true）：
          *   · :519「识别即执行」→ 勾：停 100ms / 1ms；不勾：停 250ms / 250ms
          *   · :540「松手才执行」→ 勾：停 100ms / 1ms；不勾：停  50ms / 250ms
          *
-         * ⚠ 上游那两处**本身就是不对称的**（同一个开关，延迟写成 250 和 50）。
-         * 这四条断言就是在钉"我们照抄了这份不对称"，谁要是"顺手统一"就会红。
+         * ⚠ 旧版实现那两处**本身就是不对称的**（同一个开关，延迟写成 250 和 50）。
+         * 这四条断言就是在钉"我们沿用了这份不对称"，谁要是"顺手统一"就会红。
          *
          * 以前这里钉过一个 GestureService.HitLabelLingerMs = 250，但那是个**死常量**：
          * SettleOverlay 走 HideOverlayFading()（内部只 HoldOverlay(600) 兜底），
          * 从头到尾没读过它。断言等于在给一个没人用的数字打包票，而真实行为
          * （100ms/1ms）反而没人测。 */
         var fadeExec = InputPlus.UI.Windows.GestureOverlayWindow.FadeOutTiming(true);
-        CheckEqual("执行后淡出（立即执行）：停 100ms（A/T.cs:519 的 E()?100）", fadeExec.DelayMs, 100);
+        CheckEqual("执行后淡出（立即执行）：停 100ms", fadeExec.DelayMs, 100);
         CheckEqual("执行后淡出（立即执行）：1ms 内消失（:519 的 E()?1）", fadeExec.DurationMs, 1);
         var fadeExecOnRelease = InputPlus.UI.Windows.GestureOverlayWindow.FadeOutTiming(true, immediate: false);
         CheckEqual("执行后淡出（松手执行）：停 100ms（:540 的 E()?100）", fadeExecOnRelease.DelayMs, 100);
@@ -1682,7 +1682,7 @@ public static partial class SelfTest
         CheckEqual("关掉执行后淡出（立即执行）：再花 250ms 淡完", fadeSlowImmediate.DurationMs, 250);
 
         var fadeSlowOnRelease = InputPlus.UI.Windows.GestureOverlayWindow.FadeOutTiming(false, immediate: false);
-        CheckEqual("关掉执行后淡出（松手执行）：停 50ms（:540 的 50，上游就是不对称）",
+        CheckEqual("关掉执行后淡出（松手执行）：停 50ms（540 的 50，旧版实现就是不对称）",
             fadeSlowOnRelease.DelayMs, 50);
         CheckEqual("关掉执行后淡出（松手执行）：再花 250ms 淡完", fadeSlowOnRelease.DurationMs, 250);
 

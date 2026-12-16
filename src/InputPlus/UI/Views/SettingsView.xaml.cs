@@ -8,6 +8,7 @@ using InputPlus.Core.Actions;
 using InputPlus.Core.Input;
 using InputPlus.Core.Localization;
 using InputPlus.UI.Windows;
+using InputPlus.Compat.CapsLock;
 using InputPlus.Core.Settings;
 using InputPlus.Core.Windows;
 using InputPlus.UI.Theme;

@@ -409,7 +409,7 @@
                     <TextBlock x:Name="SummaryText" Grid.Row="1" Style="{StaticResource Text.Tertiary}"
                                Margin="2,-6,0,10" TextTrimming="CharacterEllipsis" />
 
-                    <!-- 该目标「允许的触发方式」：照 WGestures 的 TriggerList 抄的，
+                    <!-- 该目标「允许的触发方式」：照 旧版手势工具的 TriggerList 抄的，
                          61 条三态（启用 / 禁用 / 默认）。默认 = 跟随上一层：应用 → 分组 → 全局。 -->
                     <Expander x:Name="TriggerExpander" Grid.Row="2" Margin="0,0,0,10" IsExpanded="False">
                         <Expander.Header>

@@ -79,7 +79,7 @@ public sealed partial class GestureService
     /// 按键旁观：多步手势正在等「按一组键」时，把松手的那一组记成一步。
     ///
     /// 不吞键 —— 多步手势是"看着你操作"，不是"接管你的键盘"：
-    /// 被按的那组键该发到哪里还是发到哪里（WG2 的多步手势也是这个行为）。
+    /// 被按的那组键该发到哪里还是发到哪里（旧版手势引擎的多步手势也是这个行为）。
     /// </summary>
     private void OnKeySeen(int vk, bool down, bool injected)
     {
@@ -164,10 +164,10 @@ public sealed partial class GestureService
     }
 
     /// <summary>
-    /// 作用域层级，顺序照抄 WGestures 2 的 `P.Level()`：
+    /// 作用域层级，顺序沿用 旧版手势引擎的 `P.Level`：
     /// 全局 0（`a.R`=10）、分组 1（`a.r`=100）、程序 2（`a.S`=1000）、
-    /// 特殊目标（桌面/任务栏）3（`a.s`=10000，`B/F.cs:67-82`）。
-    /// 数值不用照抄，**顺序**必须照抄：越大越具体、越优先。
+    /// 特殊目标（桌面/任务栏）3（=10000）。
+    /// 数值不用沿用，**顺序**必须沿用：越大越具体、越优先。
     /// </summary>
     internal static int ScopeRank(MouseGesture g)
     {
@@ -177,21 +177,21 @@ public sealed partial class GestureService
     }
 
     /// <summary>
-    /// 同形手势按目标层级择优（对照 WG2 的 A/m.cs:478）：两条手势画得一样像时，
+    /// 同形手势按目标层级择优：两条手势画得一样像时，
     /// 作用域更具体的那个赢 —— 特殊目标(桌面/任务栏) &gt; 具体程序 &gt; 分组 &gt; 全局。
     /// 分桶顺序（应用专属先于全局）不变，这里只处理"同一个桶里也有层级"的情况。
     ///
-    /// **判据照抄上游 `A/m.cs:496-533`**（v1.7.124）：
+    /// **判据**（v1.7.124）：
     /// <list type="number">
-    /// <item>每一档只留分数最好的那一条（`:501-505` 的 `A_f21`）；</item>
-    /// <item>按档位升序走一遍（`:100` 的比较器 `A_f2`）；</item>
-    /// <item>分数**严格**更好就换（`:523` 的 `num2 &lt; tuple.Item3`）；
-    ///       否则看"近似"：`min(两条模板的形状距离, |Δ分数|) &lt; 0.01` 也换（`:521-525`）。</item>
+    /// <item>每一档只留分数最好的那一条；</item>
+    /// <item>按档位升序走一遍；</item>
+    /// <item>分数**严格**更好就换；
+    ///       否则看"近似"：`min(两条模板的形状距离, |Δ分数|) &lt; 0.01` 也换。</item>
     /// </list>
     ///
-    /// 第三条是 WG2 的"近似即认更具体的目标"：程序里的「↑」和全局的「↑」形状一模一样时，
+    /// 第三条是"近似即认更具体的目标"：程序里的「↑」和全局的「↑」形状一模一样时，
     /// 分数差多少都该算程序的 —— 以前这里是"不比最优差 0.02 就赢"，
-    /// 那是一条拍脑袋的容差，不是上游的判据（0.01 与"形状距离"这半个维度都没有）。
+    /// 那是一条拍脑袋的容差（0.01 与"形状距离"这半个维度都没有）。
     /// </summary>
     internal static (MouseGesture? Hit, double Score) MatchWithScope(
         List<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> points, GestureOptions opts,
@@ -213,10 +213,10 @@ public sealed partial class GestureService
             double d = ReferenceEquals(g, hit)
                 ? GestureEngineAdapter.Distance(hit, points, startZone)
                 : GestureEngineAdapter.Distance(g, points, startZone);
-            if (!(d <= threshold)) continue;      // 上游 `if (!(num > b()))` 的反面
+            if (!(d <= threshold)) continue;      // 超出阈值：不算候选
 
             int rank = ScopeRank(g);
-            /* 同分时后到的赢（上游 `num <= value.Item3` 也是 `<=`）。 */
+            /* 同分时后到的赢（比较用 <=，稳定）。*/
             if (!perRank.TryGetValue(rank, out var cur) || d <= cur.D) perRank[rank] = (g, d);
         }
 
@@ -244,9 +244,9 @@ public sealed partial class GestureService
     }
 
     /// <summary>
-    /// 「更高档位要不要赢」这一拍，逐字照抄上游 `A/m.cs:521-525`：
-    /// <c>if (num2 &lt; tuple.Item3 || val &lt; C())</c>，其中
-    /// <c>val = min(模板距离, |Δ分数|)</c>、<c>C() = 0.01</c>。
+    /// 「更高档位要不要赢」这一拍：
+    /// 分数严格更优就赢，或者"近似"——<c>min(模板距离, |Δ分数|)</c> 小于
+    /// <see cref="ScopeTieEpsilon"/>（0.01）。
     ///
     /// 抽成纯函数是为了自检能直接钉边界：`< 0.01` 与 `&lt;= 0.01` 差一条边界，
     /// 少一个等号就会让"刚好近似"变成"不近似"，而这种差别在真鼠标上要几百笔才撞一次。
@@ -258,15 +258,15 @@ public sealed partial class GestureService
         => dNext < dBest || Math.Min(templateDistance, Math.Abs(dNext - dBest)) < ScopeTieEpsilon;
 
     /// <summary>
-    /// 「近似」判据的门槛（上游 `A/m.cs:129` 的 `a_f = 0.01`，setter 在 `:328`）。
-    /// 和 <see cref="GestureEngineAdapter"/> 的距离用同一把尺：上游的 `b()` 阈值也是 0.05
-    /// （`A/m.cs:126`），我们的 `WgThreshold` 默认值就是 0.05，所以这个 0.01
-    /// 可以原样搬过来，不需要换算。
+    /// 「近似」判据的门槛。
+    /// 和 <see cref="GestureEngineAdapter"/> 的距离用同一把尺：接受阈值
+    /// <see cref="GestureOptions.AcceptThreshold"/> 默认 0.05，这个 0.01 与它同尺度，
+    /// 不需要换算。
     /// </summary>
     internal const double ScopeTieEpsilon = 0.01;
 
     /// <summary>
-    /// 两条**模板**之间的形状距离（上游 `A/m.cs:521` 的 `GestureIntent2.Gesture.A(GestureIntent1.Gesture)`）。
+    /// 两条**模板**之间的形状距离（模板对模板，走同一套形状比对）。
     /// 任意一条带起手约束时返回 +∞ —— 比较两步路径要一个真实的起手边角，
     /// 拿"此刻的边角"凑上去，等于把两步路径和普通路径混着比，
     /// 那种"近似"是假的，宁可只按分数判。
@@ -276,7 +276,7 @@ public sealed partial class GestureService
         if (a.HasStartConstraint || b.HasStartConstraint) return double.PositiveInfinity;
         if (!a.HasPath || !b.HasPath) return double.PositiveInfinity;
         if (ReferenceEquals(a, b)) return 0;
-        /* 方向照抄引擎：模板是 receiver、另一条的路径当 drawn（见 GestureEngineAdapter.Distance）。 */
+        /* 方向沿用引擎：模板是 receiver、另一条的路径当 drawn（GestureEngineAdapter.Distance）。*/
         double d = GestureEngineAdapter.Distance(b, a.Points());
         return double.IsNaN(d) ? double.PositiveInfinity : d;
     }
@@ -407,7 +407,7 @@ public sealed partial class GestureService
         return inside >= 3 && inside >= (int)Math.Ceiling(points.Count * 0.85);
     }
 
-    /// <summary>贴边连点两下：WG2 用它把"点在边附近"当成角落手势（A/K.cs:505）。</summary>
+    /// <summary>贴边连点两下：旧版手势引擎 用它把"点在边附近"当成角落手势。</summary>
     private bool IsEdgeDoubleTap(double px, double py, GestureOptions opts)
     {
         long last;
@@ -443,13 +443,13 @@ public sealed partial class GestureService
 
     /// <summary>
     /// 这条手势在这个程序里算不算数。作用域为空 = 全局，任何程序都算。
-    /// 分组作用域（group:xxx）按组里的程序列表匹配 —— 这是 WGestures 分组的本意：
+    /// 分组作用域（group:xxx）按组里的程序列表匹配 —— 这是 旧版手势工具 分组的本意：
     /// 一组程序共用一套手势，不是给组另存一份。
     ///
     /// <paramref name="desktop"/> / <paramref name="taskbar"/>：指针此刻是不是压在
     /// 桌面上/任务栏上（同一拍算出来的，见 <see cref="SpecialTargetsAt"/>）。
-    /// WGestures 2 里「桌面」「任务栏」是不看 exe 的独立目标
-    /// （`B/F.cs:67-82` 按 `WinDesktopTarget` / `WinTaskbarTarget` 判壳窗口），
+    /// 旧版手势引擎里「桌面」「任务栏」是不看 exe 的独立目标
+    ///（`WinDesktopTarget` / `WinTaskbarTarget` 判壳窗口），
     /// 所以它们跟 `explorer.exe` 的应用程序手势**同时**在候选里，靠 Level 分胜负。
     /// </summary>
     internal static bool AppMatches(MouseGesture g, string foreground, GestureOptions options,

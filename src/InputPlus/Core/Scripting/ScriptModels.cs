@@ -58,9 +58,8 @@ public sealed class GestureMenuDef
     public const int MinColumns = 1;
 
     /// <summary>
-    /// 列数上限 8 —— 照 WGestures 2 的 <c>MenuCommand</c>（`MenuCommand.cs:50`：
-    /// <c>Columns.Value = Math.Clamp(columns, 1, 8)</c>）。
-    /// 再多的列在鼠标旁边那块地方没有意义，也别跟 1..9 快选抢直觉。
+    /// 列数上限 8：再多列在鼠标旁边那块地方排不下，
+    /// 也容易跟 1..9 快选抢直觉。
     /// </summary>
     public const int MaxColumns = 8;
 
@@ -107,8 +106,7 @@ public sealed class GestureMenuDef
     public static bool UseGridLayout(int columns) => ClampColumns(columns) > 1;
 
     /// <summary>
-    /// 真的排几列：不超过条目数（照 WGestures 2 的
-    /// <c>items.Columns = Math.Min(val, list.Count)</c>，`MenuCommandWindow.xaml.cs:138`）。
+    /// 真的排几列：不超过条目数（取列数与条目数的较小值）。
     /// 3 列 5 项 = 2 行（3+2），不会出现"第 4 项自己占满一行右边空两格"的错位观感。
     /// </summary>
     public static int ColumnsFor(int columns, int itemCount)

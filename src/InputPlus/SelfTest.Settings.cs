@@ -9,6 +9,7 @@ using InputPlus.Core.Icons;
 using InputPlus.Core.Input;
 using InputPlus.Core.Interop;
 using InputPlus.Core.Qbar;
+using InputPlus.Compat.CapsLock;
 using InputPlus.Core.Settings;
 using InputPlus.Core.Text;
 using InputPlus.Core.Update;
@@ -2199,8 +2200,8 @@ public static partial class SelfTest
         var fresh = new AppSettings();
         Check("手势名称：默认画描边", fresh.GestureLabel.ShowBorder);
         CheckEqual("手势名称：默认描边 1.0", fresh.GestureLabel.BorderWidth.ToString("0.0"), "1.0");
-        CheckEqual("手势名称：默认底色沿用 WGestures 2", fresh.GestureLabel.ColorNormal, Core.Gestures.RgbaColorText.LabelColorNormal);
-        CheckEqual("手势名称：默认执行后底色沿用 WGestures 2", fresh.GestureLabel.ColorExecuted, Core.Gestures.RgbaColorText.LabelColorExecuted);
+        CheckEqual("手势名称：默认底色沿用出厂值", fresh.GestureLabel.ColorNormal, Core.Gestures.RgbaColorText.LabelColorNormal);
+        CheckEqual("手势名称：默认执行后底色沿用出厂值", fresh.GestureLabel.ColorExecuted, Core.Gestures.RgbaColorText.LabelColorExecuted);
         CheckEqual("手势名称：默认高度 25%", fresh.GestureLabel.Position.ToString("0.00"), "0.25");
         CheckEqual("手势名称：新配置还没迁移过", fresh.GestureLabel.MigrateVersion, 0);
 

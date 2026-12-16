@@ -45,7 +45,7 @@ internal static class GestureProbe
                 .ToList();
 
             double threshold = GestureEngineAdapter.ThresholdOf(opts, immediate: false);
-            sb.AppendLine($"阈值 {threshold:0.0000}（立即执行 {GestureEngineAdapter.ThresholdOf(opts, true):0.0000}）· 歧义容差 {(opts.WgTieMargin > 0 ? opts.WgTieMargin : 0.01):0.0000}");
+            sb.AppendLine($"阈值 {threshold:0.0000}（立即执行 {GestureEngineAdapter.ThresholdOf(opts, true):0.0000}）· 歧义容差 {(opts.AmbiguityMargin > 0 ? opts.AmbiguityMargin : 0.01):0.0000}");
             sb.AppendLine($"笔画手势 {strokes.Count} 条，其中 {strokes.Count(g => GestureEngineAdapter.CanMatch(g))} 条有几何模板");
             sb.AppendLine();
 
@@ -177,7 +177,7 @@ internal static class GestureProbe
                 else if (hit != null) verdict = $"命中了别的：{hit.Name}";
                 else if (measured.Count == 0) verdict = "未识别：全部不可比（" + Reason(target, drawn) + "）";
                 else if (measured[0].D <= threshold)
-                    verdict = $"未识别：歧义（{measured[0].G.Name} {measured[0].D:0.0000} / {(measured.Count > 1 ? $"{measured[1].G.Name} {measured[1].D:0.0000}" : "-")}，容差 {(opts.WgTieMargin > 0 ? opts.WgTieMargin : 0.01):0.0000}）";
+                    verdict = $"未识别：歧义（{measured[0].G.Name} {measured[0].D:0.0000} / {(measured.Count > 1 ? $"{measured[1].G.Name} {measured[1].D:0.0000}" : "-")}，容差 {(opts.AmbiguityMargin > 0 ? opts.AmbiguityMargin : 0.01):0.0000}）";
                 else
                     verdict = $"未识别：最近 {measured[0].G.Name} {measured[0].D:0.0000} 超阈 {threshold:0.0000}";
 

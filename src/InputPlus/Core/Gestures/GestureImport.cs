@@ -11,11 +11,11 @@ namespace InputPlus.Core.Gestures;
 /// <summary>
 /// 手势表整表替换（--gesture-import &lt;文件&gt; [--keep]）。
 ///
-/// 回答的问题："我不想一条条手点，能不能把 WGestures 2 那套手势原样搬过来？"
-/// 输入可以是 .wg28bw（WGestures 2 的备份包，本质是 zip，里面装着 gestures.json），
+/// 回答的问题："我不想一条条手点，能不能把旧版手势软件的那套配置整表搬过来？"
+/// 输入可以是 .wg28bw（旧版手势软件的备份包，本质是 zip，里面装着 gestures.json），
 /// 也可以直接是解出来的 gestures.json。
 ///
-/// 默认**先清空再导入**：用户要的是"换成 WG2 那一套"，不是"在旧表上再叠一套"——
+/// 默认**先清空再导入**：用户要的是"换成旧配置那一套"，不是"在旧表上再叠一套"——
 /// 叠上去只会让两条同形手势互相抢，正是识别不稳的一大来源。
 /// 加 --keep 才退回追加模式（按签名去重）。
 ///
@@ -72,7 +72,7 @@ internal static class GestureImport
             /* ★ v1.7.115：外观/时序偏好也要搬。
              *
              * 以前只搬 gestures.json —— 手势是同一套，用起来却"看着不像"：
-             * WG2 那边是 1.73 的细线、0.17 的标签位置、半透明青、执行后 250ms 淡出；
+             * 旧版的出厂外观是 1.73 的细线、0.17 的标签位置、半透明青、执行后 250ms 淡出；
              * 我们这边是 2.0、0.25、不透明橙红、执行后瞬消。
              * 用户 2026-12-08 说"使用上存在一些差别"，这是最直接的一处。
              *
@@ -101,7 +101,7 @@ internal static class GestureImport
             }
 
             /* 顺手清掉"不按键 + 滚轮"这种永远触发不了的条目：
-             * 老导入器把 WG2 的「贴边 + 滚轮」写成了这种形态（Button 空、Kind=wheel），
+             * 老导入器把「贴边 + 滚轮」写成了这种形态（Button 空、Kind=wheel），
              * 界面上只看到一排永远不响的音量/亮度条目。现在它们会被正确导入成
              * 贴边滚轮（edgewheel），这些死条目留着只会占位置。 */
             int deadWheel = settings.Gestures.RemoveAll(g => g.Kind == "wheel" && string.IsNullOrWhiteSpace(g.Button));
@@ -261,7 +261,7 @@ internal static class GestureImport
     }
 
     /// <summary>
-    /// WGestures 2 的备份是 zip（.wg28bw）。把里面的 gestures.json 解到临时文件，
+    /// 旧版手势软件的备份是 zip（.wg28bw）。把里面的 gestures.json 解到临时文件，
     /// 再交给导入器 —— 这样用户直接给备份包就行，不用自己去解压。
     /// </summary>
     private static string Unwrap(string path, ref string? temp, StringBuilder sb)

@@ -5,7 +5,7 @@ namespace InputPlus.Core.FileDialog;
 /// <summary>
 /// 子窗口探测：把 dialog 里所有后代窗口的「类名 + 控件 ID + 文本」打出来。
 ///
-/// 这是 M1 的唯一产出，也是判型的事实来源。控件 ID 一律实测，不照抄常量：
+/// 这是 M1 的唯一产出，也是判型的事实来源。控件 ID 一律实测，不写死常量：
 /// comdlg32 的 cmb13=0x047C / edt1=0x0480 只当参考值写在文档里，
 /// 真正决定走哪条路线的是 <see cref="DialogClassifier"/> 看到的类名组合。
 /// </summary>

@@ -17,7 +17,7 @@ public partial class GestureSettingsWindow : Window
         InitializeComponent();
         Options.Initialize(host);
 
-        /* 置顶是用户偏好（对齐 WGestures 2 的 PrefWindowTopmost）：
+        /* 置顶是用户偏好（对齐 旧版手势引擎的 窗口置顶偏好）：
          * 对着别的程序调手势时，设置窗被目标窗口盖住就没法边看边调。 */
         Topmost = host.Settings.GestureOptions.PrefWindowTopmost;
 

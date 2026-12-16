@@ -6,9 +6,9 @@ namespace InputPlus.Core.Settings;
 /// <summary>
 /// 手势名称框的外观（设置落在「鼠标手势 → 手势设置」）。
 ///
-/// 出处是 WGestures 2 的 <c>GestureLabelView</c>：圆角色块 + 白字 + 一圈白边 +
-/// 黑影，跟着光标停在手笔画完的那块屏上。v1.6.0 曾把它和右下角提示条合并成一套
-/// 「通知样式」，实际用下来两边要的东西并不一样 —— 名称框要跟着手势调出现高度、
+/// 外观是一块圆角色块 + 白字 + 一圈白边 + 黑影，跟着光标停在手笔画完的那块屏上。
+/// v1.6.0 曾把它和右下角提示条合并成一套「通知样式」，实际用下来两边要的东西并不一样
+/// —— 名称框要跟着手势调出现高度、
 /// 要分「认出来 / 已执行」两种底色；提示条固定贴右下角、只需要一种底色。
 /// 所以这里又拆回两份，字段名与出厂值沿用合并前的那一套（老配置搬过来不用换口径）。
 /// </summary>
@@ -19,12 +19,12 @@ public sealed class GestureLabelStyle
 
     /// <summary>
     /// 描边宽度。真正画出来时乘 2：WPF 的 BorderThickness 是往内量的，
-    /// 而 WGestures 2 的 LabelBorderWidth 是「主线两侧各一圈」的语义，
+    /// 而配置里的描边宽度是「主线两侧各一圈」的语义，
     /// 名称框一直按这两种口径的换算画（见 GestureOverlayWindow）。
     /// </summary>
     public double BorderWidth { get; set; } = 1;
 
-    /// <summary>平时的底色，RGBA（WG2 写法的 <c>#RRGGBBAA</c>），默认 <c>#00000030</c>。</summary>
+    /// <summary>平时的底色，RGBA（<c>#RRGGBBAA</c> 写法），默认 <c>#00000030</c>。</summary>
     public string ColorNormal { get; set; } = RgbaColorText.LabelColorNormal;
 
     /// <summary>执行完成后的底色：动作跑完了，名称框换成这一档。</summary>
@@ -32,7 +32,7 @@ public sealed class GestureLabelStyle
 
     /// <summary>
     /// 贴在屏幕的哪个高度：0 = 贴底，1 = 贴顶，水平居中 ——
-    /// 算式是 <c>y = top + (h - labelH) × (1 - pos)</c>（WG2 的 A/T.cs:387-393）。
+    /// 算式是 <c>y = top + (h - labelH) × (1 - pos)</c>。
     /// </summary>
     public double Position { get; set; } = 0.25;
 

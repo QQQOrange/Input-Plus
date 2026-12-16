@@ -194,11 +194,11 @@ public static partial class SelfTest
         }
 
         Check("画歪 12° 的竖线仍命中严格竖直模板", ReferenceEquals(hit, on),
-            $"score={score:F4}，距离={dOn:F4}（阈值 {GestureOptions.Default.WgThreshold:F3}）");
+            $"score={score:F4}，距离={dOn:F4}（阈值 {GestureOptions.Default.AcceptThreshold:F3}）");
         Check("校正后距离比不校正更贴合模板", dOn <= dOff + 1e-9,
             $"校正 {dOn:F4} / 不校正 {dOff:F4}");
-        Check("校正后距离落在阈值内（宽容度）", dOn <= GestureOptions.Default.WgThreshold,
-            $"距离 {dOn:F4} vs 阈值 {GestureOptions.Default.WgThreshold:F3}");
+        Check("校正后距离落在阈值内（宽容度）", dOn <= GestureOptions.Default.AcceptThreshold,
+            $"距离 {dOn:F4} vs 阈值 {GestureOptions.Default.AcceptThreshold:F3}");
     }
 
     // ── 7. 守门：会被掰坏的方向必须原样返回 ─────────────────────
@@ -237,7 +237,7 @@ public static partial class SelfTest
         Check("守门①是唯一原因：偏差上限放到无穷大照样原样返回",
             SamePoints(sharp, sharpLoose), PatternOf(sharpLoose));
 
-        /* 用 deviationLimit 直接卡死：照抄 StrokeSmoother 的自检写法。 */
+        /* 用 deviationLimit 直接卡死：沿用 StrokeSmoother 的自检写法。*/
         var tilted = Stroke(new GestureMath.Pt(140, 120), Ray(new GestureMath.Pt(140, 120), 82, 420));
         var blocked = StrokeCanonicalizer.Canonicalize(tilted,
             new StrokeCanonicalizer.CanonicalizeOptions { DeviationLimitOverride = 0 });

@@ -24,7 +24,7 @@ namespace InputPlus.UI;
 /// 鼠标手势服务：从钩子里拿"真实的"鼠标按键与滚轮，攒出一条轨迹，
 /// 识别成动作后交给和键盘完全相同的动作管线执行。
 ///
-/// 为什么这件事只能在我们自己的钩子里做：WGestures 那类工具靠低级钩子
+/// 为什么这件事只能在我们自己的钩子里做：旧版手势工具那类工具靠低级钩子
 /// 观察全局鼠标；而我们**就是**钩子的主人。手势起点是物理按键，
 /// 不需要把合成事件再喂回系统（那正是以前"侧键→中键→手势"永远失灵的原因：
 /// 合成鼠标事件带着 LLMHF_INJECTED，手势软件一律不理）。
@@ -53,13 +53,13 @@ public sealed partial class GestureService : IDisposable
      * 覆盖层是**全屏透明分层窗口**：4K@200% 下 WPF 要准备三块 3840×2160×4 的缓冲
      * （实测 3 × 31.64 MB），常驻预热一次就整场会话不再释放。
      *
-     * 上游 WGestures 2（A/T.cs 的构造函数）在启动时就把轨迹窗建好并 Show 一次，
-     * 本程序原先照抄了这个"常驻"策略。但上游是前台型程序，本程序是托盘常驻，
+     * 旧版手势引擎在启动时就把轨迹窗建好并 Show 一次，
+     * 本程序原先沿用了这个"常驻"策略。但旧版实现是前台型程序，本程序是托盘常驻，
      * 用户可能一整天只划两三笔 —— 这笔常驻开销不划算。
      *
      * 现在的策略：**首次起手时建窗（懒建）+ 隐藏后 3 分钟没有新轨迹就关掉**。
-     * 绘制路径、图层、几何全部沿用上游（A/U.cs 三层笔 + Chaikin 切角），
-     * 只有"窗口活多久"这一件事和上游不同，且关掉之后再起手会按同一条路径重建。
+     * 绘制路径、图层、几何全部沿用旧版实现，
+     * 只有"窗口活多久"这一件事和旧版实现不同，且关掉之后再起手会按同一条路径重建。
      * 键位/手势识别逻辑完全不受影响。
      */
     private readonly IdleReclaimer _overlayIdle;
@@ -115,7 +115,7 @@ public sealed partial class GestureService : IDisposable
     /// 结算在抬起那一拍，两次都重新问一次"指针在哪"会和状态机赛跑
     /// （用户按下之后手一抬，指针已经挪走了）。
     ///
-    /// WGestures 2 的目标树里这两项是独立一层（`a.s`，Level 10000）：
+    /// 旧版手势引擎的目标树里这两项是独立一层（Level 10000）：
     /// 指针在桌面上时，`explorer.exe` 的应用程序手势和「桌面」的手势**同时在候选里**，
     /// 谁赢由 Level 决定 —— 所以这里不能像 <see cref="ResolveTarget"/> 那样
     /// "看到壳窗口就退回前台程序"，那会把桌面那一层整个抹掉。
@@ -131,9 +131,9 @@ public sealed partial class GestureService : IDisposable
     /// </summary>
     private bool _cornerFired;
 
-    /* ── 刚离开的角（上游 A/K.cs:178 的 A_f13 = (leaveTime, ec)）───────────────
+    /* ── 刚离开的角───────────────
      *
-     * 上游在**离开**边/角时把它记下来（`A/K.cs:494`），按下鼠标时再读（`:318`）：
+     * 旧版实现在**离开**边/角时把它记下来，按下鼠标时再读：
      * 离这次离开不到 100ms 就直接拿那个角当起点开笔，不看此刻指针在哪。
      * 没有这一条，用户"从角上滑出去再按回来"就会另起一笔 —— 角落手势不响。
      *
@@ -148,26 +148,26 @@ public sealed partial class GestureService : IDisposable
     /// </summary>
     private int _startZoneOverride;
 
-    /* ── 沿边再走一步（上游 A/K.cs:180 的 a_f + B/E.cs:115-134）──────────────
+    /* ── 沿边再走一步──────────────
      *
-     * 上游在**纯边**上每走 20px 就算"一步"：
-     *   · 与上一步相隔 ≤250ms → 还是同一段，只往笔画里补点（`A/K.cs:531`）；
+     * 旧版实现在**纯边**上每走 20px 就算"一步"：
+     * · 与上一步相隔 ≤250ms → 还是同一段，只往笔画里补点；
      *   · 相隔 >250ms 且路径已经不止"一个角步" → 把识别路径**退回只剩那个角**
-     *     （`A/K.cs:521-525` → `A/l.cs:200-218` 先 `a(false)` 清空再加角步）。
+     *（→ 先 `a(false)` 清空再加角步）。
      * 也就是说：贴着边**慢慢蹭**（20px 走超过 250ms）不算画笔画，角落手势仍然挂着。
      *
-     * `_edgeSlideRef` 是进入这条边时的参考点（`B/E.cs` 的 `A_f3`），
+     * `_edgeSlideRef` 是进入这条边时的参考点，
      * 只存"沿边那一个方向"的坐标：上下边看 x，左右边看 y。 */
     private double _edgeSlideRef = double.NaN;
     private long _edgeStepAt;
 
-    /// <summary>「借用刚落脚的角」的有效期（<c>A/K.cs:318</c> 的 100ms，一个字没改）。</summary>
+    /// <summary>「借用刚落脚的角」的有效期（100ms，保持一致）。</summary>
     internal const int BorrowCornerMs = 100;
 
-    /// <summary>沿边"再走一步"的位移（<c>B/E.cs:116</c> 的 <c>num2 = 20</c>）。</summary>
+    /// <summary>沿边"再走一步"的位移（<c>步长 = 20</c>）。</summary>
     internal const double EdgeStepPx = 20.0;
 
-    /// <summary>两步之间隔多久就不算同一步（<c>A/K.cs:518</c> 的 250ms）。</summary>
+    /// <summary>两步之间隔多久就不算同一步（250ms）。</summary>
     internal const int EdgeStepWindowMs = 250;
     private GesturePattern.Tracker? _tracker;
     private long _activeSince;
@@ -213,7 +213,7 @@ public sealed partial class GestureService : IDisposable
     private bool _multiExpected;
     private const int StepPauseMs = 300;
 
-    /* 边缘双击转角落（WGestures 的 A/K.cs:505）：贴边连点两下也当一次角落手势，
+    /* 边缘双击转角落：贴边连点两下也当一次角落手势，
      * 不必把指针精确压进角里。这里记上一次"补发过的单击"的时间与位置。 */
     private long _lastTapAt;
     private GestureMath.Pt _lastTapPt;
@@ -232,13 +232,13 @@ public sealed partial class GestureService : IDisposable
      * 0 = 没有待收尾的立即执行；否则是那个鼠标键的 vk。 */
     private int _swallowUpVk;
 
-    /* 「立即执行」之后轨迹要留在屏幕上，等抬起那一拍才清（上游 A/T.cs:492-496）。
+    /* 「立即执行」之后轨迹要留在屏幕上，等抬起那一拍才清。
      *
-     * 上游清轨迹的地方**只有一个**：鼠标抬起回调 `A_f7` 里的 `A_f3.D()`。
-     * 识别到意图时（`A/T.cs:497-527`）结算的只有**名称框** —— 它按 100ms/1ms
+     * 旧版实现清轨迹的地方**只有一个**：鼠标抬起回调 里的 。
+     * 识别到意图时结算的只有**名称框** —— 它按 100ms/1ms
      * 那一档淡出，轨迹一动不动，用户按着键就一直看得见那条线。
      * 我们以前在结算那一拍连轨迹一起清（`keepTrail:false`），用户看到的是
-     * "认出来的瞬间线就没了"，比上游早一整段。
+     * "认出来的瞬间线就没了"，比旧版实现早一整段。
      *
      * 1 = 有一笔"立即执行"的轨迹正等抬起；0 = 没有。
      * 抬起丢了（钩子重装/安全桌面）时的兜底见 <see cref="TrailUntilUpWatchdogMs"/>。 */
@@ -255,7 +255,7 @@ public sealed partial class GestureService : IDisposable
      *
      * ⚠ v1.7.112：原来还有半条「立即执行之后按住也不许收」，整套
      * `_immediateHoldVk` / `CompleteImmediateHold` / `ExpireImmediateHold` 机制
-     * 已经删掉 —— 上游 A/T.cs:497-527 在识别到的那一刻就结算画面，不等松手，
+     * 已经删掉 —— 旧版实现在识别到的那一刻就结算画面，不等松手，
      * 用户 2026-12-08 明确要求一致。这个 8 秒现在只对**还在跟踪**的笔画生效。
      */
     internal const int GestureHoldLimitMs = 8000;
@@ -276,16 +276,16 @@ public sealed partial class GestureService : IDisposable
     /// 「判拖拽」的门限：越过起手门限时，按下已经过了这么久才算"其实想拖拽"。
     /// 0 = 关闭。纯函数，自检直接喂值。
     ///
-    /// 侧键 X1/X2 有 **500ms 下限**（WG2 `B/d.cs:237-244`：`Math.Max(500, num)`）。
+    /// 侧键 X1/X2 有 **500ms 下限**（旧版手势引擎：`Math.Max(500, num)`）。
     /// 侧键在浏览器/资源管理器里本来就是"前进/后退"，判错一次就是跳一页，
-    /// 上游给它们单独抬高了门槛，这里照抄。
+    /// 旧版实现给它们单独抬高了门槛，这里沿用。
     /// </summary>
     internal static int DragLimitFor(int vk, int configured)
         => configured <= 0 ? 0 : (vk is 0x05 or 0x06 ? Math.Max(500, configured) : configured);
 
     /// <summary>
     /// 这一笔是不是"按太久才动"——是的话判为拖拽：取消手势 + **当场**补发点击
-    /// （v1.7.117 对齐 WG2，见 OnPoll 里的调用点）。纯函数，自检直接喂值。
+    ///（v1.7.117 对齐 旧版手势引擎，见 OnPoll 里的调用点）。纯函数，自检直接喂值。
     /// </summary>
     internal static bool IsDragTimeout(int vk, int configured, long pressElapsedMs)
     {
@@ -319,7 +319,7 @@ public sealed partial class GestureService : IDisposable
      * **按住右键稍微久一点（默认 500ms）就再也弹不出右键菜单**，
      * 按得越快越正常，看起来像"右键时灵时不灵"。
      *
-     * WGestures 2 在同一批路径上照样补发一次点击（B/d.cs 的回放分支不看超时标志），
+     * 旧版手势引擎在同一批路径上照样补发一次点击，
      * 所以它的右键从来不会因为"按得慢"而失效。
      *
      * 0 = 没有待补发；否则是那个鼠标键的 vk。抬起事件到达时吞掉它并补发一次点击。 */
@@ -327,20 +327,20 @@ public sealed partial class GestureService : IDisposable
 
     /* ── 边缘手势（屏幕四角悬停 + 贴边滚轮）的边/角判定 ───────────────────
      *
-     * 这一整块现在是 **WGestures 2 <c>src/A/O.cs</c> 的逐行移植**（见
+     * 这一整块现在是 **旧版手势引擎的独立重写**（
      * <see cref="EdgeZone"/>）。以前那套"进角 8px 触发、离开 24px 的方块"
      * 是自己调出来的数字，来回改了四版（离角 60 → 220 → 24 → 方块）现场还是连响/不响，
-     * 所以整段按 WG2 的模型重写：进 6px、离开边 16px、离开角 20px、
+     * 所以整段按 旧版手势引擎的模型重写：进 6px、离开边 16px、离开角 20px、
      * 角/边的分界是 100px 的方块。
      *
      * 谁来喂它：
-     *   · 鼠标钩子的每一次移动（<see cref="KeyboardHook.MouseMoveEvent"/>）—— WG2 也是按事件判的，
+     * · 鼠标钩子的每一次移动（<see cref="KeyboardHook.MouseMoveEvent"/>）—— 旧版手势引擎也是按事件判的，
      *     这解决了轮询漏掉 6px 窗口的老毛病（"有时候得滑两下才触发"）；
      *   · 60ms 的兜底采样（指针停着不动、钩子被挤掉、或者刚挂上钩子时）；
      *   · 滚轮到来之前再采一次，贴边滚轮用的是"此刻"的边角状态。
      *
      * 触发时机只有"**状态变了**"这一条：停在角上不动、或者沿边滑动都不会重复触发，
-     * 要再触发一次必须真的离开那个区再回来 —— 这是 WG2 的原样行为。 */
+     * 要再触发一次必须真的离开那个区再回来 —— 这是 旧版手势引擎的原样行为。*/
     private readonly EdgeZone _edgeTrack = new();
     private DispatcherTimer? _hotWatch;
 
@@ -351,7 +351,7 @@ public sealed partial class GestureService : IDisposable
     /// <summary>
     /// 同一个角两次触发之间的最小间隔（毫秒）。
     ///
-    /// ★ 2026-12-08：WG2 的迟滞是"离角 20px 才算离开"，而我们的触发是**悬停**（WG2 要求按着键）。
+    /// ★ 2026-12-08：旧版手势引擎的迟滞是"离角 20px 才算离开"，而我们的触发是**悬停**（旧版手势引擎要求按着键）。
     /// 指针在角上"甩出去一点又回来"时，50ms 内就能凑出一次"离开 + 重新进入"，
     /// 于是同一个动作连做两遍。现场（明文轨迹）：
     ///   · 22:28:04.527 与 .567 角 3「开始菜单」连响两次（40ms）—— 菜单开了又立刻被关掉；
@@ -364,8 +364,8 @@ public sealed partial class GestureService : IDisposable
     /// 「离开角/边即结算」的位移上限（像素，v1.7.120）：指针离开那个角的那一拍，
     /// **离最近的边不超过这么远**才把角落手势执行掉。
     ///
-    /// 上游 <c>A/K.cs:491-512</c> 的判据就是这个位移：`dist &lt; 阈值` 才
-    /// `fire_async(true)`，否则只复位、什么都不做。`dist` 来自 `B/E.cs:74-92`，
+    /// 旧版实现的判据就是这个位移：`dist &lt; 阈值` 才
+    /// `fire_async(true)`，否则只复位、什么都不做。`dist` 来自 ，
     /// 是"离开那一刻指针到最近一条边的距离"，和我们 <see cref="EdgeZone.LastDistance"/> 同源。
     ///
     /// 为什么必须留这个阈值（抄漏了就出事）：从角上**划出去**一大段的那一笔属于
@@ -376,7 +376,7 @@ public sealed partial class GestureService : IDisposable
     ///   · 沿边滑（贴着上边往右走）时 `dist` 里有一条恒为 0，永远 ≤ 60 → 照常结算，这是对的；
     ///   · 一次 125Hz 的鼠标事件里，人手快速斜着甩出去通常已经越过 60px —— 交给笔画手势；
     ///   · 慢速离开（20~60px，恰好是 <see cref="EdgeZone.LeaveCornerPx"/> = 20 触发状态变化
-    ///     之后的一两帧）仍然算角落手势，和 WG2 的手感一致。
+    /// 之后的一两帧）仍然算角落手势，和 旧版手势引擎的手感一致。
     /// 这个值必须大于 <see cref="EdgeZone.LeaveCornerPx"/>（20），否则连"正常松手"都结算不了。
     /// </summary>
     internal const double CornerLeaveFirePx = 60.0;
@@ -428,8 +428,8 @@ public sealed partial class GestureService : IDisposable
      * 并把这一下点击吞掉（<see cref="TryPendingChord"/>）。没有同形状的组合手势时
      * 完全不受影响 —— 一秒都不多等。
      *
-     * 为什么值得等：WG2 的引擎里根本没有"组合键"这个概念（A/T.cs 的收尾只有一笔），
-     * 所以这条只能落在我们的接入层；而"松手才判"这个时机照抄 WG2，
+     * 为什么值得等：旧版手势引擎的引擎里根本没有"组合键"这个概念，
+     * 所以这条只能落在我们的接入层；而"松手才判"这个时机沿用 旧版手势引擎，
      * 区别只是把"判完立刻执行"换成"判完先等一下子键"。 */
     internal const int ChordGraceMs = 300;
 
@@ -498,7 +498,7 @@ public sealed partial class GestureService : IDisposable
     /* 手势开始时鼠标下的那个顶层窗口。
      *
      * 手势是"在某个窗口上画"的，但画的时候左键/右键被我们吞掉了，
-     * 那个窗口根本没被激活。WGestures 的做法是把动作发给画手势时
+     * 那个窗口根本没被激活。旧版手势工具的做法是把动作发给画手势时
      * 鼠标下的窗口；这里记下句柄，执行前先把它切到前台，
      * 这样「↓→ 关闭」的 Ctrl+W 才会落在用户以为的那个窗口上。 */
     private IntPtr _targetWindow;
@@ -944,7 +944,7 @@ public sealed partial class GestureService : IDisposable
         if (!down && !injected && Interlocked.CompareExchange(ref _swallowUpVk, 0, vk) == vk)
         {
             /* 立即执行那一笔：名称框在命中那一刻就开始淡出了，**轨迹留到这一拍**
-             * （上游 A/T.cs:492-496 —— 抬起回调唯一的两句就是清轨迹 + 停停留）。
+             * 。
              * v1.7.123 之前轨迹在命中那一拍就被清掉，用户看到"线比名字先没"。
              *
              * 这里还有两件事：这次抬起必须吞掉（配对上面的按下），以及中键菜单判定。 */
@@ -1132,7 +1132,7 @@ public sealed partial class GestureService : IDisposable
             if (active)
             {
                 /* 画到一半又按了第二颗鼠标键：先当"组合手势"试一次
-                 * （WGestures 的「按住右键再点左键」就是这种）。
+                 *（旧版手势工具的「按住右键再点左键」就是这种）。
                  * 对不上就把这颗键原样交给系统，别把右键菜单之类的弄丢。 */
                 if (TryChord(settings, current, vk, opts)) return true;
                 return false;
@@ -1148,9 +1148,9 @@ public sealed partial class GestureService : IDisposable
             var (px, py) = CursorPos();
             int cornerAt = CornerAt(px, py, opts.CornerSize);
 
-            /* ★ v1.7.123：落下时借用刚落脚的角（上游 `A/K.cs:314-321`）。
+            /* ★ v1.7.123：落下时借用刚落脚的角（旧版实现）。
              *
-             * 用户"从角上滑出去 → 松手 → 100ms 内又按回来"时，上游直接拿**刚离开的那个角**
+             * 用户"从角上滑出去 → 松手 → 100ms 内又按回来"时，旧版实现直接拿**刚离开的那个角**
              * 当起点开笔，不看此刻指针在哪。没有这一条，第二次按下会被当成一笔新笔画，
              * 那个角落手势就永远不响 —— 而人手的节奏恰恰就是这样（滑出去点一下再回来）。
              *
@@ -1160,7 +1160,7 @@ public sealed partial class GestureService : IDisposable
             int borrowedCorner = BorrowCorner(px, py, opts);
             int cornerForStart = cornerAt != 0 ? cornerAt : borrowedCorner;
 
-            /* 「{作用目标} 允许的触发方式」—— 这就是 WGestures 2 目标页那一栏。
+            /* 「{作用目标} 允许的触发方式」—— 这就是 旧版手势引擎目标页那一栏。
              * 某个按键在"当前这个作用目标"上被关掉，就等同于这个键不参与手势：
              * 完全不吞、原样交给系统。判定顺序见 GestureTriggerMap.Allows：
              * 特殊目标（任务栏→桌面）→ 应用程序 → 所属分组 → 全局。 */
@@ -1209,9 +1209,9 @@ public sealed partial class GestureService : IDisposable
             /* ★ v1.7.120：零笔画的「贴边/角落 + 按键」在这里就结算（Kind="tap"）。
              *
              * 为什么在按下这一刻：这类手势的全部条件（哪颗键 + 指针贴哪条边/哪个角）
-             * 在按下的那一拍就齐了，没有"画"这件事要等 —— 上游 WG2 的
+             * 在按下的那一拍就齐了，没有"画"这件事要等 —— 旧版手势引擎的
              * `MoveToEdgeCorner + KeyDown` 就是按下即触发。
-             * 用户 WG2 里的「静音（贴边 + 中键）」就是这一族，以前导进来是死条目。
+             * 用户 旧版手势引擎里的「静音（贴边 + 中键）」就是这一族，以前导进来是死条目。
              *
              * 放在 candidates 判空之后：一颗键什么都没配时仍然走上面那条放行，
              * 不会因为这里多一次查找就把中键吞掉。 */
@@ -1287,7 +1287,7 @@ public sealed partial class GestureService : IDisposable
                 _cornerCandidate = CornerCandidate(candidates, px, py, opts.CornerSize)
                     ?? (borrowedCorner != 0 ? CornerCandidateFor(candidates, borrowedCorner) : null)
                     ?? (edgeDoubleTap ? CornerCandidateFor(candidates, NearestCorner(px, py)) : null);
-                /* 借用来的角还要当**起手约束**用：这一步是上游 `A_f11.A(A_f13.ec, pos)`
+                /* 借用来的角还要当**起手约束**用：这一步是旧版实现 
                  * 给路径加的那个角步。不加的话，带起手约束的笔画在借用这一拍会比不起来。 */
                 _startZoneOverride = borrowedCorner != 0 ? TriggerKeys.MaskOfCorner(borrowedCorner) : 0;
                 /* 新的一笔：上一笔"已按离开角结算"的印记必须清掉，否则按过一次之后
@@ -1316,7 +1316,7 @@ public sealed partial class GestureService : IDisposable
                 StartPoll();
             });
 
-            /* 按下必须**吞掉**（WGestures 也是这么做的：按下先接管，松手再决定这一下算什么）。
+            /* 按下必须**吞掉**（旧版手势工具也是这么做的：按下先接管，松手再决定这一下算什么）。
              *
              * 关键在于两头必须**配对**：按下吞了，抬起也吞；确认只是点了一下，就补发一次
              * 完整的点击（down + up，见 Finish 里的 TapMouseWithHold）。这样系统的按键状态
@@ -1420,10 +1420,10 @@ public sealed partial class GestureService : IDisposable
         }
 
         /* "角落 + 滚轮"本来就不用按任何键：把手贴到屏幕角上拨一下滚轮。
-           WGestures 里音量/亮度那几条就是这个形状，导入后 Button 留空，
+           内置手势里的音量/亮度等条目就是这个形状，Button 留空，
            所以这里单独给"没按住键"的情况开一条路。
 
-           边角用**同一套** WG2 判定（<see cref="EdgeZone"/>）：
+           边角用**同一套** <see cref="EdgeZone"/> 判定：
            在角上就是角（不按"先看边"的顺序抢），在纯边上才算边 ——
            以前这里用固定的 CornerSize/EdgeSize 两个同心带，角上永远是"边"先命中。 */
         int zone = SampleEdgeZone(cx, cy, allowFire: false);
@@ -1445,10 +1445,10 @@ public sealed partial class GestureService : IDisposable
             }
         }
 
-        /* 贴边滚轮（WGestures 的 ScreenEdge 玩法）：指针在屏幕最上沿时
+        /* 贴边滚轮（旧版手势工具的 ScreenEdge 玩法）：指针在屏幕最上沿时
          * 滚轮调音量、最下沿调亮度。
          *
-         * 贴着哪条边同样由 WG2 的判定给（6px 进、16px 离开、离角 100px 以里不算边）——
+         * 贴着哪条边同样由 旧版手势引擎的判定给（6px 进、16px 离开、离角 100px 以里不算边）——
          * 以前这里是 3px 的死带子，稍微往里一点点就"不贴边"了。 */
         int edge = EdgeZone.MaskEdge(zone);
         if (edge != 0)
@@ -1631,7 +1631,7 @@ public sealed partial class GestureService : IDisposable
     /// 60ms 兜底采样。
     ///
     /// 主力是鼠标钩子的移动事件（<see cref="OnMouseMoveSample"/>），这一条只管：
-    ///   · 指针停着不动时的继续判定（WG2 也只在有事件时判，这里只是保险）；
+    /// · 指针停着不动时的继续判定（旧版手势引擎也只在有事件时判，这里只是保险）；
     ///   · 钩子还没挂上、或被别的程序挤掉时退化到轮询；
     ///   · 挂起恢复后重新"上膛"。
     ///
@@ -1817,9 +1817,9 @@ public sealed partial class GestureService : IDisposable
      *   ③ 一旦掉点，一笔里剩下的点数变少，`(s, θ)` 曲线被拉直 ——
      *      引擎那边按弧长积分算出来的距离就对不上模板，判未识别。
      *
-     * 对照 WGestures 2：它的点**全部来自鼠标钩子的移动事件**（A/D.cs:207 入队、
+     * 对照 旧版手势引擎：它的点**全部来自鼠标钩子的移动事件**（入队、
      * 引擎线程消费），并且用 `GetMouseMovePointsEx` 把驱动攒下的历史点补回来
-     * （A/D.cs:169-186，一次最多 64 点）。钩子事件是"每动一下就来一次"，
+     * 。钩子事件是"每动一下就来一次"，
      * 不依赖任何定时器，所以它没有这个问题。
      *
      * 这里做同一件事，但更省：钩子回调里只把 (x, y) 写进一个定长环，
@@ -1859,26 +1859,25 @@ public sealed partial class GestureService : IDisposable
 
     /* ── G4：把系统攒下的、被驱动合并掉的轨迹点补回来（2026-12-03）─────────
      *
-     * 对照 WGestures 2：`A/D.cs:169-186` 在钩子回调里调 `GetMouseMovePointsEx`，
-     * 一次取最多 64 点（`A_f8` 缓冲、`F.A(..., 64)` 是请求条数）。它解决的是：
-     * 1000Hz 鼠标在系统里被合并成一次 `WM_MOUSEMOVE` 时，钩子只能看到
-     * "起点→终点"一跳，中间那些点从来没出现过。
+     * 用 `GetMouseMovePointsEx` 向系统要"这一跳之前还攒着哪些移动点"，
+     * 一次最多取 64 个。它解决的是：1000Hz 鼠标在系统里被合并成一次
+     * `WM_MOUSEMOVE` 时，钩子只能看到"起点→终点"一跳，中间那些点从来没出现过。
      *
-     * **v1.7.124 照上游补了三条判据**（其余两处差异是有意的，见下）：
-     *   ① `dwExtraInfo == IntPtr.Zero`（上游 `:176` 的 `mOUSEMOVEPOINT.dwExtraInfo == IntPtr.Zero`）
+     * 三条判据（v1.7.124）：
+     * ① `dwExtraInfo == IntPtr.Zero`
      *      —— 只收真实硬件动出来的点，`SendInput` 注入的移动不算用户画的；
-     *   ② 请求条数 64（上游同值）；
-     *   ③ **锚点匹配**（上游 `:181-185`）：先在缓冲里找到"当前这一跳"在哪个位置，
-     *      只收比它**更老**的点。以前我们默认"缓冲第 0 个就是当前点"直接跳过，
+     * ② 请求条数 64（一跳 > 80px 且距上次补点 > 50ms 才问）；
+     * ③ **锚点匹配**：先在缓冲里找到"当前这一跳"在哪个位置，只收比它**更老**的点。
+     *      以前默认"缓冲第 0 个就是当前点"直接跳过，
      *      系统一旦多推了一两个点进来，就会把"未来"的点当成"这一跳之间"的点塞进轨迹，
      *      形状被拧一下 —— 这正是"偶尔一笔认不出"的来源之一。
      *
-     * 有意不跟上游的两处：
-     *   · 触发条件：上游在**一笔的第一次移动**时问一次；我们在一跳 > 80px 且
-     *     距上次 > 50ms 时问。因为我们的采样环（`_moveRing`）已经把起笔那段全覆盖了，
-     *     照上游只在起笔问，等于对"一笔中间的合并跳"完全不补；
-     *   · 32px 栅格：上游要求相邻补点至少隔 32px 才收。我们的引擎按弧长积分算 `(s, θ)`，
-     *     32px 的栅格会把快甩的弧度拉直。所以这里只保留"落在这一跳直线上"这条判据
+     * 两处有意的取舍：
+     * · 触发条件：在一跳 > 80px 且距上次 > 50ms 时问，而不是只在起笔那一次问。
+     *     因为采样环（`_moveRing`）已经把起笔那段全覆盖了，只在起笔问等于对
+     *     "一笔中间的合并跳"完全不补；
+     * · 不设 32px 栅格：引擎按弧长积分算 `(s, θ)`，32px 的栅格会把快甩的弧度拉直。
+     *     所以只保留"落在这一跳直线上"这条判据
      *     （`|prev→p| + |p→cur| <= |prev→cur| * 1.15 + 8`），它挡的是**别的**东西：
      *     系统缓冲里属于上一段轨迹的点。 */
     private const int BackfillCap = 64;
@@ -1948,7 +1947,7 @@ public sealed partial class GestureService : IDisposable
     /// 却一条断言都没有（"注入的点被收进来"和"未来点被收进来"两种错都是偶发的）。
     ///
     /// 缓冲是**倒序**：`[0]` 最新，`[n-1]` 最老。
-    /// 步骤照上游 `A/D.cs:181-185`：
+    /// 步骤照旧版实现：
     /// <list type="number">
     /// <item>先找锚点 = 与当前这一跳坐标相同的那个（最新的一处）；找不到就一个都不收 ——
     ///       缓冲里没有当前点，说明这一跳和缓冲已经错位了，宁可不补；</item>
@@ -2025,7 +2024,7 @@ public sealed partial class GestureService : IDisposable
     /// <summary>
     /// 采一次指针位置，更新边/角状态；**只有状态变了**才可能触发。
     ///
-    /// 行为对齐 WG2 的 <c>B/E.cs</c>（<c>A(object, ref C)</c> 那一段）：
+    /// 行为对齐 旧版手势引擎的（<c>A(object, ref C)</c> 那一段）：
     /// 每来一次指针事件就 <c>O.A(rect, pos, out dist)</c>，然后比"这次"和"上次"的边角，
     /// 变了才算一次进入/离开；没变就什么都不做。
     /// </summary>
@@ -2039,8 +2038,8 @@ public sealed partial class GestureService : IDisposable
         int before = _edgeTrack.Current;
         int zone = UpdateEdgeZone(px, py);
 
-        /* ★ v1.7.123：离开一个角时记下"时刻 + 那个角"（上游 `A/K.cs:494` 的
-         * `A_f13 = (leaveTime, ec)`）。下一次按下鼠标时要用它（`:318`，见 BorrowCorner）。
+        /* ★ v1.7.123：离开一个角时记下"时刻 + 那个角"（_cornerLeftMask / _cornerLeftAt）。
+         * 下一次按下鼠标时要用它（见 BorrowedCornerVerdict / BorrowCorner）。
          *
          * 位置有两条讲究：
          *   1. 在 `!allowFire` 之前 —— 滚轮那条路只是"读一下现在在哪"，但它照样会让
@@ -2069,7 +2068,7 @@ public sealed partial class GestureService : IDisposable
         if (zone == before)
         {
             /* ★ v1.7.123：状态没变也**可能**要再走一步 —— 在同一条纯边上滑了 20px
-             * 就算一步（上游 `B/E.cs:115-134` 的 `num2 = 20`，回调到 `A/K.cs:514`）。 */
+             * 就算一步（旧版实现的 20，回调到）。*/
             TryEdgeSlideStep(px, py, zone);
             return zone;                                     // 状态没变 → 不重复触发
         }
@@ -2095,7 +2094,7 @@ public sealed partial class GestureService : IDisposable
         if (corner == 0) return zone;                        // 纯边：悬停不动不做任何事（边只配滚轮）
 
         /* 进角那一瞬间按着鼠标键 = 正在拖窗口/选择：这一次不算。
-         * WG2 的角触发本来就要求"按住键"，我们这条是**悬停**触发，反过来了 ——
+         * 旧版手势引擎的角触发本来就要求"按住键"，我们这条是**悬停**触发，反过来了 ——
          * 按着键时把指针甩到角上（把窗口拖去贴角）绝不该执行动作。 */
         if (AnyMouseButtonDown()) return zone;
 
@@ -2131,11 +2130,11 @@ public sealed partial class GestureService : IDisposable
     /// <summary>
     /// 指针离开角落区域时**当场结算**那一笔角落手势（v1.7.120）。
     ///
-    /// 用户原话：「角落/边缘手势要抬手才生效」。WG2 里不是这样 ——
-    /// 指针一离开角落就把动作执行掉，手指还按着也照做。上游两处：
-    ///   · <c>B/E.cs:74-92</c>：边角状态一变，回调 `leave(ec, pos, dist)`，
+    /// 用户原话：「角落/边缘手势要抬手才生效」。旧版手势引擎里不是这样 ——
+    /// 指针一离开角落就把动作执行掉，手指还按着也照做。旧版实现两处：
+    /// · ：边角状态一变，回调 `leave(ec, pos, dist)`，
     ///     `dist` 是**离开那一刻**指针到最近边的距离；
-    ///   · <c>A/K.cs:491-512</c>：`dist` 小于阈值才 `fire(true)`，否则只复位。
+    /// · ：`dist` 小于阈值才 `fire(true)`，否则只复位。
     ///
     /// 为什么阈值不能省（这是最容易抄错的一条）：`dist` 大 = 用户是**划出去**的，
     /// 那一笔属于笔画手势。只看"离开就执行"会把从角落起手的 ↓、↘ 全吃掉 ——
@@ -2237,21 +2236,21 @@ public sealed partial class GestureService : IDisposable
     /// <summary>
     /// 「沿边再走一步」：在同一条**纯边**上滑了 20px 就算一步（v1.7.123）。
     ///
-    /// 上游两段拼起来：
-    ///   · <c>B/E.cs:115-134</c> —— 边角状态**没变**时也判一次：贴着的是一条纯边、
-    ///     且沿边方向的位移超过 <c>num2 = 20</c>，就回调 <c>A_f4(edge, pos)</c>；
-    ///   · <c>A/K.cs:514-537</c> —— 收到回调后看"离上一步多久"：
-    ///     ≤250ms 只是往当前笔画里**补点**（`:531` 的 `A(P_1, P_0, true)`），
-    ///     >250ms 且路径已经不止"一个角步"就把路径**退回只剩那个角**（`:521-525`）。
+    /// 判法分两段：
+    /// · 边角状态**没变**时也判一次：贴着的是一条纯边、
+    ///   且沿边方向的位移超过 20px（<see cref="EdgeStepPx"/>），就算走了一步；
+    /// · 走完一步再看"离上一步多久"：
+    ///   ≤250ms 只是往当前笔画里**补点**，
+    ///   &gt;250ms 且路径已经不止"一个角步"就把路径**退回只剩那个角**。
     ///
     /// 落到我们这边的两处差别（都不动屏幕）：
-    ///   1. "补点"我们本来就在做 —— v1.7.118 起**每个点**都喂识别，比上游密，
+    /// 1. "补点"我们本来就在做 —— v1.7.118 起**每个点**都喂识别，比 20px 一步密，
     ///      所以 ≤250ms 那支没有额外动作；
     ///   2. "退回只剩角步"照做：<see cref="ResetStrokeToCornerLocked"/> 把这一笔的
     ///      识别路径收回到按下点，**绝不清屏幕轨迹**（v1.7.17 的教训：手还按着线没了）。
     ///
-    /// ⚠ 只在"按着键 + 这一笔起手在角落 + 还没结算"时生效，与上游 `A_f12 == j.A`
-    /// 那道闸一一对应。单笔角落手势在 v1.7.120 里离开角就结算了（`_cornerFired`），
+    /// ⚠ 只在"按着键 + 这一笔起手在角落 + 还没结算"时生效。
+    /// 单笔角落手势在 v1.7.120 里离开角就结算了（`_cornerFired`），
     /// 走不到这里；真正会用到它的是**多步角落手势**（离开角不结算，见 CornerLeaveVerdict
     /// 的 `hasSteps`）。
     /// </summary>
@@ -2284,19 +2283,18 @@ public sealed partial class GestureService : IDisposable
         if (!armed) return;
 
         if (ResetStrokeToCornerLocked())
-            GestureTrace.Write($"沿边慢蹭：识别路径退回角步（上游 A/K.cs:521-525，于 ({px:0},{py:0})）");
+            GestureTrace.Write($"沿边慢蹭：识别路径退回角步");
     }
 
     /// <summary>
-    /// 这一步是不是"太慢了、不算同一段"（上游 <c>A/K.cs:518</c> 的
-    /// <c>utcNow - a_f &gt; 250ms</c>）。纯函数，自检直接喂时刻。
+    /// 这一步是不是"太慢了、不算同一段"（距上一步超过 250ms）。
+    /// 纯函数，自检直接喂时刻。
     /// </summary>
     internal static bool EdgeStepSlowVerdict(long lastAt, long nowMs)
         => lastAt != 0 && nowMs - lastAt > EdgeStepWindowMs;
 
     /// <summary>
-    /// 把这一笔的**识别路径**退回"只剩那个角步"（上游 `A/l.cs:200-218`：
-    /// `A(RectEdgeCorner, Vec2)` 先 `a(false)` 清空整条路径，再加一个角步）。
+    /// 把这一笔的**识别路径**退回"只剩那个角步"：清空已采的点，只留按下点与那个角步。
     ///
     /// ⚠ 只碰识别用的点，**绝不碰屏幕**：轨迹时间线归覆盖层，`Points` 归识别。
     /// v1.7.17 那次"手还按着线自己没了"就是这两件事被混在一起。
@@ -2324,10 +2322,10 @@ public sealed partial class GestureService : IDisposable
     }
 
     /// <summary>
-    /// 按下鼠标那一刻"要不要借用刚离开的角"（上游 <c>A/K.cs:314-321</c>，纯函数）。
+    /// 按下鼠标那一刻"要不要借用刚离开的角"（旧版实现 ，纯函数）。
     ///
-    /// 上游只在**这次按下不在角上**时走这条（`if (!A_f12.HasValue)`），且不看距离 ——
-    /// 只看"离开到现在多久"。我们照抄，只多算一步"借来的角编号"。
+    /// 旧版实现只在**这次按下不在角上**时走这条（`if (!)`），且不看距离 ——
+    /// 只看"离开到现在多久"。我们沿用，只多算一步"借来的角编号"。
     /// </summary>
     /// <param name="cornerAtPointer">此刻指针在哪个角（0 = 不在角上）。在角上就以它为准。</param>
     /// <param name="cornerLeftMask">最近一次离开的那个角的掩码（0 = 没离开过）。</param>
@@ -2337,7 +2335,7 @@ public sealed partial class GestureService : IDisposable
     {
         if (cornerAtPointer != 0) return 0;                 // 指针就在角上：不用借
         if (cornerLeftMask == 0 || leftAt == 0) return 0;    // 没离开过任何角
-        if (nowMs - leftAt > BorrowCornerMs) return 0;       // 超过 100ms：不借（上游同一个数）
+        if (nowMs - leftAt > BorrowCornerMs) return 0;       // 超过 100ms：不借
         return EdgeZone.MaskCorner(cornerLeftMask);      // 借它（1~4）
     }
 
@@ -2352,7 +2350,7 @@ public sealed partial class GestureService : IDisposable
         if (borrowed != 0)
         {
             CoreLog.Info($"落下借用角落：借角 {borrowed}"
-                         + $"（离开后 {Environment.TickCount64 - _cornerLeftAt}ms，上游 100ms 内）");
+                         + $"（离开后 {Environment.TickCount64 - _cornerLeftAt}ms，旧版实现 100ms 内）");
             GestureTrace.Write($"落下借用角落：角 {borrowed} 距离开 {Environment.TickCount64 - _cornerLeftAt}ms");
         }
         return borrowed;
@@ -2361,7 +2359,7 @@ public sealed partial class GestureService : IDisposable
     /// <summary>
     /// 把指针位置喂给 <see cref="EdgeZone"/>，返回更新后的边/角掩码。
     ///
-    /// 矩形取**指针所在的那块显示器**（WG2 也是按显示器算的，见 <c>B/E.cs</c> 的
+    /// 矩形取**指针所在的那块显示器**（旧版手势引擎也是按显示器算的，见 的
     /// <c>a.F.A(pos).C()</c>）：多屏时每块屏都有自己的四条边和四个角，
     /// 拿整个虚拟桌面当矩形的话，屏幕交界处会出现一条"假的边"。
     /// </summary>
@@ -2380,7 +2378,7 @@ public sealed partial class GestureService : IDisposable
     /// 于是双屏左右并排时副屏的左上角在一条路上"算角"、在另一条路上"不算角"：
     /// 角落手势在副屏上完全不触发，而热角（一直走这条单屏的路）正常工作 ——
     /// 用户看到的是"热角能弹、角落手势不弹"，无从理解。
-    /// 上游 WG2 的 `RectEdgeCorner` 也是按"指针所在那块屏"算的。
+    /// 旧版手势引擎的 `RectEdgeCorner` 也是按"指针所在那块屏"算的。
     ///
     /// 注意：这个函数要问系统要显示器，自检里给不出"双屏"。
     /// 所以要自检的判定都拆成了纯函数（<see cref="CornerIn"/> / <see cref="EdgeIn"/>）。

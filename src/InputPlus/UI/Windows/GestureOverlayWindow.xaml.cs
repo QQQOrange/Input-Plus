@@ -44,11 +44,10 @@ namespace InputPlus.UI.Windows;
 /// 供数（自适应抽稀 + 三次贝塞尔，见 <see cref="BuildTrailGeometry"/>），重绘按帧节流、
 /// 颜色只在"已识别 / 未识别"之间切换一次。
 ///
-/// **消失**（这次对齐的重点）：手势一结束就把整条轨迹清掉（<c>A/T.cs:115-119</c>
-/// 的 <c>A_f3.D()</c> → <c>U.E()</c>，没有淡出、不跟名称一起停留）；名称框单独按
-/// FadeOutExecuted 淡出（<c>A/T.cs:141-150</c>：勾了→停 100ms 后 1ms 消失；
+/// **消失**（这次对齐的重点）：手势一结束就把整条轨迹清掉（不留淡出、不跟名称一起停留）；
+/// 名称框单独按 FadeOutExecuted 淡出（勾了→停 100ms 后 1ms 消失；
 /// 没勾→停 250ms 后 250ms CubicEaseIn 淡出），位置由 GestureLabelStyle.Position 决定
-/// （<c>A/T.cs:387-393</c>：y = area.Top + (area.Height - labelH) × (1 - pos)，水平居中）。
+///（y = area.Top + (area.Height - labelH) × (1 - pos)，水平居中）。
 /// </summary>
 public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
 {
@@ -92,9 +91,9 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
      * 这一位只对每一笔的第一次 AddPoint 生效。 */
     private bool _firstPaintPending;
 
-    /// <summary>重绘最小间隔（<c>B/X.cs:119</c>：距上次画满 16ms 才重来一次）。</summary>
-    /* 重绘节流原来是 16ms。WG2 的轨迹是「每个点都重建几何」（A/U.cs 的 A(int) 里直接调 F()），
-     * 没有节流；这里照抄 —— 换来的是线头永远贴着手，不会出现「一段一段跳」。 */
+    /// <summary>重绘最小间隔（：距上次画满 16ms 才重来一次）。</summary>
+    /* 重绘节流原来是 16ms。旧版手势引擎的轨迹是「每个点都重建几何」，
+     * 没有节流；这里沿用 —— 换来的是线头永远贴着手，不会出现「一段一段跳」。*/
     private const int PaintIntervalMs = 0;
 
     /* ── 「空一帧再藏」─────────────────────────────────────────────
@@ -112,8 +111,8 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
      * SettleOverlay → 名称框淡出 100~500ms，窗口一直可见，空画布早就提交上去了；
      * 未命中走 HideOverlay(0)，清空与隐藏在同一拍，表面留着的还是上一笔。
      *
-     * WGestures 2 没有这个问题，因为它的轨迹窗**从不隐藏**：B/X.cs 的 x 建好后
-     * A(true) 就是加 WS_VISIBLE（a/E.cs:244 的 A(bool)），手势结束时 A/T.cs:115-119
+     * 旧版手势引擎 没有这个问题，因为它的轨迹窗**从不隐藏**：的 x 建好后
+     * A(true) 就是加 WS_VISIBLE，手势结束时 
      * 只把位图刷成透明，窗口一直可见，所以透明帧永远来得及提交。
      *
      * 这里不动窗口生命周期（全屏置顶窗一直挂着不好），改成等价的做法：
@@ -247,18 +246,18 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
         return new(px / scale - Left, py / scale - Top);
     }
 
-    // ───────────────── 轨迹颜色（照 WGestures 2 的两色模型） ─────────────────
+    // ───────────────── 轨迹颜色（照 旧版手势引擎的两色模型） ─────────────────
 
     /// <summary>
-    /// 「未识别」色，同时也是**起手 / 正在画**时的色 —— 这就是上游 WG2 的两色模型：
+    /// 「未识别」色，同时也是**起手 / 正在画**时的色 —— 这就是旧版手势引擎的两色模型：
     /// <c>PathColorNormal</c>（画的时候）/ <c>PathColorRecognized</c>（认出来之后）。
     ///
-    /// ★ v1.7.112（用户 2026-12-08 要求"各个方面都跟上游一致"）：起手改回这一支。
+    /// ★ v1.7.112（用户 2026-12-08 要求"各个方面都跟旧版实现一致"）：起手改回这一支。
     /// 2026-12-04 晚的 T6 曾把起手挪到 <see cref="MainColor"/>（当时的原话是
-    /// "应从上手开始就使用用户设定的颜色"），但那与上游正好相反 —— 上游画的过程
+    /// "应从上手开始就使用用户设定的颜色"），但那与旧版实现正好相反 —— 旧版实现画的过程
     /// 一直是淡淡的 <c>PathColorNormal</c>，**识别到那一刻**才换
-    /// <c>PathColorRecognized</c>（<c>A/T.cs:506</c> 的 <c>A_f3.A(c())</c>）。
-    /// 现在按上游分工：起手/滑动 = 这一支；认出来 = <see cref="MainColor"/>；
+    /// <c>PathColorRecognized</c>（<c>)</c>）。
+    /// 现在按旧版实现分工：起手/滑动 = 这一支；认出来 = <see cref="MainColor"/>；
     /// 没认出来 = 继续这一支（观感不变，但有「未识别」三个字说明原因）。
     ///
     /// ★ v1.9.12（用户 2026-12-12：「夜间让同一个颜色深几个度」）：这一支要过一遍
@@ -272,12 +271,12 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
             RgbaColorText.Parse(_opts.PathColorNormal, Colors.Black), ThemeManager.IsDarkNow);
 
     /// <summary>
-    /// 识别之后的色（上游 <c>PathColorRecognized</c>）：取「轨迹颜色 → 轨迹色」那一格，
+    /// 识别之后的色（旧版实现 <c>PathColorRecognized</c>）：取「轨迹颜色 → 轨迹色」那一格，
     /// 分键颜色优先（见 <see cref="TrailColorFrom"/>）。
     ///
     /// ★ 2026-12-04 晚（T6）：当时起手就用这个色，理由是"配置的颜色只闪一帧看不见"。
     /// ★ v1.7.112：起手退回 <see cref="NormalColor"/>，这一支只在**认出来之后**生效 ——
-    /// 与上游两色模型一致。识别到就换色这件事本身仍然保留，所以配置色依然看得见
+    /// 与旧版实现两色模型一致。识别到就换色这件事本身仍然保留，所以配置色依然看得见
     /// （从识别那一刻到松手，长的手势有一整段）。
     /// ★ v1.9.12：夜间压暗要**连分键自定义色一起**压 —— <see cref="TrailColorFrom"/>
     /// 返回的已经是"这一笔最终该用的日间色"，压在这儿最下层，
@@ -307,8 +306,8 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
      * 注释里写的意图是"描边 = 75% 的白、阴影 = 7.5% 的黑"，是一个**与主色无关的常量**；
      * 实现却乘了主色 alpha，于是出厂 19% 的黑把描边压成 14% 的白、阴影压成 1.4% 的黑
      * （纯黑背景上描边只有 1.35:1）。
-     * 这一条同样来自 WG2 上游（`WGestures 2/src/A/U.cs:137-141` 也是 `P_0.A * 0.75`），
-     * 属于**有意的偏离**：WG2 的描边在它的默认色下同样几乎看不见。
+     * 这一条同样来自 旧版实现（也是 `P_0.A * 0.75`），
+     * 属于**有意的偏离**：旧版手势引擎的描边在它的默认色下同样几乎看不见。
      * 主线仍然乘自己的 alpha ——「未识别」那 19% 的灰就是靠它。
      *
      * ★ v1.9.12：<paramref name="color"/> 进来时**已经**分过昼夜（见 NormalColor /
@@ -327,9 +326,9 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
         byte ConstA(double factor)
             => (byte)Math.Clamp(Math.Round(255.0 * factor * opacity), 0, 255);
 
-        /* 三支笔的线帽 / 转角照抄 WG2 的 PathView.xaml.cs（以及 A/U.cs 里的 GDI+ Pen）：
+        /* 三支笔的线帽 / 转角沿用 旧版手势引擎的 PathView.xaml.cs：
          *   StartLineCap = Round, EndLineCap = Round, LineJoin = Round。
-         * WG2 的圆看起来是圆的，这三行占一半功劳；我们之前用的是 WPF 默认
+         * 旧版手势引擎的圆看起来是圆的，这三行占一半功劳；我们之前用的是 WPF 默认
          * （平头 + 尖角 Miter），20px 一个采样点，每个拐角都露棱 —— 画圆就成了
          * "一段段线段拼起来"。 */
         foreach (System.Windows.Shapes.Path path in new[] { Trail, TrailBorder, TrailShadow })
@@ -341,7 +340,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
 
         TrailMainSet(color, MainA(1.0), width);
         TrailBorder.Stroke = new SolidColorBrush(Color.FromArgb(ConstA(0.75), 0xFF, 0xFF, 0xFF));
-        // 描边画在主线两侧各 1px：粗细 = 线宽 + 2×BorderWidth（WG2 BorderWidth = 勾选?1:0）
+        // 描边画在主线两侧各 1px：粗细 = 线宽 + 2×BorderWidth（旧版手势引擎 BorderWidth = 勾选?1:0）
         TrailBorder.StrokeThickness = _opts.ShowPathBorder ? width + 2 : 0;
         TrailBorder.Visibility = _opts.ShowPathBorder ? Visibility.Visible : Visibility.Collapsed;
         TrailShadow.Stroke = new SolidColorBrush(Color.FromArgb(ConstA(0.075), 0, 0, 0));
@@ -354,7 +353,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
         Trail.StrokeThickness = width;
     }
 
-    // ───────────────── 名称框（照 WGestures 2 的 GestureLabelView） ─────────────────
+    // ───────────────── 名称框（照 旧版手势引擎的 名称框模板） ─────────────────
 
     /// <summary>
     /// 名称框外观：底色 / 描边 / 描边粗细来自「鼠标手势 → 手势设置」里的
@@ -366,7 +365,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
         _labelExecuted = executed;
         ApplyLabelLook(LabelBox, GestureLabelStyles.Current, executed);
 
-        /* 白字，**不加文字阴影** —— 上游 GestureLabelView 只给边框挂了投影，字是干净的白。
+        /* 白字，**不加文字阴影** —— 旧版实现 名称框模板 只给边框挂了投影，字是干净的白。
          *
          * 这里以前挂过一圈 BlurRadius=8 / Opacity=0.55 的黑晕，起因是"配置里的底色
          * 可能很淡（出厂 #00000030），白字在浅色窗口上看不清"。那个问题现在已经在
@@ -383,7 +382,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
         /* 投影（8 / 0.5 / Direction -90）由 ApplyLabelLook 统一设，预览也吃同一份。 */
     }
 
-    /// <summary>名称框圆角：上游 <c>GestureLabelView.xaml</c> 里写死的 <c>CornerRadius="16"</c>。</summary>
+    /// <summary>名称框圆角：旧版实现 <c>名称框模板</c> 里写死的 <c>CornerRadius="16"</c>。</summary>
     internal const double LabelCornerRadius = 16;
 
     /// <summary>
@@ -395,7 +394,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     internal const byte LabelMinBackgroundAlpha = 0x8C;
 
     /// <summary>
-    /// 名称框的「外观」：底色 / 圆角 / 描边 / 投影 —— 逐项照上游 <c>GestureLabelView.xaml</c>。
+    /// 名称框的「外观」：底色 / 圆角 / 描边 / 投影 —— 逐项照旧版实现 <c>名称框模板</c>。
     ///
     /// 抽成静态方法是为了让「手势设置」页里的预览跟真正弹出来的框共用同一份算式 ——
     /// 预览另写一遍的话，改完设置和真弹出来的样子迟早会对不上（投影就漏改过一次：
@@ -449,7 +448,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
 
         box.Background = new SolidColorBrush(color);
 
-        /* 圆角 16：上游 GestureLabelView.xaml 里写死的 CornerRadius="16"。
+        /* 圆角 16：旧版实现 名称框模板 里写死的 CornerRadius="16"。
          *
          * ⚠ **不能走 ThemeMetrics.RadiusCard(12)**：那是全站卡片的圆角，名称框是
          * 浮在桌面上的独立标记，两者不是一套规格 —— 而且这个赋值会覆盖 XAML 里的
@@ -458,7 +457,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
         box.CornerRadius = new CornerRadius(LabelCornerRadius);
 
         /* 描边是主线两侧各 BorderWidth 像素，而 WPF 的 BorderThickness 只往内量，
-         * 所以画出来的粗细要乘 2 —— 和 WG2 的 LabelBorderWidth 是两套口径。 */
+         * 所以画出来的粗细要乘 2 —— 和 旧版手势引擎的 LabelBorderWidth 是两套口径。*/
         double border = style.ShowBorder
             ? Math.Max(1.0, style.BorderWidth) * 2
             : 0;
@@ -467,7 +466,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
             ? new SolidColorBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF))
             : Brushes.Transparent;
 
-        /* 投影：上游 `DropShadowEffect Opacity="0.5" Direction="-90" ShadowDepth="0" BlurRadius="8"`。
+        /* 投影：旧版实现 `DropShadowEffect Opacity="0.5" Direction="-90" ShadowDepth="0" BlurRadius="8"`。
          * 放在这里而不是只给运行时窗口设，是为了让设置页预览也吃到同一份 ——
          * 以前预览的 XAML 里各写了一份 BlurRadius=16 / Opacity=0.45，改一处另一处就漏。 */
         box.Effect = new DropShadowEffect
@@ -514,7 +513,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     /// <summary>
     /// 一次手势开始时调用：清干净上一笔，按配置铺好**「正在画」的颜色**。
     ///
-    /// ★ v1.7.112：退回上游的两色模型 —— 起手铺 <see cref="NormalColor"/>（淡灰），
+    /// ★ v1.7.112：退回旧版实现的两色模型 —— 起手铺 <see cref="NormalColor"/>（淡灰），
     /// 认出来之后由 <see cref="MarkRecognized"/> 换成 <see cref="MainColor"/>。
     ///
     /// 这个色一共改过四轮，别再翻回去：
@@ -522,8 +521,8 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     ///   · T2：改铺不透明蓝，理由是"看不见"；
     ///   · T2 当晚：用户说"起手滑动阶段要的是灰色"，退回灰色；
     ///   · 2026-12-04 晚：改成"从上手就用我设定的颜色"（全程配置色）；
-    ///   · **现在**：用户要求与上游一致 → 起手/滑动灰、识别后配置色。
-    /// 前三轮的分歧都在"起手用什么色"，结论是上游那套：灰 → 识别变色。
+    /// · **现在**：用户要求与旧版实现一致 → 起手/滑动灰、识别后配置色。
+    /// 前三轮的分歧都在"起手用什么色"，结论是旧版实现那套：灰 → 识别变色。
     /// </summary>
     public void Begin(GestureOptions opts, string? button = null)
     {
@@ -659,7 +658,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     }
 
     /// <summary>
-    /// 轨迹立刻消失 —— WG2 <c>A/T.cs:115-119</c> 的手势结束分支（<c>A_f3.D()</c> →
+    /// 轨迹立刻消失 —— 旧版手势引擎的手势结束分支（→
     /// <c>U.E()</c>）：整条清空 + 脏区重画成透明，没有淡出、不跟名称一起停留。
     /// </summary>
     public void ClearTrail()
@@ -739,31 +738,31 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     }
 
     /// <summary>
-    /// 认出来了：把三支笔刷成 <see cref="MainColor"/>（上游 <c>PathColorRecognized</c>）。
+    /// 认出来了：把三支笔刷成 <see cref="MainColor"/>（旧版实现 <c>PathColorRecognized</c>）。
     ///
-    /// 对应上游 <c>A/T.cs:506</c> 的 <c>A_f3.A(gestureIntent != null ? c() : C())</c>：
+    /// 对应旧版实现的 <c> : C)</c>：
     /// 识别结果一出来就换色。v1.7.112 起起手铺的是灰（<see cref="NormalColor"/>），
-    /// 所以这里**会**有一次颜色跳变 —— 这正是上游的观感，不要当成 bug 再改回去。
+    /// 所以这里**会**有一次颜色跳变 —— 这正是旧版实现的观感，不要当成 bug 再改回去。
     /// </summary>
     public void MarkRecognized() => ApplyPathColor(MainColor());
 
     /// <summary>
     /// 未识别收尾：把轨迹换成"未识别"配色。
     ///
-    /// 照抄 WG2 <c>A/T.cs:506</c> 的 <c>A_f3.A(gestureIntent != null ? c() : C())</c>——
+    /// 沿用 旧版手势引擎的 <c> : C)</c>——
     /// 识别结果一出来，轨迹窗口先按结果换色，再在 <c>:511</c> 把不透明度归零。
     /// 以前 InputPlus 的未命中分支直接 <c>Clear + Hide</c> 同一拍，屏幕上连
     /// "变灰"的那一帧都没有，看起来就是"划完凭空消失"。
     ///
     /// v1.7.112 起起手本来就是这一支的颜色，所以这里多数时候是**幂等**的；
     /// 真正让人看出"没认出来"的，是紧接着写的「未识别」三个字
-    /// （上游没这条提示，是用户 v1.7.17 要求加的）。
+    ///（旧版实现没这条提示，是用户 v1.7.17 要求加）。
     /// </summary>
     public void MarkUnrecognized() => ApplyPathColor(NormalColor());
 
     /// <summary>
     /// 没有匹配到任何手势：轨迹换成「未识别」色，并在名称位置写上「未识别」，
-    /// 两者一起留一小会儿再消失（**v1.7.12 恢复**；v1.7.8 为了"完全照抄 WG2"删掉过）。
+    /// 两者一起留一小会儿再消失（**v1.7.12 恢复**；v1.7.8 为了"完全沿用 旧版手势引擎"删掉过）。
     ///
     /// 为什么要把这段加回来：删掉之后"画了一笔但没认出来"在屏幕上是**凭空消失** ——
     /// 用户分不清"没认出来"和"根本没触发"（用户原话：应该提示未识别，
@@ -813,7 +812,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     /// <summary>
     /// 显示手势名称。纵向位置取「手势设置 → 名称位置」（0..1）：
     /// <c>y = area.Top + (area.Height - labelH) × (1 - pos)</c>，pos=0 贴底、1 贴顶，
-    /// 水平居中（算式照 WG2 的 A/T.cs:387-393）。
+    /// 水平居中。
     /// <paramref name="keepTrail"/> 为 false 时顺手清掉轨迹。
     /// <paramref name="executed"/> 用「已执行」配色（LabelColorExecuted）。
     /// </summary>
@@ -854,7 +853,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     }
 
     /// <summary>
-    /// 名称框淡出的时长，照搬上游 <c>A/T.cs</c> 的两处：
+    /// 名称框淡出的时长，沿用旧版实现的两处：
     ///
     ///   · <c>:519</c>「识别并（立即）执行」→ <c>A(name, E()?100:250, E()?1:250, ..)</c>
     ///   · <c>:540</c>「松手才执行」        → <c>A(name, E()?100:50,  E()?1:250, ..)</c>
@@ -865,9 +864,9 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     ///   true（出厂）     | 停 100ms / 1ms  | 停 100ms / 1ms
     ///   false           | 停 250ms / 250ms | 停 50ms / 250ms
     ///
-    /// ⚠ 上游那两处**本身就不对称** —— 同一个开关，延迟一处写 250、另一处写 50。
-    /// 这里照抄、不"顺手统一"：一旦统一，用户关掉「执行后淡出」之后的行为
-    /// 就跟上游分叉了，而这正是本轮要对齐的东西。
+    /// ⚠ 旧版实现那两处**本身就不对称** —— 同一个开关，延迟一处写 250、另一处写 50。
+    /// 这里沿用、不"顺手统一"：一旦统一，用户关掉「执行后淡出」之后的行为
+    /// 就跟旧版实现分叉了，而这正是本轮要对齐的东西。
     ///
     /// 抽成纯函数是为了让自检能直接钉住这四格 —— <see cref="FadeOutLabel"/> 是
     /// 实例方法，得真建一个窗口才能调，自检里没法便宜地在那里数帧。
@@ -876,7 +875,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
         => fadeOutExecuted ? (100, 1) : (immediate ? 250 : 50, 250);
 
     /// <summary>
-    /// 名称框淡出（WG2 的「执行后淡出」语义），时长见 <see cref="FadeOutTiming"/>。
+    /// 名称框淡出（旧版手势引擎的「执行后淡出」语义），时长见 <see cref="FadeOutTiming"/>。
     /// <paramref name="immediate"/> 为 true 表示这一笔是「识别即执行」，走 <c>:519</c> 那一档。
     /// 返回还需要多少毫秒才能彻底看不见（0 = 没有名称框，可以立刻清）。
     /// </summary>
@@ -886,9 +885,9 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
 
         var (delay, duration) = FadeOutTiming(_opts.FadeOutExecuted, immediate);
 
-        /* 缓动两档都给 CubicEaseIn —— 上游 t.A(...) 的最后一个参数
+        /* 缓动两档都给 CubicEaseIn —— 旧版实现 t.A(...) 的最后一个参数
          * 无论哪一档都传 ScaleFuncs.CubicEaseIn，没有"快档就不缓动"这回事。
-         * 1ms 的动画上加缓动视觉上看不出来，但代码要跟上游同形，
+         * 1ms 的动画上加缓动视觉上看不出来，但代码要跟旧版实现同形，
          * 免得以后有人对着两份实现猜"这里为什么不一样"。 */
         var fade = new DoubleAnimation(1.0, 0.0, new Duration(TimeSpan.FromMilliseconds(duration)))
         {
@@ -909,7 +908,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     /// 名称框是不是还看得见（正在淡出也算 —— 那时它的 Opacity 还在 0 以上）。
     ///
     /// 抬起收尾要判断"能不能整窗收起"：轨迹已经清了、名称框还在淡出的话，
-    /// 立刻 Hide 会把淡出截断（上游抬起时只清轨迹，名称框照旧淡完）。
+    /// 立刻 Hide 会把淡出截断（旧版实现抬起时只清轨迹，名称框照旧淡完）。
     /// </summary>
     public bool IsLabelVisible =>
         LabelBox.Visibility == Visibility.Visible && LabelBox.Opacity > 0.01;

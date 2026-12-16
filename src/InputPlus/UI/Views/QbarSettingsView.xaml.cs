@@ -865,7 +865,7 @@ public partial class QbarSettingsView : UserControl
        固定项的顺序就是**附加菜单里的顺序**（MiddleMenuPolicy 按列表顺序取固定项），
        所以在这里拖一下，中键菜单跟着变，不用再单独排一次。
 
-       起手式照抄「鼠标手势」页（GesturesView）：按住 400ms，或者按住后纵向挪过 8px，
+       起手式沿用「鼠标手势」页（GesturesView）：按住 400ms，或者按住后纵向挪过 8px，
        就认定"要拖"而不是"要看"；松手落位。区别是这里落位后还会回弹一下。 */
 
     private const int DragHoldMs = 400;
@@ -3000,7 +3000,7 @@ public partial class QbarSettingsView : UserControl
         _host.Notify(removed > 0 ? Loc.F("已恢复 {0} 个内置过滤器", removed) : Loc.T("内置过滤器本来就是出厂值"));
     }
 
-    /* 优先级规则：内置规则包照抄 Listary 的默认表（高/正常/低/排除），可以逐条停用，
+    /* 优先级规则：内置规则包按高/正常/低/排除四档给出厂表，可以逐条停用，
        但出厂表本身不改 —— 改了它等于改默认搜索行为，跟「回归保护」冲突。
        停用只记 key，不动 QbarSearchOptions 里的语义。 */
 

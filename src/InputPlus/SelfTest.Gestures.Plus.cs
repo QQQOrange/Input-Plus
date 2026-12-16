@@ -569,7 +569,7 @@ public static partial class SelfTest
             Check($"模板「{tpl.Id}」要参数就得有参数提示",
                 !tpl.NeedsArg || tpl.ArgHint.Length > 0, tpl.ArgHint);
 
-            /* 编译一遍（不执行）：模板是给用户"照抄就能用"的，
+            /* 编译一遍（不执行）：模板是给用户"沿用就能用"的，
              * 一条语法错就等于动作目录里摆了个点了就报错的动作。 */
             string? syntax = null;
             try

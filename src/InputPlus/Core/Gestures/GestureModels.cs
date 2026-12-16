@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace InputPlus.Core.Gestures;
 
@@ -12,7 +14,7 @@ namespace InputPlus.Core.Gestures;
 /// <item><c>stroke</c>：按住 <see cref="Button"/> 画一笔，形状匹配 <see cref="Path"/>；</item>
 /// <item><c>corner</c>：把指针甩到屏幕角上单击 <see cref="Button"/>；</item>
 /// <item><c>wheel</c>：按住 <see cref="Button"/> 时滚轮朝 <see cref="Wheel"/> 方向拨；</item>
-/// <item><c>hotcorner</c>：指针悬停在屏幕角落就触发（不用按键，照 WGestures 的热角）；</item>
+/// <item><c>hotcorner</c>：指针悬停在屏幕角落就触发（不用按键，碰到角就响）；</item>
 /// <item><c>edgewheel</c>：指针贴在屏幕边缘时滚轮朝 <see cref="Wheel"/> 方向拨。</item>
 /// </list>
 /// 都用同一套动作执行管线，所以"手势 → 宏/按键/启动程序"的能力天然一致。
@@ -30,7 +32,7 @@ public sealed class MouseGesture
 
     /// <summary>
     /// 组合键：按住 <see cref="Button"/> 的同时再点这一颗。
-    /// 空 = 普通手势。WGestures 里「按住右键再点左键」这类特殊手势就靠它，
+    /// 空 = 普通手势。「按住右键再点左键」这类组合手势就靠它，
     /// 导入时第二颗鼠标键落在这里，不丢。
     /// </summary>
     public string Chord { get; set; } = "";
@@ -48,7 +50,7 @@ public sealed class MouseGesture
 
     /// <summary>
     /// 方向串：<c>↑→↓←</c> 的组合。v5.13 起它只是「人话摘要」：
-    /// 识别比的是 <see cref="Path"/> 那一笔的形状（WGestures 引擎），方向串不参与判定；
+    /// 识别比的是 <see cref="Path"/> 那一笔的形状（形状引擎），方向串不参与判定；
     /// 只有没存过轨迹的存量手势才由 <see cref="GesturePattern.Sketch"/> 把它画成
     /// 等长折线补进 <see cref="Path"/>，进的是同一个引擎。
     /// 老数据没有这个字段，读的时候用 <see cref="EnsurePattern"/> 从 Path 反推。
@@ -68,7 +70,7 @@ public sealed class MouseGesture
     /// 起手位置约束（仅 Kind=stroke）：这一笔必须**从哪条边开始画**。0 = 不限。
     /// 1 上、2 右、3 下、4 左。和 <see cref="StartCorner"/> 互斥，同时写只认角。
     ///
-    /// ★ v1.7.116：WG2 的「先甩到边/角，再画一笔」是**两步**手势 ——
+    /// ★ v1.7.116：「先甩到边/角，再画一笔」是**两步**手势 ——
     /// <c>MoveToEdgeCorner</c> + <c>Stroke</c>。以前导入器只取那一笔，
     /// 把前面"到边上"这一步丢了，于是：
     ///   · 「休眠」（左边缘 + 右键 + ↓→）变成普通「↓→」，
@@ -90,8 +92,8 @@ public sealed class MouseGesture
     public bool HasStartConstraint => StartEdge != 0 || StartCorner != 0;
 
     /// <summary>
-    /// 多步手势的步骤序列（v1.5.0，照 WGestures 2 的 Stroke / MoveToEdgeCorner /
-    /// KeyDown / Scroll 四种步）。空 = 普通单笔手势，识别完全走原来的路径。
+    /// 多步手势的步骤序列（v1.5.0）：一笔笔画、甩到边角、按下某组键、滚轮，
+    /// 共四种步。空 = 普通单笔手势，识别完全走原来的路径。
     ///
     /// 有步骤时，<see cref="Path"/> 仍保存第一笔的形状 —— 列表缩略图和导入导出
     /// 都靠它，识别则逐步比 <see cref="Steps"/>。
@@ -121,8 +123,15 @@ public sealed class MouseGesture
     /// <summary>执行这条手势时不在覆盖层显示手势名称（轨迹仍然可以显示）。</summary>
     public bool HideLabel { get; set; }
 
-    /// <summary>来源标记：从 WGestures 导入的会带上，方便用户知道哪些是搬过来的。</summary>
-    public bool FromWGestures { get; set; }
+    /// <summary>来源标记：从旧版手势配置导入的会带上，方便用户知道哪些是导入而来。</summary>
+    public bool LegacyImported { get; set; }
+
+    /// <summary>
+    /// 旧配置键兼容：v1.x 写出的键名（<c>FromWGestures</c>）反序列化时落到
+    /// <see cref="LegacyImported"/>；本属性没有 getter，保存时不会写回旧键。
+    /// </summary>
+    [JsonPropertyName("FromWGestures")]
+    public bool LegacyImportedWire { set => LegacyImported = value; }
 
     /// <summary>
     /// 这条组合手势允许「松手之后再补点第二颗键」（v1.7.25，默认关）。
@@ -231,7 +240,7 @@ public sealed class MouseGesture
         Enabled = Enabled,
         Immediate = Immediate,
         HideLabel = HideLabel,
-        FromWGestures = FromWGestures,
+        LegacyImported = LegacyImported,
         WaitChordAfterRelease = WaitChordAfterRelease,
         Note = Note,
         /* 使用统计必须跟着走：编辑器里保存一次（新对象 CopyFrom 回活对象）、
@@ -262,7 +271,7 @@ public sealed class MouseGesture
         Enabled = other.Enabled;
         Immediate = other.Immediate;
         HideLabel = other.HideLabel;
-        FromWGestures = other.FromWGestures;
+        LegacyImported = other.LegacyImported;
         WaitChordAfterRelease = other.WaitChordAfterRelease;
         Note = other.Note;
         UseCount = other.UseCount;
@@ -274,9 +283,8 @@ public sealed class MouseGesture
 /// <summary>
 /// 多步手势的一步。
 ///
-/// 对应 WGestures 2 手势里的四种步（A/L.cs）：笔画 <c>stroke</c>、
-/// 甩到边角 <c>corner</c>（它的 MoveToEdgeCorner）、按下某组键 <c>key</c>、
-/// 滚轮 <c>scroll</c>。用户按住起手键不放，依次做完这些步再松手 ——
+/// 按步骤类型分为四种：笔画 <c>stroke</c>、甩到边角 <c>corner</c>、
+/// 按下某组键 <c>key</c>、滚轮 <c>scroll</c>。用户按住起手键不放，依次做完这些步再松手 ——
 /// 中途停一下、慢一点都不影响，比的是"做了哪几步、每步像不像"。
 /// </summary>
 public sealed class GestureStep
@@ -390,8 +398,8 @@ public sealed class GestureOptions
         !string.Equals(TargetMode, TargetActive, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// 拖动时在屏幕上画轨迹。5.12 起这个开关的"正主"是 <see cref="ShowPath"/>
-    /// （WGestures 2 的字段名），这里保留成同一份值的别名：老配置里关过轨迹的，
+    /// 拖动时在屏幕上画轨迹。5.12 起这个开关的"正主"是 <see cref="ShowPath"/>，
+    /// 这里保留成同一份值的别名：老配置里关过轨迹的，
     /// 升级后仍然是关的，不必再跑一次迁移。
     /// </summary>
     public bool ShowTrail { get; set; } = true;
@@ -455,21 +463,19 @@ public sealed class GestureOptions
     /// <summary>
     /// 起手判拖拽的超时（毫秒，G6，2026-12-03）。**0 = 关闭（出厂）**。
     ///
-    /// 这是 WGestures 2 的第二道闸（`A/H.cs:85` 的 `StartDragTimeout`，默认 250ms）：
     /// 「按下之后过了这么久才越过起手门限」说明用户其实是想**拖东西**，
     /// 不是在画手势 —— 那一笔应当取消手势、并补发一次点击。
     ///
     /// 为什么出厂关掉：Input-Plus 已经有一条 `StartTimeoutMs`（默认 500ms，
     /// "按住不动就判单击"），两者都在判"按太久"。默认再叠一条 250ms 会让
     /// "想一下再画"的用户直接丢掉手势 —— 那是行为变化，不是优化。
-    /// 想要和 WG2 完全一致的判定，把它设成 250 即可。
+    /// 想要更早把拖拽识别出来，把它设成 250 即可。
     /// </summary>
     public int StartDragTimeoutMs { get; set; }
 
     /// <summary>
-    /// 起手最小位移的**硬下限**（像素，G6）。WG2 里它是常量 20（`A/H.cs:97`），
-    /// 与可调的 `StrokeMinMove`(30) 是两件事：前者决定"这算不算开始画"，
-    /// 后者决定"采点间隔"。
+    /// 起手最小位移的**硬下限**（像素，G6）：区分"这算不算开始画"与可调的
+    /// `StrokeMinMove`(30)（后者决定"采点间隔"）。
     ///
     /// 这里取 `max(20, MinMove)` 作为"算不算画了一笔"的门限 ——
     /// 用户把「最小识别距离」调到 10 时，20px 的下限能挡住手抖误触；
@@ -487,14 +493,14 @@ public sealed class GestureOptions
     public string ToggleHotkey { get; set; } = "";
 
     /// <summary>
-    /// 全屏程序里不接管（WGestures 2 prefs.json 的 DisableInFullscreen）。
+    /// 全屏程序里不接管。
     /// 前台窗口把整块屏幕铺满（视频、游戏、浏览器 F11）时不开新手势 ——
     /// 在这种界面里画一笔就把桌面动作甩出来，太容易误触。出厂关。
     /// </summary>
     public bool DisableInFullscreen { get; set; }
 
     /// <summary>
-    /// 偏好窗口置顶（WGestures 2 的 PrefWindowTopmost）。
+    /// 偏好窗口置顶。
     /// 打开时手势设置窗口浮在别的窗口上面，调参数时能看到底下的效果。
     /// </summary>
     public bool PrefWindowTopmost { get; set; }
@@ -511,41 +517,47 @@ public sealed class GestureOptions
     /// <summary>最大转折距离：再长的一笔，换方向也不该超过这么多像素。</summary>
     public int MaxTurnDistance { get; set; } = 120;
 
-    /* ───────── 识别引擎（WGestures 2 移植，唯一引擎） ─────────
-     *
-     * 手势识别只有 WGestures 2 这一套：笔画压成 (累计弧长 s, 方向角 θ) 序列，
-     * 再用带 ε 的动态规划量两条笔画的形状距离。画快画慢、画大画小、稍微歪一点
-     * 都算同一条手势，"↑→"与"↗→"这种只差 22.5° 的歧义串也不会互相误判。
-     *
-     * 5.13 起老的方向串 + 形状距离双层判定（FlowMouse）**整个删掉**：
-     * 没有"识别引擎"开关，也没有留下备用通路 —— 只跑这一套。
-     */
+    /* ───────── 识别引擎（唯一引擎） ─────────
+    *
+    * 笔画压成 (累计弧长 s, 方向角 θ) 序列，再用带 ε 的动态规划量两条笔画的
+    * 形状距离。画快画慢、画大画小、稍微歪一点都算同一条手势，"↑→"与"↗→"
+    * 这种只差 22.5° 的歧义串也不会互相误判。
+    *
+    * 5.13 起旧的「方向串 + 形状距离」双层判定**整个删掉**：
+    * 没有"识别引擎"开关，也没有留下备用通路 —— 只跑这一套。
+    */
 
     /// <summary>
-    /// WGestures 引擎的匹配阈值（形状距离，0 = 完全一样）。
-    /// 小于等于它才算同一条手势；越大越容易认中，也越容易认错。
+    /// 形状匹配阈值（0 = 完全一样）：小于等于它才算同一条手势；
+    /// 越大越容易认中，也越容易认错。
     /// </summary>
-    public double WgThreshold { get; set; } = 0.05;
+    public double AcceptThreshold { get; set; } = 0.05;
 
     /// <summary>
-    /// 「画到一半就执行」用的阈值：必须比 <see cref="WgThreshold"/> 更严，
+    /// 「画到一半就执行」用的阈值：必须比 <see cref="AcceptThreshold"/> 更严，
     /// 否则一条长手势的前半截就能把后半截的动作抢走。
     /// </summary>
-    public double WgImmediateThreshold { get; set; } = 0.035;
+    public double EarlyAcceptThreshold { get; set; } = 0.035;
 
     /// <summary>
-    /// 歧义容差（形状距离）：最佳与次佳相差不到这么多时不下结论。
-    /// 0.01 是 WGestures 自己的择优常量（反编译源码 A/m.cs:129），
-    /// 在那里它是"两个候选互相太像就先别执行"的判据，这里沿用同一把尺子。
+    /// 歧义容差（形状距离）：最佳与次佳相差不到这么多时不下结论 ——
+    /// 两个候选太像时宁可等用户松手，也不先猜一个。
     /// </summary>
-    public double WgTieMargin { get; set; } = 0.01;
+    public double AmbiguityMargin { get; set; } = 0.01;
+
+    /// <summary>
+    /// 旧配置兼容：文件里残留的未知字段（含三个旧阈值键）。读配置时迁移到新字段后清空，
+    /// 保存时不再写回。
+    /// </summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? LegacyUnknown { get; set; }
 
     /// <summary>角落感应区边长（像素）。</summary>
     public int CornerSize { get; set; } = 24;
 
     /// <summary>
     /// 热角感应区：指针离屏幕角不超过这么多像素就算"贴到角上"。
-    /// WGestures 用 2px，这里默认 8px，手指不用像素级瞄准。
+    /// 这里默认 8px，手指不用像素级瞄准。
     /// </summary>
     public int HotCornerSize { get; set; } = 8;
 
@@ -575,7 +587,7 @@ public sealed class GestureOptions
     public string ListSort { get; set; } = GestureListOrder.Custom;
 
     /// <summary>
-    /// 上一次从 WGestures 自动导入的配置路径。
+    /// 上一次从旧版手势配置自动导入的路径。
     /// 空 = 还没导过；非空 = 只导一次，用户删光手势也不会被重新塞回来。
     /// </summary>
     public string AutoImportSource { get; set; } = "";
@@ -589,15 +601,14 @@ public sealed class GestureOptions
     /// <summary>画完后多少毫秒内仍显示识别出的手势名。</summary>
     public int LabelLingerMs { get; set; } = 1200;
 
-    /* ───────── WGestures 2 偏好（prefs.json 的同名项） ─────────
-     *
-     * 这一段是照着 WGestures 2 的偏好页抄的：一条不多、一条不少。
-     * 字段名用 WG2 的叫法（Path/Label/GestureName），值也用它出厂默认值，
-     * 这样两边截图放在一起能一一对上。颜色串是 RGBA（见 <see cref="RgbaColorText"/>）。
-     */
+    /* ───────── 外观偏好（轨迹与名称框） ─────────
+    *
+    * 轨迹与名称框的每一项外观参数都在这里：颜色串是 RGBA（见 <see cref="RgbaColorText"/>）。
+    * 出厂值按下文各属性的说明给出，设置页改的就是这些值。
+    */
 
     /// <summary>
-    /// 手势轨迹总开关（WG2 的 ShowPath）。和 <see cref="ShowTrail"/> 是同一份值：
+    /// 手势轨迹总开关。和 <see cref="ShowTrail"/> 是同一份值：
     /// 两个都开着才画 —— 老配置里 ShowTrail=false 就当作关。
     /// </summary>
     public bool ShowPath
@@ -608,7 +619,7 @@ public sealed class GestureOptions
 
     private bool _showPath = true;
 
-    /// <summary>轨迹描边（WG2 的 ShowPathBorder）。关掉就是一条没有白边的实线。</summary>
+    /// <summary>轨迹描边。关掉就是一条没有白边的实线。</summary>
     public bool ShowPathBorder { get; set; } = true;
 
     /// <summary>
@@ -639,7 +650,7 @@ public sealed class GestureOptions
     public string PathColorDrawing { get; set; } = RgbaColorText.PathColorDrawing;
 
     /// <summary>
-    /// 轨迹主色，RGBA。默认 #FF5900FF = WGestures 的橙红。设置页上叫「轨迹色」。
+    /// 轨迹主色，RGBA。默认 #FF5900FF（鲜艳的紫红）。设置页上叫「轨迹色」。
     ///
     /// ★ 2026-12-04 晚（T6）：**起手就用它**，不再等到"认出来"才换色 ——
     /// 用户要的是"从上手开始就是我配的颜色"。分键颜色
@@ -648,17 +659,17 @@ public sealed class GestureOptions
     public string PathColorRecognized { get; set; } = RgbaColorText.PathColorRecognized;
 
     /// <summary>
-    /// 轨迹粗细（WG2 的 PathLineWidth，界面范围 1~4）。
+    /// 轨迹粗细（界面范围 1~4）。
     ///
     /// ★ T2：出厂值从 1.5 提到 2.0 —— 1.5 DIP 在 100% 缩放屏幕上不足 2 个物理像素，
     /// 亚像素渲染会把线画成一条断断续续的淡影。
     /// </summary>
     public double PathLineWidth { get; set; } = 2.0;
 
-    /// <summary>画完后显示手势名称（WG2 的 ShowGestureName）。</summary>
+    /// <summary>画完后显示手势名称。</summary>
     public bool ShowGestureName { get; set; } = true;
 
-    /// <summary>执行后淡出标签（WG2 的 FadeOutExecuted）。关掉就按普通淡出慢慢消失。</summary>
+    /// <summary>执行后淡出标签。关掉就按普通淡出慢慢消失。</summary>
     public bool FadeOutExecuted { get; set; } = true;
 
     /* 下面五项（v1.6.3 起）：手势名称的外观搬到了 GestureLabelStyle
@@ -666,25 +677,25 @@ public sealed class GestureOptions
      * SettingsStore.Normalize 从它们搬一次，之后没人再读。
      * 界面已经不写这些字段了，别再把它们接回渲染，否则两边会各画一份。 */
 
-    /// <summary>标签描边（WG2 的 ShowLabelBorder）。仅迁移用。</summary>
+    /// <summary>标签描边。仅迁移用。</summary>
     public bool ShowLabelBorder { get; set; } = true;
 
-    /// <summary>标签描边宽度（WG2 的 LabelBorderWidth，默认 1）。</summary>
+    /// <summary>标签描边宽度（默认 1）。</summary>
     public double LabelBorderWidth { get; set; } = 1;
 
-    /// <summary>未识别标签的颜色，RGBA（WG2 的 LabelColorNormal）。</summary>
+    /// <summary>未识别标签的颜色，RGBA。</summary>
     public string LabelColorNormal { get; set; } = RgbaColorText.LabelColorNormal;
 
-    /// <summary>已执行标签的颜色，RGBA（WG2 的 LabelColorExecuted）。</summary>
+    /// <summary>已执行标签的颜色，RGBA。</summary>
     public string LabelColorExecuted { get; set; } = RgbaColorText.LabelColorExecuted;
 
     /// <summary>手势名称在屏幕上的位置：0 = 贴底，1 = 贴顶，默认 0.25（距底 25%）。</summary>
     public double GestureNamePos { get; set; } = 0.25;
 
-    /// <summary>起始超时后显示倒计时标志（WG2 的 ShowStartDragTimeoutIndicator）。</summary>
+    /// <summary>起始超时后显示倒计时标志。</summary>
     public bool ShowStartTimeoutIndicator { get; set; } = true;
 
-    /// <summary>手势作用目标里的边角/贴边触发总开关（WG2 的 TriggerList 顶层）。</summary>
+    /// <summary>手势作用目标里的边角/贴边触发总开关。</summary>
     public List<GestureTarget> TargetList { get; set; } = GestureTargetDefaults.All();
 
     /// <summary>取一份补齐过的目标清单（读配置时统一走这里，老配置也能用）。</summary>

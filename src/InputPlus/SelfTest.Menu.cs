@@ -11,7 +11,7 @@ namespace InputPlus;
 /// <summary>
 /// 自检：手势菜单的两块（v1.9.38）。
 ///
-/// ① 从 WGestures 2 导入 <c>MenuCommand</c> —— 以前 `TranslateCommand` 里没有 `Menu`
+/// ① 从 旧版手势引擎 导入 <c>菜单动作</c> —— 以前 `TranslateCommand` 里没有 `Menu`
 ///    分支，落到 `default` 返回空动作，那条手势被静默丢掉（列表里看不见、也没人解释）。
 /// ② 菜单的「列数」`Columns`（1..8）与网格排布 —— 参考实现里是 `<UniformGrid>`。
 ///
@@ -22,9 +22,9 @@ namespace InputPlus;
 public static partial class SelfTest
 {
     /// <summary>
-    /// ① WG2 的 `MenuCommand`：菜单要**真的建进配置**，手势的动作要指回它。
+    /// ① 旧版手势引擎的 `菜单动作`：菜单要**真的建进配置**，手势的动作要指回它。
     ///
-    /// 夹具照 WG2 默认配置里的真实形态写（`full/Resources/gestures.json` 的
+    /// 夹具照 旧版手势引擎 默认配置里的真实形态写（`full/Resources/gestures.json` 的
     /// `General.Intents[3]`：`Columns: 2` + 几个脚本按钮），另外补了三样这一版必须
     /// 咬住的边角：嵌套的 `Menu`、翻不出来的 `Script`、以及 `Columns` 越界/缺省。
     /// </summary>
@@ -127,7 +127,7 @@ public static partial class SelfTest
             CheckEqual("WG 菜单导入：列数照源里的 2 带过来", menu?.Columns ?? -1, 2);
 
             CheckEqual("WG 菜单导入：菜单来源写在小字里（可见反馈）",
-                menu?.Hint ?? "", "从 WGestures 2 导入");
+                menu?.Hint ?? "", "从旧版手势配置导入");
 
             /* 嵌套：明确"没有导入"，而且要真的没有多出第二份菜单、没有多出子项。 */
             Check("WG 菜单导入：嵌套的子菜单没有被展开成第二份菜单",
@@ -139,7 +139,7 @@ public static partial class SelfTest
                 string.Join(",", (menu?.Items ?? new List<GestureMenuItem>()).Select(i => i.Title)));
 
             Check("WG 菜单导入：备注里明说嵌套项没导入",
-                g?.Note.Contains("1 项是 WGestures 的子菜单，没有导入") == true,
+                g?.Note.Contains("1 项是旧版手势配置的子菜单，没有导入") == true,
                 g?.Note ?? "没有备注");
 
             Check("WG 菜单导入：备注里明说翻不出来的脚本项没导入",
@@ -189,7 +189,7 @@ public static partial class SelfTest
         CheckEqual("菜单列数：负数夹到 1", GestureMenuDef.ClampColumns(-5), 1);
         CheckEqual("菜单列数：9 夹到 8", GestureMenuDef.ClampColumns(9), 8);
         CheckEqual("菜单列数：合法值原样（3）", GestureMenuDef.ClampColumns(3), 3);
-        CheckEqual("菜单列数：上限是 8（照 WG2 的 Math.Clamp(columns, 1, 8)）",
+        CheckEqual("菜单列数：上限是 8",
             GestureMenuDef.MaxColumns, 8);
 
         CheckEqual("菜单列数：新建菜单默认 1 列 = 升级前唯一的形态",

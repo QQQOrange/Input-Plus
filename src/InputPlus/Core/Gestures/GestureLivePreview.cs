@@ -5,7 +5,7 @@ namespace InputPlus.Core.Gestures;
 /// <summary>
 /// 录制窗实时预览的节流器（纯逻辑、可自检）。
 ///
-/// 口径照抄全局预判（<c>GestureService.Sample.cs:379</c>）：**至少 3 个新点、且距上次刷新满 20ms**
+/// 口径沿用全局预判（<c>GestureService.Sample.cs:379</c>）：**至少 3 个新点、且距上次刷新满 20ms**
 /// 才放行一次。录制窗在鼠标移动里跑匹配，不节流会明显掉帧 ——
 /// 一条快笔在一个界面拍里能进十几个点，光按点数触发等于每一拍都重跑整条管线。
 /// </summary>
@@ -116,7 +116,7 @@ internal static class GesturePreview
     /// <param name="ranking">同一批点、同一批候选的排名（<see cref="GestureRanking.TopN"/>）。</param>
     /// <param name="wildcard">
     /// 那一桶里的通配手势（<see cref="GestureRanking.WildcardForStroke"/>），没有就传 <c>null</c>。
-    /// 顺序照抄结算：形状先比，形状全不中才轮到通配。
+    /// 顺序沿用结算：形状先比，形状全不中才轮到通配。
     /// </param>
     public static PreviewVerdict Decide(
         MouseGesture? hit, IReadOnlyList<RankedGesture>? ranking, MouseGesture? wildcard = null)

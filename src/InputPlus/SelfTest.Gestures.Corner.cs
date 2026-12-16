@@ -5,11 +5,11 @@ using InputPlus.UI;
 namespace InputPlus;
 
 /// <summary>
-/// 自检：v1.7.123 补上的三处上游细节 ——
+/// 自检：v1.7.123 补上的三处旧版实现细节 ——
 /// <list type="number">
-/// <item>「落下时借用刚落脚的角」（`A/K.cs:314-321`，100ms 窗口）；</item>
-/// <item>「沿边再走一步」（`B/E.cs:115-134` 的 20px + `A/K.cs:518` 的 250ms）；</item>
-/// <item>「立即执行后轨迹等抬起才清」（`A/T.cs:492-496` 是上游唯一清轨迹的地方）。</item>
+/// <item>「落下时借用刚落脚的角」（100ms 窗口）；</item>
+/// <item>「沿边再走一步」（20px + 的 250ms）；</item>
+/// <item>「立即执行后轨迹等抬起才清」（是旧版实现唯一清轨迹的地方）。</item>
 /// </list>
 ///
 /// 前两条是纯判据，直接喂值；第三条必须**真的**走一遍覆盖层 ——
@@ -19,17 +19,17 @@ public static partial class SelfTest
 {
     private static void TestGestureCornerBorrow()
     {
-        Section("角落：落下时借用 / 沿边再走一步（照 WG2 的 A/K.cs）");
+        Section("角落：落下时借用 / 沿边再走一步");
 
-        /* ── 1. 三个数字必须和上游一致 ───────────────────────────────────
-         * 100 是 `A/K.cs:318` 的 `TimeSpan.FromMilliseconds(100.0)`；
-         * 20 是 `B/E.cs:116` 的 `num2 = 20`；
-         * 250 是 `A/K.cs:518` 的 `TimeSpan.FromMilliseconds(250.0)`。 */
-        CheckEqual("角落：借用窗口 100ms（上游 A/K.cs:318）",
+        /* ── 1. 三个数字必须和旧版实现一致 ───────────────────────────────────
+         * 100 是 的 `TimeSpan.FromMilliseconds(100.0)`；
+         * 20 是 的 20；
+         * 250 是 的 `TimeSpan.FromMilliseconds(250.0)`。*/
+        CheckEqual("角落：借用窗口 100ms",
             GestureService.BorrowCornerMs, 100);
-        CheckEqual("角落：沿边一步 20px（上游 B/E.cs:116）",
+        CheckEqual("角落：沿边一步 20px",
             GestureService.EdgeStepPx, 20.0);
-        CheckEqual("角落：一步的时限 250ms（上游 A/K.cs:518）",
+        CheckEqual("角落：一步的时限 250ms",
             GestureService.EdgeStepWindowMs, 250);
 
         /* ── 2. 借用判据（BorrowedCornerVerdict）───────────────────────── */
@@ -38,7 +38,7 @@ public static partial class SelfTest
 
         CheckEqual("角落：指针就在角上时不借（以位置为准）",
             GestureService.BorrowedCornerVerdict(1, LeftTopMask, 1000, 1050), 0);
-        CheckEqual("角落：离开后 100ms 整仍然借（上游判据是 >100 才算过期）",
+        CheckEqual("角落：离开后 100ms 整仍然借（旧版实现判据是 >100 才算过期）",
             GestureService.BorrowedCornerVerdict(0, LeftTopMask, 1000, 1100), 1);
         CheckEqual("角落：离开后 101ms 不借",
             GestureService.BorrowedCornerVerdict(0, LeftTopMask, 1000, 1101), 0);
@@ -56,7 +56,7 @@ public static partial class SelfTest
 
         /* ── 3. 一步的时限（EdgeStepSlowVerdict）───────────────────────── */
         Check("沿边：第一次（还没记过时刻）不算慢", !GestureService.EdgeStepSlowVerdict(0, 99999));
-        Check("沿边：250ms 整还是同一段（上游是 > 250）",
+        Check("沿边：250ms 整还是同一段（旧版实现是 > 250）",
             !GestureService.EdgeStepSlowVerdict(1000, 1250));
         Check("沿边：251ms 就算「太慢了」（识别路径要退回角步）",
             GestureService.EdgeStepSlowVerdict(1000, 1251));
@@ -69,7 +69,7 @@ public static partial class SelfTest
     /// <summary>
     /// 「立即执行后轨迹等抬起」—— 拿真覆盖层走一遍。
     ///
-    /// 上游 `A/T.cs:492-496`（抬起）是**唯一**清轨迹的地方；识别到意图时
+    /// 旧版实现（抬起）是**唯一**清轨迹的地方；识别到意图时
     /// （`:497-527`）只结算名称框。所以：
     ///   · `ShowLabel(keepTrail:true)` 之后，轨迹几何必须还在；
     ///   · `ShowLabel(keepTrail:false)` 之后必须没有。
@@ -92,16 +92,16 @@ public static partial class SelfTest
             var trail = overlay.FindName("Trail") as System.Windows.Shapes.Path;
             Check("轨迹：画完三个点之后有几何（测试前提）", trail?.Data != null);
 
-            /* ① keepTrail:true —— 识别到就执行（上游只收名称框） */
+            /* ① keepTrail:true —— 识别到就执行（旧版实现只收名称框） */
             overlay.ShowLabel("上", 200, 200, keepTrail: true, executed: true);
-            Check("立即执行：名称框出现时轨迹**还在**（上游 A/T.cs:497-527 只收名称）",
+            Check("立即执行：名称框出现时轨迹**还在**",
                 trail?.Data != null);
             Check("立即执行：名称框可见（IsLabelVisible 供抬起收尾判断）",
                 overlay.IsLabelVisible);
 
-            /* ② 抬起那一拍清轨迹（上游 A_f3.D()） */
+            /* ② 抬起那一拍清轨迹（旧版实现） */
             overlay.ClearTrail();
-            Check("抬起：ClearTrail 之后轨迹没了（上游 A/T.cs:493）", trail?.Data == null);
+            Check("抬起：ClearTrail 之后轨迹没了", trail?.Data == null);
             Check("抬起：只清轨迹，名称框还在（淡出没被截断）", overlay.IsLabelVisible);
 
             /* ③ keepTrail:false —— 松手才执行那条路，本来就在抬起这一拍 */

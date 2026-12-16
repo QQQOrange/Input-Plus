@@ -17,7 +17,7 @@ namespace InputPlus.UI.Views;
 /// 想调外观 / 参数的点右边那颗齿轮。
 ///
 /// 所有改动照旧即时落盘（<c>_host.SaveSettings()</c>），没有"确定/取消"——
-/// 和这个软件其它页面一致，也和 WGestures 2 的设置窗一致。
+/// 和这个软件其它页面一致，也和 旧版手势引擎的设置窗一致。
 /// </summary>
 public partial class GestureOptionsView : UserControl
 {
@@ -53,7 +53,7 @@ public partial class GestureOptionsView : UserControl
 
             MinMoveBox.Text = opts.MinMove.ToString();
             StartTimeoutBox.Text = opts.StartTimeoutMs.ToString();
-            ThresholdBox.Text = opts.WgThreshold.ToString("0.000");
+            ThresholdBox.Text = opts.AcceptThreshold.ToString("0.000");
             ThresholdBox.ToolTip = Loc.T("笔画形状距离不超过它就认。默认 0.050，越小越严（0.005~0.3）。");
             ActivationBox.Text = opts.ActivationDistance.ToString();
             TurnBox.Text = opts.TurnTolerance.ToString("0.00");
@@ -109,9 +109,9 @@ public partial class GestureOptionsView : UserControl
         _host.SaveSettings();
     }
 
-    // ─────────────────── WGestures 2 的手势外观偏好 ───────────────────
+    // ─────────────────── 旧版手势引擎的手势外观偏好 ───────────────────
 
-    /// <summary>把 WG2 那套外观偏好灌进控件（只读配置，不触发保存）。</summary>
+    /// <summary>把 旧版手势引擎 那套外观偏好灌进控件（只读配置，不触发保存）。</summary>
     private void SyncWg2Controls(GestureOptions o)
     {
         PathBox.IsChecked = o.ShowPath;
@@ -219,7 +219,7 @@ public partial class GestureOptionsView : UserControl
     }
 
     /// <summary>
-    /// 色块按原色的 alpha 画，但垫一个下限（0x66）：WG2 出厂的未识别色是 0x30 的 alpha，
+    /// 色块按原色的 alpha 画，但垫一个下限（0x66）：旧版手势引擎 出厂的未识别色是 0x30 的 alpha，
     /// 原样画几乎看不见，纯不透明又会把「淡」这个信息丢掉。原始 #RRGGBBAA 放 ToolTip。
     /// </summary>
     private static void SetRgbaSwatch(Border swatch, string hex) => ColorSwatch.Apply(swatch, hex);
@@ -329,7 +329,7 @@ public partial class GestureOptionsView : UserControl
         if (int.TryParse(MinMoveBox.Text, out int min) && min is >= 4 and <= 400) o.MinMove = min;
         if (int.TryParse(StartTimeoutBox.Text, out int timeout) && timeout is >= 100 and <= 3000) o.StartTimeoutMs = timeout;
         if (double.TryParse(ThresholdBox.Text, out double th) && th is >= 0.005 and <= 0.3)
-            o.WgThreshold = th;
+            o.AcceptThreshold = th;
         if (int.TryParse(ActivationBox.Text, out int act) && act is >= 4 and <= 200) o.ActivationDistance = act;
         if (double.TryParse(TurnBox.Text, out double turn) && turn is >= 0 and <= 1) o.TurnTolerance = turn;
         _host.SaveSettings();

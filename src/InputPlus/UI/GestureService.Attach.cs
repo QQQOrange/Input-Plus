@@ -149,14 +149,14 @@ public sealed partial class GestureService
             _gestureHook.GestureButtonEvent += OnButton;
             _gestureHook.GestureWheelEvent += OnWheel;
             _gestureHook.KeySeen += OnKeySeen;
-            /* 边/角判定要跟着**每一次**指针移动走（WG2 就是这么判的）。
+            /* 边/角判定要跟着**每一次**指针移动走（旧版手势引擎就是这么判）。
              * 只挂 60ms 轮询的话，手快一点就整个跳过 6px 的进入窗口 ——
              * 用户看到的是"有时候得慢慢再滑一下才触发"。 */
             _gestureHook.MouseMoveEvent += OnMouseMoveSample;
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "安装手势鼠标钩子"); }
 
-        // 第一次启动时把 WGestures 的手势搬过来：用户升级上来就能直接用，
+        // 第一次启动时把 旧版手势工具的手势导入：用户升级上来就能直接用，
         // 不用先学会"导入"在哪。放到空闲优先级，等主窗口建好再改设置。
         try
         {
@@ -171,7 +171,7 @@ public sealed partial class GestureService
     }
 
     /// <summary>
-    /// 先导入 WGestures 配置，再补内置边角手势，最后把老动作换成正式动作（顺序不能反）。
+    /// 先导入 旧版手势工具 配置，再补内置边角手势，最后把老动作换成正式动作（顺序不能反）。
     /// </summary>
     private void InitializeDefaults()
     {
@@ -199,7 +199,7 @@ public sealed partial class GestureService
          *
          * 现在改为：第一次真的起手时由 EnsureOverlayHost() 懒建（30–60 ms，只付一次），
          * 隐藏 3 分钟后由 IdleReclaimer 关闭并回收（见字段注释）。
-         * 绘制与识别路径与上游 WGestures 2 完全一致，改的只是窗口生命周期。
+         * 绘制与识别路径与旧版手势引擎 完全一致，改的只是窗口生命周期。
          *
          * ★ TD-08：现在是"每台显示器一个窗口"，所以第一次起手建的是**一组**窗口
          * （每块屏各一块整屏位图）。总量与修复前"一张铺满整个虚拟屏的窗口"相当，
@@ -211,7 +211,7 @@ public sealed partial class GestureService
         catch (Exception ex) { CoreLog.Swallow(ex, "启动覆盖层看门狗"); }
     }
 
-    /// <summary>只在"没导过 + 自己还没手势 + 找得到 WGestures 配置"时导入一次。</summary>
+    /// <summary>只在"没导过 + 自己还没手势 + 找得到 旧版手势工具 配置"时导入一次。</summary>
     private void AutoImportOnce()
     {
         try
@@ -221,43 +221,34 @@ public sealed partial class GestureService
             if (options == null || !string.IsNullOrEmpty(options.AutoImportSource)) return;
             if (settings.Gestures.Count > 0) return;
 
-            string root = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "WGestures2");
-            if (!Directory.Exists(root)) return;
-
-            string? dir = Directory.GetDirectories(root)
-                .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase)
-                .FirstOrDefault();
-            if (dir == null) return;
-
-            string file = Path.Combine(dir, "gestures.json");
-            if (!File.Exists(file)) return;
+            string? file = InputPlus.Compat.Wg.LegacyImportPaths.AutoImportGestureFile();
+            if (file == null) return;
+            string dir = Path.GetDirectoryName(file) ?? "";
 
             var (imported, skipped) = GesturePackTranslator.ImportFile(file, settings);
             options.AutoImportSource = file;
 
             /* ★ v1.7.115：首次自动导入时，外观/时序偏好也一并搬过来。
              *
-             * 只搬 gestures.json 的话，手势是同一套、用起来却不像：WG2 那边是
+             * 只迁移 gestures.json 的话，手势是同一套、用起来却不像：旧版是
              * 1.73 的细线、0.17 的标签位置、半透明青、执行后 250ms 淡出，
              * 我们这边是 2.0、0.25、不透明橙红、执行后瞬消。
-             * 只在真正发生了"迁入"（上面手势为空才会走到这里）时做一次。 */
-            var wgPrefs = GesturePrefsTranslator.ReadFile(Path.Combine(dir, "prefs.json"));
+             * 只在真正发生了"导入"（上面手势为空才会走到这里）时做一次。 */
+            var wgPrefs = GesturePrefsTranslator.ReadFile(InputPlus.Compat.Wg.LegacyImportPaths.PrefsFileFor(file));
             if (wgPrefs != null)
             {
                 var skippedPrefs = new List<string>();
                 var changed = GesturePrefsTranslator.Apply(wgPrefs, settings, skippedPrefs);
                 if (changed.Count > 0)
-                    CoreLog.Info($"[手势] 随手势一起导入了 {changed.Count} 项 WG2 外观/时序偏好：{string.Join("；", changed)}");
+                    CoreLog.Info($"[手势] 随手势一起导入了 {changed.Count} 项旧版外观/时序偏好：{string.Join("；", changed)}");
                 foreach (string note in skippedPrefs)
-                    CoreLog.Info($"[手势] WG2 偏好跳过：{note}");
+                    CoreLog.Info($"[手势] 旧版外观/时序偏好跳过：{note}");
             }
 
             _host.SaveSettings();
 
             if (imported > 0)
-                _host.Notify(Loc.F("已从 WGestures 导入 {0} 条手势（{1} 条需手动处理）", imported, skipped));
+                _host.Notify(Loc.F("已从旧版手势配置导入 {0} 条手势（{1} 条需手动处理）", imported, skipped));
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "自动导入手势"); }
     }

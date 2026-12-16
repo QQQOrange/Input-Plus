@@ -39,8 +39,8 @@ public sealed partial class GestureService
      * 各跑 2~4 遍。轨迹一长（几百个点），单次就是几十毫秒 —— 界面线程被自己的
      * 预判吃满，采样定时器掉拍，反过来又丢手势点。这就是"画得越长越卡、越卡越认不出"。
      *
-     * 对照 WGestures 2：它的识别在**引擎线程**上（`A/m.cs:478` 起），
-     * 钩子只负责入队（`A/D.cs:207`），界面（overlay）由另一条路径驱动。
+     * 对照 旧版手势引擎：它的识别在**引擎线程**上（起），
+     * 钩子只负责入队，界面（overlay）由另一条路径驱动。
      *
      * 现在：
      *   · 界面线程只在"有新点 + 距上次满 20ms"时复制一份快照（G2），投一个后台任务；
@@ -95,8 +95,8 @@ public sealed partial class GestureService
                     /* 标题在**界面线程**上算：它要读动作目录与语言包，
                      * 不是纯计算 —— 不该在后台线程碰。 */
                     string? title = preview?.Title(ActionCatalogTitle(preview));
-                    /* 「名字显不显示」和「认没认出来」是两件事，上游也是分开的：
-                     * 换色（A/T.cs:506）在 if 外面，关掉名称照样换色；
+                    /* 「名字显不显示」和「认没认出来」是两件事，旧版实现也是分开的：
+                     * 换色在 if 外面，关掉名称照样换色；
                      * 名字才受 `A_f.D()`（= 显示手势名称）与 `intent.DontShowName` 两道闸。 */
                     bool showName = title != null && opts.ShowGestureName && !preview!.HideLabel;
                     ApplyPreviewTitle(title, showName, px, py);
@@ -110,21 +110,21 @@ public sealed partial class GestureService
     /// <summary>
     /// 把后台算好的"现在最像哪条"落到覆盖层上（G1）。**只在界面线程调用**。
     ///
-    /// ★ v1.7.113：这里**要切色**，而且两个方向都切 —— 上游 `A/T.cs:506` 就是
-    /// <c>A_f.A_f3.A(gestureIntent != null ? c() : C())</c>：意图一来换「已识别」色，
-    /// 意图没了退回「未识别」色，每一次识别事件都重算，不是"一次性"。
+    /// ★ v1.7.113：这里**要切色**，而且两个方向都切：
+    /// 意图一来换「已识别」色，意图没了退回「未识别」色，
+    /// 每一次识别事件都重算，不是"一次性"。
     ///
     /// 2026-12-04 把这一行删掉过一次，注释里的前提是错的：它说
     /// "`PickStroke` 只要够 MinMove（30px）就一定给出最像的那一条"。实际不是 ——
     /// <see cref="GestureEngineAdapter.Match"/> 判两件事：距离必须 **≤ 阈值**（`bestDistance > threshold`
     /// 直接返回 null），且与次佳的差距要超过容差（"两条都像"也不给结论）。
-    /// 所以"预览出名字" ⟺ "真的认出来了"，与上游的意图判定是同一套刻度。
+    /// 所以"预览出名字" ⟺ "真的认出来了"，与执行阶段用的是同一套刻度。
     ///
     /// v1.7.112 只留了 <see cref="SettleOverlay"/> 里那一次切色，而那一拍 `keepTrail:false`
     /// 把轨迹同帧清空 —— 结果是**颜色一次都没变**（起手灰、收笔还是灰），
     /// 用户 2026-12-08 报的就是这个。现在切回预览阶段：
     ///   · 画出阈值之前 → 灰（`Begin`）；
-    ///   · 认出来的那一刻 → 换配置色，整条线一起换（只有一个 Path，与上游一致）；
+    /// · 认出来的那一刻 → 换配置色，整条线一起换（只有一个 Path，与旧版实现一致）；
     ///   · 继续画到不像了 → 名字撤掉，颜色跟着退回灰；
     ///   · 松手结算 → 名称框换「已执行」配色，轨迹同帧清空。
     /// </summary>
@@ -136,7 +136,7 @@ public sealed partial class GestureService
                 return;
 
             /* 认出来的结论又没了（继续画、形状跑偏）：名字撤掉，颜色退回「正在画」的灰。
-             * 上游同样会退 —— 只有 intent 非空才用 c()。 */
+             * 旧版实现同样会退 —— 只有 intent 非空才用 c。*/
             case PreviewTitleStep.RevertToPending:
                 _previewTitle = "";
                 if (_overlayHost != null) ApplyPreviewStep(_overlayHost, PreviewTitleStep.RevertToPending, null, showName, px, py);
@@ -199,7 +199,7 @@ public sealed partial class GestureService
                 /* 先换色再摆名字：ShowLabel 只重算名称框的尺寸与位置，不动轨迹笔刷。 */
                 host.MarkRecognized();
                 /* 名称可以被「显示手势名称」/ 手势自己的「不显示名称」关掉，但**颜色不受影响** ——
-                 * 上游 A/T.cs:506 的换色在 if 外面。 */
+                 * 旧版实现的换色在 if 外面。*/
                 if (showName) host.ShowLabel(title!, px, py, keepTrail: true);
                 else host.HideLabelOnly();
                 break;
@@ -234,7 +234,7 @@ public sealed partial class GestureService
         MouseGesture? hit = null;
         double score = 1;
 
-        /* 立即执行要更保守：WGestures 引擎的阈值再收紧一档、对"两条都像"零容忍
+        /* 立即执行要更保守：旧版手势工具 引擎的阈值再收紧一档、对"两条都像"零容忍
          * —— 画到一半猜错就是误触发。 */
         var (immediateHit, immediateScore) = GestureEngineAdapter.Match(scoped, points, opts, immediate: true);
         if (immediateHit == null)
@@ -289,7 +289,7 @@ public sealed partial class GestureService
         _poll?.Stop();
 
         /* 立即执行模式：命令当场下去，画面也**当场收** ——
-         * 对齐上游 A/T.cs:497-527（识别到就结算，不等松手）。v1.7.112 之前
+         * 对齐旧版实现（识别到就结算，不等松手）。v1.7.112 之前
          * 这里是把"等松手再收"记进 _immediateHoldVk，那套机制已删除。
          * 抬起仍然要吞：那由上面的 `_swallowUpVk` 负责，跟画面留多久是两件事。 */
         ImmediateHit(hit, px, py, score);

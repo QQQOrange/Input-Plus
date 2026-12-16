@@ -31,7 +31,7 @@ internal static class MenuTrace
      * 会话钩子判命中）。同步 File.AppendAllText 一旦碰上磁盘忙 / 杀软扫描，
      * 回调就超过 LowLevelHooksTimeout（默认 300ms）—— 系统会**静默摘掉钩子**
      * 并把这次输入丢掉，用户看到的就是"鼠标键盘全卡住"。
-     * 仓库里 AttachDiag 早就踩过同一个坑，注释写得很清楚，这里照抄它的做法：
+     * 仓库里 AttachDiag 早就踩过同一个坑，注释写得很清楚，这里沿用它的做法：
      * 只入队，写盘交给一条后台线程；队列满了直接丢 —— 日志永远不能拖住输入。
      */
     private static readonly System.Collections.Concurrent.ConcurrentQueue<string> Queue = new();

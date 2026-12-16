@@ -1,8 +1,9 @@
 using System.Collections;
 using System.Text;
 using System.Text.RegularExpressions;
+using InputPlus.Core.Settings;
 
-namespace InputPlus.Core.Settings;
+namespace InputPlus.Compat.CapsLock;
 
 /// <summary>
 /// 旧版 CapsLock+settings.ini 迁移器。

@@ -1,4 +1,6 @@
-namespace InputPlus.HoldDrag;
+using InputPlus.HoldDrag;
+
+namespace InputPlus.Compat.CapsLock;
 
 /// <summary>Parsed key/value sections of a historical configuration file.</summary>
 public sealed record IniDocument(IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Sections)

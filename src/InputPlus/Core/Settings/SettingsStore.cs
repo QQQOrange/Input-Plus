@@ -1801,6 +1801,40 @@ public static class SettingsStore
         if (options.MaxCandidates > 20000) options.MaxCandidates = 20000;
     }
 
+    /// <summary>
+    /// 旧配置里阈值用的是带旧前缀的键（WgThreshold / WgImmediateThreshold / WgTieMargin）。
+    /// 读进来先落到新字段上，再把这些旧键从扩展字段里清掉：下次保存只写新键。
+    /// </summary>
+    private static void MigrateLegacyGestureOptionKeys(GestureOptions go)
+    {
+        var extra = go.LegacyUnknown;
+        if (extra == null || extra.Count == 0)
+        {
+            go.LegacyUnknown = null;
+            return;
+        }
+        static bool TryRead(Dictionary<string, System.Text.Json.JsonElement> src, string name, out double value)
+        {
+            foreach (var kv in src)
+            {
+                if (!string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase)) continue;
+                if (kv.Value.ValueKind == System.Text.Json.JsonValueKind.Number && kv.Value.TryGetDouble(out value))
+                    return true;
+                if (kv.Value.ValueKind == System.Text.Json.JsonValueKind.String &&
+                    double.TryParse(kv.Value.GetString(), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out value))
+                    return true;
+                break;
+            }
+            value = 0;
+            return false;
+        }
+        if (TryRead(extra, "WgThreshold", out double threshold)) go.AcceptThreshold = threshold;
+        if (TryRead(extra, "WgImmediateThreshold", out double immediate)) go.EarlyAcceptThreshold = immediate;
+        if (TryRead(extra, "WgTieMargin", out double tie)) go.AmbiguityMargin = tie;
+        go.LegacyUnknown = null;
+    }
+
     public static void Normalize(AppSettings s, bool includeBaseLayerDefaults = true)
     {
         /* 先把对象图里的 null 洗掉，再谈"补齐/夹取"。
@@ -1950,6 +1984,7 @@ public static class SettingsStore
          *     那时的提示条走主题色、没有可调项，所以保持出厂值不动。
          * 搬完置 2：以后用户改了哪一份，都不会再被老字段压回去。 */
         s.GestureOptions ??= new GestureOptions();
+        MigrateLegacyGestureOptionKeys(s.GestureOptions);
         s.GestureLabel ??= new GestureLabelStyle();
         s.Toasts ??= new ToastStyle();
         if (s.GestureLabel.MigrateVersion < GestureLabelStyle.MigrateVersionCurrent)

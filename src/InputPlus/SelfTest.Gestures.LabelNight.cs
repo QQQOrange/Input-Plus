@@ -46,7 +46,7 @@ public static partial class SelfTest
         {
             /* 一个**彩色**的日间底色：出厂色是纯黑，压暗对它无效（L 已经是 0），
              * 只有彩色才能同时验到"RGB 变了"和"色相没变"。
-             * ⚠ WG2 的颜色串是 `#RRGGBBAA`（末两位才是 alpha，见 RgbaColorText.Parse），
+             * ⚠ 旧版手势引擎的颜色串是 `#RRGGBBAA`（末两位才是 alpha，见 RgbaColorText.Parse），
              * 不是 WPF 的 `#AARRGGBB` —— 写成 "#FF3B82F6" 在这里是**粉红**，不是蓝。 */
             const string ColoredNormal = "#3B82F6FF";
             var colored = new GestureLabelStyle

@@ -88,7 +88,7 @@ public static partial class SelfTest
         Check("按键触发：贴左边缘按中键 → 命中", GestureService.TapMatches(mute, GestureButtons.Middle, zoneLeft, "", on));
         Check("按键触发：指针在屏幕中间按中键 → 不命中", !GestureService.TapMatches(mute, GestureButtons.Middle, zoneMiddle, "", on));
         /* 这一条是「掩码位」判定的意义：指针在**角上**时，两条边都算贴着。
-         * 少了它，「贴左边缘」在离上角 100px 以内就失效 —— 而 WG2 里它照样触发。 */
+         * 少了它，「贴左边缘」在离上角 100px 以内就失效 —— 而 旧版手势引擎里它照样触发。*/
         Check("按键触发：贴左边缘的手势在左上角上照样命中（角上两位都算贴边）",
             GestureService.TapMatches(mute, GestureButtons.Middle, zoneTopLeft, "", on));
         Check("按键触发：换成右键按 → 不命中",
@@ -170,7 +170,7 @@ public static partial class SelfTest
             GestureService.TapChordMatches(edgeChord, GestureButtons.Right, GestureButtons.Left, zoneLeft, "", on));
 
         /* ── 7. 导入器：这两族不再被丢掉 ─────────────────────────────── */
-        /* 用户 WG2 配置里真实存在的两条：
+        /* 用户 旧版手势引擎 配置里真实存在的两条：
          *   · 静音 = 移到左边缘 + 中键（一笔不划）
          *   · 新建 = 右键 + 左键（一笔不划、也没有位置）
          * 以前 Parse() 在"只写了键、没笔画"这条分支上 return null，两条都进不来。
@@ -179,7 +179,7 @@ public static partial class SelfTest
          *   0 左 / 1 右 / 2 中 / 3 侧键1 / 4 侧键2。
          *   它和 `TriggerKeys` 里那套"触发串"编号（1 左 / 2 右 / 0 中）**不是同一套** ——
          *   同一个文件里两套编号并存，抄错一次「静音」就从"中键"变成"左键"。
-         *   下面第 3 条断言就是专门钉这个的（拿 WG2 自带的 Mute = MOUSE:2 当样本）。 */
+         * 下面第 3 条断言就是专门钉这个的（拿 旧版手势引擎 自带的 Mute = MOUSE:2 当样本）。*/
         const string json = """
         {
           "General": { "Intents": [
@@ -235,7 +235,7 @@ public static partial class SelfTest
                     impCreate, GestureButtons.Right, GestureButtons.Left, zoneMiddle, "", on),
                 impCreate == null ? "缺失" : $"chord='{impCreate.Chord}'");
 
-            /* 侧键那一族同样不能丢：WG2 里「右键 + 侧键1」也是零笔画组合。 */
+            /* 侧键那一族同样不能丢：旧版手势引擎里「右键 + 侧键1」也是零笔画组合。*/
             var impX = Find("新建窗口");
             Check("WG 导入：右键 + 侧键1 也落成 Kind=tap",
                 impX is { Kind: "tap" }

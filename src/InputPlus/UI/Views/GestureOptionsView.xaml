@@ -3,9 +3,9 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:loc="clr-namespace:InputPlus.UI.Markup;assembly=InputPlus.Localization"
              FontFamily="{DynamicResource Font.Ui}">
-    <!-- 手势设置：从手势页那张「总开关条」里整块搬出来的。
+    <!-- 手势设置：从手势页那张「总开关条」里整块拆出来的。
          页面上现在只留「启用手势」开关、录制新手势和右边的齿轮；
-         外观 / 参数 / 开关快捷键都收在这个设置窗里 —— 和 WGestures 2 一个思路：
+         外观 / 参数 / 开关快捷键都收在这个设置窗里：
          天天用的（画手势、开开关）留在首页，偶尔调的收进设置。 -->
     <ScrollViewer x:Name="OptionsScroll" VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled">
@@ -39,7 +39,7 @@
                 </StackPanel>
             </Border>
 
-            <!-- ① 外观：WGestures 2 的偏好（run\Resources\prefs.json）。
+            <!-- ① 外观：旧版手势引擎的偏好（run\Resources\prefs.json）。
                  轨迹、名称、超时三块的字段名和出厂值都跟它一致；
                  同一个设置只在这里出现一次，开关条上不再重复。
                  版式跟设置页一致：一张卡、卡头标题 + 说明，行间一条分隔线。 -->
@@ -159,7 +159,7 @@
 
                     <Border Style="{StaticResource Divider}" />
 
-                    <!-- 分键颜色：WGestures 2 全程一种颜色，这一层是我们多出来的，
+                    <!-- 分键颜色：旧版手势引擎 全程一种颜色，这一层是我们多出来的，
                          留给「右键一个色、中键一个色」。不配就用上面的未识别色。 -->
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -365,9 +365,9 @@
                                 Margin="0,10,0,0" ClipToBounds="True">
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                 <!-- 尺寸 / 圆角 / 投影都不在这里写：全部由 GestureOverlayWindow.ApplyLabelLook
-                                     按上游 GestureLabelView.xaml 的规格设（圆角 16、BlurRadius 8 / Opacity 0.5），
+                                     统一设定（圆角 16、BlurRadius 8 / Opacity 0.5），
                                      这样预览和真弹出来的框不可能对不上。
-                                     尤其**不要加 MinWidth/MinHeight** —— 上游没有最小尺寸，
+                                     尤其**不要加 MinWidth/MinHeight** —— 名称框没有最小尺寸，
                                      框的大小只由 Padding + 文字决定。
                                      字色同理：下面两个 TextBlock 的 Foreground="White" 只是**设计期默认值**
                                      （在 VS 设计器里看到的样子）。运行期由 ApplyLabelLook 末尾的
@@ -427,7 +427,7 @@
                 </StackPanel>
             </Border>
 
-            <!-- ② 识别与起手：WGestures 2 的界面上没有这些旋钮（它只写死在引擎里），
+            <!-- ② 识别与起手：旧版手势引擎的界面上没有这些旋钮（它只写死在引擎里），
                  所以单独一张卡；行版式和上面外观卡完全一致。 -->
             <Border Style="{StaticResource Card}">
                 <StackPanel>

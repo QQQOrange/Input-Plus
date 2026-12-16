@@ -37,7 +37,7 @@ public sealed partial class GestureService
     /// <summary>
     /// 零笔画的「贴边/角落 + 按键」（<c>Kind="tap"</c>，v1.7.120）：**按下即触发**。
     ///
-    /// 这是 WG2 里 <c>MoveToEdgeCorner + KeyDown</c> 这种配法的落点 ——
+    /// 这是 旧版手势引擎里 <c>甩到边角 + KeyDown</c> 这种配法的落点 ——
     /// 典型例子是「静音」：指针贴在屏幕边上按一下中键，一笔都不划。
     /// 以前导入器把这种条目直接丢掉（说"按钮式触发已移除"），用户那边就是"静音没了"。
     ///
@@ -113,7 +113,7 @@ public sealed partial class GestureService
          * 不归这里管 —— 否则一次普通点击就会被当成手势吞掉。 */
         if (g.Edge == 0 && g.Corner == 0) return false;
         /* 贴边按**掩码位**比，不要求"纯边"：指针在角上时两条边都算贴着，
-         * 于是「贴左边缘」在左上角附近也会触发（WG2 就是这么判的，见 MaskOfEdge）。 */
+         * 于是「贴左边缘」在左上角附近也会触发（旧版手势引擎就是这么判的，见 MaskOfEdge）。*/
         if (g.Edge != 0 && (zone & EdgeZone.MaskOfEdge(g.Edge)) == 0) return false;
         if (g.Corner != 0 && EdgeZone.MaskCorner(zone) != g.Corner) return false;
         return AppMatches(g, app, opts, desktop, taskbar);

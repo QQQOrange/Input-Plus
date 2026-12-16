@@ -184,7 +184,7 @@ public static partial class SelfTest
 
         var opts = GestureOptions.Default;
         double threshold = GestureEngineAdapter.ThresholdOf(opts, false);
-        double tie = opts.WgTieMargin > 0 ? opts.WgTieMargin : 0.01;
+        double tie = opts.AmbiguityMargin > 0 ? opts.AmbiguityMargin : 0.01;
 
         /* 造一对"双胞胎"：同一个模板复制两份。它们对任何一笔的距离都**完全相等**，
          * 所以只要距离落进 (tie, 阈值] 里，Match 就会走那条 tie 分支返回 null ——

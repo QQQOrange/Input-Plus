@@ -172,7 +172,7 @@ public partial class GesturesView
     // ───────────────────── 作用目标 ─────────────────────
 
     /// <summary>
-    /// 重建左侧「作用目标」：照 WGestures 2 的四类抄 ——
+    /// 重建左侧「作用目标」：照 旧版手势引擎的四类抄 ——
     /// 全局 / 分组 / 应用程序 / 特殊目标（任务栏、桌面）。
     /// 手势里存的是 exe 全路径，这里只显示程序名，完整路径放在 ToolTip。
     /// </summary>
@@ -228,7 +228,7 @@ public partial class GesturesView
                 Visibility.Visible, false, disabled, deletable: true));
         }
 
-        /* ④ 特殊目标：和 WGestures 一样只有任务栏和桌面两项 */
+        /* ④ 特殊目标：和 旧版手势工具 一样只有任务栏和桌面两项 */
         _targetRows.Add(HeaderRow(Loc.T("特殊目标")));
         _targetRows.Add(Row(GestureTarget.TaskbarId, Loc.T("任务栏"), 0, "\uE737",
             Loc.T("指针在任务栏上时用这一套触发方式"), Visibility.Collapsed, false, false));
@@ -1982,7 +1982,7 @@ private static PointCollection? IconFor(InputPlus.Core.Gestures.MouseGesture g)
     }
 
 
-    // ─────────────────── WGestures 2 的「允许的触发方式」 ───────────────────
+    // ─────────────────── 旧版手势引擎的「允许的触发方式」 ───────────────────
 
     private static readonly Brush PillOnBg = Frozen(Color.FromArgb(0x33, 0x22, 0xC5, 0x5E));
     private static readonly Brush PillOnFg = Frozen(Color.FromRgb(0x22, 0xC5, 0x5E));

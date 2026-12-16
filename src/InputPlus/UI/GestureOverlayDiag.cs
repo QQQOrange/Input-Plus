@@ -106,8 +106,8 @@ internal static class GestureOverlayDiag
                 timer.Stop();
                 Log.AppendLine($"① 正常一笔：Show {showMs}ms，首帧 {firstSeen}ms，峰值 {maxPx} 像素，"
                                + $"此刻 {px} 像素，IsVisible={_overlay.IsVisible}");
-                /* 收笔：v1.7.122 起未识别是**同帧清空**（上游 A/T.cs:492-496 的
-                 * `A_f3.D()` + :511 的名称归零），不再有"变灰 + 「未识别」"的停留。
+                /* 收笔：v1.7.122 起未识别是**同帧清空**（轨迹与名称框一并收起），
+                 * 不再有"变灰 + 「未识别」"的停留。
                  * 这一条诊断只管轨迹上屏，所以这里直接 Clear+Hide。 */
                 _overlay.Clear();
                 _overlay.Hide();
@@ -359,7 +359,7 @@ internal static class GestureOverlayDiag
 
     /// <summary>
     /// 画一条固定的横线：Show 之后另起一拍再喂点（避开首次显示前的 DPI），
-    /// 而且必须**按 8ms 的节奏一点一点喂** —— 重绘有 16ms 节流（B/X.cs:119），
+    /// 而且必须**按 8ms 的节奏一点一点喂** —— 重绘有 16ms 节流，
     /// 一口气同步喂 31 个点只会画出头两个点之间的那一小段。
     /// </summary>
     private static void DrawStroke(GestureOverlayWindow overlay, Action done)

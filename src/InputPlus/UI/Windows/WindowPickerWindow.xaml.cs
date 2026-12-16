@@ -115,7 +115,7 @@ public partial class WindowPickerWindow : Window
     ///
     /// 原来用 WindowState=Maximized，它只覆盖主显示器；接了扩展屏时，
     /// 副屏上根本没有遮罩 —— 那里的窗口既看不到高亮也点不到。
-    /// 副屏在主屏左侧/上方时 Left/Top 是负数，这里照抄系统给的值即可。
+    /// 副屏在主屏左侧/上方时 Left/Top 是负数，这里直接采用系统给的值即可。
     /// </summary>
     private void FitToVirtualScreen()
     {

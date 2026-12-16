@@ -9,9 +9,9 @@ src/InputPlus/Core/Gestures/WGesturesImporter.cs,922,中,WG2 数据格式（读�
 src/InputPlus/Core/Gestures/WGesturesPrefs.cs,285,中,WG2 prefs.json 键名与默认值域,B,已删（Wave E S3 d95049a）：拆入 Core/Gestures/GesturePrefsTranslator.cs + InputPlus.Gestures/GesturePrefsCompat.cs（14 个兼容键名一字不改）,合规改造组,DELETED_WAVEE
 src/InputPlus/Core/Gestures/GestureTargets.cs,365,中,WG2 TriggerDef / 61 条触发方式,B,重命名 + 重写（Wave E S3 R068）：Wg2Triggers.cs → GestureTargets.cs；61 键由 InputPlus.Gestures/TriggerCatalog.cs 供数，旧键字面量/中文名保留,合规改造组,DONE_WAVEE
 src/InputPlus/Core/Gestures/Wg2EdgeTrack.cs,218,中,WG2 边角沿边,B,已删（Wave E S3 d95049a）：沿边判定并入 src/InputPlus.Gestures/（GestureZones.cs / GestureEngine.cs，独立重写）,合规改造组,DELETED_WAVEE
-src/InputPlus/UI/GestureService.cs,2473,中,混合（自有编排 + WG2 判定流程注释）,B,已改（Wave E S4 0e21910）：编排改由 InputPlus.Gestures 供数（桥 = UI/GestureEngineAdapter.cs）；旧引述已清,合规改造组,DONE_WAVEE
+src/InputPlus/UI/GestureService.cs,2471,中,混合（自有编排 + WG2 判定流程注释）,B,已改（Wave E S4 0e21910）：编排改由 InputPlus.Gestures 供数（桥 = UI/GestureEngineAdapter.cs）；旧引述已清,合规改造组,DONE_WAVEE
 src/InputPlus/UI/GestureService.Match.cs,608,中,混合（同上）,B,已改（Wave E S4 0e21910）：匹配改走 InputPlus.Gestures 引擎,合规改造组,DONE_WAVEE
-src/InputPlus/UI/Windows/GestureOverlayWindow.xaml.cs,976,中,WG2 视觉参数,B,已改（Wave E S4 0e21910）：轨迹形状由 GestureTrailBuilder（InputPlus.Gestures）供数；几何与配色沿用自建参数,合规改造组,DONE_WAVEE
+src/InputPlus/UI/Windows/GestureOverlayWindow.xaml.cs,975,中,WG2 视觉参数,B,已改（Wave E S4 0e21910）：轨迹形状由 GestureTrailBuilder（InputPlus.Gestures）供数；几何与配色沿用自建参数；Wave H：注释与文案去旧引擎引述（轨迹三层画法/起始红圆/名称框规格）,合规改造组,DONE_WAVEE
 src/InputPlus/Core/Scroll/ScrollMath.cs,136,高,SmoothScroll 1.2.4（逆向；专有）,B,重写并已接线：删旧文件，数学内核在主仓 src/InputPlus.Wheelflow/（MinScale/MaxScale 由 GammaKernelTable 提供）,合规改造组,DELETED_W2
 src/InputPlus/Core/Scroll/SmoothScrollService.cs,1378,中高,SmoothScroll 参数与常量,B,重写并已接线：删旧文件，宿主闸/注入落 Core/Scroll/ScrollPump.cs，数学/节拍/取整落 src/InputPlus.Wheelflow/,合规改造组,DELETED_W2
 src/InputPlus/Core/Settings/ScrollOptions.cs,112,中高,SmoothScrollGUI AppOptions 字段与默认值,B,保留兼容形状（JSON 键名一个不动）；注释已清理为自有表述；Wave G G3：4 个整数量字段 double→int（步长/动画时长/加速间隔/加速上限），键名一个不动；旧小数由宽容读 converter 四舍五入吸收；loc 96→112,合规改造组,DONE_WG
@@ -41,12 +41,12 @@ src/InputPlus/Assets/engine-icons/*.png,349 个,中,第三方站点图标（商�
 THIRD-PARTY-NOTICES.md,—,高,声明文件,声明,去本机盘符路径；去上游行号对照表（保留派生事实的纯署名）；补 tantivy / liquidDX11 / AHK 说明与 5 个 NuGet 运行时库署名,合规改造组,DONE_BATCH1
 docs/GESTURE-WG2-PARITY.md 等 5 篇,—,高,旧实现对照与施工文档,文档,迁入 docs/archive/ 并加归档横幅（不删除历史）,合规改造组,DONE_W0
 dist/1.9.50/,—,高,已发布资产（SHA256SUMS 固定）,发布,已补发：文本放在 dist/1.9.50+lic/（LICENSE/NOTICES/licenses(2)/sbom/README）；本体不回填；新版本起 licenses/ >= 7,合规改造组,DONE_W5_SUPPLEMENT
-src/InputPlus/Core/Settings/SettingsStore.cs,3314,低,注释措辞（复刻/上游）,文档,改为中性表述（Capslox 布局/旧版按键约定）,合规改造组,DONE_W0
+src/InputPlus/Core/Settings/SettingsStore.cs,3349,低,注释措辞（复刻/上游）,文档,改为中性表述（Capslox 布局/旧版按键约定）；Wave H：旧手势偏好键迁移注释清理（改中性表述）,合规改造组,DONE_W0
 README.md,5/790/1311,高,项目说明与来源自述,文档,保留历史自述并加合规状态横幅与许可章节更新（许可章节现位于 1306-1311）,合规改造组,DONE_W0
 src/InputPlus/Core/Scroll/WheelVerdict.cs,292,中,自研（滚轮判定梯子）,D,删；判定梯子按闸位拆入 ScrollPump.cs（宿主）与 WheelRouting.cs（引擎），LooksLikeNotchDelta 判定式不变,合规改造组,DELETED_W2
 src/InputPlus/Core/Scroll/ScrollPump.cs,1025,低,自研（宿主侧适配层）,D,新增：闸门链（宿主/引擎分工）、Stamp 单调时钟、注入与抖动；修订：触摸板闸只判竖向（!horizontal）,合规改造组,DONE_BATCH1
 src/InputPlus/Core/Scroll/ScrollTuningProjection.cs,89,低,自研（设置投影）,D,新增：ScrollOptions/ScrollAppRule -> WheelTuning/WheelRule 的显式投影（Enabled 直传，永不省略）；Wave G G4：BuildTable 改为构造规则表子类、不再展开 <安装目录>\*（loc 133→106→89，Wave G G3 去取整）,合规改造组,DONE_BATCH1
-src/InputPlus/Core/Scroll/VblankProbe.cs,54,低,自研（垂直同步探测）,D,新增：TryMeasureRefreshHz（失败回落 60Hz）；TryMeasurePhaseUs（vblank 相位对齐）无调用点，修订中删除,合规改造组,DONE_BATCH1
+src/InputPlus/Core/Scroll/VblankProbe.cs,53,低,自研（垂直同步探测）,D,新增：TryMeasureRefreshHz（失败回落 60Hz）；TryMeasurePhaseUs（vblank 相位对齐）无调用点，修订中删除,合规改造组,DONE_BATCH1
 src/InputPlus.Wheelflow/,1384,中,自研 clean-room（孵化仓 W2 独立实现）,D,ADOPTED_W2：10 文件（9 .cs + csproj，wc -l 合计 1284）正式源迁入主仓；Wave G G3：ScrollOptionsWire.cs 已迁入（11 文件 = 10 .cs + csproj，loc 合计 1384）,合规改造组,DONE_BATCH1
 src/InputPlus.Wheelflow/ScrollOptionsWire.cs,100,低,自研 clean-room（孵化仓 W2 独立实现）,D,ADOPTED_WG：11 个 wire 键与 WheelTuning 双向编解码；Wave G G3 迁入主仓（两仓逐字节一致），整数项容忍文本小数（四舍五入吸收）,合规改造组,DONE_WG
 src/InputPlus/SelfTest.Wheelflow.cs,583,低,自研（引擎接线自检）,D,新增：10 条断言（含 Enabled 投影不突然开启、横向轴、规则优先级）；Wave G G4：规则语义真值表 1–14 行 + 列表序第一命中（loc 452→521→583，Wave G G3 补 9 条断言）,合规改造组,DONE_BATCH1
@@ -55,7 +55,7 @@ tools/check_symbols.py,210,低,自研（发行物符号门禁）,D,新增（批�
 tools/symbols_allowlist.txt,10,低,自研（符号门禁白名单）,D,新增：首版空表；禁止行内自授权,合规改造组,DONE_BATCH1
 tools/license.sha256,11,低,自研（许可文本登记表）,D,新增：LICENSE + licenses/*.txt 的 sha256 登记；发布链重算,合规改造组,DONE_BATCH1
 tools/sbom_allowlist.txt,14,低,自研（SBOM 无许可组件登记）,D,新增：22 个名字覆盖 23 个 Rust 传递项（SBOM-GAP-23）；Wave G G1：23 项已由 docs/SBOM-EVIDENCE-WAVE-G.tsv 取证补齐 SPDX，本表清空（保留文件，读取路径不动）,合规改造组,DONE_BATCH1
-tools/ledger_scan.py,96,低,自研（只读账本生成器）,D,新增：扫 src/ 产出 docs/PROVENANCE-LEDGER.auto.csv（不入账本本体）,合规改造组,DONE_BATCH1
+tools/ledger_scan.py,98,低,自研（只读账本生成器）,D,新增：扫 src/ 产出 docs/PROVENANCE-LEDGER.auto.csv（不入账本本体）；Wave H：词表扩至 13 词（+旧版键盘脚本旧名 4 词）；--root 扫描口径不变,合规改造组,DONE_BATCH1
 licenses/,7 份,高,第三方许可全文（NuGet / 参考实现 / 上游库）,—,补 5 份 NuGet 原文（BSD-3 / Apache-2.0 / MIT x3）；>=1.9.51 起下限 7 份,合规改造组,DONE_BATCH1
 dist-notes/,3 个对象,中,归档（移出 dist 的非发行物）,—,只移不删：ci-1.9.48 / e2e-1.9.20 / app-log-1.9.45.txt；不得回填 dist/；大二进制不入 git,合规改造组,DONE_BATCH1
 docs/qbar/golden/README-PROVENANCE.md,8,低,说明,文档,夹具字节除用户名字面外不动，仅加来源说明；Wave G 脱敏执行（用户名→占位 demo，42 文件 955 处；脚本 tools/qbar-golden-sanitize.py）,合规改造组,DONE_BATCH1
@@ -66,17 +66,17 @@ src/InputPlus.Host/,735,中,自研 clean-room（孵化仓宿主抽象层；5 .cs
 src/InputPlus/Core/HoldDrag/HoldDragConfigProjection.cs,500,中,自研（旧 JSON -> 新 DragTuning / SnapTuning 投影）,D,新增（Wave E S2 d2e54cf）：HoldDragDocument 17 键读写 + MapResizeCenter / MapResizeRate 显式重映射 + 黑名单 / SnapList 合流,合规改造组,DONE_WAVEE
 src/InputPlus/Core/HoldDrag/HoldDragHostAdapter.cs,922,中,自研（HoldDrag 宿主适配）,D,新增（Wave E S2 d2e54cf）：唯一同时认识 InputPlus.HoldDrag / InputPlus.Host 的适配层,合规改造组,DONE_WAVEE
 src/InputPlus/Core/HoldDrag/HoldDragKeyText.cs,90,低,自研（触发键显示名）,D,新增（Wave E S2 d2e54cf）：K:LAlt / M:1 等键串 -> 中文显示名,合规改造组,DONE_WAVEE
-src/InputPlus/Core/Gestures/GesturePackTranslator.cs,926,中,自研（手势包 / 配置导入导出翻译）,D,新增（Wave E S3 d95049a）：替代 WG/* 与 WGesturesImporter 的读格式能力（内置包 52 条 + 用户配置）,合规改造组,DONE_WAVEE
+src/InputPlus/Core/Gestures/GesturePackTranslator.cs,926,中,自研（手势包 / 配置导入导出翻译）,D,新增（Wave E S3 d95049a）：替代 WG/* 与 WGesturesImporter 的读格式能力（内置包 52 条 + 用户配置）；Wave H：FromWGestures 属性改名 LegacyImported（旧版配置键由兼容 setter 读入）,合规改造组,DONE_WAVEE
 src/InputPlus/Core/Gestures/GesturePrefsTranslator.cs,98,低,自研（偏好读写翻译）,D,新增（Wave E S3 d95049a）：替代 WGesturesPrefs.cs 的落盘形态,合规改造组,DONE_WAVEE
 src/InputPlus/Core/Gestures/GestureShape.cs,57,低,自研（笔画形状小工具）,D,新增（Wave E S3 d95049a）：有向面积 / 点数判定，供包导入校验,合规改造组,DONE_WAVEE
 src/InputPlus/Core/Gestures/RgbaColorText.cs,46,低,自研（#RRGGBBAA 文本 <-> Color）,D,新增（Wave E S3 d95049a）：配色文本归一与解析,合规改造组,DONE_WAVEE
-src/InputPlus/UI/GestureEngineAdapter.cs,444,中,自研（UI 侧引擎适配）,D,新增（Wave E S3 d95049a）：编排层调用 InputPlus.Gestures 的唯一桥,合规改造组,DONE_WAVEE
-src/InputPlus/SelfTest.W3.cs,650,低,自研（W3 契约自检）,D,新增（Wave E S5 8350f61）：W3 契约 247 条（偏好 14 键 / 导入格式 / 触发器 61 键 / 浮层与作用目标）,合规改造组,DONE_WAVEE
+src/InputPlus/UI/GestureEngineAdapter.cs,443,中,自研（UI 侧引擎适配）,D,新增（Wave E S3 d95049a）：编排层调用 InputPlus.Gestures 的唯一桥,合规改造组,DONE_WAVEE
+src/InputPlus/SelfTest.W3.cs,666,低,自研（W3 契约自检）,D,新增（Wave E S5 8350f61）：W3 契约 247 条（偏好 14 键 / 导入格式 / 触发器 61 键 / 浮层与作用目标）；Wave H：新增旧配置键迁移断言 2 条（读入落到 LegacyImported + 写回只写新键）,合规改造组,DONE_WAVEE
 src/InputPlus/SelfTest.W4.cs,449,低,自研（W4 契约自检）,D,新增（Wave E S5 8350f61）：W4 契约 143 条（投影映射 / 出厂值 / 九宫格 / CLI 报告与 golden 逐字节）；Wave G S7 追加 Q16（--drag-sim 纯层回放报告与 golden 逐字节）,合规改造组,DONE_WAVEE
 src/InputPlus/SelfTest.Gestures.Plus.cs,650,低,自研（扩展手势自检；原 SelfTest.Gestures.Wg2Plus.cs）,D,R098 重命名（Wave E S5 8350f61）+ 文案去第三方产品名；断言原样保留,合规改造组,DONE_WAVEE
 docs/golden/holddrag-config.golden.txt,33,低,自研（CLI 报告 golden）,文档,新增（Wave E S5 8350f61）：--holddrag-config 报告正文 33 行 / 1584 字节（数据目录替换为 C://InputPlusData；UTF-8 无 BOM、CRLF）,合规改造组,DONE_WAVEE
 src/InputPlus/Modules/HoldDrag/ 余下 13 个 .cs（Modules/HoldDrag/）+ Core/Gestures/GestureEngine.cs + Core/HoldDrag 旧拖拽 3 个 + 旧自检 3 个（共 20 文件）,10000,中高,旧派生网格 / 输入钩子 / 平台层 / 旧自检（AltDrag / AltSnap 移植）,A,已删（Wave E S2 d2e54cf / S3 d95049a / S5 8350f61）：宿主钩子与平台层由自有 Core/Input/* 与 Core/HoldDrag/HoldDragService.cs 承担；被删自检由 SelfTest.W3.cs / SelfTest.W4.cs 契约断言取代,合规改造组,DELETED_WAVEE
-src/InputPlus.Localization/Assets/Lang/en-US.json,5638,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
+src/InputPlus.Localization/Assets/Lang/en-US.json,5636,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/App.xaml.cs,1701,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/Core/FileDialog/DialogSearchCli.cs,97,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/Core/FileDialog/DialogSearchProvider.cs,211,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
@@ -120,15 +120,15 @@ src/ipidx/tests/fixture.rs,452,低,自研 + tantivy 公开 API（MIT 依赖）,D
 src/InputPlus.Gestures/GesturePrefsCliContract.cs,284,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/Core/Actions/WindowActions.cs,63,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/Core/Gestures/BuiltinGestures.cs,71,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
-src/InputPlus/Core/Gestures/GestureDefaults.cs,697,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
+src/InputPlus/Core/Gestures/GestureDefaults.cs,697,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码；Wave H：占位条目判定移入兼容层 LegacyImportPaths.IsLegacySettingsGesture,合规改造组,DONE_WG
 src/InputPlus/Core/Gestures/GestureIdentity.cs,304,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/Core/Gestures/GestureImport.cs,301,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
-src/InputPlus/Core/Gestures/GestureModels.cs,741,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
+src/InputPlus/Core/Gestures/GestureModels.cs,752,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码；Wave H：FromWGestures→LegacyImported（旧键 set-only 兼容、写回不出现旧键）+ 新增阈值/早收边界字段,合规改造组,DONE_WG
 src/InputPlus/Core/Gestures/TrailNightColor.cs,162,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/Core/Input/HotkeyEngine.KeyEvents.cs,662,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
-src/InputPlus/Core/Input/InputSender.cs,2411,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
+src/InputPlus/Core/Input/InputSender.cs,2410,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/Core/Interop/NativeMethods.cs,1122,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
-src/InputPlus/Core/Scripting/ScriptModels.cs,194,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
+src/InputPlus/Core/Scripting/ScriptModels.cs,192,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/Core/Settings/NotificationStyle.cs,184,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/SelfTest.GestureOrder.cs,142,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/SelfTest.Gestures.Corner.cs,128,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
@@ -140,8 +140,8 @@ src/InputPlus/SelfTest.Gestures.Scope.cs,168,低,自研（含 WG2/WGestures 行�
 src/InputPlus/SelfTest.Gestures.cs,2081,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/SelfTest.Input.cs,3294,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/SelfTest.Menu.cs,355,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
-src/InputPlus/SelfTest.Settings.cs,2883,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
-src/InputPlus/UI/GestureService.Attach.cs,321,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
+src/InputPlus/SelfTest.Settings.cs,2884,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
+src/InputPlus/UI/GestureService.Attach.cs,312,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/UI/GestureService.Finish.cs,492,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/UI/GestureService.Overlay.cs,577,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/UI/GestureService.Preview.cs,298,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
@@ -156,7 +156,7 @@ src/InputPlus/UI/Views/GesturesView.xaml.cs,2936,低,自研（含 WG2/WGestures 
 src/InputPlus/UI/Views/KeysView.Mouse.cs,201,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/UI/Windows/GestureOverlayWindow.xaml,102,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/UI/Windows/GestureSettingsWindow.xaml.cs,59,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
-src/InputPlus/Assets/gestures-builtin.json,2569,低,互作文字面 / 历史键名,B,保留（GATE-RULE-W3W4 放过：3 个历史键 + 6 条互作文案 + 导入目录名）；键名不可改,合规改造组,DONE_WG
+src/InputPlus/Assets/gestures-builtin.json,2569,低,互作文字面 / 历史键名,B,保留（GATE-RULE-W3W4 放过：3 个历史键 + 6 条互作文案 + 导入目录名）；键名不可改；Wave H：52 处 FromWGestures 键改 LegacyImported；GeneratedFrom 改自有模板说明,合规改造组,DONE_WG
 src/InputPlus/Core/CliFlags.cs,278,低,互作文字面 / 历史键名,B,保留（GATE-RULE-W3W4 放过：3 个历史键 + 6 条互作文案 + 导入目录名）；键名不可改,合规改造组,DONE_WG
 src/InputPlus/Core/Glass/GlassCli.cs,155,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,Wave H 删除：liquidDX11 液态玻璃层整体下线（连同 ipglass crate / Core/Glass / 玻璃自检 / 探针 / 许可与声明条目 / CI 步骤）；原处置：保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DELETED_WAVEH
 src/InputPlus/Core/Glass/GlassFailureTracker.cs,96,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,Wave H 删除：liquidDX11 液态玻璃层整体下线（连同 ipglass crate / Core/Glass / 玻璃自检 / 探针 / 许可与声明条目 / CI 步骤）；原处置：保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DELETED_WAVEH
@@ -172,3 +172,10 @@ src/InputPlus/**（Wave E 改动的 63 个既有文件，未单列者）,63 个,
 # Wave G：LEDGER-GAP-130 关闭（105 命中 / 105 覆盖）；口径与门禁 = tools/ledger_check.py（见 docs/GATE.md §8.3）；候选生成器 = tools/ledger_scan.py
 src/InputPlus/Core/HoldDrag/DragSimCli.cs,303,低,自研（纯层拖拽回放 CLI）,D,新增（Wave G S7）：--drag-sim 脚本回放真实 DragController 并打印每步相位/效果/提交矩形（纯函数 Build 与薄壳 Run；--out 可选；不读设置、不写数据目录、不发输入）,合规改造组,DONE_WG
 docs/golden/drag-sim.golden.txt,12,低,自研（--drag-sim 报告 golden）,文档,新增（Wave G S7）：固定脚本 11 步（按住拖拽移动 + 边带改缩放）的输出 12 行 / 861 字节（UTF-8 无 BOM、CRLF）,合规改造组,DONE_WG
+src/InputPlus/Compat/CapsLock/LegacyIniImporter.cs,355,中,旧版键盘配置 ini 键名（keyFunc_* 动作键 87 个 + [QSearch]/[QRun]/[QWeb]/[TabHotString]/[QStyle] 段）,B,迁入兼容层隔离（Wave H P0-1）：原 Core/Settings/LegacyIniImporter.cs 移至 Compat/CapsLock 并改命名空间；只读旧写新,合规改造组,DONE_WAVEH
+src/InputPlus/Compat/CapsLock/LegacyIniReader.cs,126,中,旧版 HoldDrag 配置段（[Input]/[Performance]/[Blacklist]）,B,迁入兼容层隔离（Wave H P0-1）：原 src/InputPlus.HoldDrag/LegacyIniReader.cs 移至 Compat/CapsLock；只读旧写新,合规改造组,DONE_WAVEH
+src/InputPlus/Compat/CapsLock/LegacyProductNames.cs,42,低,自研（历史产品名常量表）,D,新增（Wave H P0-1）：改名前的环境变量 / 自启值名 / 备份前缀 / 数据目录名唯一出处；核心代码只按语义引用,合规改造组,DONE_WAVEH
+src/InputPlus/Compat/CapsLock/README.md,16,低,说明,文档,新增（Wave H P0-1）：Compat/CapsLock 隔离命名空间的职责与约定,合规改造组,DONE_WAVEH
+src/InputPlus/Compat/Wg/LegacyImportPaths.cs,50,中,旧版手势配置默认路径与占位条目名（%APPDATA% 旧目录 / 旧版打开设置手势）,B,新增（Wave H P0-3）：旧版手势配置探测与占位条目判定收口到兼容层,合规改造组,DONE_WAVEH
+tools/audit_capslock_surface.py,188,低,自研（只读审计矩阵生成器）,D,新增（Wave H P0-1）：扫描 src 产出 docs/PROVENANCE-AUDIT.csv（概念词 / 同名 / 隔离 / 法务复核判定）,合规改造组,DONE_WAVEH
+docs/PROVENANCE-AUDIT.csv,579,低,自研（审计矩阵，自动生成）,文档,新增（Wave H P0-1）：576 个文件逐文件判定（纯自研 / 行为规格 / 兼容数据 / 隔离）；由 tools/audit_capslock_surface.py 重生成,合规改造组,DONE_WAVEH

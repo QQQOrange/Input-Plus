@@ -51,8 +51,8 @@ public static partial class SelfTest
         var opts = GestureOptions.Default;
 
         // ---- 只有一套识别引擎：阈值与引擎常量对齐，立即执行阈值更严 ----
-        CheckEqual("默认阈值等于引擎常量", opts.WgThreshold, AlignTuning.Default.Threshold);
-        Check("立即执行阈值比松开判定更严", opts.WgImmediateThreshold < opts.WgThreshold);
+        CheckEqual("默认阈值等于引擎常量", opts.AcceptThreshold, AlignTuning.Default.Threshold);
+        Check("立即执行阈值比松开判定更严", opts.EarlyAcceptThreshold < opts.AcceptThreshold);
 
         /* ---- 只有方向串的老手势：合成折线，进同一个引擎 ----
          * v5.13 把"形状没中就退回方向串"的第二层删掉了，这类手势也得有个形状：
@@ -112,8 +112,8 @@ public static partial class SelfTest
         Check("多条候选挑最近的一条", ReferenceEquals(best, rightThenDown), best?.Name ?? "null");
 
         // ---- 立即执行阈值必须比抬手阈值更严 ----
-        Check("立即执行阈值更严", opts.WgImmediateThreshold < opts.WgThreshold,
-            $"{opts.WgImmediateThreshold} vs {opts.WgThreshold}");
+        Check("立即执行阈值更严", opts.EarlyAcceptThreshold < opts.AcceptThreshold,
+            $"{opts.EarlyAcceptThreshold} vs {opts.AcceptThreshold}");
 
         // ---- 没有轨迹、也没有可解析方向串的手势不参与比较 ----
         var empty = new MouseGesture { Id = MouseGesture.NewId(), Name = "空", Kind = "stroke" };

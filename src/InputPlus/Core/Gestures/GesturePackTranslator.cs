@@ -18,7 +18,7 @@ namespace InputPlus.Core.Gestures;
 /// 这里只负责宿主侧的"读文件 → 按作用域落库 → 翻译动作 → 签名去重"。
 /// 翻译是"尽力而为"：按键、启动程序、打开网址、窗口控制都能一一对上；
 /// 脚本动作没有对应物，只能跳过并在结果里计数，绝不硬塞一条看起来像、
-/// 按下去却是错的手势。每条导入的手势都带 <see cref="MouseGesture.FromWGestures"/>，
+/// 按下去却是错的手势。每条导入的手势都带 <see cref="MouseGesture.LegacyImported"/>，
 /// 重复导入时按签名去重。
 /// </summary>
 public static class GesturePackTranslator
@@ -49,7 +49,7 @@ public static class GesturePackTranslator
     {
         settings.Gestures ??= new List<MouseGesture>();
         var seen = new HashSet<string>(
-            settings.Gestures.Where(g => g.FromWGestures).Select(Signature),
+            settings.Gestures.Where(g => g.LegacyImported).Select(Signature),
             StringComparer.Ordinal);
 
         var fresh = new List<MouseGesture>();
@@ -74,7 +74,7 @@ public static class GesturePackTranslator
                 Immediate = entry.Immediate,
                 HideLabel = entry.HideLabel,
                 Note = entry.Note,
-                FromWGestures = true,
+                LegacyImported = true,
             };
 
             if (entry.Path.Count >= 2)
@@ -102,7 +102,7 @@ public static class GesturePackTranslator
     {
         settings.Gestures ??= new List<MouseGesture>();
         var seen = new HashSet<string>(
-            settings.Gestures.Where(g => g.FromWGestures).Select(Signature),
+            settings.Gestures.Where(g => g.LegacyImported).Select(Signature),
             StringComparer.Ordinal);
 
         var fresh = new List<MouseGesture>();
@@ -274,7 +274,7 @@ public static class GesturePackTranslator
     // ───────────────────────── 解析 ─────────────────────────
 
     /// <summary>
-    /// 一个 WG2 特殊目标 → 我们的作用域标识；认不出返回 null。
+    /// 一个 旧版手势引擎 特殊目标 → 我们的作用域标识；认不出返回 null。
     /// 按子串认而不是全等：配置里带上程序集前缀也不会整层丢光。
     /// </summary>
     private static string? SpecialTargetId(string type)
@@ -326,7 +326,7 @@ public static class GesturePackTranslator
         }
     }
 
-    /// <summary>一条 WG2 intent → 一条手势；翻译不了返回 null。</summary>
+    /// <summary>一条 旧版手势引擎 intent → 一条手势；翻译不了返回 null。</summary>
     private static MouseGesture? Parse(
         GestureIntentRecord intent, string appPath, AppSettings settings, JsonElement? menuCommand)
     {
@@ -395,7 +395,7 @@ public static class GesturePackTranslator
             Action = action,
             Arg = arg,
             AppPath = appPath ?? "",
-            FromWGestures = true,
+            LegacyImported = true,
             Note = note
         };
 
@@ -484,7 +484,7 @@ public static class GesturePackTranslator
     }
 
     /// <summary>
-    /// WG2 的 <c>MoveToEdgeCorner</c> → (角落编号, 边缘编号)。
+    /// 旧版手势引擎的 <c>甩到边角</c> → (角落编号, 边缘编号)。
     /// <c>EdgeCorner.Value</c> 是位掩码：1=左、2=上、4=右、8=下；
     /// 两条边相加就是一个角（3=左上、6=右上、9=左下、12=右下）。
     /// </summary>
@@ -594,7 +594,7 @@ public static class GesturePackTranslator
             {
                 string code = Field(cmd, "Code");
                 if (code.Contains("ShowSettings", StringComparison.OrdinalIgnoreCase))
-                    return ("openSettings", "", "原动作是 WGestures 脚本，已改为打开设置页");
+                    return ("openSettings", "", "原动作是旧版手势脚本，已改为打开设置页");
                 return ("", "", "");
             }
 
@@ -631,7 +631,7 @@ public static class GesturePackTranslator
     }
 
     /// <summary>
-    /// WG2 的 <c>MenuCommand</c> → 手势菜单 + <c>menu:&lt;id&gt;</c> 动作。
+    /// 旧版手势引擎的 <c>菜单动作</c> → 手势菜单 + <c>menu:&lt;id&gt;</c> 动作。
     /// 只取第一层，嵌套的子菜单不展开并把丢了几项写进备注；菜单真的建进
     /// <see cref="AppSettings.GestureMenus"/>，并按内容指纹幂等（重复导入复用）。
     /// </summary>
@@ -694,7 +694,7 @@ public static class GesturePackTranslator
         {
             Id = NewMenuId(settings),
             Name = menuName,
-            Hint = "从 WGestures 2 导入",
+            Hint = "从旧版手势配置导入",
             Columns = columns,
             Items = items
         };
@@ -714,7 +714,7 @@ public static class GesturePackTranslator
             settings.GestureMenus.Add(def);
         }
 
-        if (nested > 0) note = Join(note, $"{nested} 项是 WGestures 的子菜单，没有导入");
+        if (nested > 0) note = Join(note, $"{nested} 项是旧版手势配置的子菜单，没有导入");
         if (dropped > 0) note = Join(note, $"{dropped} 项动作这里没有对应物，没有导入");
         if (overflow > 0) note = Join(note, $"超过 {GestureMenuDef.MaxItems} 项的部分没有导入");
 

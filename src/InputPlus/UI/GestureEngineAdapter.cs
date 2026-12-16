@@ -12,9 +12,8 @@ namespace InputPlus.UI;
 /// <see cref="DtwMatcher"/> 打分。
 ///
 /// 保留的宿主语义：
-///   · 阈值仍读 <see cref="GestureOptions.WgThreshold"/> / <c>WgImmediateThreshold</c>
-///     （老配置键名不改）；
-///   · 歧义容差仍读 <c>WgTieMargin</c>（绝对值：两条距离差在容差内不猜）；
+    ///   · 阈值读 <see cref="GestureOptions.AcceptThreshold"/> / <see cref="GestureOptions.EarlyAcceptThreshold"/>；
+    ///   · 歧义容差读 <see cref="GestureOptions.AmbiguityMargin"/>（绝对值：两条距离差在容差内不猜）；
 ///   · 带起手约束的手势（<see cref="MouseGesture.HasStartConstraint"/>）只在这一笔
 ///     真的从它要求的边/角起手时才参与比较（旧实现用"两步路径"表达同一件事）。
 /// </summary>
@@ -170,14 +169,14 @@ internal static class GestureEngineAdapter
     }
 
     /// <summary>
-    /// 识别阈值：立即执行更严一档（<see cref="GestureOptions.WgImmediateThreshold"/>）。
+    /// 识别阈值：立即执行更严一档（<see cref="GestureOptions.EarlyAcceptThreshold"/>）。
     /// 配置坏值退回引擎默认（<see cref="AlignTuning.Threshold"/>）。
     /// </summary>
     public static double ThresholdOf(GestureOptions? opts, bool immediate)
     {
         double threshold = opts == null
             ? AlignTuning.Default.Threshold
-            : immediate ? opts.WgImmediateThreshold : opts.WgThreshold;
+            : immediate ? opts.EarlyAcceptThreshold : opts.AcceptThreshold;
         if (!(threshold > 0.0001) || threshold > MaxDistance)
             threshold = AlignTuning.Default.Threshold;
         return threshold;
@@ -194,7 +193,7 @@ internal static class GestureEngineAdapter
         if (bucket == null || bucket.Count == 0) return (null, 1);
 
         double threshold = ThresholdOf(opts, immediate);
-        double tie = opts.WgTieMargin > 0 ? opts.WgTieMargin : 0.01;
+        double tie = opts.AmbiguityMargin > 0 ? opts.AmbiguityMargin : 0.01;
         if (immediate) tie = Math.Max(tie, 0.02);
 
         GestureShape? drawn = DrawnShape(points);
@@ -278,7 +277,7 @@ internal static class GestureEngineAdapter
     internal const double CollectStepPx = 32.0;
 
     /// <summary>
-    /// 按固定步长抽稀（上游采点阶段的等效实现）：从上一个保留点算起，
+    /// 按固定步长抽稀（旧版实现采点阶段的等效实现）：从上一个保留点算起，
     /// 走够 <paramref name="step"/> 像素才记一个新点。首尾两点一定保留。
     /// 纯函数，自检直接喂值。
     /// </summary>

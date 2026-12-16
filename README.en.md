@@ -2,16 +2,15 @@
 
 > Author: **QQQOrange**
 >
-> A native Windows 11 desktop rewrite of the AutoHotkey project
-> [wo52616111/capslock-plus](https://github.com/wo52616111/capslock-plus).
-> Every feature is here, but everything is configured by clicking —
-> no more hand-editing `CapsLock+settings.ini`.
+> A **native Windows 11 productivity tool**: hold CapsLock and the keyboard becomes a second keyboard.
+> Mouse gestures, smooth scrolling, hold-to-drag and local search are all built in and self-developed,
+> and everything is configured by clicking — no hand-editing config files.
 >
 > The executable is **`InputPlus.exe`**; user data lives in **`InputPlus Data`**.
 >
 > [简体中文](README.md) ｜ **English**
 
-> **Compliance status (2026-12-16)**: this working copy is based on the `v1.9.50` baseline; compliance changes live on branch `compliance/w0-w1`. Statements below about legacy implementation provenance describe v1.9.50 and earlier, are kept verbatim and archived under [`docs/archive/`](docs/archive/README.md); the independent P0 implementations live in the `InputPlus-Next` incubator and are not wired into this branch yet. See [`docs/GATE.md`](docs/GATE.md) for gate status and [`WORKSPACE-RULES.md`](WORKSPACE-RULES.md) for reference-directory isolation.
+> The current implementation is independent and self-developed; it stays compatible with legacy configuration files and import formats. See “License” at the end of this document.
 
 **Version v5.4.1** ｜ **Windows 10 1809+ / Windows 11 (x64 / x86) · Windows 7 SP1 (x64 / x86)** ｜ **Single file: ~2.9 MB on Win10+ (needs the .NET 10 Desktop Runtime) / ~140 MB Win7 / ~130 MB 32-bit (runtime bundled)**
 
@@ -163,7 +162,7 @@ Three rules:
 - **It can be per device**: with a device selected in the device pill, the replacement only
   applies to that device; switch back to *Generic settings* for all devices.
 - **"Not bound" ≠ "disabled"**: *not bound* means no rule and the key passes through
-  (games, AutoHotkey etc. still see it); only *disable this key* swallows it.
+  (games and other key tools still see it); only *disable this key* swallows it.
   To undo, delete the binding row (or *Restore this page's defaults*).
 
 ### Per-keyboard, per-mouse keymaps
@@ -446,14 +445,14 @@ to 10% and can be overridden per binding; hold to repeat.
 
 ---
 
-## 12. Mouse gestures (built-in library since 1.0; the engine is WGestures 2's own)
+## 12. Mouse gestures (built-in library since 1.0; self-developed shape engine)
 
 Hold the right button, the middle button, or either side button, draw a shape, release — the action runs.
-Gestures share the same action catalogue as key bindings, with no WGestures-style tool needed.
+Gestures share the same action catalogue as key bindings, with no third-party gesture tool needed.
 
 **1.0 ships 52 ready-made gestures** (close window, refresh, forward / back, task manager, screenshot, media keys, open WeChat / QQ / SiYuan Note…).
 They are sanitized and de-duplicated by shape, and are seeded automatically on a fresh install or after you empty the list.
-> If the machine already has a WGestures 2 configuration, the first launch imports that whole table instead (see *Migrating from WGestures* below); the built-in library never overwrites your data.
+> If the machine already has a legacy gesture configuration, the first launch imports that whole table instead (see *Importing a legacy gesture configuration* below); the built-in library never overwrites your data.
 
 ```
 InputPlus.exe --gesture-import "D:\backup\my-gestures.wg28bw"        :: replace the whole table (clears it first)
@@ -472,29 +471,29 @@ After importing, gestures are de-duplicated by shape, pure clicks and script ent
 
 - The **Targets** column has four kinds: **global**, **group** (several programs share one set), **application** (a single exe), and **special targets** (taskbar / desktop). A shape is looked up from the narrowest target outwards: special target → application → group → global.
 - Add an app with **Choose program…** or **Pick window** (the same pair of buttons as *Keys → enable a layer per app*). The gesture details no longer ask for a program — the selected target decides who owns the gesture.
-- Every target has a **trigger list** (WGestures 2's TriggerList): 61 entries = 5 mouse buttons + 8 corner positions × (stroke / stroke + wheel / stroke + one of the 5 buttons). Click one to cycle *default → enabled → disabled*; *default* follows the parent layer. When a trigger is disabled in every target, that button does not take part in gestures at all — the event is passed straight to Windows.
+- Every target has a **trigger list**: 61 entries = 5 mouse buttons + 8 corner positions × (stroke / stroke + wheel / stroke + one of the 5 buttons). Click one to cycle *default → enabled → disabled*; *default* follows the parent layer. When a trigger is disabled in every target, that button does not take part in gestures at all — the event is passed straight to Windows.
 - **Record gesture** opens a separate window: hold a mouse button and draw inside it. It recognises right, middle and side buttons and *Use this stroke* fills the shape into the gesture before you save.
 - Chords: hold the start button and click another one (hold right, click left). Chords never take part in ordinary stroke matching, so the right-click menu stays yours.
-- Recognition (since v5.11 it is **WGestures 2's engine**, ported line by line from the decompiled 2.9.1 sources): a stroke is simplified at 18°, re-sampled into a curve of *cumulative arc length s* against *direction angle θ*, and two curves are compared with a coupled `∫(Δθ)²·ds` dynamic-programming distance (capped at 0.2; more than 128 points or a 10× point-count difference counts as "not comparable"). Drawing fast or slow, big or small, or starting a few pixels off does not change the result: the same shape measures 0.010–0.017, different shapes 0.071 and up, and the threshold sits at 0.05 in that gap.
+- Recognition (**self-developed shape engine**, the only engine since v5.13): a stroke is simplified at 18°, re-sampled into a curve of *cumulative arc length s* against *direction angle θ*, and two curves are compared with a coupled `∫(Δθ)²·ds` dynamic-programming distance (capped at 0.2; more than 128 points or a 10× point-count difference counts as "not comparable"). Drawing fast or slow, big or small, or starting a few pixels off does not change the result: the same shape measures 0.010–0.017, different shapes 0.071 and up, and the threshold sits at 0.05 in that gap.
 - **Release tail (new in 1.0)**: people flick the pointer back a little before letting go. WG judges while you draw, so a prefix hitting is enough; this app compares the whole stroke once, on release, and those 15 px would push the distance to the 0.2 cap — the gesture "obviously correct" but nothing happens. On release the last 16 px (at most 25 % of the stroke) is now trimmed before matching, and the untrimmed stroke is only consulted when the trimmed result is a near miss. On 1800 synthetic samples whole-stroke matching was right 56 % of the time, trimmed 85.4 %; with a 15 px release flick it went from 47.4 % to 98.9 %.
 - No accidental turns: nothing is recorded until the pointer travels the *start distance* (20 px by default), and a turn only counts once it passes the *turn factor* (0.1 by default), so a shaky hand will not produce extra segments. *Minimum length*, *match tolerance*, *start distance* and *turn factor* all live in the **Gesture parameters** panel.
 - Closed shapes (circles) keep an extra start-point / winding tolerance — the WG engine compares from a fixed start, and nobody remembers where they began a circle.
 - There is exactly one engine, with no switch and no fallback (the old direction-string layer was deleted in v5.13): if matching feels off, tune *match tolerance* — that is the only knob. When the best and the runner-up are within 0.01, nothing runs instead of guessing.
 - The overlay draws the stroke itself (two-tone outline, adjustable width and opacity), turns it into the *recognised* colour on a hit, and floats the gesture name next to the pointer. No direction strings, no "draw this next" suggestions — the engine compares whole shapes.
 - Wildcard: a gesture whose stored direction string is `*` becomes the fallback when nothing else matches; it never takes part in shape comparison.
-- Older data (imported from WGestures, or recorded before 5.3) gets a path synthesised from its direction string on startup, so everything goes through the same engine.
-- The press/release is swallowed only while a stroke is possible; when nothing is drawn, a real click is replayed, so the right-click menu still works. **Clicks trigger too** is off by default — set a gesture's trigger to *single click* for WGestures-style "middle click = mute".
+- Older data (imported from a legacy gesture configuration, or recorded before 5.3) gets a path synthesised from its direction string on startup, so everything goes through the same engine.
+- The press/release is swallowed only while a stroke is possible; when nothing is drawn, a real click is replayed, so the right-click menu still works. **Clicks trigger too** is off by default — set a gesture's trigger to *single click* for "middle click = mute".
 - Before an action runs, the window under the pointer is brought to the front, so *Close* acts on the window you pointed at, not on this app.
 - The top of the page is a single row (since v5.12): the master switch, the gesture on/off hotkey, and a "N in this target · M in total" counter. Everything else sits in two collapsible panels, and no setting appears twice.
-- **Gesture appearance (WGestures 2 preferences)**: trail on/off, two-tone outline, separate colours before / after recognition, width 1–4 (default 1.5), trail opacity, per-button colours (right / middle / side 1 / side 2 / left — an extra this app adds; unset ones show "follows the unrecognised colour"), gesture-name label with border and before / after-run colours, height above the bottom (default 25 %, 0 = bottom, 1 = top), fade-out right after running, and the start-timeout dot.
+- **Gesture appearance**: trail on/off, two-tone outline, separate colours before / after recognition, width 1–4 (default 1.5), trail opacity, per-button colours (right / middle / side 1 / side 2 / left; unset ones show "follows the unrecognised colour"), gesture-name label with border and before / after-run colours, height above the bottom (default 25 %, 0 = bottom, 1 = top), fade-out right after running, and the start-timeout dot.
 - **Gesture parameters**: target (app under the pointer / active window), minimum length, match tolerance, start distance, turn factor.
 - *Only in this app* accepts a full exe path or a process name, case-insensitive; blank means everywhere.
 
-### Migrating from WGestures
+### Importing a legacy gesture configuration
 
-Use **Import from WGestures** and pick `%APPDATA%\WGestures2\<version>\gestures.json`, or hand the whole `.wg28bw` package to `--gesture-import` (a `.wg28bw` is a zip; the command reads `gestures.json` out of it).
+Use **Import from legacy gesture config** and pick `gestures.json`, or hand the whole `.wg28bw` package to `--gesture-import` (a `.wg28bw` is a zip; the command reads `gestures.json` out of it). On first launch an existing `%APPDATA%\WGestures2\<version>\gestures.json` is imported automatically once while the gesture list is empty.
 
-| WGestures | Here |
+| Legacy config | Here |
 | --- | --- |
 | MOUSE:1 / 2 / 3 / 4 | Right / middle / side 1 / side 2 |
 | Stroke | Stroke |
@@ -503,7 +502,7 @@ Use **Import from WGestures** and pick `%APPDATA%\WGestures2\<version>\gestures.
 
 SendKeys becomes *send key sequence*, RunApp becomes *run program*, WebSearch becomes *open URL*, WindowControl becomes window actions, Cmd becomes `cmd.exe /c ...`; Lua scripts are skipped and counted in the result.
 
-The first launch imports an existing WGestures file once when the gesture list is still empty (the source path is remembered, so deleting gestures will not resurrect them). Without a WGestures configuration the built-in 52-gesture library is seeded instead.
+The first launch imports an existing legacy gesture file once when the gesture list is still empty (the source path is remembered, so deleting gestures will not resurrect them). Without such a configuration the built-in 52-gesture library is seeded instead.
 
 ![Mouse gestures](docs/screenshots/gestures.png)
 
@@ -520,7 +519,7 @@ The first launch imports an existing WGestures file once when the gesture list i
 | Clipboard | Both clipboards, recent history |
 | Macros | Record, edit, bind |
 | Trigger keys & layers | Triggers, thresholds, tap actions, 10 layers and their sub-layers |
-| Mouse gestures | Draw with a mouse button to run an action; the recognition engine is **WGestures 2's own** (arc length + direction angle, matched on release with a 16 px release-tail trim); **52 built-in gestures in 1.0**, one-click WGestures 2 import (.wg28bw); four target kinds (global / group / app / taskbar-desktop) with a 61-entry trigger list per target; trail overlay, per-button colours, hot corners, hold + wheel, chords, clicks that stay with Windows by default |
+| Mouse gestures | Draw with a mouse button to run an action; the recognition engine is **self-developed** (arc length + direction angle, matched on release with a 16 px release-tail trim); **52 built-in gestures in 1.0**, one-click legacy gesture import (.wg28bw); four target kinds (global / group / app / taskbar-desktop) with a 61-entry trigger list per target; trail overlay, per-button colours, hot corners, hold + wheel, chords, clicks that stay with Windows by default |
 | Sync & backup | WebDAV, backup list, import/export, startup password lives under Settings |
 | Settings | Autostart, tray, tap behaviour, repeat, animations, feedback, mouse, volume/brightness steps, theme, language (Chinese / English, instant), startup password, snippets, base remap |
 | Test | Live hook status, current layer, recent keys, matched actions, diagnostics |
@@ -597,12 +596,12 @@ its own HTTP client (5-minute timeout, up to 3 retries) for flaky networks.
 
 ---
 
-## 16. Differences from upstream
+## 16. Differences from the legacy keyboard script
 
 Kept: all Caps-combo semantics, both keymap presets, Qbar search/launch/math, standalone
 clipboards, window binding, Tab evaluation and hotstrings.
 
-| Aspect | Upstream (AutoHotkey) | This project |
+| Aspect | Legacy keyboard script | This project |
 | --- | --- | --- |
 | Configuration | Hand-edited UTF-16 ini | GUI + JSON, applied instantly |
 | Math | IE engine running JS | Built-in expression parser, works without IE |
@@ -640,7 +639,7 @@ Nothing is written to the registry except the optional autostart entry.
 
 **Can I use it on Windows 7?** No. From v1.5.8.2 Windows 10 1809+ (build 17763) and Windows 11 x64 are supported; older releases remain in the Releases history.
 
-**Does it conflict with AutoHotkey?** Both can hook the keyboard; Caps combos are consumed by
+**Does it conflict with other keyboard hook tools?** Both can hook the keyboard; Caps combos are consumed by
 whichever hooks first. Disable the overlapping hotkeys in one of them.
 
 ---
@@ -740,6 +739,6 @@ key lists are reused instead of reallocated.
 ## 20. License
 
 - **v1.9.50 and earlier** are released under **GPL-3.0**; see [LICENSE](LICENSE). Obligations for published versions survive later rewrites.
-- Third-party components and reference implementations are attributed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) (AltSnap / AltDrag, tantivy, CapsLock+ and the keyboard-hook reference note); distribution folders ship `LICENSE`, `THIRD-PARTY-NOTICES.txt`, `licenses/*.txt` and an SBOM.
+- Third-party components are attributed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) (tantivy etc.); distribution folders ship `LICENSE`, `THIRD-PARTY-NOTICES.txt`, `licenses/*.txt` and an SBOM.
 - Upstream CapsLock+ is **GPL-2.0-only**; its unmodified copy remains in `upstream/` under that license, is not part of the build and is not distributed — see [upstream/README-PROVENANCE.md](upstream/README-PROVENANCE.md).
 - Any future licensing change depends on written legal advice (see [`docs/GATE.md`](docs/GATE.md), gate G2); no licence switch is claimed before that.

@@ -716,7 +716,7 @@ public static class NativeMethods
     public const int GMMP_USE_DISPLAY_POINTS = 1;
 
     /// <summary>
-    /// 把系统缓冲里最近的一串鼠标轨迹点取出来（G4，对照 WGestures 2 `A/F.cs:311-342`）。
+    /// 把系统缓冲里最近的一串鼠标轨迹点取出来（G4）。
     ///
     /// 高回报率鼠标（1000Hz）在系统里会被合并成一次 `WM_MOUSEMOVE`，
     /// 钩子只能看到"起点→终点"一跳；这个 API 能把中间被合并掉的那些点取回来。

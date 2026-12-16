@@ -11,7 +11,7 @@
         UseLayoutRounding="True">
 
     <!--
-        版式照抄仓库里的对话框（GestureSettingsWindow / MacrosView.xaml）：
+        版式沿用仓库里的对话框（GestureSettingsWindow / MacrosView.xaml）：
         Brush.Background 底 + Card（圆角 14、1px 描边）+ Text.H2 标题 + Text.Tertiary 说明；
         底栏「关闭」用 DockPanel.Dock="Bottom" 钉在窗口最底下，剩下的全给主体。
 

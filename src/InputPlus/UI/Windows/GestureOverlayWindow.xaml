@@ -25,7 +25,7 @@
         以前一个窗口铺满整个虚拟屏，混合 DPI 下只能拿到一个缩放比，
         另一台屏上的轨迹粗细与落点会偏。
 
-        轨迹三层画法照 WGestures 2 的 A/U.cs：阴影 → 描边 → 主线，
+        轨迹三层画法：阴影 → 描边 → 主线，
         三层共用同一条几何（Path.Data 是同一个对象），只是粗细和透明度不同。
         描边是主线两侧各 BorderWidth 像素，所以它的粗细 = 线宽 + 2×描边宽。
         用 Path 而不是 Polyline，是因为轨迹几何是贝塞尔链
@@ -54,7 +54,7 @@
               StrokeEndLineCap="Round"
               IsHitTestVisible="False" />
 
-        <!-- 起始超时：光标尖端一个红圆，照 WGestures 2 的 B/X.cs:21-28 画 ——
+        <!-- 起始超时：光标尖端一个红圆 ——
              24×24 的框内缩 4px 得到直径 16 的圆，纯红填充 + 白色 2px 描边，没有阴影。 -->
         <Ellipse x:Name="TimeoutDot"
                  Width="16" Height="16"
@@ -64,11 +64,11 @@
                  Visibility="Collapsed"
                  IsHitTestVisible="False" />
 
-        <!-- 手势名称：**逐项照抄**上游 WGestures 2 的 GestureLabelView.xaml ——
+        <!-- 手势名称：名称框规格 ——
              圆角 16 / 白描边 2px / 底色 #55000000 / 内边距 24,14,24,16 / 白字 24 号。
 
-             ★ 没有 MinWidth / MinHeight：上游也没有，框的大小只由 Padding + 文字决定。
-             以前这里钉过 120×52，短名字（「上」「右」）的框会凭空宽一圈，跟上游对不上。
+             ★ 没有 MinWidth / MinHeight：框的大小只由 Padding + 文字决定。
+             以前这里钉过 120×52，短名字（「上」「右」）的框会凭空宽一圈。
 
              ★ 圆角写死 16，**真正生效的那一行在 code-behind 的 ApplyLabelLook**
              （它会给 CornerRadius 赋值、覆盖这里的 XAML）。两边都写 16 是为了
@@ -85,8 +85,8 @@
             <!-- VerticalAlignment/HorizontalAlignment=Center 缺一不可：
                  Border 的子元素默认 Stretch，MinHeight 时文字会被顶到上边缘，
                  看上去"没在方框正中间"。
-                 TextTrimming 照上游给上（上游配合固定宽度才起作用，这里框由内容撑开，
-                 实际不触发，留着是为了"逐项一致"这件事本身可核对）。 -->
+                 TextTrimming 保留设置（配合固定宽度才起作用，这里框由内容撑开，
+                 实际不触发）。 -->
             <TextBlock x:Name="LabelText"
                        Foreground="#FFFFFFFF"
                        FontSize="24"

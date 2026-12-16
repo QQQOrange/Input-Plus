@@ -69,7 +69,7 @@ public sealed class SyncService
     ///
     /// 顺序无所谓，只影响找文件时的尝试次序：
     ///   * .keyboardenhance —— KeyboardEnhance 时代（5.x）的备份；
-    ///   * .clpbak —— 更早的 CapsLock+ 时代。
+    ///   * .clpbak —— 更早一代的旧版备份后缀。
     /// </summary>
     public static readonly string[] LegacyExtensions = { ".keyboardenhance", ".clpbak" };
 
@@ -1249,10 +1249,12 @@ public sealed class SyncService
     {
         if (string.IsNullOrWhiteSpace(name)) return false;
 
-        bool stem = name.StartsWith("InputPlus(", StringComparison.OrdinalIgnoreCase)
-                    || name.StartsWith("KeyboardEnhance(", StringComparison.OrdinalIgnoreCase)
-                    || name.StartsWith("capslock+(", StringComparison.OrdinalIgnoreCase)
-                    || name.StartsWith("capslockplus(", StringComparison.OrdinalIgnoreCase);
+        bool stem = name.StartsWith("InputPlus(", StringComparison.OrdinalIgnoreCase);
+        if (!stem)
+        {
+            foreach (string prefix in InputPlus.Compat.CapsLock.LegacyProductNames.BackupStemPrefixes)
+                if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) { stem = true; break; }
+        }
         if (!stem) return false;
 
         if (name.EndsWith(Extension, StringComparison.OrdinalIgnoreCase)) return true;

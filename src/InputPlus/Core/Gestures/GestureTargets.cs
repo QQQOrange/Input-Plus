@@ -97,7 +97,7 @@ public static class TriggerKeys
     }
 }
 
-/// <summary>WGestures 2 的四种作用目标 + 全局。</summary>
+/// <summary>手势作用目标的四种类型 + 全局。</summary>
 public enum GestureTargetKind
 {
     /// <summary>全局：所有程序里都生效，也是其它目标的默认值来源。</summary>
@@ -117,7 +117,7 @@ public enum GestureTargetKind
 }
 
 /// <summary>
-/// 一个作用目标。字段和 WGestures 的 Target 基类一一对应：
+/// 一个作用目标。字段和 旧版手势工具的 Target 基类一一对应：
 /// Id / Name / Triggers（触发方式三态）/ 成员（分组）或路径（应用）。
 /// </summary>
 public sealed class GestureTarget
@@ -135,7 +135,7 @@ public sealed class GestureTarget
     /// <summary>触发方式覆盖：键是 <see cref="TriggerKeys"/> 的条目，值 = 启用/禁用。缺省 = 跟随上一层。</summary>
     public Dictionary<string, bool> Triggers { get; set; } = new();
 
-    /// <summary>这个目标是否生效（对应 WGestures 的“禁用”）。</summary>
+    /// <summary>这个目标是否生效（对应 旧版手势工具的“禁用”）。</summary>
     public bool Enabled { get; set; } = true;
 
     /// <summary>在这个目标里完全不触发手势（含边缘手势）。</summary>
@@ -186,11 +186,11 @@ public sealed class GestureTarget
 }
 
 /// <summary>
-/// 触发方式的解析器：按 WGestures 的顺序 Special → App → 所属分组 → 全局，
+/// 触发方式的解析器：按 特殊目标 → 应用 → 所属分组 → 全局 的顺序，
 /// 第一层有显式设置的就按它，都没有就用全局的（再没有就是启用）。
 ///
-/// 另外保留 WGestures 的“并集”判定（<c>A/Q.cs:293-333</c>）：
-/// 一条触发方式如果哪儿都没有启用，整条就不算手势 —— 连吞事件都不吞。
+/// 另外保留“并集”判定：一条触发方式如果哪儿都没有启用，整条就不算手势 ——
+/// 连吞事件都不吞。
 /// </summary>
 public sealed class GestureTriggerMap
 {
@@ -243,7 +243,7 @@ public sealed class GestureTriggerMap
                 if (v != null) return v.Value;
             }
 
-            // ③ 程序所属的分组（后建的优先，和 WGestures 一致）
+            // ③ 程序所属的分组（后建的优先，和 旧版手势工具 一致）
             for (int i = _targets.Count - 1; i >= 0; i--)
             {
                 var g = _targets[i];
@@ -324,7 +324,7 @@ public sealed class GestureTriggerMap
     internal static bool SameApp(string? a, string? b) => SamePathOfRule(a, b);
 }
 
-/// <summary>默认的作用目标清单：全局 + 桌面 + 任务栏，和 WGestures 出厂状态一致。</summary>
+/// <summary>默认的作用目标清单：全局 + 桌面 + 任务栏，和 旧版手势工具 出厂状态一致。</summary>
 public static class GestureTargetDefaults
 {
     /// <summary>全局目标：61 条触发方式全部启用。</summary>

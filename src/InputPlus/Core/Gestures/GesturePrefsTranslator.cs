@@ -26,7 +26,7 @@ public static class GesturePrefsTranslator
         }
         catch (Exception ex)
         {
-            CoreLog.Swallow(ex, "读 WGestures 偏好");
+            CoreLog.Swallow(ex, "读旧版手势偏好");
             return null;
         }
     }

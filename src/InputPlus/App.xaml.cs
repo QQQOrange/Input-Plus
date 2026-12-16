@@ -338,7 +338,7 @@ public partial class App : Application
             return;
         }
 
-        /* `--gesture-import <文件>`：把手势表整表换成 WGestures 2 的配置（.wg28bw 或 gestures.json）。 */
+        /* `--gesture-import <文件>`：把手势表整表换成旧版手势配置（.wg28bw 或 gestures.json）。 */
         if (Core.CliFlags.Has(e.Args, "--gesture-import"))
         {
             Environment.Exit(Core.Gestures.GestureImport.Run(e.Args));

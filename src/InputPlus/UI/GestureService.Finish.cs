@@ -86,11 +86,11 @@ public sealed partial class GestureService
          * 收尾这条路现在只负责把原始点交出去。
          *
          * 为什么删（原话见 Core/Gestures/GestureEngineAdapter.cs 的 StrokeOf，:309-318）：
-         * WG2 的识别输入就是「32 设备像素门槛采样出来的点」直接过 18° 合并，
+         * 旧版手势引擎的识别输入就是「32 设备像素门槛采样出来的点」直接过 18° 合并，
          * 中间没有等距化、也没有滑动平均。InputPlus 以前多做了 Resample + Smooth 两件事，
          * 删掉是为了让"你画什么"和"模板是什么"严格同源 —— 平滑会把直角磨圆、
-         * 重采样会把短手势的折点摊平，两边一起偏之后阈值就没法对着 WG2 校准了。
-         * （那边现在的 Dejitter 不是"平滑"：它是把上游采点阶段本来就抹掉的抖动补回来，
+         * 重采样会把短手势的折点摊平，两边一起偏之后阈值就没法对着 旧版手势引擎 校准了。
+         *（那边现在的 Dejitter 不是"平滑"：它是把旧版实现采点阶段本来就抹掉的抖动补回来，
          *  位置不同、等价。）
          *
          * 将来真要加平滑，**加在 GestureEngineAdapter.StrokeOf 里，别加在这里**：
@@ -101,10 +101,10 @@ public sealed partial class GestureService
         /* 不是松手结算：这是滚轮在跟踪中途按到了动作，只停止这一笔并保留一下名称。 */
         if (!execute)
         {
-            /* 这一笔到此结束。顺序照抄 WG2：先换"未识别"配色（A/T.cs:506），
+            /* 这一笔到此结束。顺序沿用 旧版手势引擎：先换"未识别"配色，
              * 再让这一帧合成出去，最后才清空+隐藏（:511 的归零）。
              * 以前这里是 Ui(ClearTrail) 紧跟 HideOverlay(0)，两件事同一拍 ——
-             * 用户看到的是"划完凭空消失"，而 WG2 会先灰一下。 */
+             * 用户看到的是"划完凭空消失"，而 旧版手势引擎 会先灰一下。*/
             Ui(() =>
             {
                 _overlayHost?.MarkUnrecognized();
@@ -145,7 +145,7 @@ public sealed partial class GestureService
 
         MouseGesture? hit = null;
         double score = 1;
-        /* 借用了刚落脚的角时，路径第一步是那个角（上游 A/K.cs:318 的 A_f11.A(ec, pos)）。 */
+        /* 借用了刚落脚的角时，路径第一步是那个角。*/
         int startMask = _startZoneOverride != 0 ? _startZoneOverride : StartZoneMask(points);
         bool desktop = _specialDesktop, taskbar = _specialTaskbar;
         if (steps.Count >= 2)
@@ -198,22 +198,22 @@ public sealed partial class GestureService
         }
         else
         {
-            /* ★ v1.7.122：未识别也**同帧清空**，屏幕上什么都不留 —— 退回上游。
+            /* ★ v1.7.122：未识别也**同帧清空**，屏幕上什么都不留 —— 退回旧版实现。
              *
-             * 上游在抬起回调里**无条件** `A_f3.D()`（清轨迹）+ `e()`（停名称停留）：
-             *   · `A/T.cs:492-496` —— 抬起事件 `A_f7` 的唯一处理就是这两句；
-             *   · `A/T.cs:509-514` —— 未识别（intent == null）时名称框
+             * 旧版实现在抬起回调里**无条件** （清轨迹）+ `e`（停名称停留）：
+             * · —— 抬起事件 的唯一处理就是这两句；
+             * · —— 未识别（intent == null）时名称框
              *     `a(!(intent==null | flag3) ? 1 : 0)` 直接归零，连字都不写；
              * 也就是说：**认出来**和**没认出来**，抬起那一拍屏幕上都只剩"已执行"的名称框
              * （未识别时连名称框都没有），轨迹一律不留。
              *
              * 我们此前在这里 `ShowUnrecognized` + `UnrecognizedHoldMs(250)`：
              * 轨迹变灰 + 「未识别」三个字一起挂 250ms。那是 v1.7.17 按用户要求
-             * 加回来的**项目增量**（v1.7.8 曾照抄上游删干净），代价正是用户这次报的
-             * "松手了线还赖在屏幕上"。250ms 是肉眼明显能看出的一档，和上游的 0 差得出来。
+             * 加回来的**项目增量**（v1.7.8 曾沿用旧版实现删干净），代价正是用户这次报的
+             * "松手了线还赖在屏幕上"。250ms 是肉眼明显能看出的一档，和旧版实现的0 差得出来。
              *
              * 「灰色 + 一句话」这套笔**没有删**：按住超时（8 秒）那条还用它
-             * （见 ShowHoldTimeout → ShowGrayFlash），那条属于上游没有的增量功能，
+             *（ShowHoldTimeout → ShowGrayFlash），那条属于旧版实现没有的增量功能，
              * 用户 2026-12-04 明确要求过。 */
             HideOverlay(UnrecognizedHoldMs);
             if (extent >= opts.MinMove)
@@ -250,10 +250,10 @@ public sealed partial class GestureService
     /// 立即执行（画到一半就命中）：动作当场下去，画面也**当场收**。
     /// 调用点在 UI 线程（轮询回调），这里直接碰覆盖层。
     ///
-    /// ★ v1.7.112：退回上游行为。上游 <c>A/T.cs:497-527</c> 在识别到意图的那一刻
+    /// ★ v1.7.112：退回旧版实现行为。旧版实现在识别到意图的那一刻
     /// 就把这一笔结算掉 —— 收轨迹、名称框按 FadeOutExecuted 淡出，没有"等松手"。
     /// 这里以前是 v1.7.11 那套「手指还按着就不许收」（`_immediateHoldVk` + 看门狗 +
-    /// `HideOverlay` 的门），用户 2026-12-08 要求与上游一致，整套机制已删除。
+    /// `HideOverlay` 的门），用户 2026-12-08 要求与旧版实现一致，整套机制已删除。
     ///
     /// ⚠ 抬起仍然要吞（`_swallowUpVk`，在 ApplyImmediate 里设）—— 否则前台会收到
     /// 一个没有配对的 MouseUp。这跟"画面留多久"是两件事，别顺手一起删了。
@@ -261,7 +261,7 @@ public sealed partial class GestureService
     private void ImmediateHit(MouseGesture hit, double px, double py, double score)
     {
         Execute(hit, px, py);
-        /* immediate: true —— 这一笔是「识别即执行」，走上游 A/T.cs:519 那一档淡出
+        /* immediate: true —— 这一笔是「识别即执行」，走旧版实现 那一档淡出
          * （关掉「执行后淡出」时停 250ms；松手才执行的走 :540 的 50ms）。 */
         SettleOverlay(hit, px, py, immediate: true);
         CoreLog.Info($"手势立即执行：{hit.Title(ActionCatalogTitle(hit))}（偏差 {score:0.000}）");
@@ -330,7 +330,7 @@ public sealed partial class GestureService
                 }
                 catch (Exception ex) { CoreLog.Swallow(ex, "写手势执行轨迹"); }
 
-                /* ★ 照抄 WGestures 2 的顺序（`SendKeysCommand.Execute` → `a.H.B(query.WinId)`）：
+                /* ★ 沿用 旧版手势引擎的顺序（`SendKeysCommand.Execute` → `a.H.B(query.WinId)`）：
                  * 它在**发键之前**再把目标窗口切一次前台，而不是只在检查阶段切。
                  * 为什么这一下不能省：画手势那几百毫秒里焦点可能已经变了
                  * （浮层收起的动画、上一笔动作的提示条、系统弹出），
@@ -423,7 +423,7 @@ public sealed partial class GestureService
 
     /// <summary>
     /// 指针现在是不是压在「特殊目标」上（桌面 / 任务栏）。
-    /// WGestures 2 的目标树里这两项不按 exe 匹配，而是按壳窗口匹配
+    /// 旧版手势引擎的目标树里这两项不按 exe 匹配，而是按壳窗口匹配
     /// （类名 Progman / WorkerW / Shell_TrayWnd…），所以单独判一次。
     /// </summary>
     private static (bool Desktop, bool Taskbar) SpecialTargetsAt()
@@ -457,7 +457,7 @@ public sealed partial class GestureService
     }
 
     /// <summary>
-    /// 这一笔按下的「触发方式」键，格式和 WGestures 2 的 TriggerDef 一致：
+    /// 这一笔按下的「触发方式」键，格式和 旧版手势引擎的 触发定义 一致：
     /// 普通按下是 <c>mouse:C</c>；在屏幕边角按下是 <c>edge:V:mouse:C</c>
     /// （V 是 RectEdge/RectCorner 的位掩码，见 <see cref="TriggerKeys.MaskOfCorner"/>）。
     /// </summary>

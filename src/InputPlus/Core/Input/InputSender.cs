@@ -1286,7 +1286,7 @@ public static class InputSender
          * 点什么都像"失灵"，直到下一次在这个窗口里按下再抬起。
          * 用户 2026-12-08 报的"划完手势之后鼠标失灵一阵子"就是这一类。
          *
-         * 坐标只取一次，两条事件共用（WGestures 2 的补发也是这么发的）。 */
+         * 坐标只取一次，两条事件共用（同一对按下/抬起必须落在同一个窗口上）。 */
         var (dx, dy, position) = CursorAsAbsolute();
         SendMouseAt(vk, down: true, dx, dy, position);
         try
@@ -1435,10 +1435,9 @@ public static class InputSender
     /// <summary>
     /// 补发用的鼠标键：**带上绝对坐标**（整个虚拟桌面）。
     ///
-    /// 这是照 WGestures 2 的做法（它的补发就是这么发的）：目标程序拿到的
-    /// 是一条"指着某个屏幕坐标的按键事件"，而我们的老写法只发一个裸的
-    /// RIGHTDOWN —— 坐标靠系统取当前光标，Explorer 桌面 / Chromium 这类目标
-    /// 会当成合成事件、跳过默认动作（右键不弹菜单、中键不开新标签页）。
+    /// 补发必须带坐标：目标程序拿到的是一条"指着某个屏幕坐标的按键事件"，
+    /// 只发一个裸的 RIGHTDOWN 时坐标靠系统取当前光标，Explorer 桌面 / Chromium
+    /// 这类目标会当成合成事件、跳过默认动作（右键不弹菜单、中键不开新标签页）。
     /// 顺带把 XBUTTON 的 mouseData 一起带上，侧键补发才不会变成"XBUTTON1"。
     /// </summary>
     private static void SendMouseAt(int vk, bool down, int dx, int dy, uint position)

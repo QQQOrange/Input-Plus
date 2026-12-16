@@ -372,9 +372,6 @@ public partial class AboutView : UserControl
     private void OnOpenGitHub(object sender, System.Windows.Input.MouseButtonEventArgs e) =>
         OpenUrl(UpdateService.GitHubUrl);
 
-    private void OnOpenUpstream(object sender, System.Windows.Input.MouseButtonEventArgs e) =>
-        OpenUrl("https://github.com/wo52616111/capslock-plus");
-
     /* 文档与反馈：都放在 GitHub 仓库里，不另建站点 —— 版本一发布，
        README / CHANGELOG 就跟着当前 tag 走，不会出现「软件里的说明比发布页旧」。 */
     private void OnOpenReadme(object sender, RoutedEventArgs e) =>

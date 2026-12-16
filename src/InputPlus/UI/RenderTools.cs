@@ -741,7 +741,7 @@ public static class RenderTools
                     var factoryStyle = new InputPlus.Core.Settings.GestureLabelStyle();
                     var coloredStyle = new InputPlus.Core.Settings.GestureLabelStyle
                     {
-                        /* ⚠ WG2 的颜色串是 `#RRGGBBAA`（末两位 alpha），不是 WPF 的 `#AARRGGBB`；
+                        /* ⚠ 旧版手势引擎的颜色串是 `#RRGGBBAA`（末两位 alpha），不是 WPF 的 `#AARRGGBB`；
                          * 写成 "#FF3B82F6" 在这里是粉红。出图要的是一眼认得出的蓝。 */
                         ColorNormal = "#3B82F6FF",
                         ColorExecuted = "#FF5900FF",
@@ -2219,7 +2219,7 @@ public static class RenderTools
         }
 
         /* 起始超时红点单独拍一张：白描边压在灰底上才看得出边框，
-         * 圆的位置也顺便验一下是不是以光标为圆心（WG2 的 B/X.cs:21-28）。 */
+         * 圆的位置也顺便验一下是不是以光标为圆心。*/
         void DrawDot(Brush backdrop, string file)
         {
             var win = new GestureOverlayWindow { Width = shotW, Height = shotH };

@@ -9,7 +9,7 @@ namespace InputPlus;
 /// <summary>
 /// 自检：识别的「余量」——同一条手势重画一次，距离还剩多少。
 ///
-/// 用户的现场是"有时候划出来，但没跟已有的手势对应上"。阈值 0.05 是 WG2 的常量，
+/// 用户的现场是"有时候划出来，但没跟已有的手势对应上"。阈值 0.05 是 旧版手势引擎的常量，
 /// 本身没问题；关键在"同一笔重画一次"的距离离阈值有多远：
 ///   · 画大画小、两段长短比例、起笔过冲都不能改判定（形状判定与尺度无关）；
 ///   · 画快画慢（采样稀/密、直角被抹成圆角）也不能改判定 ——
@@ -69,7 +69,7 @@ public static partial class SelfTest
     private static void TestGestureMargin()
     {
         var opts = GestureOptions.Default;
-        double threshold = opts.WgThreshold;
+        double threshold = opts.AcceptThreshold;
 
         /* 模板照录制口径存：竖 240、横 240、2px 采样、直角，归一化到 0~1000。 */
         var tpl = RecentredGesture(
@@ -139,10 +139,10 @@ public static partial class SelfTest
         /* ── ⑦ 手抖余量：这条是 v1.7.105 的核心回归 ────────────────────────
          *
          * 现场（"%TEMP%\inputplus-gesture.log" + iplog 里一串「偏差 1.000」）的机制：
-         * WG2 采点门槛是 32 像素（`A/D.cs:357` `A_f8 = 1024`），一条 300px 的手势
+         * 识别引擎的采点门槛是 32 像素，一条 300px 的手势
          * 在引擎里只有 10 个点，±6px 手抖在 32px 步长上只是 ~10° 方向噪声，
-         * 18° 合并直接吃掉。InputPlus 按 2px 采点，却把 `>128 点` / `10 倍点数比`
-         * 那两道上限原样搬了过来 —— 于是手抖 4px 就超阈值、6px 直接判「不可比」。
+         * 18° 合并直接吃掉。InputPlus 按 2px 采点，却仍沿用了 `>128 点` / `10 倍点数比`
+         * 那两道上限 —— 于是手抖 4px 就超阈值、6px 直接判「不可比」。
          *
          * 修法见 GestureEngineAdapter.Dejitter。这里逐档钉住：**手抖多少都还得认得出**。 */
         var rnd = new Random(20261208);
@@ -200,18 +200,18 @@ public static partial class SelfTest
     /// <summary>
     /// 采点步长 32px（v1.7.118）。
     ///
-    /// 上游从钩子环按 32 设备像素记点（`A/D.cs:357`，`A_f8 = 1024`），
-    /// 我们按 2px 灌点却原样搬了它的 `10 倍点数比` 闸 —— ±3px 白噪声在 2px 步长上
+    /// 识别路径按 32 设备像素抽一点，
+    /// 早先按 2px 灌点时仍沿用 `10 倍点数比` 闸 —— ±3px 白噪声在 2px 步长上
     /// 是 56° 的方向噪声，18° 合并吃不掉，一条直线被打散成 9~20 个折点。
     ///
     /// v1.7.105 的 Dejitter 是"按估出来的抖动幅度抽稀"，抖动一白就估不准；
-    /// 这一版补的是上游真正的机制：**按固定步长记点**。这里把步长本身钉住。
+    /// 这一版补的是**按固定步长记点**。这里把步长本身钉住。
     /// </summary>
     private static void TestCollectStep()
     {
         Section("手势采点步长（32px）");
 
-        CheckEqual("采点步长就是上游的 32 设备像素", GestureEngineAdapter.CollectStepPx, 32.0);
+        CheckEqual("采点步长就是 32 设备像素", GestureEngineAdapter.CollectStepPx, 32.0);
 
         /* ① 纯几何：200px 直线、2px 一个点（101 个），按 32px 抽完应该只剩 7 个上下。 */
         var line = new List<GestureMath.Pt>();

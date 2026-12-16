@@ -9,7 +9,7 @@ namespace InputPlus.Core.Gestures;
 /// <summary>
 /// 内置的边角手势。
 ///
-/// WGestures 把「屏幕四角 + 四条边」当成一等公民（HotCornerCommands[8]）：
+/// 旧版手势工具 把「屏幕四角 + 四条边」当成一等公民（HotCornerCommands[8]）：
 /// 指针贴到角上就能触发，贴到边上滚轮就能调音量/亮度。这里给新用户
 /// 播一份能直接用的默认表，用户可以在手势页里改动作、改角落，或者直接删掉。
 ///
@@ -19,10 +19,10 @@ namespace InputPlus.Core.Gestures;
 public static class GestureDefaults
 {
     /* 10 = 5.13.0：把只有方向串的存量手势合成为轨迹（<see cref="GesturePattern.Sketch"/>），
-     * 识别统一走 WGestures 笔画引擎，方向串不再参与判定。
+     * 识别统一走 旧版手势工具 笔画引擎，方向串不再参与判定。
      * 11 = 1.0：内置一整套调好的鼠标手势（<see cref="BuiltinGestures"/>），
-     * 新装或把手势表清空之后自动铺一份，不用再去找 WGestures 导配置。
-     * 12 = 1.2：整表导入 WGestures 配置会把 BuiltinsVersion=11 一起带过来，
+     * 新装或把手势表清空之后自动铺一份，不用再去找 旧版手势工具 导配置。
+     * 12 = 1.2：整表导入 旧版手势工具 配置会把 BuiltinsVersion=11 一起带过来，
      * 于是下面那一段四角热角 / 贴边滚轮一次都没跑过 —— 左上角热角就是这么丢的。
      * 升到 12 让升级（和整表导入之后）重跑一次补种；已经有的角/边自带占位判断，不会叠出来。
      * 13 = 1.7.26：把「到角上点一下」(corner) 并进「悬停热角」(hotcorner)，一个角只留一个功能。 */
@@ -68,11 +68,11 @@ public static class GestureDefaults
                 CoreLog.Warn("[手势] 迁移前的手势快照没写成功（删除照旧进行，但少了撤销入口）");
         }
 
-        /* 旧版本留下的“只点一下”手势和 WGestures 的“WG 设置”不再执行，
+        /* 旧版本留下的“只点一下”手势和旧版导入的“打开设置”占位条目不再执行，
          * 每次启动顺手清掉；用户自己新建的笔画手势不受影响。 */
         int removedLegacy = settings.Gestures.RemoveAll(g =>
             g.Kind == "click" ||
-            (g.FromWGestures && (g.Name == "WG 设置" || g.Action == "openSettings")));
+            InputPlus.Compat.Wg.LegacyImportPaths.IsLegacySettingsGesture(g.LegacyImported, g.Name, g.Action));
         if (removedLegacy > 0) SnapshotBeforeDelete();
         bool changed = removedLegacy > 0;
 
@@ -98,7 +98,7 @@ public static class GestureDefaults
         /* 1.0：内置手势库。
          *
          * 只在手势表是空的时候铺 —— 老用户手里已经有一套自己调好的（甚至是从
-         * WGestures 导进来的），再塞一遍只会多出一堆重复项，还得挨个删。
+         * 旧版手势工具 导进来），再塞一遍只会多出一堆重复项，还得挨个删。
          * 所以升级到 1.0 时对存量用户完全静默，只有全新安装、或者用户自己
          * 把手势删光的场景才会看到这些内置手势。
          *
@@ -281,7 +281,7 @@ public static class GestureDefaults
 
         /* 5.10.6：手势表大扫除 + 老动作升级。
          *
-         * ① 「音量-」「音量+」是 WGestures 导入时留下的"屏幕角落 + 滚轮"，用户明确说
+         * ① 「音量-」「音量+」是 旧版手势工具 导入时留下的"屏幕角落 + 滚轮"，用户明确说
          *    用不上 —— 删掉（贴边滚轮那两条音量手势是另一个 Kind，不动）。
          * ② runProgram / openUrl 是隐藏的兼容动作：界面里选不到、执行还经常失败
          *    （任务管理器写成 "cmd.exe /c taskmgr"，微信写成 D:\software\Weixin\Weixin.exe）。
@@ -382,7 +382,7 @@ public static class GestureDefaults
             changed |= dedupedSweep > 0;
         }
 
-        /* 5.13.0：识别只剩一套引擎（WGestures 笔画引擎），方向串不再是判定依据。
+        /* 5.13.0：识别只剩一套引擎（旧版手势工具 笔画引擎），方向串不再是判定依据。
          *
          * 存量手势里有一部分只有方向串、没存过轨迹（手输的、老导入的、5.10.1 补的
          * 「粘贴并 Enter」）。它们以前靠方向串比对命中；方向串退休后必须有个形状才进得了
@@ -658,8 +658,8 @@ public static class GestureDefaults
 
     private static void AddHotCorner(AppSettings settings, int corner, string action, string name)
     {
-        /* 占位只看 hotcorner（悬停）。以前把 WGestures 导进来的 "corner"（到角上点一下）
-         * 也算作占位 —— 整套 WGestures 配置导进来之后（左上角被「静音」占着），
+        /* 占位只看 hotcorner（悬停）。以前把 旧版手势工具 导进来的 "corner"（到角上点一下）
+         * 也算作占位 —— 整套 旧版手势工具 配置导进来之后（左上角被「静音」占着），
          * 悬停热角永远补不回来，边缘手势栏里就只剩一条角落点击。
          * 两者在引擎里是两条不同的触发路径（悬停 vs 按下），同一个角上可以各留一条：
          * 指针进角先出悬停热角，再点一下才走 corner 手势。 */

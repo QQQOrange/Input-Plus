@@ -212,7 +212,7 @@ public static class GestureIdentity
         if (path.Equals(GestureTarget.DesktopId, StringComparison.OrdinalIgnoreCase)) return "桌面";
         if (path.Equals(GestureTarget.TaskbarId, StringComparison.OrdinalIgnoreCase)) return "任务栏";
 
-        /* ★ v1.7.126：分组作用域（WG2 的 Groups 层）。
+        /* ★ v1.7.126：分组作用域（旧版配置的分组层）。
          * 以前这里落到最后一行，`Path.GetFileNameWithoutExtension("group:…")`
          * 会把内部标识原样印出来 —— 导入报告的作用域列就出现一列 "group:6f1c1d2e-…"。
          * 现在能查到分组名就印名字，查不到（或名字是空的）印「分组」。 */
@@ -230,7 +230,7 @@ public static class GestureIdentity
     /// 一个分组标识 → 本软件的 `group:` 作用域（v1.7.126）。
     ///
     /// 只做一件事，但很要紧：**同一个分组每次导入必须落到同一个 Id**。
-    /// WG2 落盘的是 `Guid`，序列化出来可能是 `{6f1c…}`、`6f1c…`（连字符版）
+    /// 旧版配置落盘的是 `Guid`，序列化出来可能是 `{6f1c…}`、`6f1c…`（连字符版）
     /// 或 `6f1c…`（无连字符版）。原样拼进作用域的话，同一次备份换个写法重导
     /// 就会多出一层"看着一样、其实不是一个"的分组，手势也跟着重复一倍。
     /// 所以能解析成 Guid 就统一成 `ToString("D")`（小写、带连字符），解析不了才用去空白原文。

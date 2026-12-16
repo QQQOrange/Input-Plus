@@ -11,9 +11,10 @@
 
 它**不**改 `docs/PROVENANCE-LEDGER.csv`：自动产物不进账本本体，否则"谁改的、为什么"就看不见了。
 
-9 词口径（与 01 号交付文档一致）
--------------------------------
+词表口径（与 01 号交付文档一致，Wave H 扩展）
+-----------------------------------------------
     wg2 | wgestures | altsnap | altdrag | smoothscroll | tantivy | liquiddx11 | liquidglass | poncipp
+    | capslock-plus | capslockplus | autohotkey | ahk      ← Wave H：旧版键盘脚本（CapsLock+）行为面
 
 用法
 ----
@@ -30,7 +31,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-TERMS = ["wg2", "wgestures", "altsnap", "altdrag", "smoothscroll", "tantivy", "liquiddx11", "liquidglass", "poncipp"]
+TERMS = ["wg2", "wgestures", "altsnap", "altdrag", "smoothscroll", "tantivy", "liquiddx11", "liquidglass", "poncipp",
+         "capslock-plus", "capslockplus", "autohotkey", "ahk"]
 TERM_RE = re.compile("|".join(TERMS), re.IGNORECASE)
 
 SKIP_DIRS = {".git", "bin", "obj", "bin2", "node_modules", "__pycache__", "target", ".vs"}

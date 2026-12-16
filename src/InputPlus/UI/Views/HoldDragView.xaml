@@ -137,7 +137,7 @@
                     </Grid>
 
                     <!-- 键盘清单：勾上哪几台，就只有它们的触发键算数（可多选）。
-                         样式照抄「按键映射」页的设备清单（胶囊 + 弹层 + 方框），两页看起来是同一套东西。 -->
+                         样式沿用「按键映射」页的设备清单（胶囊 + 弹层 + 方框），两页看起来是同一套东西。 -->
                     <Popup x:Name="DevicePopup" PlacementTarget="{Binding ElementName=DeviceButton}"
                            Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
                            HorizontalOffset="0" VerticalOffset="6">

@@ -15,7 +15,7 @@
           「启用手势」和「录制新手势」，参数想调再进来。
           没有确定/取消：每个控件改完就落盘，关掉窗口即可（和软件其它页面一致）。
 
-          版式照抄设置页：Brush.Background 底 + 白色 Card（圆角 14、Padding 18）+
+          版式沿用设置页：Brush.Background 底 + 白色 Card（圆角 14、Padding 18）+
           卡内 Text.H2 标题 + Text.Tertiary 说明 + 行间 Divider。
           用 DockPanel 而不是 Grid：底栏先占位，剩下的全给滚动区 —— 这样卡片再长，
           「关闭」也钉在窗户底下，不会被挤出去。 -->

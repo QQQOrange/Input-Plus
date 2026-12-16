@@ -46,7 +46,7 @@ public static partial class SelfTest
          * 摆一个"明天"出来是纯粹的假话，必须钳到"现在"。 */
         DateTime future = DateTime.Now.AddDays(1);
         DateTime clamped = QbarIndex.BuiltAtOrZeroForTest(default, future);
-        Check("建索引时间：FinishedAt 在未来 → 结果不晚于现在（钳制，不许照抄未来时刻）",
+        Check("建索引时间：FinishedAt 在未来 → 结果不晚于现在（钳制，不许取未来时刻）",
             clamped <= DateTime.Now && clamped > DateTime.Now.AddMinutes(-5),
             "clamped=" + clamped.ToString("yyyy-MM-dd HH:mm:ss")
             + " · now=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));

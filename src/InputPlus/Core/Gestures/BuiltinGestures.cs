@@ -8,7 +8,7 @@ namespace InputPlus.Core.Gestures;
 
 /// <summary>
 /// 1.0 起内置的手势库：把一套调好的鼠标手势直接带在软件里，
-/// 新装（或把手势表清空）的用户开机就能用，不必先去 WGestures 里导一份。
+/// 新装（或把手势表清空）的用户开机就能用，不必先去 旧版手势工具 里导一份。
 ///
 /// 数据在 Assets/gestures-builtin.json（嵌入资源），生成时已经脱敏：
 /// 本机用户名、个人脚本路径一律换成 %LOCALAPPDATA% / %ProgramFiles% 这类
