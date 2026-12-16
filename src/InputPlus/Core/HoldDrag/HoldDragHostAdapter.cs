@@ -304,7 +304,8 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 if (_controller is not null && vk == VkEscape)
                 {
                     if (down) EndSession(_cursorX, _cursorY, now, cancel: true);
-                    return down;
+                    // 取消归取消，键仍透传（回退钩子模式下返回值才生效）：与 native 路径和"Esc 不吞"一致。
+                    return false;
                 }
                 if (_effective.TriggerIsMouse) return false;
                 if (vk != _effective.TriggerVk) return false;
