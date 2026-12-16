@@ -256,21 +256,17 @@ public sealed partial class AppHost
     /// <summary>
     /// 作废当前 Qbar 窗口（下次唤出时按当前设置重建）。
     ///
-    /// 分层 / 非分层是**建 HWND 时定死**的（WPF 的 AllowsTransparency 运行期改不了），
-    /// 所以任何会影响"要不要分层"的设置变更都只能"关掉重建"。
-    /// v1.9.49 起「面板材质」只剩「默认」一项（液态选项已删除，见
-    /// <c>QbarOptions.DefaultMaterial</c>），建窗时一律按非分层走，因此这个方法目前
-    /// 没有调用方 —— 保留是因为它是唯一的"安全作废 Qbar"通道（先 HideQbar 再 Close，
-    /// 失败不清字段），以后若再加需要重建窗口的设置项直接复用，别再写第二份。
+    /// 任何需要"下次唤出按新设置重建窗口"的变更都走这里。
+    /// 它是唯一的"安全作废 Qbar"通道（先 HideQbar 再 Close，失败不清字段），
+    /// 以后若再加需要重建窗口的设置项直接复用，别再写第二份。
     /// </summary>
     public void InvalidateQbarWindow()
     {
         QbarWindow? w = _qbar;
         if (w == null) return;
-        /* 顺序讲究：先收起（它会顺带把液态磨砂的玻璃层藏掉），再关窗。
+        /* 顺序讲究：先收起，再关窗。
          * 关失败**不能**把字段清掉 —— 清了就等于丢了一个还活着的窗口，
-         * 它带着自己的玻璃层继续留在屏幕上，用户看到的就是"两个 Qbar 叠在一起"
-         * （2026-11-30 现场）。 */
+         * 继续留在屏幕上，用户看到的就是"两个 Qbar 叠在一起"（2026-11-30 现场）。 */
         try { w.HideQbar(); } catch (Exception ex) { CoreLog.Swallow(ex, "作废 Qbar 前先收起"); }
         try
         {
@@ -283,22 +279,10 @@ public sealed partial class AppHost
         }
     }
 
-    /// <summary>
-    /// 设置页改了外观类设置（列表行数 / 字号 / 显示图标 / 输入法 …）时调一下：
-    /// 正开着的 Qbar 立刻按新参数重画。
-    ///
-    /// 窗口没开着就什么都不做 —— 下次唤起时 <c>EnsureGlass</c> 会重新读一遍设置，
-    /// 所以"改了设置 → 唤起 Qbar"这条路本来也生效；这里补的是"Qbar 正开着"那条。
-    /// </summary>
-    public void RefreshQbarGlass() => _qbar?.RefreshGlassAppearance();
-
     /// <summary>懒建 Qbar 窗口；关掉之后字段会被清空，下次自动重建。</summary>
     private QbarWindow EnsureQbar()
     {
         if (_qbar != null) return _qbar;
-        /* 面板材质只剩「默认」一项，所以这里固定按默认（非分层）窗口建 ——
-         * 不再从设置里读"要不要液态"的开关（那个属性已经删了）。
-         * 液态玻璃那层渲染代码保留着但不可达，见 QbarWindow.LiquidMaterial。 */
         _qbar = new QbarWindow(this);
         _qbar.Closed += (_, _) =>
         {

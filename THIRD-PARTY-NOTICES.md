@@ -80,43 +80,6 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## liquidDX11（玻璃着色器参考实现）
-
-- 项目：liquidDX11 示例 `examples/example_win32_directx11/src/glass/`
-  （`shaders.h`、`glass.h`、`glass.cpp`、`backdrop.cpp`；仅作参考，未作为运行库链接）
-- 许可：MIT（随包副本见 `licenses/liquidDX11-glass-example-MIT.txt`）
-- 版权：Copyright (c) 2026 poncipp (https://github.com/poncippg-spec)
-- 说明：`src/ipglass/src/shaders.rs` 的玻璃着色器与 `src/InputPlus/Core/Glass/*` 的参数集
-  参考了上述目录的公开实现。该示例目录的 MIT 适用于其项目自有源码（`src/`、`docs/`、`scripts/`
-  与构建文件）；Dear ImGui 本体（Copyright (c) 2014-2026 Omar Cornut）及其它 UI/字体组件
-  未被 `ipglass` 链接或使用，不在本条目范围内。
-
-### MIT License（liquidDX11 glass example）
-
-```text
-MIT License
-
-Copyright (c) 2026 poncipp (https://github.com/poncippg-spec)
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
 ## 键盘钩子（`src/iphook`）参考说明
 
-`src/iphook` 的实现过程中曾参考 AutoHotkey 公开仓库（GPLv2）的部分实现细节（线程消息泵的重试写法与若干判据注释）。当前合规分支已移除相关引用、注释与常数组合（重试改为指数退避并与超时参数解耦）。本说明仅记录事实；是否披露、披露范围与许可结论以律师意见为准（见 `docs/GATE.md` G2）。
+`src/iphook` 的早期实现曾参考 AutoHotkey 公开仓库（GPLv2）的部分实现细节（线程消息泵的重试写法与若干判据注释）。当前合规分支已把键盘钩子运行时整体重写为独立的策略状态机与平台边界（消息专用窗口投递命令、按代际“先装后卸”轮换重装、吞键判定与 Win32 调用分离），不再沿用上述重试环、判据与常数组合。本说明仅记录事实；是否披露、披露范围与许可结论以律师意见为准（见 `docs/GATE.md` G2）。

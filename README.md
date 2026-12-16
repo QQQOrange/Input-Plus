@@ -1306,6 +1306,6 @@ src/InputPlus/
 ## 二十二、许可
 
 - 本项目 **v1.9.50 及更早版本**按 **GPL-3.0** 发布，详见 [LICENSE](LICENSE)；已发布版本的许可义务不因后续重写而消失。
-- 随包第三方组件与参考实现的署名（tantivy、liquidDX11、CapsLock+ 与键盘钩子参考说明等）见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)；发行目录附 `LICENSE`、`THIRD-PARTY-NOTICES.txt`、`licenses/*.txt` 与 SBOM。
+- 随包第三方组件与参考实现的署名（tantivy、CapsLock+ 与键盘钩子参考说明等）见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)；发行目录附 `LICENSE`、`THIRD-PARTY-NOTICES.txt`、`licenses/*.txt` 与 SBOM。
 - 上游 Capslock+（`wo52616111/capslock-plus`）以 **GPL-2.0-only** 发布，其未修改副本保留在 `upstream/` 目录并沿用原许可，不参与构建、不随发行包分发，说明见 [upstream/README-PROVENANCE.md](upstream/README-PROVENANCE.md)。
 - 后续版本的许可安排与 clean-room 结论以律师书面意见为准（见 [docs/GATE.md](docs/GATE.md) G2）；在律师确认前不宣称已切换许可。

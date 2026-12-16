@@ -740,6 +740,6 @@ key lists are reused instead of reallocated.
 ## 20. License
 
 - **v1.9.50 and earlier** are released under **GPL-3.0**; see [LICENSE](LICENSE). Obligations for published versions survive later rewrites.
-- Third-party components and reference implementations are attributed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) (AltSnap / AltDrag, tantivy, liquidDX11, CapsLock+ and the keyboard-hook reference note); distribution folders ship `LICENSE`, `THIRD-PARTY-NOTICES.txt`, `licenses/*.txt` and an SBOM.
+- Third-party components and reference implementations are attributed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) (AltSnap / AltDrag, tantivy, CapsLock+ and the keyboard-hook reference note); distribution folders ship `LICENSE`, `THIRD-PARTY-NOTICES.txt`, `licenses/*.txt` and an SBOM.
 - Upstream CapsLock+ is **GPL-2.0-only**; its unmodified copy remains in `upstream/` under that license, is not part of the build and is not distributed — see [upstream/README-PROVENANCE.md](upstream/README-PROVENANCE.md).
 - Any future licensing change depends on written legal advice (see [`docs/GATE.md`](docs/GATE.md), gate G2); no licence switch is claimed before that.

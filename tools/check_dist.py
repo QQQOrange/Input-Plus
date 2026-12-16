@@ -34,12 +34,12 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FROZEN_MAX = (1, 9, 50)
-REQUIRED_NOTICE_TERMS = ("tantivy", "poncipp", "AltSnap", "AltDrag", "CapsLock+", "AutoHotkey")
+REQUIRED_NOTICE_TERMS = ("tantivy", "AltSnap", "AltDrag", "CapsLock+", "AutoHotkey")
 NAME_RE = re.compile(r"^(\d+(?:\.\d+)+)(\+lic)?$")
 
 # ---- LICENSE 文本守卫（D-11）----
 LICENSE_MIN_BYTES = 20000
-LICENSE_MIN_LICENSE_TEXTS = 7          # >= 1.9.51 起（见 docs/GATE.md D-14）
+LICENSE_MIN_LICENSE_TEXTS = 6          # >= 1.9.51 起（见 docs/GATE.md D-14；Wave H 删 liquidDX11 后 7→6）
 LICENSE_MIN_TEXT_BYTES = 600           # 单份许可证全文下限（现两个 MIT 各 1,099 B）
 LICENSE_KEYWORDS = ("GNU GENERAL PUBLIC LICENSE", "Version 3")
 LICENSE_PLACEHOLDERS = ("PLACEHOLDER", "TODO", "TBD", "<insert", "待补")

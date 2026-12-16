@@ -33,7 +33,7 @@ public static class CliFlags
         "--shell-probe", "--dialogprobe", "--filedialog-e2e", "--dialog-search", "--suggestions-probe", "--scroll-probe",
         "--foreground-file", "--reveal-file", "--office-recent",
         "--gesture-overlay-diag", "--capture-test", "--menu-diag","--menu-live-test",
-        "--glass-diag", "--macro-e2e", "--point-probe", "--reset-opacity",
+        "--macro-e2e", "--point-probe", "--reset-opacity",
         "--crash-report",
     };
     /// <summary>
@@ -93,7 +93,6 @@ public static class CliFlags
         "  --qbar-query \"doc: 报表\"          跑一次语义层查询，打印翻译各层与耗时（结果写 %TEMP%\\clp-qbar-query.txt）\n" +
         "  --qbar-bench                    跑 20 条基准查询，输出耗时/命中/旧入口比对（写 %TEMP%\\clp-qbar-bench.txt）\n" +
         "  --settings-dump                 只读打印当前读到的设置：过滤器/命令/规则/加密与解锁状态（写 %TEMP%\\clp-settings-dump.txt）\n" +
-        "  --glass-diag                    「液态磨砂」体检：ipglass.dll 能否加载/出图、换参数画面变不变（写 %TEMP%\\clp-glass-diag.txt）\n" +
         "  --qbar-command \"ol hello\"        只解析命令（关键字/路径/占位符展开），不执行（写 %TEMP%\\clp-qbar-command.txt）\n" +        "  --index-status                  文件索引体检：条数/体积/构建进度/最近提交/watcher/查询 p50-p95（写 %TEMP%\\clp-index-status.txt）\n" +
         "  --content-status                正文索引体检：开关/条数/体积/进度/失败数/索引层状态（写 %TEMP%\\clp-content-status.txt）\n" +
         "  --content-build [--rebuild]     同步建一次正文索引（--rebuild 丢弃现有索引），跑完打印耗时与条数\n" +

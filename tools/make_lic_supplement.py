@@ -72,7 +72,7 @@ def main() -> int:
   LICENSE                    GPL-3.0 全文
   THIRD-PARTY-NOTICES.txt    第三方组件与参考实现声明
   licenses/tantivy-MIT.txt   tantivy（MIT）许可全文
-  licenses/liquidDX11-glass-example-MIT.txt  liquidDX11 玻璃示例（MIT）许可全文
+  licenses/*.txt             各第三方组件许可全文（清单见 SHA256SUMS.txt）
   sbom.cdx.json              本版本的 CycloneDX 1.5 SBOM
 
 补发日期：2026-12-16

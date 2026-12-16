@@ -15,7 +15,7 @@ namespace InputPlus.Core.Input;
 public static class InputSender
 {
     /// <summary>
-    /// 注入事件标记的低 32 位 —— 魔数 "CLP!"，用来认出"这条是我们发的"。
+    /// 注入事件标记的低 32 位 —— 魔数 "IPLX"（0x49504C58），用来认出"这条是我们发的"。
     ///
     /// ★ 2026-12-01 升成值域：高 32 位放 <see cref="InjectionDepth"/>，
     /// 低 32 位保持这个魔数不变。
@@ -26,7 +26,7 @@ public static class InputSender
     /// 现在自检探针（<see cref="LevelSelfTest"/>）既能带标记被认出来，
     /// 又不会被当成用户按键 —— 这正是旧版非得用"完全裸奔的 TapUntagged"绕过去的原因。
     /// </summary>
-    public const uint InjectionTagBits = 0x434C5021; // "CLP!"
+    public const uint InjectionTagBits = 0x49504C58; // "IPLX"
 
     /// <summary>裸标记（level 0）—— 保留旧名字，等价于 <c>TagOf(0)</c>。</summary>
     public static readonly IntPtr InjectionTag = new(InjectionTagBits);

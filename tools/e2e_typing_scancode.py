@@ -37,7 +37,7 @@ k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 VK_CAPITAL = 0x14
 VK_W = 0x57
 WH_KEYBOARD_LL = 13
-INJECT_TAG = 0x434C5021          # InputSender.InjectionTag，用来只挑出程序自己发的键
+INJECT_TAG = 0x49504C58          # InputSender.InjectionTagBits，用来只挑出程序自己发的键
 
 TEXT = "Ab3!kL9@xY2#zQ"          # 14 位：8 个要 Shift + 6 个不要
 SHIFTED = set("!@#$%^&*()_+{}|:\"<>?~")

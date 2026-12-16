@@ -934,8 +934,7 @@ public static partial class SelfTest
         T(nameof(TestKeycapShortTitles), TestKeycapShortTitles);
         T(nameof(TestWinBindCustomName), TestWinBindCustomName);
         T(nameof(TestQbarThemeContrast), TestQbarThemeContrast);
-        T(nameof(TestQbarLiquidThemeFollow), TestQbarLiquidThemeFollow);
-        T(nameof(TestQbarLiquidPanelColorSource), TestQbarLiquidPanelColorSource);
+        T(nameof(TestQbarThemeChanged), TestQbarThemeChanged);
         T(nameof(TestQbarChipTextContrast), TestQbarChipTextContrast);
         T(nameof(TestQbarTabContrast), TestQbarTabContrast);
         T(nameof(TestQbarNativeIndex), TestQbarNativeIndex);
@@ -973,16 +972,6 @@ public static partial class SelfTest
         T(nameof(TestOsdAboveShellMenu), TestOsdAboveShellMenu);
         T(nameof(TestOsdScalesAcrossDisplays), TestOsdScalesAcrossDisplays);
         T(nameof(TestOsdGlassBackdrop), TestOsdGlassBackdrop);
-        /* 液态磨砂返回码的判据 + 30 帧兜底接线（TD-09）：`0` 收窄成"**只有**合成了
-           新帧"，多出一个 `1 = 这一拍不需要合成`。旧写法把 1 也算成功并**逐帧清零**
-           失败计数，于是"设备丢失后永久没有背景"时计数器恒 0、兜底永不触发。 */
-        T(nameof(TestGlassRenderVerdict), TestGlassRenderVerdict);
-
-        /* 液态磨砂的高 DPI 归一（v1.9.39）：圆角/折射/边框/投影/鼠标高光 + 着色器里的像素常量
-           统一在原生 `apply_to` 乘一次 dpi。1x 必须逐字节不变（老基线），其余按倍率线性。 */
-        Section("液态磨砂：DPI 归一");
-        T(nameof(TestGlassDpi), TestGlassDpi);
-
         /* TD-03：按键映射页顶部搜索的范围必须跟分类下拉是同一个真值
          * （v1.9.31 之前是两个分类下拉各管各的，选着这一类能搜出那一类）。 */
         T(nameof(TestKeysSearchFollowsCategory), TestKeysSearchFollowsCategory);
@@ -1014,15 +1003,6 @@ public static partial class SelfTest
         /* v1.9.45：崩溃现场必须可读 —— 以前 SaveContext 把已经解好的明文又加密了一次，
            数据目录里 5 份 crash-context 全是一行 CLP2:，连自己都没入口读回来。 */
         T(nameof(TestCrashSnapshots), TestCrashSnapshots);
-
-        /* v1.9.45：液态磨砂三档必须各自是一整套默认参数 —— 以前选薄/常规/厚都被
-           下面那排滑杆决定，换档等于没换；现在预设档隐藏滑杆、只读档位，另加「自定义」档。 */
-        T(nameof(TestLiquidPresets), TestLiquidPresets);
-
-        /* v1.9.49：设置页「面板材质」只保留「默认」一项（液态磨砂选项连同档位/滑杆删除），
-           默认项设为面板默认外观；旧配置里选过的那一项（"liquid" 等）在加载归一化与
-           落盘前两处都被强制归回 "default"，QbarWindow.LiquidMaterial 恒 false。 */
-        T(nameof(TestQbarMaterialSettingRemoved), TestQbarMaterialSettingRemoved);
 
         /* 2026-12-15：「指针在哪台屏 / 这台屏的矩形 / 这台屏的 DPI」收成一处真值。
            TD-08 的 P0 就是同一个概念两份实现、在双屏上给出不同答案。 */
@@ -1369,6 +1349,29 @@ public static partial class SelfTest
         }
         catch { return (0, 0, 0); }
     }
+
+    /// <summary>
+    /// 从 exe 所在目录逐级向上找仓库里的文件（开发产物下 bin/Release/net10.0-windows
+    /// 往上 5 级就是仓库根）。找不到返回 null —— 调用方按 Skip 处理，不判失败。
+    /// </summary>
+    private static string? FindRepoFile(string relativePath)
+    {
+        try
+        {
+            DirectoryInfo? dir = new(AppContext.BaseDirectory);
+            for (int depth = 0; depth < 12 && dir != null; depth++, dir = dir.Parent)
+            {
+                string candidate = Path.Combine(dir.FullName, relativePath);
+                if (File.Exists(candidate)) return candidate;
+            }
+        }
+        catch
+        {
+            /* 路径异常（权限 / 非法字符）就当找不到：源码守卫不该把整个自检拖红。 */
+        }
+        return null;
+    }
+
 }
 
 

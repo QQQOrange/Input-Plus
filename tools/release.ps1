@@ -232,9 +232,9 @@ $licOut = Join-Path $outDir 'licenses'
 New-Item -ItemType Directory -Path $licOut -Force | Out-Null
 $licSrcDir = Join-Path $repo 'licenses'
 $licTexts = @(Get-ChildItem -LiteralPath $licSrcDir -Filter *.txt -File | Sort-Object Name)
-# >= 1.9.51 起要求 >= 7 份（D-14）：LICENSE 本体 + 5 个 NuGet 运行时库 + tantivy + liquidDX11。
+# >= 1.9.51 起要求 >= 6 份（D-14）：LICENSE 本体 + 5 个 NuGet 运行时库 + tantivy（liquidDX11 已随玻璃层下线删除）。
 # 更早的版本线（含 1.9.50+lic 这类补发目录）仍按 2 份的旧下限，不改历史证据。
-$minLicTexts = if ([version]$version -gt [version]'1.9.50') { 7 } else { 2 }
+$minLicTexts = if ([version]$version -gt [version]'1.9.50') { 6 } else { 2 }
 if ($licTexts.Count -lt $minLicTexts) {
     throw ("licenses/ 下至少需要 {0} 份许可证全文（实际 {1}）" -f $minLicTexts, $licTexts.Count)
 }

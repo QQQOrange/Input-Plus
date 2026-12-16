@@ -405,13 +405,6 @@ public partial class App : Application
             return;
         }
 
-        /* --glass-diag：「液态磨砂」体检 —— dll 能不能加载、能不能出图、换参数画面变不变。 */
-        if (Core.CliFlags.Has(e.Args, "--glass-diag"))
-        {
-            Environment.Exit(Core.Glass.GlassCli.Run());
-            return;
-        }
-
         /* --qbar-command：只解析命令（不执行），排「敲了关键字没反应」。 */
         if (Core.CliFlags.Has(e.Args, "--qbar-command"))
         {

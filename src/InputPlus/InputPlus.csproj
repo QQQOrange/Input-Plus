@@ -131,9 +131,6 @@
          产物 target\release\ipidx.dll 会被这里拷到输出目录与发布目录。
          单文件发布时由 IncludeNativeLibrariesForSelfExtract 一起打包。 -->
     <Content Include="$(MSBuildThisFileDirectory)..\ipidx\target\release\ipidx.dll" Link="ipidx.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)..\ipidx\target\release\ipidx.dll')" />
-    <!-- 「液态磨砂」玻璃层（Rust cdylib，src/ipglass）：DXGI 桌面复制 + Dual Kawase 模糊 + HLSL 合成。
-         缺这个 dll 不报错 —— Qbar 会退回默认材质（见 Core/Glass/GlassSurface.cs 的 Available）。 -->
-    <Content Include="$(MSBuildThisFileDirectory)..\ipglass\target\release\ipglass.dll" Link="ipglass.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)..\ipglass\target\release\ipglass.dll')" />
 
     <!-- 原生低级键盘钩子（src/iphook）。**可选依赖**：文件不存在也照样构建，
          运行时 NativeHook.TryStart() 返回 false，自动沿用 C# 那套钩子。
@@ -200,15 +197,6 @@
   <Target Name="EnsureIpIdxNative" BeforeTargets="Build" Condition="!Exists('$(MSBuildThisFileDirectory)..\ipidx\target\release\ipidx.dll')">
     <Message Importance="high" Text="缺少 ipidx.dll：先在 src\ipidx 下跑 cargo build --release（见 BUILD.md）。" />
     <Error Condition="'$(Configuration)' == 'Release'" Text="Release 构建需要 ipidx.dll（Rust 侧文件索引内核）。请在 src\ipidx 下执行 cargo build --release。" />
-  </Target>
-
-  <!-- 「液态磨砂」的原生层（src/ipglass）。和 ipidx 不同，它是"可选"的：
-       没有它程序照跑。但**发布时**缺了它会静默退化成一块没有背景的透明板 ——
-       用户看到的是"每一个磨砂参数都没反应、三档材质一模一样"（2026-12-02 现场），
-       比直接构建失败难查一百倍。所以 Release 下和 ipidx 一样硬拦。 -->
-  <Target Name="EnsureIpGlassNative" BeforeTargets="Build" Condition="!Exists('$(MSBuildThisFileDirectory)..\ipglass\target\release\ipglass.dll')">
-    <Message Importance="high" Text="缺少 ipglass.dll：先在 src\ipglass 下跑 cargo build --release（见 BUILD.md）。" />
-    <Error Condition="'$(Configuration)' == 'Release'" Text="Release 构建需要 ipglass.dll（Qbar「液态磨砂」原生玻璃层）。请在 src\ipglass 下执行 cargo build --release。" />
   </Target>
 
   <!-- 原生键盘钩子（src/iphook）。缺了不会崩，但会**静默**退回托管钩子，

@@ -3,11 +3,11 @@
 
 数据来源：
   · csproj 里的 <Version> 与 <PackageReference>；
-  · src/ipidx、src/iphook、src/ipglass 的 Cargo.lock（全部解析到的 crate）；
+  · src/ipidx、src/iphook 的 Cargo.lock（全部解析到的 crate）；
   · 本地 NuGet 包缓存里的 .nuspec 与 Cargo registry 源码目录里的 Cargo.toml（尽力读取 license）；
   · `docs/SBOM-EVIDENCE-WAVE-G.tsv`（Wave G 取证：本地读不到 license 的 Rust 传递项按
     name@version 回退查该表，`licenseSource=evidence`）；
-  · 主仓内置/参考的第三方组件表（AltSnap / AltDrag / tantivy / liquidDX11 / CapsLock+ / AutoHotkey）。
+  · 主仓内置/参考的第三方组件表（AltSnap / AltDrag / tantivy / CapsLock+ / AutoHotkey）。
 
 用法：
   python tools/gen_sbom.py [--out sbom.cdx.json] [--version 1.9.50]
@@ -154,7 +154,7 @@ def nuget_license(name: str, version: str) -> str | None:
 
 def parse_cargo_locks() -> list[tuple[str, str, str]]:
     found: dict[tuple[str, str], bool] = {}
-    for rel in ("src/ipidx/Cargo.lock", "src/iphook/Cargo.lock", "src/ipglass/Cargo.lock"):
+    for rel in ("src/ipidx/Cargo.lock", "src/iphook/Cargo.lock"):
         path = os.path.join(ROOT, rel)
         if not os.path.exists(path):
             continue
@@ -200,10 +200,6 @@ def build_sbom(version: str) -> dict:
         {"scope": "legacy-v1.9.50", "notice": "THIRD-PARTY-NOTICES.md"},
     ))
     comps.append(component(
-        "liquidDX11-glass-example", "main", "library", "pkg:generic/liquidDX11-glass-example", "MIT",
-        {"scope": "reference", "copyright": "Copyright (c) 2026 poncipp"},
-    ))
-    comps.append(component(
         "CapsLock+", "upstream", "application", "pkg:generic/CapsLockPlus", "GPL-2.0-only",
         {"scope": "reference-not-distributed"},
     ))
@@ -227,7 +223,7 @@ def build_sbom(version: str) -> dict:
         ))
 
     # Rust 依赖（来自 Cargo.lock）
-    own = {"ipidx", "iphook", "ipglass"}
+    own = {"ipidx", "iphook"}
     evidence = load_cargo_license_evidence()
     for pair, source in parse_cargo_locks():
         name, ver = pair.split("@", 1)

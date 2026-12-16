@@ -188,7 +188,7 @@ public static class KeyDiagnostics
              *            · SendInput 返回 0 → 注入被挡，**钩子坏没坏不能据此下结论**
              *   第二问 = 注入进去了，钩子有没有回声（才有资格怀疑钩子）
              *
-             * 用 TapUntagged 而不是 Tap：后者带 dwExtraInfo=CLP! 标记，会被本程序的钩子
+             * 用 TapUntagged 而不是 Tap：后者带 dwExtraInfo=IPLX 标记，会被本程序的钩子
              * 认成"自己发的"而放行 —— 拿它测等于自己骗自己。 */
             int before = _observed;
             int beforeSelfTest = _observedSelfTest;

@@ -64,7 +64,7 @@ public static partial class SelfTest
             barrier && ElevationState.BarrierText(InjectionBarrier.ReceiverElevated).Length > 10);
 
         /* 4. 下沉用的线格式必须无损：键盘和鼠标两种事件都要能原样回来。
-         * dwExtraInfo 里的 CLP! 标记尤其重要 —— 丢了之后宿主发的键会被自家
+         * dwExtraInfo 里的 IPLX 标记尤其重要 —— 丢了之后宿主发的键会被自家
          * 钩子当成物理按键，形成回环。 */
         var keyboard = new INPUT { type = INPUT_KEYBOARD };
         keyboard.U.ki.wVk = 0x41;

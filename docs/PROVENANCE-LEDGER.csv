@@ -26,18 +26,22 @@ src/InputPlus/Modules/HoldDrag/Core/SnapGap.cs,93,中,AltSnap 吸附留缝,B,已
 src/InputPlus/Modules/HoldDrag/Core/AppRules.cs,329,中,AltDrag 黑名单/类名判定,B,已删（Wave E S2 d2e54cf）：替代 = InputPlus.HoldDrag/Blacklist.cs（规则表由 Core/HoldDrag/HoldDragConfigProjection.cs 投影）,合规改造组,DELETED_WAVEE
 src/InputPlus/Modules/HoldDrag/Core/DragOpacity.cs,361,中,AltSnap MoveTrans,B,已删（Wave E S2 d2e54cf）：替代 = InputPlus.HoldDrag/Translucency.cs（含 OleOpacityLedger 语义转写）,合规改造组,DELETED_WAVEE
 src/InputPlus/Core/Input/*.cs,约1.1MB,中,AHK 语义参考与注释引述,C,清理 AHK 行号引述；SendLevel 改名 InjectionDepth,合规改造组,CLEANED_W1
-src/iphook/src/lib.rs,1670,中（C+）,AHK 线程模型与 3 处 idiom/判据（50×10ms 重试/1404 判据/Win 键伪装）,C,重试环换指数退避并与超时参数解耦；注释重述；Cargo license 字段删除,合规改造组,CLEANED_W1
+src/iphook/src/lib.rs,258,中（C+）,自研（Wave H 整体重写：C ABI 薄层）,C,Wave H：按原创实现重写——拆为 lib.rs（FFI 薄层，38 个 iphook_* 导出）+ runtime/platform/policy/ring 四模块；原 1670 行 AHK 线程模型、PostThreadMessage 重试环与 1404 判据清零；对外 C ABI 与 --selftest 断言不变,合规改造组,DONE_WAVEH
+src/iphook/src/runtime.rs,876,中（C+）,自研（Wave H 整体重写：钩子运行时状态机）,C,原创实现：钩子线程 + 双入口奇偶世代轮换（先装后卸 make-before-break）+ 看门狗 50ms×10 分片释放修饰键 + Condvar 回执水位,合规改造组,DONE_WAVEH
+src/iphook/src/policy.rs,594,中,自研（Wave H 整体重写：纯策略逻辑）,C,原创实现：SwallowPolicy / ModifierTracker / WinChordGate / 键位归一化（纯函数 + 18 条单测）,合规改造组,DONE_WAVEH
+src/iphook/src/platform.rs,229,中（C+）,自研（Wave H 整体重写：Win32 边界）,C,原创实现：HWND_MESSAGE 消息专用窗口 + PostMessageW 命令投递 + SendInput 批处理 + 线程优先级,合规改造组,DONE_WAVEH
+src/iphook/src/ring.rs,215,低,自研（Wave H 整体重写：无锁 SPSC 事件环）,C,原创实现：EventRing 1024 槽 + 单调 seq + 满载丢最新计数,合规改造组,DONE_WAVEH
 src/ipidx/src/lib.rs,3304,中,自有代码 + tantivy 公开 API,D,保留；Cargo license 改 GPL-3.0-only；NOTICES 补 tantivy,合规改造组,DONE_W0
 third_party/tantivy,大树,中,tantivy 0.27.0（MIT vendored）,C,保留 LICENSE/AUTHORS/CHANGELOG；NOTICES 署名；补丁人工复核,合规改造组,DONE_W0
-src/ipglass/src/shaders.rs,548,高,liquidDX11 glass 示例（MIT，Copyright 2026 poncipp）,A/B,保留并署名（NOTICES 加 MIT 全文）；Cargo license 补 MIT；重写为 P2 可选,合规改造组,DONE_W0
-src/InputPlus/Core/Glass/GlassSurface.cs,460,中,liquidDX11 glass.h 参数集（MIT）,B,署名完成；Wave G G6a：类型/文件更名（LiquidGlass→GlassSurface）+ 去上游行号；参数数值未改（G6b 不做）,合规改造组,DONE_WG
-src/InputPlus/Core/Glass/GlassPresets.cs,174,中,参考预设（MIT）,B,Wave G G6a：类型/文件更名（LiquidPresets/LiquidPreset→GlassPresets/GlassPreset）+ 去上游行号；三档数值未改（G6b 不做；留产品决策）,合规改造组,DONE_WG
+src/ipglass/src/shaders.rs,548,高,liquidDX11 glass 示例（MIT，Copyright 2026 poncipp）,A/B,Wave H 删除：liquidDX11 液态玻璃层整体下线（连同 ipglass crate / Core/Glass / 玻璃自检 / 探针 / 许可与声明条目 / CI 步骤）；原处置：保留并署名（NOTICES 加 MIT 全文）；Cargo license 补 MIT；重写为 P2 可选,合规改造组,DELETED_WAVEH
+src/InputPlus/Core/Glass/GlassSurface.cs,460,中,liquidDX11 glass.h 参数集（MIT）,B,Wave H 删除：liquidDX11 液态玻璃层整体下线（连同 ipglass crate / Core/Glass / 玻璃自检 / 探针 / 许可与声明条目 / CI 步骤）；原处置：署名完成；Wave G G6a：类型/文件更名（LiquidGlass→GlassSurface）+ 去上游行号；参数数值未改（G6b 不做）,合规改造组,DELETED_WAVEH
+src/InputPlus/Core/Glass/GlassPresets.cs,174,中,参考预设（MIT）,B,Wave H 删除：liquidDX11 液态玻璃层整体下线（连同 ipglass crate / Core/Glass / 玻璃自检 / 探针 / 许可与声明条目 / CI 步骤）；原处置：Wave G G6a：类型/文件更名（LiquidPresets/LiquidPreset→GlassPresets/GlassPreset）+ 去上游行号；三档数值未改（G6b 不做；留产品决策）,合规改造组,DELETED_WAVEH
 upstream/,—,中,CapsLock+ 未修改副本（GPL-2.0-only）,B,保留 LICENSE 与副本；新增 README-PROVENANCE；不参与构建、不随包分发,合规改造组,DONE_W0
 src/InputPlus/Assets/engine-icons/*.png,349 个,中,第三方站点图标（商标/版权未授权）,—,替换为脚本生成的自绘字母 monogram（64x64）；保留文件名兼容,合规改造组,DONE_W5
 THIRD-PARTY-NOTICES.md,—,高,声明文件,声明,去本机盘符路径；去上游行号对照表（保留派生事实的纯署名）；补 tantivy / liquidDX11 / AHK 说明与 5 个 NuGet 运行时库署名,合规改造组,DONE_BATCH1
 docs/GESTURE-WG2-PARITY.md 等 5 篇,—,高,旧实现对照与施工文档,文档,迁入 docs/archive/ 并加归档横幅（不删除历史）,合规改造组,DONE_W0
 dist/1.9.50/,—,高,已发布资产（SHA256SUMS 固定）,发布,已补发：文本放在 dist/1.9.50+lic/（LICENSE/NOTICES/licenses(2)/sbom/README）；本体不回填；新版本起 licenses/ >= 7,合规改造组,DONE_W5_SUPPLEMENT
-src/InputPlus/Core/Settings/SettingsStore.cs,3329,低,注释措辞（复刻/上游）,文档,改为中性表述（Capslox 布局/旧版按键约定）,合规改造组,DONE_W0
+src/InputPlus/Core/Settings/SettingsStore.cs,3314,低,注释措辞（复刻/上游）,文档,改为中性表述（Capslox 布局/旧版按键约定）,合规改造组,DONE_W0
 README.md,5/790/1311,高,项目说明与来源自述,文档,保留历史自述并加合规状态横幅与许可章节更新（许可章节现位于 1306-1311）,合规改造组,DONE_W0
 src/InputPlus/Core/Scroll/WheelVerdict.cs,292,中,自研（滚轮判定梯子）,D,删；判定梯子按闸位拆入 ScrollPump.cs（宿主）与 WheelRouting.cs（引擎），LooksLikeNotchDelta 判定式不变,合规改造组,DELETED_W2
 src/InputPlus/Core/Scroll/ScrollPump.cs,1025,低,自研（宿主侧适配层）,D,新增：闸门链（宿主/引擎分工）、Stamp 单调时钟、注入与抖动；修订：触摸板闸只判竖向（!horizontal）,合规改造组,DONE_BATCH1
@@ -48,8 +52,8 @@ src/InputPlus.Wheelflow/ScrollOptionsWire.cs,100,低,自研 clean-room（孵化�
 src/InputPlus/SelfTest.Wheelflow.cs,583,低,自研（引擎接线自检）,D,新增：10 条断言（含 Enabled 投影不突然开启、横向轴、规则优先级）；Wave G G4：规则语义真值表 1–14 行 + 列表序第一命中（loc 452→521→583，Wave G G3 补 9 条断言）,合规改造组,DONE_BATCH1
 src/InputPlus/SelfTest.WheelInjection.cs,116,低,自研（注入语义自检）,D,新增：滚轮注入失败不喂熔断 / 冷却窗到期 / 横向事件只问横向绑定,合规改造组,DONE_BATCH1
 tools/check_symbols.py,210,低,自研（发行物符号门禁）,D,新增（批次 1）+ 改（Wave E S6）：ASCII + UTF-16LE 双搜；判据收窄逐名列举（GATE-RULE-W3W4），放过 3 个历史键 + 6 条互操作文案；白名单仍空表,合规改造组,DONE_WAVEE
-tools/symbols_allowlist.txt,11,低,自研（符号门禁白名单）,D,新增：首版空表；禁止行内自授权,合规改造组,DONE_BATCH1
-tools/license.sha256,12,低,自研（许可文本登记表）,D,新增：LICENSE + licenses/*.txt 的 sha256 登记；发布链重算,合规改造组,DONE_BATCH1
+tools/symbols_allowlist.txt,10,低,自研（符号门禁白名单）,D,新增：首版空表；禁止行内自授权,合规改造组,DONE_BATCH1
+tools/license.sha256,11,低,自研（许可文本登记表）,D,新增：LICENSE + licenses/*.txt 的 sha256 登记；发布链重算,合规改造组,DONE_BATCH1
 tools/sbom_allowlist.txt,14,低,自研（SBOM 无许可组件登记）,D,新增：22 个名字覆盖 23 个 Rust 传递项（SBOM-GAP-23）；Wave G G1：23 项已由 docs/SBOM-EVIDENCE-WAVE-G.tsv 取证补齐 SPDX，本表清空（保留文件，读取路径不动）,合规改造组,DONE_BATCH1
 tools/ledger_scan.py,96,低,自研（只读账本生成器）,D,新增：扫 src/ 产出 docs/PROVENANCE-LEDGER.auto.csv（不入账本本体）,合规改造组,DONE_BATCH1
 licenses/,7 份,高,第三方许可全文（NuGet / 参考实现 / 上游库）,—,补 5 份 NuGet 原文（BSD-3 / Apache-2.0 / MIT x3）；>=1.9.51 起下限 7 份,合规改造组,DONE_BATCH1
@@ -73,7 +77,7 @@ src/InputPlus/SelfTest.Gestures.Plus.cs,650,低,自研（扩展手势自检；�
 docs/golden/holddrag-config.golden.txt,33,低,自研（CLI 报告 golden）,文档,新增（Wave E S5 8350f61）：--holddrag-config 报告正文 33 行 / 1584 字节（数据目录替换为 C://InputPlusData；UTF-8 无 BOM、CRLF）,合规改造组,DONE_WAVEE
 src/InputPlus/Modules/HoldDrag/ 余下 13 个 .cs（Modules/HoldDrag/）+ Core/Gestures/GestureEngine.cs + Core/HoldDrag 旧拖拽 3 个 + 旧自检 3 个（共 20 文件）,10000,中高,旧派生网格 / 输入钩子 / 平台层 / 旧自检（AltDrag / AltSnap 移植）,A,已删（Wave E S2 d2e54cf / S3 d95049a / S5 8350f61）：宿主钩子与平台层由自有 Core/Input/* 与 Core/HoldDrag/HoldDragService.cs 承担；被删自检由 SelfTest.W3.cs / SelfTest.W4.cs 契约断言取代,合规改造组,DELETED_WAVEE
 src/InputPlus.Localization/Assets/Lang/en-US.json,5638,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
-src/InputPlus/App.xaml.cs,1708,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
+src/InputPlus/App.xaml.cs,1701,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/Core/FileDialog/DialogSearchCli.cs,97,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/Core/FileDialog/DialogSearchProvider.cs,211,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/Core/Qbar/Content/ContentIndex.cs,1568,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
@@ -101,16 +105,16 @@ src/InputPlus/Core/Qbar/Search/QbarTantivyBackend.cs,468,低,自研 + tantivy �
 src/InputPlus/Core/Qbar/Search/TantivyApi.cs,558,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/Core/Qbar/WatcherWriteQueue.cs,171,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/Core/QbarSearchCli.cs,870,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
-src/InputPlus/Core/Settings/AppSettings.cs,2235,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
+src/InputPlus/Core/Settings/AppSettings.cs,2107,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/SelfTest.LogThrottle.cs,471,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/SelfTest.Memory.cs,179,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/SelfTest.Qbar.RebuildOpen.cs,122,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
-src/InputPlus/SelfTest.Qbar.cs,2487,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
+src/InputPlus/SelfTest.Qbar.cs,2327,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/SelfTest.QbarIndex.cs,969,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/SelfTest.QbarIndexLifecycle.cs,696,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus/SelfTest.QbarSearch.cs,717,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
-src/InputPlus/UI/Views/QbarSettingsView.xaml,1426,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
-src/InputPlus/UI/Views/QbarSettingsView.xaml.cs,4557,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
+src/InputPlus/UI/Views/QbarSettingsView.xaml,1416,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
+src/InputPlus/UI/Views/QbarSettingsView.xaml.cs,4533,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/ipidx/Cargo.toml,37,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/ipidx/tests/fixture.rs,452,低,自研 + tantivy 公开 API（MIT 依赖）,D,保留：使用/提及 tantivy 0.27.0（MIT，THIRD-PARTY-NOTICES.md 已署名）；无派生代码,合规改造组,DONE_WG
 src/InputPlus.Gestures/GesturePrefsCliContract.cs,284,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
@@ -153,16 +157,16 @@ src/InputPlus/UI/Views/KeysView.Mouse.cs,201,低,自研（含 WG2/WGestures 行�
 src/InputPlus/UI/Windows/GestureOverlayWindow.xaml,102,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/UI/Windows/GestureSettingsWindow.xaml.cs,59,低,自研（含 WG2/WGestures 行为对照注释或互作文字面）,B,保留：注释引述 / 互作文案 / 历史键名（GATE-RULE-W3W4 放过 3 键 + 6 文案 + 导入目录名）；非旧实现代码,合规改造组,DONE_WG
 src/InputPlus/Assets/gestures-builtin.json,2569,低,互作文字面 / 历史键名,B,保留（GATE-RULE-W3W4 放过：3 个历史键 + 6 条互作文案 + 导入目录名）；键名不可改,合规改造组,DONE_WG
-src/InputPlus/Core/CliFlags.cs,279,低,互作文字面 / 历史键名,B,保留（GATE-RULE-W3W4 放过：3 个历史键 + 6 条互作文案 + 导入目录名）；键名不可改,合规改造组,DONE_WG
-src/InputPlus/Core/Glass/GlassCli.cs,155,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG
-src/InputPlus/Core/Glass/GlassFailureTracker.cs,96,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG
-src/InputPlus/Core/Glass/GlassLook.cs,90,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；Wave G G6a：内部类型/文件更名 GlassLook + 去上游行号（loc 92→90）,合规改造组,DONE_WG
-src/InputPlus/InputPlus.csproj,241,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG
-src/InputPlus/SelfTest.GlassDpi.cs,156,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG
-src/InputPlus/SelfTest.GlassRender.cs,148,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG
-src/InputPlus/UI/Windows/QbarWindow.xaml.cs,6106,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG
-src/ipglass/src/duplicator.rs,532,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG
-src/ipglass/src/lib.rs,1915,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG
+src/InputPlus/Core/CliFlags.cs,278,低,互作文字面 / 历史键名,B,保留（GATE-RULE-W3W4 放过：3 个历史键 + 6 条互作文案 + 导入目录名）；键名不可改,合规改造组,DONE_WG
+src/InputPlus/Core/Glass/GlassCli.cs,155,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,Wave H 删除：liquidDX11 液态玻璃层整体下线（连同 ipglass crate / Core/Glass / 玻璃自检 / 探针 / 许可与声明条目 / CI 步骤）；原处置：保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DELETED_WAVEH
+src/InputPlus/Core/Glass/GlassFailureTracker.cs,96,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,Wave H 删除：liquidDX11 液态玻璃层整体下线（连同 ipglass crate / Core/Glass / 玻璃自检 / 探针 / 许可与声明条目 / CI 步骤）；原处置：保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DELETED_WAVEH
+src/InputPlus/Core/Glass/GlassLook.cs,90,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,Wave H 删除：liquidDX11 液态玻璃层整体下线（连同 ipglass crate / Core/Glass / 玻璃自检 / 探针 / 许可与声明条目 / CI 步骤）；原处置：保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；Wave G G6a：内部类型/文件更名 GlassLook + 去上游行号（loc 92→90）,合规改造组,DELETED_WAVEH
+src/InputPlus/InputPlus.csproj,229,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名；内部命名清理随 G6a（本轮）；Wave H：移除 ipglass.dll Content 与 EnsureIpGlassNative 目标,合规改造组,DONE_WAVEH
+src/InputPlus/SelfTest.GlassDpi.cs,156,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,Wave H 删除：liquidDX11 液态玻璃层整体下线（连同 ipglass crate / Core/Glass / 玻璃自检 / 探针 / 许可与声明条目 / CI 步骤）；原处置：保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DELETED_WAVEH
+src/InputPlus/SelfTest.GlassRender.cs,148,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,Wave H 删除：liquidDX11 液态玻璃层整体下线（连同 ipglass crate / Core/Glass / 玻璃自检 / 探针 / 许可与声明条目 / CI 步骤）；原处置：保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DELETED_WAVEH
+src/InputPlus/UI/Windows/QbarWindow.xaml.cs,4878,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）；Wave H：液态玻璃渲染分支/线程整体删除（loc 6106→4878）,合规改造组,DONE_WAVEH
+src/ipglass/src/duplicator.rs,532,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,Wave H 删除：liquidDX11 液态玻璃层整体下线（连同 ipglass crate / Core/Glass / 玻璃自检 / 探针 / 许可与声明条目 / CI 步骤）；原处置：保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DELETED_WAVEH
+src/ipglass/src/lib.rs,1915,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,Wave H 删除：liquidDX11 液态玻璃层整体下线（连同 ipglass crate / Core/Glass / 玻璃自检 / 探针 / 许可与声明条目 / CI 步骤）；原处置：保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DELETED_WAVEH
 src/InputPlus/Core/Search/GlobalSearch.cs,427,低,自研（搜索同义词表）,D,保留：搜索同义词/内部关键词表,合规改造组,DONE_WG
 src/InputPlus/**（Wave E 改动的 63 个既有文件，未单列者）,63 个,中,混合（旧移植 / 自有混写，逐文件见头部注释）,B,已随 Wave E 接线改由三库供数并清理旧引述（S2–S4）；逐文件登记归 LEDGER-GAP-130（docs/GATE.md §6）；Wave G：LEDGER-GAP-130 关闭（105/105 覆盖；工具 tools/ledger_check.py）,合规改造组,DONE_WG
 # Wave G：LEDGER-GAP-130 关闭（105 命中 / 105 覆盖）；口径与门禁 = tools/ledger_check.py（见 docs/GATE.md §8.3）；候选生成器 = tools/ledger_scan.py
