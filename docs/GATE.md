@@ -14,7 +14,7 @@
 | --- | --- | --- | --- |
 | **G1 无残留表达（三个 P0）** | 手势、按住拖拽、平滑滚动的新实现中不存在旧实现的标识符、常量组合与来源引述 | 孵化仓 `tools/gates/g1_residual_terms.py` 机检（74 文件、0 命中、14 条白名单）+ 人工抽查 | **孵化仓通过**；批次 1 已把 W2（平滑滚动）接入主仓并删除旧滚轮内核 5 文件 + 4 个旧自检；**Wave E 已把 W3（手势）/ W4（按住拖拽）接入 `InputPlus.{Gestures,HoldDrag,Host}` 三净室库并退役旧实现**（36 删 / 52 增 / 63 改；见 §6 与 §8.2） |
 | **G2 许可可切换** | 律师 memo：无 GPL 派生面；clean-room 协议与声明有效 | 律师签字 | **未闭合（外部依赖）** |
-| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 105/105 逻辑/数值测试通过；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10684 项通过 0 失败**（QA 修订证据跑 10683；差 1 条为取词相关环境依赖断言，均按设计跳过 1 项，见 §8.2）；**真机清单未执行（外部环境）** |
+| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 105/105 逻辑/数值测试通过；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2）；**真机清单未执行（外部环境）** |
 | **G4 声明完整** | NOTICES 含 tantivy / liquidDX11(poncipp) / AHK 说明；发行目录含 LICENSE + NOTICES + 许可证全文 + SBOM；Cargo license 字段一致；已发布 `dist/<ver>/` 未被回填 | 解包检查 + `tools/check_dist.py` 守卫 | **本分支已完成可做部分**：NOTICES 已补；Cargo license 已修正；`dist/1.9.50` 未动，补发文本见 `dist/1.9.50+lic/`；下一版本打包脚本已接入守卫 |
 | **G5 灰区登记** | 键盘钩子 Track A 完成、Track B 明确决策；`upstream/` 已处置；349 个站点图标已替换；`Wg2*` / `WGestures*` / `LiquidGlass` 命名清理 | 决策记录 + 资产清单 + 走查 | Track A 完成（见 §2）；Track B **明确决策：暂不做**（P2，非发布阻断）；`upstream/` 已加来源说明；图标已替换为自绘 monogram 并纳入脚本；`Wg2*` / `WGestures*` / `AltDrag*` / `AltSnap*` 类名已随 Wave E 退役（只留 3 个历史配置键 + 6 条互操作文案 + `%APPDATA%\WGestures2` 导入目录，见 `GATE-RULE-W3W4`）；`LiquidGlass` 命名与预设重设仍为 P2 待办 |
 | **G6 FTO** | 手势 / 滚动 / 吸附相关专利检索完成并有结论 | 检索报告 | **未闭合（外部依赖）** |
@@ -200,7 +200,7 @@ Wave E 提交链：`43e4766` S1 → `a0f6428` S2 前置 → `d2e54cf` S2 → `d9
 | Q23 `git status --porcelain dist/` / `ls -l D:/software/myself/InputPlus.exe` | 空 / 20,378,149 B（2026-12-15 13:09，未动） | `gate_wavee_misc.txt` |
 | Q24 `git log origin/main..HEAD` / `git status --porcelain` | S7 时点 16 条本地提交；**QA 修订 + 文档修订后 20 条**（`origin/main` 仍在 `46d4a59`，未 push、本轮未打 tag）/ 空 | `gate_wavee_misc.txt` / `qa_rev_misc.txt` |
 
-**自检条数口径**：S7 时点 10680（证据跑）与 10682（开发期复跑）差 2、QA 修订后 **10683–10684** 差 1，均来自取词预览 3 条断言：抢到前台时各记 1 条 PASS，抢不到时合并成 1 条「（环境限制）窗口没抢到前台焦点，跳过取词验证」——与 Wave E 代码无关，同一份代码换个桌面环境就能差 1~2 条。与批次 1 的 10798 条之差，是被删旧 W3/W4 自检断言与新增契约断言（`SelfTest.W4` 145 条 + `SelfTest.W3` 243 条；W4 含 QA1 新增 3 条）相抵后的净值。
+**自检条数口径**：S7 时点 10680（证据跑）与 10682（开发期复跑）差 2；QA 修订后 **10683–10685**（QA 修订证据跑 10683、开发期复跑 10684、QA 复核复跑 10685），波动来自前台焦点相关的环境依赖断言：取词预览 3 条（抢到前台时各记 1 条 PASS，抢不到时合并成 1 条「（环境限制）窗口没抢到前台焦点，跳过取词验证」），以及 `SelfTest.Input.cs:737` 的 `TestCopyChordEndToEnd`（前台被占 / Ctrl+C 没生效时记「环境限制」并通过，可多出 1 条）——与 Wave E 代码无关，同一份代码换个桌面环境就能差 1~2 条。与批次 1 的 10798 条之差，是被删旧 W3/W4 自检断言与新增契约断言（`SelfTest.W4` 145 条 + `SelfTest.W3` 243 条；W4 含 QA1 新增 3 条）相抵后的净值。
 
 ### 8.2.1 Wave E QA 修订（`7f8a935` / 孵化仓 `be3f631`）
 
@@ -216,7 +216,7 @@ QA 06 报告 F-01/F-02/F-03（P2）+ F-04…F-10（P3）一次性闭合；`tools
 | F-06（P3） | 并入 `PRODUCT-GAP-05`：旧 Shift = 拉满吸附档 / 空格 = 临时关吸附 → 新 Shift = 锁单轴 / Ctrl = 夹光标到工作区；`README.md` 14 处过时描述按新行为改写（`DOC-GAP-README14` 以改写关闭） | `git diff --stat` 14 行 | 本文件 §6 / `README.md` |
 | F-07（P3） | `GATE-RULE-W3W4` 行补边界说明：UTF-16LE 侧以「邻字节也是文本」为启发，非文本邻字节里的孤立串可能漏检（3 个 #US 形态反例）；当前 Release 样本以 ASCII 副本兜底仍 0 命中；算法未改 | `SYMBOL GATE PASSED (files=1 bytes=18485606)` rc=0 | `qa_rev_check_symbols.txt` |
 | F-08（P3） | `HoldDragConfigCli` 落盘改 `new UTF8Encoding(false)`（无 BOM） | 落盘 1616 B、**bom=False**、CRLF×33；目录归一后与 golden 1584 B `EXACT_MATCH=True`（不再需要剥 BOM） | `qa_rev_holddrag_config.txt` |
-| F-09（P3） | 本文件：§1 G3（10683–10684）、§1 孵化仓 105、§8.2 表与口径、§7 提交链、§6 行；`README.md` 14 行改写 | — | 本提交 |
+| F-09（P3） | 本文件：§1 G3（10683–10684，QA2 校正为 10683–10685）、§1 孵化仓 105、§8.2 表与口径、§7 提交链、§6 行；`README.md` 14 行改写 | — | 本提交 |
 | F-10（P3） | `docs/PROVENANCE-LEDGER.csv` 打包行改为 20 文件口径（点名 `Core/Gestures/GestureEngine.cs`） | — | 本提交 |
 
 | 复跑命令 | 结果 | 证据文件 |
@@ -225,7 +225,9 @@ QA 06 报告 F-01/F-02/F-03（P2）+ F-04…F-10（P3）一次性闭合；`tools
 | 临时 publish + `check_symbols.py` | `SYMBOL GATE PASSED (files=1 bytes=18485606)` rc=0 | `qa_rev_check_symbols.txt` |
 | 假 exe 正向 / 反向（31 串 / 3 键 + 6 文案） | 17 条 HIT rc=1 / `PASSED (files=1 bytes=490)` rc=0 | `qa_rev_negative.txt` |
 | `check_dist.py` / `--source-only` / `gen_sbom.py --strict` | `DIST GUARD PASSED: releases=33 supplements=1 checked=34` / `SOURCE COMPLIANCE GUARD PASSED` / `components=161, with_license=138, allowlisted=23, missing=0`（`--out` 写临时目录后删，工作区干净） | `qa_rev_check_dist_sbom.txt` |
-| 主仓 `--selftest`（Debug，隔离 `INPUTPLUS_DATA`） | `==== 通过 10683 项，失败 0 项，按设计跳过 1 项 ====`（W4 145 / W3 243；开发期复跑 10684） | `qa_rev_selftest.log` |
+| 主仓 `--selftest`（Debug，隔离 `INPUTPLUS_DATA`） | `==== 通过 10683 项，失败 0 项，按设计跳过 1 项 ====`（W4 145 / W3 243；开发期复跑 10684、QA 复核复跑 10685） | `qa_rev_selftest.log` |
 | `--holddrag-config` 落盘 vs golden | 无 BOM、1616 B、目录归一后逐字节相同 | `qa_rev_holddrag_config.txt` |
 | 孵化仓测试 / g1 / sbom / stage_host + w5 | `total=105 passed=105 failed=0` / `hits=0 G1 PASSED` / `projects=5 external=0` / `W5 guard passed: files=5 components=5 external=0` | `qa_rev_incubator_tests.txt` |
 | Q17/Q18/Q19/Q20/Q21/Q22/Q23/Q24 | 删除 36 文件 / 0 / 0（仅留 Q19 允许的 `WGestures2` 目录名 1 处）/ `json.load` 5636 键 + 3 行 / 0 / 三库仅 csproj 差 / `dist/` 与外部 exe 未动 / 20 条本地提交、工作区空、未 push | `qa_rev_misc.txt` |
+
+**QA2 文档小修（本提交）**：F-11 `README.md` 旧引擎自述残留清零（`:15` 状态块、`:57/:888` 去旧内核来源名、`:897` 中键默认、`:904` 节流 / 步进口径、`:916` 跟手程度改 8 ms 合并窗口 + 同步枚举邻居、`:918` 临时键改 Shift 锁单轴 / Ctrl 夹光标且不再吞空格、`:920` 窗口例外复合语义 + `Snaplist`、`:936` 截图说明、`:950` 界面页表、`:1309` 第三方署名行去旧名；`grep -nE "AltDrag|hooks\.c|抽帧率" README.md` = 0）；F-12 本文件 §1 G3 与 §8.2 口径段的自检区间改 **10683–10685**（补 `SelfTest.Input.cs:737 TestCopyChordEndToEnd` 的前台焦点依赖）。纯文档，未动代码 / 语言包 / 外部产物。
