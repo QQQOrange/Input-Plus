@@ -116,21 +116,11 @@ public sealed class ScrollPump : IDisposable
     /// </summary>
     private int _passNotches;
 
-    /// <summary>回声冷却分支"减成负数后尝试清 0"的次数（诊断）。</summary>
-    private int _cooldownClearAttempts;
-
     /// <summary>多久看不到注入回响就判定"注了也不响"（150ms：健康链路第一帧 8~16ms 就进队列）。</summary>
     private const int EchoDeadlineMs = 150;
 
     /// <summary>判死之后放行几格再重新试探（3 格 ≈ 一次连滚的长度）。</summary>
     private const int EchoCoolOffNotches = 3;
-
-    /// <summary>
-    /// F05 判据：回声冷却递减后允许清 0 的条件 —— 只有"减出来的就是负数，而且此刻槽里
-    /// 仍是这个负数"才允许清 0；槽里已经是别的值（注入失败写的冷却）就绝不能动它。
-    /// </summary>
-    internal static bool CooldownClearAllowed(int observedValue, int leftNotches)
-        => leftNotches < 0 && observedValue == leftNotches;
 
     /* ── 目标窗口解析（按 HWND 缓存）──────────────────────────────────
      * 滚轮去的是**指针下**那个窗口（Win10 起默认"悬停滚动非活动窗口"），不是前台那个。
@@ -372,8 +362,9 @@ public sealed class ScrollPump : IDisposable
             if (left < 0)
             {
                 /* F05：只清"我自己减出来的那个负数"。无条件 Exchange(0) 会把帧线程
-                 * 刚写进去的冷却抹掉 —— 而那个冷却的原因正是"注入一直失败"。 */
-                Interlocked.Increment(ref _cooldownClearAttempts);
+                 * 刚写进去的冷却抹掉 —— 而那个冷却的原因正是"注入一直失败"。
+                 * （判据直接写成 CompareExchange 的"值仍等于 left 才写 0"，不再单独抽 helper：
+                 *  旧 F05 竞态自检已随旧平滑滚动自检一起退役，单留一个无调用点的判定函数只会被误读。） */
                 Interlocked.CompareExchange(ref _passNotches, 0, left);
             }
             Interlocked.Increment(ref _rejectedBlocked);
@@ -449,7 +440,11 @@ public sealed class ScrollPump : IDisposable
                     Delta = delta,
                     AtUs = stamp,
                     IsInjected = false,
-                    IsTouchpad = !LooksLikeNotchDelta(delta),
+                    /* 触摸板细碎 delta 闸（#9）只对竖向事件生效 —— 旧 WheelVerdict.EvaluateTarget
+                     * 就是在 `if (!x.Horizontal)` 里判的：横向滚轮（硬件 HWHEEL、或 Shift 翻轴后）
+                     * 从不按触摸板拒绝，否则高精度横向滚轮（±30/±60 这类非 120 倍数的 delta）
+                     * 会在 IgnoreTouchpad=true（出厂默认）时被整条放行，横向平滑直接失效。 */
+                    IsTouchpad = !horizontal && !LooksLikeNotchDelta(delta),
                     IsShift = false,       // Shift 的取反已在宿主做完（见 #10）
                     IsHorizontalWheel = horizontal,
                     Application = app,

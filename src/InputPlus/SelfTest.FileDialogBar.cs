@@ -174,11 +174,11 @@ public static partial class SelfTest
              * 旧实现拿 OuterGrid.DesiredSize 量"内容最小宽度"，行里的长路径会把
              * DesiredSize 一路顶大 —— 每搜一次浮层就左右各撑开一截。 */
             double widthBeforeRows = bar.Width;
-            string longPath = @"D:\software\图吧工具箱202601\data\" + new string('长', 60) + @"\文件夹说明.txt";
+            string longPath = @"D:\data\示例202601\data\" + new string('长', 60) + @"\文件夹说明.txt";
             bar.SetRows(new[]
             {
                 new InputPlus.Core.FileDialog.DialogSelection(longPath, false, "文件夹说明.txt", "Ctrl+1"),
-                new InputPlus.Core.FileDialog.DialogSelection(@"C:\Users\64381\OneDrive\桌面\简历文件", true, "简历文件", "Ctrl+5"),
+                new InputPlus.Core.FileDialog.DialogSelection(@"C:\Users\demo\OneDrive\桌面\简历文件", true, "简历文件", "Ctrl+5"),
             });
             bar.UpdateLayout();
             Check("跟随：结果再长也不改浮层宽度",

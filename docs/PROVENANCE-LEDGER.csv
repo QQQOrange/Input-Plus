@@ -14,7 +14,7 @@ src/InputPlus/UI/GestureService.Match.cs,608,中,混合（同上）,B,同上,合
 src/InputPlus/UI/Windows/GestureOverlayWindow.xaml.cs,953,中,WG2 视觉参数,B,几何与配色参数自建；随接线替换,合规改造组,IN_PROGRESS
 src/InputPlus/Core/Scroll/ScrollMath.cs,136,高,SmoothScroll 1.2.4（逆向；专有）,B,重写并已接线：删旧文件，数学内核在主仓 src/InputPlus.Wheelflow/（MinScale/MaxScale 由 GammaKernelTable 提供）,合规改造组,DELETED_W2
 src/InputPlus/Core/Scroll/SmoothScrollService.cs,1378,中高,SmoothScroll 参数与常量,B,重写并已接线：删旧文件，宿主闸/注入落 Core/Scroll/ScrollPump.cs，数学/节拍/取整落 src/InputPlus.Wheelflow/,合规改造组,DELETED_W2
-src/InputPlus/Core/Settings/ScrollOptions.cs,94,中高,SmoothScrollGUI AppOptions 字段与默认值,B,保留兼容形状（JSON 键名一个不动）；注释已清理为自有表述；字段 double->int 记 Wave G,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Settings/ScrollOptions.cs,96,中高,SmoothScrollGUI AppOptions 字段与默认值,B,保留兼容形状（JSON 键名一个不动）；注释已清理为自有表述；字段 double->int 记 Wave G,合规改造组,IN_PROGRESS
 src/InputPlus/Core/Scroll/ScrollPulse.cs,174,低,自研（多段脉冲叠加/相位对齐）,D,删（每格一段的脉冲模型由 ImpulseTrajectory 取代）,合规改造组,DELETED_W2
 src/InputPlus/Core/Scroll/FrameClock.cs,149,低,自研,D,删（排帧纯函数由 FramePacer 取代；vblank 探测能力重写入 Core/Scroll/VblankProbe.cs）,合规改造组,DELETED_W2
 src/InputPlus/Modules/HoldDrag/Core/AltDragSink.cs,2780,极高,AltSnap / AltDrag（GPLv3）,A,重写（独立实现已落地孵化仓 W4；主仓待接线）,合规改造组,IN_PROGRESS
@@ -37,14 +37,14 @@ src/InputPlus/Assets/engine-icons/*.png,349 个,中,第三方站点图标（商�
 THIRD-PARTY-NOTICES.md,—,高,声明文件,声明,去本机盘符路径；去上游行号对照表（保留派生事实的纯署名）；补 tantivy / liquidDX11 / AHK 说明与 5 个 NuGet 运行时库署名,合规改造组,DONE_BATCH1
 docs/GESTURE-WG2-PARITY.md 等 5 篇,—,高,旧实现对照与施工文档,文档,迁入 docs/archive/ 并加归档横幅（不删除历史）,合规改造组,DONE_W0
 dist/1.9.50/,—,高,已发布资产（SHA256SUMS 固定）,发布,已补发：文本放在 dist/1.9.50+lic/（LICENSE/NOTICES/licenses(2)/sbom/README）；本体不回填；新版本起 licenses/ >= 7,合规改造组,DONE_W5_SUPPLEMENT
-src/InputPlus/Core/Settings/SettingsStore.cs,3328,低,注释措辞（复刻/上游）,文档,改为中性表述（Capslox 布局/旧版按键约定）,合规改造组,DONE_W0
+src/InputPlus/Core/Settings/SettingsStore.cs,3329,低,注释措辞（复刻/上游）,文档,改为中性表述（Capslox 布局/旧版按键约定）,合规改造组,DONE_W0
 README.md,5/790/1311,高,项目说明与来源自述,文档,保留历史自述并加合规状态横幅与许可章节更新（许可章节现位于 1306-1311）,合规改造组,DONE_W0
 src/InputPlus/Core/Scroll/WheelVerdict.cs,292,中,自研（滚轮判定梯子）,D,删；判定梯子按闸位拆入 ScrollPump.cs（宿主）与 WheelRouting.cs（引擎），LooksLikeNotchDelta 判定式不变,合规改造组,DELETED_W2
-src/InputPlus/Core/Scroll/ScrollPump.cs,1030,低,自研（宿主侧适配层）,D,新增：闸门链（宿主/引擎分工）、Stamp 单调时钟、注入与抖动,合规改造组,DONE_BATCH1
+src/InputPlus/Core/Scroll/ScrollPump.cs,1025,低,自研（宿主侧适配层）,D,新增：闸门链（宿主/引擎分工）、Stamp 单调时钟、注入与抖动；修订：触摸板闸只判竖向（!horizontal）,合规改造组,DONE_BATCH1
 src/InputPlus/Core/Scroll/ScrollTuningProjection.cs,133,低,自研（设置投影）,D,新增：ScrollOptions/ScrollAppRule -> WheelTuning/WheelRule 的显式投影（Enabled 直传，永不省略）,合规改造组,DONE_BATCH1
-src/InputPlus/Core/Scroll/VblankProbe.cs,75,低,自研（垂直同步探测）,D,新增：TryMeasureRefreshHz/TryMeasurePhaseUs，失败回落 60Hz,合规改造组,DONE_BATCH1
+src/InputPlus/Core/Scroll/VblankProbe.cs,54,低,自研（垂直同步探测）,D,新增：TryMeasureRefreshHz（失败回落 60Hz）；TryMeasurePhaseUs（vblank 相位对齐）无调用点，修订中删除,合规改造组,DONE_BATCH1
 src/InputPlus.Wheelflow/,1284,中,自研 clean-room（孵化仓 W2 独立实现）,D,ADOPTED_W2：10 文件（9 .cs + csproj，wc -l 合计 1284）正式源迁入主仓；ScrollOptionsWire.cs 本轮不迁（DEFERRED）,合规改造组,DONE_BATCH1
-src/InputPlus/SelfTest.Wheelflow.cs,422,低,自研（引擎接线自检）,D,新增：10 条断言（含 Enabled 投影不突然开启、横向轴、规则优先级）,合规改造组,DONE_BATCH1
+src/InputPlus/SelfTest.Wheelflow.cs,452,低,自研（引擎接线自检）,D,新增：10 条断言（含 Enabled 投影不突然开启、横向轴、规则优先级）,合规改造组,DONE_BATCH1
 src/InputPlus/SelfTest.WheelInjection.cs,116,低,自研（注入语义自检）,D,新增：滚轮注入失败不喂熔断 / 冷却窗到期 / 横向事件只问横向绑定,合规改造组,DONE_BATCH1
 tools/check_symbols.py,198,低,自研（发行物符号门禁）,D,新增：ASCII + UTF-16LE 双搜；命中即中止发布；白名单独立成文件,合规改造组,DONE_BATCH1
 tools/symbols_allowlist.txt,11,低,自研（符号门禁白名单）,D,新增：首版空表；禁止行内自授权,合规改造组,DONE_BATCH1

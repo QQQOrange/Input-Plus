@@ -417,6 +417,36 @@ public static partial class SelfTest
                     $"paused={paused} disabled={pump.RejectedDisabled} binding={pump.RejectedBinding}");
                 pump.Suspended = false;
             }
+
+            /* ── 横向滚轮不被「触摸板细碎 delta」闸门误伤（QA F-03 回归）──
+             * 出厂 IgnoreTouchpad=true：竖向 ±30 这类非 120 倍数的 delta 会被判成触摸板而放行；
+             * 横向没有这回事 —— 硬件 HWHEEL 本身就是小刻度，被判成触摸板会让横向平滑直接失效。
+             * 旧实现（WheelVerdict.EvaluateTarget）就是在 `if (!x.Horizontal)` 里判的。 */
+            var settingsHw = new AppSettings();
+            settingsHw.Scroll.Enabled = true;
+            ScrollPump.SendForTest = (_, _) => { };      // 拦掉真注入：这一条会真的进引擎并被接受
+            try
+            {
+                using var pump = new ScrollPump(() => settingsHw)
+                {
+                    IsKeyDownForTest = _ => false,
+                    TargetForTest = () => ("", ""),
+                };
+
+                bool vertSmall = pump.OnWheel(30, false, false);
+                Check("宿主：竖向 ±30 细碎 delta → 计入「触摸板细碎 delta」桶并放行",
+                    !vertSmall && pump.RejectedTouchpad == 1 && pump.SmoothCount == 0,
+                    $"taken={vertSmall} touchpad={pump.RejectedTouchpad} smooth={pump.SmoothCount}");
+
+                bool horizSmall = pump.OnWheel(30, false, true);
+                Check("宿主：横向 ±30 细碎 delta → 不被触摸板闸门拒绝（F-03）",
+                    horizSmall && pump.RejectedTouchpad == 1 && pump.SmoothCount == 1,
+                    $"taken={horizSmall} touchpad={pump.RejectedTouchpad} smooth={pump.SmoothCount}");
+            }
+            finally
+            {
+                ScrollPump.SendForTest = null;
+            }
         }
     }
 }

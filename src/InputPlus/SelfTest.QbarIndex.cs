@@ -167,7 +167,7 @@ public static partial class SelfTest
              * 而且红的时候信息量几乎为零（0 条、剔除 0 条）。有这两条在，
              * 下次改夹具的人会在同一屏里看到真正的原因。
              *
-             * 第一条只看**文件名**：`C:\Users\64381\...` 那段前缀自带数字，
+             * 第一条只看**文件名**：`C:\Users\demo\...` 那段前缀自带数字，
              * 它是环境给的、不是夹具造的，拿它去判"有没有数字"只会天天红。 */
             Check("索引：夹具根名字不含数字（随机串不能再撞数字型取反词）",
                 !Path.GetFileName(root).Any(char.IsDigit), Path.GetFileName(root));

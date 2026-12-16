@@ -103,24 +103,6 @@ public static class NativeMethods
     [DllImport("user32.dll")]
     public static extern short GetKeyState(int nVirtKey);
 
-    /// <summary>
-    /// 阻塞到"桌面合成器把下一帧合成出来"为止（DWM 的 vblank 对齐）。
-    ///
-    /// 为什么平滑滚动要它：注进去的滚轮要**赶在目标程序渲染之前**落到消息队列里，
-    /// 才会被这一帧的布局/绘制吃掉。自由跑的 16ms 定时器只知道"过了 16 毫秒"，
-    /// 不知道那 16 毫秒相对于屏幕刷新落在哪一相位上 —— 相位对不上时，注入落在
-    /// 上一帧渲染之后、下一帧渲染之前，用户看到的就是"整体慢半拍 + 一顿一顿"。
-    ///
-    /// 另一条路是 `D3DKMTWaitForVerticalBlankEvent`（要开 D3DKMT
-    /// 适配器句柄，代码量大且要处理多适配器）。`DwmFlush` 是它的一行版：
-    /// 合成器开着时等到下次垂直同步，关着（或远程桌面、无 DWM 的会话）时
-    /// 立刻返回 … 实际上那种情况下它会一直失败，所以调用方必须**限时**，
-    /// 见 <see cref="InputPlus.Core.Scroll.VblankProbe.TryMeasurePhaseUs"/>。
-    /// </summary>
-    /// <returns>S_OK(0) = 已经对齐到一次新的合成；其它 = 拿不到（合成器不在）。</returns>
-    [DllImport("dwmapi.dll")]
-    public static extern int DwmFlush();
-
     // ---------------- 钩子 ----------------
     public delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
 

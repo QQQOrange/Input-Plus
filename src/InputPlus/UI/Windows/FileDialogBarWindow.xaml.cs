@@ -1148,16 +1148,16 @@ public partial class FileDialogBarWindow : Window
     /// </summary>
     internal void SetRowsForRender()
     {
-        string veryLong = @"C:\Users\64381\AppData\Local\Packages\Microsoft.Windows.Explorer_8wekyb3d8bbwe"
+        string veryLong = @"C:\Users\demo\AppData\Local\Packages\Microsoft.Windows.Explorer_8wekyb3d8bbwe"
                           + @"\LocalState\BreadcrumbBar\缓存目录\第二级\第三级\第四级\⑤号文件夹";
         SetRows(new[]
         {
-            new DialogSelection(@"D:\software\图吧工具箱202601\data\文件夹说明.txt", false, "文件夹说明.txt", "Ctrl+1"),
-            new DialogSelection(@"C:\Users\64381\AppData\Local\Temp\inputplus\缓存\文件夹说明.txt", false, "文件夹说明.txt", "Ctrl+2"),
+            new DialogSelection(@"D:\data\示例202601\data\文件夹说明.txt", false, "文件夹说明.txt", "Ctrl+1"),
+            new DialogSelection(@"C:\Users\demo\AppData\Local\Temp\inputplus\缓存\文件夹说明.txt", false, "文件夹说明.txt", "Ctrl+2"),
             new DialogSelection(@"\\nas-01\共享\项目\2026\第三季度\投标资料\文件1741661830504(1)(1).xlsx", false, "文件1741661830504(1)(1).xlsx", "Ctrl+4"),
             new DialogSelection(veryLong + @"\超长路径用来验证中间省略.txt", false, "超长路径用来验证中间省略.txt", "Ctrl+3"),
-            new DialogSelection(@"C:\Users\64381\OneDrive\桌面\简历文件", true, "简历文件", "Ctrl+5"),
-            new DialogSelection(@"D:\something\WPS Cloud\WPSDrive\3629...\应用\微信文件", true, "微信文件", "Ctrl+6"),
+            new DialogSelection(@"C:\Users\demo\OneDrive\桌面\简历文件", true, "简历文件", "Ctrl+5"),
+            new DialogSelection(@"D:\data\云盘\同步目录\3629...\应用\微信文件", true, "微信文件", "Ctrl+6"),
         });
     }
 
