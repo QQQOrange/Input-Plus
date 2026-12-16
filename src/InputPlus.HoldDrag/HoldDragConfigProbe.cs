@@ -26,7 +26,7 @@ public static class HoldDragConfigProbe
         {
             $"CenterFraction = {t.CenterFraction}%（边带 {sidePercent}%，中间带 {centerPercent}%）",
             $"SidesFraction = {t.SidesFraction}",
-            $"ResizeCenter = {t.ResizeCenter}（{ResizeCenterLabel(t.ResizeCenter)}）",
+            $"ResizeCenter = {t.ResizeCenter}{ResizeCenterLabel(t.ResizeCenter)}",
             $"ResizeBothAxes = {(t.ResizeBothAxes ? "true" : "false")}",
             $"ResizeAxesThreshold = {t.ResizeAxesThreshold} px",
             $"MoveTrans = {t.MoveTrans}（{(translucency.Dims ? "拖拽期不透明度 " + t.MoveTrans : "不透明哨兵，不改窗口透明度")}）",
@@ -46,12 +46,19 @@ public static class HoldDragConfigProbe
         return lines;
     }
 
+    /// <summary>
+    /// Short label of a resize-centre policy.  The wording is the historical
+    /// four-step wording (0 fixed bottom-right, 1 four-way expansion, 2 turns
+    /// into move, 3 nearest single side); the normaliser folds 2 into 1, so the
+    /// second step is only reachable from an un-normalised value.
+    /// </summary>
     public static string ResizeCenterLabel(int policy) => policy switch
     {
-        0 => "关闭缩放（一律移动）",
-        1 => "九宫格边带缩放（角上双轴，边中单轴）",
-        3 => "最近边单轴（冷路径）",
-        _ => "未知",
+        0 => "（固定改右下）",
+        1 => "（四向扩张，出厂值）",
+        2 => "（转成移动）",
+        3 => "（按最近的一条边 —— 单轴）",
+        _ => "（未知，按四向扩张处理）",
     };
 
     public static IReadOnlyList<NineGridRow> NineGrid(Rect window, DragTuning tuning, PointD dragDelta = default)
@@ -70,12 +77,15 @@ public static class HoldDragConfigProbe
         {
             var grab = new PointD(window.X + (window.Width * fx), window.Y + (window.Height * fy));
             DragIntent intent = DragIntentClassifier.Classify(window, grab, dragDelta, t);
-            rows.Add(new NineGridRow(
-                label,
-                grab,
-                HorizontalEdge(intent),
-                VerticalEdge(intent),
-                Verdict(intent)));
+            string edgeX = HorizontalEdge(intent);
+            string edgeY = VerticalEdge(intent);
+            if (intent.Mode == DragMode.Move)
+            {
+                // A move verdict loses the band information: report the band the
+                // grab point sits in so a reader can still see where it landed.
+                (edgeX, edgeY) = BandEdges(window, grab, t);
+            }
+            rows.Add(new NineGridRow(label, grab, edgeX, edgeY, Verdict(intent, t)));
         }
         return rows;
     }
@@ -102,6 +112,26 @@ public static class HoldDragConfigProbe
         return sb.ToString();
     }
 
+    /// <summary>Edge band names of a grab point, independent of the resize policy.</summary>
+    private static (string X, string Y) BandEdges(Rect window, PointD grab, DragTuning tuning)
+    {
+        double ratio = tuning.ResizeZoneRatio;
+        double zoneX = window.Width * ratio;
+        double zoneY = window.Height * ratio;
+        double dLeft = grab.X - window.Left;
+        double dRight = window.Right - grab.X;
+        double dTop = grab.Y - window.Top;
+        double dBottom = window.Bottom - grab.Y;
+
+        string x = "Center";
+        if (dLeft <= zoneX && dLeft <= dRight) x = "Left";
+        else if (dRight <= zoneX && dRight < dLeft) x = "Right";
+        string y = "Center";
+        if (dTop <= zoneY && dTop <= dBottom) y = "Top";
+        else if (dBottom <= zoneY && dBottom < dTop) y = "Bottom";
+        return (x, y);
+    }
+
     private static string HorizontalEdge(DragIntent intent)
     {
         if (intent.Mode != DragMode.Resize) return "None";
@@ -118,9 +148,18 @@ public static class HoldDragConfigProbe
         return "Center";
     }
 
-    private static string Verdict(DragIntent intent)
+    private static string Verdict(DragIntent intent, DragTuning tuning)
     {
-        if (intent.Mode == DragMode.Move) return "移动";
+        if (intent.Mode == DragMode.Move)
+        {
+            // Policy 0 disables resizing (every grab point becomes a move); the
+            // remaining policies reach a move verdict only inside the centre
+            // band, which historically meant four-way expansion (policy 3 falls
+            // back to the horizontal tie of its diagonal criterion).
+            if (tuning.ResizeCenter == 0) return "换成移动";
+            if (tuning.ResizeCenter == 3) return "只变宽";
+            return "四向扩张（宽高同时变）";
+        }
         bool horizontal = intent.ResizesHorizontally;
         bool vertical = intent.ResizesVertically;
         if (horizontal && vertical) return "宽高同时变";

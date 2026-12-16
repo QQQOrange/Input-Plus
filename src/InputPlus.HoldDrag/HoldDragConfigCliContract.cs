@@ -25,7 +25,16 @@ public sealed record HoldDragCliConfig(
     int DefaultCenterFraction,
     bool AutoSnap,
     int SnapThreshold,
-    DragTuning Tuning);
+    DragTuning Tuning)
+{
+    /// <summary>
+    /// Four-step auto-snap level as stored by the runtime configuration.  A
+    /// negative value means "not supplied" and falls back to the boolean
+    /// <see cref="AutoSnap"/> (true = level 3).  The report prints the level
+    /// because that is the value the user actually configured.
+    /// </summary>
+    public int AutoSnapLevel { get; init; } = -1;
+}
 
 /// <summary>Deterministic report and exit code of the configuration probe.</summary>
 public sealed record HoldDragConfigCliResult(string Report, int ExitCode);
@@ -71,8 +80,8 @@ public static class HoldDragConfigCliContract
         report.AppendLine("  吞掉触发键    = " + Bool(config.SwallowTrigger));
         report.AppendLine("  左/右/中键    = " + config.ActionLeft + " / " + config.ActionRight + " / " + config.ActionMiddle);
         report.AppendLine("  X1/X2        = " + config.ActionX1 + " / " + config.ActionX2);
-        report.AppendLine("  抽帧率        = 移动 " + tuning.MoveRate.ToString(CultureInfo.InvariantCulture)
-                          + " / 缩放 " + tuning.ResizeRate.ToString(CultureInfo.InvariantCulture));
+        report.AppendLine("  节流/步进    = 移动 " + tuning.MoveRate.ToString(CultureInfo.InvariantCulture)
+                          + " / 缩放步进 " + tuning.ResizeRate.ToString(CultureInfo.InvariantCulture) + "%");
         report.AppendLine("  CenterFraction= " + tuning.CenterFraction.ToString(CultureInfo.InvariantCulture)
                           + " %（中间带；出厂 " + config.DefaultCenterFraction.ToString(CultureInfo.InvariantCulture) + "）");
         report.AppendLine("  SidesFraction = " + tuning.SidesFraction.ToString(CultureInfo.InvariantCulture)
@@ -84,7 +93,8 @@ public static class HoldDragConfigCliContract
             : "False（纯九宫格，一轴必被锁死）"));
         report.AppendLine("  收养阈值      = " + tuning.ResizeAxesThreshold.ToString(CultureInfo.InvariantCulture)
                           + " px（越过它才把中间带那一轴跟着改）");
-        report.AppendLine("  AutoSnap      = " + Bool(config.AutoSnap)
+        int autoSnapLevel = config.AutoSnapLevel >= 0 ? config.AutoSnapLevel : (config.AutoSnap ? 3 : 0);
+        report.AppendLine("  AutoSnap      = " + autoSnapLevel.ToString(CultureInfo.InvariantCulture)
                           + "   SnapThreshold = " + config.SnapThreshold.ToString(CultureInfo.InvariantCulture) + " px");
 
         int sidePercent = (100 - tuning.CenterFraction) / 2;
@@ -119,7 +129,9 @@ public static class HoldDragConfigCliContract
         ArgumentNullException.ThrowIfNull(row);
         return row.Verdict switch
         {
-            "移动" => "移动",
+            "移动" => "换成移动",
+            "换成移动" => "换成移动",
+            "四向扩张（宽高同时变）" => "四向扩张（宽高同时变）",
             "宽高同时变" => "宽高同时变",
             "只变宽" => "单轴（只变宽）",
             "只变高" => "单轴（只变高）",

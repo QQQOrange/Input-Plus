@@ -58,6 +58,7 @@ public sealed class DragController
     private DragIntent _intent = DragIntent.None;
     private long _downAtUs;
     private BlockedActions _blocked = BlockedActions.None;
+    private DragMode _forced = DragMode.None;
     private int _currentAlpha = Translucency.OpaqueAlpha;
     private int _appliedAlpha = Translucency.OpaqueAlpha;
 
@@ -181,8 +182,21 @@ public sealed class DragController
         return new DragStep(phase, new[] { DragEffect.ApplyResize });
     }
 
-    public DragStep PointerDown(long windowId, Rect windowRect, PointD position, long atUs, string? className = null, string? processName = null) =>
-        StartSession(windowId, windowRect, windowRect, RestoreEntry.Normal(windowRect, atUs), position, atUs, className, processName);
+    /// <summary>
+    /// Begin a session.  <paramref name="forced"/> lets the host pin the mode
+    /// of this session (a mouse button mapped to move or to resize) instead of
+    /// letting the grab geometry decide; <see cref="DragMode.None"/> keeps the
+    /// geometric classifier as the only authority.
+    /// </summary>
+    public DragStep PointerDown(
+        long windowId,
+        Rect windowRect,
+        PointD position,
+        long atUs,
+        string? className = null,
+        string? processName = null,
+        DragMode forced = DragMode.None) =>
+        StartSession(windowId, windowRect, windowRect, RestoreEntry.Normal(windowRect, atUs), position, atUs, className, processName, forced);
 
     /// <summary>
     /// Begin a session on a maximized window: the visible frame is the maximized
@@ -196,7 +210,8 @@ public sealed class DragController
         PointD position,
         long atUs,
         string? className = null,
-        string? processName = null) =>
+        string? processName = null,
+        DragMode forced = DragMode.None) =>
         StartSession(
             windowId,
             maximizedRect,
@@ -205,7 +220,8 @@ public sealed class DragController
             position,
             atUs,
             className,
-            processName);
+            processName,
+            forced);
 
     /// <summary>Begin a session that restores a maximized or minimized window before dragging.</summary>
     public DragStep BeginRestoreDrag(
@@ -215,8 +231,9 @@ public sealed class DragController
         PointD position,
         long atUs,
         string? className = null,
-        string? processName = null) =>
-        StartSession(windowId, currentBounds, RestoreAnchor.Restore(currentBounds, prior.Original, position), prior, position, atUs, className, processName);
+        string? processName = null,
+        DragMode forced = DragMode.None) =>
+        StartSession(windowId, currentBounds, RestoreAnchor.Restore(currentBounds, prior.Original, position), prior, position, atUs, className, processName, forced);
 
     public DragStep Tick(long atUs)
     {
@@ -243,11 +260,23 @@ public sealed class DragController
         if (Has(step, DragEffect.BeginDrag))
         {
             _intent = DragIntent.Move(_tuning.ResizeBothAxes);
-            ApplyMove(cursor, atUs, modifiers);
+            DragIntent first = ClassifyMode(_working, cursor, cursor - _lastCursor);
+            if (_forced == DragMode.Resize && first.Mode == DragMode.Resize && (_blocked & BlockedActions.Resize) == 0)
+            {
+                _intent = first;
+                _resizeBase = _working;
+                _resizeStart = cursor;
+                step = _machine.EnterResize();
+                ApplyResize(cursor, atUs, modifiers);
+            }
+            else
+            {
+                ApplyMove(cursor, atUs, modifiers);
+            }
         }
         else if (_machine.Phase == DragPhase.Dragging)
         {
-            DragIntent candidate = DragIntentClassifier.Classify(_working, cursor, cursor - _lastCursor, _tuning);
+            DragIntent candidate = ClassifyMode(_working, cursor, cursor - _lastCursor);
             if (candidate.Mode == DragMode.Resize && (_blocked & BlockedActions.Resize) == 0)
             {
                 _intent = candidate;
@@ -266,7 +295,7 @@ public sealed class DragController
             // Adoption is decided on the total displacement since the resize
             // started: per-frame pointer steps rarely exceed the threshold.
             PointD resizeDelta = cursor - _resizeStart;
-            DragIntent candidate = DragIntentClassifier.Classify(_resizeBase, cursor, resizeDelta, _tuning);
+            DragIntent candidate = ClassifyMode(_resizeBase, cursor, resizeDelta);
             if (candidate.Mode == DragMode.Resize)
             {
                 _intent = candidate;
@@ -327,9 +356,11 @@ public sealed class DragController
         PointD position,
         long atUs,
         string? className,
-        string? processName)
+        string? processName,
+        DragMode forced)
     {
         LastBlockedRule = null;
+        _forced = forced;
         _blocked = ResolveBlocked(className, processName);
         if (_blocked == BlockedActions.Both)
         {
@@ -353,6 +384,34 @@ public sealed class DragController
         _committer.Reset(visibleBounds);
         _ledger.Record(windowId, entry);
         return step;
+    }
+
+    /// <summary>
+    /// Classify one pointer step, honouring the session's forced mode.  With
+    /// <see cref="DragMode.None"/> the geometric classifier is the only
+    /// authority.  A forced <see cref="DragMode.Move"/> never turns into a
+    /// resize.  A forced <see cref="DragMode.Resize"/> keeps the classifier's
+    /// edges when it already produced one; a grab inside the centre band has no
+    /// edges, so it expands all four sides (policy 3 keeps its single-side tie:
+    /// horizontal when the two distances are equal).  Policy 0 disables
+    /// resizing altogether, so a forced resize still yields a move there.
+    /// </summary>
+    private DragIntent ClassifyMode(Rect window, PointD cursor, PointD dragDelta)
+    {
+        if (_forced == DragMode.Move) return DragIntent.Move(_tuning.ResizeBothAxes);
+        DragIntent classified = DragIntentClassifier.Classify(window, cursor, dragDelta, _tuning);
+        if (_forced != DragMode.Resize) return classified;
+        if (classified.Mode == DragMode.Resize) return classified;
+        if (_tuning.ResizeCenter == 0) return classified;
+        if (_tuning.ResizeCenter == 3)
+        {
+            ResizeEdges tie = (cursor.X - window.Left) <= (window.Right - cursor.X) ? ResizeEdges.Left : ResizeEdges.Right;
+            tie |= (cursor.Y - window.Top) <= (window.Bottom - cursor.Y) ? ResizeEdges.Top : ResizeEdges.Bottom;
+            return DragIntent.Resize(tie, _tuning.ResizeBothAxes);
+        }
+        return DragIntent.Resize(
+            ResizeEdges.Left | ResizeEdges.Top | ResizeEdges.Right | ResizeEdges.Bottom,
+            _tuning.ResizeBothAxes);
     }
 
     /// <summary>Union of the blacklisted actions for a window's class and process names.</summary>
