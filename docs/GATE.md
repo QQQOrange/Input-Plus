@@ -14,7 +14,7 @@
 | --- | --- | --- | --- |
 | **G1 无残留表达（三个 P0）** | 手势、按住拖拽、平滑滚动的新实现中不存在旧实现的标识符、常量组合与来源引述 | 孵化仓 `tools/gates/g1_residual_terms.py` 机检（74 文件、0 命中、14 条白名单）+ 人工抽查 | **孵化仓通过**；批次 1 已把 W2（平滑滚动）接入主仓并删除旧滚轮内核 5 文件 + 4 个旧自检；W3/W4 旧实现仍在主仓，待 Wave E 接线后删除 |
 | **G2 许可可切换** | 律师 memo：无 GPL 派生面；clean-room 协议与声明有效 | 律师签字 | **未闭合（外部依赖）** |
-| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 103/103 逻辑/数值测试通过；主仓 `--selftest` 全量 10796 项通过 0 失败（批次 1 实跑，见 §8）；**真机清单未执行（外部环境）** |
+| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 103/103 逻辑/数值测试通过；主仓 `--selftest` 全量 10798 项通过 0 失败（QA 修订后；修订前 10796，见 §8）；**真机清单未执行（外部环境）** |
 | **G4 声明完整** | NOTICES 含 tantivy / liquidDX11(poncipp) / AHK 说明；发行目录含 LICENSE + NOTICES + 许可证全文 + SBOM；Cargo license 字段一致；已发布 `dist/<ver>/` 未被回填 | 解包检查 + `tools/check_dist.py` 守卫 | **本分支已完成可做部分**：NOTICES 已补；Cargo license 已修正；`dist/1.9.50` 未动，补发文本见 `dist/1.9.50+lic/`；下一版本打包脚本已接入守卫 |
 | **G5 灰区登记** | 键盘钩子 Track A 完成、Track B 明确决策；`upstream/` 已处置；349 个站点图标已替换；`Wg2*` / `WGestures*` / `LiquidGlass` 命名清理 | 决策记录 + 资产清单 + 走查 | Track A 完成（见 §2）；Track B **明确决策：暂不做**（P2，非发布阻断）；`upstream/` 已加来源说明；图标已替换为自绘 monogram 并纳入脚本；命名清理随新实现接线完成 |
 | **G6 FTO** | 手势 / 滚动 / 吸附相关专利检索完成并有结论 | 检索报告 | **未闭合（外部依赖）** |
@@ -90,6 +90,9 @@ INPUTPLUS_DATA=<临时目录> dotnet run --project src/InputPlus/InputPlus.cspro
 | `PRODUCT-GAP-01` | 发行物剥诊断后的自助诊断能力 | `Release` 默认 `IncludeDiagnostics=false`：发行物不再含 `--selftest` / 离屏渲染入口（`tools/check_symbols.py` 兜底）。内部验收改用带 `-p:IncludeDiagnostics=true` 的 Release 构建或 Debug 构建 | 产品：是否另出"诊断版"发行物 |
 | `D-06/D-11/D-14` | 声明与许可文本加固 | `THIRD-PARTY-NOTICES.md` 去本机盘符路径与上游行号对照表（保留派生事实的纯署名）；补 5 个 NuGet 运行时库；`licenses/` 由 2 份补到 7 份（NuGet 原文逐字节取回）；`tools/license.sha256` 登记表 + `check_dist.py` / `w5_dist_guard.py` 四条件（>=20000 B、GPLv3 关键词、禁占位词、sha256 命中） | 已完成（批次 1） |
 | `D-03/D-12` | `dist/` 形状守卫 | `tools/check_dist.py` 不再静默跳过非发行条目；新增资产形状守卫（`InputPlus.exe` 需 `MZ` 魔数且 >= 5 MiB、`manifest.json` 需 `shapes` 数组）。三个非发行对象（`ci-1.9.48/`、`e2e-1.9.20/`、`app-log-1.9.45.txt`）**移动**到 `dist-notes/`（只移不删，已发布产物未动） | 已完成（批次 1） |
+| `F-01 / R-16-PRIV` | `64381` 隐私样例串进了发行物（**非 W3/W4 范围**，QA F-01 / P1 发布阻断） | `FileDialogBarWindow.SetRowsForRender` 三条示例路径 + `en-US.json` 两对键值（键与值各含一次）+ `SelfTest.FileDialogBar`/`SelfTest.QbarIndex` 样例：本机用户名换成 `C:\Users\demo\…`、`D:\data\…` 中性占位（保留长度差以维持"中间省略"渲染用例），语言包同源改写；`src` 与 `tools/lang` 的 `64381` 归零（只剩 `tools/check_symbols.py` 的正则自身）。**未加 allowlist** | 已完成（`d97ea07`） |
+| `DEFERRED: vblank-align` | 旧实现起手"对齐到下一次 vblank 相位"未迁入（QA F-07） | `FrameClock.WaitVblank` + `SmoothScrollService.AlignFramePhase` 的等价物不在新引擎：新节拍按刷新率（`VblankProbe.TryMeasureRefreshHz`）自由跑固定周期；死代码 `TryMeasurePhaseUs` 与 `NativeMethods.DwmFlush` 已在修订中删除（`VblankProbe.cs` 类注释注明） | Wave E/后续：要恢复观感对齐就在首帧 `Tick` 里调一次相位对齐（非功能正确性问题） |
+| `F-04 / RULES-SEMANTICS` | 按应用规则的投影语义变了三处（**待产品确认**） | ① 带路径规则展开 `<安装目录>\*`，比旧实现多覆盖同目录其它 exe（旧只认同族名与 WPS 套件）② 精确规则先于通配（旧按列表顺序第一条赢）③ `AppPath` 里的 `?`/`*` 被当 glob（旧是字面路径）。另旧语义中的"裸名规则按主干展开同族""WPS 套件同 office6 目录互认"**未迁入** | 产品确认后 Wave E 决定：是否加同族映射表 / 是否只对裸名规则不展开目录通配 |
 | `R-16 / D-07` | 诊断符号不入发行物 | `InputPlus.csproj` 的 `IncludeDiagnostics` 拆成两行条件（Release 默认 false）；`tools/release.ps1` 显式传 `-p:IncludeDiagnostics=false` 并在写 `SHA256SUMS.txt` 前调用 `tools/check_symbols.py`，命中即中止发布 | 已完成（批次 1）；**注意**：当前树上该门禁仍会红 —— W3/W4 旧实现未退役（`AltDrag*`/`AltSnap*`/`SnapEngine`/`Wg*`/`WGestures`）与本机路径样例串（`64381`）仍在，按设计属"待接线"而非"漏检" |
 
 ## 7. Git 时间线（主仓）
@@ -110,7 +113,8 @@ INPUTPLUS_DATA=<临时目录> dotnet run --project src/InputPlus/InputPlus.cspro
 | S3 | `9e8e8b1` | 声明与账本纠错：NOTICES 去本机路径、补 5 个 NuGet 许可全文、SBOM 严格模式、账本 LOC/状态订正 |
 | S4 | 孵化仓 `f1efa27`→`0d7fb62`→`d1c3e68`→`51106fd` | 孵化仓入 git（W2/W3/W4 全量）+ W2 横向轴入口与 103 项测试 |
 | S5 | `c63fbc9` | W2 接线：平滑滚动改用 `InputPlus.Wheelflow` 引擎，旧滚轮内核与旧自检退役（39 files changed, +3166 / -3590） |
-| S6 | 本提交 | 账本 loc 落定（`wc -l` 口径）+ `docs/GATE.md` 记 `LEDGER-GAP-130` / `SBOM-GAP-23` / `DEFERRED: ScrollOptionsWire` / 验证证据 |
+| S6 | `a9ab693` | 账本 loc 落定（`wc -l` 口径）+ `docs/GATE.md` 记 `LEDGER-GAP-130` / `SBOM-GAP-23` / `DEFERRED: ScrollOptionsWire` / 验证证据 |
+| 修订 R1 | `d97ea07` | QA 修订：F-01 隐私串清零、F-02 账本 LOC 对齐（5 条）、F-03 触摸板闸限定竖向 + 2 条自检、F-07/F-08 删死代码 |
 
 | 命令 | 结果 | 证据文件 |
 | --- | --- | --- |
@@ -119,7 +123,9 @@ INPUTPLUS_DATA=<临时目录> dotnet run --project src/InputPlus/InputPlus.cspro
 | `dotnet build src/InputPlus/InputPlus.csproj -c Release -p:IncludeDiagnostics=false` | 0 警告 0 错误 | `evidence/build_all.txt` |
 | `python tools/check_symbols.py --dir src/InputPlus.Wheelflow/bin/Release/net10.0` | `SYMBOL GATE PASSED (files=1 bytes=50176)` rc=0 | `evidence/gate_main_positive.txt` |
 | 假 exe（`MZ` + `SmoothScroll`）跑 `check_symbols.py` | `SYMBOL GATE FAILED: HIT InputPlus.exe SmoothScroll [old-engine] x1` rc=1 | `evidence/gate_main_negative.txt` |
-| `python tools/check_symbols.py --dir src/InputPlus/bin/Release/net10.0-windows/win-x64` | **FAILED（rc=1，9 条 HIT）**：`AltDrag\w*`/`AltSnap\w*`/`WGestures?`/`\bWg[A-Z]\w*`/`\bSnapEngine\b`/`\b64381\b`（见下"预期红"） | `evidence/gate_check_symbols_release_residual.txt` |
+| `python tools/check_symbols.py --dir src/InputPlus/bin/Release/net10.0-windows/win-x64`（修订前） | **FAILED（rc=1，9 条 HIT）**：`AltDrag\w*`/`AltSnap\w*`/`WGestures?`/`\bWg[A-Z]\w*`/`\bSnapEngine\b`/`\b64381\b` | `evidence/gate_check_symbols_release_residual.txt` |
+| 临时 `dotnet publish -c Release -r win-x64 --self-contained false -p:IncludeDiagnostics=false -o <tmp>/ip-publish-rev` + `check_symbols.py`（**修订后**） | **FAILED（rc=1，5 条 HIT，EXE 18,385,876 B）**：只剩 `AltDrag\w*` x22 / `AltSnap\w*` x2 / `WGestures?` x115 / `\bSnapEngine\b` x1 / `\bWg[A-Z]\w*` x14 —— **`\b64381\b` 与 `\bSelfTest\b` 0 命中** | `evidence/gate_rev_check_symbols.txt` |
+| `check_symbols.py --dir src/InputPlus/bin/Release/net10.0-windows/win-x64`（**修订后**） | **FAILED（rc=1，7 条 HIT）**：`Localization.dll` 的 `AltDrag` x18 / `WGestures?` x53、`InputPlus.dll` 的 `AltDrag` x4 / `AltSnap` x2 / `WGestures?` x62 / `SnapEngine` x1 / `Wg[A-Z]` x14；`64381` 0 命中 | `evidence/gate_rev_check_symbols.txt` |
 | `python tools/check_dist.py` | `DIST GUARD PASSED: releases=33 supplements=1 checked=34` rc=0 | `evidence/gate_main_positive.txt` |
 | `python tools/check_dist.py --source-only` | `SOURCE COMPLIANCE GUARD PASSED` rc=0 | `evidence/gate_main_positive.txt` |
 | 反例：`dist/xyz/` | `DIST GUARD FAILED: xyz: dist/ 下出现非发行目录` rc=1 | `evidence/gate_main_negative.txt` |
@@ -130,11 +136,28 @@ INPUTPLUS_DATA=<临时目录> dotnet run --project src/InputPlus/InputPlus.cspro
 | 孵化仓 `python tools/sbom/gen_sbom.py --strict` | `wrote sbom.cdx.json: projects=5 external=0` rc=0 | `evidence/gate_incubator_g1_sbom.txt` |
 | 孵化仓 `stage_host.py` + `w5_dist_guard.py`（真 GPLv3 文本） | `W5 guard passed: files=5 components=5 external=0` rc=0 | `evidence/gate_incubator_w5.txt` |
 | 孵化仓反例：50 B 占位 LICENSE | 4 条 `FAIL`（too small / 缺两处 GPLv3 文本 / 含 PLACEHOLDER）rc=1 | `evidence/gate_incubator_w5.txt` |
-| 主仓 `--selftest`（Debug，独立 `INPUTPLUS_DATA`） | `==== 通过 10796 项，失败 0 项，按设计跳过 1 项 ====`，含 W2 三节 + 注入语义一节 | `evidence/gate_selftest_full.log` |
+| 主仓 `--selftest`（Debug，独立 `INPUTPLUS_DATA`，修订前） | `==== 通过 10796 项，失败 0 项，按设计跳过 1 项 ====`，含 W2 三节 + 注入语义一节 | `evidence/gate_selftest_full.log` |
+| 主仓 `--selftest`（Debug，独立 `INPUTPLUS_DATA`，**修订后**） | exit=0；`==== 通过 10798 项，失败 0 项，按设计跳过 1 项 ====`（+2 条 F-03 断言，日志第 9242/9243 行） | `evidence/gate_rev_selftest.log` |
 | 主仓 `--scroll-probe`（Debug，独立 `INPUTPLUS_DATA`） | 退出码 0；报告见右（"钩子收到滚轮 129 / 带上游标记 121 / 结论：链路正常"） | `evidence/gate_scroll_probe_report.txt` |
 
-**"预期红"说明（`check_symbols.py` 对主仓 Release 产物）**：9 条命中全部来自未退役的 W3/W4 模块
-与本机路径样例串（`AltDrag*`/`AltSnap*`/`SnapEngine`/`Wg*`/`WGestures`/`64381`），
-**W2 相关符号（`SmoothScroll`/`ScrollMath`/`ScrollPulse`/`FrameClock`/`WheelGate`/`WheelVerdict`/`SelfTest`）已全部清零**。
+**"预期红"说明（`check_symbols.py` 对主仓 Release 产物）**：修订后命中只剩 **W3/W4 未退役模块的五组**
+（`AltDrag*` / `AltSnap*` / `WGestures` / `Wg[A-Z]*` / `SnapEngine`），
+**W2 相关符号（`SmoothScroll`/`ScrollMath`/`ScrollPulse`/`FrameClock`/`WheelGate`/`WheelVerdict`/`SelfTest`）与
+`64381` 隐私串均已全部清零**（`64381` 原本不属 W3/W4 范围 —— QA F-01 发现后已在 `d97ea07` 从生产代码与语言包清除，
+所以它不是"预期红"的一部分，也不应等 Wave E）。
 该门禁要等 W3/W4 在 Wave E 接线并退役旧实现后才能转绿；在那之前 `tools/release.ps1` 会按设计**中止发布**，
 即"不会把带旧符号的产物发出去"，属预期行为而非漏检。`tools/symbols_allowlist.txt` 保持空表（不为通过而放行）。
+
+### 8.1 规则投影的语义差异（QA F-04 + 工程师报告 §8.3 合并；待产品确认）
+
+新投影（`Core/Scroll/ScrollTuningProjection.cs` + `Wheelflow/WheelRouting.cs`）与旧 `SmoothScrollService.RuleMatches`
+（`RuleKey.Of` + `ForegroundFileProbe.SameFamily` + WPS 套件）相比，**已知差异四处**：
+
+| # | 差异 | 方向 | 例子 | 处置 |
+| --- | --- | --- | --- | --- |
+| 1 | 裸名规则不再展开同族（只比文件名） | 收窄 | 规则 `wps.exe` 不再连带 `wpspdf.exe` / `wpscloudsvr.exe` | 设计 §5.5 口径；待产品确认要不要同族映射表 |
+| 2 | 不再有 WPS 套件"同 `\office6\` 目录互认" | 收窄 | 规则 `wps.exe` 不再连带 `office6\et.exe` | 同上 |
+| 3 | 带路径规则追加 `<安装目录>\*` | **宽化** | 规则 `D:\Tools\a.exe` 会连带禁用 `D:\Tools\b.exe` | 待产品确认（若不要宽化：只对裸名规则不展开，或只对 WPS 目录生成） |
+| 4 | 精确规则先于通配；`?`/`*` 当 glob；规则名按含扩展名整体比较 | **优先级/语法变化** | 表里先加 `C:\Apps\*` 再加 `special.exe` → `C:\Apps\special.exe` 命中精确；规则 `C:\x\a?.exe` 会通配 | 自检 `TestWheelflowPump` 已钉新语义；待产品确认 |
+
+上述 1–4 不影响"全局开关关闭 / 全局开启"这一主路径；受影响的只是少数用户的**按应用例外**边界。
