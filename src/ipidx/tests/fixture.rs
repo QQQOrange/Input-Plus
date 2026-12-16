@@ -5,9 +5,14 @@
 
 use std::sync::Mutex;
 
+use ipidx::json::{self, Json};
 use ipidx::*;
 
 static LOCK: Mutex<()> = Mutex::new(());
+
+fn field<'a>(v: &'a Json, key: &str) -> &'a Json {
+    v.get(key).unwrap_or_else(|| panic!("缺少字段 {key}"))
+}
 
 const FIXTURE: &str = r#"[
  {"p":"C:\\Users\\me\\Documents\\年度总结.docx","d":0,"s":2097152,"t":8000,"dp":4,"py":"nianduzongjie","pi":"ndzj"},
@@ -83,8 +88,8 @@ fn open_index(tag: &str) -> String {
         // 提交之后条数必须是 20：commit 半途失败会留下「少了几个文档」的索引，
         // 而那种索引在后面的查询里只会表现为「莫名其妙搜不到」，很难反推。
         let stats = unsafe { call_buf(ipidx_stats()) };
-        let v: serde_json::Value = serde_json::from_str(&stats).unwrap();
-        if v["docs"].as_u64().unwrap() != 20 {
+        let v = json::parse(&stats).unwrap_or_else(|e| panic!("stats 不是合法 JSON：{e}：{stats}"));
+        if field(&v, "docs").as_u64() != Some(20) {
             last = format!("提交后文档数不是 20：{stats}");
             continue;
         }
@@ -96,18 +101,18 @@ fn open_index(tag: &str) -> String {
 /// 跑一次查询，返回命中路径列表（保持引擎给的顺序）。
 fn search(spec: &str, limit: u32) -> Vec<(String, u8, u64, i64)> {
     let json = unsafe { call_buf(ipidx_search(spec.as_ptr(), spec.len(), limit)) };
-    let v: serde_json::Value = serde_json::from_str(&json).expect("返回必须是合法 JSON");
-    assert_eq!(v["ok"], serde_json::Value::Bool(true), "查询失败: {json}");
-    v["hits"]
-        .as_array()
+    let v = json::parse(&json).expect("返回必须是合法 JSON");
+    assert_eq!(field(&v, "ok").as_bool(), Some(true), "查询失败: {json}");
+    field(&v, "hits")
+        .as_arr()
         .unwrap()
         .iter()
         .map(|h| {
             (
-                h["p"].as_str().unwrap().to_string(),
-                h["d"].as_u64().unwrap() as u8,
-                h["s"].as_u64().unwrap(),
-                h["t"].as_i64().unwrap(),
+                field(h, "p").as_str().unwrap().to_string(),
+                field(h, "d").as_u64().unwrap() as u8,
+                field(h, "s").as_u64().unwrap(),
+                field(h, "t").as_i64().unwrap(),
             )
         })
         .collect()
@@ -364,12 +369,12 @@ fn fixture_stats_counts() {
     let _g = LOCK.lock().unwrap();
     open_index("stats");
     let json = unsafe { call_buf(ipidx_stats()) };
-    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(v["ok"], serde_json::Value::Bool(true), "{json}");
-    assert_eq!(v["docs"].as_u64().unwrap(), 20);
-    assert_eq!(v["files"].as_u64().unwrap(), 17);
-    assert_eq!(v["dirs"].as_u64().unwrap(), 3);
-    assert_eq!(v["schema_version"].as_u64().unwrap(), SCHEMA_VERSION as u64);
+    let v = json::parse(&json).unwrap();
+    assert_eq!(field(&v, "ok").as_bool(), Some(true), "{json}");
+    assert_eq!(field(&v, "docs").as_u64(), Some(20));
+    assert_eq!(field(&v, "files").as_u64(), Some(17));
+    assert_eq!(field(&v, "dirs").as_u64(), Some(3));
+    assert_eq!(field(&v, "schema_version").as_u64(), Some(SCHEMA_VERSION as u64));
 }
 
 #[test]
@@ -407,7 +412,7 @@ fn fixture_bad_utf8_returns_error_not_panic() {
 
 /// 同一条路径"删掉再写回"跑三轮，每次提交后条数都必须回到原值。
 ///
-/// 这条用例抓的是"校准把每个文件重复写一遍"：tantivy 是 append-only，同一路径 add 两次
+/// 这条用例抓的是"校准把每个文件重复写一遍"：索引是 append-only，同一路径 add 两次
 /// 就是两条文档。C# 侧的校准每 6 小时跑一次，一旦不幂等，用户看到的是每个文件都出现两遍。
 #[test]
 fn fixture_delete_then_readd_is_idempotent() {
@@ -419,12 +424,17 @@ fn fixture_delete_then_readd_is_idempotent() {
     ]"#;
     let _dir = open_index("readd");
     // open_index 写的是 20 条的大夹具，这里换成小夹具：先把大的删干净
-    let big: Vec<String> = serde_json::from_str::<Vec<serde_json::Value>>(FIXTURE)
+    let parsed = json::parse(FIXTURE).unwrap();
+    let big: Vec<String> = parsed
+        .as_arr()
         .unwrap()
         .iter()
-        .map(|v| v["p"].as_str().unwrap().to_string())
+        .map(|v| field(v, "p").as_str().unwrap().to_string())
         .collect();
-    let big_json = serde_json::to_string(&big).unwrap();
+    let big_json = format!(
+        "[{}]",
+        big.iter().map(|p| json_str(p)).collect::<Vec<_>>().join(",")
+    );
     unsafe { ipidx_delete_paths(big_json.as_ptr(), big_json.len()) };
     assert_eq!(unsafe { ipidx_commit() }, 0);
     let n = unsafe { ipidx_add_docs(MINI.as_ptr(), MINI.len()) };
@@ -446,8 +456,24 @@ fn fixture_delete_then_readd_is_idempotent() {
     }
 }
 
+fn json_str(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn docs_now() -> u64 {
     let stats = unsafe { call_buf(ipidx_stats()) };
-    let v: serde_json::Value = serde_json::from_str(&stats).unwrap();
-    v["docs"].as_u64().unwrap()
+    let v = json::parse(&stats).unwrap();
+    field(&v, "docs").as_u64().unwrap()
 }

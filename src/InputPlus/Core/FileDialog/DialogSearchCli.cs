@@ -69,7 +69,7 @@ internal static class DialogSearchCli
         sb.AppendLine("唤醒索引次数: " + provider.WakeCount);
         sb.AppendLine("索引（查询后）: " + QbarIndex.Status
                       + " · 文件 " + QbarIndex.FileCount + " 个，目录 " + QbarIndex.DirCount + " 个");
-        sb.AppendLine("后端一句话: " + (QbarTantivyBackend.LastDetail.Length == 0 ? "（没走索引）" : QbarTantivyBackend.LastDetail));
+        sb.AppendLine("后端一句话: " + (QbarIndexBackend.LastDetail.Length == 0 ? "（没走索引）" : QbarIndexBackend.LastDetail));
         sb.AppendLine();
         sb.AppendLine("命中:");
         foreach (DialogSelection item in result.Items)

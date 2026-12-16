@@ -99,17 +99,17 @@ public sealed class QbarCommand
 }
 
 /// <summary>
-/// 文件搜索后端。**只有一条真实路径**：进程内 tantivy 索引。
+/// 文件搜索后端。**只有一条真实路径**：进程内 ipidx 索引。
 ///
 /// <see cref="Native"/> 是旧配置的兼容值：改造前两个布尔字段为 false 时表示"走自建内存快照"，
 /// 迁移时映射成这个值。
 /// 它**不会**产生第二条后端 —— 内存快照已经删掉了，两个枚举值都落到同一个
-/// 进程内 tantivy 索引上；留着它是为了"旧配置不丢"（用户打开设置页能看到
-/// 自己当初选过什么），新建配置一律写 <see cref="Tantivy"/>。
+/// 进程内 ipidx 索引上；留着它是为了"旧配置不丢"（用户打开设置页能看到
+/// 自己当初选过什么），新建配置一律写 <see cref="BuiltIn"/>。
 /// </summary>
 public enum QbarFileBackend
 {
-    Tantivy = 0,
+    BuiltIn = 0,
     Native = 1,
 }
 
@@ -124,7 +124,7 @@ public sealed class QbarSearchOptions
     public int MaxCandidates { get; set; } = 2000;
 
     /// <summary>文件搜索后端。见 <see cref="QbarFileBackend"/> 的说明。</summary>
-    public QbarFileBackend Backend { get; set; } = QbarFileBackend.Tantivy;
+    public QbarFileBackend Backend { get; set; } = QbarFileBackend.BuiltIn;
 
     /// <summary>
     /// 旧配置里的两个布尔键名共用这一段词。**全仓只有这一处字面量**：它只在读老配置时

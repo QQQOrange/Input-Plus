@@ -42,8 +42,8 @@ internal static partial class QbarIndex
     /// 记一次补开失败：计数 +1、按故障期节流留一条痕、连续失败到阈值就暂停补开
     /// （<see cref="OpenBlockMs"/>）。
     ///
-    /// **注意日志来源**：`TantivyApi.OpenEx` 自己在失败时也会 `CoreLog.Warn`
-    /// （TantivyApi.cs:176），而那一行是**每次调用都写**的 —— QA ① 的 1,377 行噪声就是它，
+    /// **注意日志来源**：`IndexNative.OpenEx` 自己在失败时也会 `CoreLog.Warn`
+    /// （IndexNative.cs:176），而那一行是**每次调用都写**的 —— QA ① 的 1,377 行噪声就是它，
     /// 不是这里的 Warn。所以这里压日志只是补充说明；真正止住风暴靠
     /// <see cref="ShouldTryReopen"/> 让调用点**根本不发** `OpenEx`。
     /// </summary>
@@ -54,7 +54,7 @@ internal static partial class QbarIndex
         if (Interlocked.Exchange(ref _reopenNoticed, 1) == 0)
         {
             CoreLog.Warn($"索引仍是未打开状态，补开失败（{reason}，rc={rc}，连续 {streak} 次）："
-                         + TantivyApi.LastError);
+                         + IndexNative.LastError);
         }
 
         if (streak >= OpenFailStreakForBlock)
@@ -64,7 +64,7 @@ internal static partial class QbarIndex
             {
                 CoreLog.Warn($"连续 {streak} 次补不开索引，{OpenBlockMs / 1000} 秒内不再尝试"
                              + "（盘上索引保持原样、查询照旧，只是这一轮的新文档写不进去）。"
-                             + "最后一条错误：" + TantivyApi.LastError);
+                             + "最后一条错误：" + IndexNative.LastError);
             }
         }
     }
@@ -109,7 +109,7 @@ internal static partial class QbarIndex
     ///
     /// 上面那段"熔断期内一次 `OpenEx` 都不发"只在 `_commitFailStreak >= 3` 时成立，
     /// 而**永久拒写下只会发生 1 次 commit 失败**：writer 判死之后，后续批次在
-    /// <see cref="TantivyApi.AddDocsBinary"/> 就失败，`Commit` 再也不被调用，
+    /// <see cref="IndexNative.AddDocsBinary"/> 就失败，`Commit` 再也不被调用，
     /// 熔断永远不合上。于是这里每批都发一次 `OpenEx`（它自己每次都会 `CoreLog.Warn`）：
     /// 实测 2.6 秒 1,377 次、日志 67% 是这条、CPU 单核均值 135.6%。
     ///
@@ -127,8 +127,8 @@ internal static partial class QbarIndex
     /// </summary>
     private static bool EnsureOpenLocked(string reason)
     {
-        if (TantivyApi.CurrentDir.Length > 0) return true;
-        if (!TantivyApi.IsAvailable) return false;
+        if (IndexNative.CurrentDir.Length > 0) return true;
+        if (!IndexNative.IsAvailable) return false;
 
         long now = Environment.TickCount64;
 
@@ -154,7 +154,7 @@ internal static partial class QbarIndex
          * 全进黑洞，而状态页看着一切正常。补开只认"此刻真的还在"的目录。 */
         if (dir.Length == 0 || !Directory.Exists(dir)) return false;
 
-        int rc = TantivyApi.OpenEx(dir);
+        int rc = IndexNative.OpenEx(dir);
         if (rc != 0)
         {
             NoteOpenFailure(rc, reason);
@@ -183,12 +183,12 @@ internal static partial class QbarIndex
     /// <returns>true = 索引现在打开着。</returns>
     internal static bool EnsureQueryable(string reason)
     {
-        if (!TantivyApi.IsAvailable) return false;
+        if (!IndexNative.IsAvailable) return false;
         if (Environment.GetEnvironmentVariable("CLP_NO_INDEX") == "1") return false;
         /* 自检进程里索引是夹具、由用例自己 PublishForTest，查询侧不许偷偷换回上一个目录：
          * 有断言就是"ResetForTest 之后不再是就绪态"，被这里一补开就染红了。 */
         if (IsSelfTestProcess()) return false;
-        if (TantivyApi.CurrentDir.Length > 0) return true;
+        if (IndexNative.CurrentDir.Length > 0) return true;
         /* worker 在跑（或正在启动）时**不许抢着开**：它自己会 `OpenEx`，而 `OpenEx`
          * 不会先关掉已经打开的索引 —— 两边同时开同一个目录，轻则撞上 writer 锁
          * （rc=-6，日志里留一条假的"打开失败"），重则写出两份 writer 抢同一份 meta。 */
@@ -196,7 +196,7 @@ internal static partial class QbarIndex
 
         lock (WriteGate)
         {
-            if (TantivyApi.CurrentDir.Length > 0) return true;
+            if (IndexNative.CurrentDir.Length > 0) return true;
 
             /* ★ QA ①（2026-12-12）：查询侧**只做 1 秒节流**，不跟写侧共用 `_openBlockedUntil`。
              *
@@ -216,7 +216,7 @@ internal static partial class QbarIndex
              * 不存在的目录去补开（那是在原地造一份空索引）。 */
             if (dir.Length == 0 || !Directory.Exists(dir)) return false;
 
-            int rc = TantivyApi.OpenEx(dir);
+            int rc = IndexNative.OpenEx(dir);
             if (rc != 0)
             {
                 Interlocked.Exchange(ref _queryOpenRetryAt, Environment.TickCount64 + 1_000);
@@ -338,11 +338,11 @@ internal static partial class QbarIndex
             EnsureOpenLocked("扫描批次写入前");
 
             /* 建索引的热路径：走二进制入口（JSON 那条留给夹具与调试，见 D68）。 */
-            int n = TantivyApi.AddDocsBinary(batch);
+            int n = IndexNative.AddDocsBinary(batch);
             if (n < 0)
             {
                 // 写不进去就整批丢掉并记问题：静默丢会让"索引少了一部分"永远查不出来。
-                _problem = "写入索引失败：" + TantivyApi.LastError;
+                _problem = "写入索引失败：" + IndexNative.LastError;
                 NoteWriteFault(_problem);
 
                 /* 节流：writer 死了以后**每一批都会失败**。以前这里是裸 Warn，
@@ -369,7 +369,7 @@ internal static partial class QbarIndex
                  * 自愈成功时**一条都不记丢**：这批文档已经在重放里落盘了，
                  * 而 `_writeFailStreak` 已在重开那条路里清零。
                  * `_writeFault` 保留（那是"本轮第一次失败的原话"，诊断要它）。 */
-                if (ShouldHealOnAddFailure(streak, TantivyApi.LastError))
+                if (ShouldHealOnAddFailure(streak, IndexNative.LastError))
                 {
                     HealResult heal = ReopenAndReplayLocked(batch, jsonLegacy: false);
                     if (heal == HealResult.Replayed)
@@ -402,7 +402,7 @@ internal static partial class QbarIndex
                  * 这一批从没进过 writer，所以是全账里唯一"不用实测"就能确定的损失。 */
                 CountDroppedLocked(batch.Count);
 
-                if (WriterDeadOnFailure(streak, TantivyApi.CurrentDir.Length == 0))
+                if (WriterDeadOnFailure(streak, IndexNative.CurrentDir.Length == 0))
                 {
                     Interlocked.Exchange(ref _ready, 0);
                     Interlocked.Exchange(ref _writerDead, 1);
@@ -510,7 +510,7 @@ internal static partial class QbarIndex
          * （见 `QbarIndex._writerDead` 与本文件 `WriteFailureStreakForDead` 的注释：
          * "变空不是可靠信号"，真正的判死靠连续失败批数）。所以这里只能当**便宜的早退**用，
          * 绝不许把它写成"非空 = writer 活得好好"的活性判据。 */
-        if (TantivyApi.CurrentDir.Length == 0) return;
+        if (IndexNative.CurrentDir.Length == 0) return;
         int pending = Volatile.Read(ref _pendingSinceCommit);
         if (pending <= 0) return;
         long delay = CommitTimerDelay(pending, SinceCommit.ElapsedMilliseconds, afterFailure);
@@ -597,10 +597,10 @@ internal static partial class QbarIndex
 
         int pending = Interlocked.Exchange(ref _pendingSinceCommit, 0);
         var watch = Stopwatch.StartNew();
-        bool ok = TantivyApi.Commit();
+        bool ok = IndexNative.Commit();
         watch.Stop();
         Volatile.Write(ref _lastCommitMs, (int)watch.ElapsedMilliseconds);
-        /* commit（含段合并）本质上是"写索引"的一部分：只算 add_document 会漏掉
+        /* commit（含段合并）本质上是"写索引"的一部分：只算 添加文档 会漏掉
          * 建索引时最贵的那一段，分段数字就会自相矛盾（各段之和远小于墙钟）。 */
         if (Volatile.Read(ref _building) == 1) AddMs(ref _flushMs, watch.ElapsedMilliseconds);
         if (ok)
@@ -634,7 +634,7 @@ internal static partial class QbarIndex
             return true;
         }
 
-        _problem = "提交索引失败：" + TantivyApi.LastError;
+        _problem = "提交索引失败：" + IndexNative.LastError;
         NoteWriteFault(_problem);
         CoreLog.WarnOnce("索引提交失败", _problem);
         NoteCommitFailure();
@@ -668,7 +668,7 @@ internal static partial class QbarIndex
         if (now - Interlocked.Read(ref _commitWarnAt) >= 30000)
         {
             Interlocked.Exchange(ref _commitWarnAt, now);
-            CoreLog.Warn("提交索引失败，重开索引后重放这一批：" + TantivyApi.LastError);
+            CoreLog.Warn("提交索引失败，重开索引后重放这一批：" + IndexNative.LastError);
         }
 
         if (Interlocked.Increment(ref _commitFailStreak) >= 3)
@@ -677,7 +677,7 @@ internal static partial class QbarIndex
             if (Interlocked.CompareExchange(ref _commitBlockedNoticed, 1, 0) == 0)
             {
                 CoreLog.Warn("索引写入连续失败 3 次：暂停写入 5 分钟（查询不受影响），"
-                             + "先排查索引目录是不是被杀软/同步盘占着。最后一条错误：" + TantivyApi.LastError);
+                             + "先排查索引目录是不是被杀软/同步盘占着。最后一条错误：" + IndexNative.LastError);
             }
         }
     }

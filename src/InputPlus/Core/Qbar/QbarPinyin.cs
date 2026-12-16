@@ -1,6 +1,5 @@
 using System;
 using System.Text;
-using TinyPinyin;
 
 namespace InputPlus.Core.Qbar;
 
@@ -8,21 +7,18 @@ namespace InputPlus.Core.Qbar;
 /// 文件名 → 拼音。全仓**只有这一份**转换实现：建索引时填 <c>pinyin</c>/<c>pinyin_initials</c>、
 /// 查询时判断「这个候选是不是真的拼音命中」，都从这里走。
 ///
-/// 为什么必须共用：两边各写一次的话，`PinyinHelper.GetPinyin(name, "")` 与
-/// `GetPinyin(name, " ")` 只是分隔符不同，结果就会对不上 —— 索引里存的是
+/// 为什么必须共用：两边各写一次的话，拼音分隔规则稍有不同结果就会对不上 —— 索引里存的是
 /// <c>nianduzongjie</c>、查询时算出来的是 <c>nian du zong jie</c>，于是"明明有拼音却搜不到"。
 /// </summary>
 internal static class QbarPinyin
 {
-    /// <summary>取全拼（无分隔、小写）。非中文原样保留，标点会被 TinyPinyin 丢掉。</summary>
+    /// <summary>取全拼（无分隔、小写）。非中文 ASCII 原样保留，标点会被丢掉。</summary>
     internal static string Full(string? name)
     {
         if (string.IsNullOrEmpty(name)) return "";
         try
         {
-            string value = PinyinHelper.GetPinyin(name, "");
-            if (string.IsNullOrEmpty(value)) return "";
-            return value.Replace(" ", "").Replace("\t", "").ToLowerInvariant();
+            return ChinesePinyin.ToFull(name);
         }
         catch (Exception ex)
         {
@@ -37,7 +33,7 @@ internal static class QbarPinyin
         if (string.IsNullOrEmpty(name)) return "";
         try
         {
-            string value = PinyinHelper.GetPinyinInitials(name);
+            string value = ChinesePinyin.ToInitials(name);
             return string.IsNullOrEmpty(value) ? "" : value.ToLowerInvariant();
         }
         catch (Exception ex)

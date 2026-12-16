@@ -75,7 +75,7 @@ internal static partial class QbarIndex
     ///
     /// 为什么 delete 与 add 必须同锁：它们分成两次 `lock` 的时候，watcher 线程与校准线程
     /// 可以正好插在中间 —— 结果是"删了又加、加完又被删"，索引里留下一条幽灵或者干脆少一条。
-    /// tantivy 是 append-only：同一路径 add 两次就是**两条文档**（搜索结果里出现两条一样的、
+    /// ipidx 是 append-only：同一路径 add 两次就是**两条文档**（搜索结果里出现两条一样的、
     /// `stats().files` 虚高、索引体积一路涨），所以"先删后加"不是优化，是正确性。
     ///
     /// 为什么必须去重：`ReadDirectoryChangesW` 对一次写操作会同时报 ADDED 与 MODIFIED；
@@ -115,14 +115,14 @@ internal static partial class QbarIndex
         lock (WriteGate) { ok = ApplyAndCommitLocked(docs, stale); }
         if (!ok)
         {
-            _problem = "增量写入失败：" + TantivyApi.LastError;
+            _problem = "增量写入失败：" + IndexNative.LastError;
             CoreLog.WarnOnce("索引增量写入失败", _problem);
             /* 提交失败、重开也失败时，writer 已经被 Close() 掉了（CurrentDir 变空）。
              * 这时 _ready 仍是 1：Describe()/--index-status 照旧报"N 个文件、建索引于 …"一切正常，
              * 而之后每一批写入都会失败、每次搜索都回"索引未打开" —— 用户看到的是
              * "搜索突然什么都搜不到，但状态页说索引好好的"。把 ready 清掉，让状态说实话，
              * 也让下一次启动走 OpenIndexWithRecovery 的自愈分支。 */
-            if (TantivyApi.CurrentDir.Length == 0)
+            if (IndexNative.CurrentDir.Length == 0)
                 Interlocked.Exchange(ref _ready, 0);
             return 0;
         }
@@ -154,7 +154,7 @@ internal static partial class QbarIndex
         lock (WriteGate) { ok = ApplyAndCommitLocked(new List<IndexDoc>(0), unique); }
         if (!ok)
         {
-            _problem = "删除索引条目失败：" + TantivyApi.LastError;
+            _problem = "删除索引条目失败：" + IndexNative.LastError;
             CoreLog.WarnOnce("索引删除失败", _problem);
             return 0;
         }
@@ -208,7 +208,7 @@ internal static partial class QbarIndex
 
         EnsureOpenLocked("按目录前缀删除前");
 
-        /* ★ tantivy 的 opstamp 语义：`delete_query` 只吃它**之前**的 add。
+        /* ★ ipidx 的 opstamp 语义：删除只吃它**之前**的 add。
          * 两个重试账里都是删除，把它们排在这里不会误伤谁；
          * 而排到本次写入之后就会被这一批新加的文档吃掉。 */
         DrainRetryDeletes();
@@ -288,7 +288,7 @@ internal static partial class QbarIndex
 
         if (!ok)
         {
-            _problem = "重扫写入失败：" + TantivyApi.LastError;
+            _problem = "重扫写入失败：" + IndexNative.LastError;
             CoreLog.WarnOnce("索引重扫写入失败", _problem);
             return;
         }
@@ -325,7 +325,7 @@ internal static partial class QbarIndex
         EnsureOpenLocked("增量写入前");
 
         /* ★ 1.9.4：上一次删不掉的旧条目先补删。必须排在下面所有 add 之前 ——
-         * tantivy 的 `delete_term` 只吃它之前的 add，排到后面会把这一批刚加的一起删掉。 */
+         * ipidx 的删除只吃它之前的 add，排到后面会把这一批刚加的一起删掉。 */
         DrainRetryDeletes();
         /* ★ TD-10：前缀删除的重试账同理，而且更硬 —— 一条迟到的前缀删除会吃掉这期间
          * 新增到该目录下的**所有**文档（见 QueueRetryPrefix）。位置一样：所有 add 之前。 */
@@ -371,18 +371,16 @@ internal static partial class QbarIndex
 
         /* ── 攒着，不再每批提交 ────────────────────────────────────────
          *
-         * 上游的 `commit` 不是"刷一下缓冲区"：它是
-         * `prepare_commit` → 关掉文档 channel → **join 全部索引 worker**
-         * → 再逐个 `add_indexing_worker()` 重开（index_writer.rs:620-651），
-         * 然后才落 meta。watcher 每 1500 ms 出一批，改造前每批一次 commit
-         * = 每 1.5 秒把整组 worker 拆了重建一遍，反过来又保证不了"批内原子"。
+         * 上游的 `commit` 不是"刷一下缓冲区"：它要把改动落盘并刷新查询侧
+         * 的段列表。watcher 每 1500 ms 出一批，改造前每批一次 commit
+         * = 每 1.5 秒做一次完整落盘 + 重载，反过来又保证不了"批内原子"。
          *
-         * 现在 delete_term / add_document 只入队，提交节流统一交给
+         * 现在删除 / 添加文档只入队，提交节流统一交给
          * `ShouldCommit`（CommitBatchDocs / CommitIntervalMs / MinDocsForTimedCommit
          * 三个常量，和扫描路径共用同一套）。
          *
-         * 放宽到"攒够再提"仍然是对的，因为 tantivy 的删除是 opstamp 语义：
-         * `delete_term` 只影响它**之前**的 add（index_writer.rs:686-700）。
+         * 放宽到"攒够再提"仍然是对的，因为 ipidx 的删除是 opstamp 语义：
+         * 删除只影响它**之前**的 add。
          * 同一路径在一个窗口里 upsert 两次 → d1,a1,d2,a2，d2 会吃掉同批里的 a1，
          * 最后只剩 a2；结果和"每批一提交"完全一致。 */
         int pending = Interlocked.Add(ref _pendingSinceCommit, Math.Max(added, 0) + stale.Count);
@@ -407,5 +405,5 @@ internal static partial class QbarIndex
 
     /// <summary>一批文档写进去：默认二进制，夹具构建要 JSON 时传 true。</summary>
     private static int AddBatch(List<IndexDoc> docs, bool jsonLegacy)
-        => jsonLegacy ? TantivyApi.AddDocs(docs) : TantivyApi.AddDocsBinary(docs);
+        => jsonLegacy ? IndexNative.AddDocs(docs) : IndexNative.AddDocsBinary(docs);
 }

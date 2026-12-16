@@ -26,7 +26,7 @@ public static class QbarTextMatch
             bool chinese = c >= 0x3400 && c <= 0x9FFF;
             if (chinese)
             {
-                sb.Append(TinyPinyin.PinyinHelper.GetPinyinInitials(c.ToString()));
+                sb.Append(ChinesePinyin.ToInitials(c.ToString()));
                 inWord = false;
             }
             else if (char.IsLetterOrDigit(c))

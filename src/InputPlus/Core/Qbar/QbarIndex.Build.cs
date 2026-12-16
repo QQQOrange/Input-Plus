@@ -123,7 +123,7 @@ internal static partial class QbarIndex
         {
             /* ★ 启动后先让 15 秒 —— **只在开机自启那一轮让**。
              *
-             * 索引起来就要吃 2~6 个核 + 10MB/s 磁盘（校准 + tantivy 段合并），
+             * 索引起来就要吃 2~6 个核 + 10MB/s 磁盘（校准 + ipidx 段合并），
              * 而钩子、托盘、首屏、Qbar 都在启动那几秒初始化 —— 撞在一起用户的第一印象
              * 就是"这软件一开就卡"（2026-12-02 现场）。晚 15 秒开始，搜索晚 15 秒可用，
              * 但这 15 秒里前台是干净的。
@@ -164,7 +164,7 @@ internal static partial class QbarIndex
              *
              * 【明确不做"续扫"】Done=false 说明上次没扫完，一律清空重建。
              * 曾经试过用 state.Completed 记"哪些根已经整棵入库"、启动时只补没扫完的根，
-             * 但那条路（idempotent:true，每批先 delete_term 再 add）在"上次留下几十个段"
+             * 但那条路（idempotent:true，每批先 删除 再 add）在"上次留下几十个段"
              * 的情况下会把工作集打到 4.7 GB 以上（隔离环境 100% 复现，第 40 秒炸开），
              * 根因在段合并那一层、还没定位。在那之前用"删掉重建"换确定性：
              * 全量重建扫完整盘只要 40 秒、峰值 537 MB，比一次不可预测的内存爆炸便宜。 */
@@ -192,7 +192,7 @@ internal static partial class QbarIndex
              * 下一个进程打开时直接 `FileDoesNotExist("*.term")`。748k 条那轮踩过。 */
             if (!reusable)
             {
-                TantivyApi.Close();
+                IndexNative.Close();
                 /* ★ 2026-12-11：清不干净就**不要**在残骸上重建。
                  * 真机实测：段文件删不掉时重建能"成功"收尾，条数只有 4,802 / 171,352，
                  * 还写 Done=true。那比直接失败更坏 —— 用户看到"索引已就绪"，
@@ -459,7 +459,7 @@ internal static partial class QbarIndex
              * 只是最后一批没落盘时**不动 ready** —— 旧索引仍然可搜，把 ready 打掉
              * 会把"缺了几千条"升级成"什么都搜不到"。状态行说实话，下次启动重扫。 */
             if (RoundIncomplete(flushed, Volatile.Read(ref _writeFailStreak),
-                                TantivyApi.CurrentDir.Length == 0,
+                                IndexNative.CurrentDir.Length == 0,
                                 Volatile.Read(ref _writerDead) == 1,
                                 Interlocked.Read(ref _droppedDocs)))
             {
@@ -568,25 +568,25 @@ internal static partial class QbarIndex
     /// -6 是"创建写入器失败"，更可能是**另一个进程正占着索引**或权限不足 ——
     /// 这两种情况下清空目录等于删掉用户那份还能用的索引。
     ///
-    /// 返回 0 = 打开成功；其它 = 失败（<see cref="TantivyApi.LastError"/> 有原因）。
+    /// 返回 0 = 打开成功；其它 = 失败（<see cref="IndexNative.LastError"/> 有原因）。
     /// <paramref name="healed"/> 为真表示这次是"清空重建"救回来的 —— 调用方必须
     /// 当成"没有可沿用的索引"，走全量重建。
     /// </summary>
     internal static int OpenIndexWithRecovery(string dir, out bool healed)
     {
         healed = false;
-        int rc = TantivyApi.OpenEx(dir);
+        int rc = IndexNative.OpenEx(dir);
         if (rc == 0) { RememberOpen(dir); return 0; }
         if (rc != -4 && rc != -7) return rc;
 
-        string reason = TantivyApi.LastError;
+        string reason = IndexNative.LastError;
         CoreLog.Warn("索引损坏，已清空重建：" + reason);
 
         /* 留痕：--index-status 的「问题」一行要能看出"这次启动重建过"，
          * 否则用户只会看到"索引已就绪"，而索引其实是空的（正在重建）。 */
         _recoveryNote = "本次启动因索引损坏重建过（清空原因：" + reason + "）";
 
-        TantivyApi.Close();
+        IndexNative.Close();
         TryClearIndex(dir);
         if (string.Equals(dir, IndexDir, StringComparison.OrdinalIgnoreCase))
         {
@@ -594,7 +594,7 @@ internal static partial class QbarIndex
             catch (Exception ex) { CoreLog.Swallow(ex, "删除损坏索引的状态文件"); }
         }
 
-        rc = TantivyApi.OpenEx(dir);
+        rc = IndexNative.OpenEx(dir);
         healed = rc == 0;
         if (healed) RememberOpen(dir);
         return rc;
@@ -604,30 +604,30 @@ internal static partial class QbarIndex
     /// 把 ipidx 的返回码翻成**用户能照着动作**的一句话，原生原话附在末尾。
     ///
     /// 为什么单独翻 -6：现场（2026-12-12）用户只看到「索引打开失败」，而原生原话是
-    /// `创建写入器失败：Failed to acquire Lockfile … Os { code: 5, PermissionDenied }` ——
+    /// `索引目录正被另一个实例占用` / `打开索引锁文件失败：拒绝访问` ——
     /// 对着这句话他既不知道是谁占着，也不知道下一步该做什么。这里给出唯一能动手的
     /// 那两件事（关掉多余进程 / 再点一次重建），原生原话留在末尾给排查用（它包含
     /// "到底是谁的锁"这一层信息，翻译掉就没了）。
     ///
-    /// 其它返回码原样返回 <see cref="TantivyApi.LastError"/>：-4（坏索引）/ -7（缺段）
+    /// 其它返回码原样返回 <see cref="IndexNative.LastError"/>：-4（坏索引）/ -7（缺段）
     /// 自带清楚的原因，再包一层反而是噪音。
     /// </summary>
-    /// <param name="rc"><see cref="TantivyApi.OpenEx"/> 的返回码。</param>
+    /// <param name="rc"><see cref="IndexNative.OpenEx"/> 的返回码。</param>
     private static string OpenFailText(int rc)
     {
         if (rc == -6)
         {
             return "索引写入器被占用（同一份索引同时只能有一个写入器）：多半是另一个 Input Plus 进程"
                    + "正开着它，或上一轮索引线程还没退干净。关掉多余的那个进程，再点一次「重建索引」。"
-                   + "原生原话：" + TantivyApi.LastError;
+                   + "原生原话：" + IndexNative.LastError;
         }
-        return TantivyApi.LastError;
+        return IndexNative.LastError;
     }
 
     /// <summary>当前索引里有多少条文档（读不到就当 0）。</summary>
     private static long CurrentDocCount()
     {
-        IndexStats stats = TantivyApi.Stats();
+        IndexStats stats = IndexNative.Stats();
         return stats.Ok ? stats.Docs : 0;
     }
 
@@ -774,7 +774,7 @@ internal static partial class QbarIndex
                     /* 自己的数据目录里的**文件**也必须跳过。
                      *
                      * 目录那一支早就有这道闸（见上面 isDir 分支），文件这一支一直漏着 ——
-                     * 于是 `InputPlus Data\file-index-tantivy\*.idx / *.term / *.store`
+                     * 于是 `InputPlus Data\file-index-ipidx\*.idx / *.term / *.store`
                      * 这些段文件被写进了索引本身。而它们每 commit 一次都会改 mtime，
                      * 下一次校准的 mtime diff 就认为"D 盘变了" → 重扫 → 重写索引 →
                      * 段文件又变 …… **自激回路**：实测稳定吃满 4 个核、段数在 54~198

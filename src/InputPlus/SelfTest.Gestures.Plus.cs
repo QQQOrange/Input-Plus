@@ -492,6 +492,33 @@ public static partial class SelfTest
         var noIo = Core.Scripting.LuaRunner.Run("return io.open('x')", "自检", null, null);
         Check("Lua：沙盒里碰不到 io.open", !noIo.Ok, noIo.Error);
 
+        // 解释器自检：常用库（模式匹配 / gsub 函数替换 / gmatch / table / pcall）都得跑对
+        var lib = Core.Scripting.LuaRunner.Run(
+            "local out = string.gsub('hello world', '(%a)([%w]*)(%s?)', function(a, b, sp) return string.upper(a) .. b .. sp end)\n" +
+            "ip.log(out)\n" +
+            "local n = 0\n" +
+            "for w in string.gmatch('a1 b2 c3', '%a%d') do n = n + 1 end\n" +
+            "ip.log('n=' .. n)\n" +
+            "local t = {3, 1, 2}\n" +
+            "table.sort(t)\n" +
+            "ip.log(table.concat(t, ','))\n" +
+            "ip.log(string.format('%s:%d:%.2f', 'x', 7, 1.5))\n" +
+            "local ok, err = pcall(function() error('boom') end)\n" +
+            "ip.log(tostring(ok) .. '/' .. tostring(err))",
+            "自检", null, null);
+        Check("Lua 库：gsub / gmatch / table / pcall 能跑通", lib.Ok, lib.Error);
+        Check("Lua 库：gsub 函数替换结果正确", lib.Output.Contains("Hello World"), lib.Output);
+        Check("Lua 库：gmatch 计数正确", lib.Output.Contains("n=3"), lib.Output);
+        Check("Lua 库：table.sort/concat 正确", lib.Output.Contains("1,2,3"), lib.Output);
+        Check("Lua 库：string.format 正确", lib.Output.Contains("x:7:1.50"), lib.Output);
+        Check("Lua 库：pcall 捕获 error", lib.Output.Contains("false/boom"), lib.Output);
+
+        // 内置示例必须能编译（不执行：它会改剪贴板）
+        string? sampleSyntax = null;
+        try { Core.Scripting.LuaParser.ParseChunk(Core.Scripting.LuaRunner.SampleCode); }
+        catch (Exception ex) { sampleSyntax = ex.Message; }
+        Check("Lua：内置示例能编译", sampleSyntax == null, sampleSyntax ?? "");
+
         // 语法错、运行时错都只算失败，不往外抛
         var syntax = Core.Scripting.LuaRunner.Run("function(", "自检", null, null);
         Check("Lua：语法错算失败而不抛异常", !syntax.Ok, syntax.Error);
@@ -574,8 +601,8 @@ public static partial class SelfTest
             string? syntax = null;
             try
             {
-                var script = new MoonSharp.Interpreter.Script();
-                script.LoadString(tpl.Code);
+                // 只编译不执行：语法树能建出来就算过。
+                Core.Scripting.LuaParser.ParseChunk(tpl.Code);
             }
             catch (Exception ex) { syntax = ex.Message; }
             Check($"模板「{tpl.Id}」的 Lua 代码能编译", syntax == null, syntax ?? "");

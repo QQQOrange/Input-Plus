@@ -88,7 +88,7 @@ internal static class QbarRoots
      *
      * 这是一个自激回路，也是"主进程常驻 1.8 个核、越用越卡"的真正发动机：
      *   · 索引根里有盘根（C:\ / D:\），而本程序的数据目录（日志、settings、
-     *     `file-index-tantivy` 段文件）正好在里面；
+     *     `file-index-ipidx` 段文件）正好在里面；
      *   · watcher 监听的是 FILE_NOTIFY_CHANGE_SIZE | LAST_WRITE；
      *   · 于是：写索引 → watcher 看到自己的段文件变了 → 入队 upsert → commit
      *     → 又写新段 → 又触发 watcher ⇒ 每 2 秒一轮，永远停不下来。

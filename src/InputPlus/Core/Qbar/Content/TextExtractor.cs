@@ -21,8 +21,8 @@ namespace InputPlus.Core.Qbar.Content;
 ///     <c>&lt;Text&gt;</c> 里。**母版（<c>visio/masters/*.xml</c>）不抽** —— 那里的字是
 ///     模板文字（"流程开始"这类形状里的占位提示），不是这一个文件的内容；
 ///   · rtf：纯托管手写解析（7-bit 安全编码，正文靠控制字和 <c>\'hh</c> 转义）；
-///   · pdf：PdfPig（纯托管、MIT、无原生依赖）。加密/损坏/扫描件会失败，失败计数会
-///     显示在设置页，不假装成功；
+///   · pdf：自带解析器（纯托管、无外部依赖，见 <see cref="PdfTextExtractor"/>）。
+///     加密/损坏/扫描件会失败，失败计数会显示在设置页，不假装成功；
 ///   · 纯文本家族：按 BOM → UTF-8 严格 → GB18030 的顺序解码（中文 txt 大量是 GBK）。
 ///
 /// 三条硬约束：
@@ -632,20 +632,7 @@ internal static class TextExtractor
 
     // ─────────────────────────── PDF ───────────────────────────
 
-    private static string FromPdf(string path, int maxPages)
-    {
-        if (maxPages <= 0) maxPages = 50;
-        using var doc = UglyToad.PdfPig.PdfDocument.Open(path);
-        var sb = new StringBuilder(4096);
-        int page = 0;
-        foreach (var p in doc.GetPages())
-        {
-            if (++page > maxPages) break;
-            sb.Append(p.Text).Append(' ');
-            if (sb.Length > MaxChars * 2) break;
-        }
-        return sb.ToString();
-    }
+    private static string FromPdf(string path, int maxPages) => PdfTextExtractor.Extract(path, maxPages);
 
     // ─────────────────────────── 清洗 ───────────────────────────
 

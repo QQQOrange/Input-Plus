@@ -88,7 +88,7 @@ internal static partial class QbarIndex
             System.Collections.Concurrent.ConcurrentDictionary<string, DirStamp>? sink = _stampSink;
             if (sink == null) return;
 
-            string dir = string.IsNullOrEmpty(TantivyApi.CurrentDir) ? IndexDir : TantivyApi.CurrentDir;
+            string dir = string.IsNullOrEmpty(IndexNative.CurrentDir) ? IndexDir : IndexNative.CurrentDir;
             Directory.CreateDirectory(dir);
 
             /* 截断规则：层数浅优先（浅层的目录更容易被用户直接看到），同层按 mtime 新到旧。 */
@@ -124,7 +124,7 @@ internal static partial class QbarIndex
     {
         try
         {
-            string dir = string.IsNullOrEmpty(TantivyApi.CurrentDir) ? IndexDir : TantivyApi.CurrentDir;
+            string dir = string.IsNullOrEmpty(IndexNative.CurrentDir) ? IndexDir : IndexNative.CurrentDir;
             string path = StampsPathFor(dir);
             if (!File.Exists(path)) return null;
             var file = JsonSerializer.Deserialize<DirStampFile>(File.ReadAllText(path), StampJson);
@@ -201,7 +201,7 @@ internal static partial class QbarIndex
              * 但**不拿它做逐目录比对** —— 那意味着对 5 万个没变的目录各做一次
              * `GetFileSystemEntries`，实测每次启动多花 7 秒，只为了兜住一个
              * NTFS 上不会发生的场景（改内容不改父目录 mtime 是"文件内容"的问题，
-             * 那种情况本来也不影响"能不能搜到"，见 TANTIVY-MIGRATION 的已知限制）。 */
+             * 那种情况本来也不影响"能不能搜到"）。 */
             var missingDirs = new System.Collections.Concurrent.ConcurrentBag<string>();
             var changedDirs = new System.Collections.Concurrent.ConcurrentBag<string>();
             ParallelOptions opts = new()
@@ -223,7 +223,7 @@ internal static partial class QbarIndex
                      *
                      * 这是那条自激回路的最后一环：`InputPlus Data` 下面是
                      * app.log（每秒都在追加）、keys、settings.json、
-                     * 以及 `file-index-tantivy\*`（每次 commit 都重写段 +
+                     * 以及 `file-index-ipidx\*`（每次 commit 都重写段 +
                      * 连 dirstamps.json 自己也写在这里）。它们每变一次，
                      * 父目录 mtime 就变一次 —— 于是每次启动的 diff 都判定
                      * "这个目录变了" → 重扫 → 写索引 → mtime 又变 → 下次再扫。
@@ -370,7 +370,7 @@ internal static partial class QbarIndex
         DirStampFile file = ReadDirStamps() ?? new DirStampFile();
         if (file.Roots.Length == 0) file.Roots = _roots;
         file.Dirs[dir] = new DirStamp { Mtime = 1, Children = 1 };
-        string baseDir = string.IsNullOrEmpty(TantivyApi.CurrentDir) ? IndexDir : TantivyApi.CurrentDir;
+        string baseDir = string.IsNullOrEmpty(IndexNative.CurrentDir) ? IndexDir : IndexNative.CurrentDir;
         Directory.CreateDirectory(baseDir);
         File.WriteAllText(StampsPathFor(baseDir), JsonSerializer.Serialize(file, StampJson));
     }

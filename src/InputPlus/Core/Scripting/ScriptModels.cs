@@ -22,7 +22,7 @@ public sealed class LuaScript
     /// <summary>备注：写清楚这个脚本干什么，列表里显示成第二行。</summary>
     public string Comment { get; set; } = "";
 
-    /// <summary>Lua 源码（Lua 5.2，MoonSharp）。</summary>
+    /// <summary>Lua 源码（本软件内置的 Lua 子集解释器）。</summary>
     public string Code { get; set; } = "";
 
     public bool Enabled { get; set; } = true;

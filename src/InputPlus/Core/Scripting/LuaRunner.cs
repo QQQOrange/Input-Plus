@@ -5,7 +5,6 @@ using InputPlus.Core.Actions;
 using InputPlus.Core.Input;
 using InputPlus.Core.Text;
 using InputPlus.Core.Windows;
-using MoonSharp.Interpreter;
 
 namespace InputPlus.Core.Scripting;
 
@@ -38,9 +37,9 @@ public sealed class LuaRunResult
 /// 和自检走的是同一条执行路径，行为必须一致；沙盒、超时、输出上限这些规矩也只该
 /// 有一份实现。
 ///
-/// 沙盒策略：<see cref="CoreModules.Preset_HardSandbox"/>（没有 io / os / dofile /
-/// loadfile / require / load），额外补 <see cref="CoreModules.ErrorHandling"/> 让脚本
-/// 里能用 pcall。脚本能碰到外面的唯一通道就是 <c>ip</c> 表。
+/// 沙盒策略：只有脚本子集自带的基础函数、string / table / math 三个库，
+/// 没有 io / os / dofile / loadfile / require / load，pcall / error / assert 可用。
+/// 脚本能碰到外面的唯一通道就是 <c>ip</c> 表。
 ///
 /// 线程模型：脚本跑在独立的后台线程上（STA —— ip.text.get/set 要碰 WPF 剪贴板），
 /// 调用方在自己的线程上最多等 <see cref="TimeoutMs"/> 毫秒。**不能**把脚本挪到
@@ -54,9 +53,9 @@ public static class LuaRunner
     /// <summary>
     /// F03：进程级单脚本槽（0 = 空闲，1 = 有脚本在跑）。
     ///
-    /// 为什么要有槽：超时的死循环线程**打断不了**（MoonSharp 的调试器钩子会给每条指令加一次
-    /// 虚调用，且 pcall 会不会把中断异常吞掉没有实测证据，见设计 §8.1），它会在后台一直转到
-    /// 进程退出。用户每点一次「运行测试」就多一条 100% CPU 的线程，直到机器卡死。
+    /// 为什么要有槽：超时的死循环线程**打断不了**（单线程解释器正在执行循环体，
+    /// 没有安全点可以接管，见设计 §8.1），它会在后台一直转到进程退出。用户每点一次
+    /// 「运行测试」就多一条 100% CPU 的线程，直到机器卡死。
     /// 所以：槽只由**线程退出时**（<see cref="Execute"/> 的 finally）释放，超时**不**释放。
     /// </summary>
     private static int _running;
@@ -283,33 +282,37 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
         Interlocked.Exchange(ref _rejected, 0);
     }
 
-    /// <summary>脚本线程的主体：搭沙盒 → 挂 ip 表 → 执行 → 把结果写回 state。</summary>
+    /// <summary>脚本线程的主体：编译 → 建运行时 → 挂 ip 表 → 执行 → 把结果写回 state。</summary>
     private static void Execute(RunState state, string code)
     {
         try
         {
             try
             {
-                /* 硬沙盒 + ErrorHandling：没有 io / os / dofile / loadfile / require / load，
-                 * 但 pcall / xpcall 可用（用户写"容错调用"时这是常识工具）。 */
-                var script = new Script(CoreModules.Preset_HardSandbox | CoreModules.ErrorHandling);
+                /* 先编译再执行：语法错在编译期就报，不会跑半截留下副作用。 */
+                LuaBlock chunk = LuaParser.ParseChunk(code);
+
+                var vm = new LuaVm();
 
                 /* print 也进「运行结果」：用户最熟悉 print，不能让它石沉大海。 */
-                script.Options.DebugPrint = text => state.Append(text);
+                LuaStdLib.Install(vm, text => state.Append(text));
 
-                script.Globals.Set("ip", DynValue.NewTable(BuildApi(script, state)));
+                vm.SetGlobal("ip", LuaValue.FromTable(BuildApi(state)));
 
-                string chunkName = string.IsNullOrWhiteSpace(state.ScriptName) ? "lua" : state.ScriptName;
-                script.DoString(code, null, chunkName);
+                vm.ExecuteChunk(chunk);
                 state.Complete(true, "");
             }
-            catch (SyntaxErrorException ex)
+            catch (LuaSyntaxException ex)
             {
-                state.Complete(false, Loc.T("语法错误：") + Explain(ex));
+                state.Complete(false, Loc.T("语法错误：") + ex.Message);
             }
-            catch (ScriptRuntimeException ex)
+            catch (LuaPatternException ex)
             {
-                state.Complete(false, Loc.T("脚本出错：") + Explain(ex));
+                state.Complete(false, Loc.T("脚本出错：") + ex.Message);
+            }
+            catch (LuaRuntimeException ex)
+            {
+                state.Complete(false, Loc.T("脚本出错：") + ex.Message);
             }
             catch (Exception ex)
             {
@@ -324,33 +327,26 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
         }
     }
 
-    /// <summary>取报错文字：MoonSharp 的 DecoratedMessage 带「哪一行」，比 Message 有用。</summary>
-    private static string Explain(InterpreterException ex)
-    {
-        string message = string.IsNullOrWhiteSpace(ex.DecoratedMessage) ? ex.Message : ex.DecoratedMessage;
-        return string.IsNullOrWhiteSpace(message) ? Loc.T("未知错误") : message;
-    }
-
     /// <summary>
     /// 把 <c>ip</c> 表搭出来。
     ///
     /// 每个 API 都套了 try/catch：单个 API 出错只往「运行结果」里记一行（[ip.xxx] 原因），
     /// 返回 nil / false，脚本继续往下跑 —— 用户传错个参数不该让整段脚本当场结束。
     /// </summary>
-    private static Table BuildApi(Script script, RunState state)
+    private static LuaTable BuildApi(RunState state)
     {
-        var ip = new Table(script);
-        var text = new Table(script);
-        var win = new Table(script);
+        var ip = new LuaTable();
+        var text = new LuaTable();
+        var win = new LuaTable();
 
-        DynValue nil = DynValue.NewNil();
-        DynValue no = DynValue.NewBoolean(false);
+        LuaValue[] nil = new[] { LuaValue.Nil };
+        LuaValue[] no = new[] { LuaValue.False };
 
-        void Add(Table target, string fullName, Func<CallbackArguments, DynValue> body, DynValue fallback)
+        void Add(LuaTable target, string fullName, Func<LuaValue[], LuaValue[]> body, LuaValue[] fallback)
         {
             int dot = fullName.LastIndexOf('.');
             string key = dot >= 0 ? fullName.Substring(dot + 1) : fullName;
-            target.Set(key, DynValue.NewCallback(delegate (ScriptExecutionContext context, CallbackArguments args)
+            var fn = new NativeLuaFunction(fullName, (vm, args) =>
             {
                 if (state.Cancelled) return fallback;       // 已经超时了：后面的调用一律空转
                 try
@@ -362,14 +358,15 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
                     state.Append("[" + fullName + "] " + ex.Message);
                     return fallback;
                 }
-            }, fullName));
+            });
+            target.SetString(key, LuaValue.FromFunction(fn));
         }
 
         // ---------------- 基本 ----------------
         Add(ip, "ip.log", args =>
         {
-            var parts = new List<string>(args.Count);
-            for (int i = 0; i < args.Count; i++) parts.Add(args[i].ToPrintString());
+            var parts = new List<string>(args.Length);
+            for (int i = 0; i < args.Length; i++) parts.Add(args[i].Display());
             state.Append(string.Join("\t", parts));
             return nil;
         }, nil);
@@ -386,7 +383,7 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
             string id = ArgString(args, 0);
             string actionArg = ArgString(args, 1);
             if (id.Length == 0 || state.Invoke == null) return no;
-            return DynValue.NewBoolean(state.Invoke(id, actionArg));
+            return One(LuaValue.FromBool(state.Invoke(id, actionArg)));
         }, no);
 
         Add(ip, "ip.run", args =>
@@ -423,14 +420,14 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
             return nil;
         }, nil);
 
-        Add(ip, "ip.now", _ => DynValue.NewString(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)), DynValue.NewString(""));
+        Add(ip, "ip.now", _ => One(LuaValue.FromString(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))), One(LuaValue.FromString("")));
 
-        Add(ip, "ip.time", _ => DynValue.NewNumber(DateTimeOffset.Now.ToUnixTimeSeconds()), DynValue.NewNumber(0));
+        Add(ip, "ip.time", _ => One(LuaValue.FromNumber(DateTimeOffset.Now.ToUnixTimeSeconds())), One(LuaValue.FromNumber(0)));
 
         // ---------------- 键盘 ----------------
-        Add(ip, "ip.key", args => DynValue.NewBoolean(SendCombo(ArgString(args, 0))), no);
-        Add(ip, "ip.keyDown", args => DynValue.NewBoolean(HoldCombo(ArgString(args, 0), down: true)), no);
-        Add(ip, "ip.keyUp", args => DynValue.NewBoolean(HoldCombo(ArgString(args, 0), down: false)), no);
+        Add(ip, "ip.key", args => One(LuaValue.FromBool(SendCombo(ArgString(args, 0)))), no);
+        Add(ip, "ip.keyDown", args => One(LuaValue.FromBool(HoldCombo(ArgString(args, 0), down: true))), no);
+        Add(ip, "ip.keyUp", args => One(LuaValue.FromBool(HoldCombo(ArgString(args, 0), down: false))), no);
 
         // ---------------- 鼠标 ----------------
         Add(ip, "ip.click", args =>
@@ -441,13 +438,13 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
                 case "":
                 case "left":
                     InputSender.Click(false);
-                    return DynValue.NewBoolean(true);
+                    return One(LuaValue.True);
                 case "right":
                     InputSender.Click(true);
-                    return DynValue.NewBoolean(true);
+                    return One(LuaValue.True);
                 case "middle":
                     InputSender.Tap(0x04 /* VK_MBUTTON：Tap 内部按虚拟码分派到鼠标按下/抬起 */);
-                    return DynValue.NewBoolean(true);
+                    return One(LuaValue.True);
                 default:
                     return no;
             }
@@ -466,13 +463,13 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
             int dy = (int)Math.Round(ArgNumber(args, 1));
             MouseService? mouse = state.Ctx?.Mouse;
             if (mouse == null) return no;
-            return DynValue.NewBoolean(mouse.Move(dx, dy));
+            return One(LuaValue.FromBool(mouse.Move(dx, dy)));
         }, no);
 
         // ---------------- 剪贴板 / 选区 ----------------
-        Add(text, "ip.text.get", _ => DynValue.NewString(ReadClipboardText()), DynValue.NewString(""));
+        Add(text, "ip.text.get", _ => One(LuaValue.FromString(ReadClipboardText())), One(LuaValue.FromString("")));
 
-        Add(text, "ip.text.set", args => DynValue.NewBoolean(ClipboardPaster.TrySetText(ArgString(args, 0))), no);
+        Add(text, "ip.text.set", args => One(LuaValue.FromBool(ClipboardPaster.TrySetText(ArgString(args, 0)))), no);
 
         Add(text, "ip.text.copy", _ =>
         {
@@ -483,17 +480,17 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
         Add(text, "ip.text.paste", _ =>
         {
             ClipboardService? clipboard = state.Ctx?.Clipboard;
-            if (clipboard != null) return DynValue.NewBoolean(clipboard.PasteSystem());
+            if (clipboard != null) return One(LuaValue.FromBool(clipboard.PasteSystem()));
             TextActions.Paste();     // 没有上下文时退到 Shift+Insert
-            return DynValue.NewBoolean(true);
+            return One(LuaValue.True);
         }, no);
 
         Add(text, "ip.text.slot", args =>
         {
             int slot = (int)Math.Round(ArgNumber(args, 0));
             string value = state.Ctx?.Clipboard.SlotText(slot) ?? "";
-            return DynValue.NewString(value);
-        }, DynValue.NewString(""));
+            return One(LuaValue.FromString(value));
+        }, One(LuaValue.FromString("")));
 
         // ---------------- 窗口（当前前台窗口） ----------------
         Add(win, "ip.win.close", _ => Bool(state.Ctx?.Windows.Close()), no);
@@ -501,17 +498,20 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
         Add(win, "ip.win.maximize", _ => Bool(state.Ctx?.Windows.ToggleMaximize()), no);
         Add(win, "ip.win.center", _ => Bool(state.Ctx?.Windows.Center()), no);
         Add(win, "ip.win.topmost", _ => Bool(state.Ctx?.Windows.ToggleTopmost()), no);
-        Add(win, "ip.win.title", _ => DynValue.NewString(WindowService.ForegroundInfo()?.Title ?? ""), DynValue.NewString(""));
+        Add(win, "ip.win.title", _ => One(LuaValue.FromString(WindowService.ForegroundInfo()?.Title ?? "")), One(LuaValue.FromString("")));
 
         // ---------------- 只读变量 ----------------
-        ip.Set("arg", DynValue.NewString(state.Arg));
-        ip.Set("script", DynValue.NewString(state.ScriptName));
-        ip.Set("dryrun", DynValue.NewBoolean(InputSender.DryRun));
-        ip.Set("text", DynValue.NewTable(text));
-        ip.Set("win", DynValue.NewTable(win));
+        ip.SetString("arg", LuaValue.FromString(state.Arg));
+        ip.SetString("script", LuaValue.FromString(state.ScriptName));
+        ip.SetString("dryrun", LuaValue.FromBool(InputSender.DryRun));
+        ip.SetString("text", LuaValue.FromTable(text));
+        ip.SetString("win", LuaValue.FromTable(win));
 
         return ip;
     }
+
+    /// <summary>单返回值打包：Lua 函数调用统一走数组。</summary>
+    private static LuaValue[] One(LuaValue value) => new[] { value };
 
     /// <summary>按一下组合键；支持 "ctrl+k, ctrl+c" 这种多段写法（和设置里的多段触发键同一套解析）。</summary>
     private static bool SendCombo(string combo)
@@ -600,27 +600,27 @@ ip.notify(""剪贴板已整理："" .. string.sub(cleaned, 1, 20))
     }
 
     /// <summary>bool? → Lua 的 true/false（上下文缺失一律 false，脚本里好判断）。</summary>
-    private static DynValue Bool(bool? value) => DynValue.NewBoolean(value == true);
+    private static LuaValue[] Bool(bool? value) => One(LuaValue.FromBool(value == true));
 
     /// <summary>取第 index 个参数；没传就是 nil（不会抛越界）。</summary>
-    private static DynValue Arg(CallbackArguments args, int index)
-        => index >= 0 && index < args.Count ? args[index] : DynValue.NewNil();
+    private static LuaValue Arg(LuaValue[] args, int index)
+        => index >= 0 && index < args.Length ? args[index] : LuaValue.Nil;
 
     /// <summary>参数转字符串：nil → 空串，其它按 Lua 的显示规则（true / 42 / 表地址）。</summary>
-    private static string ArgString(CallbackArguments args, int index)
+    private static string ArgString(LuaValue[] args, int index)
     {
-        DynValue value = Arg(args, index);
-        if (value.IsNil()) return "";
-        return value.Type == DataType.String ? value.String : value.ToPrintString();
+        LuaValue value = Arg(args, index);
+        if (value.IsNil) return "";
+        return value.Kind == LuaKind.String ? value.AsString : value.Display();
     }
 
     /// <summary>参数转数字：数字直接用，数字字符串也认，其它一律 0。</summary>
-    private static double ArgNumber(CallbackArguments args, int index)
+    private static double ArgNumber(LuaValue[] args, int index)
     {
-        DynValue value = Arg(args, index);
-        if (value.Type == DataType.Number) return value.Number;
-        if (value.Type == DataType.String
-            && double.TryParse(value.String, NumberStyles.Float, CultureInfo.InvariantCulture, out double number))
+        LuaValue value = Arg(args, index);
+        if (value.Kind == LuaKind.Number) return value.Number;
+        if (value.Kind == LuaKind.String
+            && double.TryParse(value.AsString, NumberStyles.Float, CultureInfo.InvariantCulture, out double number))
         {
             return number;
         }

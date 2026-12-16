@@ -454,7 +454,7 @@
                             <Border x:Name="CardBackend" Style="{StaticResource Card}" Padding="18,16">
                                 <StackPanel>
                                     <TextBlock Text="{loc:T '索引与后端'}" Style="{StaticResource Text.H3}" />
-                                    <TextBlock Text="{loc:T '索引与检索全部在本程序里完成：文件和文件夹的索引放在数据目录下的 file-index-tantivy 文件夹，随建随用，不安装、不启动任何外部程序，也不写注册表。'}"
+                                    <TextBlock Text="{loc:T '索引与检索全部在本程序里完成：文件和文件夹的索引放在数据目录下的 file-index-ipidx 文件夹，随建随用，不安装、不启动任何外部程序，也不写注册表。'}"
                                                Style="{StaticResource Text.Tertiary}" Margin="0,5,0,12" TextWrapping="Wrap" />
 
                                     <Border Background="{DynamicResource Brush.SurfaceAlt}"
@@ -478,7 +478,7 @@
                                     <!-- 只读状态行：后端固定为进程内索引（单一后端）。以前这里是个「优先用外部索引 / 否则本地快照」的开关，留着只会让人以为还能切回去。 -->
                                     <TextBlock x:Name="SemanticBackendNote" Style="{StaticResource Text.Tertiary}" Margin="0,12,0,0"
                                                TextWrapping="Wrap"
-                                               Text="{loc:T '检索后端：进程内 tantivy 索引（固定，没有第二条路）。索引没就绪时搜索会明确提示，不会悄悄换源。'}" />
+                                               Text="{loc:T '检索后端：进程内 ipidx 索引（固定，没有第二条路）。索引没就绪时搜索会明确提示，不会悄悄换源。'}" />
 
                                     <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                                         <Button Content="{loc:T '刷新状态'}" Style="{StaticResource Button.Ghost}"
@@ -499,7 +499,7 @@
                             <Border x:Name="CardContent" Style="{StaticResource Card}" Padding="18,16" Margin="0,14,0,0">
                                 <StackPanel>
                                     <TextBlock Text="{loc:T '正文索引（全文搜索）'}" Style="{StaticResource Text.H3}" />
-                                    <TextBlock Text="{loc:T '把文档里的文字抽出来单独建一套索引：搜「销售额」能命中正文里有这个词的 Word / PDF / TXT，而不只是文件名。索引放在数据目录下的 file-content-tantivy；加密 PDF、扫描件抽不出字，会计入失败数。'}"
+                                    <TextBlock Text="{loc:T '把文档里的文字抽出来单独建一套索引：搜「销售额」能命中正文里有这个词的 Word / PDF / TXT，而不只是文件名。索引放在数据目录下的 file-content-ipidx；加密 PDF、扫描件抽不出字，会计入失败数。'}"
                                                Style="{StaticResource Text.Tertiary}" Margin="0,5,0,12" TextWrapping="Wrap" />
 
                                     <StackPanel Orientation="Horizontal">

@@ -1191,7 +1191,7 @@ public partial class App : Application
          * 由这里把既有的 Toast 出口挂进去，让它能弹一条一次性提示。 */
         Core.Qbar.QbarIndex.NotifySink ??= Host.Notify;
         /* ★ v1.7.75：开机只"上膛"，**不打开索引**。
-         * 索引（两份 tantivy + 写缓冲 + mmap）是常驻内存的大头，而用户开机后
+         * 索引（两份 ipidx + 写缓冲 + mmap）是常驻内存的大头，而用户开机后
          * 未必马上搜文件 —— 第一次搜索时由 Start()/Search() 按需打开，空闲 15 分钟释放。 */
         try { Core.Qbar.QbarIndex.Arm(); }
         catch (Exception ex) { CoreLog.Warn("文件索引启动失败：" + ex.Message); }

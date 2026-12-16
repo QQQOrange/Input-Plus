@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Management;
 using System.Runtime.InteropServices;
 using static InputPlus.Core.Interop.NativeMethods;
 
@@ -55,10 +54,6 @@ public enum BrightnessBackend
 /// </summary>
 public static class BrightnessService
 {
-    private const string Scope = @"root\wmi";
-    private const string ClassMethods = "WmiMonitorBrightnessMethods";
-    private const string ClassState = "WmiMonitorBrightness";
-
     /// <summary>DDC/CI 里"亮度"的 VCP 代码（VESA MCCS 标准）。</summary>
     private const byte VcpBrightness = 0x10;
 
@@ -867,60 +862,39 @@ public static class BrightnessService
     {
         try
         {
-            using var searcher = new ManagementObjectSearcher(Scope,
-                $"SELECT CurrentBrightness FROM {ClassState}");
-            foreach (ManagementObject item in searcher.Get())
+            int val = WmiBrightness.ReadBrightness(out string err);
+            if (val >= 0)
             {
-                using (item)
-                {
-                    object? v = item["CurrentBrightness"];
-                    if (v != null)
-                    {
-                        int val = Convert.ToInt32(v);
-                        PublishLast(val);
-                        return val;
-                    }
-                }
+                PublishLast(val);
+                return val;
             }
+            WarnWmiOnce(err);
         }
         catch (Exception ex)
         {
-            /* 只记一次：某些机器上 WMI 永远"不支持"，而探测每 5 秒重试一次 ——
+            WarnWmiOnce(ex.Message);
+        }
+        return -1;
+    }
+
+    private static void WarnWmiOnce(string message)
+    {
+        /* 只记一次：某些机器上 WMI 永远"不支持"，而探测每 5 秒重试一次 ——
          * 逐次记日志会把 app.log 刷满（实测两周 100+ 条），排障时反而淹没真正的问题。 */
         if (!_wmiUnsupportedWarned)
         {
             _wmiUnsupportedWarned = true;
-            CoreLog.Warn("[亮度] WMI 读取失败（后续同类失败不再重复记录）：" + ex.Message);
+            CoreLog.Warn("[亮度] WMI 读取失败（后续同类失败不再重复记录）：" + message);
         }
-        }
-        return -1;
     }
 
     private static bool WmiSet(int percent)
     {
         try
         {
-            using var searcher = new ManagementObjectSearcher(Scope,
-                $"SELECT * FROM {ClassMethods}");
-
-            bool any = false;
-            foreach (ManagementObject item in searcher.Get())
-            {
-                using (item)
-                {
-                    try
-                    {
-                        // WmiSetBrightness(TimeoutSeconds, Brightness)
-                        item.InvokeMethod("WmiSetBrightness", new object[] { 1u, (byte)percent });
-                        any = true;
-                    }
-                    catch (Exception ex)
-                    {
-                        CoreLog.Warn("[亮度] WMI 写入失败：" + ex.Message);
-                    }
-                }
-            }
-            return any;
+            if (WmiBrightness.WriteBrightness((byte)Math.Clamp(percent, 0, 100), out string err)) return true;
+            CoreLog.Warn("[亮度] WMI 写入失败：" + (err.Length > 0 ? err : "未知原因"));
+            return false;
         }
         catch (Exception ex)
         {

@@ -8,7 +8,7 @@ namespace InputPlus.Core.Qbar;
 /// F06：目录监视批次的**单消费者写队列**。
 ///
 /// 为什么要有它：<c>Watcher.Flush()</c> 原来在监视线程上**同步**调 <c>_onBatch</c>
-/// （→ OnWatcherBatch → Upsert/Delete/DeletePrefix → tantivy 提交）。慢的 <c>_onBatch</c>
+/// （→ OnWatcherBatch → Upsert/Delete/DeletePrefix → ipidx 提交）。慢的 <c>_onBatch</c>
 /// 直接把监视线程按在那里 —— 期间目录变更全部积压在内核缓冲里，溢出就丢事件
 /// （ErrorNotifyEnumDir）。这个"慢回调把上游卡死"的教训和 LowLevelHooksTimeout 同源。
 ///

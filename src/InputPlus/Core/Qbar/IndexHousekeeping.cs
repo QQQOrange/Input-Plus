@@ -8,7 +8,7 @@ namespace InputPlus.Core.Qbar;
 ///
 /// 为什么需要：
 ///   索引在重建/试验过程中会留下同前缀的兄弟目录（现场见过
-///   <c>file-index-tantivy.dirty-20261125</c> / <c>.loop-</c> / <c>.storm-</c> / <c>.storm2-</c>，
+///   <c>file-index-ipidx.dirty-20261125</c> / <c>.loop-</c> / <c>.storm-</c> / <c>.storm2-</c>，
 ///   合计 1.09 GB）。程序**从不读取**它们，但它们会：
 ///     · 让"数据目录 1.7 GB"看起来像是我们的内存/磁盘占用；
 ///     · 被用户或排查脚本误当成"当前索引"，对着旧数据量半天；
@@ -21,16 +21,16 @@ namespace InputPlus.Core.Qbar;
 ///   "这是垃圾"的证据（一周没人碰），又不会打断正在进行的操作。
 ///
 /// 与上游的关系：
-///   目录布局来自 tantivy（<c>MmapDirectory</c>）本身，删除规则不涉及索引格式，
-///   也不需要 tantivy 参与；本类只做文件系统层面的判断。
+///   目录布局来自 ipidx（<c>MmapDirectory</c>）本身，删除规则不涉及索引格式，
+///   也不需要 ipidx 参与；本类只做文件系统层面的判断。
 /// </summary>
 internal static class IndexHousekeeping
 {
     /// <summary>文件索引的目录名（与 <c>QbarIndex</c> 使用的活动目录一致）。</summary>
-    internal const string FileIndexName = "file-index-tantivy";
+    internal const string FileIndexName = "file-index-ipidx";
 
     /// <summary>正文索引的目录名（与 <c>ContentIndex</c> 使用的活动目录一致）。</summary>
-    internal const string ContentIndexName = "file-content-tantivy";
+    internal const string ContentIndexName = "file-content-ipidx";
 
     /// <summary>多久没被写过才算"遗留垃圾"。一周：跨得过索引重建、也跨得过周末的排查。</summary>
     internal static readonly TimeSpan MinimumAge = TimeSpan.FromDays(7);
@@ -39,8 +39,8 @@ internal static class IndexHousekeeping
     /// 判断一个目录名是不是"活动索引的历史副本"，且已经老到可以删。
     ///
     /// 规则（窄到只可能命中我们自己造出来的目录）：
-    ///   1. 必须以 <c>活动目录名 + "."</c> 开头 —— <c>file-index-tantivy</c> 本身不算，
-    ///      <c>file-index-tantivy2</c> 也不算，只有 <c>file-index-tantivy.xxx</c> 才可能；
+    ///   1. 必须以 <c>活动目录名 + "."</c> 开头 —— <c>file-index-ipidx</c> 本身不算，
+    ///      <c>file-index-ipidx2</c> 也不算，只有 <c>file-index-ipidx.xxx</c> 才可能；
     ///   2. 最后写入时间距今 ≥ <see cref="MinimumAge"/>。
     ///
     /// 抽成纯函数是为了能被自检直接钉住（见 SelfTest 的 <c>TestIndexHousekeeping</c>）：

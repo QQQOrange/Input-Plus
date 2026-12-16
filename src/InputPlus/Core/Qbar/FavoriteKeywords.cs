@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
-using TinyPinyin;
 
 namespace InputPlus.Core.Qbar;
 
@@ -398,7 +397,7 @@ public static class FavoriteKeywords
     {
         try
         {
-            string value = PinyinHelper.GetPinyinInitials(text);
+            string value = ChinesePinyin.ToInitials(text);
             return value ?? "";
         }
         catch (Exception ex)

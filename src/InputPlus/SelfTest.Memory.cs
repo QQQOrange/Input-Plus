@@ -123,22 +123,22 @@ public static partial class SelfTest
         DateTime now = DateTime.UtcNow;
 
         Check("索引清理：活动目录本身永不删",
-            !IndexHousekeeping.ShouldDelete("file-index-tantivy", "file-index-tantivy",
+            !IndexHousekeeping.ShouldDelete("file-index-ipidx", "file-index-ipidx",
                 now.AddDays(-30), now));
         Check("索引清理：只是前缀相同（没有点）不删",
-            !IndexHousekeeping.ShouldDelete("file-index-tantivy2", "file-index-tantivy",
+            !IndexHousekeeping.ShouldDelete("file-index-ipidx2", "file-index-ipidx",
                 now.AddDays(-30), now));
         Check("索引清理：一周前的副本要删",
-            IndexHousekeeping.ShouldDelete("file-index-tantivy.dirty-20261125", "file-index-tantivy",
+            IndexHousekeeping.ShouldDelete("file-index-ipidx.dirty-20261125", "file-index-ipidx",
                 now.AddDays(-8), now));
         Check("索引清理：一天前的副本先留着（可能还在用）",
-            !IndexHousekeeping.ShouldDelete("file-index-tantivy.loop-20261202", "file-index-tantivy",
+            !IndexHousekeeping.ShouldDelete("file-index-ipidx.loop-20261202", "file-index-ipidx",
                 now.AddDays(-1), now));
         Check("索引清理：另一份索引的副本不被误删",
-            !IndexHousekeeping.ShouldDelete("file-content-tantivy.storm", "file-index-tantivy",
+            !IndexHousekeeping.ShouldDelete("file-content-ipidx.storm", "file-index-ipidx",
                 now.AddDays(-30), now));
         Check("索引清理：大小写不同也算同一个前缀",
-            IndexHousekeeping.ShouldDelete("FILE-INDEX-TANTIVY.DIRTY", "file-index-tantivy",
+            IndexHousekeeping.ShouldDelete("FILE-INDEX-IPIDX.DIRTY", "file-index-ipidx",
                 now.AddDays(-8), now));
 
         /* 真跑一遍：临时目录里造"活动目录 + 老副本 + 新副本"，只该删老副本。 */

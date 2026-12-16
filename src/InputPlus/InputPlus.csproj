@@ -96,7 +96,7 @@
     <IncludeDiagnostics Condition="'$(IncludeDiagnostics)' == '' and '$(Configuration)' == 'Release'">false</IncludeDiagnostics>
     <IncludeDiagnostics Condition="'$(IncludeDiagnostics)' == '' and '$(Configuration)' != 'Release'">true</IncludeDiagnostics>
     <!-- 原生库（ipidx.dll）随单文件发布一起打包，运行时解压到临时目录再加载。
-         见 Core/Qbar/Search/TantivyApi.cs 的 DllImport("ipidx")。 -->
+         见 Core/Qbar/Search/IndexNative.cs 的 DllImport("ipidx")。 -->
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
 
@@ -155,17 +155,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- UI Automation：直接读取选区，不受 UIPI 限制 -->
-    <PackageReference Include="Interop.UIAutomationClient" Version="10.16299.0" />
-    <!-- WMI：调屏幕亮度（root\wpi）。 -->
-    <PackageReference Include="System.Management" Version="10.0.13" />
-    <PackageReference Include="TinyPinyin.Net" Version="1.0.2" />
-    <!-- Lua 脚本动作（v1.5.0）：沙盒里跑用户脚本，只暴露 ip.* 这一层软件能力 -->
-    <PackageReference Include="MoonSharp" Version="2.0.0" />
-    <!-- PDF 正文抽取（正文索引用）：纯托管、MIT、无原生依赖。
-         为什么不用 Windows 自带的 IFilter：它要么没装（PDF/Office 都可能是空的），
-         要么装在装了 Office/WPS 的机器上才有 —— 不能把功能押在用户的软件清单上。 -->
-    <PackageReference Include="PdfPig" Version="0.1.16" />
+    <!-- 第三方包引用已全部移除：Lua 解释器与 PDF 文本抽取均为仓库内自研纯托管实现。 -->
   </ItemGroup>
 
   <!-- P1-5：精简发布形态。只服务于自检与离屏渲染两个入口，

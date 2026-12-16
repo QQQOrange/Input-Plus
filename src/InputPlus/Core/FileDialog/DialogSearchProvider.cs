@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using InputPlus.Core.Qbar;
 using InputPlus.Core.Qbar.Search;
@@ -30,7 +30,7 @@ internal readonly record struct DialogSearchResult(
 /// <summary>
 /// 搜索层：把浮层的关键词转成一批 <see cref="DialogSelection"/>。
 ///
-/// 复用 qbar 的文件搜索内核（进程内 tantivy 索引），
+/// 复用 qbar 的文件搜索内核（进程内 ipidx 索引），
 /// **不新起进程、不新建索引、不读外部索引文件** —— 只调
 /// <see cref="QbarSearchEngine.Run"/> 这一个入口，索引归属与降级由它自己管。
 ///
@@ -76,7 +76,7 @@ internal sealed class DialogSearchProvider
              * （QbarWindow / QbarProviders.MatchFiles）和设置页会调 —— 浮层这条路没调。
              *
              * 后果不是"慢"，是**恒假**：本进程没人 Start 过，`QbarIndex.Ready` 就一直是
-             * false，`QbarTantivyBackend.TryRun` 老老实实返回 false + "索引未就绪"，
+             * false，`QbarIndexBackend.TryRun` 老老实实返回 false + "索引未就绪"，
              * 查询干净地给出 0 条。用户看到的现象就是"在这条浮层里输入什么都说没有"，
              * 而 qbar 主窗口搜同样的词一切正常 —— 因为那边替他把索引打开了。
              *

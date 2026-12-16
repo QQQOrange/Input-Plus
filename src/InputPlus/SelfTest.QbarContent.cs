@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -356,7 +357,7 @@ public static partial class SelfTest
     /// 现场链路：点重建 → <c>_cts.Cancel()</c> → 抽取线程还没退干净、文件句柄还开着
     /// → `Directory.Delete(recursive: true)` 失败被空 catch 吞掉 → 照样 `Start()`
     /// → 在一份旧 schema 的目录上重开 →
-    /// `Schema error: 'An index exists but the schema does not match.'`。
+    /// `索引 schema 版本不匹配（磁盘 N，当前程序需要 M），需要重建`。
     /// 用户看到的是"点了重建，报失败，还卡着不动"，而屏幕上没有任何可行动的线索。
     ///
     /// 这条断言钉住三件事（任何一条漏掉都会让"假成功"回来）：
@@ -426,5 +427,237 @@ public static partial class SelfTest
         {
             DropContentDir(clean);
         }
+    }
+
+    // ───────────────────────── 8. PDF 自带解析器 ─────────────────────────
+
+    private static byte[] PdfLatin(string text) => Encoding.Latin1.GetBytes(text);
+
+    private static byte[] PdfStreamBody(string entries, byte[] data)
+    {
+        string head = "<< " + entries + (entries.Length > 0 ? " " : "") + "/Length " + data.Length + " >>\nstream\n";
+        byte[] hb = PdfLatin(head);
+        byte[] tail = PdfLatin("\nendstream");
+        var result = new byte[hb.Length + data.Length + tail.Length];
+        Buffer.BlockCopy(hb, 0, result, 0, hb.Length);
+        Buffer.BlockCopy(data, 0, result, hb.Length, data.Length);
+        Buffer.BlockCopy(tail, 0, result, hb.Length + data.Length, tail.Length);
+        return result;
+    }
+
+    private static byte[] PdfZlib(byte[] raw)
+    {
+        using var ms = new MemoryStream();
+        ms.WriteByte(0x78);
+        ms.WriteByte(0x9C);
+        using (var ds = new DeflateStream(ms, CompressionLevel.Optimal, leaveOpen: true))
+            ds.Write(raw, 0, raw.Length);
+        return ms.ToArray();
+    }
+
+    private static byte[] PdfAssemble(IReadOnlyList<byte[]> bodies, bool encrypted = false)
+    {
+        using var ms = new MemoryStream();
+        void Write(string text)
+        {
+            byte[] b = PdfLatin(text);
+            ms.Write(b, 0, b.Length);
+        }
+        Write("%PDF-1.4\n%\u00E2\u00E3\u00CF\u00D3\n");
+        var offsets = new int[bodies.Count + 1];
+        for (int i = 0; i < bodies.Count; i++)
+        {
+            offsets[i + 1] = (int)ms.Position;
+            Write((i + 1).ToString(CultureInfo.InvariantCulture) + " 0 obj\n");
+            ms.Write(bodies[i], 0, bodies[i].Length);
+            Write("\nendobj\n");
+        }
+        int xrefPos = (int)ms.Position;
+        Write("xref\n0 " + (bodies.Count + 1).ToString(CultureInfo.InvariantCulture) + "\n");
+        Write("0000000000 65535 f \n");
+        for (int i = 1; i <= bodies.Count; i++)
+            Write(offsets[i].ToString("D10", CultureInfo.InvariantCulture) + " 00000 n \n");
+        Write("trailer\n<< /Size " + (bodies.Count + 1).ToString(CultureInfo.InvariantCulture) + " /Root 1 0 R"
+              + (encrypted ? " /Encrypt 6 0 R" : "") + " >>\nstartxref\n" + xrefPos.ToString(CultureInfo.InvariantCulture)
+              + "\n%%EOF\n");
+        return ms.ToArray();
+    }
+
+    /// <summary>PDF 1.5 形态：对象打包进对象流，交叉引用走带 PNG 预测器的 xref 流。</summary>
+    private static byte[] PdfPacked(string contentText)
+    {
+        string o1 = "<< /Type /Catalog /Pages 2 0 R >>";
+        string o2 = "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 5 0 R >> >> >>";
+        string o3 = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>";
+        byte[] o1b = PdfLatin(o1);
+        byte[] o2b = PdfLatin(o2);
+        byte[] o3b = PdfLatin(o3);
+        int off2 = o1b.Length + 1;
+        int off3 = off2 + o2b.Length + 1;
+        byte[] header = PdfLatin($"1 0 2 {off2} 3 {off3}\n");
+        byte[] payload = new byte[header.Length + o1b.Length + 1 + o2b.Length + 1 + o3b.Length];
+        int p = 0;
+        Buffer.BlockCopy(header, 0, payload, p, header.Length); p += header.Length;
+        Buffer.BlockCopy(o1b, 0, payload, p, o1b.Length); p += o1b.Length; payload[p++] = (byte)'\n';
+        Buffer.BlockCopy(o2b, 0, payload, p, o2b.Length); p += o2b.Length; payload[p++] = (byte)'\n';
+        Buffer.BlockCopy(o3b, 0, payload, p, o3b.Length);
+
+        byte[] fontObj = PdfLatin("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+        byte[] contentObj = PdfStreamBody("", PdfLatin(contentText));
+        byte[] objStm = PdfStreamBody("/Type /ObjStm /N 3 /First " + header.Length.ToString(CultureInfo.InvariantCulture)
+                                      + " /Filter /FlateDecode", PdfZlib(payload));
+
+        using var ms = new MemoryStream();
+        void Write(string text)
+        {
+            byte[] b = PdfLatin(text);
+            ms.Write(b, 0, b.Length);
+        }
+        Write("%PDF-1.5\n");
+        int off5 = (int)ms.Position;
+        Write("5 0 obj\n");
+        ms.Write(fontObj, 0, fontObj.Length);
+        Write("\nendobj\n");
+        int off4 = (int)ms.Position;
+        Write("4 0 obj\n");
+        ms.Write(contentObj, 0, contentObj.Length);
+        Write("\nendobj\n");
+        int off6 = (int)ms.Position;
+        Write("6 0 obj\n");
+        ms.Write(objStm, 0, objStm.Length);
+        Write("\nendobj\n");
+        int off7 = (int)ms.Position;
+
+        byte[][] rows = new byte[8][];
+        byte[] Row(byte type, long field2, long field3) => new[]
+        {
+            type,
+            (byte)(field2 >> 24), (byte)(field2 >> 16), (byte)(field2 >> 8), (byte)field2,
+            (byte)(field3 >> 8), (byte)field3,
+        };
+        rows[0] = Row(0, 0, 65535);
+        rows[1] = Row(2, 6, 0);
+        rows[2] = Row(2, 6, 1);
+        rows[3] = Row(2, 6, 2);
+        rows[4] = Row(1, off4, 0);
+        rows[5] = Row(1, off5, 0);
+        rows[6] = Row(1, off6, 0);
+        rows[7] = Row(1, off7, 0);
+
+        // PNG Up（Predictor 12）编码：每行前缀 2 + 与上一行的差值
+        byte[] encoded = new byte[rows.Length * 8];
+        var prev = new byte[7];
+        for (int r = 0; r < rows.Length; r++)
+        {
+            encoded[r * 8] = 2;
+            for (int i = 0; i < 7; i++)
+            {
+                encoded[r * 8 + 1 + i] = (byte)(rows[r][i] - prev[i]);
+                prev[i] = rows[r][i];
+            }
+        }
+        byte[] xrefBody = PdfStreamBody(
+            "/Type /XRef /Size 8 /W [1 4 2] /Root 1 0 R /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 7 >>",
+            PdfZlib(encoded));
+        Write("7 0 obj\n");
+        ms.Write(xrefBody, 0, xrefBody.Length);
+        Write("\nendobj\nstartxref\n" + off7.ToString(CultureInfo.InvariantCulture) + "\n%%EOF\n");
+        return ms.ToArray();
+    }
+
+    internal static void TestQbarContentPdf()
+    {
+        string dir = NewContentDir();
+        try
+        {
+            string Save(string name, byte[] bytes)
+            {
+                string path = Path.Combine(dir, name);
+                File.WriteAllBytes(path, bytes);
+                return path;
+            }
+
+            // 1) 经典 xref 表 + WinAnsi 简单字体
+            var objects = new List<byte[]>
+            {
+                PdfLatin("<< /Type /Catalog /Pages 2 0 R >>"),
+                PdfLatin("<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 5 0 R >> >> >>"),
+                PdfLatin("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>"),
+                PdfStreamBody("", PdfLatin("BT /F1 24 Tf 72 720 Td (Hello PDF World) Tj ET")),
+                PdfLatin("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"),
+            };
+            CheckEqual("PDF：经典 xref + WinAnsi 抽出正文",
+                ContentText(Save("simple.pdf", PdfAssemble(objects)), "pdf"), "Hello PDF World");
+
+            // 2) TJ 数组里的大负字距补空格
+            objects[3] = PdfStreamBody("", PdfLatin("BT /F1 12 Tf 72 700 Td [(Alpha) -300 (Beta)] TJ ET"));
+            CheckEqual("PDF：TJ 负字距补空格",
+                ContentText(Save("kern.pdf", PdfAssemble(objects)), "pdf"), "Alpha Beta");
+
+            // 3) FlateDecode 内容流 + Td 换行
+            objects[3] = PdfStreamBody("/Filter /FlateDecode",
+                PdfZlib(PdfLatin("BT /F1 12 Tf 72 700 Td (Line one) Tj 0 -20 Td (Line two) Tj ET")));
+            CheckEqual("PDF：FlateDecode 内容流 + 换行",
+                ContentText(Save("flate.pdf", PdfAssemble(objects)), "pdf"), "Line one Line two");
+
+            // 4) Type0 + Identity-H + ToUnicode（bfchar / bfrange）还原中文
+            string cmap =
+                "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n" +
+                "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n" +
+                "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n" +
+                "2 beginbfchar\n<0001> <4F60>\n<0002> <597D>\nendbfchar\n" +
+                "1 beginbfrange\n<0003> <0004> <4E16>\nendbfrange\nendcmap\nend\nend\n";
+            var cjk = new List<byte[]>
+            {
+                PdfLatin("<< /Type /Catalog /Pages 2 0 R >>"),
+                PdfLatin("<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 5 0 R >> >> >>"),
+                PdfLatin("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>"),
+                PdfStreamBody("", PdfLatin("BT /F1 18 Tf 72 720 Td <0001000200030004> Tj ET")),
+                PdfLatin("<< /Type /Font /Subtype /Type0 /BaseFont /SimSun /Encoding /Identity-H " +
+                         "/DescendantFonts [6 0 R] /ToUnicode 7 0 R >>"),
+                PdfLatin("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SimSun " +
+                         "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"),
+                PdfStreamBody("", PdfLatin(cmap)),
+            };
+            CheckEqual("PDF：Type0 + Identity-H + ToUnicode 还原中文（bfchar + bfrange 递增）",
+                ContentText(Save("cjk.pdf", PdfAssemble(cjk)), "pdf"), "你好世丗");
+
+            // 5) 多页 + maxPdfPages 上限
+            var pages = new List<byte[]>
+            {
+                PdfLatin("<< /Type /Catalog /Pages 2 0 R >>"),
+                PdfLatin("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /Resources << /Font << /F1 7 0 R >> >> >>"),
+                PdfLatin("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>"),
+                PdfLatin("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R >>"),
+                PdfStreamBody("", PdfLatin("BT /F1 12 Tf 72 700 Td (FirstPage) Tj ET")),
+                PdfStreamBody("", PdfLatin("BT /F1 12 Tf 72 700 Td (SecondPage) Tj ET")),
+                PdfLatin("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"),
+            };
+            string multi = Save("multi.pdf", PdfAssemble(pages));
+            CheckEqual("PDF：多页按顺序拼起来", ContentText(multi, "pdf"), "FirstPage SecondPage");
+            bool multiOk = Core.Qbar.Content.TextExtractor.TryExtract(multi, "pdf", 8L * 1024 * 1024, 1,
+                out string firstOnly, out string multiReason);
+            Check("PDF：maxPdfPages=1 时只抽第一页", multiOk && firstOnly.Contains("FirstPage", StringComparison.Ordinal)
+                && !firstOnly.Contains("SecondPage", StringComparison.Ordinal), firstOnly + "/" + multiReason);
+
+            // 6) 加密 / 损坏 / 没有正文
+            var encrypted = new List<byte[]>(objects)
+            {
+                PdfLatin("<< /Filter /Standard /V 1 /R 2 >>"),
+            };
+            CheckEqual("PDF：带 /Encrypt 归因为 encrypted",
+                ContentText(Save("enc.pdf", PdfAssemble(encrypted, encrypted: true)), "pdf"), "<失败:encrypted>");
+            CheckEqual("PDF：不是 PDF 的内容归因为 corrupt",
+                ContentText(Save("bad.pdf", PdfLatin("%PDF-1.4\nthis is not a pdf\n")), "pdf"), "<失败:corrupt>");
+            objects[3] = PdfStreamBody("", PdfLatin("BT ET"));
+            CheckEqual("PDF：没有文字归因为 empty",
+                ContentText(Save("empty.pdf", PdfAssemble(objects)), "pdf"), "<失败:empty>");
+
+            // 7) PDF 1.5 对象流 + xref 流（含 PNG 预测器）
+            CheckEqual("PDF：对象流 + xref 流 + PNG 预测器",
+                ContentText(Save("packed.pdf", PdfPacked("BT /F1 14 Tf 72 700 Td (Packed Xref Text) Tj ET")), "pdf"),
+                "Packed Xref Text");
+        }
+        finally { DropContentDir(dir); }
     }
 }

@@ -605,6 +605,7 @@ public static partial class SelfTest
         T(nameof(TestQbarContentRtf), TestQbarContentRtf);
         T(nameof(TestQbarContentVisio), TestQbarContentVisio);
         T(nameof(TestQbarContentOfficeExtras), TestQbarContentOfficeExtras);
+        T(nameof(TestQbarContentPdf), TestQbarContentPdf);
         T(nameof(TestQbarContentWhitelistSource), TestQbarContentWhitelistSource);
         T(nameof(TestQbarContentMigration), TestQbarContentMigration);
 

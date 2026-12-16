@@ -1640,7 +1640,7 @@ public sealed class QbarContentOptions
     /// <summary>是否连隐藏/系统文件一起抽。默认否。</summary>
     public bool IncludeHidden { get; set; }
 
-    /// <summary>正文索引目录。空 = 数据目录下的 file-content-tantivy。</summary>
+    /// <summary>正文索引目录。空 = 数据目录下的 file-content-ipidx。</summary>
     public string IndexDir { get; set; } = "";
 
     /// <summary>

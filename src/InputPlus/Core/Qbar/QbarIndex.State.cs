@@ -117,7 +117,7 @@ internal static partial class QbarIndex
     ///
     /// 为什么不看整个目录空不空：`state.json` / `dirstamps.json` 也住在同一个目录里，
     /// 它们在"清空索引"之后本来就该继续存在（前者马上要被重写，后者是快照）。
-    /// 判据只认 tantivy 的产物 —— 少认一个都等于把"没清干净"当成"清干净了"。
+    /// 判据只认 ipidx 的产物 —— 少认一个都等于把"没清干净"当成"清干净了"。
     /// </summary>
     internal static bool HasIndexArtifacts(string dir)
     {
