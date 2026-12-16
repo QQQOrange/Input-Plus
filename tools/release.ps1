@@ -232,16 +232,37 @@ $licOut = Join-Path $outDir 'licenses'
 New-Item -ItemType Directory -Path $licOut -Force | Out-Null
 $licSrcDir = Join-Path $repo 'licenses'
 $licTexts = @(Get-ChildItem -LiteralPath $licSrcDir -Filter *.txt -File | Sort-Object Name)
-if ($licTexts.Count -lt 2) { throw 'licenses/ 下至少需要 2 份许可证全文' }
+# >= 1.9.51 起要求 >= 7 份（D-14）：LICENSE 本体 + 5 个 NuGet 运行时库 + tantivy + liquidDX11。
+# 更早的版本线（含 1.9.50+lic 这类补发目录）仍按 2 份的旧下限，不改历史证据。
+$minLicTexts = if ([version]$version -gt [version]'1.9.50') { 7 } else { 2 }
+if ($licTexts.Count -lt $minLicTexts) {
+    throw ("licenses/ 下至少需要 {0} 份许可证全文（实际 {1}）" -f $minLicTexts, $licTexts.Count)
+}
 foreach ($t in $licTexts) {
     Copy-Item -LiteralPath $t.FullName -Destination (Join-Path $licOut $t.Name) -Force
 }
+
+# ---- 许可文本登记表（tools/license.sha256）----
+# 换许可文本 = 改这张表 = 单独进 diff、单独被审阅。
+# check_dist.py 用它在 --source-only 与发行目录两侧核对 LICENSE / licenses/*.txt 有没有被悄悄换掉。
+$regPath = Join-Path $repo 'tools\license.sha256'
+$regEntries = @([pscustomobject]@{ Rel = 'LICENSE'; Path = $licenseSrc })
+foreach ($t in $licTexts) { $regEntries += [pscustomobject]@{ Rel = 'licenses/' + $t.Name; Path = $t.FullName } }
+$regLines = @(
+    '# tools/license.sha256 —— 许可文本登记表（<sha256>  <相对仓库根的路径>）',
+    '# 由 tools/release.ps1 在发布前重算；tools/check_dist.py 在 --source-only 与',
+    '# 新版本发行目录两侧核对 LICENSE 与 licenses/*.txt 是否被静默替换。',
+    '# 换许可文本 = 改这张表 = 单独进 diff、单独被审阅。')
+foreach ($e in $regEntries) {
+    $regLines += ('{0}  {1}' -f (Get-FileHash -LiteralPath $e.Path -Algorithm SHA256).Hash, $e.Rel)
+}
+[System.IO.File]::WriteAllLines($regPath, $regLines, (New-Object System.Text.UTF8Encoding($false)))
 
 $sbomPath = Join-Path $outDir 'sbom.cdx.json'
 $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
 if (-not $pythonCmd) { $pythonCmd = Get-Command py -ErrorAction SilentlyContinue }
 if (-not $pythonCmd) { throw '生成 SBOM 需要 Python 3（tools/gen_sbom.py）' }
-& $pythonCmd.Source (Join-Path $repo 'tools\gen_sbom.py') --version $version --out $sbomPath
+& $pythonCmd.Source (Join-Path $repo 'tools\gen_sbom.py') --version $version --out $sbomPath --strict
 if ($LASTEXITCODE -ne 0) { throw "SBOM 生成失败（退出码 $LASTEXITCODE）" }
 
 # ---- 符号门禁（R-16 / D-07）----

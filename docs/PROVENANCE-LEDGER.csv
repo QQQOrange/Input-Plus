@@ -1,4 +1,5 @@
-﻿path,loc,risk,source,grade,disposition,owner,status
+﻿# loc_method=wc-l （loc 列口径 = wc -l 的行数；与 splitlines() 可能差 1，两种口径不可混用）
+path,loc,risk,source,grade,disposition,owner,status
 src/InputPlus/Core/Gestures/WG/WgStroke.cs,435,极高,WGestures 2.9.1（反编译；专有/无许可）,A,重写（独立实现已落地孵化仓 InputPlus-Next W3；主仓待接线后替换）,合规改造组,IN_PROGRESS
 src/InputPlus/Core/Gestures/WG/WgEngine.cs,123,极高,WGestures 2.9.1（反编译；专有/无许可）,A,重写（同上）,合规改造组,IN_PROGRESS
 src/InputPlus/Core/Gestures/WG/WgPath.cs,233,极高,WGestures 2.9.1（反编译；专有/无许可）,A,重写（同上）,合规改造组,IN_PROGRESS
@@ -11,11 +12,11 @@ src/InputPlus/Core/Gestures/Wg2EdgeTrack.cs,218,中,WG2 边角沿边,B,重写（
 src/InputPlus/UI/GestureService.cs,2473,中,混合（自有编排 + WG2 判定流程注释）,B,清理行号引述；编排保留至接线,合规改造组,IN_PROGRESS
 src/InputPlus/UI/GestureService.Match.cs,608,中,混合（同上）,B,同上,合规改造组,IN_PROGRESS
 src/InputPlus/UI/Windows/GestureOverlayWindow.xaml.cs,953,中,WG2 视觉参数,B,几何与配色参数自建；随接线替换,合规改造组,IN_PROGRESS
-src/InputPlus/Core/Scroll/ScrollMath.cs,136,高,SmoothScroll 1.2.4（逆向；专有）,B,重写（独立实现已落地孵化仓 W2）,合规改造组,IN_PROGRESS
-src/InputPlus/Core/Scroll/SmoothScrollService.cs,1378,中高,SmoothScroll 参数与常量,B,替换常数与字段名；随 W2 接线替换,合规改造组,IN_PROGRESS
-src/InputPlus/Core/Settings/ScrollOptions.cs,94,中高,SmoothScrollGUI AppOptions 字段与默认值,B,重命名并改默认值语义；随 W2 接线,合规改造组,IN_PROGRESS
-src/InputPlus/Core/Scroll/ScrollPulse.cs,174,低,自研（多段脉冲叠加/相位对齐）,D,保留,合规改造组,KEEP
-src/InputPlus/Core/Scroll/FrameClock.cs,149,低,自研,D,保留,合规改造组,KEEP
+src/InputPlus/Core/Scroll/ScrollMath.cs,136,高,SmoothScroll 1.2.4（逆向；专有）,B,重写并已接线：删旧文件，数学内核在主仓 src/InputPlus.Wheelflow/（MinScale/MaxScale 由 GammaKernelTable 提供）,合规改造组,DELETED_W2
+src/InputPlus/Core/Scroll/SmoothScrollService.cs,1378,中高,SmoothScroll 参数与常量,B,重写并已接线：删旧文件，宿主闸/注入落 Core/Scroll/ScrollPump.cs，数学/节拍/取整落 src/InputPlus.Wheelflow/,合规改造组,DELETED_W2
+src/InputPlus/Core/Settings/ScrollOptions.cs,94,中高,SmoothScrollGUI AppOptions 字段与默认值,B,保留兼容形状（JSON 键名一个不动）；注释已清理为自有表述；字段 double->int 记 Wave G,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Scroll/ScrollPulse.cs,174,低,自研（多段脉冲叠加/相位对齐）,D,删（每格一段的脉冲模型由 ImpulseTrajectory 取代）,合规改造组,DELETED_W2
+src/InputPlus/Core/Scroll/FrameClock.cs,149,低,自研,D,删（排帧纯函数由 FramePacer 取代；vblank 探测能力重写入 Core/Scroll/VblankProbe.cs）,合规改造组,DELETED_W2
 src/InputPlus/Modules/HoldDrag/Core/AltDragSink.cs,2780,极高,AltSnap / AltDrag（GPLv3）,A,重写（独立实现已落地孵化仓 W4；主仓待接线）,合规改造组,IN_PROGRESS
 src/InputPlus/Modules/HoldDrag/Core/AltDrag.cs,1301,极高,AltSnap / AltDrag（GPLv3）,A,重写（同上）,合规改造组,IN_PROGRESS
 src/InputPlus/Modules/HoldDrag/Core/SnapEngine.cs,447,高,AltDrag Enum/MoveSnap/ResizeSnap（GPLv3）,A,重写（同上）,合规改造组,IN_PROGRESS
@@ -25,7 +26,7 @@ src/InputPlus/Modules/HoldDrag/Core/SnapGap.cs,93,中,AltSnap 吸附留缝,B,重
 src/InputPlus/Modules/HoldDrag/Core/AppRules.cs,329,中,AltDrag 黑名单/类名判定,B,清理（白名单数据改自建）,合规改造组,IN_PROGRESS
 src/InputPlus/Modules/HoldDrag/Core/DragOpacity.cs,361,中,AltSnap MoveTrans,B,清理,合规改造组,IN_PROGRESS
 src/InputPlus/Core/Input/*.cs,约1.1MB,中,AHK 语义参考与注释引述,C,清理 AHK 行号引述；SendLevel 改名 InjectionDepth,合规改造组,CLEANED_W1
-src/iphook/src/lib.rs,1654,中（C+）,AHK 线程模型与 3 处 idiom/判据（50×10ms 重试/1404 判据/Win 键伪装）,C,重试环换指数退避并与超时参数解耦；注释重述；Cargo license 字段删除,合规改造组,CLEANED_W1
+src/iphook/src/lib.rs,1670,中（C+）,AHK 线程模型与 3 处 idiom/判据（50×10ms 重试/1404 判据/Win 键伪装）,C,重试环换指数退避并与超时参数解耦；注释重述；Cargo license 字段删除,合规改造组,CLEANED_W1
 src/ipidx/src/lib.rs,3304,中,自有代码 + tantivy 公开 API,D,保留；Cargo license 改 GPL-3.0-only；NOTICES 补 tantivy,合规改造组,DONE_W0
 third_party/tantivy,大树,中,tantivy 0.27.0（MIT vendored）,C,保留 LICENSE/AUTHORS/CHANGELOG；NOTICES 署名；补丁人工复核,合规改造组,DONE_W0
 src/ipglass/src/shaders.rs,548,高,liquidDX11 glass 示例（MIT，Copyright 2026 poncipp）,A/B,保留并署名（NOTICES 加 MIT 全文）；Cargo license 补 MIT；重写为 P2 可选,合规改造组,DONE_W0
@@ -33,8 +34,25 @@ src/InputPlus/Core/Glass/LiquidGlass.cs,460,中,liquidDX11 glass.h 参数集（M
 src/InputPlus/Core/Glass/LiquidPresets.cs,174,中,参考预设（MIT）,B,自建预设（P2）,合规改造组,IN_PROGRESS
 upstream/,—,中,CapsLock+ 未修改副本（GPL-2.0-only）,B,保留 LICENSE 与副本；新增 README-PROVENANCE；不参与构建、不随包分发,合规改造组,DONE_W0
 src/InputPlus/Assets/engine-icons/*.png,349 个,中,第三方站点图标（商标/版权未授权）,—,替换为脚本生成的自绘字母 monogram（64x64）；保留文件名兼容,合规改造组,DONE_W5
-THIRD-PARTY-NOTICES.md,—,高,声明文件,声明,只做加法：补 tantivy / liquidDX11 / AHK 参考说明,合规改造组,DONE_W0
+THIRD-PARTY-NOTICES.md,—,高,声明文件,声明,去本机盘符路径；去上游行号对照表（保留派生事实的纯署名）；补 tantivy / liquidDX11 / AHK 说明与 5 个 NuGet 运行时库署名,合规改造组,DONE_BATCH1
 docs/GESTURE-WG2-PARITY.md 等 5 篇,—,高,旧实现对照与施工文档,文档,迁入 docs/archive/ 并加归档横幅（不删除历史）,合规改造组,DONE_W0
-dist/1.9.50/,—,高,已发布资产（SHA256SUMS 固定）,发布,不得原地回填；补发文本放 dist/1.9.50+lic/,合规改造组,PENDING_W5
-src/InputPlus/Core/Settings/SettingsStore.cs,2401/3037,低,注释措辞（复刻/上游）,文档,改为中性表述（Capslox 布局/旧版按键约定）,合规改造组,DONE_W0
-README.md,5/790/1303,高,项目说明与来源自述,文档,保留历史自述并加合规状态横幅与许可章节更新,合规改造组,DONE_W0
+dist/1.9.50/,—,高,已发布资产（SHA256SUMS 固定）,发布,已补发：文本放在 dist/1.9.50+lic/（LICENSE/NOTICES/licenses(2)/sbom/README）；本体不回填；新版本起 licenses/ >= 7,合规改造组,DONE_W5_SUPPLEMENT
+src/InputPlus/Core/Settings/SettingsStore.cs,3328,低,注释措辞（复刻/上游）,文档,改为中性表述（Capslox 布局/旧版按键约定）,合规改造组,DONE_W0
+README.md,5/790/1311,高,项目说明与来源自述,文档,保留历史自述并加合规状态横幅与许可章节更新（许可章节现位于 1306-1311）,合规改造组,DONE_W0
+src/InputPlus/Core/Scroll/WheelVerdict.cs,292,中,自研（滚轮判定梯子）,D,删；判定梯子按闸位拆入 ScrollPump.cs（宿主）与 WheelRouting.cs（引擎），LooksLikeNotchDelta 判定式不变,合规改造组,DELETED_W2
+src/InputPlus/Core/Scroll/ScrollPump.cs,,低,自研（宿主侧适配层）,D,新增：闸门链（宿主/引擎分工）、Stamp 单调时钟、注入与抖动,合规改造组,DONE_BATCH1
+src/InputPlus/Core/Scroll/ScrollTuningProjection.cs,,低,自研（设置投影）,D,新增：ScrollOptions/ScrollAppRule -> WheelTuning/WheelRule 的显式投影（Enabled 直传，永不省略）,合规改造组,DONE_BATCH1
+src/InputPlus/Core/Scroll/VblankProbe.cs,,低,自研（垂直同步探测）,D,新增：TryMeasureRefreshHz/TryMeasurePhaseUs，失败回落 60Hz,合规改造组,DONE_BATCH1
+src/InputPlus.Wheelflow/,10 个 .cs,中,自研 clean-room（孵化仓 W2 独立实现）,D,ADOPTED_W2：正式源迁入主仓；ScrollOptionsWire.cs 本轮不迁（DEFERRED）,合规改造组,DONE_BATCH1
+src/InputPlus/SelfTest.Wheelflow.cs,,低,自研（引擎接线自检）,D,新增：10 条断言（含 Enabled 投影不突然开启、横向轴、规则优先级）,合规改造组,DONE_BATCH1
+src/InputPlus/SelfTest.WheelInjection.cs,,低,自研（注入语义自检）,D,新增：滚轮注入失败不喂熔断 / 冷却窗到期 / 横向事件只问横向绑定,合规改造组,DONE_BATCH1
+tools/check_symbols.py,198,低,自研（发行物符号门禁）,D,新增：ASCII + UTF-16LE 双搜；命中即中止发布；白名单独立成文件,合规改造组,DONE_BATCH1
+tools/symbols_allowlist.txt,11,低,自研（符号门禁白名单）,D,新增：首版空表；禁止行内自授权,合规改造组,DONE_BATCH1
+tools/license.sha256,12,低,自研（许可文本登记表）,D,新增：LICENSE + licenses/*.txt 的 sha256 登记；发布链重算,合规改造组,DONE_BATCH1
+tools/sbom_allowlist.txt,34,低,自研（SBOM 无许可组件登记）,D,新增：22 个名字覆盖 23 个 Rust 传递项（SBOM-GAP-23）,合规改造组,DONE_BATCH1
+tools/ledger_scan.py,,低,自研（只读账本生成器）,D,新增：扫 src/ 产出 docs/PROVENANCE-LEDGER.auto.csv（不入账本本体）,合规改造组,DONE_BATCH1
+licenses/,7 份,高,第三方许可全文（NuGet / 参考实现 / 上游库）,—,补 5 份 NuGet 原文（BSD-3 / Apache-2.0 / MIT x3）；>=1.9.51 起下限 7 份,合规改造组,DONE_BATCH1
+dist-notes/,3 个对象,中,归档（移出 dist 的非发行物）,—,只移不删：ci-1.9.48 / e2e-1.9.20 / app-log-1.9.45.txt；不得回填 dist/；大二进制不入 git,合规改造组,DONE_BATCH1
+docs/qbar/golden/README-PROVENANCE.md,7,低,说明,文档,夹具字节不动，仅加来源说明；脱敏随 Wave G,合规改造组,DONE_BATCH1
+src/InputPlus/Core/MacroRepair.cs,81,低,QuickAchieve 工具残留（灰区）,灰区,已清：删文件与 --repair-quickachieve-macro 入口（原未入账本，本轮补登记）,合规改造组,DONE_BATCH1
+# TODO(WAVE-E): 130 unregistered files; generator=tools/ledger_scan.py（见 docs/GATE.md LEDGER-GAP-130）

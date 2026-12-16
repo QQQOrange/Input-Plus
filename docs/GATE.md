@@ -69,4 +69,26 @@ dotnet run --project tests/InputPlus.Tests
 cargo test --offline --manifest-path src/iphook/Cargo.toml
 dotnet build src/InputPlus/InputPlus.csproj
 python tools/check_dist.py            # 发行目录合规守卫
+python tools/check_dist.py --source-only   # 源码级（无 dist/ 时）
+python tools/check_symbols.py --dir dist/<版本>   # 发行物符号门禁（release.ps1 已接入）
+python tools/gen_sbom.py --strict     # 无许可组件必须落在 tools/sbom_allowlist.txt
+python tools/ledger_scan.py           # 账本候选生成（只读，不改账本本体）
 ```
+
+## 6. 批次 1（Wave A 止血 + W2 接线）登记
+
+| 编号 | 事项 | 事实 | 归属 |
+| --- | --- | --- | --- |
+| `LEDGER-GAP-130` | 账本未覆盖 | `tools/ledger_scan.py --root src` 按 9 词口径扫出 **156 个文件**带第三方标记词，其中 130 个不在 `docs/PROVENANCE-LEDGER.csv`。本轮只登记"动过 / 新产生 / 已清"约 25 行，**没有**逐条手抄 130 个 | Wave E：用 `docs/PROVENANCE-LEDGER.auto.csv` 补 `grade`/`disposition` 后合并；`ledger_check.py` 同期落地（D-13） |
+| `SBOM-GAP-23` | 23 个 Rust 传递项无 license 字段 | `Cargo.lock` 全图里有 23 个 crate 的 registry Cargo.toml 无 `license`（`bumpalo/errno/js-sys/linux-raw-sys/r-efi×2/rustix/wasip2/wasm-bindgen*/winapi-*/windows_*/wit-bindgen/zerocopy-derive`）；它们均为 wasm/unix/其它架构目标门控，**不链接进 win-x64 cdylib**。本轮不逐个补 SPDX，改为在 `tools/sbom_allowlist.txt` **逐个写名字 + 理由 + 负责人 + 到期版本**，`gen_sbom.py --strict` 见未登记的无许可组件直接失败 | Wave G：许可取证 + SPDX 全表补录；到期版本 1.9.52 |
+| `DEFERRED: ScrollOptionsWire` | `ScrollOptionsWire.cs` 本轮不迁入主仓 | 本轮**不改** `ScrollOptions`/`ScrollAppRule` 的 JSON 键名（`SettingsStore`/`ExportImport` 依赖整块替换语义），投影在 `Core/Scroll/ScrollTuningProjection.cs` 里做，`ScrollOptionsWire.cs` 无处可用；留在孵化仓作为 Wave G（把 `double` 字段改 `int` 并同步 SettingsStore）的起点 | Wave G |
+| `PRODUCT-GAP-01` | 发行物剥诊断后的自助诊断能力 | `Release` 默认 `IncludeDiagnostics=false`：发行物不再含 `--selftest` / 离屏渲染入口（`tools/check_symbols.py` 兜底）。内部验收改用带 `-p:IncludeDiagnostics=true` 的 Release 构建或 Debug 构建 | 产品：是否另出"诊断版"发行物 |
+| `D-06/D-11/D-14` | 声明与许可文本加固 | `THIRD-PARTY-NOTICES.md` 去本机盘符路径与上游行号对照表（保留派生事实的纯署名）；补 5 个 NuGet 运行时库；`licenses/` 由 2 份补到 7 份（NuGet 原文逐字节取回）；`tools/license.sha256` 登记表 + `check_dist.py` / `w5_dist_guard.py` 四条件（>=20000 B、GPLv3 关键词、禁占位词、sha256 命中） | 已完成（批次 1） |
+| `D-03/D-12` | `dist/` 形状守卫 | `tools/check_dist.py` 不再静默跳过非发行条目；新增资产形状守卫（`InputPlus.exe` 需 `MZ` 魔数且 >= 5 MiB、`manifest.json` 需 `shapes` 数组）。三个非发行对象（`ci-1.9.48/`、`e2e-1.9.20/`、`app-log-1.9.45.txt`）**移动**到 `dist-notes/`（只移不删，已发布产物未动） | 已完成（批次 1） |
+| `R-16 / D-07` | 诊断符号不入发行物 | `InputPlus.csproj` 的 `IncludeDiagnostics` 拆成两行条件（Release 默认 false）；`tools/release.ps1` 显式传 `-p:IncludeDiagnostics=false` 并在写 `SHA256SUMS.txt` 前调用 `tools/check_symbols.py`，命中即中止发布 | 已完成（批次 1）；**注意**：当前树上该门禁仍会红 —— W3/W4 旧实现未退役（`AltDrag*`/`AltSnap*`/`SnapEngine`/`Wg*`/`WGestures`）与本机路径样例串（`64381`）仍在，按设计属"待接线"而非"漏检" |
+
+## 7. Git 时间线（主仓）
+
+- 主仓的合规工作分支是 `compliance/w0-w1`，自 `064f612` 起本地提交；**未 push、未打发行 tag、未动 `origin`**。
+- 批次 1 的本地备份标签：`w1-baseline-064f612`（指向动手前的 HEAD）。
+- 孵化仓 `InputPlus-Next`（已移到 `D:/Local AI/git/InputPlus-Next`）的 git 历史**始于 2026-12-16**，晚于其代码写作时间；详见该仓 `docs/GATE.md` 的 `## Git 时间线`。不要把本仓或被仓的 commit 日期当作隔离/先后的证据。

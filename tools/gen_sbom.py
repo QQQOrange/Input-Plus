@@ -22,6 +22,43 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# NuGet 包 nuspec 里的许可字段有三种不合格形态（实测）：
+#   · 缺字段（TinyPinyin.Net 1.0.2）；
+#   · 给 GitHub URL 而不是 SPDX 表达式（MoonSharp 2.0.0 走 licenseUrl）；
+#   · 给 `LicenseRef-…`（Interop.UIAutomationClient 用 <license type="file">）。
+# 这三类都没法被 SBOM 消费方当 SPDX 用。下面这张表把它们对齐到**核对过的权威事实**：
+# 每个值都有 `licenses/<…>.txt` 的全文与 `THIRD-PARTY-NOTICES.md` 的署名行，
+# 且 Nuspec / 官方仓库许可是同一许可（不是我们在猜）。
+SPDX_OVERRIDE: dict[str, str] = {
+    "MoonSharp": "BSD-3-Clause",
+    "PdfPig": "Apache-2.0",
+    "Interop.UIAutomationClient": "MIT",
+    "System.Management": "MIT",
+    "TinyPinyin.Net": "MIT",
+}
+ALLOWLIST_PATH = os.path.join(ROOT, "tools", "sbom_allowlist.txt")
+
+
+def load_allowlist() -> dict[str, tuple[str, str, str]]:
+    """读 `tools/sbom_allowlist.txt`：组件名 -> (理由, 负责人, 到期版本)。
+
+    格式：`组件名#理由#负责人#到期版本`；`#` 整行与空行忽略。
+    理由/负责人为空视为格式错误（直接抛出，避免"默认放行"）。
+    """
+    entries: dict[str, tuple[str, str, str]] = {}
+    if not os.path.exists(ALLOWLIST_PATH):
+        return entries
+    with open(ALLOWLIST_PATH, encoding="utf-8-sig") as f:
+        for lineno, raw in enumerate(f, start=1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = [p.strip() for p in line.split("#", 3)]
+            if len(parts) < 4 or not parts[1] or not parts[2]:
+                raise SystemExit(f"{ALLOWLIST_PATH}:{lineno}: 条目必须形如 组件名#理由#负责人#到期版本")
+            entries[parts[0]] = (parts[1], parts[2], parts[3])
+    return entries
+
 
 def read_version() -> str:
     csproj = os.path.join(ROOT, "src", "InputPlus", "InputPlus.csproj")
@@ -145,9 +182,16 @@ def build_sbom(version: str) -> dict:
 
     # NuGet 直接依赖
     for name, ver in parse_package_refs():
+        raw = nuget_license(name, ver)
+        if name in SPDX_OVERRIDE:
+            lic, lic_src = SPDX_OVERRIDE[name], "override"
+        elif raw:
+            lic, lic_src = raw, "nuspec"
+        else:
+            lic, lic_src = None, "missing"
         comps.append(component(
-            name, ver, "library", f"pkg:nuget/{name}@{ver}", nuget_license(name, ver),
-            {"scope": "required"},
+            name, ver, "library", f"pkg:nuget/{name}@{ver}", lic,
+            {"scope": "required", "licenseSource": lic_src},
         ))
 
     # Rust 依赖（来自 Cargo.lock）
@@ -164,7 +208,7 @@ def build_sbom(version: str) -> dict:
             continue  # 本地路径依赖（tantivy 已是具名组件）
         comps.append(component(
             name, ver, "library", f"pkg:cargo/{name}@{ver}", lic,
-            {"scope": scope},
+            {"scope": scope, "licenseSource": "cargo" if lic else "missing"},
         ))
 
     # 去重并按 purl 排序
@@ -172,6 +216,22 @@ def build_sbom(version: str) -> dict:
     for c in comps:
         uniq.setdefault(c["bom-ref"], c)
     components = [uniq[k] for k in sorted(uniq)]
+
+    # 无许可组件必须**显式**落在 allowlist 里（否则 --strict 失败）
+    allow = load_allowlist()
+    unlicensed: list[str] = []      # 既无许可、也不在 allowlist（严格模式失败项）
+    allowlisted: list[str] = []     # 无许可但在 allowlist（被放行，留痕）
+    for c in components:
+        if c.get("licenses"):
+            continue
+        props = {p["name"]: p["value"] for p in c.get("properties", [])}
+        if c["name"] in allow:
+            props["licenseSource"] = "allowlist"
+            allowlisted.append(f"{c['name']}@{c['version']}")
+        else:
+            props["licenseSource"] = "missing"
+            unlicensed.append(f"{c['name']}@{c['version']}")
+        c["properties"] = [{"name": k, "value": v} for k, v in sorted(props.items())]
 
     return {
         "bomFormat": "CycloneDX",
@@ -189,23 +249,33 @@ def build_sbom(version: str) -> dict:
             },
         },
         "components": components,
-    }
+    }, unlicensed, allowlisted
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(ROOT, "sbom.cdx.json"))
     ap.add_argument("--version", default=None)
+    ap.add_argument("--strict", action="store_true",
+                    help="有既无 license 又不在 tools/sbom_allowlist.txt 的组件时退出码 1（发布链使用）")
     args = ap.parse_args()
     version = args.version or read_version()
-    bom = build_sbom(version)
+    bom, unlicensed, allowlisted = build_sbom(version)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8", newline="\n") as f:
         json.dump(bom, f, ensure_ascii=False, indent=2)
         f.write("\n")
     comps = bom["components"]
     with_lic = sum(1 for c in comps if c.get("licenses"))
-    print(f"SBOM written: {args.out} (version={version}, components={len(comps)}, with_license={with_lic})")
+    print(f"SBOM written: {args.out} (version={version}, components={len(comps)}, "
+          f"with_license={with_lic}, allowlisted={len(allowlisted)}, missing={len(unlicensed)})")
+    if unlicensed:
+        print("UNLICENSED COMPONENTS (既无 license 又未登记 tools/sbom_allowlist.txt):")
+        for name in sorted(unlicensed):
+            print("  - " + name)
+        if args.strict:
+            print("SBOM STRICT FAILED")
+            return 1
     return 0
 
 

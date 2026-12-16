@@ -39,7 +39,7 @@ NAME_RE = re.compile(r"^(\d+(?:\.\d+)+)(\+lic)?$")
 
 # ---- LICENSE 文本守卫（D-11）----
 LICENSE_MIN_BYTES = 20000
-LICENSE_MIN_LICENSE_TEXTS = 2          # 批次 1 的 S3 起改为 7（见 docs/GATE.md D-14）
+LICENSE_MIN_LICENSE_TEXTS = 7          # >= 1.9.51 起（见 docs/GATE.md D-14）
 LICENSE_MIN_TEXT_BYTES = 600           # 单份许可证全文下限（现两个 MIT 各 1,099 B）
 LICENSE_KEYWORDS = ("GNU GENERAL PUBLIC LICENSE", "Version 3")
 LICENSE_PLACEHOLDERS = ("PLACEHOLDER", "TODO", "TBD", "<insert", "待补")
@@ -153,6 +153,60 @@ def check_manifest(folder: str, errors: list[str]) -> None:
             errors.append(f"{folder}: {asset} 与 manifest.json 哈希不一致")
 
 
+def load_sbom_allowlist() -> set[str]:
+    """读 `tools/sbom_allowlist.txt` 的组件名集合（`组件名#理由#负责人#到期版本`）。"""
+    path = os.path.join(ROOT, "tools", "sbom_allowlist.txt")
+    names: set[str] = set()
+    if not os.path.exists(path):
+        return names
+    for line in open(path, encoding="utf-8-sig"):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        names.add(line.split("#", 1)[0].strip())
+    return names
+
+
+def load_license_registry() -> dict[str, str]:
+    """读 `tools/license.sha256`（`<sha256>  <相对仓库根的路径>`，# 行为注释）。"""
+    path = os.path.join(ROOT, "tools", "license.sha256")
+    out: dict[str, str] = {}
+    if not os.path.exists(path):
+        return out
+    for line in open(path, encoding="utf-8-sig"):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^([0-9A-Fa-f]{64})\s+(.+)$", line)
+        if m:
+            out[m.group(2).strip().replace("\\", "/")] = m.group(1).upper()
+    return out
+
+
+def check_license_registry(folder: str, errors: list[str]) -> None:
+    """LICENSE 与 licenses/*.txt 必须逐字节命中 `tools/license.sha256` 的登记值。
+
+    换许可文本 = 改登记表 = 单独进 diff、单独被审阅；悄悄替换一份文本会在这里红。
+    """
+    registry = load_license_registry()
+    if not registry:
+        errors.append("缺少 tools/license.sha256 登记表（许可文本没有可核对的基准）")
+        return
+    rels = ["LICENSE"]
+    lic_dir = os.path.join(folder, "licenses")
+    if os.path.isdir(lic_dir):
+        rels += [f"licenses/{n}" for n in sorted(os.listdir(lic_dir)) if n.lower().endswith(".txt")]
+    for rel in rels:
+        target = os.path.join(folder, rel)
+        if not os.path.exists(target):
+            continue
+        expected = registry.get(rel)
+        if not expected:
+            errors.append(f"{folder}: {rel} 未登记在 tools/license.sha256")
+        elif sha256_file(target) != expected:
+            errors.append(f"{folder}: {rel} 与 tools/license.sha256 的登记值不一致（许可文本被替换？）")
+
+
 def check_notices_coverage(folder: str, errors: list[str]) -> None:
     notices = os.path.join(folder, "THIRD-PARTY-NOTICES.txt")
     if not os.path.exists(notices):
@@ -164,7 +218,8 @@ def check_notices_coverage(folder: str, errors: list[str]) -> None:
             errors.append(f"{folder}: THIRD-PARTY-NOTICES.txt 缺少组件说明: {term}")
 
 
-def check_common_texts(folder: str, errors: list[str]) -> None:
+def check_common_texts(folder: str, errors: list[str], min_license_texts: int = LICENSE_MIN_LICENSE_TEXTS) -> None:
+    """公共合规文本。`min_license_texts` 由版本决定：>= 1.9.51 起为 7，更早的补发目录仍是 2。"""
     for required in ("LICENSE", "THIRD-PARTY-NOTICES.txt", "sbom.cdx.json"):
         if not os.path.exists(os.path.join(folder, required)):
             errors.append(f"{folder}: 缺少 {required}")
@@ -172,8 +227,8 @@ def check_common_texts(folder: str, errors: list[str]) -> None:
     texts = []
     if os.path.isdir(lic_dir):
         texts = [f for f in os.listdir(lic_dir) if f.lower().endswith(".txt")]
-    if len(texts) < LICENSE_MIN_LICENSE_TEXTS:
-        errors.append(f"{folder}: licenses/ 下至少需要 {LICENSE_MIN_LICENSE_TEXTS} 份许可证全文（实际 {len(texts)}）")
+    if len(texts) < min_license_texts:
+        errors.append(f"{folder}: licenses/ 下至少需要 {min_license_texts} 份许可证全文（实际 {len(texts)}）")
     for name in sorted(texts):
         size = os.path.getsize(os.path.join(lic_dir, name))
         if size < LICENSE_MIN_TEXT_BYTES:
@@ -204,6 +259,7 @@ def check_release(folder: str, name: str, errors: list[str]) -> None:
         return
     check_common_texts(folder, errors)
     check_license_text(folder, errors)
+    check_license_registry(folder, errors)
     for required in ("InputPlus.exe", "SHA256SUMS.txt", "manifest.json"):
         if not os.path.exists(os.path.join(folder, required)):
             errors.append(f"{folder}: 缺少 {required}")
@@ -228,6 +284,10 @@ def check_source() -> list[str]:
         for term in REQUIRED_NOTICE_TERMS:
             if term.lower() not in text.lower():
                 errors.append(f"THIRD-PARTY-NOTICES.md 缺少组件说明: {term}")
+        # 声明文件不得带本机盘符路径（D-06）：本机路径既泄露环境，也不是可核对的来源
+        for m in re.finditer(r"[A-Za-z]:\\", text):
+            head = text[:m.start()].count("\n") + 1
+            errors.append(f"THIRD-PARTY-NOTICES.md:{head}: 声明文件不得出现本机盘符路径（{m.group(0)}）")
     lic_dir = os.path.join(ROOT, "licenses")
     texts = [f for f in os.listdir(lic_dir) if f.lower().endswith(".txt")] if os.path.isdir(lic_dir) else []
     if len(texts) < LICENSE_MIN_LICENSE_TEXTS:
@@ -236,19 +296,32 @@ def check_source() -> list[str]:
         size = os.path.getsize(os.path.join(lic_dir, name))
         if size < LICENSE_MIN_TEXT_BYTES:
             errors.append(f"licenses/{name} 太小（{size} B < {LICENSE_MIN_TEXT_BYTES} B），疑似占位文本")
+    if os.path.isdir(lic_dir):
+        check_license_registry(ROOT, errors)
     import subprocess
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         out = os.path.join(td, "sbom.cdx.json")
-        proc = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "gen_sbom.py"), "--out", out],
+        proc = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "gen_sbom.py"), "--out", out, "--strict"],
                               capture_output=True, text=True)
         if proc.returncode != 0:
-            errors.append("gen_sbom.py 执行失败: " + (proc.stderr.strip() or proc.stdout.strip()))
+            errors.append("gen_sbom.py --strict 执行失败: " + (proc.stderr.strip() or proc.stdout.strip()))
         elif os.path.exists(out):
             try:
                 bom = json.load(open(out, encoding="utf-8"))
                 if bom.get("bomFormat") != "CycloneDX" or not bom.get("components"):
                     errors.append("生成的 SBOM 不是有效 CycloneDX 或 components 为空")
+                else:
+                    # 无许可的组件必须 100% 落在 tools/sbom_allowlist.txt 里（SBOM-GAP-23）
+                    allow = load_sbom_allowlist()
+                    comps = bom["components"]
+                    with_lic = sum(1 for c in comps if c.get("licenses"))
+                    allowlisted = sum(1 for c in comps if not c.get("licenses") and c.get("name") in allow)
+                    if with_lic + allowlisted != len(comps):
+                        errors.append(
+                            f"SBOM 有 {len(comps) - with_lic - allowlisted} 个组件既无 license 又未登记在 "
+                            f"tools/sbom_allowlist.txt（with_license={with_lic} allowlisted={allowlisted} "
+                            f"components={len(comps)}）")
             except Exception as ex:  # noqa: BLE001
                 errors.append(f"生成的 SBOM 解析失败: {ex}")
     return errors
@@ -289,15 +362,22 @@ def main() -> int:
         if not m:
             if strict_shape:
                 errors.append(f"{entry}: dist/ 下出现非发行目录（移入 dist-notes/ 或按发行物补齐）")
+            else:
+                # 归档根（如 --root dist-notes）：不看发行物形状，只看资产形状，
+                # 用来复核"这些对象确实不是发行物"（ci-1.9.48 的假 exe 会在这里被点名）。
+                checked += 1
+                check_asset_shape(folder, errors)
             continue
         checked += 1
         if m.group(2):
             supplements += 1
-            check_common_texts(folder, errors)
+            newer = ver_tuple(m.group(1)) > FROZEN_MAX
+            check_common_texts(folder, errors, LICENSE_MIN_LICENSE_TEXTS if newer else 2)
             if not os.path.exists(os.path.join(folder, "README.txt")):
                 errors.append(f"{folder}: 补发目录缺少 README.txt")
             if ver_tuple(m.group(1)) > FROZEN_MAX:
                 check_license_text(folder, errors)
+                check_license_registry(folder, errors)
             check_sums(folder, errors)
         else:
             releases += 1
