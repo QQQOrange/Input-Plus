@@ -87,10 +87,14 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
 
     <!-- 诊断工具开关（审视报告 P1-5）。
-         默认 true：发布版仍带「自检」与「离屏渲染」两个命令行入口，
-         用户报「某功能不灵」时可以让他自己跑一次自检，比远程猜快得多。
-         需要最小体积时用 MSBuild 属性 IncludeDiagnostics=false 发布。 -->
-    <IncludeDiagnostics Condition="'$(IncludeDiagnostics)' == ''">true</IncludeDiagnostics>
+         Release 默认**关**（2026-12-16 起）：发行物不得含自检分部（SelfTest*.cs）
+         与旧引擎符号 —— 单文件发布下托管程序集未压缩，类型名可直接按字节搜到
+         （门禁见 tools/check_symbols.py）。
+         Debug 默认开：本地排查「某功能不灵」时仍可跑自检与离屏渲染两个入口。
+         两种都保留显式覆盖：命令行 `-p:IncludeDiagnostics=true|false` 优先于这里的默认值，
+         所以"要一份带诊断的 Release 验收包"只需显式传 true，不必改工程。 -->
+    <IncludeDiagnostics Condition="'$(IncludeDiagnostics)' == '' and '$(Configuration)' == 'Release'">false</IncludeDiagnostics>
+    <IncludeDiagnostics Condition="'$(IncludeDiagnostics)' == '' and '$(Configuration)' != 'Release'">true</IncludeDiagnostics>
     <!-- 原生库（ipidx.dll）随单文件发布一起打包，运行时解压到临时目录再加载。
          见 Core/Qbar/Search/TantivyApi.cs 的 DllImport("ipidx")。 -->
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>

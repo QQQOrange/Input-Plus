@@ -124,3 +124,8 @@ dist-native/
 
 # 自检临时产物（2026-12-15）
 .st/
+
+# ---- dist-notes：从 dist/ 移出的非发行物归档（只登记，不入库）----
+# 见 dist-notes/README.md；20 MB 旧 E2E 构建与含本机路径的运行日志不进版本库。
+dist-notes/e2e-1.9.20/
+dist-notes/app-log-1.9.45.txt

@@ -119,7 +119,7 @@ foreach ($shape in $shapes) {
         $selfContained = if ($shape.SelfContained) { 'true' } else { 'false' }
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         & dotnet publish $csproj -c Release -f $shape.Tfm -r $shape.Rid `
-            --self-contained $selfContained -o $stage -v:minimal
+            --self-contained $selfContained -o $stage -v:minimal -p:IncludeDiagnostics=false
         $code = $LASTEXITCODE
         $sw.Stop()
 
@@ -243,6 +243,16 @@ if (-not $pythonCmd) { $pythonCmd = Get-Command py -ErrorAction SilentlyContinue
 if (-not $pythonCmd) { throw '生成 SBOM 需要 Python 3（tools/gen_sbom.py）' }
 & $pythonCmd.Source (Join-Path $repo 'tools\gen_sbom.py') --version $version --out $sbomPath
 if ($LASTEXITCODE -ne 0) { throw "SBOM 生成失败（退出码 $LASTEXITCODE）" }
+
+# ---- 符号门禁（R-16 / D-07）----
+# 单文件发布把托管程序集塞进 exe 且**未压缩**（框架依赖模式开不了压缩），
+# 所以旧引擎符号 / 自检分部 / 清理项 / 本机路径都能按字节搜到。
+# 命中即中止：这里不写 SHA256SUMS、不产出可上传资产。
+& $pythonCmd.Source (Join-Path $repo 'tools\check_symbols.py') --dir $outDir
+if ($LASTEXITCODE -ne 0) {
+    Write-Host '✗ 符号门禁未通过（tools/check_symbols.py）：发行物含禁止符号，发布中止' -ForegroundColor Red
+    exit 1
+}
 
 # ---- 哈希清单：exe + 合规文本 + SBOM ----
 $sumFiles = @()
