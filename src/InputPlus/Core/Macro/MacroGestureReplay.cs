@@ -66,7 +66,7 @@ internal struct DoubleTapTracker
 ///   · <c>HotkeyEngine.OnKeyEvent</c> 对 <c>injectLevel &gt;= 0</c> 的事件直接放行不判定；
 ///   · 钩子被系统停止投递时，注入键改走 Raw 兜底，而那条路把非物理键硬编码成
 ///     <c>injectLevel: 0</c> 再喂一次 —— 同样进不了双击判定。
-/// 所以"抬 SendLevel / 打开 AcceptInjectedLevel"在这类机器上必然无效。
+/// 所以"抬注入深度 / 打开 AcceptInjectedLevel"在这类机器上必然无效。
 ///
 /// 采用的语义：**录的是手势，回放就执行那个手势对应的动作**。
 /// 宏播放器自己认双击，不再指望注入的键去触发它（见 <c>MacroPlayer.TryReplayDoubleTap</c>）。

@@ -1,3 +1,5 @@
+> **归档说明（2026-12-16）**：本文描述已废弃的 v1.9.50 及更早版本的实现或对照关系，已被独立实现替换；仅作历史记录保留，不构成现行实现说明，也不随发行包分发。现行合规状态见 [`../GATE.md`](../GATE.md)。
+
 # HoldDrag 三缺口施工规格（Transparency / WheelResize / SnapGap）
 
 上游基准：`_归档\AltSnap-main`（hooks.c / config.c / altsnap.c / unfuck.h）。

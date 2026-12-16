@@ -1,3 +1,5 @@
+> **归档说明（2026-12-16）**：本文描述已废弃的 v1.9.50 及更早版本的实现或对照关系，已被独立实现替换；仅作历史记录保留，不构成现行实现说明，也不随发行包分发。现行合规状态见 [`../GATE.md`](../GATE.md)。
+
 # Input Plus 鼠标手势 vs WGestures 2：逐项对照
 
 > 比对基准：Input-Plus源代码 工作副本（GestureDefaults.Version=12，内置手势 52 条）；WGestures 2 反编译源码（.NET7/WPF，命名空间混淆 A/a/B）+ 随包 full/Resources/prefs.json 与 gestures.json。只读比对，未改动任何代码。

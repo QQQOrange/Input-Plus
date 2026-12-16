@@ -737,8 +737,8 @@ public static class WGesturesImporter
     }
 
     /// <summary>
-    /// WGestures 的 SendKeys 是 AutoHotkey 语法（<c>^v</c>、<c>%{F4}</c>、
-    /// <c>{LCtrl}(c)</c>、<c>{VOLUME_DOWN 2}</c>）。
+    /// WGestures 的 SendKeys 使用 <c>^v</c>、<c>%{F4}</c>、
+    /// <c>{LCtrl}(c)</c>、<c>{VOLUME_DOWN 2}</c> 这类按键串写法。
     ///
     /// 只有整条命令就是单个音量/媒体键时，才映射到本软件的专用动作
     /// （这样音量条、Toast 和键盘快捷键完全一致）；其余一律翻译成
@@ -771,7 +771,7 @@ public static class WGesturesImporter
         }.ToArg(), "");
     }
 
-    /// <summary>AutoHotkey 的按键串 → <c>ctrl+shift+k space enter</c> 这种格式。</summary>
+    /// <summary>按键串 → <c>ctrl+shift+k space enter</c> 这种格式。</summary>
     internal static string ConvertKeys(string keys)
     {
         var tokens = new List<string>();
@@ -858,7 +858,7 @@ public static class WGesturesImporter
         _ => "win"
     };
 
-    /// <summary>AHK 键名 → 本软件的键名；音量/媒体键用专用名字（见 sendKeys 动作）。</summary>
+    /// <summary>按键串里的键名 → 本软件的键名；音量/媒体键用专用名字（见 sendKeys 动作）。</summary>
     private static string? MapKey(string name) => name.ToUpperInvariant() switch
     {
         "ENTER" or "RETURN" => "enter",

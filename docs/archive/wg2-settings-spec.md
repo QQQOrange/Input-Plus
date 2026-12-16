@@ -1,3 +1,5 @@
+> **归档说明（2026-12-16）**：本文描述已废弃的 v1.9.50 及更早版本的实现或对照关系，已被独立实现替换；仅作历史记录保留，不构成现行实现说明，也不随发行包分发。现行合规状态见 [`../GATE.md`](../GATE.md)。
+
 # WGestures 2 手势设置项与渲染规格（对照 Keyboard enhance）
 
 > 勘察对象：D:\Local AI\WGestures 2（src 为 ILSpy 反编译 C#，run\Resources 为运行时资源）。对照对象：D:\Local AI\git\Input-Plus源代码（下称 KE）。

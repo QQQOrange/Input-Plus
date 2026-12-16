@@ -1,0 +1,40 @@
+﻿path,loc,risk,source,grade,disposition,owner,status
+src/InputPlus/Core/Gestures/WG/WgStroke.cs,435,极高,WGestures 2.9.1（反编译；专有/无许可）,A,重写（独立实现已落地孵化仓 InputPlus-Next W3；主仓待接线后替换）,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Gestures/WG/WgEngine.cs,123,极高,WGestures 2.9.1（反编译；专有/无许可）,A,重写（同上）,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Gestures/WG/WgPath.cs,233,极高,WGestures 2.9.1（反编译；专有/无许可）,A,重写（同上）,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Gestures/WG/WgVec2.cs,77,高,WGestures 2.9.1 / YingDev.CGMath（反编译）,A,重写（同上）,合规改造组,IN_PROGRESS
+src/InputPlus/UI/Windows/GestureTrail.cs,206,高,WGestures 2.9.1（A/U.cs 等）,A,重写（同上）,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Gestures/WGesturesImporter.cs,922,中,WG2 数据格式（读格式转换）,B,保留格式兼容；清理注释引述,合规改造组,CLEANED_W1
+src/InputPlus/Core/Gestures/WGesturesPrefs.cs,285,中,WG2 prefs.json 键名与默认值域,B,保留兼容键名；注释清理,合规改造组,CLEANED_W1
+src/InputPlus/Core/Gestures/Wg2Triggers.cs,457,中,WG2 TriggerDef / 61 条触发方式,B,保留概念与兼容数据；命名清理随接线,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Gestures/Wg2EdgeTrack.cs,218,中,WG2 边角沿边,B,重写（独立实现已落地孵化仓 W3）,合规改造组,IN_PROGRESS
+src/InputPlus/UI/GestureService.cs,2473,中,混合（自有编排 + WG2 判定流程注释）,B,清理行号引述；编排保留至接线,合规改造组,IN_PROGRESS
+src/InputPlus/UI/GestureService.Match.cs,608,中,混合（同上）,B,同上,合规改造组,IN_PROGRESS
+src/InputPlus/UI/Windows/GestureOverlayWindow.xaml.cs,953,中,WG2 视觉参数,B,几何与配色参数自建；随接线替换,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Scroll/ScrollMath.cs,136,高,SmoothScroll 1.2.4（逆向；专有）,B,重写（独立实现已落地孵化仓 W2）,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Scroll/SmoothScrollService.cs,1378,中高,SmoothScroll 参数与常量,B,替换常数与字段名；随 W2 接线替换,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Settings/ScrollOptions.cs,94,中高,SmoothScrollGUI AppOptions 字段与默认值,B,重命名并改默认值语义；随 W2 接线,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Scroll/ScrollPulse.cs,174,低,自研（多段脉冲叠加/相位对齐）,D,保留,合规改造组,KEEP
+src/InputPlus/Core/Scroll/FrameClock.cs,149,低,自研,D,保留,合规改造组,KEEP
+src/InputPlus/Modules/HoldDrag/Core/AltDragSink.cs,2780,极高,AltSnap / AltDrag（GPLv3）,A,重写（独立实现已落地孵化仓 W4；主仓待接线）,合规改造组,IN_PROGRESS
+src/InputPlus/Modules/HoldDrag/Core/AltDrag.cs,1301,极高,AltSnap / AltDrag（GPLv3）,A,重写（同上）,合规改造组,IN_PROGRESS
+src/InputPlus/Modules/HoldDrag/Core/SnapEngine.cs,447,高,AltDrag Enum/MoveSnap/ResizeSnap（GPLv3）,A,重写（同上）,合规改造组,IN_PROGRESS
+src/InputPlus/Modules/HoldDrag/AppConfig.cs,639,中高,AltSnap config.c 字段与出厂值,B,拆分为自有字段并改默认值语义；随 W4 接线,合规改造组,IN_PROGRESS
+src/InputPlus/Modules/HoldDrag/Core/WheelResize.cs,329,中,AltSnap AC_ZOOM,B,重写（已有独立实现）,合规改造组,IN_PROGRESS
+src/InputPlus/Modules/HoldDrag/Core/SnapGap.cs,93,中,AltSnap 吸附留缝,B,重写（已有独立实现）,合规改造组,IN_PROGRESS
+src/InputPlus/Modules/HoldDrag/Core/AppRules.cs,329,中,AltDrag 黑名单/类名判定,B,清理（白名单数据改自建）,合规改造组,IN_PROGRESS
+src/InputPlus/Modules/HoldDrag/Core/DragOpacity.cs,361,中,AltSnap MoveTrans,B,清理,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Input/*.cs,约1.1MB,中,AHK 语义参考与注释引述,C,清理 AHK 行号引述；SendLevel 改名 InjectionDepth,合规改造组,CLEANED_W1
+src/iphook/src/lib.rs,1654,中（C+）,AHK 线程模型与 3 处 idiom/判据（50×10ms 重试/1404 判据/Win 键伪装）,C,重试环换指数退避并与超时参数解耦；注释重述；Cargo license 字段删除,合规改造组,CLEANED_W1
+src/ipidx/src/lib.rs,3304,中,自有代码 + tantivy 公开 API,D,保留；Cargo license 改 GPL-3.0-only；NOTICES 补 tantivy,合规改造组,DONE_W0
+third_party/tantivy,大树,中,tantivy 0.27.0（MIT vendored）,C,保留 LICENSE/AUTHORS/CHANGELOG；NOTICES 署名；补丁人工复核,合规改造组,DONE_W0
+src/ipglass/src/shaders.rs,548,高,liquidDX11 glass 示例（MIT，Copyright 2026 poncipp）,A/B,保留并署名（NOTICES 加 MIT 全文）；Cargo license 补 MIT；重写为 P2 可选,合规改造组,DONE_W0
+src/InputPlus/Core/Glass/LiquidGlass.cs,460,中,liquidDX11 glass.h 参数集（MIT）,B,署名完成；参数命名/默认值重设随新实现,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Glass/LiquidPresets.cs,174,中,参考预设（MIT）,B,自建预设（P2）,合规改造组,IN_PROGRESS
+upstream/,—,中,CapsLock+ 未修改副本（GPL-2.0-only）,B,保留 LICENSE 与副本；新增 README-PROVENANCE；不参与构建、不随包分发,合规改造组,DONE_W0
+src/InputPlus/Assets/engine-icons/*.png,349 个,中,第三方站点图标（商标/版权未授权）,—,替换为脚本生成的自绘字母 monogram（64x64）；保留文件名兼容,合规改造组,DONE_W5
+THIRD-PARTY-NOTICES.md,—,高,声明文件,声明,只做加法：补 tantivy / liquidDX11 / AHK 参考说明,合规改造组,DONE_W0
+docs/GESTURE-WG2-PARITY.md 等 5 篇,—,高,旧实现对照与施工文档,文档,迁入 docs/archive/ 并加归档横幅（不删除历史）,合规改造组,DONE_W0
+dist/1.9.50/,—,高,已发布资产（SHA256SUMS 固定）,发布,不得原地回填；补发文本放 dist/1.9.50+lic/,合规改造组,PENDING_W5
+src/InputPlus/Core/Settings/SettingsStore.cs,2401/3037,低,注释措辞（复刻/上游）,文档,改为中性表述（Capslox 布局/旧版按键约定）,合规改造组,DONE_W0
+README.md,5/790/1303,高,项目说明与来源自述,文档,保留历史自述并加合规状态横幅与许可章节更新,合规改造组,DONE_W0

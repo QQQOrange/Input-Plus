@@ -11,6 +11,8 @@
 >
 > [简体中文](README.md) ｜ **English**
 
+> **Compliance status (2026-12-16)**: this working copy is based on the `v1.9.50` baseline; compliance changes live on branch `compliance/w0-w1`. Statements below about legacy implementation provenance describe v1.9.50 and earlier, are kept verbatim and archived under [`docs/archive/`](docs/archive/README.md); the independent P0 implementations live in the `InputPlus-Next` incubator and are not wired into this branch yet. See [`docs/GATE.md`](docs/GATE.md) for gate status and [`WORKSPACE-RULES.md`](WORKSPACE-RULES.md) for reference-directory isolation.
+
 **Version v5.4.1** ｜ **Windows 10 1809+ / Windows 11 (x64 / x86) · Windows 7 SP1 (x64 / x86)** ｜ **Single file: ~2.9 MB on Win10+ (needs the .NET 10 Desktop Runtime) / ~140 MB Win7 / ~130 MB 32-bit (runtime bundled)**
 
 > ### ⚠️ You must install the .NET 10 Desktop Runtime first
@@ -737,5 +739,7 @@ key lists are reused instead of reallocated.
 
 ## 20. License
 
-Upstream CapsLock+ is **GPL-2.0** (its sources remain in `upstream/` under that license);
-this project's own code is released under **GPL-3.0**. See [LICENSE](LICENSE).
+- **v1.9.50 and earlier** are released under **GPL-3.0**; see [LICENSE](LICENSE). Obligations for published versions survive later rewrites.
+- Third-party components and reference implementations are attributed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) (AltSnap / AltDrag, tantivy, liquidDX11, CapsLock+ and the keyboard-hook reference note); distribution folders ship `LICENSE`, `THIRD-PARTY-NOTICES.txt`, `licenses/*.txt` and an SBOM.
+- Upstream CapsLock+ is **GPL-2.0-only**; its unmodified copy remains in `upstream/` under that license, is not part of the build and is not distributed — see [upstream/README-PROVENANCE.md](upstream/README-PROVENANCE.md).
+- Any future licensing change depends on written legal advice (see [`docs/GATE.md`](docs/GATE.md), gate G2); no licence switch is claimed before that.

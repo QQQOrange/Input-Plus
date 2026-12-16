@@ -31,9 +31,9 @@ internal static class HookBackendInterop
     internal const uint WM_QUIT = 0x0012;
 
     /// <summary>
-    /// 钩子线程优先级（照 AutoHotkey hook.cpp:3880）：TIME_CRITICAL(15)。
+    /// 钩子线程优先级：TIME_CRITICAL(15)。
     ///
-    /// AHK 的注释把话说得很直白：钩子线程用这个优先级，别的进程再忙，
+    /// 钩子线程用这个优先级，别的进程再忙，
     /// 键盘鼠标也不会被挤到后面去 —— 那正是"光标一顿一顿、按键有延迟"的来源。
     /// 回调只跑几十微秒却卡在整机输入路径上，普通优先级在机器一忙时会被排到后面。
     /// </summary>

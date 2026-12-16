@@ -278,7 +278,7 @@ public static class WindowService
     ///   2. <c>AttachThreadInput</c> 挂到当前前台线程上再抢 —— 这一步能过掉
     ///      大部分限制，因为输入队列共享后被当成同一个线程；
     ///   3. 仍失败则**临时**把前台锁定超时置 0 再抢，然后立刻还原
-    ///      （AutoHotkey 的 #WinActivateForce 用的就是这招）。
+    ///      （临时放开前台锁定超时再还原）。
     ///
     /// 第 3 步会动一个全局系统设置，所以只在最后才用，并且用 finally 还原。
     /// </summary>

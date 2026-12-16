@@ -6,12 +6,12 @@ namespace InputPlus.Core.Settings;
 
 /// <summary>
 /// 旧版 CapsLock+settings.ini 迁移器。
-/// 上游用 AutoHotkey 的 IniRead 读 UTF-16 的 ini；这里手工解析，
+/// 旧版从 UTF-16 的 ini 读取配置；这里手工解析，
 /// 把 keyFunc_xxx(参数) 映射成新版的“动作 ID + 参数”。
 /// </summary>
 public static class LegacyIniImporter
 {
-    /// <summary>AHK 函数名 -> 新动作 ID。</summary>
+    /// <summary>旧版函数名 -> 新动作 ID。</summary>
     private static readonly Dictionary<string, string> ActionMap = new(StringComparer.OrdinalIgnoreCase)
     {
         ["keyfunc_donothing"] = "doNothing",

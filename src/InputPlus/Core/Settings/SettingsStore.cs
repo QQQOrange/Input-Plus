@@ -2398,7 +2398,7 @@ public static class SettingsStore
     }
 }
 
-/// <summary>默认设置：完整复刻上游 CapsLock+ 的 capslox 布局。</summary>
+/// <summary>默认设置：Capslox 布局（沿用旧版按键约定）。</summary>
 public static class DefaultSettings
 {
     /// <summary>
@@ -3034,7 +3034,7 @@ new() { Key = "notepad", Value = "notepad.exe", Comment = "记事本" },
         return s;
     }
 
-    /// <summary>Capslox 布局（CapsLock+ 3.0 之后的默认布局）。</summary>
+    /// <summary>Capslox 布局（旧版 3.0 之后的默认按键布局）。</summary>
     /// <summary>
     /// 把「Caps + Backspace」从老默认的 deleteLine 换成 appQuit（2026-12-02 用户要求）。
     ///

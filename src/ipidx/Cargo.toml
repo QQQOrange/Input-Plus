@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.91"
 description = "Qbar 的进程内文件索引内核（tantivy），以 cdylib 形式供 InputPlus.exe P/Invoke"
-license = "MIT"
+license = "GPL-3.0-only"
 publish = false
 
 [lib]

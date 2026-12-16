@@ -260,7 +260,7 @@ internal sealed class NativeBackend : HookBackendBase
         uint myTid = GetCurrentThreadId();
         Volatile.Write(ref _mouseTid, myTid);
 
-        /* 让 Windows 优先调度这条线程。理由和 AutoHotkey 一样（hook.cpp:3880 的注释）：
+        /* 让 Windows 优先调度这条线程：
          * 钩子回调只跑几十微秒，却卡在整机的输入路径上；机器一忙（建索引、编译），
          * 普通优先级的钩子线程会被挤到后面，用户看到的就是"鼠标一顿一顿""点了没反应"。
          * 提到 TIME_CRITICAL 只影响它被唤醒的那一刻，不会长期占 CPU。 */

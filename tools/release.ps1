@@ -201,9 +201,8 @@ foreach ($shape in $allShapes) {
 }
 
 # ---- 哈希清单：每行 "哈希 文件名"，Windows 的 certutil 与大多校验工具都认 ----
+# 具体写入放到合规文本与 SBOM 生成之后（见下方），让哈希清单同时覆盖 exe 与随包文本。
 $sumsPath = Join-Path $outDir 'SHA256SUMS.txt'
-$sumLines = $manifestShapes | Sort-Object asset | ForEach-Object { '{0}  {1}' -f $_.sha256, $_.asset }
-[System.IO.File]::WriteAllLines($sumsPath, $sumLines, (New-Object System.Text.UTF8Encoding($false)))
 
 # ---- manifest.json：CI / 上传脚本据此核对，不用再数文件 ----
 $manifest = [pscustomobject]@{
@@ -220,6 +219,42 @@ $manifestPath = Join-Path $outDir 'manifest.json'
     $manifestPath,
     ($manifest | ConvertTo-Json -Depth 6),
     (New-Object System.Text.UTF8Encoding($false)))
+
+# ---- 合规文本（W5）：LICENSE / THIRD-PARTY-NOTICES.txt / licenses/*.txt / SBOM ----
+# 只对本次发布的版本目录生效；已发布旧目录不得原地回填（见 docs/GATE.md 与 tools/check_dist.py）。
+$licenseSrc = Join-Path $repo 'LICENSE'
+$noticesSrc = Join-Path $repo 'THIRD-PARTY-NOTICES.md'
+if (-not (Test-Path -LiteralPath $licenseSrc)) { throw "缺少 LICENSE：$licenseSrc" }
+if (-not (Test-Path -LiteralPath $noticesSrc)) { throw "缺少 THIRD-PARTY-NOTICES.md：$noticesSrc" }
+Copy-Item -LiteralPath $licenseSrc -Destination (Join-Path $outDir 'LICENSE') -Force
+Copy-Item -LiteralPath $noticesSrc -Destination (Join-Path $outDir 'THIRD-PARTY-NOTICES.txt') -Force
+$licOut = Join-Path $outDir 'licenses'
+New-Item -ItemType Directory -Path $licOut -Force | Out-Null
+$licSrcDir = Join-Path $repo 'licenses'
+$licTexts = @(Get-ChildItem -LiteralPath $licSrcDir -Filter *.txt -File | Sort-Object Name)
+if ($licTexts.Count -lt 2) { throw 'licenses/ 下至少需要 2 份许可证全文' }
+foreach ($t in $licTexts) {
+    Copy-Item -LiteralPath $t.FullName -Destination (Join-Path $licOut $t.Name) -Force
+}
+
+$sbomPath = Join-Path $outDir 'sbom.cdx.json'
+$pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+if (-not $pythonCmd) { $pythonCmd = Get-Command py -ErrorAction SilentlyContinue }
+if (-not $pythonCmd) { throw '生成 SBOM 需要 Python 3（tools/gen_sbom.py）' }
+& $pythonCmd.Source (Join-Path $repo 'tools\gen_sbom.py') --version $version --out $sbomPath
+if ($LASTEXITCODE -ne 0) { throw "SBOM 生成失败（退出码 $LASTEXITCODE）" }
+
+# ---- 哈希清单：exe + 合规文本 + SBOM ----
+$sumFiles = @()
+$sumFiles += $manifestShapes | ForEach-Object { $_.asset }
+$sumFiles += 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'sbom.cdx.json'
+$sumFiles += $licTexts | ForEach-Object { 'licenses/' + $_.Name }
+$sumLines = $sumFiles | Sort-Object -Unique | ForEach-Object {
+    $p = Join-Path $outDir $_
+    if (-not (Test-Path -LiteralPath $p)) { throw "SHA256SUMS 目标不存在：$_" }
+    '{0}  {1}' -f (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash, $_
+}
+[System.IO.File]::WriteAllLines($sumsPath, $sumLines, (New-Object System.Text.UTF8Encoding($false)))
 
 # ---- 发布说明：从 CHANGELOG.md 里抽 "## v<版本>" 到下一个 "## v" 之前 ----
 $changelog = Join-Path $repo 'CHANGELOG.md'
@@ -268,6 +303,13 @@ if ($failed.Count -gt 0) {
 if ($manifestShapes.Count -lt $allShapes.Count) {
     Write-Host ("本次只覆盖了 {0}/{1} 个形态（部分构建）" -f $manifestShapes.Count, $allShapes.Count) -ForegroundColor Yellow
     exit 0
+}
+
+# ---- 发行目录合规守卫（G4）：缺文本 / NOTICES 缺项 / 哈希不符都会让它失败 ----
+& $pythonCmd.Source (Join-Path $repo 'tools\check_dist.py')
+if ($LASTEXITCODE -ne 0) {
+    Write-Host '✗ 发行目录合规守卫未通过（tools/check_dist.py）' -ForegroundColor Red
+    exit 1
 }
 
 Write-Host '✓ 全部完成' -ForegroundColor Green

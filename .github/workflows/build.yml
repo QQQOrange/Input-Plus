@@ -26,6 +26,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 安装 Python（许可与声明守卫）
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 许可与声明守卫（W5 / G4）：NOTICES 覆盖关键第三方组件、licenses/ 全文齐全、SBOM 可生成。
+      - name: 许可与声明守卫（W5）
+        shell: pwsh
+        run: python tools/check_dist.py --source-only
+
       # 剪贴板门面守卫（v1.7.98）。
       #
       # 为什么需要：自检默认跑 MemoryClipboardBackend（SelfTest.cs:97-98），所以"自检

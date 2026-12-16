@@ -351,7 +351,7 @@ internal static class NativeHook
     /// 以前的写法是"关总闸 → 清空整表 → 逐位重填 → 开总闸"。那中间每一个 vk
     /// 都有一小段"谁都能过"的窗口：层切得勤的时候（连按 Caps+键）就会偶发漏键。
     ///
-    /// 2026-12-02 又加了修饰键维度（照 AutoHotkey 的 vk × 修饰键表）：
+    /// 2026-12-02 又加了修饰键维度：
     /// 只按 vk 判断会把"层里绑了 a"错当成"任何情况按 a 都吞"，于是层里的
     /// Ctrl+C、Shift+方向键也被吃掉 —— 用户看到的是"进了层快捷键全没了"。
     /// </summary>
@@ -517,7 +517,7 @@ internal static class NativeHook
             {
                 /* 重装是投递给钩子线程异步做的，所以过 60ms 再看计数：
                  * 如果这次"卸旧钩子"拿到了 ERROR_INVALID_HOOK_HANDLE，说明系统
-                 * 早就把它摘了（AHK hook.cpp:4132 的判据）。这是**确认**，不是推断 —— 
+                 * 早就把它摘了（卸载时返回 ERROR_INVALID_HOOK_HANDLE 的判据）。这是**确认**，不是推断 —— 
                  * 写进可解密的日志，下次再问"为什么掉钩子"就有据可查。 */
                 _ = System.Threading.Tasks.Task.Delay(60).ContinueWith(_ =>
                 {

@@ -308,7 +308,7 @@ public sealed partial class HotkeyEngine
     /// 而 `InputSender.DryRun` 下 `SendCount` 直接返回成功，
     /// 光看返回值在自检里是**恒绿**的（上一轮 QA 抓到的假绿）。
     ///
-    /// 注入事件带 <see cref="InputSender.SendLevel"/> 标记（`KeyInput` 里填 dwExtraInfo），
+    /// 注入事件带 <see cref="InputSender.InjectionDepth"/> 标记（`KeyInput` 里填 dwExtraInfo），
     /// 所以：① 原生层一律放行（`should_swallow` 见 level ≥ 0 → false），不会再被吞一次；
     /// ② 引擎自己只旁观不处理（`OnKeyEvent` 对注入事件提前返回）。
     /// </summary>

@@ -158,8 +158,8 @@ public sealed partial class HotkeyEngine
          *
          * 掩码的位约定与原生层一致：1=Ctrl 2=Shift 4=Alt 8=Win（就是 KeyModifiers 的值）。
          * 为什么不能只收 vk：层里绑了 `caps_a` 之后，按 Ctrl+A 会被一起吞掉 ——
-         * 用户看到的是"进了层，Ctrl+C / Ctrl+V 全没了"。AutoHotkey 的热键表
-         * 本来就是 vk × 修饰键 的二维结构，这里补上同一维度。 */
+         * 用户看到的是"进了层，Ctrl+C / Ctrl+V 全没了"。热键判定需要
+         * vk × 修饰键 两个维度，这里补上修饰键维度。 */
         var masks = new Dictionary<int, int>();
 
         void Add(string name, int mask)

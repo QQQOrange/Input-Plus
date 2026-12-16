@@ -48,3 +48,70 @@ AltSnap 与 AltDrag 均为 **GPLv3（或更新版本）**，本仓库对这两�
 沿用 GPLv2 原许可，本文件不对它做任何再许可。
 
 在本文件所声明的移植代码上，AltSnap/AltDrag 的原始版权与 GPLv3 条款继续适用。
+
+---
+
+## tantivy
+
+- 项目：tantivy — https://github.com/quickwit-oss/tantivy
+- 版本：0.27.0（vendored 于 `third_party/tantivy/`，作为 `src/ipidx` 的路径依赖随 `ipidx.dll` 分发）
+- 许可：MIT（原文见 `third_party/tantivy/LICENSE`）
+- 版权：Copyright (c) 2018 by the project authors, as listed in the AUTHORS file.
+  （权利人清单见 `third_party/tantivy/AUTHORS`）
+- 变更：含 Input Plus 的 2 处补丁（索引线程死因记录、原子写拒绝访问有界重试），
+  详见 `third_party/tantivy/VENDOR.md`；`LICENSE`、`AUTHORS`、`CHANGELOG.md` 原样保留。
+- 对外说明：本程序的本地全文索引基于 tantivy（MIT）构建，`ipidx` 为自有的 FFI/业务层。
+
+### MIT License（tantivy）
+
+```text
+Copyright (c) 2018 by the project authors, as listed in the AUTHORS file.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## liquidDX11（玻璃着色器参考实现）
+
+- 项目：liquidDX11 示例 `examples/example_win32_directx11/src/glass/`
+  （`shaders.h`、`glass.h`、`glass.cpp`、`backdrop.cpp`；仅作参考，未作为运行库链接）
+- 许可：MIT
+- 版权：Copyright (c) 2026 poncipp (https://github.com/poncippg-spec)
+- 说明：`src/ipglass/src/shaders.rs` 的玻璃着色器与 `src/InputPlus/Core/Glass/*` 的参数集
+  参考了上述目录的公开实现。该示例目录的 MIT 适用于其项目自有源码（`src/`、`docs/`、`scripts/`
+  与构建文件）；Dear ImGui 本体（Copyright (c) 2014-2026 Omar Cornut）及其它 UI/字体组件
+  未被 `ipglass` 链接或使用，不在本条目范围内。
+
+### MIT License（liquidDX11 glass example）
+
+```text
+MIT License
+
+Copyright (c) 2026 poncipp (https://github.com/poncippg-spec)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## 键盘钩子（`src/iphook`）参考说明
+
+`src/iphook` 的实现过程中曾参考 AutoHotkey 公开仓库（GPLv2）的部分实现细节（线程消息泵的重试写法与若干判据注释）。当前合规分支已移除相关引用、注释与常数组合（重试改为指数退避并与超时参数解耦）。本说明仅记录事实；是否披露、披露范围与许可结论以律师意见为准（见 `docs/GATE.md` G2）。
+

@@ -150,8 +150,8 @@ public static class InputSafety
      * 安全桌面（UAC / 锁屏）和会话切换期间，低级钩子根本不在链上，
      * 而 `PHYS_MODS` 里"Ctrl 按着"这一位是**我们自己记的**，没人来清。
      *
-     * AutoHotkey 在 `hook.cpp:1926-1982` 对 Win+L 与 Ctrl+Alt+Del 各做了一次
-     * `ResetHook(true)`，正是这个道理。这里用 `SystemEvents` 的两条事件覆盖得更全：
+     * 锁屏与安全桌面切换都需要一次修饰键复位，正是这个道理。
+     * 这里用 `SystemEvents` 的两条事件覆盖得更全：
      *   · SessionSwitch（锁屏/解锁/切换用户/远程连接）；
      *   · PowerModeChanged(Resume)（睡眠唤醒 —— 唤醒后钩子通常已被系统摘掉）。
      * 两条都只做一件事：把"系统认为按着但我们没收到抬起"的键补发抬起，

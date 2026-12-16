@@ -707,13 +707,13 @@ public static partial class SelfTest
     ///
     /// 根因不是配置，是链路的硬限制：
     ///   · 回放走 <c>MacroPlayer</c> → <c>InputSender.KeyDown/KeyUp</c> → SendInput，
-    ///     标记 <c>dwExtraInfo = TagOf(SendLevel=0)</c>；
+    ///     标记 <c>dwExtraInfo = TagOf(InjectionDepth=0)</c>；
     ///   · <c>HotkeyEngine.OnKeyEvent</c> 对 <c>injectLevel &gt;= 0</c> 的事件直接放行、**不参与判定**，
     ///     两条双击检测都在闸门之后，注入的键一颗都到不了；
     ///   · 那台机器的钩子还被系统停止投递 —— 注入键改走 Raw 兜底，
     ///     而 Raw 兜底把非物理键硬编码成 <c>injectLevel: 0</c> 再喂一遍，同样进不去。
-    /// 所以「抬 SendLevel / 打开 AcceptInjectedLevel」在这类机器上必然无效（而且
-    /// <c>SendLevel</c> 是进程级静态字段，泄漏面很大）。修法是让**播放器自己认手势**：
+    /// 所以「抬注入深度 / 打开 AcceptInjectedLevel」在这类机器上必然无效（而且
+    /// <c>InjectionDepth</c> 是进程级静态字段，泄漏面很大）。修法是让**播放器自己认手势**：
     /// 录的是手势，回放就执行那个手势对应的动作。
     ///
     /// ⚠ 全部确定性：时间由 <c>MacroPlayer.ClockMs</c> 脚本化（按"当前第几步"给时刻），

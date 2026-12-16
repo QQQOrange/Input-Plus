@@ -26,6 +26,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 安装 Python（SBOM 与合规守卫）
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: 安装 .NET SDK
         uses: actions/setup-dotnet@v4
         with:
@@ -94,6 +99,10 @@ jobs:
             throw "release-notes.md 缺失：CHANGELOG.md 里没有 v${{ steps.ver.outputs.version }} 的小节（或标题形状 tools/release.ps1 抽不出来）。不要用占位正文发版。"
           }
 
+      - name: 发行合规守卫（G4）
+        shell: pwsh
+        run: python tools/check_dist.py
+
       - name: 创建 / 更新 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -107,6 +116,9 @@ jobs:
             dist/${{ steps.ver.outputs.version }}/InputPlus.exe
             dist/${{ steps.ver.outputs.version }}/SHA256SUMS.txt
             dist/${{ steps.ver.outputs.version }}/manifest.json
+            dist/${{ steps.ver.outputs.version }}/LICENSE
+            dist/${{ steps.ver.outputs.version }}/THIRD-PARTY-NOTICES.txt
+            dist/${{ steps.ver.outputs.version }}/sbom.cdx.json
 
       - name: 上传构建清单（排障用）
         if: always()

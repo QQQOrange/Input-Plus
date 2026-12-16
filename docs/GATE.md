@@ -1,0 +1,72 @@
+# 合规门禁与外部依赖（GATE）
+
+本文件记录 Input-Plus 合规改造的六道门禁、当前状态与外部依赖。它不是法律意见；
+任何许可切换、披露范围与衍生性结论均以律师书面意见（G2）为准。
+
+- 仓库基线：`v1.9.50`（`46d4a59`）；合规工作分支：`compliance/w0-w1`
+- 改造前备份标签：`v1.9.50-precleanroom`；全量历史 bundle：`D:/Local AI/git/ip-1.9.50.bundle`
+- 独立重写孵化仓：`InputPlus-Next`（W2 平滑滚动 / W3 鼠标手势 / W4 按住拖拽，102 项验收测试）
+- 参考目录隔离规则：[`../WORKSPACE-RULES.md`](../WORKSPACE-RULES.md)
+
+## 1. 六门状态
+
+| 门 | 判据 | 验证方式 | 当前状态 |
+| --- | --- | --- | --- |
+| **G1 无残留表达（三个 P0）** | 手势、按住拖拽、平滑滚动的新实现中不存在旧实现的标识符、常量组合与来源引述 | 孵化仓 `tools/gates/g1_residual_terms.py` 机检（74 文件、0 命中、14 条白名单）+ 人工抽查 | **孵化仓通过**；主仓旧实现文件仍在，待新实现接线后删除/替换 |
+| **G2 许可可切换** | 律师 memo：无 GPL 派生面；clean-room 协议与声明有效 | 律师签字 | **未闭合（外部依赖）** |
+| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 102/102 逻辑/数值测试通过；**真机清单未执行（外部环境）** |
+| **G4 声明完整** | NOTICES 含 tantivy / liquidDX11(poncipp) / AHK 说明；发行目录含 LICENSE + NOTICES + 许可证全文 + SBOM；Cargo license 字段一致；已发布 `dist/<ver>/` 未被回填 | 解包检查 + `tools/check_dist.py` 守卫 | **本分支已完成可做部分**：NOTICES 已补；Cargo license 已修正；`dist/1.9.50` 未动，补发文本见 `dist/1.9.50+lic/`；下一版本打包脚本已接入守卫 |
+| **G5 灰区登记** | 键盘钩子 Track A 完成、Track B 明确决策；`upstream/` 已处置；349 个站点图标已替换；`Wg2*` / `WGestures*` / `LiquidGlass` 命名清理 | 决策记录 + 资产清单 + 走查 | Track A 完成（见 §2）；Track B **明确决策：暂不做**（P2，非发布阻断）；`upstream/` 已加来源说明；图标已替换为自绘 monogram 并纳入脚本；命名清理随新实现接线完成 |
+| **G6 FTO** | 手势 / 滚动 / 吸附相关专利检索完成并有结论 | 检索报告 | **未闭合（外部依赖）** |
+
+> 在 G2、G3、G6 未闭合前，继续以 GPLv3 发布，不宣称「已切换许可」「已 clean room」或「零法律风险」。
+
+## 2. W1 Track A 决策与结果（键盘钩子）
+
+| 项 | 处置 | 状态 |
+| --- | --- | --- |
+| 重试环 `0..50` × `sleep(10ms)` | 改为 6 次指数退避（1/2/4/8/16/32 ms，共 63 ms），并与 `iphook_rearm_sync(timeout_ms)` 共享同一 deadline | 完成；`cargo test --offline` 13/13 |
+| `hook.cpp:NNNN` / `sKeyState` / `HookSetState` 等引述 | 全部删除，技术结论按本 crate 语言重述 | 完成 |
+| `SendLevel` / `KEY_IGNORE_LEVEL` 命名 | 改为 `InjectionDepth` / 注入层级语义，同步 `HotkeyEngine*.cs` 与自检 | 完成；主程序 `dotnet build` 0 警告 0 错误 |
+| `src/iphook/Cargo.toml` 的 `license = "MIT"` | 删除字段并注明待法务确认 | 完成 |
+| `src/ipidx/Cargo.toml` 许可 | 改为 `GPL-3.0-only`（与仓库根 LICENSE 一致） | 完成 |
+| `src/ipglass/Cargo.toml` 许可 | 补 `MIT`（含 poncipp 参考来源） | 完成 |
+| `src/` 文本 grep 门禁 | `hook.cpp|HookSetState|sKeyState|AutoHotkey|AHK|SendLevel` 在源码中清零（NOTICES 说明行除外） | 完成 |
+| `THIRD-PARTY-NOTICES.md` AHK 说明 | grep 转绿后追加非结论性说明行，披露范围交律师 | 完成 |
+| Track B（保守重写键盘钩子） | **显式决策：暂不执行**。触发条件：律师认为 Track A 不足、尽调点名、或后续功能需求需要改动该结构 | 已登记 |
+
+## 3. W0 / W5 已完成项
+
+- **备份**：`git tag -a v1.9.50-precleanroom`、`git bundle create ../ip-1.9.50.bundle --all`、分支 `compliance/w0-w1`。
+- **声明**：`THIRD-PARTY-NOTICES.md` 只做加法补充 tantivy（含 MIT 全文与版权行）与 liquidDX11/poncipp（含 MIT 全文）。
+- **文档归档**：`docs/GESTURE-WG2-PARITY.md`、`gestures-vs-wg2.md`、`wg2-settings-spec.md`、`holddrag-gaps-spec.md`、`analysis-gesture-2026-12-03.md` 迁入 `docs/archive/` 并加归档横幅（不删除历史正文）。
+- **账本**：`docs/PROVENANCE-LEDGER.csv`（文件级来源、分级、处置与状态）。
+- **隔离**：`WORKSPACE-RULES.md`；`upstream/README-PROVENANCE.md`。
+- **图标资产**：`src/InputPlus/Assets/engine-icons/` 349 张第三方站点图标已替换为脚本生成的自绘字母 monogram（`tools/gen_engine_icons.ps1`），不再随包分发第三方标识。
+- **tantivy vendored patch**：人工 diff 复核记录见 `docs/TANTIVY-PATCH-REVIEW.md`。
+- **发行文本**：`tools/release.ps1` 为下一版本自动带入 `LICENSE`、`THIRD-PARTY-NOTICES.txt`、`licenses/*.txt`、`sbom.cdx.json`；`tools/check_dist.py` 做发行目录守卫；已发布 `dist/1.9.50/` 保持原样，补发文本单独放在 `dist/1.9.50+lic/`。
+
+## 4. 未闭合事项（需外部资源）
+
+| 事项 | 依赖 | 说明 |
+| --- | --- | --- |
+| G2 律师 memo | 律师 | 含 clean-room 有效性、GPLv2-only（CapsLock+）与 GPLv3 可组合性、`iphook` 许可字段最终写法、NOTICES 中 AHK 披露程度、已发布版本补发文本形态 |
+| G6 FTO | 专利检索机构 | 手势模板匹配、滚动缓动、边角吸附相关专利 |
+| G3 真机验收 | 真实 Windows 桌面 / 多屏 DPI / 输入注入环境 | 逻辑与数值测试已在孵化仓通过；真机清单待执行 |
+| 主仓新实现接线 | 下一波次开发 | 三个 P0 模块的独立实现在 `InputPlus-Next`，主仓需在 G1/G2 就绪后替换接线并退役旧 SelfTest 断言 |
+| golden / 真人语料 / SSIM | 外部采集 | 需在真实环境采集黑盒输入输出清单与像素基线 |
+| Track B（可选） | 决策 | 已登记为「暂不做」，非发布阻断 |
+
+## 5. 守卫命令
+
+```bash
+# 孵化仓
+python tools/gates/g1_residual_terms.py
+python tools/sbom/gen_sbom.py
+dotnet run --project tests/InputPlus.Tests
+
+# 主仓（本分支）
+cargo test --offline --manifest-path src/iphook/Cargo.toml
+dotnet build src/InputPlus/InputPlus.csproj
+python tools/check_dist.py            # 发行目录合规守卫
+```

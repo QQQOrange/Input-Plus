@@ -2,6 +2,8 @@
 name = "ipglass"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+description = "InputPlus 的液态玻璃着色器原生层"
 
 [lib]
 name = "ipglass"

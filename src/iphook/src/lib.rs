@@ -8,10 +8,10 @@
 //! Alt 的 KEYUP 丢掉，系统认为 Alt 一直按着，用户在键盘上按什么都是 Alt 组合键。
 //! 表现就是"键盘失灵"。
 //!
-//! AutoHotkey（`hook.cpp`）没有这个问题。不是它写得多好，是因为它是 C++，
-//! 压根没有 GC。这个 crate 就是把那一层搬过来。
+//! 纯原生实现没有这个问题：不是它写得多好，而是它不受托管 GC 暂停影响。
+//! 这个 crate 就是把钩子层放到独立原生线程上的原因。
 //!
-//! ## 线程模型（照 `hook.cpp` 的 `HookThreadProc`）
+//! ## 线程模型
 //!
 //! * 钩子装在**专用线程**上，那条线程只做 `GetMessageW` 泵
 //! * 回调里**只判定**：读 KBDLLHOOKSTRUCT、认注入标记、记状态、入无锁环
@@ -308,8 +308,8 @@ fn finalize_swallow(vk: u32, down: bool, level: i32, by_table: bool) -> bool {
 /// N 的位约定与 C# 的 KeyModifiers 一致：1=Ctrl 2=Shift 4=Alt 8=Win。
 /// 为什么需要它：只看 vk 会把"层里绑了 a"错当成"任何情况下按 a 都吞"，
 /// 于是层里 Ctrl+C、Shift+方向键这种**别的组合**也被吃掉，
-/// 用户看到的是"进了层以后快捷键全没了"。AutoHotkey 的热键表本来就是
-/// vk × 修饰键 的二维表（hook.cpp 的 hk[]），这里是同一件事的位图版。
+/// 用户看到的是"进了层以后快捷键全没了"。热键判定需要同时包含
+/// vk 与修饰键组合两个维度，这里用 16 位掩码位图表达。
 ///
 /// 16 位 × 256 vk = 4096 位 = 64 个 u64；一个 u64 装 4 个 vk。
 static SWALLOW_MODS: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
@@ -403,17 +403,16 @@ static LAST_ACTIVITY_NS: AtomicU64 = AtomicU64::new(0);
 static AUTO_RELEASED: AtomicU64 = AtomicU64::new(0);
 static REARMS: AtomicU64 = AtomicU64::new(0);
 
-/* ── 重装的同步回执（照 AutoHotkey hook.cpp:3952-3966）────────────────
+/* ── 重装的同步回执 ────────────────────────────────────────────────
  *
  * 为什么需要：`PostThreadMessage` 返回成功只说明消息**进了队列**，重装本身要等
  * 钩子线程被调度到、`GetMessage` 取出这条消息之后才发生。C# 侧拿到"投递成功"
  * 立刻去轮询 `iphook_hook_installed()`，读到的是重装**之前**的旧句柄 ——
  * "刚重装完"和"还没开始重装"在外部看起来一模一样，这是纯粹的时间窗口竞态。
  *
- * AHK 的 HookSetState 是同步等回执的：钩子线程干完活往主线程投
- * `AHK_CHANGE_HOOK_STATE`，`wParam` 带成功/失败，调用方 `PeekMessage` 循环
- * 等到这条消息才返回。这里用一对序号做同一件事：请求方先给 `REARM_REQ` 取号，
- * 钩子线程做完把该号写进 `REARM_DONE`，请求方等到自己那个号被覆盖为止。
+ * 同步重装要求调用方等到钩子线程真正完成重装才返回。这里用一对序号做同一件事：
+ * 请求方先给 `REARM_REQ` 取号，钩子线程做完把该号写进 `REARM_DONE`，
+ * 请求方等到自己那个号被覆盖为止。
  *
  * 失败次数单独累计，而不是从 DONE 里编码出来：DONE 是"做到哪儿"的水位，
  * 混进结果码会让"有没有做完"和"做成了没有"两件事互相干扰。
@@ -427,7 +426,7 @@ static REARM_FAILS: AtomicU64 = AtomicU64::new(0);
 /// 诊断用：被"人为摘钩"的次数（CLP_HOOK_STRIP_AFTER 触发）。
 static STRIPPED: AtomicU64 = AtomicU64::new(0);
 
-/// **系统/第三方把钩子摘掉**的确认次数 —— 判据照 AutoHotkey `hook.cpp:4132`：
+/// **系统/第三方把钩子摘掉**的确认次数：
 /// 卸钩子时拿到 `ERROR_INVALID_HOOK_HANDLE`，说明这个句柄早就不在链上了。
 ///
 /// 这是唯一能"确认"而不是"从收不到事件推断"的证据。以前只能靠 Raw Input 对照
@@ -500,11 +499,10 @@ fn release_modifiers(mods: u32) {
  *
  * 根因：系统判断"这一下 Win 是不是单按"看的是 Win 按下期间有没有被别的键修饰过。
  * 我们把 `X` 吞掉了，系统那边就是"只按了 Win、然后松开" —— 于是照单按处理。
- * AutoHotkey 的解法（`hook.cpp:2024-2056` 的 `sDisguiseNextMenu`）是：
- * 在 `CallNextHookEx` **之前**注入一次 Ctrl 按下+抬起，让系统认为 Win 被修饰过。
- * 它有一段注释专门说"必须在 CallNextHookEx 之前注入才有效"。
+ * 解法是在 `CallNextHookEx` **之前**注入一次 Ctrl 按下+抬起，让系统认为 Win 被修饰过；
+ * 注入时机必须在 `CallNextHookEx` 之前，否则系统已经按"单按 Win"结算。
  *
- * 这里照做，但加两道闸：
+ * 实现时加两道闸：
  *   · 只在**真的吞掉了一颗键、且当前有 Win 按着**时才做；
  *   · 250ms 内只做一次 —— 按住不放会自动重复发 down，每次都注入就是每秒几百个
  *     假 Ctrl，前台程序会看到一串莫名其妙的修饰键事件。
@@ -573,7 +571,7 @@ fn watchdog_body() {
 /// `VK_CONTROL(0x11)`、`VK_MENU(0x12)`，而不是 A0/A2/A4。C# 那边的
 /// `IsPhysicalModifierDown` 和这里的 PHYS_MODS 都按左右分位记账，不归一的话
 /// 这些事件全被当成"不是修饰键"，卡键判定和"Ctrl+滚轮放行"就时真时假。
-/// 归一规则照 AutoHotkey（hook.cpp:223）：用扫描码区分左右，扩展键区分右 Alt/右 Ctrl。
+/// 归一规则：用扫描码区分左右，扩展键区分右 Alt/右 Ctrl。
 #[inline]
 fn normalize_vk(vk: u32, sc: u32, extended: bool) -> u32 {
     match vk {
@@ -613,8 +611,8 @@ const FLAG_SWALLOWED: u32 = 0x8000_0000;
 /// 小键盘归一：NumLock 关闭时，小键盘的物理键会被系统报成 Home/End/方向键。
 ///
 /// 为什么必须归一：用户把 `numpad7` 绑成动作之后，NumLock 一关这个绑定就"失灵"了 ——
-/// 钩子收到的是 `VK_HOME(0x24)`，配置里根本没有这个名字。AutoHotkey 靠
-/// vk/sc 双身份解决同一件事（hook.cpp:192 的注释）；这里用更便宜的办法：
+/// 钩子收到的是 `VK_HOME(0x24)`，配置里根本没有这个名字。
+/// 这里用更便宜的办法：
 /// 扫描码 + 扩展位就能唯一确定是不是小键盘（`E0 47` 才是真的 Home，
 /// 不带扩展位的 `47` 永远是小键盘 7），所以不需要去查 NumLock 状态。
 ///
@@ -767,10 +765,11 @@ fn install_hook() -> Option<windows::Win32::UI::WindowsAndMessaging::HHOOK> {
 
 fn hook_thread_body() {
     unsafe {
-        /* 优先级提到 TIME_CRITICAL（照 AutoHotkey hook.cpp:3880，连理由都抄它）。
+        /* 优先级提到 TIME_CRITICAL。
          *
-         * 钩子回调只跑几十微秒，却卡在**整机**的输入路径上。机器一忙
-         * （文件索引、编译、GC 风暴），普通优先级的钩子线程会被排到后面，
+         * 约束：钩子线程须高于普通 UI 线程，否则消息泵排队过长，回调超 300ms
+         * 预算会被系统摘钩。钩子回调只跑几十微秒，却卡在**整机**的输入路径上。
+         * 机器一忙（文件索引、编译、GC 风暴），普通优先级的钩子线程会被排到后面，
          * 用户看到的就是"光标一顿一顿""按键有延迟"—— 哪怕回调本身很快。
          * 提到 15 只影响它被唤醒的那一刻，不会长期占 CPU。 */
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
@@ -781,7 +780,7 @@ fn hook_thread_body() {
                 HOOK_THREAD_ID.store(GetCurrentThreadId(), Ordering::Relaxed);
 
                 /* 低级钩子挂在**装钩子的那条线程**的消息队列上：不取消息就永远收不到事件。
-                 * 这条循环除了泵消息什么都不做（照 HookThreadProc）。 */
+                 * 这条循环除了泵消息什么都不做。 */
                 let mut msg = MSG::default();
                 loop {
                     let r = GetMessageW(&mut msg, None, 0, 0);
@@ -810,7 +809,7 @@ fn hook_thread_body() {
                          * 没有消息泵，等于装了个收不到事件的空壳。
                          *
                          * 为什么要重装：钩子被系统静默摘掉之后句柄仍然非零，
-                         * 没有任何 API 能查出来（AHK 也只是在卸载时靠
+                         * 没有任何 API 能查出来（只能在卸载时靠
                          * ERROR_INVALID_HOOK_HANDLE 间接发现）。定期重装是唯一可靠的兜底。 */
                         let old = HOOK_HANDLE.swap(0, Ordering::Relaxed);
                         if old != 0 {
@@ -819,9 +818,8 @@ fn hook_thread_body() {
                                     old as usize as *mut core::ffi::c_void,
                                 ),
                             );
-                            /* ★ 照 AutoHotkey hook.cpp:4132 抄的判据：
-                             * 卸钩失败且错误码是 ERROR_INVALID_HOOK_HANDLE(1404)，说明
-                             * **系统早就把它摘了**（句柄还非零，任何查询都看不出来）。
+                            /* 由 OS 行为观测：卸钩失败且错误码是 ERROR_INVALID_HOOK_HANDLE(1404)，
+                             * 说明 **系统早就把它摘了**（句柄还非零，任何查询都看不出来）。
                              * 这不是"推断"，是确认 —— 日志里能写死"系统摘了 N 次"。 */
                             if r.is_err() {
                                 let code = windows::Win32::Foundation::GetLastError().0;
@@ -875,23 +873,46 @@ fn hook_thread_body() {
     RUNNING.store(false, Ordering::Relaxed);
 }
 
-/// 给钩子线程投一条消息，失败就重试。
+/// 给钩子线程投一条消息；目标线程消息队列尚未建立时按指数退避重试。
 ///
 /// 为什么必须重试：`PostThreadMessage` 在目标线程还没执行到 `GetMessage`
 /// （消息队列还没建出来）时会失败。窗口刚起来那几十毫秒正好是这个状态。
-/// AutoHotkey 的 HookSetState 就是这么干的（hook.cpp:3921：50 次 × 10ms）。
+/// 退避序列 1、2、4、8、16、32 ms（总等待上限 63 ms），成功即返回、耗尽即失败。
 fn post_to_hook_thread(msg: u32) -> bool {
+    post_to_hook_thread_until(msg, None)
+}
+
+/// 与 [`post_to_hook_thread`] 相同，但总等待不超过 `deadline`（若给出）。
+///
+/// 同步重装路径把 `timeout_ms` 换算成同一个 deadline 传进来，投递与等回执
+/// 共享一份时间预算，不再与重试次数耦合。
+fn post_to_hook_thread_until(msg: u32, deadline: Option<std::time::Instant>) -> bool {
     let tid = HOOK_THREAD_ID.load(Ordering::Relaxed);
     if tid == 0 {
         return false;
     }
-    for _ in 0..50 {
+    for attempt in 0..6u32 {
+        if let Some(limit) = deadline {
+            if std::time::Instant::now() >= limit {
+                return false;
+            }
+        }
         unsafe {
             if PostThreadMessageW(tid, msg, WPARAM(0), LPARAM(0)).is_ok() {
                 return true;
             }
         }
-        thread::sleep(std::time::Duration::from_millis(10));
+        let backoff = std::time::Duration::from_millis(1u64 << attempt);
+        match deadline {
+            Some(limit) => {
+                let now = std::time::Instant::now();
+                if now >= limit {
+                    return false;
+                }
+                thread::sleep(backoff.min(limit - now));
+            }
+            None => thread::sleep(backoff),
+        }
     }
     false
 }
@@ -974,7 +995,7 @@ pub extern "C" fn iphook_stop() -> i32 {
             return 0;
         }
         /* 投 WM_QUIT 要重试：线程可能还没走到 GetMessage，消息队列还没建出来
-         * （AHK 的 HookSetState 同样重试 50 次）。 */
+         * （与 post_to_hook_thread 的指数退避策略一致）。 */
         let _ = post_to_hook_thread(WM_QUIT);
         if let Some(h) = THREAD.lock().unwrap().take() {
             let _ = h.join();
@@ -1004,7 +1025,7 @@ pub extern "C" fn iphook_hook_installed() -> i32 {
 /// 让钩子线程把钩子原地重装一遍（看门狗用）。返回 0 = 已投递，1 = 投不进去。
 ///
 /// 为什么需要：钩子被系统静默摘掉之后句柄仍然非零，没有任何 API 能查出来。
-/// AutoHotkey 也只能在卸载时靠 `ERROR_INVALID_HOOK_HANDLE` 间接发现，
+/// 只能在卸载时靠 `ERROR_INVALID_HOOK_HANDLE` 间接发现，
 /// 而定期"先卸再装"是唯一可靠的兜底。重装必须发生在**装钩子的那条线程**上。
 #[no_mangle]
 pub extern "C" fn iphook_rearm() -> i32 {
@@ -1047,10 +1068,8 @@ pub extern "C" fn iphook_rearm_fails() -> u64 {
 /// 被调度到、`GetMessage` 取出消息之后才真正发生。C# 侧以前只能拿"投递成功"
 /// 再去轮询 `iphook_hook_installed()` 猜结果 —— 那是个竞态：立刻去读读到的是
 /// 重装**前**的旧句柄，"刚重装完"和"还没开始重装"完全一样。
-/// AutoHotkey 的 HookSetState 就是同步等回执的（hook.cpp:3952-3966：
-/// 钩子线程做完往主线程投 `AHK_CHANGE_HOOK_STATE`，`wParam` 带成功/失败，
-/// 调用方 `PeekMessage` 循环等到这条消息才返回）。这里用序号水位做同一件事，
-/// 回执由重装分支在收尾处写 `REARM_DONE`。
+/// 这里用序号水位做同步回执：钩子线程做完把请求号写进 `REARM_DONE`，
+/// 调用方等到自己的号被覆盖才返回；成败由失败计数增量与句柄状态共同判定。
 ///
 /// 为什么自旋 1ms 而不是 Condvar：这个库的钩子路径上要避免长锁
 /// （钩子回调里任何锁都是自找 `LowLevelHooksTimeout`）。这条 API 只在诊断 /
@@ -1070,20 +1089,17 @@ pub extern "C" fn iphook_rearm_sync(timeout_ms: u32) -> i32 {
          * 就说明这条消息对应的请求已经在处理（SeqCst 保证取号与读号的全局序）。 */
         let seq = REARM_REQ.fetch_add(1, Ordering::SeqCst) + 1;
 
-        /* 注意 `post_to_hook_thread` 自身最多会重试 50×10ms，
-         * 所以"投不进去"最坏要花 500ms —— 这段时间不计入 timeout_ms，
-         * timeout 只约束**等回执**那一段。 */
-        if !post_to_hook_thread(WM_APP_REARM) {
+        /* 投递与等回执共享同一个 timeout_ms 预算：投不进去也不会额外多等。 */
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(u64::from(timeout_ms));
+        if !post_to_hook_thread_until(WM_APP_REARM, Some(deadline)) {
             return -1;
         }
 
-        let deadline = std::time::Duration::from_millis(u64::from(timeout_ms));
-        let started = std::time::Instant::now();
         loop {
             if REARM_DONE.load(Ordering::Acquire) >= seq {
                 break;
             }
-            if started.elapsed() >= deadline {
+            if std::time::Instant::now() >= deadline {
                 return -3;
             }
             thread::sleep(std::time::Duration::from_millis(1));

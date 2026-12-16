@@ -10,7 +10,7 @@ namespace InputPlus.Core.Input;
 /// <summary>
 /// 全局低级键盘钩子（WH_KEYBOARD_LL）。
 /// 只做“判断 + 排队”，任何耗时动作都要通过回调交给动作队列执行，
-/// 否则系统会因为钩子超时把钩子静默移除（上游 AutoHotkey 版本没有这个保护）。
+/// 否则系统会因为钩子超时把钩子静默移除。
 /// </summary>
 public sealed class KeyboardHook : IDisposable, IHookBackendHost
 {
@@ -18,7 +18,7 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
      *
      * 手势服务需要一颗“自己的”鼠标钩子：宿主模式（--hookhost）下键盘/鼠标钩子
      * 在最小进程里，主进程的 Engine.Hook 根本没装 —— 手势订阅它等于订阅空气。 */
-    /* ── 按键 trace 的明文出口（仿 AutoHotkey 的 KeyHistory）──────────────────
+    /* ── 按键 trace 的明文出口 ──────────────────────────────────────────────
      *
      * 为什么需要：`--trace` 原本写 `logs\app.log`，而那个文件是 SecureFile.AppendBlock
      * 写的 `CLP2:` 加密块 —— 2026-12-01 排查"某个键失灵"时，一条明文都搜不出来，
@@ -94,7 +94,7 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
     /// 键盘事件回调：(vk, down, injectionLevel, nativeFlags) → 是否吞掉。
     ///
     /// 第三个参数 2026-12-01 从 <c>bool injectedByUs</c> 升成 <c>int injectionLevel</c>
-    /// （仿 AHK 的 SendLevel）：
+    /// （注入深度）：
     ///   · &lt; 0  → 不是本程序发的，正常判定
     ///   · 0..254 → 本程序的普通动作注入
     ///   · <see cref="InputSender.LevelSelfTest"/> → 自检探针，只放行、不进判定
@@ -112,11 +112,11 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
     /// <summary>
     /// 钩子重装之后触发（在钩子线程上）。
     ///
-    /// 借 AutoHotkey 的教训（`hook.cpp:4125` 的注释）：重装时最怕的不是"漏几个键"，
+    /// 重装时最怕的不是"漏几个键"，
     /// 而是**新钩子带着旧的状态表进场** —— 旧钩子被摘之前按下、没来得及抬起的键，
     /// 在新钩子里会变成永久的"幽灵按住"。
     ///
-    /// 但没照抄 AHK 的"装之前清"。AHK 是卸了再装，所以它能"装前清"；
+    /// "先卸再装"可以在装之前清状态表；
     /// InputPlus 是**先装新的、再卸旧的**（为了没有 80ms 全放行空窗，那个空窗会让 Tab 漏给前台）。
     /// 顺序反过来了，复位的正确时机也跟着反：**卸掉旧钩子之后**。
     /// 那一刻旧事件不会再进来、新钩子还没收到东西，窗口才是闭合的。
@@ -320,7 +320,7 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
 
     /* ── trace 里的"这一下按给了谁" ──
      *
-     * 照 AutoHotkey 的 KeyHistory：它每条记录都带目标窗口。没有这一列的时候，
+     * 每条记录都带目标窗口。没有这一列的时候，
      * 用户说"组合键在这个程序里没反应"，我们只能问"那你当时在哪个程序"。
      *
      * 只在 trace 打开时才会被调用（调用点在 `if (_traceKeys)` 里面），

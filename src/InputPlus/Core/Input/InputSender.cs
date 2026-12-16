@@ -17,13 +17,12 @@ public static class InputSender
     /// <summary>
     /// 注入事件标记的低 32 位 —— 魔数 "CLP!"，用来认出"这条是我们发的"。
     ///
-    /// ★ 2026-12-01 借 AutoHotkey 的 <c>KEY_IGNORE_LEVEL(level)</c> 升成值域：
-    /// 高 32 位放 <see cref="SendLevel"/>，低 32 位保持这个魔数不变。
+    /// ★ 2026-12-01 升成值域：高 32 位放 <see cref="InjectionDepth"/>，
+    /// 低 32 位保持这个魔数不变。
     ///
-    /// 为什么值域比布尔强（AHK 的原话，keyboard_mouse.cpp:1103）：
-    /// "use KEY_IGNORE except when SendLevel is non-zero (since that would
-    ///  indicate that the script probably wants to trigger a hotkey)"。
-    /// 一条布尔只能表达"是我发的/不是"，表达不了"是我发的，但这一条该被热键看见"。
+    /// 为什么值域比布尔强：一条布尔只能表达"是我发的/不是"，表达不了
+    /// "是我发的，但这一条该被热键看见"。值域把注入深度编码进标记，
+    /// 热键判定即可按深度决定是否放行。
     /// 现在自检探针（<see cref="LevelSelfTest"/>）既能带标记被认出来，
     /// 又不会被当成用户按键 —— 这正是旧版非得用"完全裸奔的 TapUntagged"绕过去的原因。
     /// </summary>
@@ -38,19 +37,19 @@ public static class InputSender
     public const int LevelSelfTest = 0xFF;
 
     /// <summary>
-    /// 当前注入层（0 = 普通动作）。仿 AHK v2 的 <c>SendLevel</c>。
+    /// 当前注入深度（0 = 普通动作）。
     ///
     /// 调用方在发"应该被热键看见"的注入时把临时抬到 1，发完复原。
     /// 钩子那侧按 <see cref="LevelOf"/> 取回来比较。
     /// </summary>
-    public static int SendLevel { get; set; }
+    public static int InjectionDepth { get; set; }
 
     /// <summary>
     /// 注入事件参与热键判定的最低 level（K4，2026-12-03）。
     ///
     /// 0 = 关闭（默认，行为与以前完全一致：注入事件一律不触发热键）。
-    /// 设成 N（≥1）之后，`SendLevel ≥ N` 的注入事件会被当成"物理按键"参与热键判定
-    /// ——这就是 AutoHotkey `#InputLevel` 的语义，用来让宏内部再触发一条热键。
+    /// 设成 N（≥1）之后，`InjectionDepth ≥ N` 的注入事件会被当成"物理按键"参与热键判定
+    /// ——用来让宏内部再触发一条热键。
     /// 这类事件**永不吞**（见 HotkeyEngine.OnKeyEvent），否则会把 SendInput 那条路掐断。
     /// </summary>
     public static int AcceptInjectedLevel { get; set; }
@@ -759,7 +758,7 @@ public static class InputSender
                     wScan = unicode ? (ushort)vk : scan,
                     dwFlags = flags,
                     time = 0,
-                    dwExtraInfo = TagOf(SendLevel),
+                    dwExtraInfo = TagOf(InjectionDepth),
                 },
             },
         };
@@ -1397,7 +1396,7 @@ public static class InputSender
                 dy = dy,
                 mouseData = vk switch { 0x05 => 1u, 0x06 => 2u, _ => 0u },
                 dwFlags = flags,
-                dwExtraInfo = TagOf(SendLevel),
+                dwExtraInfo = TagOf(InjectionDepth),
             },
         },
     };
@@ -1474,7 +1473,7 @@ public static class InputSender
                     dy = dy,
                     mouseData = vk switch { 0x05 => 1u, 0x06 => 2u, _ => 0u },
                     dwFlags = flag | position,
-                    dwExtraInfo = TagOf(SendLevel),
+                    dwExtraInfo = TagOf(InjectionDepth),
                 },
             },
         };
@@ -2189,7 +2188,7 @@ public static class InputSender
                 {
                     mouseData = unchecked((uint)(notches * 120)),
                     dwFlags = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL,
-                    dwExtraInfo = TagOf(SendLevel),
+                    dwExtraInfo = TagOf(InjectionDepth),
                 },
             },
         };
@@ -2219,7 +2218,7 @@ public static class InputSender
                 {
                     mouseData = unchecked((uint)delta),
                     dwFlags = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL,
-                    dwExtraInfo = TagOf(SendLevel),
+                    dwExtraInfo = TagOf(InjectionDepth),
                 },
             },
         };
@@ -2234,7 +2233,7 @@ public static class InputSender
             type = INPUT_MOUSE,
             U = new InputUnion
             {
-                mi = new MOUSEINPUT { dwFlags = right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN, dwExtraInfo = TagOf(SendLevel) },
+                mi = new MOUSEINPUT { dwFlags = right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN, dwExtraInfo = TagOf(InjectionDepth) },
             },
         };
         var up = new INPUT
@@ -2242,7 +2241,7 @@ public static class InputSender
             type = INPUT_MOUSE,
             U = new InputUnion
             {
-                mi = new MOUSEINPUT { dwFlags = right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP, dwExtraInfo = TagOf(SendLevel) },
+                mi = new MOUSEINPUT { dwFlags = right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP, dwExtraInfo = TagOf(InjectionDepth) },
             },
         };
         Send(down, up);
@@ -2289,7 +2288,7 @@ public static class InputSender
                         VK.WheelRight => 120u,
                         _ => 0u,
                     },
-                    dwExtraInfo = TagOf(SendLevel),
+                    dwExtraInfo = TagOf(InjectionDepth),
                 },
             },
         };
@@ -2333,7 +2332,7 @@ public static class InputSender
                 {
                     dwFlags = flag,
                     mouseData = vk switch { 0x05 => 1u, 0x06 => 2u, _ => 0u },
-                    dwExtraInfo = TagOf(SendLevel),
+                    dwExtraInfo = TagOf(InjectionDepth),
                 },
             },
         };
@@ -2401,7 +2400,7 @@ public static class InputSender
             type = INPUT_MOUSE,
             U = new InputUnion
             {
-                mi = new MOUSEINPUT { dx = dx, dy = dy, dwFlags = 0x0001 /*MOVE*/, dwExtraInfo = TagOf(SendLevel) },
+                mi = new MOUSEINPUT { dx = dx, dy = dy, dwFlags = 0x0001 /*MOVE*/, dwExtraInfo = TagOf(InjectionDepth) },
             },
         };
         Send(input);

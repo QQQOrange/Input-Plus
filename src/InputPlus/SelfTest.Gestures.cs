@@ -58,7 +58,7 @@ public static partial class SelfTest
         var (miss, _) = GestureEngine.Match(new[] { downward }, big, GestureOptions.Default);
         Check("方向不符时宁可不认", miss == null);
 
-        // ---- AutoHotkey 按键串 → 本软件的序列写法 ----
+        // ---- 按键串 → 本软件的序列写法 ----
         CheckEqual("^v 翻译成 ctrl+v", WGesturesImporter.ConvertKeys("^v"), "ctrl+v");
         CheckEqual("{LCtrl}(c) 翻译成 ctrl+c", WGesturesImporter.ConvertKeys("{LCtrl}(c)"), "ctrl+c");
         CheckEqual("%{F4} 翻译成 alt+f4", WGesturesImporter.ConvertKeys("%{F4}"), "alt+f4");

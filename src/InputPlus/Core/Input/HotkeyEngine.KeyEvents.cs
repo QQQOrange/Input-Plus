@@ -59,17 +59,16 @@ public sealed partial class HotkeyEngine
     {
         /* 自检探针（LevelSelfTest）走单独一条路：只放行，不销账、不进层、不动状态表。
          *
-         * 2026-12-01 借 AHK 的 SendLevel 语义加的。以前探针是"完全裸奔"
-         * （dwExtraInfo = 0），钩子认不出来，于是它会被当成用户按键走完整套判定 ——
-         * 而 60 秒一轮的自检会让 InjectedPending 账本反复被写脏。
-         * 现在带专属 level，认出来直接放行。 */
+         * 2026-12-01 引入注入深度语义后，探针带专属 level（dwExtraInfo 标记），
+         * 钩子认出来直接放行；否则它会被当成用户按键走完整套判定 ——
+         * 而 60 秒一轮的自检会让 InjectedPending 账本反复被写脏。 */
         if (injectLevel == InputSender.LevelSelfTest) return false;
 
         bool injected = injectLevel >= 0;
 
-        /* ★ K4（2026-12-03）：SendLevel 分级透传。
+        /* ★ K4（2026-12-03）：注入深度分级透传。
          *
-         * AHK 的 `#InputLevel` 允许"某个 SendLevel 之上的注入事件也能触发热键"，
+         * 允许"某个注入深度之上的注入事件也能触发热键"，
          * 用来做"宏里再触发一条热键"而不会自激。本项目以前只有 0（普通注入）
          * 和 255（自检探针）两档，中间是空的 —— 于是宏里发出去的键永远触发不了热键。
          *

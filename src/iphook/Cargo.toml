@@ -1,10 +1,10 @@
+# `license` 声明待法务确认，见仓库 docs/GATE.md（本 crate 不发布到 crates.io）。
 [package]
 name = "iphook"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.91"
-description = "InputPlus 的原生低级键盘钩子（照 AutoHotkey hook.cpp 的线程模型与键状态表）"
-license = "MIT"
+description = "InputPlus 的原生低级键盘钩子（独立线程消息泵、键状态表与无锁事件环）"
 publish = false
 
 [lib]

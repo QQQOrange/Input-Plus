@@ -8,7 +8,7 @@ namespace InputPlus.UI;
 
 /// <summary>
 /// 剪贴板监听：用 AddClipboardFormatListener 接收 WM_CLIPBOARDUPDATE。
-/// 上游 AutoHotkey 版本用 OnClipboardChange + 定时器，这里改成纯消息驱动，
+/// 旧版用轮询回调 + 定时器，这里改成纯消息驱动，
 /// 空闲时零 CPU 占用。
 /// </summary>
 public sealed class ClipboardWatcher : IDisposable
