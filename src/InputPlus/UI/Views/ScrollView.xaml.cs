@@ -114,7 +114,11 @@ public partial class ScrollView : UserControl
         Save();
     }
 
-    /// <summary>四个数字框共用：只认能解析成数字的输入，越界就夹到范围内。</summary>
+    /// <summary>
+    /// 四个数字框共用：只认能解析成数字的输入，越界就夹到范围内。
+    /// 输入框仍按小数解析（用户打 137.5 不算错），写回时四舍五入成整数 ——
+    /// 持久化字段是整数（Wave G），与旧值域完全兼容。
+    /// </summary>
     private void OnNumberChanged(object sender, TextChangedEventArgs e)
     {
         if (_sync || _host == null) return;
@@ -122,14 +126,18 @@ public partial class ScrollView : UserControl
         string text = (sender as TextBox)?.Text ?? "";
         if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v)) return;
 
-        if (ReferenceEquals(sender, StepBox)) o.StepSize = Math.Clamp(v, 10, 1000);
-        else if (ReferenceEquals(sender, DurationBox)) o.AnimationTime = Math.Clamp(v, 40, 2000);
-        else if (ReferenceEquals(sender, AccelDeltaBox)) o.AccelerationDelta = Math.Clamp(v, 5, 1000);
-        else if (ReferenceEquals(sender, AccelMaxBox)) o.AccelerationMax = Math.Clamp(v, 1, 20);
+        if (ReferenceEquals(sender, StepBox)) o.StepSize = StoreNumber(v, 10, 1000);
+        else if (ReferenceEquals(sender, DurationBox)) o.AnimationTime = StoreNumber(v, 40, 2000);
+        else if (ReferenceEquals(sender, AccelDeltaBox)) o.AccelerationDelta = StoreNumber(v, 5, 1000);
+        else if (ReferenceEquals(sender, AccelMaxBox)) o.AccelerationMax = StoreNumber(v, 1, 20);
         else return;
 
         Save();
     }
+
+    /// <summary>界面输入（可能是小数）→ 持久化的整数：先夹到滑杆范围，再四舍五入（远离零）。</summary>
+    private static int StoreNumber(double value, int min, int max)
+        => (int)Math.Round(Math.Clamp(value, (double)min, (double)max), MidpointRounding.AwayFromZero);
 
     private void OnPulseChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {

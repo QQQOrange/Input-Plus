@@ -1,9 +1,17 @@
+using System.Text.Json.Serialization;
+
 namespace InputPlus.Core.Settings;
 
 /// <summary>
 /// 平滑滚动的参数（<b>持久化形状</b>）：这组数字定义滚轮的手感 —— 一格 =
 /// <see cref="StepSize"/> 像素、动画时长 <see cref="AnimationTime"/> 毫秒、曲线尾巴长度
 /// <see cref="PulseScale"/>。字段名就是持久化键名（JSON 键名），改名要迁移配置。
+///
+/// 类型规则（Wave G）：像素/毫秒这类**整数量**（<see cref="StepSize"/>、<see cref="AnimationTime"/>、
+/// <see cref="AccelerationDelta"/>、<see cref="AccelerationMax"/>，以及 <see cref="ScrollAppRule"/>
+/// 的两个可空覆盖项）是 <c>int</c> / <c>int?</c>；旧版写过的小数值（含 <c>137.5</c> 这类）在
+/// 反序列化时由宽容读的 converter 按四舍五入吸收（不抛、不丢），投影到引擎因此无损；
+/// <see cref="PulseScale"/> 是连续量，仍为 <c>double</c>。
 ///
 /// <see cref="Enabled"/> 出厂是关的：全系统的滚轮手感不该在用户没点过任何东西时被改掉。
 ///
@@ -16,11 +24,13 @@ public sealed class ScrollOptions
     /// <summary>总开关。关掉时滚轮事件原样放行，一个字节都不改。</summary>
     public bool Enabled { get; set; }
 
-    /// <summary>一格滚轮（120）滚动多少像素。</summary>
-    public double StepSize { get; set; } = 120;
+    /// <summary>一格滚轮（120）滚动多少像素（整数像素）。</summary>
+    [JsonConverter(typeof(LenientIntJsonConverter))]
+    public int StepSize { get; set; } = 120;
 
-    /// <summary>一格滚轮滚完这段距离用的时间（毫秒）。</summary>
-    public double AnimationTime { get; set; } = 360;
+    /// <summary>一格滚轮滚完这段距离用的时间（整数毫秒）。</summary>
+    [JsonConverter(typeof(LenientIntJsonConverter))]
+    public int AnimationTime { get; set; } = 360;
 
     /// <summary>
     /// 缓动曲线的"尾巴"长度：4 = 尾巴是前半段的 4 倍长。
@@ -31,11 +41,13 @@ public sealed class ScrollOptions
     /// <summary>连续快速滚动时按倍数加速（默认关）。</summary>
     public bool Acceleration { get; set; }
 
-    /// <summary>两次滚轮间隔小于这个毫秒数才算"连续快滚"。</summary>
-    public double AccelerationDelta { get; set; } = 70;
+    /// <summary>两次滚轮间隔小于这个毫秒数才算"连续快滚"（整数毫秒）。</summary>
+    [JsonConverter(typeof(LenientIntJsonConverter))]
+    public int AccelerationDelta { get; set; } = 70;
 
-    /// <summary>加速的上限倍数。</summary>
-    public double AccelerationMax { get; set; } = 7;
+    /// <summary>加速的上限倍数（整数倍）。</summary>
+    [JsonConverter(typeof(LenientIntJsonConverter))]
+    public int AccelerationMax { get; set; } = 7;
 
     /// <summary>横向滚轮（触摸板左右滑 / 滚轮左右拨）也平滑。</summary>
     public bool Horizontal { get; set; } = true;
@@ -82,9 +94,13 @@ public sealed class ScrollAppRule
     /// <summary>这个程序里要不要平滑滚动。false = 整个放行，交给系统。</summary>
     public bool Enabled { get; set; } = true;
 
-    public double? StepSize { get; set; }
+    /// <summary>这个程序里一格滚轮滚多少像素；<c>null</c> = 跟随全局。</summary>
+    [JsonConverter(typeof(LenientNullableIntJsonConverter))]
+    public int? StepSize { get; set; }
 
-    public double? AnimationTime { get; set; }
+    /// <summary>这个程序里的动画时长（毫秒）；<c>null</c> = 跟随全局。</summary>
+    [JsonConverter(typeof(LenientNullableIntJsonConverter))]
+    public int? AnimationTime { get; set; }
 
     public ScrollAppRule Clone() => new()
     {

@@ -4,7 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using InputPlus.Core.Qbar.Search;
+using InputPlus.Core.Scroll;
 using InputPlus.Core.Settings;
+using InputPlus.Wheelflow;
 
 namespace InputPlus.Core;
 
@@ -78,6 +80,18 @@ internal static class QbarSettingsDump
                       + " / BuiltinRulesEnabled=" + o.BuiltinRulesEnabled
                       + " / Backend=" + o.Backend
                       + " / FuzzyWhenSparse=" + o.FuzzyWhenSparse + " / PinyinEnabled=" + o.PinyinEnabled);
+
+        /* 平滑滚动：把「设置里存了什么」与「引擎实际拿到的 11 个参数（wire 形态）」并排摊开。
+         * 为什么看 wire 形态：真正生效的是投影 + 归一之后那一组值（旧配置里的小数、越界值
+         * 都会在这里现形），这也是 ScrollOptionsWire 在主仓的唯一真实消费点。 */
+        sb.AppendLine();
+        sb.AppendLine("--- 平滑滚动（引擎实际参数 / wire：ScrollOptionsWire）---");
+        sb.AppendLine("  Enabled(设置)=" + (s.Scroll?.Enabled ?? false)
+                      + "  例外规则=" + (s.ScrollApps?.Count ?? 0) + " 条");
+        foreach (KeyValuePair<string, string> kv in ScrollOptionsWire.ToWire(ScrollTuningProjection.ToTuning(s.Scroll)))
+        {
+            sb.AppendLine("  " + kv.Key + " = " + kv.Value);
+        }
 
         string text = sb.ToString();
         string path = "";
