@@ -170,3 +170,32 @@ INPUTPLUS_DATA=<临时目录> dotnet run --project src/InputPlus/InputPlus.cspro
 | 4 | 精确规则先于通配；`?`/`*` 当 glob；规则名按含扩展名整体比较 | **优先级/语法变化** | 表里先加 `C:\Apps\*` 再加 `special.exe` → `C:\Apps\special.exe` 命中精确；规则 `C:\x\a?.exe` 会通配 | 自检 `TestWheelflowPump` 已钉新语义；待产品确认 |
 
 上述 1–4 不影响"全局开关关闭 / 全局开启"这一主路径；受影响的只是少数用户的**按应用例外**边界。
+
+### 8.2 Wave E 验证记录（2026-12-16 实跑；W4 按住拖拽 → W3 手势接线并退役旧实现）
+
+主仓工作分支 `compliance/w0-w1`，基线 `5b9cace`；孵化仓 `InputPlus-Next` @ `7805fe2`。
+Wave E 提交链：`43e4766` S1 → `a0f6428` S2 前置 → `d2e54cf` S2 → `d95049a` S3 → `0e21910` S4 → `8350f61` S5 → `a911e0f` S6 → 本提交 S7。
+证据目录：`input-plus-wave-e/evidence/`（全部为实跑输出原文）。
+
+| 命令 | 结果 | 证据文件 |
+| --- | --- | --- |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Debug` / `-c Release` / `-c Release -p:IncludeDiagnostics=false` | 三配置均 0 警告 0 错误 | `build_all.txt` |
+| 临时 `dotnet publish … -c Release -r win-x64 --self-contained false -p:IncludeDiagnostics=false -o <tmp>`（`InputPlus.exe` 18,485,606 B）+ `python tools/check_symbols.py --dir <tmp>` | `SYMBOL GATE PASSED (files=1 bytes=18485606)` rc=0 —— **Q3 转绿，0 命中** | `gate_wavee_check_symbols.txt` |
+| 假 exe 正向（`fake.exe`：31 个退役符号/隐私串/清理词，UTF-16LE） | 17 条 `HIT`，rc=1：\bWg(?:…)\b x14、`WGestures(?:Importer/…/2)` x3、其余各 1 | `gate_wavee_negative.txt` |
+| 假 exe 反向（`fake2.exe`：只含 3 个历史键 + 6 条互操作文案） | `SYMBOL GATE PASSED` rc=0（**0 命中**） | `gate_wavee_negative.txt` |
+| `grep -c "^[^#]" tools/symbols_allowlist.txt` | 0（白名单仍空表） | `gate_wavee_negative.txt` |
+| `python tools/check_dist.py` / `--source-only` | `DIST GUARD PASSED: releases=33 supplements=1 checked=34` / `SOURCE COMPLIANCE GUARD PASSED` | `gate_wavee_check_dist_sbom.txt` |
+| `python tools/gen_sbom.py --version 1.9.50 --out <tmp> --strict` | `components=161, with_license=138, allowlisted=23, missing=0` rc=0 | `gate_wavee_check_dist_sbom.txt` |
+| 主仓 `--selftest`（Debug，隔离 `INPUTPLUS_DATA`） | `==== 通过 10680 项，失败 0 项，按设计跳过 1 项 ====`（含新节「按住拖拽（W4 契约）」「鼠标手势（W3 契约）」） | `gate_wavee_selftest.log` |
+| `INPUTPLUS_DATA=<tmp> InputPlus.exe --holddrag-config` 落盘报告 vs `docs/golden/holddrag-config.golden.txt` | 正文剥 BOM + 临时数据目录换回 `C:\InputPlusData` 后 1584 B **逐字节相同**（`EXACT_MATCH=YES`）；含「总开关 HoldDragEnabled = 」「九宫格演算（窗口 400x300 @ 100,100）」「四向扩张（宽高同时变）」「节流/步进    = 移动 2 / 缩放步进 5%」 | `gate_wavee_holddrag_config.txt` |
+| 孵化仓 `dotnet run --project tests/InputPlus.Tests -c Release` | `total=104 passed=104 failed=0`（R2 强制模式 +1 条） | `gate_wavee_incubator_tests.txt` |
+| 孵化仓 `python tools/gates/g1_residual_terms.py` | `scanned_files=74 hits=0 whitelisted=14` / `G1 PASSED` | `gate_wavee_incubator_tests.txt` |
+| 孵化仓 `python tools/sbom/gen_sbom.py --strict` | `projects=5 external=0` rc=0 | `gate_wavee_incubator_tests.txt` |
+| Q17 `git log --diff-filter=D --name-only 5b9cace..HEAD` | 36 个被删文件（W4 24 = 21 个 `Modules/HoldDrag/**` + 3 个 `Core/HoldDrag`；W3 8 = `WG/*` 4 + `GestureEngine.cs` + `WGesturesImporter.cs` + `WGesturesPrefs.cs` + `Wg2EdgeTrack.cs`；`UI/Windows/GestureTrail.cs` 1；旧自检 3）；`src/InputPlus/Modules/HoldDrag` 已不存在 | `gate_wavee_misc.txt` |
+| Q18 / Q19 / Q21 | 0 行 / 0 行 / 0 行 | `gate_wavee_misc.txt` |
+| Q20 `json.load(en-US.json)` + `grep -c "从 WGestures 导入"` | 合法；3 行（键本体 / 已从…导入… / …或从 WGestures 导入现有配置；基线 `5b9cace` 同为 3） | `gate_wavee_misc.txt` |
+| Q22 `diff -rq` 三库（主仓 vs 孵化仓，排除 bin/obj） | 只有 3 个 `.csproj` 不同（主仓版含 Version/Product/DebugType 等发布字段）；**全部 `.cs` 逐字节相同** | `gate_wavee_misc.txt` |
+| Q23 `git status --porcelain dist/` / `ls -l D:/software/myself/InputPlus.exe` | 空 / 20,378,149 B（2026-12-15 13:09，未动） | `gate_wavee_misc.txt` |
+| Q24 `git log origin/main..HEAD` / `git status --porcelain` | 16 条本地提交（未 push、本轮未打 tag）/ 空 | `gate_wavee_misc.txt` |
+
+**自检条数口径**：本波总数 10680（证据跑）与 10682（开发期复跑）差 2，来自取词预览 3 条断言：抢到前台时各记 1 条 PASS，抢不到时合并成 1 条「（环境限制）窗口没抢到前台焦点，跳过取词验证」——与 Wave E 代码无关。与批次 1 的 10798 条之差，是被删旧 W3/W4 自检断言与新增契约断言（`SelfTest.W4` 143 条 + `SelfTest.W3` 247 条）相抵后的净值。
