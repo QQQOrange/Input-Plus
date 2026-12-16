@@ -70,6 +70,6 @@ src/InputPlus/SelfTest.W3.cs,650,低,自研（W3 契约自检）,D,新增（Wave
 src/InputPlus/SelfTest.W4.cs,332,低,自研（W4 契约自检）,D,新增（Wave E S5 8350f61）：W4 契约 143 条（投影映射 / 出厂值 / 九宫格 / CLI 报告与 golden 逐字节）,合规改造组,DONE_WAVEE
 src/InputPlus/SelfTest.Gestures.Plus.cs,650,低,自研（扩展手势自检；原 SelfTest.Gestures.Wg2Plus.cs）,D,R098 重命名（Wave E S5 8350f61）+ 文案去第三方产品名；断言原样保留,合规改造组,DONE_WAVEE
 docs/golden/holddrag-config.golden.txt,33,低,自研（CLI 报告 golden）,文档,新增（Wave E S5 8350f61）：--holddrag-config 报告正文 33 行 / 1584 字节（数据目录替换为 C://InputPlusData；UTF-8 无 BOM、CRLF）,合规改造组,DONE_WAVEE
-src/InputPlus/Modules/HoldDrag/ 余下 13 个 .cs + Core/HoldDrag/ 旧拖拽 3 个 + SelfTest 旧自检 3 个（共 21 文件）,10000,中高,旧派生网格 / 输入钩子 / 平台层 / 旧自检（AltDrag / AltSnap 移植）,A,已删（Wave E S2 d2e54cf / S3 d95049a / S5 8350f61）：宿主钩子与平台层由自有 Core/Input/* 与 Core/HoldDrag/HoldDragService.cs 承担；被删自检由 SelfTest.W3.cs / SelfTest.W4.cs 契约断言取代,合规改造组,DELETED_WAVEE
+src/InputPlus/Modules/HoldDrag/ 余下 13 个 .cs（Modules/HoldDrag/）+ Core/Gestures/GestureEngine.cs + Core/HoldDrag 旧拖拽 3 个 + 旧自检 3 个（共 20 文件）,10000,中高,旧派生网格 / 输入钩子 / 平台层 / 旧自检（AltDrag / AltSnap 移植）,A,已删（Wave E S2 d2e54cf / S3 d95049a / S5 8350f61）：宿主钩子与平台层由自有 Core/Input/* 与 Core/HoldDrag/HoldDragService.cs 承担；被删自检由 SelfTest.W3.cs / SelfTest.W4.cs 契约断言取代,合规改造组,DELETED_WAVEE
 src/InputPlus/**（Wave E 改动的 63 个既有文件，未单列者）,63 个,中,混合（旧移植 / 自有混写，逐文件见头部注释）,B,已随 Wave E 接线改由三库供数并清理旧引述（S2–S4）；逐文件登记归 LEDGER-GAP-130（docs/GATE.md §6）,合规改造组,IN_PROGRESS
 # TODO(WAVE-E): 130 unregistered files; generator=tools/ledger_scan.py（见 docs/GATE.md LEDGER-GAP-130）
