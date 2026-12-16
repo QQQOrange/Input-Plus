@@ -506,6 +506,13 @@ public partial class App : Application
             return;
         }
 
+        /* --drag-sim：纯层拖拽回放（合成桌面 + 真实 DragController，不碰窗口、不发输入） */
+        if (Core.CliFlags.Has(e.Args, "--drag-sim"))
+        {
+            Environment.Exit(Core.HoldDrag.DragSimCli.Run(e.Args));
+            return;
+        }
+
         if (Core.CliFlags.Has(e.Args, "--help") || Core.CliFlags.Has(e.Args, "-h"))
         {
             Core.CliFlags.PrintUsage();

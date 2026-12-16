@@ -28,7 +28,7 @@ public static class CliFlags
         "--help", "--hooktest", "--dump-triggers", "--dump-bindings",
         "--probe-key", "--selection-test", "--gesture-probe", "--gesture-import", "--gesture-prefs",
         "--qbar-query", "--qbar-bench",
-        "--index-status", "--settings-dump", "--qbar-command", "--dict", "--holddrag-config",
+        "--index-status", "--settings-dump", "--qbar-command", "--dict", "--holddrag-config", "--drag-sim",
         "--content-status", "--content-build", "--content-query", "--content-extract",
         "--shell-probe", "--dialogprobe", "--filedialog-e2e", "--dialog-search", "--suggestions-probe", "--scroll-probe",
         "--foreground-file", "--reveal-file", "--office-recent",
@@ -72,6 +72,7 @@ public static class CliFlags
         "  --pick-test <结果文件>           验证「选中文字直接搜索」的取词链路，结果写进文件\n" +
         "  --selection-test <结果文件>      在本进程读一次当前选区（UIA/复制各通道），结果写进文件\n" +
         "  --holddrag-config               打印「按住拖拽」的运行期真实配置 + 九宫格选边演算（缩放只能单轴时用）\n" +
+        "  --drag-sim <脚本>              回放纯层拖拽脚本（不碰窗口、不发输入），打印每步相位/效果/提交矩形\n" +
         "  --shell-probe [文件] [--dismiss] 前台是不是开始菜单/搜索这类 shell 浮层，并试收起一次\n" +
         "  --dialogprobe                  打印当前所有文件对话框的子控件清单与判型结果（写数据目录 logs\\dialog-probe.txt）\n" +
         "  --filedialog-e2e               起一个真对话框，实测一次回填能不能被它接受（写数据目录 logs\\filedialog-e2e.txt）\n" +

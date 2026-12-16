@@ -11,7 +11,8 @@ namespace InputPlus;
 
 /// <summary>
 /// 自检：按住拖拽（W4）的契约面 —— 旧 <c>HoldDragJson</c> 的投影（六个手感数字不漂）、
-/// 触发键旧语法、黑名单合并、<c>--holddrag-config</c> 报告与 golden 逐字节对照。
+/// 触发键旧语法、黑名单合并、<c>--holddrag-config</c> 报告与 golden 逐字节对照、
+/// <c>--drag-sim</c> 纯层回放与 golden 逐字节对照。
 ///
 /// 旧实现那 378 条内部断言已随 <c>SelfTest.HoldDrag.cs</c> 退役（Wave E-2）；
 /// 这里只钉两件用户看得见的事：**升级后手感不漂**、**报告契约不变**。
@@ -27,6 +28,7 @@ public static partial class SelfTest
         TestHoldDragProjection();
         TestHoldDragContractValues();
         TestHoldDragConfigCli();
+        TestDragSimCli();
     }
 
     /// <summary>按 <see cref="HoldDragConfigCli.Run"/> 的口径拼一份报告入参（数据目录用 golden 的固定占位）。</summary>
@@ -346,5 +348,102 @@ public static partial class SelfTest
             moveReport.Contains("AutoSnap      = 3", StringComparison.Ordinal));
         Check("W4 CLI：HoldDragJson 非空时写了长度",
             moveReport.Contains("HoldDragJson 长度 = " + moveJson.Length, StringComparison.Ordinal));
+    }
+
+    /// <summary>Q16：<c>--drag-sim</c> 的固定脚本（第一段按住中段拖动、第二段按边带后改缩放）。</summary>
+    private const string DragSimScript =
+        """
+        # 第一段：按住窗口中部 → 静止过阈值 → 拖动 → 松手
+        screen 1920 1080 96
+        window 200 150 400 300 演示窗口
+        down 400 300 0
+        tick 200000
+        move 420 310 210000
+        move 560 400 260000
+        up 560 400 300000
+        # 第二段：按在左上角边带 → 静止过阈值 → 拖起后改缩放 → 向左上拉伸 → 松手
+        down 205 155 400000
+        tick 600000
+        move 206 156 610000
+        move 300 200 620000
+        move 280 190 640000
+        up 280 190 660000
+        """;
+
+    /// <summary>
+    /// Q16：<c>--drag-sim</c> 纯层回放 —— 固定脚本 → 报告格式 / 退出码 / 参数校验 /
+    /// 与 docs/golden/drag-sim.golden.txt 逐字节对照；并钉住「不往数据目录写文件」。
+    /// </summary>
+    private static void TestDragSimCli()
+    {
+        CheckEqual("W4 CLI：--drag-sim 旗标名不变", DragSimCliContract.Flag, "--drag-sim");
+        DragSimResult built = DragSimCliContract.Build(DragSimScript);
+        CheckEqual("W4 CLI：--drag-sim 正常脚本退出码 0", built.ExitCode, DragSimCliContract.ExitOk);
+        string report = built.Report;
+        Check("W4 CLI：--drag-sim 报告首行与结语行格式固定",
+            report.StartsWith("1 down phase=HoldWait effects=BeginWait committed=200.0,150.0,400.0,300.0\r\n", StringComparison.Ordinal)
+            && report.EndsWith("--- drag-sim: steps=11 final-phase=Settled\r\n", StringComparison.Ordinal),
+            report.Split('\n')[0]);
+        Check("W4 CLI：--drag-sim 两段各走完按住拖拽与改缩放",
+            report.Contains("4 move phase=Dragging effects=ApplyMove committed=", StringComparison.Ordinal)
+            && report.Contains("9 move phase=Resizing effects=ApplyResize committed=", StringComparison.Ordinal)
+            && report.Contains("11 up phase=Settled effects=None committed=", StringComparison.Ordinal));
+
+        // 两次构建逐字节一致（同一脚本恒定输出，可作回归基线）。
+        DragSimResult again = DragSimCliContract.Build(DragSimScript);
+        Check("W4 CLI：--drag-sim 两次构建逐字节一致",
+            string.Equals(again.Report, report, StringComparison.Ordinal),
+            $"{again.Report.Length} vs {report.Length}");
+
+        // 坏脚本：未知动词 / 缺 screen / 参数不足 → 退出码 1，并指到出错行。
+        DragSimResult unknown = DragSimCliContract.Build("screen 1920 1080 96\nfly 1 2 3\n");
+        Check("W4 CLI：--drag-sim 未知动词 → 退出码 1 且指向第 2 行",
+            unknown.ExitCode == DragSimCliContract.ExitBadScript
+            && unknown.Error.Contains("第 2 行", StringComparison.Ordinal), unknown.Error);
+        DragSimResult noScreen = DragSimCliContract.Build("window 100 100 200 200\ndown 150 150 0\n");
+        Check("W4 CLI：--drag-sim 缺 screen → 退出码 1",
+            noScreen.ExitCode == DragSimCliContract.ExitBadScript
+            && noScreen.Error.Contains("screen", StringComparison.Ordinal), noScreen.Error);
+        DragSimResult shortDown = DragSimCliContract.Build("screen 1920 1080 96\nwindow 100 100 200 200\ndown 150 150\n");
+        Check("W4 CLI：--drag-sim 参数不足 → 退出码 1",
+            shortDown.ExitCode == DragSimCliContract.ExitBadScript
+            && shortDown.Error.Contains("第 3 行", StringComparison.Ordinal), shortDown.Error);
+
+        // 缺脚本路径：用法错退出码 2；Run 不往数据目录写任何文件。
+        string[] before = ListDataDirFiles();
+        int usageCode = DragSimCli.Run(new[] { "--drag-sim" });
+        string[] after = ListDataDirFiles();
+        CheckEqual("W4 CLI：--drag-sim 缺脚本路径 → 退出码 2", usageCode, DragSimCliContract.ExitUsage);
+        Check("W4 CLI：--drag-sim 不往数据目录写文件",
+            before.AsSpan().SequenceEqual(after.AsSpan()), string.Join(",", after.Except(before)));
+
+        // 与 golden 逐字节相同（仓库里找不到 golden 时按设计跳过）。
+        string? goldenPath = FindRepoFile("docs/golden/drag-sim.golden.txt");
+        if (goldenPath == null)
+        {
+            Skip("DragSim CLI：报告与 golden 逐字节对照", "找不到 docs/golden/drag-sim.golden.txt（发布产物旁没有源码树）");
+        }
+        else
+        {
+            byte[] expected = File.ReadAllBytes(goldenPath);
+            byte[] actual = Encoding.UTF8.GetBytes(report);
+            Check("DragSim CLI：报告与 docs/golden/drag-sim.golden.txt 逐字节相同",
+                expected.AsSpan().SequenceEqual(actual),
+                $"期望 {expected.Length} 字节 / 实际 {actual.Length} 字节");
+        }
+    }
+
+    /// <summary>当前数据目录里的文件名清单（目录不存在时算空）。</summary>
+    private static string[] ListDataDirFiles()
+    {
+        try
+        {
+            string dir = Core.AppPaths.DataDir;
+            return Directory.Exists(dir) ? Directory.GetFiles(dir) : Array.Empty<string>();
+        }
+        catch
+        {
+            return Array.Empty<string>();
+        }
     }
 }
