@@ -12,6 +12,9 @@ using InputPlus.Core.Gestures;
 using InputPlus.Core.Localization;
 using InputPlus.Core.Settings;
 using InputPlus.UI.Theme;
+using BezierSegment = InputPlus.Gestures.BezierSegment;
+using GestureTrailBuilder = InputPlus.Gestures.GestureTrailBuilder;
+using Vec2 = InputPlus.Gestures.Vec2;
 
 namespace InputPlus.UI.Windows;
 
@@ -36,11 +39,10 @@ namespace InputPlus.UI.Windows;
 /// 高分屏下不换算，轨迹会缩到左上角四分之一。</item>
 /// </list>
 ///
-/// 轨迹与名称的画法照搬 WGestures 2：三层笔（阴影 / 描边 / 主线，见
-/// <c>A/U.cs</c>：描边粗细 = 线宽 + 2×BorderWidth、透明度 = 主色 ×0.75、
-/// 阴影 = ×0.075）、点距 20px 过滤 + ≤128 点一轮 Chaikin 切角（<c>A/U.cs</c> 的
-/// <c>C_f</c> 与 <c>F()</c>，实现在 <see cref="GestureTrail"/>）、重绘按 16ms 节流
-/// （<c>B/X.cs:119</c>）、颜色只在"已识别 / 未识别"之间切换一次（<c>A/T.cs:130</c>）。
+/// 轨迹与名称的画法：三层笔（阴影 / 描边 / 主线：描边粗细 = 线宽 + 2×BorderWidth、
+/// 透明度 = 主色 ×0.75、阴影 = ×0.075）；轨迹形状由 <see cref="GestureTrailBuilder"/>
+/// 供数（自适应抽稀 + 三次贝塞尔，见 <see cref="BuildTrailGeometry"/>），重绘按帧节流、
+/// 颜色只在"已识别 / 未识别"之间切换一次。
 ///
 /// **消失**（这次对齐的重点）：手势一结束就把整条轨迹清掉（<c>A/T.cs:115-119</c>
 /// 的 <c>A_f3.D()</c> → <c>U.E()</c>，没有淡出、不跟名称一起停留）；名称框单独按
@@ -80,10 +82,9 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     private string? _button;
     private bool _labelExecuted;
 
-    /* 轨迹数据（WG2 A/U.cs 的 List<Vec2> + GraphicsPath）与重绘节流时间戳。
-     * 点一律存物理像素，只有真正画的时候才换算成 DIP —— WG2 的轨迹窗口
-     * 整个画在设备坐标里，换算多一次就多一次浮点误差。 */
-    private readonly GestureTrail _trail = new();
+    /* 轨迹数据（自适应抽稀的采样点 + 贝塞尔链）与重绘节流时间戳。
+     * 点一律存物理像素，只有真正画的时候才换算成 DIP。 */
+    private readonly GestureTrailBuilder _trail = new();
     private long _lastPaintAt;
 
     /* 起手后的第一帧必须画出去：节流按 16ms 算，而第一拍常常落在节流窗口里
@@ -592,26 +593,24 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     }
 
     /// <summary>
-    /// 收一个轨迹点（物理像素）。顺序照 <c>A/U.cs</c> + <c>B/X.cs:112-119</c>：
-    /// 先按 20px 最小距离进模型（不够近就丢掉），再按 16ms 节流重绘。
-    /// 8ms 轮询下每个点都重建几何会把 UI 线程喂满，节流后画面看不出差别。
+    /// 收一个轨迹点（物理像素）：交给 <see cref="GestureTrailBuilder"/> 自适应抽稀
+    /// （间距不到 6px 时，只有拐过 12° 以上才留），再重绘。
+    ///
+    /// 用 <see cref="GestureTrailBuilder.Seal"/> 而不是 <c>Add</c>：它就是"线头跟着光标"那一步 ——
+    /// 采样不够远时顶掉最后一个点，而不是让线停在上一格上。
     /// </summary>
     public void AddPoint(double px, double py)
     {
-        /* 采样没到 20px 也要动笔尖：只挪线头，不加采样点。
-         * 以前这里直接 return，线就停在最后一个采样点上 ——
-         * 20px 一格的"台阶"就是这么来的。 */
-        bool added = _trail.Add(px, py);
-        if (!added) _trail.Tail(px, py);
+        _trail.Seal(new Vec2(px, py));
 
-        /* 这一笔的第一帧绕过 16ms 节流：否则起手那一下常常落在节流窗口里，
-         * 屏幕上要等到下一个 16ms 边界才有东西 —— 快划时就是"整笔都没显示"。 */
+        /* 这一笔的第一帧绕过重绘节流：否则起手那一下常常落在节流窗口里，
+         * 屏幕上要等到下一帧才有东西 —— 快划时就是"整笔都没显示"。 */
         Repaint(_firstPaintPending);
     }
 
     public void ReplaceLast(double px, double py)
     {
-        _trail.ReplaceLast(px, py);
+        _trail.Seal(new Vec2(px, py));
         Repaint(force: true);
     }
 
@@ -622,8 +621,7 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
         if (!force && now - _lastPaintAt < PaintIntervalMs) return;
         _lastPaintAt = now;
 
-        Geometry? geometry = GestureTrail.ToGeometry(
-            _trail.Build(), ToCanvasPointOf);
+        Geometry? geometry = BuildTrailGeometry();
         Trail.Data = geometry;
         TrailBorder.Data = geometry;
         TrailShadow.Data = geometry;
@@ -634,13 +632,40 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     }
 
     /// <summary>
+    /// 采样点 → 一条不闭合的贝塞尔链几何（<see cref="GestureTrailBuilder.BuildBezier"/>）。
+    /// 点不够一段（0 个控制段）时返回 <c>null</c>：一个点画不出东西。
+    /// </summary>
+    private Geometry? BuildTrailGeometry()
+    {
+        IReadOnlyList<BezierSegment> segments = _trail.BuildBezier();
+        if (segments.Count == 0) return null;
+
+        var geometry = new StreamGeometry();
+        using (StreamGeometryContext context = geometry.Open())
+        {
+            BezierSegment first = segments[0];
+            context.BeginFigure(ToCanvas(first.P0.X, first.P0.Y), isFilled: false, isClosed: false);
+            var controls = new List<Point>(segments.Count * 3);
+            foreach (BezierSegment segment in segments)
+            {
+                controls.Add(ToCanvas(segment.C1.X, segment.C1.Y));
+                controls.Add(ToCanvas(segment.C2.X, segment.C2.Y));
+                controls.Add(ToCanvas(segment.P3.X, segment.P3.Y));
+            }
+            context.PolyBezierTo(controls, isStroked: true, isSmoothJoin: true);
+        }
+        geometry.Freeze();
+        return geometry;
+    }
+
+    /// <summary>
     /// 轨迹立刻消失 —— WG2 <c>A/T.cs:115-119</c> 的手势结束分支（<c>A_f3.D()</c> →
     /// <c>U.E()</c>）：整条清空 + 脏区重画成透明，没有淡出、不跟名称一起停留。
     /// </summary>
     public void ClearTrail()
     {
         GestureTrace.Write($"ClearTrail caller={new System.Diagnostics.StackTrace(1, false).GetFrame(0)?.GetMethod()?.Name}");
-        _trail.Clear();
+        _trail.Reset();
         _firstPaintPending = false;
         _lastPaintAt = 0;
         Trail.Data = null;
@@ -712,8 +737,6 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
         fallback.Tick += (_, _) => Finish();
         fallback.Start();
     }
-
-    private Point ToCanvasPointOf(Point device) => ToCanvas(device.X, device.Y);
 
     /// <summary>
     /// 认出来了：把三支笔刷成 <see cref="MainColor"/>（上游 <c>PathColorRecognized</c>）。

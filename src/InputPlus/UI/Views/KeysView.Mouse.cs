@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -194,7 +194,7 @@ public partial class KeysView
          * 侧键改成中键后，它看到的是我们注入的中键，不会把它当成新的手势起点。
          * 这句话不能省：否则用户会以为是改键没生效。 */
         if (_selectedKey is "mouseX1" or "mouseX2" or "mouseMiddle")
-            hint += "  " + Loc.T("手势软件只认硬件按键；要让手势生效，请在 WGestures 里把触发键设成这个侧键，或使用物理中键。");
+            hint += "  " + Loc.T("手势软件只认硬件按键；要让手势生效，改用物理中键，或在手势设置里改用别的按键。");
 
         MouseHintText.Text = hint;
     }

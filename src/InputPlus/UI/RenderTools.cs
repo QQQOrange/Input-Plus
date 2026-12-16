@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -2154,7 +2154,7 @@ public static class RenderTools
 
     /// <summary>
     /// 手势轨迹出图：常态色（浅底）与已识别色（深底）各一张。
-    /// 走的是覆盖层窗口自己的绘制路径（GestureTrail + 三层 Path），
+    /// 走的是覆盖层窗口自己的绘制路径（GestureTrailBuilder + 三层 Path），
     /// 所以图里看到的就是真机上画出来的样子。
     /// </summary>
     private static void RenderTrailShots(AppHost host, string outDir)

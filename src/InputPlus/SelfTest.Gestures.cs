@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -35,7 +35,7 @@ public static partial class SelfTest
             GestureMath.Distance(normBig, GestureMath.Normalize(down)) > 0.25,
             GestureMath.Distance(normBig, GestureMath.Normalize(down)).ToString("0.000"));
 
-        // ---- 引擎只在阈值内返回结果（WGestures 形状距离，唯一引擎） ----
+        // ---- 引擎只在阈值内返回结果（形状相似度距离，唯一引擎） ----
         var right = new MouseGesture
         {
             Id = "right",
@@ -1700,61 +1700,58 @@ public static partial class SelfTest
             Check("覆盖层能排出名称框淡出", false, ex.GetType().Name + ": " + ex.Message);
         }
 
-        /* ---- 轨迹几何：20px 采样（WG2 的绘制口径 C_f=20f）/ ≤128 点 1 轮切角 / 立刻清空 ----
-         * 采样距离在 2026-11-24 改过两轮：20 → 8 → **回到 20**。
-         * 8px 是当时误把"识别距离"和"绘制距离"当成一回事；WG2 里画线用 20px
-         * （A/U.cs），送识别的是 30px（A/L.cs）。用例跟着绘制口径走。 */
-        var trail = new InputPlus.UI.Windows.GestureTrail();
-        Check("轨迹第一个点一定收下", trail.Add(0, 0));
-        Check("离上一个点不到 20px 的点丢弃", !trail.Add(19, 0));
-        Check("刚好 20px 的点收下", trail.Add(20, 0));
-        CheckEqual("按 20px 过滤后的点数", trail.Count, 2);
-        Check("两点画得出一条路径",
-            InputPlus.UI.Windows.GestureTrail.ToGeometry(trail.Points,
-                pt => new System.Windows.Point(pt.X, pt.Y)) != null);
-        Check("一个点画不出路径（GDI+ 同样画不出）",
-            InputPlus.UI.Windows.GestureTrail.ToGeometry(
-                new List<System.Windows.Point> { new(5, 5) }, pt => pt) == null);
+        /* ---- 轨迹几何：自适应抽稀（间距 6px、拐弯 ≥12° 才留）+ 三次贝塞尔链 ----
+         * 旧的 20px 固定采样 + ≤128 点一轮切角已退役，改由 InputPlus.Gestures 的
+         * GestureTrailBuilder 供数（观感差异登记在 PRODUCT-GAP-04）。
+         * 这里钉「留点规则 / 清空 / 笔尖顶替 / 成链」四组可机检契约。 */
+        var trail = new InputPlus.Gestures.GestureTrailBuilder();
+        trail.Add(new InputPlus.Gestures.Vec2(0, 0));
+        CheckEqual("轨迹第一个点一定收下", trail.Points.Count, 1);
+        trail.Add(new InputPlus.Gestures.Vec2(5, 0));
+        CheckEqual("离上一个点不到 6px、又不拐弯的点丢弃", trail.Points.Count, 1);
+        trail.Add(new InputPlus.Gestures.Vec2(20, 0));
+        CheckEqual("走够 6px 的点收下", trail.Points.Count, 2);
+        CheckEqual("收下的是采样点坐标", $"{(int)trail.Points[1].X},{(int)trail.Points[1].Y}", "20,0");
+        CheckEqual("原始点数含被丢掉的那一个", trail.RawCount, 3);
+        CheckEqual("两点成一段贝塞尔", trail.BuildBezier().Count, 1);
+        CheckEqual("一个点成不了链（画不出东西）",
+            new InputPlus.Gestures.GestureTrailBuilder().BuildBezier().Count, 0);
 
-        trail.Clear();
-        CheckEqual("清空后一个点都不剩（手势结束的 D()）", trail.Count, 0);
+        trail.Reset();
+        CheckEqual("清空后一个点都不剩（手势结束）", trail.Points.Count, 0);
+        CheckEqual("清空后原始计数也归零", trail.RawCount, 0);
 
-        // 直角拐角：切角后不再经过原来的拐点，首尾点保持不动
-        trail.Add(0, 0);
-        trail.Add(100, 0);
-        trail.Add(100, 100);
-        var smoothed = trail.Build();
-        Check("≤128 点会做一轮切角（点变多）", smoothed.Count > trail.Count,
-            $"{trail.Count} → {smoothed.Count}");
-        Check("拐点被切掉，不再经过 (100,0)",
-            !smoothed.Any(pt => Math.Abs(pt.X - 100) < 0.001 && Math.Abs(pt.Y) < 0.001));
-        CheckEqual("首点不动", $"{(int)smoothed[0].X},{(int)smoothed[0].Y}", "0,0");
-        CheckEqual("尾点不动",
-            $"{(int)smoothed[^1].X},{(int)smoothed[^1].Y}", "100,100");
+        // 拐弯保点：直走 5px 丢、直角拐 5px 留
+        trail.Add(new InputPlus.Gestures.Vec2(0, 0));
+        trail.Add(new InputPlus.Gestures.Vec2(20, 0));
+        trail.Add(new InputPlus.Gestures.Vec2(25, 0));
+        CheckEqual("直走 5px 的点丢弃", trail.Points.Count, 2);
+        trail.Add(new InputPlus.Gestures.Vec2(20, 5));
+        CheckEqual("拐 90° 的 5px 点收下", trail.Points.Count, 3);
+        CheckEqual("三点成两段贝塞尔", trail.BuildBezier().Count, 2);
 
-        /* 笔尖（Tail）：两次采样之间移动鼠标，线头也要跟着走。
-         * 以前 20px 以内直接丢点，线就停在最后一个采样点上，看着一格一格跳。 */
-        var live = new InputPlus.UI.Windows.GestureTrail();
-        live.Add(0, 0);
-        live.Tail(0, 12);
-        var withTail = live.Build();
-        CheckEqual("笔尖接在采样点后面", withTail.Count, 2);
-        CheckEqual("笔尖坐标就是光标坐标", $"{(int)withTail[^1].X},{(int)withTail[^1].Y}", "0,12");
-        live.Add(0, 20);
-        /* 画用点列是 1px 门槛（WG2 PathView 的口径），所以这三个点都会进画面，
-         * 再经 ≤128 点的一轮切角 → 5 个点。 */
-        CheckEqual("收下新采样点后笔尖清掉、不重复画", live.Build().Count, 6);
-        CheckEqual("末尾就是新采样点", $"{(int)live.Build()[^1].X},{(int)live.Build()[^1].Y}", "0,20");
-        live.Add(20, 20);
-        /* 照抄 WG2：≤128 点恒定切角，没有开关。这一笔只有 3 个点，切完会变多。 */
-        Check("采样点会自动切角（≤128 点恒定平滑）",
-            live.Build().Count > live.Count,
-            $"{live.Count} → {live.Build().Count}");
+        /* 笔尖（Seal）：两次采样之间移动鼠标，线头也要跟着走 ——
+         * 间距不够时顶掉最后一个点，而不是再添一个。 */
+        var live = new InputPlus.Gestures.GestureTrailBuilder();
+        live.Seal(new InputPlus.Gestures.Vec2(0, 0));
+        live.Seal(new InputPlus.Gestures.Vec2(0, 30));
+        live.Seal(new InputPlus.Gestures.Vec2(0, 33));
+        CheckEqual("笔尖顶掉最后一个点、不多出点", live.Points.Count, 2);
+        CheckEqual("笔尖就是光标坐标", $"{(int)live.Points[^1].X},{(int)live.Points[^1].Y}", "0,33");
 
-        // 超过 128 点不平滑（WG2 F() 的 else 分支）
-        trail.Clear();
-        for (int i = 0; i < 130; i++) trail.Add(i * 30, (i % 2) * 30);
-        CheckEqual("超过 128 点原样输出，不做切角", trail.Build().Count, trail.Count);
+        // 贝塞尔链采样回折线：首尾两点必须落在链的两端，直线链不跑偏
+        var chain = live.BuildBezier();
+        CheckEqual("两点成一段链", chain.Count, 1);
+        var sampled = InputPlus.Gestures.TrailGeometry.SamplePolyline(chain, 8);
+        Check("采样回折线至少两点", sampled.Count >= 2, $"{sampled.Count}");
+        CheckEqual("采样回折线首点在起点", $"{(int)sampled[0].X},{(int)sampled[0].Y}", "0,0");
+        CheckEqual("采样回折线尾点在终点", $"{(int)sampled[^1].X},{(int)sampled[^1].Y}", "0,33");
+        var rawLine = new List<InputPlus.Gestures.Vec2>
+        {
+            new(0, 0), new(0, 30), new(0, 33),
+        };
+        double deviation = InputPlus.Gestures.TrailGeometry.MaxDeviation(rawLine, sampled);
+        Check("直线链的采样不离线（≤ 0.5px）", deviation <= 0.5, deviation.ToString("0.000"));
 
         try { File.Delete(path); } catch { }
     }

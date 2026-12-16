@@ -2513,7 +2513,7 @@ Input Plus · 快捷键速查（v{0}）	Input Plus · Shortcut cheat sheet (v{0}
 改过的左/右键不再用于点击，先想好怎么点回来	A remapped left/right button no longer clicks — decide how you will click back first
 这些键只属于当前这台设备	These keys belong to this device only
 鼠标键和键盘键一样可以绑功能、也可以当发送目标	Mouse buttons bind to actions just like keys, and can be used as send targets
-手势软件只认硬件按键；要让手势生效，请在 WGestures 里把触发键设成这个侧键，或使用物理中键。	
+手势软件只认硬件按键；要让手势生效，改用物理中键，或在手势设置里改用别的按键。	
 切换窗口（未选程序）	Switch window (no app selected)
 播放宏：	Play macro: 
 功能 · {0} · 回车应用到当前键	Action · {0} · Enter applies it to the current key

@@ -1,4 +1,4 @@
-<UserControl x:Class="InputPlus.UI.Views.GestureOptionsView"
+﻿<UserControl x:Class="InputPlus.UI.Views.GestureOptionsView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:loc="clr-namespace:InputPlus.UI.Markup;assembly=InputPlus.Localization"
@@ -46,7 +46,7 @@
             <Border Style="{StaticResource Card}" Margin="0,0,0,14">
                 <StackPanel>
                     <TextBlock Text="{loc:T '手势外观'}" Style="{StaticResource Text.H2}" Margin="0,0,0,4" />
-                    <TextBlock Text="{loc:T '画出来的轨迹长什么样、名字写在哪、迟迟不画算不算数 —— 字段名和出厂值都跟 WGestures 2 的 prefs.json 一致。'}"
+                    <TextBlock Text="{loc:T '画出来的轨迹长什么样、名字写在哪、迟迟不画算不算数 —— 字段名和出厂值都与旧版偏好文件一致。'}"
                                Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" />
 
                     <Grid Margin="0,16,0,0">
@@ -88,7 +88,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,8,16,8">
                             <TextBlock Text="{loc:T '轨迹粗细'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '1 最细、4 最粗；WGestures 出厂值是 1.5。'}"
+                            <TextBlock Text="{loc:T '1 最细、4 最粗；出厂值是 1.5。'}"
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -286,7 +286,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,8,16,8">
                             <TextBlock Text="{loc:T '名称描边粗细'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '0.5 是一条细线，3.0 是一圈明显的白框；WGestures 出厂值是 1.0。'}"
+                            <TextBlock Text="{loc:T '0.5 是一条细线，3.0 是一圈明显的白框；出厂值是 1.0。'}"
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -432,7 +432,7 @@
             <Border Style="{StaticResource Card}">
                 <StackPanel>
                     <TextBlock Text="{loc:T '手势参数'}" Style="{StaticResource Text.H2}" Margin="0,0,0,4" />
-                    <TextBlock Text="{loc:T '一笔多短才算数、形状多像才认、动作发给谁 —— WGestures 2 把这些写死在引擎里，这里放开给你调。'}"
+                    <TextBlock Text="{loc:T '一笔多短才算数、形状多像才认、动作发给谁 —— 这些原本写死在引擎里，这里放开给你调。'}"
                                Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" />
 
                     <!-- 作用目标：一笔画完，动作到底发给谁。
