@@ -9,13 +9,23 @@ r"""发行物符号门禁（R-16 / D-07）。
 分部、旧滚动引擎符号、以及本机路径/用户名。这个门禁在写 `SHA256SUMS.txt` 之前
 把这类残留拦住 —— 一旦命中就直接失败，不允许带病发布。
 
-判据（四组，全部区分大小写，除 `Wg[A-Z]` 前缀形式外均为字面量）
-------------------------------------------------------------
-  1. 旧引擎符号  \bWg[A-Z]\w* / AltDrag\w* / AltSnap\w* / WGestures? / SnapEngine
-                 SmoothScroll / ScrollMath / ScrollPulse / FrameClock / WheelGate / WheelVerdict
+判据（四组，全部区分大小写）
+------------------------------
+  1. 旧引擎符号  12 个退役类型名（WgEngine/WgPath/WgStroke/WgVec2/WgCorner/WgMath/WgPrefs/WgStep/
+                 WgStrokeStep/WgCornerStep/WgStrokeDistance ×11 + 三个 Wg2 前缀名 Wg2EdgeTrack/
+                 Wg2Triggers/Wg2Color）、WGesturesImporter / WGesturesPrefs / 「WGestures 2」、
+                 AltDrag\w* / AltSnap\w* / SnapEngine / SmoothScroll / ScrollMath / ScrollPulse /
+                 FrameClock / WheelGate / WheelVerdict
   2. 诊断残留    SelfTest（证明 `-p:IncludeDiagnostics=false` 真的生效）
   3. 本轮清理项  QuickAchieve / MacroRepair / repair-quickachieve（防回归入包）
   4. 隐私        \b64381\b / D:\\Downloads / AltSnap-main / altdrag-master
+
+  ⚠ Wave E 收窄（GATE-RULE-W3W4，见 docs/GATE.md §6）：原来那两条「\bWg[A-Z]\w*」「WGestures?」
+  会连**发布过的配置键名**（WgThreshold / WgImmediateThreshold / WgTieMargin）与 6 条保留的
+  互操作文案（如「从 WGestures 导入」）一起拦下 —— 它们的名字不许改（改名 = 老用户阈值丢失、
+  互操作入口失去含义），所以规则改成逐名列举，放过且只放过这 9 个标识符。
+  原 `\bWg[A-Z]\w*` 因 `2` 不是大写字母，从来没拦过 Wg2EdgeTrack/Wg2Triggers/Wg2Color，
+  收窄时顺手补上（真空白，不是放宽）。
 
 检索引擎
 --------
@@ -49,10 +59,12 @@ ALLOWLIST = os.path.join(ROOT, "tools", "symbols_allowlist.txt")
 
 # (组名, 正则)：区分大小写；`\b` 只对 ASCII 词字符边界成立，正合此处需要。
 GROUPS: list[tuple[str, str]] = [
-    ("old-engine", r"\bWg[A-Z]\w*"),
+    # GATE-RULE-W3W4：逐名列举的退役类型名（原 `\bWg[A-Z]\w*` 会连 3 个配置键一起拦）
+    ("old-engine", r"\bWg(?:2(?:EdgeTrack|Triggers|Color)|Engine|Path|Stroke|Vec2|Corner|Math|Prefs|Step|StrokeStep|CornerStep|StrokeDistance)\b"),
     ("old-engine", r"AltDrag\w*"),
     ("old-engine", r"AltSnap\w*"),
-    ("old-engine", r"WGestures?"),
+    # GATE-RULE-W3W4：只拦退役的两个类名与「WGestures 2」；6 条互操作文案保留（如「从 WGestures 导入」）
+    ("old-engine", r"WGestures(?:Importer|Prefs|2)"),
     ("old-engine", r"\bSnapEngine\b"),
     ("old-engine", r"SmoothScroll"),
     ("old-engine", r"ScrollMath"),

@@ -12,11 +12,11 @@
 
 | 门 | 判据 | 验证方式 | 当前状态 |
 | --- | --- | --- | --- |
-| **G1 无残留表达（三个 P0）** | 手势、按住拖拽、平滑滚动的新实现中不存在旧实现的标识符、常量组合与来源引述 | 孵化仓 `tools/gates/g1_residual_terms.py` 机检（74 文件、0 命中、14 条白名单）+ 人工抽查 | **孵化仓通过**；批次 1 已把 W2（平滑滚动）接入主仓并删除旧滚轮内核 5 文件 + 4 个旧自检；W3/W4 旧实现仍在主仓，待 Wave E 接线后删除 |
+| **G1 无残留表达（三个 P0）** | 手势、按住拖拽、平滑滚动的新实现中不存在旧实现的标识符、常量组合与来源引述 | 孵化仓 `tools/gates/g1_residual_terms.py` 机检（74 文件、0 命中、14 条白名单）+ 人工抽查 | **孵化仓通过**；批次 1 已把 W2（平滑滚动）接入主仓并删除旧滚轮内核 5 文件 + 4 个旧自检；**Wave E 已把 W3（手势）/ W4（按住拖拽）接入 `InputPlus.{Gestures,HoldDrag,Host}` 三净室库并退役旧实现**（36 删 / 52 增 / 63 改；见 §6 与 §8.2） |
 | **G2 许可可切换** | 律师 memo：无 GPL 派生面；clean-room 协议与声明有效 | 律师签字 | **未闭合（外部依赖）** |
-| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 103/103 逻辑/数值测试通过；主仓 `--selftest` 全量 10798 项通过 0 失败（QA 修订后；修订前 10796，见 §8）；**真机清单未执行（外部环境）** |
+| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 103/103 逻辑/数值测试通过；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E 后 10682 项通过 0 失败**（按设计跳过 1 项，见 §8.2）；**真机清单未执行（外部环境）** |
 | **G4 声明完整** | NOTICES 含 tantivy / liquidDX11(poncipp) / AHK 说明；发行目录含 LICENSE + NOTICES + 许可证全文 + SBOM；Cargo license 字段一致；已发布 `dist/<ver>/` 未被回填 | 解包检查 + `tools/check_dist.py` 守卫 | **本分支已完成可做部分**：NOTICES 已补；Cargo license 已修正；`dist/1.9.50` 未动，补发文本见 `dist/1.9.50+lic/`；下一版本打包脚本已接入守卫 |
-| **G5 灰区登记** | 键盘钩子 Track A 完成、Track B 明确决策；`upstream/` 已处置；349 个站点图标已替换；`Wg2*` / `WGestures*` / `LiquidGlass` 命名清理 | 决策记录 + 资产清单 + 走查 | Track A 完成（见 §2）；Track B **明确决策：暂不做**（P2，非发布阻断）；`upstream/` 已加来源说明；图标已替换为自绘 monogram 并纳入脚本；命名清理随新实现接线完成 |
+| **G5 灰区登记** | 键盘钩子 Track A 完成、Track B 明确决策；`upstream/` 已处置；349 个站点图标已替换；`Wg2*` / `WGestures*` / `LiquidGlass` 命名清理 | 决策记录 + 资产清单 + 走查 | Track A 完成（见 §2）；Track B **明确决策：暂不做**（P2，非发布阻断）；`upstream/` 已加来源说明；图标已替换为自绘 monogram 并纳入脚本；`Wg2*` / `WGestures*` / `AltDrag*` / `AltSnap*` 类名已随 Wave E 退役（只留 3 个历史配置键 + 6 条互操作文案 + `%APPDATA%\WGestures2` 导入目录，见 `GATE-RULE-W3W4`）；`LiquidGlass` 命名与预设重设仍为 P2 待办 |
 | **G6 FTO** | 手势 / 滚动 / 吸附相关专利检索完成并有结论 | 检索报告 | **未闭合（外部依赖）** |
 
 > 在 G2、G3、G6 未闭合前，继续以 GPLv3 发布，不宣称「已切换许可」「已 clean room」或「零法律风险」。
@@ -53,7 +53,7 @@
 | G2 律师 memo | 律师 | 含 clean-room 有效性、GPLv2-only（CapsLock+）与 GPLv3 可组合性、`iphook` 许可字段最终写法、NOTICES 中 AHK 披露程度、已发布版本补发文本形态 |
 | G6 FTO | 专利检索机构 | 手势模板匹配、滚动缓动、边角吸附相关专利 |
 | G3 真机验收 | 真实 Windows 桌面 / 多屏 DPI / 输入注入环境 | 逻辑与数值测试已在孵化仓通过；真机清单待执行 |
-| 主仓新实现接线 | 下一波次开发 | **W2 已完成（批次 1）**：新引擎接进 `ScrollPump`，旧滚轮内核与旧自检已删。W3（手势）/ W4（按住拖拽）仍在孵化仓，主仓旧实现未退役 —— 待 Wave E 接线 |
+| 主仓新实现接线 | — | **W2 已完成（批次 1）**：新引擎接进 `ScrollPump`，旧滚轮内核与旧自检已删。**W3（手势）/ W4（按住拖拽）已完成（Wave E）**：三净室库 `InputPlus.{HoldDrag,Gestures,Host}` 迁入并接线（S1–S4），旧派生实现与旧自检退役（S2–S5）；迁移取舍见 §6 的 `GATE-RULE-W3W4` / `PROJ-MAP-RESIZECENTER` / `CLI-LINE-RENAMED` / `PRODUCT-GAP-02/03/04` |
 | golden / 真人语料 / SSIM | 外部采集 | 需在真实环境采集黑盒输入输出清单与像素基线 |
 | Track B（可选） | 决策 | 已登记为「暂不做」，非发布阻断 |
 
@@ -93,13 +93,22 @@ INPUTPLUS_DATA=<临时目录> dotnet run --project src/InputPlus/InputPlus.cspro
 | `F-01 / R-16-PRIV` | `64381` 隐私样例串进了发行物（**非 W3/W4 范围**，QA F-01 / P1 发布阻断） | `FileDialogBarWindow.SetRowsForRender` 三条示例路径 + `en-US.json` 两对键值（键与值各含一次）+ `SelfTest.FileDialogBar`/`SelfTest.QbarIndex` 样例：本机用户名换成 `C:\Users\demo\…`、`D:\data\…` 中性占位（保持长度参差以维持"中间省略"渲染用例；非逐字等长，替换后各串缩短 1–16 字符），语言包同源改写；`src` 与 `tools/lang` 的 `64381` 归零（只剩 `tools/check_symbols.py` 的正则自身）。**未加 allowlist** | 已完成（`d97ea07`） |
 | `DEFERRED: vblank-align` | 旧实现起手"对齐到下一次 vblank 相位"未迁入（QA F-07） | `FrameClock.WaitVblank` + `SmoothScrollService.AlignFramePhase` 的等价物不在新引擎：新节拍按刷新率（`VblankProbe.TryMeasureRefreshHz`）自由跑固定周期；死代码 `TryMeasurePhaseUs` 与 `NativeMethods.DwmFlush` 已在修订中删除（`VblankProbe.cs` 类注释注明） | Wave E/后续：要恢复观感对齐就在首帧 `Tick` 里调一次相位对齐（非功能正确性问题） |
 | `F-04 / RULES-SEMANTICS` | 按应用规则的投影语义变了三处（**待产品确认**） | ① 带路径规则展开 `<安装目录>\*`，比旧实现多覆盖同目录其它 exe（旧只认同族名与 WPS 套件）② 精确规则先于通配（旧按列表顺序第一条赢）③ `AppPath` 里的 `?`/`*` 被当 glob（旧是字面路径）。另旧语义中的"裸名规则按主干展开同族""WPS 套件同 office6 目录互认"**未迁入** | 产品确认后 Wave E 决定：是否加同族映射表 / 是否只对裸名规则不展开目录通配 |
-| `R-16 / D-07` | 诊断符号不入发行物 | `InputPlus.csproj` 的 `IncludeDiagnostics` 拆成两行条件（Release 默认 false）；`tools/release.ps1` 显式传 `-p:IncludeDiagnostics=false` 并在写 `SHA256SUMS.txt` 前调用 `tools/check_symbols.py`，命中即中止发布 | 已完成（批次 1）；**注意**：当前树上该门禁仍会红 —— W3/W4 旧实现未退役（`AltDrag*`/`AltSnap*`/`SnapEngine`/`Wg*`/`WGestures`），按设计属"待接线"而非"漏检"；本机路径样例串（`64381`）已在修订 `d97ea07` 清除（不属 W3/W4 范围，不应等 Wave E） |
+| `R-16 / D-07` | 诊断符号不入发行物 | `InputPlus.csproj` 的 `IncludeDiagnostics` 拆成两行条件（Release 默认 false）；`tools/release.ps1` 显式传 `-p:IncludeDiagnostics=false` 并在写 `SHA256SUMS.txt` 前调用 `tools/check_symbols.py`，命中即中止发布 | 已完成（批次 1）；**Wave E 后转绿**：W3/W4 旧实现已在 S2–S5 退役，判据按 `GATE-RULE-W3W4` 收窄，Release 发行目录 `check_symbols.py` 实测 `SYMBOL GATE PASSED`（见 §8.2）；本机路径样例串（`64381`）已在修订 `d97ea07` 清除（不属 W3/W4 范围，不应等 Wave E） |
+| `GATE-RULE-W3W4` | 符号门禁判据收窄（D1；`tools/check_symbols.py`） | 原判据 `\bWg[A-Z]\w*` 与 `WGestures?` 必然命中两类**必须保留**的字节：① 3 个发布过的配置键 `WgThreshold` / `WgImmediateThreshold` / `WgTieMargin`（`GestureOptions` 的 JSON 键名，改名即老用户阈值丢失）；② 6 条互操作文案（`从 WGestures 导入`、`选择 WGestures 配置`、`WGestures 配置 (gestures.json)…`、`已从 WGestures 导入 {0} 条手势（{1} 条需手动处理）`、`还没有手势。点右上角「录制新手势」，或从 WGestures 导入现有配置。`、`原动作是 WGestures 脚本，已改为打开设置页`）。另命中 `%APPDATA%\WGestures2` 导入目录名（`UI/GestureService.Attach.cs:226`）。判据改为逐名列举：`\bWg(?:2(?:EdgeTrack\|Triggers\|Color)\|Engine\|Path\|Stroke\|Vec2\|Corner\|Math\|Prefs\|Step\|StrokeStep\|CornerStep\|StrokeDistance)\b`（14 个退役类型名 —— 原正则因 `2` 不是大写字母，从没拦过三个 `Wg2*`，收窄时顺手补上）与 `WGestures(?:Importer\|Prefs\|2)`。**放过且只放过**这 3 个键 + 6 条文案 + 该目录名；`tools/symbols_allowlist.txt` 保持空表（Q4）。实测：仅含 9 个放过串的假 exe 0 命中 rc=0（Q6），含 31 个退役符号的假 exe 17 条 HIT rc=1（Q5） | 收口条件：**下次配置迁移时改名**（键改自有名 + 一次"读旧写新"）；互作文案随"不再直读第三方配置目录"一并退场。负责人：合规改造组 |
+| `PROJ-MAP-RESIZECENTER` | `ResizeCenter` / `ZoomFrac` 的投影必须显式重映射（D3，**待产品确认**） | 新 `DragTuning.ResizeCenter` 语义不同于旧 `HoldDragDocument.ResizeCenter`，直传会反向（R1）。`HoldDragConfigProjection.MapResizeCenter`：`0→1`（旧"抓正中固定改右下"；新 0 = 完全不能缩放，改判四向扩张以保住"能缩放"）、`1→1`（出厂值直传）、`2→0`（旧"抓正中改成移动" → 新"全部变移动"，保住中间带拖拽意图）、`3→3`（按最近一条边），`_→1`。`MapResizeRate(ZoomFrac)`：`Round(100 / max(2, ZoomFrac))` 夹 1..32（`ZoomFrac 20 → 5 %/格`，`16 → 6`）。`SelfTest.W4` 的九宫格与映射表断言已钉住现值 | 待产品确认：若要保留旧 0/2 的精确观感，需引擎补两种中心档 |
+| `CLI-LINE-RENAMED` | `--holddrag-config` 报告里一行含义已变（D4，**待产品确认**） | 旧行 `抽帧率 = 移动 X / 缩放 Y`（Y = 重绘抽帧率）在新引擎无对应概念；新行保留行位与前半句：`节流/步进    = 移动 2 / 缩放步进 5%`（`InputPlus.HoldDrag/HoldDragConfigCliContract.cs:83`；X = `DragTuning.MoveRate`，Y = `ResizeRate` %/格）。**没有**为逐字一致去写真值不符的旧抽帧率。`docs/golden/holddrag-config.golden.txt` 已按新行（及新 `ResizeCenter` 判词）录 33 行 | 待产品确认：接受改名后的行；若要逐字一致，需另议该行措辞 |
+| `PRODUCT-GAP-02` | 移除 `AutoRemaximize` / `AutoFocus` / `RefreshRate`（D6，**待产品确认**） | 新引擎无对应能力（旧派生独有的"松手后自动最大化回去 / 拖拽期间抢焦点 / 拖拽中重绘抽帧率"）。处置：设置页不再出现，取值不从旧 JSON 投影；旧字段仍由 `HoldDragDocument` 原样读写（不删键名、不丢用户数据）。`RefreshRate` 的一部分语义由宿主渲染节拍天然取代 | 待产品确认：是否在新引擎补这三项能力 |
+| `PRODUCT-GAP-03` | 丢弃 `ZoomFracShift`（D6） | 新引擎缩放速率只有单一档（`ResizeRate` 1..32 %/格），无「Shift 细调/粗调」第二档；旧 JSON 字段仍读写、不投影 | 待产品确认：是否补第二档 |
+| `PRODUCT-GAP-04` | 手势轨迹观感变化（D8，**待产品确认**） | 旧 `UI/Windows/GestureTrail.cs`（206 行：1px 点列 + 笔尖跟随 + 20px/Chaikin 平滑）已删；轨迹改由 `InputPlus.Gestures/GestureTrail.cs` 的 `GestureTrailBuilder` 供数（Bézier 平滑，`UI/Windows/GestureOverlayWindow.xaml.cs` 自绘），没有逐点笔尖 | 待产品确认：接受新观感（发布说明写「手势轨迹更平滑」）；若要像素级一致，需另写独立 `TrailSmoother`（约 120 行，成本 M） |
 
 ## 7. Git 时间线（主仓）
 
 - 主仓的合规工作分支是 `compliance/w0-w1`，自 `064f612` 起本地提交；**未 push、未打发行 tag、未动 `origin`**。
 - 批次 1 的本地备份标签：`w1-baseline-064f612`（指向动手前的 HEAD）。
-- 孵化仓 `InputPlus-Next`（已移到 `D:/Local AI/git/InputPlus-Next`）的 git 历史**始于 2026-12-16**，晚于其代码写作时间；详见该仓 `docs/GATE.md` 的 `## Git 时间线`。不要把本仓或被仓的 commit 日期当作隔离/先后的证据。
+- Wave E（第二波：W4 按住拖拽 → W3 手势接线并退役旧实现）提交链（`compliance/w0-w1`，S6 提交时点）：
+  `43e4766` S1 三库迁入 → `a0f6428` S2 前置（三库同步孵化仓 `7805fe2`：强制拖拽模式 + 配置报告契约）→ `d2e54cf` S2 W4 接线 →
+  `d95049a` S3 W3 引擎层 → `0e21910` S4 编排/UI/文案 → `8350f61` S5 自检收口 → 本提交 S6 账本 + GATE + 门禁收窄；S7（全量验证与证据）为其后一笔。
+- 孵化仓 `InputPlus-Next` 在 Wave E 施工期间的 HEAD 为 `7805fe2`（干净）；主干（`src/InputPlus.{HoldDrag,Gestures,Host}`）与孵化仓三库源码逐字节一致（S1 迁入时除 csproj 外）- 孵化仓 `InputPlus-Next`（已移到 `D:/Local AI/git/InputPlus-Next`）的 git 历史**始于 2026-12-16**，晚于其代码写作时间；详见该仓 `docs/GATE.md` 的 `## Git 时间线`。不要把本仓或被仓的 commit 日期当作隔离/先后的证据。
 
 
 ## 8. 批次 1 验证记录（2026-12-16 实跑）
