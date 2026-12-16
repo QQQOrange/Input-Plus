@@ -30,7 +30,7 @@
                     </Border>
                     <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                         <TextBlock Text="{loc:T '平滑滚动'}" Style="{StaticResource Text.H3}" />
-                        <TextBlock Text="{loc:T '滚轮不再一格一跳，而是按缓动曲线滑过去。参数与 SmoothScroll 一致。'}"
+                        <TextBlock Text="{loc:T '滚轮不再一格一跳，而是按缓动曲线滑过去。出厂参数即默认手感。'}"
                                    Style="{StaticResource Text.Tertiary}" Margin="0,3,0,0" TextWrapping="Wrap" />
                     </StackPanel>
                 </StackPanel>
@@ -57,7 +57,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,8,16,8">
                             <TextBlock Text="{loc:T '步长'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '滚轮滚一格，内容移动多少像素。SmoothScroll 出厂是 120。'}"
+                            <TextBlock Text="{loc:T '滚轮滚一格，内容移动多少像素。出厂是 120。'}"
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -121,7 +121,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,8,16,8">
                             <TextBlock Text="{loc:T '连续快滚时加速'}" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="{loc:T '两格之间的间隔小于下面的值时，每格再多滚一点。SmoothScroll 默认关。'}"
+                            <TextBlock Text="{loc:T '两格之间的间隔小于下面的值时，每格再多滚一点。默认关。'}"
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="AccelBox" Style="{StaticResource ToggleSwitch}"

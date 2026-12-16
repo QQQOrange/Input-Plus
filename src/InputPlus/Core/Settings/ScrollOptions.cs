@@ -1,13 +1,15 @@
 namespace InputPlus.Core.Settings;
 
 /// <summary>
-/// 平滑滚动的参数。字段名与默认值照抄 SmoothScroll 的 <c>AppOptions</c>
-/// （source/SmoothScrollGUI/SmoothScrollGUI/AppOptions.cs），这样"照着它的手感调"
-/// 是可能的：同一个数字在两边含义一致。
+/// 平滑滚动的参数（<b>持久化形状</b>）：这组数字定义滚轮的手感 —— 一格 =
+/// <see cref="StepSize"/> 像素、动画时长 <see cref="AnimationTime"/> 毫秒、曲线尾巴长度
+/// <see cref="PulseScale"/>。字段名就是持久化键名（JSON 键名），改名要迁移配置。
 ///
-/// 与它的差别只有一处：<see cref="Enabled"/> 出厂是关的。
-/// 它装完就接管整个系统的滚轮，我们是在一个Input Plus软件里加功能，
-/// 不该在用户没点过任何东西的时候改变全系统的滚动手感。
+/// <see cref="Enabled"/> 出厂是关的：全系统的滚轮手感不该在用户没点过任何东西时被改掉。
+///
+/// 运行时由 <c>Core.Scroll.ScrollTuningProjection</c> 单向投影成引擎参数
+/// （<c>InputPlus.Wheelflow.WheelTuning</c>）—— 那份对象的默认值和这里相反
+/// （引擎的 Enabled 默认 true），所以投影里必须**显式**传这一位。
 /// </summary>
 public sealed class ScrollOptions
 {
@@ -21,12 +23,12 @@ public sealed class ScrollOptions
     public double AnimationTime { get; set; } = 360;
 
     /// <summary>
-    /// 缓动曲线的"尾巴"长度：4 = 尾巴是前半段的 4 倍长（SmoothScroll 默认）。
+    /// 缓动曲线的"尾巴"长度：4 = 尾巴是前半段的 4 倍长。
     /// 越大越"滑"，越小越干脆。
     /// </summary>
     public double PulseScale { get; set; } = 4;
 
-    /// <summary>连续快速滚动时按倍数加速（SmoothScroll 默认关）。</summary>
+    /// <summary>连续快速滚动时按倍数加速（默认关）。</summary>
     public bool Acceleration { get; set; }
 
     /// <summary>两次滚轮间隔小于这个毫秒数才算"连续快滚"。</summary>
@@ -74,7 +76,7 @@ public sealed class ScrollOptions
 /// </summary>
 public sealed class ScrollAppRule
 {
-    /// <summary>exe 全路径；匹配时也接受文件名（见 <c>GestureTriggerMap.SameApp</c>）。</summary>
+    /// <summary>exe 全路径；匹配时也接受文件名（见 <c>Core.Scroll.ScrollTuningProjection.BuildTable</c>）。</summary>
     public string AppPath { get; set; } = "";
 
     /// <summary>这个程序里要不要平滑滚动。false = 整个放行，交给系统。</summary>

@@ -402,7 +402,7 @@ public sealed partial class HotkeyEngine
          * 2026-12-01 现场（用户报"电脑按键失灵"）：注入侧一旦熔断 ——
          * SendInput 在内核层被安全软件 / 输入过滤驱动丢掉，补发连续 3 次回不到钩子
          * （见 InputSender.MarkInjectionBlocked）—— GestureService 和
-         * SmoothScrollService 都会整下不接管（它们各自查 InjectionBlocked），
+         * ScrollPump 都会整下不接管（它们各自查 InjectionBlocked），
          * **只有键盘这一层没查**。
          *
          * 后果比鼠标严重得多：CapsLock / Tab / 右 Alt 被配成触发键之后，按下照样被吞，

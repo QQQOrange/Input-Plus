@@ -617,10 +617,6 @@ public static partial class SelfTest
         Section("轨迹校正");
         T(nameof(TestGestureCanonical), TestGestureCanonical);
 
-        Section("平滑滚动");
-        T(nameof(TestSmoothScroll), TestSmoothScroll);
-        T(nameof(TestEchoCooldownClearRace), TestEchoCooldownClearRace);
-
         Section("按住拖拽");
         T(nameof(TestHoldDrag), TestHoldDrag);
         T(nameof(TestHoldDragOwnWindow), TestHoldDragOwnWindow);
@@ -1000,18 +996,17 @@ public static partial class SelfTest
            那 9 个成员的宽口径，测不了。把宿主收窄成 IMacrosHost 之后就能塞替身了。 */
         T(nameof(TestMacrosViewNeverWritesOnCategorySwitch), TestMacrosViewNeverWritesOnCategorySwitch);
 
-        /* 2026-12-15：平滑滚动的帧节拍（vblank 相位对齐）。
-           纯算术是 FrameClock 的四个纯函数，接线断言确认 SmoothScrollService 在用它们。 */
-        T(nameof(TestFrameClockPacing), TestFrameClockPacing);
-
-        /* 2026-12-15：OnWheel 的 15 条放行分支收成三段纯判定梯子。
-           这组断言钉的是**顺序**（哪条闸必须先问）与**计数归属**（谁与谁共桶）。 */
-        T(nameof(TestWheelVerdictLadder), TestWheelVerdictLadder);
+        /* W2 接线：平滑滚动内核迁到 InputPlus.Wheelflow（纯托管），宿主适配层改名 ScrollPump。
+           这组断言钉的是引擎的六条硬约束（总量守恒 / 段内不回跳 / 换轴结算 / 反向结算 /
+           关闭即冲刷 / 七种路由拒绝）以及持久化 → 引擎参数的投影（出厂 Enabled=false 不许被
+           WheelTuning 的默认 true 覆盖）。旧平滑滚动 / 帧节拍 / 判定梯子的断言随旧内核退役。 */
+        T(nameof(TestWheelflowPump), TestWheelflowPump);
 
         /* v1.9.43：滚轮注入失败只关滚轮（不许喂大手势熔断），以及"横向事件只问横向组合"。
            前者是"闸门问错了对象"的真身：一帧一条 INJECT 的失败账记到了整套鼠标手势头上。
-           锁屏那条分支自检覆盖不到（IsAvailable 在自检里恒真），文件头已写明。 */
-        T(nameof(TestScrollInjectBlock), TestScrollInjectBlock);
+           锁屏那条分支自检覆盖不到（IsAvailable 在自检里恒真），文件头已写明。
+           本轮的"横向只问横向"改钉 ScrollPump.BindingQuery（纯静态接缝，不再过旧 WheelGate）。 */
+        T(nameof(TestWheelInjection), TestWheelInjection);
 
         /* v1.9.44：注入部分落地必须补抬 —— SendInput 从第 0 条起连续插入 + 批里 down 在前
            ⇒ 部分落地 = 抬起丢了，而鼠标键没有兜底。用 SendInputForTest 缝固定返回值走同一条路径。 */

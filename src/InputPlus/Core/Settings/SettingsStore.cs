@@ -1900,7 +1900,8 @@ public static class SettingsStore
         s.Scroll ??= new ScrollOptions();
         s.Scroll.StepSize = Math.Clamp(s.Scroll.StepSize, 10, 1000);
         s.Scroll.AnimationTime = Math.Clamp(s.Scroll.AnimationTime, 40, 2000);
-        s.Scroll.PulseScale = Math.Clamp(s.Scroll.PulseScale, Core.Scroll.ScrollMath.MinScale, Core.Scroll.ScrollMath.MaxScale);
+        s.Scroll.PulseScale = Math.Clamp(s.Scroll.PulseScale,
+            InputPlus.Wheelflow.GammaKernelTable.MinScale, InputPlus.Wheelflow.GammaKernelTable.MaxScale);
         s.Scroll.AccelerationDelta = Math.Clamp(s.Scroll.AccelerationDelta, 5, 1000);
         s.Scroll.AccelerationMax = Math.Clamp(s.Scroll.AccelerationMax, 1, 20);
         s.ScrollApps ??= new List<ScrollAppRule>();

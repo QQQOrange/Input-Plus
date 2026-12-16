@@ -191,7 +191,7 @@ public static class InputSender
     private const int WheelBlockMs = 30_000;
 
     /// <summary>
-    /// 滚轮注入是不是正在冷却（v1.9.43）。为真时 <c>WheelGate</c> 放行、不平滑：
+    /// 滚轮注入是不是正在冷却（v1.9.43）。为真时 <c>ScrollPump</c> 放行、不平滑：
     /// 注入端注不进去，继续吞滚轮就是"滚了没反应"，比不平滑严重。
     /// </summary>
     internal static bool WheelInjectionBlocked => Environment.TickCount64 < Interlocked.Read(ref _wheelBlockedUntilMs);
@@ -351,7 +351,7 @@ public static class InputSender
     /// ## 但也不能不熔断
     ///
     /// 滚轮被吞掉、注入又失败 = 用户滚什么都没反应。所以降级成**只作用于滚轮**的固定窗：
-    /// 这段时间里 <c>WheelGate</c> 放行（原样交给前台整格滚），手势完全不受影响。
+    /// 这段时间里 <c>ScrollPump</c> 放行（原样交给前台整格滚），手势完全不受影响。
     /// 固定 30 秒、不进档 —— 高频事件上递增会把一次卡顿放大成几分钟。
     /// </summary>
     private static void BlockWheel(string reason)

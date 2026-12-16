@@ -301,7 +301,7 @@ public sealed class TrayIcon : IDisposable
     /// <summary>
     /// 托盘上直接开关平滑滚动。
     ///
-    /// <see cref="Core.Scroll.SmoothScrollService"/> 每次滚轮都现读
+    /// <see cref="Core.Scroll.ScrollPump"/> 每次滚轮都现读
     /// <see cref="Core.Settings.ScrollOptions.Enabled"/>，所以改完立刻生效；
     /// <see cref="AppHost.SettingsChanged"/> 还会让服务把"滚到一半的余量"补完。
     /// </summary>

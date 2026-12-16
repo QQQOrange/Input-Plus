@@ -144,6 +144,9 @@
   <ItemGroup>
     <!-- 本地化内核（Loc / LocToken / {loc:T} 标记扩展）+ 内置语言包 -->
     <ProjectReference Include="..\InputPlus.Localization\InputPlus.Localization.csproj" />
+    <!-- 平滑滚动的原创引擎（净室重写，纯托管、只依赖 BCL）：路由 / 曲线核 / 分帧 / 取整。
+         宿主侧（Core\Scroll\ScrollPump.cs）只做系统相关的闸门与注入，数学全部在那边。 -->
+    <ProjectReference Include="..\InputPlus.Wheelflow\InputPlus.Wheelflow.csproj" />
   </ItemGroup>
 
   <ItemGroup>

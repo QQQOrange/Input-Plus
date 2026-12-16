@@ -2055,7 +2055,7 @@ public sealed class AppSettings
     public NotificationStyle? Notifications { get; set; }
 
     /// <summary>
-    /// 平滑滚动的参数（字段与默认值照 SmoothScroll 的 AppOptions）。
+    /// 平滑滚动的参数（字段名即持久化键名，运行时经 Core.Scroll.ScrollTuningProjection 投影成引擎参数）。
     /// 出厂是关的：见 <see cref="ScrollOptions.Enabled"/> 的说明。
     /// </summary>
     public ScrollOptions Scroll { get; set; } = new();

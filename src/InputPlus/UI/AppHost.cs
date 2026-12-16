@@ -52,7 +52,7 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
     public GestureService Gestures { get; }
 
     /// <summary>平滑滚动：接管滚轮、按缓动曲线分帧注入小 delta。</summary>
-    public Core.Scroll.SmoothScrollService Scroll { get; }
+    public Core.Scroll.ScrollPump Scroll { get; }
 
     /// <summary>按住拖拽：长按触发键拖动 / 调整窗口（引擎来自 HoldDrag）。</summary>
     public Core.HoldDrag.HoldDragService HoldDrag { get; }
@@ -167,7 +167,7 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
         /* 平滑滚动复用同一条鼠标钩子：手势先挑（按住起始键滚轮是一条手势），
          * 没吞掉才轮到它。WheelBindingHeld 让它在吞之前先问引擎一句
          * "这个滚轮是不是用户的显式绑定"。 */
-        Scroll = new Core.Scroll.SmoothScrollService(() => Settings)
+        Scroll = new Core.Scroll.ScrollPump(() => Settings)
         {
             WheelBindingHeld = (direction, horizontal) => Engine.HasWheelBinding(direction, horizontal),
             /* 回声校验：吞掉滚轮后必须看到"自己注入的那一格"从钩子回来，否则退化成原生滚动。
