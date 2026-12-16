@@ -1,6 +1,6 @@
 C:\swapfile.sys
-C:\Users\64381\NTUSER.DAT
-C:\Users\64381\NTUSER.DAT
+C:\Users\demo\NTUSER.DAT
+C:\Users\demo\NTUSER.DAT
 D:\software\QianwenApp\qianwen.exe
 D:\software\QianwenApp\new_qianwen.exe
 D:\Downloads\Video\海角 - 搜索 - X_2.mp4
@@ -29,8 +29,8 @@ D:\software\opera\140.0.6074.36\opera_browser.dll
 D:\Downloads\Programs\新建文件夹\红豆短剧_1.1.8_账号池全解锁版.apk
 D:\Downloads\Programs\新建文件夹\黄果短剧_1.7.0_纯净无广_会员版.apk
 D:\Local AI\_归档\Capslox\Capslox-Free-3.1.0.0-win64.zip
-C:\Users\64381\OneDrive\桌面\2.1课件.pptx
-C:\Users\64381\OneDrive\桌面\2.2课件.pptx
+C:\Users\demo\OneDrive\桌面\2.1课件.pptx
+C:\Users\demo\OneDrive\桌面\2.2课件.pptx
 D:\Local AI\_归档\Capslox\bin\CapsloxUI.exe
 D:\software\myself\InputPlus Data\file-index\names.bin
 D:\software\myself\InputPlus Data\everything\Everything.db

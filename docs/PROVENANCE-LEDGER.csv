@@ -53,7 +53,7 @@ tools/sbom_allowlist.txt,34,低,自研（SBOM 无许可组件登记）,D,新增�
 tools/ledger_scan.py,96,低,自研（只读账本生成器）,D,新增：扫 src/ 产出 docs/PROVENANCE-LEDGER.auto.csv（不入账本本体）,合规改造组,DONE_BATCH1
 licenses/,7 份,高,第三方许可全文（NuGet / 参考实现 / 上游库）,—,补 5 份 NuGet 原文（BSD-3 / Apache-2.0 / MIT x3）；>=1.9.51 起下限 7 份,合规改造组,DONE_BATCH1
 dist-notes/,3 个对象,中,归档（移出 dist 的非发行物）,—,只移不删：ci-1.9.48 / e2e-1.9.20 / app-log-1.9.45.txt；不得回填 dist/；大二进制不入 git,合规改造组,DONE_BATCH1
-docs/qbar/golden/README-PROVENANCE.md,7,低,说明,文档,夹具字节不动，仅加来源说明；脱敏随 Wave G,合规改造组,DONE_BATCH1
+docs/qbar/golden/README-PROVENANCE.md,8,低,说明,文档,夹具字节除用户名字面外不动，仅加来源说明；Wave G 脱敏执行（用户名→占位 demo，42 文件 955 处；脚本 tools/qbar-golden-sanitize.py）,合规改造组,DONE_BATCH1
 src/InputPlus/Core/MacroRepair.cs,81,低,QuickAchieve 工具残留（灰区）,灰区,已清：删文件与 --repair-quickachieve-macro 入口（原未入账本，本轮补登记）,合规改造组,DONE_BATCH1
 src/InputPlus.HoldDrag/,2562,中,自研 clean-room（孵化仓 W4 独立实现；16 .cs + csproj）,D,ADOPTED_WAVEE：S1 43e4766 逐字节迁入，S2 d2e54cf 接线（拖移/缩放/吸附/半透明/黑名单全由该库供数）,合规改造组,DONE_WAVEE
 src/InputPlus.Gestures/,4446,中,自研 clean-room（孵化仓 W3 独立实现；17 .cs + csproj）,D,ADOPTED_WAVEE：S1 43e4766 逐字节迁入，S3 d95049a 接线（笔画识别/匹配/标签/轨迹/触发器目录）,合规改造组,DONE_WAVEE

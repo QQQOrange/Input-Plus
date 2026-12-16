@@ -1,4 +1,4 @@
-# Qbar golden 对照：把当前实现的查询结果与基线逐条比。
+﻿# Qbar golden 对照：把当前实现的查询结果与基线逐条比。
 #
 # 用法：
 #   $env:IP_EXE    = "<...>\InputPlus.exe"
@@ -16,6 +16,16 @@ $Exe = $env:IP_EXE
 $GoldenDir = $env:IP_GOLDEN
 $Label = $env:IP_LABEL
 if (-not $Label) { $Label = 'pre-tantivy' }
+
+# 基线自 2026-12-16 起把本机用户名换成占位 `demo`（夹具脱敏，见 docs/qbar/golden/README-PROVENANCE.md）。
+# 现在跑出来的报告里仍带当前 %USERNAME%，所以两侧都过同一个归一函数再比（幂等，基线侧已是 demo）。
+$script:UserNamePattern = $null
+if ($env:USERNAME) { $script:UserNamePattern = [regex]::Escape($env:USERNAME) }
+function ConvertTo-IpNormalized {
+    param([string]$s)
+    if ($script:UserNamePattern -and $s) { return ($s -replace $script:UserNamePattern, 'demo') }
+    return $s
+}
 
 function Invoke-Ip {
     param([string[]]$ArgList)
@@ -64,9 +74,9 @@ foreach ($row in $rows) {
     }
 
     $nowSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($p in $now) { $null = $nowSet.Add($p) }
+    foreach ($p in $now) { $null = $nowSet.Add((ConvertTo-IpNormalized $p)) }
     $baseSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($p in $baseline) { $null = $baseSet.Add($p) }
+    foreach ($p in $baseline) { $null = $baseSet.Add((ConvertTo-IpNormalized $p)) }
 
     $missing = New-Object System.Collections.Generic.List[string]
     foreach ($p in $baseSet) { if (-not $nowSet.Contains($p)) { $missing.Add($p) } }

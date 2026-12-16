@@ -188,7 +188,7 @@ ns1 镜像 ~46 KB/s，1.87 MB 直下成功）→ 解压到 `D:\tmp\everything\ap
 
 - Everything 只给「排序后的前 N 条」：`report` 总命中 2427、窗口 2000（按修改时间降序），
   本机那 39 个旧文件命中落在窗口外 —— 所以基准的回归列报「缺失 39/39」。用 `report.py` 复查能
-  在 Everything 里查到 `C:\Users\64381\.dsh\…\report.py`，证明索引里有、只是没进窗口（D22）。
+  在 Everything 里查到 `C:\Users\demo\.dsh\…\report.py`，证明索引里有、只是没进窗口（D22）。
 - 本地快照只覆盖用户选的根（本机 38.6 万文件 / 6.9 万目录），Everything 覆盖整机：
   两个后端的「全集」本来就不同，逐条相等只在本地后端下成立。
 - `Everything_SetMax` 上限 20000；窗口从 2000 加大会让复核/重排线性变慢（2000 条约 4 ms），

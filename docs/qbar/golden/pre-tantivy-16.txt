@@ -25,8 +25,8 @@
 
 命中:
   [文件] C:\swapfile.sys   (分 499 / 档 1 / 16 MB / 2026-11-20)
-  [文件] C:\Users\64381\NTUSER.DAT   (分 483 / 档 1 / 30.5 MB / 2026-11-20)
-  [文件] C:\Users\64381\NTUSER.DAT   (分 483 / 档 1 / 31.5 MB / 2026-11-23)
+  [文件] C:\Users\demo\NTUSER.DAT   (分 483 / 档 1 / 30.5 MB / 2026-11-20)
+  [文件] C:\Users\demo\NTUSER.DAT   (分 483 / 档 1 / 31.5 MB / 2026-11-23)
   [文件] D:\software\QianwenApp\qianwen.exe   (分 483 / 档 1 / 13 MB / 2026-11-17)
   [文件] D:\software\QianwenApp\new_qianwen.exe   (分 483 / 档 1 / 13 MB / 2026-11-19)
   [文件] D:\Downloads\Video\海角 - 搜索 - X_2.mp4   (分 482 / 档 1 / 17.5 MB / 2026-11-16)
@@ -55,8 +55,8 @@
   [文件] D:\Downloads\Programs\新建文件夹\红豆短剧_1.1.8_账号池全解锁版.apk   (分 474 / 档 1 / 102.2 MB / 2026-11-19)
   [文件] D:\Downloads\Programs\新建文件夹\黄果短剧_1.7.0_纯净无广_会员版.apk   (分 474 / 档 1 / 25 MB / 2026-11-19)
   [文件] D:\Local AI\_归档\Capslox\Capslox-Free-3.1.0.0-win64.zip   (分 473 / 档 1 / 52.9 MB / 2026-11-18)
-  [文件] C:\Users\64381\OneDrive\桌面\2.1课件.pptx   (分 467 / 档 1 / 51 MB / 2026-11-22)
-  [文件] C:\Users\64381\OneDrive\桌面\2.2课件.pptx   (分 467 / 档 1 / 79.3 MB / 2026-11-22)
+  [文件] C:\Users\demo\OneDrive\桌面\2.1课件.pptx   (分 467 / 档 1 / 51 MB / 2026-11-22)
+  [文件] C:\Users\demo\OneDrive\桌面\2.2课件.pptx   (分 467 / 档 1 / 79.3 MB / 2026-11-22)
   [文件] D:\Local AI\_归档\Capslox\bin\CapsloxUI.exe   (分 467 / 档 1 / 49.3 MB / 2026-11-18)
   [文件] D:\software\myself\InputPlus Data\file-index\names.bin   (分 467 / 档 1 / 13.2 MB / 2026-11-21)
   [文件] D:\software\myself\InputPlus Data\everything\Everything.db   (分 467 / 档 1 / 81.2 MB / 2026-11-20)
