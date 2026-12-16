@@ -18,7 +18,7 @@ namespace InputPlus.Core.Glass;
 /// 那条"连续 30 帧失败就退回默认材质"的兜底一次都没执行过，日志一片安静。
 ///
 /// 修法分两半，缺一不可：
-///   1. 原生侧把"没干活"和"成功"分成两个码（`0` / `1`，见 `LiquidGlass.Classify`）；
+///   1. 原生侧把"没干活"和"成功"分成两个码（`0` / `1`，见 `GlassSurface.Classify`）；
 ///   2. 计数逻辑从窗口类里抽出来，变成**能被断言**的形态 —— 也就是这个类。
 ///
 /// 为什么第 2 点必须做：只把判据抽成纯函数（`Classify`）是不够的，那会重演
@@ -55,22 +55,22 @@ internal sealed class GlassFailureTracker
     ///
     /// ★ 三种判定的动作是**必须区分**的，别再退回 `rc &gt;= 0`：
     /// <list type="bullet">
-    /// <item><see cref="LiquidGlass.GlassFrameVerdict.Composed"/>（0）：清零 —— 玻璃是活的。</item>
-    /// <item><see cref="LiquidGlass.GlassFrameVerdict.Skipped"/>（1）：**既不清零也不累加** ——
+    /// <item><see cref="GlassSurface.GlassFrameVerdict.Composed"/>（0）：清零 —— 玻璃是活的。</item>
+    /// <item><see cref="GlassSurface.GlassFrameVerdict.Skipped"/>（1）：**既不清零也不累加** ——
     ///       这一拍没干活，它既不证明玻璃是活的，也不证明它坏了。</item>
-    /// <item><see cref="LiquidGlass.GlassFrameVerdict.Failed"/>（负数）：累加，到阈值返回 <c>true</c>。</item>
+    /// <item><see cref="GlassSurface.GlassFrameVerdict.Failed"/>（负数）：累加，到阈值返回 <c>true</c>。</item>
     /// </list>
     /// </summary>
     /// <returns><c>true</c> = 连续失败已达 <see cref="GiveUpAfter"/> 帧，调用方应当撤掉玻璃层。</returns>
-    public bool Record(LiquidGlass.GlassFrameVerdict verdict)
+    public bool Record(GlassSurface.GlassFrameVerdict verdict)
     {
         switch (verdict)
         {
-            case LiquidGlass.GlassFrameVerdict.Composed:
+            case GlassSurface.GlassFrameVerdict.Composed:
                 _count = 0;
                 return false;
 
-            case LiquidGlass.GlassFrameVerdict.Skipped:
+            case GlassSurface.GlassFrameVerdict.Skipped:
                 /* 注意这里**故意**什么都不做（不清零）。
                  * 以前"没干活"会走到 `rc >= 0` 分支把计数清零，这就是 TD-09。 */
                 return false;
@@ -87,10 +87,10 @@ internal sealed class GlassFailureTracker
     }
 
     /// <summary>
-    /// 直接喂原生侧返回码的便捷重载（内部按 <see cref="LiquidGlass.Classify"/> 翻成判定）。
+    /// 直接喂原生侧返回码的便捷重载（内部按 <see cref="GlassSurface.Classify"/> 翻成判定）。
     ///
     /// 保留它是因为调用点手里本来就只有一个 `int rc` —— 让调用点自己调 `Classify`
     /// 再传进来，等于把"判据"和"接线"又拆成两处，正是本缺陷的形状。
     /// </summary>
-    public bool Record(int rc) => Record(LiquidGlass.Classify(rc));
+    public bool Record(int rc) => Record(GlassSurface.Classify(rc));
 }

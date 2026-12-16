@@ -39,7 +39,7 @@ public static partial class SelfTest
     {
         TestGlassDpiLayout();
 
-        if (!LiquidGlass.Available)
+        if (!GlassSurface.Available)
         {
             Skip("液态磨砂 DPI 换算", "没有 ipglass.dll");
             return;
@@ -48,7 +48,7 @@ public static partial class SelfTest
         /* 旧行为硬约束：1x 下 8 个量必须**逐个等于**填进去的逻辑值。
          * 这条一破，所有既有探针 / 截图基线 / 现场观感都会跟着漂。 */
         var baseline = new float[8];
-        CheckEqual("液态磨砂 DPI 探针返回 8 个长度量", LiquidGlass.DpiProbe(DpiMat(1f), baseline), 8);
+        CheckEqual("液态磨砂 DPI 探针返回 8 个长度量", GlassSurface.DpiProbe(DpiMat(1f), baseline), 8);
         CheckDpiGroup("液态磨砂 DPI 按 1 倍（旧行为）", 1f, 1f);
 
         /* 高 DPI：线性缩放。 */
@@ -70,21 +70,21 @@ public static partial class SelfTest
         big.ShadowRadius = 999f;
         big.RadiusPx = 999f;
         var clamped = new float[8];
-        LiquidGlass.DpiProbe(big, clamped);
+        GlassSurface.DpiProbe(big, clamped);
         CheckNear("液态磨砂 DPI 先夹取再缩放：投影半径不突破上限", clamped[5], 160f);
         CheckNear("液态磨砂 DPI 先夹取再缩放：圆角半径不突破上限", clamped[0], 128f);
 
         /* 数组比 8 短：只写前 n 个、返回 n（原生侧 copy_nonoverlapping 的 count 就是 min(n,8)）。 */
         var trio = new float[3];
-        CheckEqual("液态磨砂 DPI 探针按数组长度截断", LiquidGlass.DpiProbe(DpiMat(2f), trio), 3);
+        CheckEqual("液态磨砂 DPI 探针按数组长度截断", GlassSurface.DpiProbe(DpiMat(2f), trio), 3);
         Check(
             "液态磨砂 DPI 探针截断后前三个值仍按倍率缩放",
             Math.Abs(trio[0] - 16f) < 1e-4f && Math.Abs(trio[1] - 80f) < 1e-4f && Math.Abs(trio[2] - 80f) < 1e-4f,
             $"实际 {trio[0]} / {trio[1]} / {trio[2]}");
 
         /* 空输入不能抛（自检里抛异常会整份报告断在半路）。 */
-        CheckEqual("液态磨砂 DPI 探针：null 数组返回 0", LiquidGlass.DpiProbe(DpiMat(1f), null!), 0);
-        CheckEqual("液态磨砂 DPI 探针：空数组返回 0", LiquidGlass.DpiProbe(DpiMat(1f), Array.Empty<float>()), 0);
+        CheckEqual("液态磨砂 DPI 探针：null 数组返回 0", GlassSurface.DpiProbe(DpiMat(1f), null!), 0);
+        CheckEqual("液态磨砂 DPI 探针：空数组返回 0", GlassSurface.DpiProbe(DpiMat(1f), Array.Empty<float>()), 0);
     }
 
     /// <summary>
@@ -96,8 +96,8 @@ public static partial class SelfTest
     /// </summary>
     private static void TestGlassDpiLayout()
     {
-        int managed = Marshal.SizeOf<LiquidGlass.MaterialDesc>();
-        uint native = LiquidGlass.MaterialStructSize();
+        int managed = Marshal.SizeOf<GlassSurface.MaterialDesc>();
+        uint native = GlassSurface.MaterialStructSize();
         if (native == 0)
         {
             Skip("液态磨砂 DPI：结构体大小与原生侧一致", "ipglass.dll 没有 ipglass_material_size 导出");
@@ -107,7 +107,7 @@ public static partial class SelfTest
             CheckEqual("液态磨砂 DPI：结构体大小与原生侧一致", managed, (int)native);
         }
 
-        int offset = (int)Marshal.OffsetOf<LiquidGlass.MaterialDesc>("DpiScale");
+        int offset = (int)Marshal.OffsetOf<GlassSurface.MaterialDesc>("DpiScale");
         Check(
             "液态磨砂 DPI：DpiScale 是最后一个字段",
             offset + 4 == managed,
@@ -121,7 +121,7 @@ public static partial class SelfTest
     private static void CheckDpiGroup(string label, float dpiScale, float mul)
     {
         var got = new float[8];
-        LiquidGlass.DpiProbe(DpiMat(dpiScale), got);
+        GlassSurface.DpiProbe(DpiMat(dpiScale), got);
         for (int i = 0; i < DpiProbeFields.Length; i++)
             CheckNear($"{label}：{DpiProbeFields[i]}", got[i], DpiProbeBase[i] * mul);
     }
@@ -132,7 +132,7 @@ public static partial class SelfTest
     /// 为什么用完整初始化而不是 `new MaterialDesc()`：探针输出的是 `apply_to` 之后的值，
     /// 而 `apply_to` 有夹取 —— 空结构体（全 0）会被夹到下限，量不出"乘了几倍"这件事。
     /// </summary>
-    private static LiquidGlass.MaterialDesc DpiMat(float dpiScale) => new()
+    private static GlassSurface.MaterialDesc DpiMat(float dpiScale) => new()
     {
         TintR = 0.17f, TintG = 0.17f, TintB = 0.21f, TintOpacity = 0.31f,
         Blur = 1f, Frost = 0f, RadiusPx = 8f, Saturation = 1.0f,

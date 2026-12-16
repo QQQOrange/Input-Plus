@@ -3,18 +3,16 @@ using System;
 namespace InputPlus.Core.Glass;
 
 /// <summary>
-/// liquidDX11 **运行期**那套材质数值。
+/// 液态玻璃**运行期**那套材质数值（参考实现 liquidDX11，MIT；署名见
+/// <c>THIRD-PARTY-NOTICES.md</c>）。
 ///
-/// 来源：`examples/example_win32_directx11/src/app/config/glass_config.inc` 的
-/// `GlassConfig` 默认值 —— 它每帧被 `main.cpp:373-398` 灌进
-/// `SetGlobalMaterial(...)` 和 `SetEdgeConfig(ec)`，**把 kMaterials[] 表和
-/// GlassEdgeConfig 结构体默认值盖掉**。
-///
-/// 为什么单独拿一个类：2026-12-02 之前我们抄的是那两张静态表，于是"数值一项项
-/// 对上了、观感还是不一样"—— 参考真正跑的是这一层。现在默认值只有这一个来源，
-/// 预设（<see cref="LiquidPresets"/>）和 Qbar 都从这里取，想改口径只改这里。
+/// 为什么单独拿一个类：材质数值分"静态预设表"和"运行期默认值"两层，早先照静态表抄，
+/// 于是"数值一项项对上了、观感还是不一样"—— 参考真正生效的是运行期这一层：它每帧会把
+/// 若干项（染色不透明度 / 饱和度 / 折射 / 色散 / 边缘光 / 投影 / 模糊）与整组边缘参数
+/// 覆盖成这里的默认值。现在默认值只有这一个来源，预设（<see cref="GlassPresets"/>）和
+/// Qbar 都从这里取，想改口径只改这里。
 /// </summary>
-internal static class LiquidRuntime
+internal static class GlassLook
 {
     /* ── SetGlobalMaterial 的 7 项（三档在运行期其实是同一套）── */
     public const double TintOpacity = 0.306;
@@ -71,7 +69,7 @@ internal static class LiquidRuntime
     public const double ChromaMax = 32.0;
 
     /// <summary>
-    /// 光方向。参考是 `light_x = sin(θ)`、`light_y = -cos(θ)`（`glass.cpp:439`）；
+    /// 光方向。参考实现的约定是 `light_x = sin(θ)`、`light_y = -cos(θ)`；
     /// 之前这里写成 `(cosθ, sinθ)`，等于把整盏灯转了 90° —— 亮的是右端而不是左上。
     /// </summary>
     public static (float X, float Y) LightDir()

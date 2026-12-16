@@ -267,7 +267,7 @@ public static partial class SelfTest
 
         /* 渲染侧的纯函数还在（本次只删界面选项，不删液态渲染代码）。 */
         CheckEqual("面板材质：液态三档预设仍在（渲染代码未删）",
-            Core.Glass.LiquidPresets.All.Length, 3);
+            Core.Glass.GlassPresets.All.Length, 3);
     }
 
     /// <summary>

@@ -30,8 +30,8 @@ src/iphook/src/lib.rs,1670,中（C+）,AHK 线程模型与 3 处 idiom/判据（
 src/ipidx/src/lib.rs,3304,中,自有代码 + tantivy 公开 API,D,保留；Cargo license 改 GPL-3.0-only；NOTICES 补 tantivy,合规改造组,DONE_W0
 third_party/tantivy,大树,中,tantivy 0.27.0（MIT vendored）,C,保留 LICENSE/AUTHORS/CHANGELOG；NOTICES 署名；补丁人工复核,合规改造组,DONE_W0
 src/ipglass/src/shaders.rs,548,高,liquidDX11 glass 示例（MIT，Copyright 2026 poncipp）,A/B,保留并署名（NOTICES 加 MIT 全文）；Cargo license 补 MIT；重写为 P2 可选,合规改造组,DONE_W0
-src/InputPlus/Core/Glass/LiquidGlass.cs,460,中,liquidDX11 glass.h 参数集（MIT）,B,署名完成；参数命名/默认值重设随新实现,合规改造组,IN_PROGRESS
-src/InputPlus/Core/Glass/LiquidPresets.cs,174,中,参考预设（MIT）,B,自建预设（P2）,合规改造组,IN_PROGRESS
+src/InputPlus/Core/Glass/GlassSurface.cs,460,中,liquidDX11 glass.h 参数集（MIT）,B,署名完成；Wave G G6a：类型/文件更名（LiquidGlass→GlassSurface）+ 去上游行号；参数数值未改（G6b 不做）,合规改造组,DONE_WG
+src/InputPlus/Core/Glass/GlassPresets.cs,174,中,参考预设（MIT）,B,Wave G G6a：类型/文件更名（LiquidPresets/LiquidPreset→GlassPresets/GlassPreset）+ 去上游行号；三档数值未改（G6b 不做；留产品决策）,合规改造组,DONE_WG
 upstream/,—,中,CapsLock+ 未修改副本（GPL-2.0-only）,B,保留 LICENSE 与副本；新增 README-PROVENANCE；不参与构建、不随包分发,合规改造组,DONE_W0
 src/InputPlus/Assets/engine-icons/*.png,349 个,中,第三方站点图标（商标/版权未授权）,—,替换为脚本生成的自绘字母 monogram（64x64）；保留文件名兼容,合规改造组,DONE_W5
 THIRD-PARTY-NOTICES.md,—,高,声明文件,声明,去本机盘符路径；去上游行号对照表（保留派生事实的纯署名）；补 tantivy / liquidDX11 / AHK 说明与 5 个 NuGet 运行时库署名,合规改造组,DONE_BATCH1
@@ -156,7 +156,7 @@ src/InputPlus/Assets/gestures-builtin.json,2569,低,互作文字面 / 历史键�
 src/InputPlus/Core/CliFlags.cs,278,低,互作文字面 / 历史键名,B,保留（GATE-RULE-W3W4 放过：3 个历史键 + 6 条互作文案 + 导入目录名）；键名不可改,合规改造组,DONE_WG
 src/InputPlus/Core/Glass/GlassCli.cs,155,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG
 src/InputPlus/Core/Glass/GlassFailureTracker.cs,96,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG
-src/InputPlus/Core/Glass/LiquidRuntime.cs,92,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG
+src/InputPlus/Core/Glass/GlassLook.cs,90,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；Wave G G6a：内部类型/文件更名 GlassLook + 去上游行号（loc 92→90）,合规改造组,DONE_WG
 src/InputPlus/InputPlus.csproj,241,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG
 src/InputPlus/SelfTest.GlassDpi.cs,156,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG
 src/InputPlus/SelfTest.GlassRender.cs,148,中,液体玻璃参考实现（liquidDX11 glass 示例，MIT）,B,保留并署名（THIRD-PARTY-NOTICES.md MIT 全文）；内部命名清理随 G6a（本轮）,合规改造组,DONE_WG

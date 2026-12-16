@@ -14,12 +14,12 @@ namespace InputPlus.Core.Glass;
 ///   · 选「自定义」：20 项里 10 个滑杆参数读 <c>QbarOptions.Liquid*</c>，
 ///     另外 10 项跟随进入自定义时的基准档（<see cref="QbarOptions.LiquidCustomBase"/>）。
 /// </summary>
-internal readonly record struct LiquidPreset(
+internal readonly record struct GlassPreset(
     string Key,
     string Label,
     int Opacity,       // 整体不透明度 %        （滑杆）
     double Blur,       // 模糊强度倍率 0.3~3.0  （滑杆）
-    int Frost,         // 磨砂（边缘霜面）%     ← kMaterials.blur_mix
+    int Frost,         // 磨砂（边缘霜面）%     ← blur_mix
     int Tint,          // 染色浓度 %            ← tint_opacity
     int Refraction,    // 折射 %                ← refr_strength / 80
     int Chroma,        // 色散 %                ← chroma / 32
@@ -38,7 +38,7 @@ internal readonly record struct LiquidPreset(
     double ShadowRadius,
     double ShadowOffsetY);
 
-internal static class LiquidPresets
+internal static class GlassPresets
 {
     /// <summary>「自定义」档的 key。</summary>
     public const string CustomKey = "custom";
@@ -46,23 +46,23 @@ internal static class LiquidPresets
     /// <summary>出厂档位（老配置里没有这个键、或写着不认识的值时都落在这里）。</summary>
     public const string DefaultKey = "regular";
 
-    /* ── 三档数值 = 参考 liquidDX11 `kMaterials[Thin/Regular/Thick]`（glass.cpp:264-267）──
+    /* ── 三档数值 = 参考实现 liquidDX11（MIT，署名见 THIRD-PARTY-NOTICES.md）那三档的默认参数整行 ──
      *
-     * v1.7.68 曾经原样抄过这张表，v1.7.69 又以"参考运行时 SetGlobalMaterial() 会把 7 项盖掉"
+     * v1.7.68 曾经原样抄过这张表，v1.7.69 又以"参考实现运行期会把其中 7 项覆盖掉"
      * 为由把它们改成了三档相同。那样做的后果就是"三档看起来一模一样、全靠滑杆"。
      * 现在每一档的默认值就是这张表里的**整行**（含那 7 项）：
      *   · tint_opacity → Tint（×100）      · blur_mix → Frost（×100）
      *   · refr_strength → Refraction（/80）· highlight → Rim（/1.2）
      *   · saturation / brightness → %（×100）· shadow_strength → Shadow（/0.6）
-     *   · chroma → Chroma（/32，见 LiquidRuntime.ChromaMax）
+     *   · chroma → Chroma（/32，见 GlassLook.ChromaMax）
      * 参考表里没有的 4 项滑杆参数：
      *   · Opacity = 100（窗口整层 alpha，三档都不省）
      *   · Blur = 1.0（模糊金字塔倍率，1 = 参考运行期）
      *   · Adapt = 0、Lens = 100（参考运行期 lens 1.0 开）
      * 它们每档都写全，所以预设档**不读**任何 q.Liquid* 字段。 */
 
-    /// <summary>kMaterials[0] —— 薄雾玻璃：浅、亮、颜色透，边缘光最弱。</summary>
-    public static readonly LiquidPreset Thin = new(
+    /// <summary>档位一 —— 薄雾玻璃：浅、亮、颜色透，边缘光最弱。</summary>
+    public static readonly GlassPreset Thin = new(
         "thin", "薄（薄雾玻璃）",
         Opacity: 100, Blur: 1.0, Frost: 28, Tint: 30, Refraction: 20, Chroma: 3, Rim: 35,
         Adapt: 0, Shadow: 13, Lens: 100,
@@ -70,8 +70,8 @@ internal static class LiquidPresets
         Contrast: 1.04, Grain: 0.012, InnerShadow: 0.12, BorderIntensity: 0.18,
         BorderWidth: 1.4, Sheen: 0.45, ShadowRadius: 28, ShadowOffsetY: 9);
 
-    /// <summary>kMaterials[1] —— 清透液态（参考默认）：0 染色 / 0 磨砂，靠折射和边缘光撑厚度。</summary>
-    public static readonly LiquidPreset Regular = new(
+    /// <summary>档位二 —— 清透液态（参考默认）：0 染色 / 0 磨砂，靠折射和边缘光撑厚度。</summary>
+    public static readonly GlassPreset Regular = new(
         "regular", "常规（清透液态，参考默认）",
         Opacity: 100, Blur: 1.0, Frost: 0, Tint: 0, Refraction: 50, Chroma: 19, Rim: 83,
         Adapt: 0, Shadow: 100, Lens: 100,
@@ -79,8 +79,8 @@ internal static class LiquidPresets
         Contrast: 1.04, Grain: 0.010, InnerShadow: 0.14, BorderIntensity: 0.20,
         BorderWidth: 1.4, Sheen: 0.40, ShadowRadius: 46, ShadowOffsetY: 16);
 
-    /// <summary>kMaterials[2] —— 厚玻璃：深色、粗霜面、宽斜切，投影和内阴影都最重。</summary>
-    public static readonly LiquidPreset Thick = new(
+    /// <summary>档位三 —— 厚玻璃：深色、粗霜面、宽斜切，投影和内阴影都最重。</summary>
+    public static readonly GlassPreset Thick = new(
         "thick", "厚（厚玻璃）",
         Opacity: 100, Blur: 1.0, Frost: 58, Tint: 52, Refraction: 33, Chroma: 6, Rim: 46,
         Adapt: 0, Shadow: 30, Lens: 100,
@@ -88,7 +88,7 @@ internal static class LiquidPresets
         Contrast: 1.04, Grain: 0.008, InnerShadow: 0.16, BorderIntensity: 0.22,
         BorderWidth: 1.4, Sheen: 0.50, ShadowRadius: 52, ShadowOffsetY: 20);
 
-    public static LiquidPreset[] All { get; } = { Thin, Regular, Thick };
+    public static GlassPreset[] All { get; } = { Thin, Regular, Thick };
 
     /// <summary>把任意配置值收成四个合法档位之一（不认识的一律回常规，不抛异常）。</summary>
     public static string NormalizeKey(string? key) => key?.Trim().ToLowerInvariant() switch
@@ -102,7 +102,7 @@ internal static class LiquidPresets
     public static bool IsCustom(string? key) => NormalizeKey(key) == CustomKey;
 
     /// <summary>三档预设（不含自定义）。传 "custom" 或空值时退回常规档，只作兜底基准用。</summary>
-    public static LiquidPreset For(string? key) => key?.Trim().ToLowerInvariant() switch
+    public static GlassPreset For(string? key) => key?.Trim().ToLowerInvariant() switch
     {
         "thin" => Thin,
         "thick" => Thick,
@@ -116,11 +116,11 @@ internal static class LiquidPresets
     /// 自定义档：10 个滑杆项取 q.Liquid*（夹回合法区间，防手改配置越界），
     /// 其余 10 个光学项取基准档 <see cref="QbarOptions.LiquidCustomBase"/>。
     /// </summary>
-    public static LiquidPreset Resolve(QbarOptions q)
+    public static GlassPreset Resolve(QbarOptions q)
     {
         if (!IsCustom(q.LiquidPreset)) return For(q.LiquidPreset);
-        LiquidPreset b = For(q.LiquidCustomBase);
-        return new LiquidPreset(
+        GlassPreset b = For(q.LiquidCustomBase);
+        return new GlassPreset(
             CustomKey, "自定义",
             Opacity: ClampInt(q.LiquidOpacity, 20, 100),
             Blur: ClampDouble(q.LiquidBlur, 0.3, 3.0),
@@ -153,7 +153,7 @@ internal static class LiquidPresets
     /// </summary>
     public static void SeedCustomFrom(QbarOptions q, string? presetKey)
     {
-        LiquidPreset p = For(presetKey);
+        GlassPreset p = For(presetKey);
         q.LiquidCustomBase = p.Key;
         q.LiquidOpacity = p.Opacity;
         q.LiquidBlur = p.Blur;

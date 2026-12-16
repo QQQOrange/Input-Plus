@@ -26,16 +26,16 @@ internal static class GlassCli
         sb.AppendLine("=== 液态磨砂诊断 ===");
         sb.AppendLine("时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
         sb.AppendLine("进程: " + Environment.ProcessPath);
-        sb.AppendLine("ipglass 可用: " + LiquidGlass.Available);
-        if (!LiquidGlass.Available)
+        sb.AppendLine("ipglass 可用: " + GlassSurface.Available);
+        if (!GlassSurface.Available)
         {
             sb.AppendLine("结论: 找不到 ipglass.dll —— 发布包里没带上它。");
             Write(sb);
             return 1;
         }
 
-        IntPtr g = LiquidGlass.Create();
-        sb.AppendLine("创建玻璃层: " + (g == IntPtr.Zero ? "失败：" + LiquidGlass.LastError(IntPtr.Zero) : "成功"));
+        IntPtr g = GlassSurface.Create();
+        sb.AppendLine("创建玻璃层: " + (g == IntPtr.Zero ? "失败：" + GlassSurface.LastError(IntPtr.Zero) : "成功"));
         if (g == IntPtr.Zero)
         {
             Write(sb);
@@ -46,8 +46,8 @@ internal static class GlassCli
         try
         {
             /* 位置随便挑一块屏幕中间；面板 600×180，四周是投影边距（80 逻辑像素 × DPI）。 */
-            LiquidGlass.SetRect(g, 260, 300, 600, 180);
-            LiquidGlass.SetVisible(g, true);
+            GlassSurface.SetRect(g, 260, 300, 600, 180);
+            GlassSurface.SetVisible(g, true);
 
             uint a = RenderOnce(g, Mat(0.0f, 0.0f, 1.0f), out int rca);
             uint b = RenderOnce(g, Mat(0.9f, 0.9f, 3.0f), out int rcb);
@@ -66,13 +66,13 @@ internal static class GlassCli
              * 正常情况下这一行应该是「设备代次=1 最近一次丢失原因=无」：
              * 一台健康机器跑一次诊断，设备只建一次、没有丢失。
              * 代次 ≥ 2 时下面会额外给一条结论，免得被忽略。 */
-            int gen = LiquidGlass.DeviceGeneration(g);
-            int lost = LiquidGlass.DeviceLostReason(g);
-            sb.AppendLine($"设备代次={gen} 最近一次丢失原因={LiquidGlass.DescribeDeviceLost(lost)}");
+            int gen = GlassSurface.DeviceGeneration(g);
+            int lost = GlassSurface.DeviceLostReason(g);
+            sb.AppendLine($"设备代次={gen} 最近一次丢失原因={GlassSurface.DescribeDeviceLost(lost)}");
 
             if (rca < 0 || rcb < 0)
             {
-                sb.AppendLine("结论: 出图失败（" + LiquidGlass.LastError(g) + "）");
+                sb.AppendLine("结论: 出图失败（" + GlassSurface.LastError(g) + "）");
                 code = 3;
             }
             else if (a == b)
@@ -94,37 +94,37 @@ internal static class GlassCli
         }
         finally
         {
-            LiquidGlass.SetVisible(g, false);
-            LiquidGlass.Destroy(g);
+            GlassSurface.SetVisible(g, false);
+            GlassSurface.Destroy(g);
         }
 
         Write(sb);
         return code;
     }
 
-    private static uint RenderOnce(IntPtr g, in LiquidGlass.MaterialDesc mat, out int rc)
+    private static uint RenderOnce(IntPtr g, in GlassSurface.MaterialDesc mat, out int rc)
     {
         var copy = mat;
-        LiquidGlass.SetMaterial(g, in copy);
+        GlassSurface.SetMaterial(g, in copy);
         rc = -1;
         /* 第一帧要等桌面复制给出画面（-2 = 还没抓到位），之后再出两帧让参数定下来。
          * ★ TD-09：这里改用 `Classify` 判"这一拍算不算完"——
          * `1`（不需要合成）也是"这一拍没别的事可做了"，不能当失败继续空等。 */
         for (int i = 0; i < 60; i++)
         {
-            rc = LiquidGlass.Render(g);
-            if (LiquidGlass.Classify(rc) != LiquidGlass.GlassFrameVerdict.Failed) break;
+            rc = GlassSurface.Render(g);
+            if (GlassSurface.Classify(rc) != GlassSurface.GlassFrameVerdict.Failed) break;
             System.Threading.Thread.Sleep(20);
         }
         for (int i = 0; i < 3; i++)
         {
-            LiquidGlass.Render(g);
+            GlassSurface.Render(g);
             System.Threading.Thread.Sleep(20);
         }
-        return LiquidGlass.DebugPixel(g);
+        return GlassSurface.DebugPixel(g);
     }
 
-    private static LiquidGlass.MaterialDesc Mat(float tint, float frost, float blur) => new()
+    private static GlassSurface.MaterialDesc Mat(float tint, float frost, float blur) => new()
     {
         TintR = 0.17f, TintG = 0.17f, TintB = 0.21f, TintOpacity = tint,
         Blur = blur, Frost = frost, RadiusPx = 12f, Saturation = 1.0f,

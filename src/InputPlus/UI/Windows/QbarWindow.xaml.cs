@@ -499,13 +499,13 @@ public partial class QbarWindow : Window, IComponentConnector
 	/// <summary>
 	/// 待应用的材质。界面线程**换引用**，渲染线程读 <c>[0]</c>。
 	///
-	/// 为什么包一层数组：<see cref="Core.Glass.LiquidGlass.MaterialDesc"/> 有 28 个 float，
+	/// 为什么包一层数组：<see cref="Core.Glass.GlassSurface.MaterialDesc"/> 有 28 个 float，
 	/// 直接赋值一个值类型字段不是原子的，渲染线程会读到"一半新一半旧"（抽半帧）。
 	/// 换引用是原子的，旧数组在被 GC 回收前始终是完整一致的一份快照。
 	/// </summary>
-	private volatile Core.Glass.LiquidGlass.MaterialDesc[] _glassMat = new[]
+	private volatile Core.Glass.GlassSurface.MaterialDesc[] _glassMat = new[]
 	{
-		new Core.Glass.LiquidGlass.MaterialDesc
+		new Core.Glass.GlassSurface.MaterialDesc
 		{
 			Blur = 1f, RadiusPx = 12f, Saturation = 1f, Contrast = 1f,
 			Brightness = 0.05f, Opacity = 1f, AdaptTh = 0.55f, AdaptW = 0.25f,
@@ -1541,7 +1541,7 @@ public partial class QbarWindow : Window, IComponentConnector
 	/// 手算（染色取出厂深色面板 `#20252F`，与浅色一侧同样逐步照着色器走一遍）：
 	///
 	///   ① 色彩段（`shaders.rs:390-393`）纯白桌面：`B = (1-0.5)×1.04 + 0.5 + 0.05 = 1.07`。
-	///      0.05 是 Regular/Thin 档的 `Brightness`（`LiquidPresets.cs:52/61`）；
+	///      0.05 是 Regular/Thin 档的 `Brightness`（`GlassPresets.cs:52/61`）；
 	///      Thick 是 0.04 → 1.06，比它更暗，所以 1.07 就是上界。
 	///   ② 染色合成（`:399`）：`glass = 1.07×(1-a) + tint×a`。
 	///   ③ 面板朝光侧 `+0.025`（`:404` litfield 的 `(1-0.5)×0.05`）、
@@ -2139,16 +2139,16 @@ public partial class QbarWindow : Window, IComponentConnector
 			StartGlassLoop();
 			return;
 		}
-		if (!Core.Glass.LiquidGlass.Available)
+		if (!Core.Glass.GlassSurface.Available)
 		{
 			CoreLog.Warn("液态磨砂：找不到 ipglass.dll，本次按默认材质显示");
 			return;
 		}
 
-		IntPtr g = Core.Glass.LiquidGlass.Create();
+		IntPtr g = Core.Glass.GlassSurface.Create();
 		if (g == IntPtr.Zero)
 		{
-			CoreLog.Warn("液态磨砂：原生层创建失败：" + Core.Glass.LiquidGlass.LastError(IntPtr.Zero));
+			CoreLog.Warn("液态磨砂：原生层创建失败：" + Core.Glass.GlassSurface.LastError(IntPtr.Zero));
 			return;
 		}
 		/* 首次创建仍要拿一次锁：挂接 / 设参数 / 首次显示必须和渲染线程串行，
@@ -2157,11 +2157,11 @@ public partial class QbarWindow : Window, IComponentConnector
 		lock (_glassLock)
 		{
 			_glass = g;
-			Core.Glass.LiquidGlass.AttachQbar(g, hwnd);
+			Core.Glass.GlassSurface.AttachQbar(g, hwnd);
 			ApplyGlassParams(g);
 			_glassParamsDirty = false;
 			SyncGlassRectLocked();
-			Core.Glass.LiquidGlass.SetVisible(g, true);
+			Core.Glass.GlassSurface.SetVisible(g, true);
 			_glassVisibleNow = true;
 		}
 		_glassWantVisible = true;
@@ -2295,7 +2295,7 @@ public partial class QbarWindow : Window, IComponentConnector
 					}
 					if (_glassWantVisible != _glassVisibleNow)
 					{
-						Core.Glass.LiquidGlass.SetVisible(_glass, _glassWantVisible);
+						Core.Glass.GlassSurface.SetVisible(_glass, _glassWantVisible);
 						_glassVisibleNow = _glassWantVisible;
 					}
 
@@ -2320,7 +2320,7 @@ public partial class QbarWindow : Window, IComponentConnector
 					/* 忙时也调 Render()：原生侧会因为 needs_compose==false 立刻回 **1**
 					 * （"这一拍不需要合成"，不是成功、也不是失败），
 					 * 但窗口挪动时 set_rect 置的 needs_compose 仍会让它重新合成 —— 玻璃必须跟着走。 */
-					rc = Core.Glass.LiquidGlass.Render(_glass);
+					rc = Core.Glass.GlassSurface.Render(_glass);
 				}
 
 				/* ★★ TD-09（2026-12-05）：判据从 `if (rc >= 0)` 换成三档判定。
@@ -2340,7 +2340,7 @@ public partial class QbarWindow : Window, IComponentConnector
 					StopGlass();
 					continue;
 				}
-				if (Core.Glass.LiquidGlass.IsComposed(rc))
+				if (Core.Glass.GlassSurface.IsComposed(rc))
 				{
 					/* ★ 2026-12-04：玻璃真的出图了 → 通知界面线程把底板让出去
 					 * （见 ApplyPanelTint）。判据用 `_glassWarmFrames == 0` 而不是
@@ -2384,12 +2384,12 @@ public partial class QbarWindow : Window, IComponentConnector
 	private void ApplyGlassParams(IntPtr g)
 	{
 		if (g == IntPtr.Zero) return;
-		Core.Glass.LiquidGlass.MaterialDesc d = _glassMat[0];
+		Core.Glass.GlassSurface.MaterialDesc d = _glassMat[0];
 		/* ★ T3：忙时把 LIQUID 置 0 —— 原生侧 `if gl.mat.mat4[1] > 0.001 { needs_compose = true }`
 		 * 就不会再每拍置位，桌面静止时 `Render()` 直接 return 0。
 		 * 这里改的是**副本**：`_glassMat[0]` 是界面线程算好的权威快照，不在这里就地改。 */
 		if (_glassLiquidMuted) d.Liquid = 0f;
-		Core.Glass.LiquidGlass.SetMaterial(g, d);
+		Core.Glass.GlassSurface.SetMaterial(g, d);
 	}
 
 	/// <summary>
@@ -2425,12 +2425,12 @@ public partial class QbarWindow : Window, IComponentConnector
 		try { dpi = VisualTreeHelper.GetDpi(this).DpiScaleX; } catch { }
 
 		Color tint = _panelColor;
-		/* ★ T7（v1.9.45）：整套参数只有一个来源 —— LiquidPresets.Resolve(q)。
+		/* ★ T7（v1.9.45）：整套参数只有一个来源 —— GlassPresets.Resolve(q)。
 		 *   · 预设档（薄/常规/厚）：返回该档完整的 20 项（kMaterials 整行），**不读** q.Liquid*；
 		 *   · 自定义档：10 个滑杆项取 q.Liquid*，其余 10 项跟基准档（LiquidCustomBase）。
 		 * 以前这里只拿预设的 9 项、另外 7 项 + 4 个新增滑杆项直接读 q.Liquid*，
 		 * 于是选哪档都被下面那排滑杆决定 —— 换档等于没换（用户报的就是这个）。 */
-		var preset = Core.Glass.LiquidPresets.Resolve(q);
+		var preset = Core.Glass.GlassPresets.Resolve(q);
 		/* ★ T1：判据与字色**同源**（LightForeground），不再自己判 IsLightColor(tint)。
 		 *
 		 * 改造前这里是 `bool lightAppearance = IsLightColor(tint)` —— 与
@@ -2451,12 +2451,12 @@ public partial class QbarWindow : Window, IComponentConnector
 		 *   · 折射 100 → refr_strength 80      · 色散 100 → chroma 32（参考运行期 30）
 		 *   · 边缘高光 100 → highlight 1.2     · 投影 100 → shadow_strength 0.6
 		 * 每一条都对应 PS_COMPOSE 里一个真正参与运算的量。 */
-		float refr = (float)Core.Glass.LiquidRuntime.FromPercent(preset.Refraction, 80.0);
+		float refr = (float)Core.Glass.GlassLook.FromPercent(preset.Refraction, 80.0);
 
 		/* 光方向按参考 (sinθ, -cosθ)，θ=308.6°。 */
-		var (lx, ly) = Core.Glass.LiquidRuntime.LightDir();
+		var (lx, ly) = Core.Glass.GlassLook.LightDir();
 
-		var m = new Core.Glass.LiquidGlass.MaterialDesc
+		var m = new Core.Glass.GlassSurface.MaterialDesc
 		{
 			TintR = look.TintR,
 			TintG = look.TintG,
@@ -2479,22 +2479,22 @@ public partial class QbarWindow : Window, IComponentConnector
 			RefrStrength = refr,
 			/* 带宽不能比强度小太多，否则折射只作用在最外面一两个像素上，肉眼看不见。 */
 			RefrBand = Math.Max(8f, refr),
-			Chroma = (float)Core.Glass.LiquidRuntime.FromPercent(preset.Chroma, Core.Glass.LiquidRuntime.ChromaMax),
-			Highlight = (float)Core.Glass.LiquidRuntime.FromPercent(preset.Rim, 1.2),
+			Chroma = (float)Core.Glass.GlassLook.FromPercent(preset.Chroma, Core.Glass.GlassLook.ChromaMax),
+			Highlight = (float)Core.Glass.GlassLook.FromPercent(preset.Rim, 1.2),
 
 			InnerShadow = (float)preset.InnerShadow,
 			BorderIntensity = (float)preset.BorderIntensity,
 			BorderWidth = (float)preset.BorderWidth,
 			/* GlassEdgeConfig 运行期：bevel_scale 1.0、fresnel_exp 2.551 */
-			Bevel = (float)Core.Glass.LiquidRuntime.BevelScale,
-			FresnelExp = (float)Core.Glass.LiquidRuntime.FresnelExp,
+			Bevel = (float)Core.Glass.GlassLook.BevelScale,
+			FresnelExp = (float)Core.Glass.GlassLook.FresnelExp,
 			Sheen = (float)preset.Sheen,
 
 			/* 光走向量按参考：light_x = sinθ、light_y = -cosθ（θ=308.6°，运行期 light_intensity 0.474） */
 			LightX = lx,
 			LightY = ly,
 			/* 液态波动：参考运行期 mat_flow = 16，一开就把整块背景慢慢晃起来 */
-			Liquid = (float)Core.Glass.LiquidRuntime.Flow,
+			Liquid = (float)Core.Glass.GlassLook.Flow,
 
 			Opacity = (float)Math.Clamp(preset.Opacity / 100.0, 0.2, 1.0),
 			Adapt = (float)Math.Clamp(preset.Adapt / 100.0, 0.0, 1.0),
@@ -2502,7 +2502,7 @@ public partial class QbarWindow : Window, IComponentConnector
 			AdaptW = 0.30f,
 
 			/* 投影：玻璃窗口四周各留一圈投影边距（80 逻辑像素 × DPI，见原生 SHADOW_PAD）。 */
-			ShadowStrength = (float)Core.Glass.LiquidRuntime.FromPercent(preset.Shadow, 0.6),
+			ShadowStrength = (float)Core.Glass.GlassLook.FromPercent(preset.Shadow, 0.6),
 			ShadowRadius = (float)preset.ShadowRadius,
 			ShadowOffsetY = (float)preset.ShadowOffsetY,
 
@@ -2510,54 +2510,54 @@ public partial class QbarWindow : Window, IComponentConnector
 			LensAmount = (float)Math.Clamp(preset.Lens / 100.0, 0.0, 1.0),
 
 			ShadowOffsetX = 0f,
-			BevelTilt = (float)Core.Glass.LiquidRuntime.BevelTilt,
-			SatPop = (float)Core.Glass.LiquidRuntime.SatPop,
+			BevelTilt = (float)Core.Glass.GlassLook.BevelTilt,
+			SatPop = (float)Core.Glass.GlassLook.SatPop,
 
 			/* 边缘光学：全部取运行期那一套（以前取的是结构体默认值，差得挺远） */
 			SquirclePower = 2.0f,
-			EdgeShadow = (float)Core.Glass.LiquidRuntime.EdgeShadow,
-			FrontSpread = (float)Core.Glass.LiquidRuntime.FrontSpread,
-			BackSpread = (float)Core.Glass.LiquidRuntime.BackSpread,
-			FrontAmt = (float)Core.Glass.LiquidRuntime.FrontAmt,
-			BackAmt = (float)Core.Glass.LiquidRuntime.BackAmt,
-			SpecularExp = (float)Core.Glass.LiquidRuntime.SpecularExp,
-			SpecularAmt = (float)Core.Glass.LiquidRuntime.SpecularAmt,
-			Lip = (float)Core.Glass.LiquidRuntime.Lip,
-			AmbientRim = (float)Core.Glass.LiquidRuntime.AmbientRim,
-			Light2AngleDeg = (float)Core.Glass.LiquidRuntime.Light2AngleDeg,
-			Light2Amt = (float)Core.Glass.LiquidRuntime.Light2Intensity,
-			PanelRimAngle = (float)Core.Glass.LiquidRuntime.PanelRimAngle,
-			PanelBrSpread = (float)Core.Glass.LiquidRuntime.PanelBrSpread,
-			PanelBrSmooth = (float)Core.Glass.LiquidRuntime.PanelBrSmooth,
-			CursorGlow = (float)Core.Glass.LiquidRuntime.CursorGlow,
+			EdgeShadow = (float)Core.Glass.GlassLook.EdgeShadow,
+			FrontSpread = (float)Core.Glass.GlassLook.FrontSpread,
+			BackSpread = (float)Core.Glass.GlassLook.BackSpread,
+			FrontAmt = (float)Core.Glass.GlassLook.FrontAmt,
+			BackAmt = (float)Core.Glass.GlassLook.BackAmt,
+			SpecularExp = (float)Core.Glass.GlassLook.SpecularExp,
+			SpecularAmt = (float)Core.Glass.GlassLook.SpecularAmt,
+			Lip = (float)Core.Glass.GlassLook.Lip,
+			AmbientRim = (float)Core.Glass.GlassLook.AmbientRim,
+			Light2AngleDeg = (float)Core.Glass.GlassLook.Light2AngleDeg,
+			Light2Amt = (float)Core.Glass.GlassLook.Light2Intensity,
+			PanelRimAngle = (float)Core.Glass.GlassLook.PanelRimAngle,
+			PanelBrSpread = (float)Core.Glass.GlassLook.PanelBrSpread,
+			PanelBrSmooth = (float)Core.Glass.GlassLook.PanelBrSmooth,
+			CursorGlow = (float)Core.Glass.GlassLook.CursorGlow,
 
 			/* glow 谐波：运行期是开着的（weight .388 / anim .857），一圈会呼吸的轮廓光 */
-			GlowWeight = (float)Core.Glass.LiquidRuntime.GlowWeight,
-			GlowPhase = (float)Core.Glass.LiquidRuntime.GlowPhase,
-			GlowEdge0 = (float)Core.Glass.LiquidRuntime.GlowEdge0,
-			GlowEdge1 = (float)Core.Glass.LiquidRuntime.GlowEdge1,
-			GlowBias = (float)Core.Glass.LiquidRuntime.GlowBias,
-			GlowAnim = (float)Core.Glass.LiquidRuntime.GlowAnim,
+			GlowWeight = (float)Core.Glass.GlassLook.GlowWeight,
+			GlowPhase = (float)Core.Glass.GlassLook.GlowPhase,
+			GlowEdge0 = (float)Core.Glass.GlassLook.GlowEdge0,
+			GlowEdge1 = (float)Core.Glass.GlassLook.GlowEdge1,
+			GlowBias = (float)Core.Glass.GlassLook.GlowBias,
+			GlowAnim = (float)Core.Glass.GlassLook.GlowAnim,
 
 			/* 第三轮补的 12 项：之前这些量在着色器里是写死的或干脆没有 */
-			Light1Amt = (float)Core.Glass.LiquidRuntime.LightIntensity,
-			LightHeight = (float)Core.Glass.LiquidRuntime.LightHeight,
-			GrainAmt = (float)Core.Glass.LiquidRuntime.GrainAmt,
-			SheenAmt = (float)Core.Glass.LiquidRuntime.SheenAmt,
-			TblFill = (float)Core.Glass.LiquidRuntime.TblFill,
-			LensPower = (float)Core.Glass.LiquidRuntime.LensPower,
-			LensA = (float)Core.Glass.LiquidRuntime.LensA,
-			LensB = (float)Core.Glass.LiquidRuntime.LensB,
-			LensC = (float)Core.Glass.LiquidRuntime.LensC,
-			LensD = (float)Core.Glass.LiquidRuntime.LensD,
-			CursorSize = (float)Core.Glass.LiquidRuntime.CursorSize,
+			Light1Amt = (float)Core.Glass.GlassLook.LightIntensity,
+			LightHeight = (float)Core.Glass.GlassLook.LightHeight,
+			GrainAmt = (float)Core.Glass.GlassLook.GrainAmt,
+			SheenAmt = (float)Core.Glass.GlassLook.SheenAmt,
+			TblFill = (float)Core.Glass.GlassLook.TblFill,
+			LensPower = (float)Core.Glass.GlassLook.LensPower,
+			LensA = (float)Core.Glass.GlassLook.LensA,
+			LensB = (float)Core.Glass.GlassLook.LensB,
+			LensC = (float)Core.Glass.GlassLook.LensC,
+			LensD = (float)Core.Glass.GlassLook.LensD,
+			CursorSize = (float)Core.Glass.GlassLook.CursorSize,
 			SmoothRefr = 0f,
 			/* 缩放因子：必须是最后一个字段（结构体末尾），值 = 本窗口在此显示器上的 DPI。
 			 * 原生侧把它乘到圆角/折射/边框/投影/鼠标高光以及着色器像素常量上。 */
 			DpiScale = (float)dpi,
 		};
 
-		var box = new Core.Glass.LiquidGlass.MaterialDesc[1];
+		var box = new Core.Glass.GlassSurface.MaterialDesc[1];
 		box[0] = m;
 		_glassMat = box;
 		_glassParamsDirty = true;
@@ -2570,7 +2570,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		lock (_glassLock)
 		{
 			if (_glass == IntPtr.Zero) return;
-			Core.Glass.LiquidGlass.SetVisible(_glass, _glassWantVisible);
+			Core.Glass.GlassSurface.SetVisible(_glass, _glassWantVisible);
 			_glassVisibleNow = _glassWantVisible;
 		}
 	}
@@ -2590,7 +2590,7 @@ public partial class QbarWindow : Window, IComponentConnector
 		IntPtr hwnd = _glassHwnd;
 		if (hwnd == IntPtr.Zero) return;
 		if (!NativeMethods.GetWindowRect(hwnd, out NativeMethods.RECT r)) return;
-		Core.Glass.LiquidGlass.SetRect(_glass, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+		Core.Glass.GlassSurface.SetRect(_glass, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
 	}
 
 	/// <summary>
@@ -2628,8 +2628,8 @@ public partial class QbarWindow : Window, IComponentConnector
 		{
 			if (_glass != IntPtr.Zero)
 			{
-				Core.Glass.LiquidGlass.SetVisible(_glass, false);
-				Core.Glass.LiquidGlass.Destroy(_glass);
+				Core.Glass.GlassSurface.SetVisible(_glass, false);
+				Core.Glass.GlassSurface.Destroy(_glass);
 				_glass = IntPtr.Zero;
 			}
 			_glassVisibleNow = false;

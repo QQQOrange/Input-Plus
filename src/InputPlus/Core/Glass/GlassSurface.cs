@@ -19,7 +19,7 @@ namespace InputPlus.Core.Glass;
 ///   · 失败要能整体退化成默认主题 —— 锁屏 / 远程桌面 / 某些显卡驱动下
 ///     DuplicateOutput 会直接 ACCESS_LOST。
 /// </summary>
-internal static class LiquidGlass
+internal static class GlassSurface
 {
     private const string Dll = "ipglass.dll";
 
@@ -112,7 +112,7 @@ internal static class LiquidGlass
         public float GlowAnim;
 
         /* ── 2026-12-02 第三轮：参考里还有、之前整段没搬的 12 项 ──
-         * 默认值见 <see cref="LiquidRuntime"/>（glass_config.inc 运行期值）。*/
+         * 默认值见 <see cref="GlassLook"/>（运行期默认参数）。*/
         /// <summary>第一盏灯的强度（参考 light_intensity 0.474）。</summary>
         public float Light1Amt;
         /// <summary>光源高度（参考 light_height 0.2）。</summary>

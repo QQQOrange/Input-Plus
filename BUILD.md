@@ -26,7 +26,7 @@ cd src\ipglass
 cargo build --release      # 产物：target\release\ipglass.dll（约 150KB）
 ```
 
-- 没有它程序照跑：`QbarOptions.Material=liquid` 会退回默认材质（`LiquidGlass.Available` 会返回 false）；
+- 没有它程序照跑：`QbarOptions.Material=liquid` 会退回默认材质（`GlassSurface.Available` 会返回 false）；
 - 依赖 `windows` crate（联网拉一次即可），**不需要 MSVC** —— rustc 自带 linker；
 - HLSL 是运行期用 `d3dcompiler_47.dll` 编译的，不需要 fxc。
 

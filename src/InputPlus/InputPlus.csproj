@@ -132,7 +132,7 @@
          单文件发布时由 IncludeNativeLibrariesForSelfExtract 一起打包。 -->
     <Content Include="$(MSBuildThisFileDirectory)..\ipidx\target\release\ipidx.dll" Link="ipidx.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)..\ipidx\target\release\ipidx.dll')" />
     <!-- 「液态磨砂」玻璃层（Rust cdylib，src/ipglass）：DXGI 桌面复制 + Dual Kawase 模糊 + HLSL 合成。
-         缺这个 dll 不报错 —— Qbar 会退回默认材质（见 Core/Glass/LiquidGlass.cs 的 Available）。 -->
+         缺这个 dll 不报错 —— Qbar 会退回默认材质（见 Core/Glass/GlassSurface.cs 的 Available）。 -->
     <Content Include="$(MSBuildThisFileDirectory)..\ipglass\target\release\ipglass.dll" Link="ipglass.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)..\ipglass\target\release\ipglass.dll')" />
 
     <!-- 原生低级键盘钩子（src/iphook）。**可选依赖**：文件不存在也照样构建，

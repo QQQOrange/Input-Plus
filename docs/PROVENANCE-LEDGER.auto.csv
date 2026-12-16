@@ -19,11 +19,8 @@ src/InputPlus/Core/Gestures/GesturePackTranslator.cs,926,wg2|wgestures,21
 src/InputPlus/Core/Gestures/GesturePrefsTranslator.cs,98,wgestures,29
 src/InputPlus/Core/Gestures/GestureTargets.cs,365,wgestures,100
 src/InputPlus/Core/Gestures/TrailNightColor.cs,162,wgestures,24
-src/InputPlus/Core/Glass/GlassCli.cs,155,liquidglass,29
-src/InputPlus/Core/Glass/GlassFailureTracker.cs,96,liquidglass,21
-src/InputPlus/Core/Glass/LiquidGlass.cs,460,liquidglass,22
-src/InputPlus/Core/Glass/LiquidPresets.cs,174,liquiddx11,49
-src/InputPlus/Core/Glass/LiquidRuntime.cs,92,liquiddx11,6
+src/InputPlus/Core/Glass/GlassLook.cs,90,liquiddx11,6
+src/InputPlus/Core/Glass/GlassPresets.cs,174,liquiddx11,49
 src/InputPlus/Core/Input/HotkeyEngine.KeyEvents.cs,662,wgestures,280
 src/InputPlus/Core/Input/InputSender.cs,2411,wgestures,879
 src/InputPlus/Core/Interop/NativeMethods.cs,1122,wgestures,719
@@ -58,7 +55,7 @@ src/InputPlus/Core/Search/GlobalSearch.cs,427,altdrag,82
 src/InputPlus/Core/Settings/AppSettings.cs,2235,tantivy,1771
 src/InputPlus/Core/Settings/NotificationStyle.cs,184,wg2|wgestures,9
 src/InputPlus/Core/Settings/SettingsStore.cs,3329,tantivy,1782
-src/InputPlus/InputPlus.csproj,241,liquidglass|tantivy,99
+src/InputPlus/InputPlus.csproj,241,tantivy,99
 src/InputPlus/SelfTest.GestureOrder.cs,142,wgestures,103
 src/InputPlus/SelfTest.Gestures.Corner.cs,128,wg2,22
 src/InputPlus/SelfTest.Gestures.Label.cs,149,wg2,15
@@ -67,8 +64,6 @@ src/InputPlus/SelfTest.Gestures.Leave.cs,251,wg2,91
 src/InputPlus/SelfTest.Gestures.Margin.cs,263,wg2,12
 src/InputPlus/SelfTest.Gestures.Scope.cs,168,wg2,26
 src/InputPlus/SelfTest.Gestures.cs,2081,wg2|wgestures,14
-src/InputPlus/SelfTest.GlassDpi.cs,156,liquidglass,42
-src/InputPlus/SelfTest.GlassRender.cs,148,liquidglass,21
 src/InputPlus/SelfTest.Input.cs,3294,wgestures,2043
 src/InputPlus/SelfTest.LogThrottle.cs,471,tantivy,77
 src/InputPlus/SelfTest.Memory.cs,179,tantivy,126
@@ -100,7 +95,7 @@ src/InputPlus/UI/Views/QbarSettingsView.xaml.cs,4557,tantivy,1588
 src/InputPlus/UI/Windows/GestureOverlayWindow.xaml,102,wgestures,28
 src/InputPlus/UI/Windows/GestureOverlayWindow.xaml.cs,976,wg2|wgestures,96
 src/InputPlus/UI/Windows/GestureSettingsWindow.xaml.cs,59,wgestures,20
-src/InputPlus/UI/Windows/QbarWindow.xaml.cs,6106,liquiddx11|liquidglass,502
+src/InputPlus/UI/Windows/QbarWindow.xaml.cs,6106,liquiddx11,1436
 src/ipglass/src/duplicator.rs,532,liquiddx11,337
 src/ipglass/src/lib.rs,1915,liquiddx11|liquidglass,3
 src/ipglass/src/shaders.rs,548,liquiddx11,4

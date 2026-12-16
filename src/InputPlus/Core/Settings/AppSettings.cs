@@ -1447,7 +1447,7 @@ public sealed class QbarOptions
     /// 液态磨砂的**材质档位**：<c>"thin"</c> / <c>"regular"</c> / <c>"thick"</c> / <c>"custom"</c>。
     ///
     /// 默认 <c>"regular"</c> —— 参考 demo 的主卡片用的就是这套。
-    /// 三套预设的完整数值见 <see cref="Core.Glass.LiquidPresets"/>：**每个档位自带一整套
+    /// 三套预设的完整数值见 <see cref="Core.Glass.GlassPresets"/>：**每个档位自带一整套
     /// 20 项参数**，选预设档时渲染只读档位值；
     /// 只有 <c>"custom"</c> 才会读下面这些 <c>Liquid*</c> 滑杆字段。
     ///
@@ -1464,7 +1464,7 @@ public sealed class QbarOptions
     public string LiquidCustomBase { get; set; } = "regular";
 
     /* ── 以下 Liquid* 字段是「自定义」档的 10 个滑杆值 ──────────────────
-     * 出厂值 = 参考运行期那套（LiquidRuntime：染色 31 / 磨砂 100 / 折射 31 / 色散 94 /
+     * 出厂值 = 参考运行期那套（GlassLook：染色 31 / 磨砂 100 / 折射 31 / 色散 94 /
      * 边缘光 40 / 投影 8 / 模糊 1.0 …）。
      * 选着薄/常规/厚时这些字段**不参与渲染**（只是把自定义档上次调的值存着）；
      * 点「自定义」时，应用会把当前预设档的完整参数抄进来作为起点（SeedCustomFrom）。
