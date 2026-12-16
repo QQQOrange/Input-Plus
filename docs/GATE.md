@@ -14,7 +14,7 @@
 | --- | --- | --- | --- |
 | **G1 无残留表达（三个 P0）** | 手势、按住拖拽、平滑滚动的新实现中不存在旧实现的标识符、常量组合与来源引述 | 孵化仓 `tools/gates/g1_residual_terms.py` 机检（74 文件、0 命中、14 条白名单）+ 人工抽查 | **孵化仓通过**；批次 1 已把 W2（平滑滚动）接入主仓并删除旧滚轮内核 5 文件 + 4 个旧自检；**Wave E 已把 W3（手势）/ W4（按住拖拽）接入 `InputPlus.{Gestures,HoldDrag,Host}` 三净室库并退役旧实现**（36 删 / 52 增 / 63 改；见 §6 与 §8.2） |
 | **G2 许可可切换** | 律师 memo：无 GPL 派生面；clean-room 协议与声明有效 | 律师签字 | **未闭合（外部依赖）** |
-| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 105/105 逻辑/数值测试通过；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2）；**真机清单未执行（外部环境）** |
+| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 105/105 逻辑/数值测试通过；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2；QA2 F-13 后复跑仍 10685）；**真机清单未执行（外部环境）** |
 | **G4 声明完整** | NOTICES 含 tantivy / liquidDX11(poncipp) / AHK 说明；发行目录含 LICENSE + NOTICES + 许可证全文 + SBOM；Cargo license 字段一致；已发布 `dist/<ver>/` 未被回填 | 解包检查 + `tools/check_dist.py` 守卫 | **本分支已完成可做部分**：NOTICES 已补；Cargo license 已修正；`dist/1.9.50` 未动，补发文本见 `dist/1.9.50+lic/`；下一版本打包脚本已接入守卫 |
 | **G5 灰区登记** | 键盘钩子 Track A 完成、Track B 明确决策；`upstream/` 已处置；349 个站点图标已替换；`Wg2*` / `WGestures*` / `LiquidGlass` 命名清理 | 决策记录 + 资产清单 + 走查 | Track A 完成（见 §2）；Track B **明确决策：暂不做**（P2，非发布阻断）；`upstream/` 已加来源说明；图标已替换为自绘 monogram 并纳入脚本；`Wg2*` / `WGestures*` / `AltDrag*` / `AltSnap*` 类名已随 Wave E 退役（只留 3 个历史配置键 + 6 条互操作文案 + `%APPDATA%\WGestures2` 导入目录，见 `GATE-RULE-W3W4`）；`LiquidGlass` 命名与预设重设仍为 P2 待办 |
 | **G6 FTO** | 手势 / 滚动 / 吸附相关专利检索完成并有结论 | 检索报告 | **未闭合（外部依赖）** |
@@ -109,7 +109,7 @@ INPUTPLUS_DATA=<临时目录> dotnet run --project src/InputPlus/InputPlus.cspro
 - 批次 1 的本地备份标签：`w1-baseline-064f612`（指向动手前的 HEAD）。
 - Wave E（第二波：W4 按住拖拽 → W3 手势接线并退役旧实现）提交链（`compliance/w0-w1`，S6 提交时点）：
   `43e4766` S1 三库迁入 → `a0f6428` S2 前置（三库同步孵化仓 `7805fe2`：强制拖拽模式 + 配置报告契约）→ `d2e54cf` S2 W4 接线 →
-  `d95049a` S3 W3 引擎层 → `0e21910` S4 编排/UI/文案 → `8350f61` S5 自检收口 → `a911e0f` S6 账本 + GATE + 门禁收窄 → `349f271` S7 验收证据 → `3478784` S7 补记（G3 自检条数口径）→ **`7f8a935` Wave E-QA1（QA 修订：F-01 黑名单复合语义两仓同改 + F-02/F-03 文案本地化 + F-05/F-08 小修）** → 文档修订（本节 §8.2 数字、§6 `PRODUCT-GAP-05` / `DEFERRED: drag-sim` / `GATE-RULE-W3W4` 边界、`README.md` 14 处、`PROVENANCE-LEDGER.csv` 打包行）。
+  `d95049a` S3 W3 引擎层 → `0e21910` S4 编排/UI/文案 → `8350f61` S5 自检收口 → `a911e0f` S6 账本 + GATE + 门禁收窄 → `349f271` S7 验收证据 → `3478784` S7 补记（G3 自检条数口径）→ **`7f8a935` Wave E-QA1（QA 修订：F-01 黑名单复合语义两仓同改 + F-02/F-03 文案本地化 + F-05/F-08 小修）** → 文档修订（`1bf00ea`：本节 §8.2 数字、§6 `PRODUCT-GAP-05` / `DEFERRED: drag-sim` / `GATE-RULE-W3W4` 边界、`README.md` 14 处、`PROVENANCE-LEDGER.csv` 打包行）→ 文档小修 `bdd9619`（QA2：F-11 `README.md` 旧引擎自述 12 行清零 / F-12 自检区间 `10683–10685`）→ **`a59c5eb` Wave E-QA2 F-13**（Esc 在回退钩子模式不再吞键：`HoldDragHostAdapter.cs:307` `return down;` → `return false;`）→ 文档修订（本提交）。
 - 孵化仓 `InputPlus-Next` 在 Wave E 施工期间的 HEAD 为 `7805fe2`（干净）；主干（`src/InputPlus.{HoldDrag,Gestures,Host}`）与孵化仓三库源码逐字节一致（S1 迁入时除 csproj 外）- 孵化仓 `InputPlus-Next`（已移到 `D:/Local AI/git/InputPlus-Next`）的 git 历史**始于 2026-12-16**，晚于其代码写作时间；详见该仓 `docs/GATE.md` 的 `## Git 时间线`。不要把本仓或被仓的 commit 日期当作隔离/先后的证据。
 
 
@@ -176,7 +176,7 @@ INPUTPLUS_DATA=<临时目录> dotnet run --project src/InputPlus/InputPlus.cspro
 ### 8.2 Wave E 验证记录（2026-12-16 实跑；W4 按住拖拽 → W3 手势接线并退役旧实现）
 
 主仓工作分支 `compliance/w0-w1`，基线 `5b9cace`；孵化仓 `InputPlus-Next`（S7 时 `7805fe2`，QA 修订后 `be3f631`）。
-Wave E 提交链：`43e4766` S1 → `a0f6428` S2 前置 → `d2e54cf` S2 → `d95049a` S3 → `0e21910` S4 → `8350f61` S5 → `a911e0f` S6 → `349f271` S7 → `3478784` S7 补记 → `7f8a935` **Wave E-QA1** → 文档修订（本提交）。
+Wave E 提交链：`43e4766` S1 → `a0f6428` S2 前置 → `d2e54cf` S2 → `d95049a` S3 → `0e21910` S4 → `8350f61` S5 → `a911e0f` S6 → `349f271` S7 → `3478784` S7 补记 → `7f8a935` **Wave E-QA1**（代码）→ `1bf00ea` QA1 文档 / 账本 → `bdd9619` **QA2 文档**（F-11 / F-12）→ `a59c5eb` **Wave E-QA2 F-13**（Esc 回退钩子不吞键）→ 文档修订（本提交，F-13 记账）。
 证据目录：`input-plus-wave-e/evidence/`（全部为实跑输出原文；S7 的 8 份 `gate_wavee_*` 保留，QA 修订另出 `qa_rev_*`，见 8.2.1）。
 
 | 命令 | 结果 | 证据文件 |
@@ -198,7 +198,7 @@ Wave E 提交链：`43e4766` S1 → `a0f6428` S2 前置 → `d2e54cf` S2 → `d9
 | Q20 `json.load(en-US.json)` + `grep -c "从 WGestures 导入"` | 合法；3 行（键本体 / 已从…导入… / …或从 WGestures 导入现有配置；基线 `5b9cace` 同为 3） | `gate_wavee_misc.txt` |
 | Q22 `diff -rq` 三库（主仓 vs 孵化仓，排除 bin/obj） | 只有 3 个 `.csproj` 不同（主仓版含 Version/Product/DebugType 等发布字段）；**全部 `.cs` 逐字节相同** | `gate_wavee_misc.txt` |
 | Q23 `git status --porcelain dist/` / `ls -l D:/software/myself/InputPlus.exe` | 空 / 20,378,149 B（2026-12-15 13:09，未动） | `gate_wavee_misc.txt` |
-| Q24 `git log origin/main..HEAD` / `git status --porcelain` | S7 时点 16 条本地提交；**QA 修订 + 文档修订后 20 条**（`origin/main` 仍在 `46d4a59`，未 push、本轮未打 tag）/ 空 | `gate_wavee_misc.txt` / `qa_rev_misc.txt` |
+| Q24 `git log origin/main..HEAD` / `git status --porcelain` | S7 时点 16 条本地提交；QA1 代码 + 文档修订后 20 条；**QA2 文档 `bdd9619` + F-13 代码 `a59c5eb` + F-13 文档（本提交）后 23 条**（`origin/main` 仍在 `46d4a59`，未 push、本轮未打 tag）/ 空 | `gate_wavee_misc.txt` / `qa_rev_misc.txt` |
 
 **自检条数口径**：S7 时点 10680（证据跑）与 10682（开发期复跑）差 2；QA 修订后 **10683–10685**（QA 修订证据跑 10683、开发期复跑 10684、QA 复核复跑 10685），波动来自前台焦点相关的环境依赖断言：取词预览 3 条（抢到前台时各记 1 条 PASS，抢不到时合并成 1 条「（环境限制）窗口没抢到前台焦点，跳过取词验证」），以及 `SelfTest.Input.cs:737` 的 `TestCopyChordEndToEnd`（前台被占 / Ctrl+C 没生效时记「环境限制」并通过，可多出 1 条）——与 Wave E 代码无关，同一份代码换个桌面环境就能差 1~2 条。与批次 1 的 10798 条之差，是被删旧 W3/W4 自检断言与新增契约断言（`SelfTest.W4` 145 条 + `SelfTest.W3` 243 条；W4 含 QA1 新增 3 条）相抵后的净值。
 
@@ -218,6 +218,7 @@ QA 06 报告 F-01/F-02/F-03（P2）+ F-04…F-10（P3）一次性闭合；`tools
 | F-08（P3） | `HoldDragConfigCli` 落盘改 `new UTF8Encoding(false)`（无 BOM） | 落盘 1616 B、**bom=False**、CRLF×33；目录归一后与 golden 1584 B `EXACT_MATCH=True`（不再需要剥 BOM） | `qa_rev_holddrag_config.txt` |
 | F-09（P3） | 本文件：§1 G3（10683–10684，QA2 校正为 10683–10685）、§1 孵化仓 105、§8.2 表与口径、§7 提交链、§6 行；`README.md` 14 行改写 | — | 本提交 |
 | F-10（P3） | `docs/PROVENANCE-LEDGER.csv` 打包行改为 20 文件口径（点名 `Core/Gestures/GestureEngine.cs`） | — | 本提交 |
+| F-13（P3，QA2 代码 `a59c5eb`） | `Core/HoldDrag/HoldDragHostAdapter.cs:307`：Esc 分支 `return down;` → **`return false;`**（+1 行注释「取消归取消，键仍透传（回退钩子模式下返回值才生效）」）；按下仍 `EndSession(cancel: true)` 结束拖动，只是不吞这颗键。差异仅在回退钩子模式（`CLP_NATIVE_HOOK=0` 或原生钩子启动失败）可见 —— 此前前台（记事本 / 对话框）只收到孤立 keyup，现收到完整 down/up；与 native 路径、基线 `5b9cace:AltDragSink.cs:731-739` 的 `return false;` 及 `README.md` / 本文件「Esc 立即取消（不吞）」一致。全文复核：`HoldDragHostAdapter` 仅这一处 Esc 分支，其余 `return true` 全是触发键 / 鼠标键（`SwallowTrigger`）与一次性动作。`SelfTest.W4` 无 Esc 断言、适配层无测试缝（private `OnKeyHook` 直连 `WH_KEYBOARD_LL`），故不加断言 | 主仓 Debug / Release / Release `-p:IncludeDiagnostics=false` 均 0 警告 0 错误；`--selftest` `==== 通过 10685 项，失败 0 项，按设计跳过 1 项 ====`（总数不变）；未重跑 publish / `check_symbols.py`（未增删字符串或类型）；孵化仓未动 | `qa2_rev_f13_build_selftest.txt` `qa2_rev_f13_selftest.log` |
 
 | 复跑命令 | 结果 | 证据文件 |
 | --- | --- | --- |
@@ -228,6 +229,9 @@ QA 06 报告 F-01/F-02/F-03（P2）+ F-04…F-10（P3）一次性闭合；`tools
 | 主仓 `--selftest`（Debug，隔离 `INPUTPLUS_DATA`） | `==== 通过 10683 项，失败 0 项，按设计跳过 1 项 ====`（W4 145 / W3 243；开发期复跑 10684、QA 复核复跑 10685） | `qa_rev_selftest.log` |
 | `--holddrag-config` 落盘 vs golden | 无 BOM、1616 B、目录归一后逐字节相同 | `qa_rev_holddrag_config.txt` |
 | 孵化仓测试 / g1 / sbom / stage_host + w5 | `total=105 passed=105 failed=0` / `hits=0 G1 PASSED` / `projects=5 external=0` / `W5 guard passed: files=5 components=5 external=0` | `qa_rev_incubator_tests.txt` |
+| F-13 复跑：主仓三配置构建 + 主仓 `--selftest`（Debug，隔离 `INPUTPLUS_DATA`） | 三配置均 0 警告 0 错误；`==== 通过 10685 项，失败 0 项，按设计跳过 1 项 ====`；`git diff 1bf00ea..` 仅 `HoldDragHostAdapter.cs` | `qa2_rev_f13_build_selftest.txt` `qa2_rev_f13_selftest.log` |
 | Q17/Q18/Q19/Q20/Q21/Q22/Q23/Q24 | 删除 36 文件 / 0 / 0（仅留 Q19 允许的 `WGestures2` 目录名 1 处）/ `json.load` 5636 键 + 3 行 / 0 / 三库仅 csproj 差 / `dist/` 与外部 exe 未动 / 20 条本地提交、工作区空、未 push | `qa_rev_misc.txt` |
 
-**QA2 文档小修（本提交）**：F-11 `README.md` 旧引擎自述残留清零（`:15` 状态块、`:57/:888` 去旧内核来源名、`:897` 中键默认、`:904` 节流 / 步进口径、`:916` 跟手程度改 8 ms 合并窗口 + 同步枚举邻居、`:918` 临时键改 Shift 锁单轴 / Ctrl 夹光标且不再吞空格、`:920` 窗口例外复合语义 + `Snaplist`、`:936` 截图说明、`:950` 界面页表、`:1309` 第三方署名行去旧名；`grep -nE "AltDrag|hooks\.c|抽帧率" README.md` = 0）；F-12 本文件 §1 G3 与 §8.2 口径段的自检区间改 **10683–10685**（补 `SelfTest.Input.cs:737 TestCopyChordEndToEnd` 的前台焦点依赖）。纯文档，未动代码 / 语言包 / 外部产物。
+**QA2 文档小修（`bdd9619`）**：F-11 `README.md` 旧引擎自述残留清零（`:15` 状态块、`:57/:888` 去旧内核来源名、`:897` 中键默认、`:904` 节流 / 步进口径、`:916` 跟手程度改 8 ms 合并窗口 + 同步枚举邻居、`:918` 临时键改 Shift 锁单轴 / Ctrl 夹光标且不再吞空格、`:920` 窗口例外复合语义 + `Snaplist`、`:936` 截图说明、`:950` 界面页表、`:1309` 第三方署名行去旧名；`grep -nE "AltDrag|hooks\.c|抽帧率" README.md` = 0）；F-12 本文件 §1 G3 与 §8.2 口径段的自检区间改 **10683–10685**（补 `SelfTest.Input.cs:737 TestCopyChordEndToEnd` 的前台焦点依赖）。纯文档，未动代码 / 语言包 / 外部产物。
+
+**QA2 代码小修 F-13（`a59c5eb`，本提交记入文档）**：`HoldDragHostAdapter.cs:307` 拖动中 Esc 的钩子回调由 `return down;` 改 `return false;` —— 取消照做（`EndSession(cancel: true)`），但不再吞键；只在回退钩子模式（`CLP_NATIVE_HOOK=0` 或原生钩子启动失败）生效，修前前台只收到孤立 keyup，修后与 native 路径 / 基线 `5b9cace:AltDragSink.cs:731-739` / `README.md` 与本文档「Esc 立即取消（不吞）」一致。`SelfTest.W4` 无 Esc 断言且适配层无注入缝（private `OnKeyHook` 直连 `WH_KEYBOARD_LL`），未新增断言，自检总数不变（复跑 10685 / 0 失败 / 1 跳过）。最终本地提交 23 条（`origin/main` 仍 `46d4a59`，未 push、未新 tag，tag 数 308）。
