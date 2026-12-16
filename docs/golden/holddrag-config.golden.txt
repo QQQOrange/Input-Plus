@@ -1,0 +1,33 @@
+按住拖拽配置（C:\InputPlusData）
+  总开关 HoldDragEnabled = False
+  HoldDragJson 长度 = 0（没存过，全部走出厂值）
+
+  触发键        = K:0x0D（回车）
+  长按阈值      = 150 ms
+  设备范围      = 所有键盘
+  吞掉触发键    = False
+  左/右/中键    = Move / Resize / Resize
+  X1/X2        = Nothing / Nothing
+  节流/步进    = 移动 2 / 缩放步进 5%
+  CenterFraction= 24 %（中间带；出厂 24）
+  SidesFraction = 255（已不参与选边，只做 ini 往返）
+  ResizeCenter  = 1 （四向扩张，出厂值）
+  同时两轴      = True（一轴在中间带时按手势收养）
+  收养阈值      = 60 px（越过它才把中间带那一轴跟着改）
+  AutoSnap      = 3   SnapThreshold = 14 px
+
+  边带宽度 = 宽/高的 38%，中间带 = 24%
+
+九宫格演算（窗口 400x300 @ 100,100）
+  抓点           EdgeX/EdgeY       结果
+  左上角       Left/Top           宽高同时变
+  上边中       Center/Top         单轴（只变高）
+  右上角       Right/Top          宽高同时变
+  左边中       Left/Center        单轴（只变宽）
+  正中间       Center/Center      四向扩张（宽高同时变）
+  右边中       Right/Center       单轴（只变宽）
+  左下角       Left/Bottom        宽高同时变
+  下边中       Center/Bottom      单轴（只变高）
+  右下角       Right/Bottom       宽高同时变
+
+提示：想改这几个值，可在设置 → 按住拖拽里改（界面没暴露的项存进 HoldDragJson，需手改 JSON）。

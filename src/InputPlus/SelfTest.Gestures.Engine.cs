@@ -11,8 +11,7 @@ namespace InputPlus;
 /// <summary>
 /// 自检：手势识别引擎接入层（<see cref="GestureEngineAdapter"/>）。
 ///
-/// 这里验的不是 WGestures 引擎内部的 DP（那是 <c>TestWGesturesEngine</c> 的事），
-/// 而是"接进来之后还讲不讲道理"：
+/// 这里验的不是引擎内部的打分细节，而是"接进来之后还讲不讲道理"：
 ///   · 同样的形状、画大了画偏了，必须还认得；
 ///   · 反向画、换个形状，必须不认；
 ///   · 只有方向串、没存轨迹的老手势把方向串合成折线，进同一个引擎命中；
@@ -87,7 +86,7 @@ public static partial class SelfTest
         var rightThenDown = RecentredGesture((0, 0), (300, 0), (300, 100));
         var scaled = Pts((500, 300), (1100, 300), (1100, 500));
         var (hit2, score2) = GestureEngineAdapter.Match(new[] { rightThenDown }, scaled, opts);
-        Check("WG 引擎认得放大平移后的同一笔", ReferenceEquals(hit2, rightThenDown), $"score={score2:0.000}, 距离={GestureEngineAdapter.Distance(rightThenDown, scaled):0.000}");
+        Check("引擎认得放大平移后的同一笔", ReferenceEquals(hit2, rightThenDown), $"score={score2:0.000}, 距离={GestureEngineAdapter.Distance(rightThenDown, scaled):0.000}");
 
         // ---- 手抖几个像素不该影响判定 ----
         var noisy = Pts((500, 300), (800, 303), (1100, 297), (1101, 400), (1099, 500));
@@ -105,8 +104,8 @@ public static partial class SelfTest
         Check("直线不认成「右再下」", hit5 == null, $"距离={GestureEngineAdapter.Distance(rightThenDown, straightDown):0.000}");
 
         // ---- 多条候选里挑最像的那条 ----
-        /* 诱饵必须换一套方向：WG 的距离是 ∫(Δθ)²ds，s 方向可以 warp，
-         * 所以「先右再下」不管拐点在前 75% 还是前 85% 距离都是 0（同一段方向序列）。
+        /* 诱饵必须换一套方向：引擎按轨迹形状对齐打分，同一段方向序列涨缩之后照样很像，
+         * 所以「先右再下」不管拐点在前 75% 还是前 85% 都很接近。
          * 早先拿 (0,0)->(900,0)->(900,150) 当诱饵，它和正解方向序列相同，引擎分不出来。 */
         var straightShorter = RecentredGesture((0, 0), (900, 0), (900, -150));
         var (best, _) = GestureEngineAdapter.Match(new[] { straightShorter, rightThenDown }, scaled, opts);

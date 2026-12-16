@@ -476,6 +476,10 @@ public static partial class SelfTest
         Section("按键模型");
         T(nameof(TestKeyNames), TestKeyNames);
 
+        /* 按住拖拽（Wave E-2 改用新引擎）：旧 378 条内部断言随旧派生实现退役，
+           这里只钉两件用户看得见的事 —— 升级后手感不漂、--holddrag-config 报告不变。 */
+        T(nameof(TestW4Contracts), TestW4Contracts);
+
         Section("鼠标手势");
         T(nameof(TestGestures), TestGestures);
         /* 混合 DPI：每台显示器一个覆盖窗口（TD-08）。判据 `PickMonitor`/`LocalizePoint`
@@ -514,7 +518,7 @@ public static partial class SelfTest
         T(nameof(TestLivePreviewWindow), TestLivePreviewWindow);
         T(nameof(TestGestureCornerBorrow), TestGestureCornerBorrow);
         T(nameof(TestGestureScopeOrder), TestGestureScopeOrder);
-        T(nameof(TestWg2Layer), TestWg2Layer);
+        T(nameof(TestW3Contracts), TestW3Contracts);
         T(nameof(TestTrailNightColor), TestTrailNightColor);
         /* v1.9.13：名称框跟着轨迹一起压暗（"以相同的程度" = 同一个 DefaultFactor）。 */
         T(nameof(TestGestureLabelNight), TestGestureLabelNight);
@@ -522,7 +526,7 @@ public static partial class SelfTest
          * 它属于索引不属于手势，按本次修复指定的位置登记在这一段；
          * 自检过滤按方法名匹配，单跑用 --only=QbarRebuildOpen，与位置无关。 */
         T(nameof(TestQbarRebuildOpen), TestQbarRebuildOpen);
-        T(nameof(TestWg2Plus), TestWg2Plus);
+        T(nameof(TestGestureExtras), TestGestureExtras);
         T(nameof(TestGestureListOrder), TestGestureListOrder);
         /* 后台线程改手势列表 + 钩子线程预判：遍历活集合会抛"集合已修改"（2026-12-03）。 */
         T(nameof(TestGestureCandidatesSnapshot), TestGestureCandidatesSnapshot);

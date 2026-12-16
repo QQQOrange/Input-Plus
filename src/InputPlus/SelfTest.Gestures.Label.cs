@@ -23,7 +23,7 @@ public static partial class SelfTest
 {
     private static void TestGestureLabelLook()
     {
-        Section("名称框外观（照 WGestures 2 的 GestureLabelView.xaml）");
+        Section("名称框外观（圆角 / 描边 / 配色）");
 
         /* ── 1. 圆角 16，而且必须由 code-behind 写下去 ─────────────────────────
          * 先故意给一个错的值（12），再让 ApplyLabelLook 覆盖 —— 如果哪天有人

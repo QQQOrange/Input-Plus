@@ -8,11 +8,11 @@ using InputPlus.UI;
 namespace InputPlus;
 
 /// <summary>
-/// 自检：v1.7.124 把 `docs/GESTURE-WG2-PARITY.md` 第七节剩下的两处补完 ——
+/// 自检：v1.7.124 把「候选排序」与「补点判据」两处剩下的差别补完 ——
 /// <list type="number">
-/// <item>候选排序照 WGestures 2 的 `A/m.cs:496-533`：每档取最优 → 按档位升序 →
+/// <item>候选排序：每档取最优 → 按档位升序 →
 ///       「分数严格更好，或 `min(模板距离, |Δ分数|) &lt; 0.01`」；</item>
-/// <item>补点的三条判据（`A/D.cs:169-186`）：`dwExtraInfo == 0`、64 条上限、锚点匹配。</item>
+/// <item>补点的三条判据：`dwExtraInfo == 0`、64 条上限、锚点匹配。</item>
 /// </list>
 ///
 /// 两条都是"几年才撞一次"的差别，靠真鼠标试是抽奖。所以钉法分两层：

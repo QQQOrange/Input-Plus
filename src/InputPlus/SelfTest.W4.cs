@@ -1,0 +1,332 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using InputPlus.Core.HoldDrag;
+using InputPlus.Core.Input;
+using InputPlus.HoldDrag;
+
+namespace InputPlus;
+
+/// <summary>
+/// 自检：按住拖拽（W4）的契约面 —— 旧 <c>HoldDragJson</c> 的投影（六个手感数字不漂）、
+/// 触发键旧语法、黑名单合并、<c>--holddrag-config</c> 报告与 golden 逐字节对照。
+///
+/// 旧实现那 378 条内部断言已随 <c>SelfTest.HoldDrag.cs</c> 退役（Wave E-2）；
+/// 这里只钉两件用户看得见的事：**升级后手感不漂**、**报告契约不变**。
+/// </summary>
+public static partial class SelfTest
+{
+    /// <summary>golden 里固定写死的数据目录（报告首行会带它；实机比对时把本机目录换回这个占位）。</summary>
+    private const string HoldDragGoldenDataDir = @"C:\InputPlusData";
+
+    private static void TestW4Contracts()
+    {
+        Section("按住拖拽（W4 契约）");
+        TestHoldDragProjection();
+        TestHoldDragContractValues();
+        TestHoldDragConfigCli();
+    }
+
+    /// <summary>按 <see cref="HoldDragConfigCli.Run"/> 的口径拼一份报告入参（数据目录用 golden 的固定占位）。</summary>
+    private static HoldDragCliConfig SampleHoldDragCliConfig(string holdDragJson, bool enabled = false)
+    {
+        HoldDragEffective effective = HoldDragConfigProjection.Project(holdDragJson);
+        HoldDragDocument doc = effective.Document;
+        return new HoldDragCliConfig(
+            DataDirectory: HoldDragGoldenDataDir,
+            HoldDragEnabled: enabled,
+            HoldDragJson: holdDragJson,
+            TriggerKey: doc.TriggerKey,
+            TriggerDisplayName: HoldDragKeyText.DisplayName(doc.TriggerKey),
+            TriggerHoldMs: doc.TriggerHoldMs,
+            DeviceLabel: HoldDragDeviceScope.Label(doc.Device),
+            SwallowTrigger: doc.SwallowTrigger,
+            ActionLeft: doc.ActionLeft,
+            ActionRight: doc.ActionRight,
+            ActionMiddle: doc.ActionMiddle,
+            ActionX1: doc.ActionX1,
+            ActionX2: doc.ActionX2,
+            DefaultCenterFraction: HoldDragDocument.DefaultCenterFraction,
+            AutoSnap: doc.AutoSnap > 0,
+            SnapThreshold: doc.SnapThreshold,
+            Tuning: effective.Tuning)
+        {
+            AutoSnapLevel = doc.AutoSnap,
+        };
+    }
+
+    /// <summary>Q10 / Q11：老用户盘上那份旧 JSON → 新引擎的 DragTuning / SnapTuning。</summary>
+    private static void TestHoldDragProjection()
+    {
+        // Q10：六个数就是"升级后手感不漂"的机器断言（长按 / 吸附 / 留缝 / 九宫格档 / 缩放步进 / 吸附开关）。
+        const string legacyJson =
+            "{\"TriggerHoldMs\":200,\"SnapThreshold\":20,\"SnapGap\":0,\"CenterFraction\":24,\"MoveTrans\":255,"
+            + "\"ResizeCenter\":1,\"ResizeBothAxes\":true,\"ResizeAxesThreshold\":60,\"ZoomFrac\":16,\"AutoSnap\":3}";
+        HoldDragEffective legacy = HoldDragConfigProjection.Project(legacyJson);
+        CheckEqual("W4 投影：旧长按 200 ms 不漂", legacy.Tuning.HoldDelayMs, 200);
+        CheckEqual("W4 投影：旧吸附 20 px 不漂", legacy.Snap.EdgeThresholdPx, 20.0);
+        CheckEqual("W4 投影：旧留缝 0 px 不漂", legacy.Snap.GapPx, 0.0);
+        CheckEqual("W4 投影：旧 ResizeCenter=1 仍是四向扩张", legacy.Tuning.ResizeCenter, 1);
+        CheckEqual("W4 投影：旧缩放 16% 折算成每格 6%", legacy.Tuning.ResizeRate, 6);
+        Check("W4 投影：AutoSnap=3 同时贴工作区与邻窗", legacy.Snap.SnapToWorkArea && legacy.Snap.SnapToNeighbors);
+        CheckEqual("W4 投影：CenterFraction 直传", legacy.Tuning.CenterFraction, 24);
+        CheckEqual("W4 投影：MoveTrans 哨兵直传", legacy.Tuning.MoveTrans, 255);
+        Check("W4 投影：ResizeBothAxes 直传", legacy.Tuning.ResizeBothAxes);
+        CheckEqual("W4 投影：ResizeAxesThreshold 直传", legacy.Tuning.ResizeAxesThreshold, 60);
+        CheckEqual("W4 投影：旧 JSON 里的触发键仍是回车", legacy.TriggerVk, 0x0D);
+
+        // Q11：反例 —— ResizeCenter 旧 0 / 2 的语义与新引擎相反，必须显式重映射。
+        HoldDragEffective moved = HoldDragConfigProjection.Project("{\"ResizeCenter\":2}");
+        CheckEqual("W4 投影（反例）：旧 2（抓正中改移动）映射成 0", moved.Tuning.ResizeCenter, 0);
+        HoldDragEffective fixedRight = HoldDragConfigProjection.Project("{\"ResizeCenter\":0}");
+        CheckEqual("W4 投影（反例）：旧 0（固定改右下）映射成 1（保住能缩放）", fixedRight.Tuning.ResizeCenter, 1);
+        HoldDragEffective nearestEdge = HoldDragConfigProjection.Project("{\"ResizeCenter\":3}");
+        CheckEqual("W4 投影：旧 3（最近边单轴）映射成 3", nearestEdge.Tuning.ResizeCenter, 3);
+        HoldDragEffective negGap = HoldDragConfigProjection.Project("{\"SnapGap\":-40}");
+        CheckEqual("W4 投影（反例）：负留缝夹到 0", negGap.Snap.GapPx, 0.0);
+        bool normalizeOk = true;
+        try
+        {
+            negGap.Snap.Normalize();
+            negGap.Tuning.Normalize();
+        }
+        catch (Exception ex)
+        {
+            normalizeOk = false;
+            Check("W4 投影（反例）：负留缝 Normalize 不抛", false, ex.Message);
+        }
+        if (normalizeOk) Check("W4 投影（反例）：负留缝 Normalize 不抛", true);
+
+        // 映射表逐格对账（设计 §3.4 ⚠W-2 / ⚠W-4）。
+        CheckEqual("W4 映射：ResizeCenter 0→1", HoldDragConfigProjection.MapResizeCenter(0), 1);
+        CheckEqual("W4 映射：ResizeCenter 1→1", HoldDragConfigProjection.MapResizeCenter(1), 1);
+        CheckEqual("W4 映射：ResizeCenter 2→0", HoldDragConfigProjection.MapResizeCenter(2), 0);
+        CheckEqual("W4 映射：ResizeCenter 3→3", HoldDragConfigProjection.MapResizeCenter(3), 3);
+        CheckEqual("W4 映射：ResizeCenter 未知值按四向扩张", HoldDragConfigProjection.MapResizeCenter(9), 1);
+
+        CheckEqual("W4 映射：ZoomFrac 16 → 6%/格", HoldDragConfigProjection.MapResizeRate(16), 6);
+        CheckEqual("W4 映射：ZoomFrac 8 → 13%/格", HoldDragConfigProjection.MapResizeRate(8), 13);
+        CheckEqual("W4 映射：ZoomFrac 20 → 5%/格", HoldDragConfigProjection.MapResizeRate(20), 5);
+        CheckEqual("W4 映射：ZoomFrac 32 → 3%/格", HoldDragConfigProjection.MapResizeRate(32), 3);
+        CheckEqual("W4 映射：ZoomFrac 64 → 2%/格", HoldDragConfigProjection.MapResizeRate(64), 2);
+        CheckEqual("W4 映射：ZoomFrac 2 → 上限 32%/格", HoldDragConfigProjection.MapResizeRate(2), 32);
+        CheckEqual("W4 映射：ZoomFrac 1 按至少 2 算", HoldDragConfigProjection.MapResizeRate(1), 32);
+        CheckEqual("W4 映射：ZoomFrac 255 → 下限 1%/格", HoldDragConfigProjection.MapResizeRate(255), 1);
+
+        // 新装用户（没存过 HoldDragJson）吃新引擎出厂值：长按 150 / 吸附 14 / 留缝 10 / 每格 5%。
+        HoldDragEffective fresh = HoldDragConfigProjection.Project("");
+        CheckEqual("W4 默认（新装）：长按 150 ms", fresh.Tuning.HoldDelayMs, 150);
+        CheckEqual("W4 默认（新装）：吸附 14 px", fresh.Snap.EdgeThresholdPx, 14.0);
+        CheckEqual("W4 默认（新装）：留缝 10 px", fresh.Snap.GapPx, 10.0);
+        CheckEqual("W4 默认（新装）：缩放每格 5%", fresh.Tuning.ResizeRate, 5);
+        CheckEqual("W4 默认（新装）：ResizeCenter 四向扩张", fresh.Tuning.ResizeCenter, 1);
+        CheckEqual("W4 默认（新装）：触发键是回车 (0x0D)", fresh.TriggerVk, 0x0D);
+        Check("W4 默认（新装）：触发键不是鼠标键", !fresh.TriggerIsMouse);
+        Check("W4 默认（新装）：AutoSnap 两轴都贴", fresh.Snap.SnapToWorkArea && fresh.Snap.SnapToNeighbors);
+
+        // AutoSnap 四档：0 关 / 1 只贴屏边 / 2、3 再加邻窗（内侧档没有等价物，2 与 3 合并）。
+        (int Level, bool Work, bool Neighbor)[] levels = { (0, false, false), (1, true, false), (2, true, true), (3, true, true) };
+        foreach ((int level, bool work, bool neighbor) in levels)
+        {
+            HoldDragEffective eff = HoldDragConfigProjection.Project("{\"AutoSnap\":" + level + "}");
+            Check($"W4 投影：AutoSnap={level} → 贴工作区 {work} / 贴邻窗 {neighbor}",
+                eff.Snap.SnapToWorkArea == work && eff.Snap.SnapToNeighbors == neighbor,
+                $"{eff.Snap.SnapToWorkArea}/{eff.Snap.SnapToNeighbors}");
+        }
+        HoldDragEffective aeroOff = HoldDragConfigProjection.Project("{\"AeroSnap\":false,\"AutoSnap\":3}");
+        Check("W4 投影：AeroSnap 关掉连屏幕边也不贴", !aeroOff.Snap.SnapToWorkArea && aeroOff.Snap.SnapToNeighbors);
+
+        // 触发键旧语法（唯一真源 K:0xNN / K:LAlt / M:n）。
+        HoldDragEffective mouseX1 = HoldDragConfigProjection.Project("{\"TriggerKey\":\"M:1\"}");
+        CheckEqual("W4 触发键：M:1 是鼠标侧键 X1", mouseX1.TriggerVk, 0x05);
+        Check("W4 触发键：M:1 认作鼠标键", mouseX1.TriggerIsMouse);
+        CheckEqual("W4 触发键：K:LAlt 是左 Alt", HoldDragConfigProjection.Project("{\"TriggerKey\":\"K:LAlt\"}").TriggerVk, 0xA4);
+        CheckEqual("W4 触发键：K:RShift 是右 Shift", HoldDragConfigProjection.Project("{\"TriggerKey\":\"K:RShift\"}").TriggerVk, 0xA1);
+        CheckEqual("W4 触发键：认不出来的键退回回车", HoldDragConfigProjection.Project("{\"TriggerKey\":\"nonsense\"}").TriggerVk, 0x0D);
+        Check("W4 触发键：空配置的触发键是 K:0x0D", fresh.Document.TriggerKey == HoldDragKeyText.DefaultTrigger);
+        Check("W4 触发键：TryParseLegacy 拒空串与坏串",
+            !KeyName.TryParseLegacy("", out _) && !KeyName.TryParseLegacy("K:0x00", out _) && !KeyName.TryParseLegacy("X:1", out _));
+        Check("W4 触发键：TryParseLegacy 认小写 K:0xNN", KeyName.TryParseLegacy("K:0x0d", out int vk0d) && vk0d == 0x0D);
+
+        // 黑名单：默认沿用旧窗口名册（不换新库自带那 5 条）；进程名带 .exe 两种写法都收。
+        CheckEqual("W4 黑名单：默认 6 条（沿用旧窗口名册）", fresh.Blacklist.Count, 6);
+        Check("W4 黑名单：任务视图窗口照旧排除", fresh.Blacklist.IsBlocked("MultitaskingViewFrame", "", BlockedActions.Both));
+        Check("W4 黑名单：任务栏切换窗口照旧排除", fresh.Blacklist.IsBlocked("TaskSwitcherWnd", "", BlockedActions.Both));
+        Check("W4 黑名单：普通窗口不拦", !fresh.Blacklist.IsBlocked("Chrome_WidgetWin_1", "chrome", BlockedActions.Both));
+        HoldDragEffective procRule = HoldDragConfigProjection.Project("{\"ProcessBlacklist\":\"game*.exe\"}");
+        Check("W4 黑名单：进程名带 .exe 两种写法都收",
+            procRule.Blacklist.IsBlocked("", "game1", BlockedActions.Both)
+            && procRule.Blacklist.IsBlocked("", "game1.exe", BlockedActions.Both));
+        CheckEqual("W4 黑名单：新库自带 5 条默认不混进旧名册", Blacklist.Default.Count, 5);
+
+        // SnapList：无标题窗口类仍按旧名单投影给宿主。
+        CheckEqual("W4 SnapList：默认 5 个无标题窗口类", fresh.CaptionlessSnapClasses.Count, 5);
+        Check("W4 SnapList：含 SpotifyMainWindow", fresh.CaptionlessSnapClasses.Contains("SpotifyMainWindow"));
+
+        // 文档解析与夹取：坏 JSON 退回出厂值，越界值夹回旧版本认可的区间。
+        HoldDragDocument bad = HoldDragDocument.Parse("{ not json");
+        CheckEqual("W4 文档：坏 JSON 退回出厂文档", bad.TriggerHoldMs, 150);
+        HoldDragDocument clamped = HoldDragDocument.Parse(
+            "{\"TriggerHoldMs\":99999,\"AutoSnap\":9,\"SnapGap\":999,\"ResizeCenter\":9,\"MoveTrans\":-5}");
+        CheckEqual("W4 文档：长按夹到 5000", clamped.TriggerHoldMs, 5000);
+        CheckEqual("W4 文档：AutoSnap 夹到 3", clamped.AutoSnap, 3);
+        CheckEqual("W4 文档：SnapGap 夹到 127", clamped.SnapGap, 127);
+        CheckEqual("W4 文档：ResizeCenter 夹到 3", clamped.ResizeCenter, 3);
+        CheckEqual("W4 文档：MoveTrans 夹到 0", clamped.MoveTrans, 0);
+        Check("W4 文档：序列化再解析往返一致", HoldDragDocument.Parse(clamped.Serialize()).Serialize() == clamped.Serialize());
+        Check("W4 文档：出厂鼠标动作为 左=移动 右/中=缩放",
+            bad.ActionLeft == HoldDragActions.Move && bad.ActionRight == HoldDragActions.Resize && bad.ActionMiddle == HoldDragActions.Resize);
+        CheckEqual("W4 动作：认不出来的动作 id 规整成 Nothing", HoldDragActions.Normalize("teleport"), HoldDragActions.Nothing);
+    }
+
+    /// <summary>直接钉三个契约库类型的默认值与读入夹取（不经过旧配置投影）。</summary>
+    private static void TestHoldDragContractValues()
+    {
+        DragTuning dt = DragTuning.Default;
+        CheckEqual("W4 契约：DragTuning 默认 CenterFraction=24", dt.CenterFraction, 24);
+        CheckEqual("W4 契约：DragTuning 默认 SidesFraction=255", dt.SidesFraction, 255);
+        CheckEqual("W4 契约：DragTuning 默认 MoveTrans=255", dt.MoveTrans, 255);
+        CheckEqual("W4 契约：DragTuning 默认 MoveRate=2", dt.MoveRate, 2);
+        CheckEqual("W4 契约：DragTuning 默认 ResizeRate=5", dt.ResizeRate, 5);
+        CheckEqual("W4 契约：DragTuning 默认 ResizeCenter=1", dt.ResizeCenter, 1);
+        Check("W4 契约：DragTuning 默认 ResizeBothAxes=true", dt.ResizeBothAxes);
+        CheckEqual("W4 契约：DragTuning 默认 ResizeAxesThreshold=60", dt.ResizeAxesThreshold, 60);
+        CheckEqual("W4 契约：DragTuning 默认 HoldDelayMs=150", dt.HoldDelayMs, 150);
+        CheckEqual("W4 契约：DragTuning 默认最小宽 120", dt.MinWindowWidth, 120);
+        CheckEqual("W4 契约：DragTuning 默认最小高 90", dt.MinWindowHeight, 90);
+
+        DragTuning dn = new DragTuning
+        {
+            ResizeCenter = 2, CenterFraction = 999, MoveTrans = -5, HoldDelayMs = 99999, ResizeRate = 77,
+        }.Normalize();
+        CheckEqual("W4 契约：Normalize 把 ResizeCenter 2 归到 1", dn.ResizeCenter, 1);
+        CheckEqual("W4 契约：Normalize 把负 ResizeCenter 归到 0", new DragTuning { ResizeCenter = -1 }.Normalize().ResizeCenter, 0);
+        CheckEqual("W4 契约：Normalize 把 CenterFraction 夹到 512", dn.CenterFraction, 512);
+        CheckEqual("W4 契约：Normalize 把 MoveTrans 夹到 0", dn.MoveTrans, 0);
+        CheckEqual("W4 契约：Normalize 把 HoldDelayMs 夹到 2000", dn.HoldDelayMs, 2000);
+        CheckEqual("W4 契约：Normalize 把 ResizeRate 夹到 32", dn.ResizeRate, 32);
+
+        DragTuning round = DragTuning.Default with { CenterFraction = 30, ResizeRate = 7, HoldDelayMs = 180, ResizeBothAxes = false };
+        Check("W4 契约：DragOptionsWire 往返一致",
+            DragOptionsWire.FromWire(DragOptionsWire.ToWire(round)) == round.Normalize());
+
+        SnapTuning st = SnapTuning.Default;
+        CheckEqual("W4 契约：SnapTuning 默认 EdgeThresholdPx=14", st.EdgeThresholdPx, 14.0);
+        CheckEqual("W4 契约：SnapTuning 默认 NeighborThresholdPx=16", st.NeighborThresholdPx, 16.0);
+        CheckEqual("W4 契约：SnapTuning 默认 GapPx=10", st.GapPx, 10.0);
+        CheckEqual("W4 契约：SnapTuning 默认 GapWeight=1", st.GapWeight, 1.0);
+        CheckEqual("W4 契约：SnapTuning 默认 AlignPenaltyPerPx=0.25", st.AlignPenaltyPerPx, 0.25);
+        Check("W4 契约：SnapTuning 默认两轴都贴", st.SnapToWorkArea && st.SnapToNeighbors);
+
+        SnapTuning sn = new SnapTuning { EdgeThresholdPx = -5, GapPx = 999, GapWeight = double.NaN }.Normalize();
+        CheckEqual("W4 契约：SnapTuning.Normalize 把负阈值夹到 0", sn.EdgeThresholdPx, 0.0);
+        CheckEqual("W4 契约：SnapTuning.Normalize 把留缝夹到 512", sn.GapPx, 512.0);
+        CheckEqual("W4 契约：SnapTuning.Normalize 把 NaN 权重退回 1", sn.GapWeight, 1.0);
+        SnapTuning sw = SnapTuning.Default with { EdgeThresholdPx = 20, GapPx = 0, SnapToWorkArea = false };
+        Check("W4 契约：SnapOptionsWire 往返一致",
+            SnapOptionsWire.FromWire(SnapOptionsWire.ToWire(sw)) == sw.Normalize());
+
+        Translucency opaque = Translucency.FromAlpha(255);
+        Check("W4 契约：255 是完全不透明", opaque.IsOpaque && !opaque.Dims);
+        Translucency dim = Translucency.FromAlpha(128);
+        Check("W4 契约：128 是拖拽期变暗", dim.Dims && !dim.IsOpaque);
+        CheckNear("W4 契约：128/255 的不透明度", (float)dim.Opacity, 128f / 255f, 0.001f);
+        CheckEqual("W4 契约：变暗时改窗口 alpha", dim.ApplyTo(255), 128);
+        CheckEqual("W4 契约：不透明哨兵不改窗口 alpha", opaque.ApplyTo(200), 200);
+
+        CheckEqual("W4 CLI：旗标名不变", HoldDragConfigCliContract.Flag, "--holddrag-config");
+        CheckEqual("W4 CLI：报告文件名不变", HoldDragConfigCliContract.ReportFileName, "holddrag-config.txt");
+        Check("W4 CLI：报告结尾提示不变",
+            HoldDragConfigCliContract.FooterLine.Contains("设置 → 按住拖拽", StringComparison.Ordinal));
+        Rect probe = HoldDragConfigCliContract.ProbeWindow;
+        Check("W4 CLI：九宫格探针窗口 400x300 @ 100,100",
+            probe.X == 100 && probe.Y == 100 && probe.Width == 400 && probe.Height == 300);
+
+        CheckEqual("W4 CLI 判词：移动 → 换成移动",
+            HoldDragConfigCliContract.Verdict(new NineGridRow("r", new PointD(0, 0), "Center", "Center", "移动")), "换成移动");
+        CheckEqual("W4 CLI 判词：宽高同时变原样输出",
+            HoldDragConfigCliContract.Verdict(new NineGridRow("r", new PointD(0, 0), "Center", "Center", "宽高同时变")),
+            "宽高同时变");
+        CheckEqual("W4 CLI 判词：四向扩张原样输出",
+            HoldDragConfigCliContract.Verdict(new NineGridRow("r", new PointD(0, 0), "Center", "Center", "四向扩张（宽高同时变）")),
+            "四向扩张（宽高同时变）");
+        CheckEqual("W4 CLI 判词：只变宽 → 单轴（只变宽）",
+            HoldDragConfigCliContract.Verdict(new NineGridRow("r", new PointD(0, 0), "Left", "Center", "只变宽")), "单轴（只变宽）");
+        CheckEqual("W4 CLI 判词：只变高 → 单轴（只变高）",
+            HoldDragConfigCliContract.Verdict(new NineGridRow("r", new PointD(0, 0), "Center", "Top", "只变高")), "单轴（只变高）");
+        CheckEqual("W4 CLI 判词：无变化 → 无变化",
+            HoldDragConfigCliContract.Verdict(new NineGridRow("r", new PointD(0, 0), "Center", "Center", "无变化")), "无变化");
+        CheckEqual("W4 CLI 判词：未知判词原样返回",
+            HoldDragConfigCliContract.Verdict(new NineGridRow("r", new PointD(0, 0), "Center", "Center", "别的")), "别的");
+
+        CheckEqual("W4 CLI：ResizeCenter 0 标签沿用旧原文", HoldDragConfigProbe.ResizeCenterLabel(0), "（固定改右下）");
+        CheckEqual("W4 CLI：ResizeCenter 1 标签沿用旧原文", HoldDragConfigProbe.ResizeCenterLabel(1), "（四向扩张，出厂值）");
+        CheckEqual("W4 CLI：ResizeCenter 2 标签沿用旧原文", HoldDragConfigProbe.ResizeCenterLabel(2), "（转成移动）");
+        CheckEqual("W4 CLI：ResizeCenter 3 标签沿用旧原文", HoldDragConfigProbe.ResizeCenterLabel(3), "（按最近的一条边 —— 单轴）");
+        CheckEqual("W4 CLI：未知 ResizeCenter 标签", HoldDragConfigProbe.ResizeCenterLabel(7), "（未知，按四向扩张处理）");
+
+        IReadOnlyList<NineGridRow> grid = HoldDragConfigProbe.NineGrid(HoldDragConfigCliContract.ProbeWindow, DragTuning.Default);
+        CheckEqual("W4 CLI：九宫格正好 9 行", grid.Count, 9);
+        CheckEqual("W4 CLI：正中间一格判四向扩张", grid[4].Verdict, "四向扩张（宽高同时变）");
+        CheckEqual("W4 CLI：左上角判宽高同时变", grid[0].Verdict, "宽高同时变");
+        CheckEqual("W4 CLI：上边中判单轴（只变高）", grid[1].Verdict, "只变高");
+        IReadOnlyList<NineGridRow> moveGrid = HoldDragConfigProbe.NineGrid(
+            HoldDragConfigCliContract.ProbeWindow, new DragTuning { ResizeCenter = 0 });
+        Check("W4 CLI：ResizeCenter=0 时 9 格全判换成移动", moveGrid.Count == 9 && moveGrid.All(r => r.Verdict == "换成移动"));
+    }
+
+    /// <summary>Q15：<c>--holddrag-config</c> 报告形态 + 与 docs/golden/holddrag-config.golden.txt 逐字节对照。</summary>
+    private static void TestHoldDragConfigCli()
+    {
+        HoldDragCliConfig freshConfig = SampleHoldDragCliConfig("");
+        HoldDragConfigCliResult built = HoldDragConfigCliContract.Build(freshConfig);
+        string report = built.Report;
+        CheckEqual("W4 CLI：退出码 0", built.ExitCode, HoldDragConfigCliContract.ExitOk);
+        Check("W4 CLI：首行写数据目录",
+            report.StartsWith("按住拖拽配置（" + HoldDragGoldenDataDir + "）" + Environment.NewLine, StringComparison.Ordinal),
+            report.Split('\n')[0]);
+        Check("W4 CLI：含「总开关 HoldDragEnabled = 」", report.Contains("总开关 HoldDragEnabled = ", StringComparison.Ordinal));
+        Check("W4 CLI：含「九宫格演算（窗口 400x300 @ 100,100）」",
+            report.Contains("九宫格演算（窗口 400x300 @ 100,100）", StringComparison.Ordinal));
+        Check("W4 CLI：含「四向扩张（宽高同时变）」", report.Contains("四向扩张（宽高同时变）", StringComparison.Ordinal));
+        Check("W4 CLI：含「节流/步进    = 移动 2 / 缩放步进 5%」",
+            report.Contains("节流/步进    = 移动 2 / 缩放步进 5%", StringComparison.Ordinal));
+        Check("W4 CLI：含「同时两轴      = True（一轴在中间带时按手势收养）」",
+            report.Contains("同时两轴      = True（一轴在中间带时按手势收养）", StringComparison.Ordinal));
+        foreach (NineGridRow row in HoldDragConfigProbe.NineGrid(HoldDragConfigCliContract.ProbeWindow, freshConfig.Tuning))
+        {
+            Check($"W4 CLI：9 行抓点表含「{row.Label}」行",
+                report.Contains("  " + row.Label, StringComparison.Ordinal), row.Label);
+        }
+
+        // Q15：与 golden 逐字节相同（含行尾）。仓库里找不到 golden 时按设计跳过。
+        string? goldenPath = FindRepoFile("docs/golden/holddrag-config.golden.txt");
+        if (goldenPath == null)
+        {
+            Skip("HoldDrag CLI：报告与 golden 逐字节对照", "找不到 docs/golden/holddrag-config.golden.txt（发布产物旁没有源码树）");
+        }
+        else
+        {
+            byte[] expected = File.ReadAllBytes(goldenPath);
+            byte[] actual = Encoding.UTF8.GetBytes(report);
+            Check("HoldDrag CLI：报告与 docs/golden/holddrag-config.golden.txt 逐字节相同",
+                expected.AsSpan().SequenceEqual(actual),
+                $"期望 {expected.Length} 字节 / 实际 {actual.Length} 字节");
+        }
+
+        // 旧 ResizeCenter=2（→ 0）那档：九宫格每一格都写「换成移动」（Q15 的第二半句）。
+        const string moveJson = "{\"ResizeCenter\":2}";
+        HoldDragCliConfig moveConfig = SampleHoldDragCliConfig(moveJson);
+        string moveReport = HoldDragConfigCliContract.Build(moveConfig).Report;
+        Check("W4 CLI：旧 ResizeCenter=2 的报告含「换成移动」", moveReport.Contains("换成移动", StringComparison.Ordinal));
+        Check("W4 CLI：旧 ResizeCenter=2 时九宫格 9 行全写换成移动",
+            moveReport.Split('\n').Count(l => l.Contains("换成移动", StringComparison.Ordinal)) == 9,
+            moveReport.Split('\n').Count(l => l.Contains("换成移动", StringComparison.Ordinal)).ToString());
+        Check("W4 CLI：AutoSnap 仍打整数档（AutoSnap      = 3）",
+            moveReport.Contains("AutoSnap      = 3", StringComparison.Ordinal));
+        Check("W4 CLI：HoldDragJson 非空时写了长度",
+            moveReport.Contains("HoldDragJson 长度 = " + moveJson.Length, StringComparison.Ordinal));
+    }
+}

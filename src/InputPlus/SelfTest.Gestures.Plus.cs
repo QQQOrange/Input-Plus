@@ -9,17 +9,17 @@ using InputPlus.UI;
 namespace InputPlus;
 
 /// <summary>
-/// 自检：v1.5.0 补齐的八项 WGestures 2 能力里"纯逻辑就能验"的那几条。
+/// 自检：v1.5.0 补齐的八项手势扩展能力里"纯逻辑就能验"的那几条。
 ///
 /// 多步手势（步骤模型 + 逐步比对 + 挑条）、同形手势按作用域层级择优、
-/// 沿边移动的贴边判定、手势导入导出往返，以及动作表里 Lua 脚本 / 手势菜单两类动作。
+/// 沿边移动的贴边判定、全屏判定，以及动作表里 Lua 脚本 / 手势菜单两类动作。
 ///
 /// 这些地方出错时用户看到的是"手势不认了""导进来的手势没了"，不是窗口长得不对，
 /// 所以它们必须在自检里有一席之地；窗口那部分交给渲染图。
 /// </summary>
 public static partial class SelfTest
 {
-    private static void TestWg2Plus()
+    private static void TestGestureExtras()
     {
         Section("v1.5.0 多步手势 / 层级择优 / 沿边 / 全屏判定");
         TestGestureStepModel();
@@ -28,8 +28,8 @@ public static partial class SelfTest
         TestScopeRank();
         TestEdgeGesture();
         TestFullscreenDetection();
-        TestWg2PlusActions();
-        TestWg2PlusOptions();
+        TestGestureExtrasActions();
+        TestGestureExtrasOptions();
         TestLuaScripts();
         TestLuaTemplates();
         TestLuaSingleSlot();
@@ -404,7 +404,7 @@ public static partial class SelfTest
                 new GestureService.FullscreenFacts("UnityWndClass", false, true, 0), monitor, monitor));
     }
 
-    private static void TestWg2PlusActions()
+    private static void TestGestureExtrasActions()
     {
         var settings = DefaultSettings.Create();
         settings.Scripts.Add(new Core.Scripting.LuaScript
@@ -632,7 +632,7 @@ public static partial class SelfTest
             $"模板 {firstTemplate} / 管理 {managerAt}");
     }
 
-    private static void TestWg2PlusOptions()
+    private static void TestGestureExtrasOptions()
     {
         var opts = GestureOptions.Default;
         Check("偏好：设置窗口默认不置顶", !opts.PrefWindowTopmost);
