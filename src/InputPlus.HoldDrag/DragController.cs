@@ -296,17 +296,28 @@ public sealed class DragController
         }
         else if (_machine.Phase == DragPhase.Resizing)
         {
-            // Adoption is decided on the total displacement since the resize
-            // started: per-frame pointer steps rarely exceed the threshold.
-            PointD resizeDelta = cursor - _resizeStart;
-            DragIntent candidate = ClassifyMode(_resizeBase, cursor, resizeDelta);
-            if (candidate.Mode == DragMode.Resize)
+            if (_forced == DragMode.Resize)
             {
-                _intent = candidate;
+                // A forced resize pins the edges chosen when the drag began: the
+                // grab zone stays authoritative for the whole gesture even once
+                // the pointer leaves the original window rectangle (otherwise an
+                // edge/corner drag would suddenly turn into four-way expansion).
+                _intent = _intent with { Mode = DragMode.Resize };
             }
             else
             {
-                _intent = _intent with { Mode = DragMode.Resize };
+                // Adoption is decided on the total displacement since the resize
+                // started: per-frame pointer steps rarely exceed the threshold.
+                PointD resizeDelta = cursor - _resizeStart;
+                DragIntent candidate = ClassifyMode(_resizeBase, cursor, resizeDelta);
+                if (candidate.Mode == DragMode.Resize)
+                {
+                    _intent = candidate;
+                }
+                else
+                {
+                    _intent = _intent with { Mode = DragMode.Resize };
+                }
             }
             ApplyResize(cursor, atUs, modifiers);
         }

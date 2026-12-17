@@ -234,7 +234,12 @@ public static partial class SnapSolver
         double right = rect.Right;
         double bottom = rect.Bottom;
 
-        if ((edges & ResizeEdges.Left) != 0)
+        bool resizeLeft = (edges & ResizeEdges.Left) != 0;
+        bool resizeRight = (edges & ResizeEdges.Right) != 0;
+        // Centre-band four-way resize moves both opposite edges symmetrically:
+        // pulling only one of them to a work-area border would break the
+        // centre-out geometry, so that axis does not snap at all.
+        if (resizeLeft && !resizeRight)
         {
             if (Math.Abs(rect.Left - workArea.Left) <= t.EdgeThresholdPx
                 && rect.Right - workArea.Left >= minWidth)
@@ -242,7 +247,7 @@ public static partial class SnapSolver
                 left = workArea.Left;
             }
         }
-        else if ((edges & ResizeEdges.Right) != 0)
+        else if (resizeRight && !resizeLeft)
         {
             if (Math.Abs(rect.Right - workArea.Right) <= t.EdgeThresholdPx
                 && workArea.Right - rect.Left >= minWidth)
@@ -251,7 +256,9 @@ public static partial class SnapSolver
             }
         }
 
-        if ((edges & ResizeEdges.Top) != 0)
+        bool resizeTop = (edges & ResizeEdges.Top) != 0;
+        bool resizeBottom = (edges & ResizeEdges.Bottom) != 0;
+        if (resizeTop && !resizeBottom)
         {
             if (Math.Abs(rect.Top - workArea.Top) <= t.EdgeThresholdPx
                 && rect.Bottom - workArea.Top >= minHeight)
@@ -259,7 +266,7 @@ public static partial class SnapSolver
                 top = workArea.Top;
             }
         }
-        else if ((edges & ResizeEdges.Bottom) != 0)
+        else if (resizeBottom && !resizeTop)
         {
             if (Math.Abs(rect.Bottom - workArea.Bottom) <= t.EdgeThresholdPx
                 && workArea.Bottom - rect.Top >= minHeight)

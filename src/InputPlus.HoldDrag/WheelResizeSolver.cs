@@ -30,14 +30,40 @@ public static class WheelResizeSolver
         if ((active & (ResizeEdges.Left | ResizeEdges.Right)) != 0)
         {
             double width = Math.Max(t.MinWindowWidth, Math.Round(current.Width * factor, MidpointRounding.AwayFromZero));
-            if ((active & ResizeEdges.Left) != 0) left = right - width;
-            else right = left + width;
+            if ((active & ResizeEdges.Left) != 0 && (active & ResizeEdges.Right) != 0)
+            {
+                // Centre-band four-way resize: scale symmetrically around the
+                // window centre so both opposite edges move by the same amount.
+                double centerX = (left + right) * 0.5;
+                left = centerX - width * 0.5;
+                right = centerX + width * 0.5;
+            }
+            else if ((active & ResizeEdges.Left) != 0)
+            {
+                left = right - width;
+            }
+            else
+            {
+                right = left + width;
+            }
         }
         if ((active & (ResizeEdges.Top | ResizeEdges.Bottom)) != 0)
         {
             double height = Math.Max(t.MinWindowHeight, Math.Round(current.Height * factor, MidpointRounding.AwayFromZero));
-            if ((active & ResizeEdges.Top) != 0) top = bottom - height;
-            else bottom = top + height;
+            if ((active & ResizeEdges.Top) != 0 && (active & ResizeEdges.Bottom) != 0)
+            {
+                double centerY = (top + bottom) * 0.5;
+                top = centerY - height * 0.5;
+                bottom = centerY + height * 0.5;
+            }
+            else if ((active & ResizeEdges.Top) != 0)
+            {
+                top = bottom - height;
+            }
+            else
+            {
+                bottom = top + height;
+            }
         }
         return Rect.FromEdges(left, top, right, bottom);
     }

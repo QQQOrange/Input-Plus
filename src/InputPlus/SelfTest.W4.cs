@@ -30,6 +30,7 @@ public static partial class SelfTest
         TestHoldDragKeyboardWiring();
         TestHoldDragTargetWindowGate();
         TestHoldDragResponsiveness();
+        TestHoldDragResizeGeometry();
         TestHoldDragContractValues();
         TestHoldDragConfigCli();
         TestDragSimCli();
@@ -229,6 +230,82 @@ public static partial class SelfTest
         Rect minGuard = SnapSolver.SnapResize(new Rect(9, 200, 100, 500), ResizeEdges.Left, workArea, 120, 90, snap);
         Check("W4 跟手回归：缩放贴边不突破最小宽度",
             minGuard == new Rect(9, 200, 100, 500), minGuard.ToString());
+    }
+
+    /// <summary>
+    /// 回归（右键不能调节窗口大小）：默认右键盘动作是 Resize、ResizeCenter=1（中间带四向扩张）。
+    /// 旧 <see cref="LayoutSolver.Resize"/> 对四条边同加一个 delta，左右/上下同时选中时
+    /// 宽度/高度不变、窗口仅平移 —— 日志里右键会话正常（动作=Resize、提交次数 2211）但窗口
+    /// 尺寸恒为 2162x1350。这里钉住修复后的几何契约：
+    ///   · 同轴两条对边都选中 → 绕原中心对称扩张/收缩（宽高各变 2*delta），撞最小尺寸夹取；
+    ///   · 单边/单轴行为不变；
+    ///   · 右键（forced Resize）抓中间带拖 → 宽高同时变；抓右边带拖出原窗口边界仍只拖右边；
+    ///   · 四向扩张轴不做工作区贴边（贴一条边会破坏中心对称）；滚轮缩放同样绕中心对称。
+    /// </summary>
+    private static void TestHoldDragResizeGeometry()
+    {
+        var original = new Rect(700, 400, 500, 300);
+        ResizeEdges all = ResizeEdges.Left | ResizeEdges.Top | ResizeEdges.Right | ResizeEdges.Bottom;
+
+        Rect grown = LayoutSolver.Resize(original, all, new PointD(20, 20), 120, 90);
+        Check("W4 缩放回归：四向扩张 +delta 绕中心对称放大（宽高各 +2*delta）",
+            grown == new Rect(680, 380, 540, 340), grown.ToString());
+        Rect shrunk = LayoutSolver.Resize(original, all, new PointD(-20, -20), 120, 90);
+        Check("W4 缩放回归：四向扩张 -delta 绕中心对称缩小",
+            shrunk == new Rect(720, 420, 460, 260), shrunk.ToString());
+        Rect clamped = LayoutSolver.Resize(original, all, new PointD(-300, -300), 120, 90);
+        Check("W4 缩放回归：四向扩张撞最小尺寸夹取且中心不动",
+            clamped == new Rect(890, 505, 120, 90), clamped.ToString());
+        Check("W4 缩放回归：单轴对边只变该轴、另一轴位移不生效",
+            LayoutSolver.Resize(original, ResizeEdges.Left | ResizeEdges.Right, new PointD(10, 50), 120, 90)
+                == new Rect(690, 400, 520, 300));
+        Check("W4 缩放回归：单边缩放行为不变",
+            LayoutSolver.Resize(original, ResizeEdges.Right, new PointD(20, 20), 120, 90)
+                == new Rect(700, 400, 520, 300));
+
+        var snapshot = new DesktopSnapshot(new[]
+        {
+            new MonitorInfo(new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1040), 96),
+        });
+        DragTuning tuning = DragTuning.Default with { HoldDelayMs = 0 };
+
+        // 右键（forced Resize）抓窗口正中：首帧落位为 Resize，随后拖动宽高同时变。
+        var center = new DragController(snapshot, tuning);
+        center.PointerDown(3L, original, new PointD(950, 550), 0, null, null, DragMode.Resize);
+        center.PointerMove(new PointD(952, 552), 1_000);
+        center.PointerMove(new PointD(970, 570), 2_000);
+        Check("W4 缩放回归：右键抓中间带拖动 → Resizing 且宽高同时扩大",
+            center.Phase == DragPhase.Resizing && center.CommittedRect == new Rect(682, 382, 536, 336),
+            $"phase={center.Phase} rect={center.CommittedRect}");
+        center.PointerUp(new PointD(970, 570), 3_000);
+        Check("W4 缩放回归：松手停在最后缩放结果",
+            center.CommittedRect == new Rect(682, 382, 536, 336), center.CommittedRect.ToString());
+
+        // 右键抓右边带拖出原窗口范围：仍只拖右边（不因指针离开原矩形跳成四向扩张）。
+        var edge = new DragController(snapshot, tuning);
+        edge.PointerDown(4L, original, new PointD(1198, 550), 0, null, null, DragMode.Resize);
+        edge.PointerMove(new PointD(1200, 550), 1_000);
+        edge.PointerMove(new PointD(1400, 550), 2_000);
+        Check("W4 缩放回归：右键抓右边带拖出原窗口仍只拉伸右边",
+            edge.CommittedRect == new Rect(700, 400, 700, 300), edge.CommittedRect.ToString());
+        edge.PointerUp(new PointD(1400, 550), 3_000);
+        Check("W4 缩放回归：右边带缩放松手结果不漂移",
+            edge.CommittedRect == new Rect(700, 400, 700, 300), edge.CommittedRect.ToString());
+
+        Rect workArea = new(0, 0, 1920, 1040);
+        SnapTuning snap = SnapTuning.Default;
+        Rect horizontalPair = SnapSolver.SnapResize(
+            new Rect(9, 200, 400, 300), ResizeEdges.Left | ResizeEdges.Right, workArea, 120, 90, snap);
+        Check("W4 缩放回归：水平对边同时选中不做贴边（保住中心对称）",
+            horizontalPair == new Rect(9, 200, 400, 300), horizontalPair.ToString());
+        Rect verticalPair = SnapSolver.SnapResize(
+            new Rect(100, 700, 500, 333), ResizeEdges.Top | ResizeEdges.Bottom, workArea, 120, 90, snap);
+        Check("W4 缩放回归：垂直对边同时选中不做贴边",
+            verticalPair == new Rect(100, 700, 500, 333), verticalPair.ToString());
+
+        Rect wheelGrown = WheelResizeSolver.Resize(original, all, WheelResizeSolver.WheelDelta, tuning);
+        Check("W4 缩放回归：四向扩张时滚轮绕中心缩放",
+            wheelGrown == new Rect(687.5, 392.5, 525, 315), wheelGrown.ToString());
     }
 
     /// <summary>Q10 / Q11：老用户盘上那份旧 JSON → 新引擎的 DragTuning / SnapTuning。</summary>

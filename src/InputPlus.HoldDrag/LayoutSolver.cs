@@ -8,7 +8,13 @@ namespace InputPlus.HoldDrag;
 /// </summary>
 public static class LayoutSolver
 {
-    /// <summary>Apply a cursor delta to the chosen resize edges, honouring minimum size.</summary>
+    /// <summary>
+    /// Apply a cursor delta to the chosen resize edges, honouring minimum size.
+    /// When both opposite edges of an axis are selected (centre-band four-way
+    /// expansion), the axis grows/shrinks symmetrically around the original
+    /// centre by <c>2 * delta</c>; dragging right/down enlarges rather than
+    /// translating the window.
+    /// </summary>
     public static Rect Resize(Rect original, ResizeEdges edges, PointD delta, int minWidth, int minHeight)
     {
         double left = original.Left;
@@ -16,22 +22,42 @@ public static class LayoutSolver
         double right = original.Right;
         double bottom = original.Bottom;
 
-        if ((edges & ResizeEdges.Left) != 0)
+        bool resizeLeft = (edges & ResizeEdges.Left) != 0;
+        bool resizeRight = (edges & ResizeEdges.Right) != 0;
+        if (resizeLeft && resizeRight)
         {
-            left = Math.Min(left + delta.X, right - minWidth);
+            double centerX = (original.Left + original.Right) * 0.5;
+            double width = Math.Max(minWidth, original.Width + 2.0 * delta.X);
+            left = centerX - width * 0.5;
+            right = centerX + width * 0.5;
         }
-        if ((edges & ResizeEdges.Right) != 0)
+        else if (resizeLeft)
         {
-            right = Math.Max(right + delta.X, left + minWidth);
+            left = Math.Min(original.Left + delta.X, original.Right - minWidth);
         }
-        if ((edges & ResizeEdges.Top) != 0)
+        else if (resizeRight)
         {
-            top = Math.Min(top + delta.Y, bottom - minHeight);
+            right = Math.Max(original.Right + delta.X, original.Left + minWidth);
         }
-        if ((edges & ResizeEdges.Bottom) != 0)
+
+        bool resizeTop = (edges & ResizeEdges.Top) != 0;
+        bool resizeBottom = (edges & ResizeEdges.Bottom) != 0;
+        if (resizeTop && resizeBottom)
         {
-            bottom = Math.Max(bottom + delta.Y, top + minHeight);
+            double centerY = (original.Top + original.Bottom) * 0.5;
+            double height = Math.Max(minHeight, original.Height + 2.0 * delta.Y);
+            top = centerY - height * 0.5;
+            bottom = centerY + height * 0.5;
         }
+        else if (resizeTop)
+        {
+            top = Math.Min(original.Top + delta.Y, original.Bottom - minHeight);
+        }
+        else if (resizeBottom)
+        {
+            bottom = Math.Max(original.Bottom + delta.Y, original.Top + minHeight);
+        }
+
         return Rect.FromEdges(left, top, right, bottom);
     }
 
