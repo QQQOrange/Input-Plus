@@ -2,6 +2,16 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## 未发布 — 合规重构（Wave K / Wave L）
+
+> 尚未发布；此处只记改动范围，版本号仍为 1.9.50。
+
+- **第三方依赖清零（Wave K）**：`InputPlus.csproj` 不再引用任何 NuGet 包；`third_party/tantivy` 目录删除，本地索引内核换为自研零依赖 `src/ipidx`（`IndexNative.cs` / `QbarIndexBackend.cs` 为改名后的 FFI 层与 Qbar 索引后端）；Lua 运行时、PDF 文本抽取、拼音内核、WMI 亮度读写均为自研实现（`Core/Scripting/`、`Core/Qbar/Content/PdfTextExtractor.cs`、`Core/Qbar/ChinesePinyin.cs`、`Core/Windows/WmiBrightness.cs`）。`src/iphook` 仍依赖 15 个 Rust crates（`windows` 系 + `proc-macro2`/`quote`/`syn`/`unicode-ident`，`MIT OR Apache-2.0`，`unicode-ident` 另含 `Unicode-3.0`）。
+- **拼音内核升级（Wave L-1）**：`ChinesePinyin.cs` 收集多读音、增加常用词组消歧（最长匹配优先，如 重要→zhongyao、重庆→chongqing、银行→yinhang），修正 `can_g`→`cang` 音节；新增自检 `TestPinyinKernel`（37 条）；规格见 `docs/design/pinyin-kernel.md`。同时完成 9 项止血（注释中性化、设置项命名 `Wg2*`→`Gesture*`、`GlobalSearch` 别名去 `altdrag`、自检文件 `SelfTest.CapsloxLayer.cs`→`SelfTest.DefaultLayer.cs` 等，持久化键不变）。
+- **证据链收口（Wave L-2）**：`THIRD-PARTY-NOTICES.md` 改为留痕式声明（当前依赖 + 历史随包组件留痕）；`licenses/` 只保留当前依赖许可原文 5 份（取自 cargo registry），`tools/license.sha256` 同步；`tools/gen_sbom.py --strict` 输出 19 个组件（15 crates + 4 个历史/参考组件）全部带许可；账本/审计矩阵重生成且 `tools/ledger_check.py` violations=0；两个 CSV 生成器加 `--dry` 与原子写，`--out` 支持任意盘。
+- **自检/构建基线**：Debug 构建 0 警告 0 错误；`cargo test` ipidx 65 passed / iphook 18 passed；`--selftest` 通过 10578 项 / 失败 0 / 按设计跳过 1 项（隔离 `INPUTPLUS_DATA`）。
+- 六门中 G2（律师意见）、G3 真机清单、G6（FTO）仍为外部依赖，未闭合；仍按 GPLv3 陈述。
+
 ## v1.9.50 — 修复 Qbar 默认外观回归：Show() 前定位不再提前创建 HWND，恢复 v1.9.1 的浅色系统亚克力磨砂（2026-12-15）
 
 > 来源：用户反馈「之前删掉液态磨砂之后把 Qbar 外观搞坏了，删掉之前版本的默认几乎就是想要的（v1.9.1 的默认外观）」。

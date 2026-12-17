@@ -14,8 +14,8 @@
 | --- | --- | --- | --- |
 | **G1 无残留表达（三个 P0）** | 手势、按住拖拽、平滑滚动的新实现中不存在旧实现的标识符、常量组合与来源引述 | 孵化仓 `tools/gates/g1_residual_terms.py` 机检（74 文件、0 命中、14 条白名单）+ 人工抽查 | **孵化仓通过**；批次 1 已把 W2（平滑滚动）接入主仓并删除旧滚轮内核 5 文件 + 4 个旧自检；**Wave E 已把 W3（手势）/ W4（按住拖拽）接入 `InputPlus.{Gestures,HoldDrag,Host}` 三净室库并退役旧实现**（36 删 / 52 增 / 63 改；见 §6 与 §8.2） |
 | **G2 许可可切换** | 律师 memo：无 GPL 派生面；clean-room 协议与声明有效 | 律师签字 | **未闭合（外部依赖）** |
-| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 106/106 逻辑/数值测试通过（Wave G 后：S4 补 1 条虚分派）；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**；**Wave G 后 10715–10717 项通过 0 失败**（S7 时点 10715、S9 实测 10717；差 2 为前台焦点相关的取词断言，实测见 §8.4）（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2；QA2 F-13 后复跑仍 10685）；**Wave H 后 10523 项通过 0 失败**（玻璃自检 5 组随层下线，较 Wave G 少；复跑 2 次通过，见 §8.5）；**Wave I 后 10525 项通过 0 失败**（+2 条旧配置键迁移断言，复跑 2 次一致，见 §8.6）；**Wave J 后 10530 项通过 0 失败**（+5 条：旧键迁移断言 4 + 写回命名断言 1，复跑 2 次一致，见 §8.7）；**真机清单未执行（外部环境）** |
-| **G4 声明完整** | NOTICES 含 tantivy / AHK 说明（Wave H 起不再含 liquidDX11）；发行目录含 LICENSE + NOTICES + 许可证全文 + SBOM；Cargo license 字段一致；已发布 `dist/<ver>/` 未被回填 | 解包检查 + `tools/check_dist.py` 守卫 | **本分支已完成可做部分**：NOTICES 已补；Cargo license 已修正；`dist/1.9.50` 未动，补发文本见 `dist/1.9.50+lic/`；下一版本打包脚本已接入守卫 |
+| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 106/106 逻辑/数值测试通过（Wave G 后：S4 补 1 条虚分派）；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**；**Wave G 后 10715–10717 项通过 0 失败**（S7 时点 10715、S9 实测 10717；差 2 为前台焦点相关的取词断言，实测见 §8.4）（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2；QA2 F-13 后复跑仍 10685）；**Wave H 后 10523 项通过 0 失败**（玻璃自检 5 组随层下线，较 Wave G 少；复跑 2 次通过，见 §8.5）；**Wave I 后 10525 项通过 0 失败**（+2 条旧配置键迁移断言，复跑 2 次一致，见 §8.6）；**Wave J 后 10530 项通过 0 失败**（+5 条：旧键迁移断言 4 + 写回命名断言 1，复跑 2 次一致，见 §8.7）；**Wave L 后 10578 项通过 0 失败**（Wave L-1 拼音内核断言 37 条全 PASS；Debug / 隔离 `INPUTPLUS_DATA`，见 §8.8）；**真机清单未执行（外部环境）** |
+| **G4 声明完整** | NOTICES 覆盖当前依赖（Rust crates）与历史留痕（tantivy / 5 个 NuGet / AltSnap / AltDrag 派生事实 / AHK 说明）；发行目录含 LICENSE + NOTICES + 许可证全文 + SBOM；Cargo license 字段一致；已发布 `dist/<ver>/` 未被回填 | 解包检查 + `tools/check_dist.py` 守卫 | **本分支已完成可做部分**（Wave L-2 实跑）：NOTICES 留痕式重写；Cargo license 统一 `GPL-3.0-only`；`licenses/` 只列当前依赖 5 份原文（`tools/license.sha256` 同步）；`gen_sbom.py --strict` 19 组件 / 19 带许可；`check_dist.py --source-only` PASS；`dist/1.9.50` 未动，补发文本见 `dist/1.9.50+lic/`；下一版本打包脚本已接入守卫 |
 | **G5 灰区登记** | 键盘钩子 Track A 完成、Track B 明确决策；`upstream/` 已处置；349 个站点图标已替换；`Wg2*` / `WGestures*` / `LiquidGlass` 命名清理 | 决策记录 + 资产清单 + 走查 | Track A 完成（见 §2）；Track B **明确决策：暂不做**（P2，非发布阻断）；`upstream/` 已加来源说明；图标已替换为自绘 monogram 并纳入脚本；`Wg2*` / `WGestures*` / `AltDrag*` / `AltSnap*` 类名已随 Wave E 退役（只留 3 个历史配置键 + 6 条互操作文案 + `%APPDATA%\WGestures2` 导入目录，见 `GATE-RULE-W3W4`）；**Wave G G6a 已把内部类型与文件名改名（`LiquidGlass`→`GlassSurface`、`LiquidPresets`→`GlassPresets`、`LiquidRuntime`→`GlassLook`、`LiquidPreset`→`GlassPreset`，11 个文件）并去掉上游引述（零持久化键名、零 UI 文案、零数值改动；`QbarOptions` 的 14 个 `Liquid*` 键保留）；**Wave H 已把液态玻璃层整体删除（`src/ipglass`、`Core/Glass` 玻璃 5 文件、玻璃自检 4 文件、`tools/glass-probe`、许可/声明/CI 条目），该层不再存在**；三档预设数值重设（G6b）随层下线不再适用** |
 | **G6 FTO** | 手势 / 滚动 / 吸附相关专利检索完成并有结论 | 检索报告 | **未闭合（外部依赖）** |
 
@@ -28,6 +28,8 @@
 > **Wave I 后状态**（用户指示：把剩余可做的全部做完，做完再从下到上对照最初要求复查并改偏差）：**P0-3 手势收尾** —— 手势源码的旧引擎引述清零（`b5.py` 36 处批量改写 + 内联复查；`A/x.cs:NNN` 式引用 0 命中，剩余 1 条 `QuickKeyHints.cs:48` 是「A/B/C/D/E/F/G/H 字母顺序」说明的误配）；`FromWGestures` → `LegacyImported`（旧配置键 `FromWGestures` 由 set-only 兼容属性读入、写回只写新键；内置库 52 条改键、`GeneratedFrom` 改自有说明；`SelfTest.W3` 新增迁移断言 2 条）；`%APPDATA%` 旧手势目录探测与「旧版打开设置」占位条目判定收口到 `Compat/Wg/LegacyImportPaths.cs`；`TriggerCatalog` 61 条已由枚举矩阵（5 按键 ×（8 位置 × 3 形态）+ 5 裸键）生成，无字面 61 键表（核对，未改）。**P0-1 主程序行为面** —— 新增只读审计矩阵 `docs/PROVENANCE-AUDIT.csv`（`tools/audit_capslock_surface.py` 生成：577 文件，判定 纯自研 363 / 行为规格 209 / 兼容数据 1 / 隔离 4；处置 保留 572 / 隔离 5）；新建隔离命名空间 `src/InputPlus/Compat/CapsLock/`（`LegacyIniImporter` / `LegacyIniReader` 迁入、`LegacyProductNames.cs` 收口旧产品名/环境变量/自启值名/备份前缀/数据目录名、README 约定）；关于页删除上游署名行与 2 条本地化键；`tools/ledger_scan.py` 词表扩为 13 词（+旧版键盘脚本旧名 4 词）；`README.md` / `README.en.md` 自认移植与上游对照表述改写。**P1-2/P2 收尾** —— `VblankProbe.cs` 注释去旧类名；`HoldDragDocument` 与 `ScrollOptions` 的持久化字段名在 Wave I 暂留未改（决策 **D-WI-1**），**已由 Wave J 落地**（见下段）。**上表的 G2（律师）、G6（FTO）与 G3 的真机清单仍为外部依赖**，发布措辞不变。
 
 > **Wave J 后状态**（用户指示：说明未完成项原因并在不等待确认、无需人工干预的前提下自主把可做的全部做完，完成后充分自检与审核）：**D-WI-1 落地（持久化键自有化 + 兼容层收口）** —— `HoldDragDocument` 类改名 `DragSettings`（`partial`），`DragSettings` 36 个旧 JSON 键属性与 `ScrollOptions` 11 属性、`ScrollAppRule` 2 属性全部改为自有命名（`TriggerChord`/`HoldDelayMs`/`DeviceScope`/`LeftButtonAction`/`MiddleButtonAction`/`RightButtonAction`/`Side1Action`/`Side2Action`/`SnapEnabled`/`SnapMode`/`SnapEdgePx`/`SnapGapPx`/`ExcludedProcesses`/`ExcludedWindows`/`CaptionlessWindows`/`MoveOpacity`/`MovePixelsPerTick`/`ResizePixelsPerTick`/`WheelResizes`/`ZoomDivisor`/`FastZoomDivisor`/`FrameIntervalMs`/`DragStartThreshold`/`DragOutPx`/`ResizeTimerMode`/`RestoreMaximizeMode`/`AutoFocusOnDrag`/`AsyncWindowMove`/`SnapRebound`/`DefaultsRevision`/`CenterBandPct`/`SideBandScale`/`CenterResizeMode`/`DualAxisResize`/`AxisAdoptPx`；`Active`/`StepPixels`/`GlideMs`/`GlideTailRatio`/`BurstBoost`/`BurstWindowMs`/`BurstCeiling`/`AllowHorizontal`/`ShiftTurnsHorizontal`/`InvertDirection`/`TouchpadPassThrough`）；旧键拼写只留在 `src/InputPlus/Compat/LegacyConfig/DragSettings.LegacyKeys.cs`（36 个 set-only + `[JsonPropertyName("旧键")]`，`DragSettings` 保持旧 JSON 宽容（`PropertyNameCaseInsensitive` / 注释 / 尾逗号））与 `src/InputPlus/Compat/LegacyConfig/ScrollOptions.LegacyKeys.cs`（Scroll 11 键 + ScrollAppRule 2 键，整数项带 `LenientIntJsonConverter` / `LenientNullableIntJsonConverter` 宽容读旧小数）。**兼容契约**：旧 `HoldDragJson` / `settings.json` 读入自动落到新属性（旧小数值仍四舍五入吸收）；保存写回只出现新键、旧键一个不写；`SettingsView` 的 UI Tag（`HoldDragView.xaml(.cs)` / `ScrollView.xaml(.cs)`）同步为新属性名；`--holddrag-config` 报告契约字段名与 `docs/golden/holddrag-config.golden.txt` 作为既有报告格式保留（golden 逐字节不变）；`Compat/LegacyConfig/` 约定兼容周期 2 个大版本后整文件删除。**账本与审计** —— 新增 2 个兼容层文件入账（`DONE_WAVEJ`，`tools/ledger_check.py` 状态枚举同步）；`docs/PROVENANCE-AUDIT.csv` 重生成 579 文件（判定 纯自研 363 / 行为规格 209 / 兼容数据 1 / 隔离（兼容层）6；处置 保留 572 / 隔离 7）；`README.md` 设置表 3 处旧字段名改新名。**仍为外部依赖**：G2 律师 memo、G6 FTO、G3 真机清单；P0-2 历史仓动作（旧线冻结 / 另起私有仓 / 替换本机 exe）按 `WORKSPACE-RULES.md` 只登记、不执行 force-push / 撤 tag / 动 `dist/`；发布措辞不变（GPLv3、不宣称已切换许可或零法律风险）。
+
+> **Wave K / Wave L 后状态**：依赖清零并收口证据链 —— Wave K（WIP 基线 `7663d55`）删除全部 NuGet 包与 `third_party/tantivy`，换以零依赖自研 `src/ipidx`、自研 Lua 运行时、自研 PDF 文本抽取、自研拼音表、自研 WMI 亮度（详见 §7）；Wave L-1（`5750e71` + `c337c15`）把拼音内核升级为「多读音 + 114 条常用词最长匹配消歧」（规格 `docs/design/pinyin-kernel.md`，自检新增 `TestPinyinKernel` 37 条）并完成 9 项止血（注释中性化、隐私规则扩至本机路径、`Wg2*` 私有名改名、Cargo `license = "GPL-3.0-only"`、`SelfTest.CapsloxLayer.cs`→`SelfTest.DefaultLayer.cs` 等）；Wave L-2 收口脚本与声明 —— `ledger_check` 增 `DONE_WAVEK`/`DELETED_WAVEK` 并清零（`violations=0`）；`audit_capslock_surface.py` 修跨盘 `--out` 崩溃 + 原子写 + `--dry`，`ledger_scan.py` 同加原子写 / `--dry`；`docs/PROVENANCE-AUDIT.csv` 重生成 586 文件（保留 579 / 隔离 7）；`docs/PROVENANCE-LEDGER.csv` 补 14 条 Wave K 文件行与 2 条 `DELETED_WAVEK`；`THIRD-PARTY-NOTICES.md` 留痕式重写（当前 15 个 Rust crates + 历史 tantivy / 5 个 NuGet / AltSnap / AltDrag 派生事实）；`licenses/` 改为当前依赖 5 份原文、`tools/license.sha256` 同步；`gen_sbom.py --strict` → `components=19 with_license=19 allowlisted=0 missing=0`；`check_dist.py --source-only` PASS。**上表的 G2（律师）、G6（FTO）与 G3 的真机清单仍为外部依赖**，发布措辞不变（仍以 GPLv3 发布，不宣称「已切换许可」「已 clean room」或「零法律风险」）。
 
 ## 2. W1 Track A 决策与结果（键盘钩子）
 
@@ -76,16 +78,26 @@ python tools/sbom/gen_sbom.py
 dotnet run --project tests/InputPlus.Tests
 
 # 主仓（本分支）
+cargo test --offline --manifest-path src/ipidx/Cargo.toml
 cargo test --offline --manifest-path src/iphook/Cargo.toml
-dotnet build src/InputPlus/InputPlus.csproj
+dotnet build src/InputPlus/InputPlus.csproj -c Debug -v:minimal
 python tools/check_dist.py            # 发行目录合规守卫
-python tools/check_dist.py --source-only   # 源码级（无 dist/ 时）
+python tools/check_dist.py --source-only   # 源码级（无 dist/ 时）：LICENSE / NOTICES / licenses 5 份 / 许可登记 / SBOM --strict
 python tools/check_symbols.py --dir dist/<版本>   # 发行物符号门禁（release.ps1 已接入）
-python tools/gen_sbom.py --strict     # 无许可组件必须落在 tools/sbom_allowlist.txt
-python tools/ledger_scan.py           # 账本候选生成（只读，不改账本本体）
+python tools/ledger_check.py          # 账本机检（violations=0 才算过）
+python tools/gen_sbom.py --strict --out "$TEMP/sbom.cdx.json"   # 必须 --out 到临时目录，不写仓根
+python tools/audit_capslock_surface.py --dry        # 只扫描打印统计，不写仓库内 CSV
+python tools/audit_capslock_surface.py --out "$TEMP/PROVENANCE-AUDIT.csv"   # 任意盘符可写（跨盘显示路径已修）
+python tools/audit_capslock_surface.py              # 正式重生成仓内 docs/PROVENANCE-AUDIT.csv（原子写 + 覆写提示）
+python tools/ledger_scan.py --dry     # 只扫描打印统计，不写仓库内 CSV
+python tools/ledger_scan.py           # 正式重生成 docs/PROVENANCE-LEDGER.auto.csv（原子写 + 覆写提示）
 INPUTPLUS_DATA=<临时目录> dotnet run --project src/InputPlus/InputPlus.csproj -c Debug -- --selftest
 INPUTPLUS_DATA=<临时目录> dotnet run --project src/InputPlus/InputPlus.csproj -c Debug -- --scroll-probe
 ```
+
+> `audit_capslock_surface.py` / `ledger_scan.py` 写仓内 tracked CSV 时先写 `<out>.tmp` 再 `os.replace` 原子替换
+> （读方不会看到半截文件）；写仓内文件会打印「已覆写仓库内 tracked 文件: <相对路径>（请 git diff 复核）」；
+> `--dry` 只扫描打印统计、不写任何文件；`--out` 在任意盘符都可用（显示路径不做跨盘 `relpath`，跨盘回退绝对路径）。
 
 > 自检与探针会写 `<INPUTPLUS_DATA>/selftest.log`、`logs/scroll-probe.txt`：**必须给临时 `INPUTPLUS_DATA`**，
 > 不要指向用户真实数据目录。
@@ -124,6 +136,9 @@ INPUTPLUS_DATA=<临时目录> dotnet run --project src/InputPlus/InputPlus.cspro
 - **Wave H（第四波：P0-4 iphook 原创重写 + liquidDX11 液态玻璃层整体下线）**提交链（`compliance/w0-w1`，紧随 Wave G S9 `ef76064`）：`f8c9c90` S1（iphook 五文件重写 + 玻璃层下线 + 合规资产/账本同步，60 文件）→ S2（`96e27ad`：`docs/GATE.md` 六门状态回填 + §8.5 验证记录）。
 - **Wave I（第五波：P0-3 手势收尾 + P0-1 主程序来源审计与兼容层隔离 + P1-2/P2 收尾）**：单提交（`compliance/w0-w1`，紧随 `96e27ad`）—— `FromWGestures`→`LegacyImported`（旧键仅兼容 setter）＋手势源码旧引擎引述清零＋`Compat/Wg/LegacyImportPaths.cs`；`Compat/CapsLock/` 隔离命名空间（`LegacyIniImporter` / `LegacyIniReader` / `LegacyProductNames` / README）＋`docs/PROVENANCE-AUDIT.csv`＋`tools/audit_capslock_surface.py`＋`ledger_scan.py` 13 词表＋README 中英文改写；`VblankProbe.cs` 注释中性化。余项见 D-WI-1（`HoldDragDocument` / `ScrollOptions` 持久化字段名保留为兼容键；**Wave J 已落地**，见 Wave J 条）。
 - **Wave J（第六波：D-WI-1 持久化键自有化 + 兼容层收口）**：单提交（`compliance/w0-w1`，紧随 `3c1a34b`）—— `HoldDragDocument`→`DragSettings`（6 个调用方文件同步）；`DragSettings` 36 键 / `ScrollOptions` 11 键 + `ScrollAppRule` 2 键改自有命名；旧键收口 `Compat/LegacyConfig/DragSettings.LegacyKeys.cs` 与 `ScrollOptions.LegacyKeys.cs`（set-only 读旧写新）；UI Tag / README 设置表 / 自检断言同步（+5 条旧键迁移断言）；账本 +2 行（`DONE_WAVEJ`）＋ `PROVENANCE-AUDIT.csv` 重生成（579 文件）。
+- **Wave K（WIP 基线，`7663d55`）**：依赖清零 —— 删除全部 NuGet 包（`InputPlus.csproj` 无 `PackageReference`）与 `third_party/tantivy`；新增零依赖自研索引内核 `src/ipidx`（`index/json/mmap/regex/search`，`Cargo.lock` 只含自身）、自研 Lua 运行时（`LuaRuntime/LuaSyntax/LuaStdLib/LuaPattern`）、自研 PDF 文本抽取（`PdfTextExtractor.cs`）、自研拼音表（`ChinesePinyin.cs`）、自研 WMI 亮度（`WmiBrightness.cs`）；`TantivyApi.cs`→`IndexNative.cs`、`QbarTantivyBackend.cs`→`QbarIndexBackend.cs`。本轮未改声明 / 账本 / 审计（留给 Wave L 收口）。
+- **Wave L-1（`5750e71` + `c337c15`）**：① 先写规格 `docs/design/pinyin-kernel.md`（`5750e71`）；② `ChinesePinyin.cs` 升级为「多读音集合 + 114 条常用词最长匹配消歧」（修 `can_g`→`cang`），`SelfTest` 新增 `TestPinyinKernel` 37 条断言并注册「拼音内核」分组；③ 9 项止血：`WindowSummonAnimator.cs` 头注释中性化、`SelfTest.Input.cs` 去本机路径样例、`check_symbols.py` 隐私规则扩至 `D:\Local AI` / `C:\Users\64381`、`GestureOptionsView.xaml(.cs)` 16 处 `Wg2*` 私有名改名、`GlobalSearch.cs` 别名去 `altdrag`、`ipidx`/`iphook` Cargo 补 `license = "GPL-3.0-only"`、`ipidx/src/search.rs` 头注释去旧引擎类名、`SelfTest.Gestures.Plus.cs` 去第三方运行时名、`SelfTest.CapsloxLayer.cs`→`SelfTest.DefaultLayer.cs`（落盘键名保留）（`c337c15`）；④ 实测自检 10578 通过 0 失败 1 跳过、cargo ipidx 65 / iphook 18、`dotnet build` 0/0。
+- **Wave L-2（证据链收口，本提交）**：`ledger_check.py` 增 `DONE_WAVEK`/`DELETED_WAVEK`；`audit_capslock_surface.py` 修跨盘 `--out` 崩溃 + 原子写 + 仓内覆写提示 + `--dry`，`ledger_scan.py` 同加原子写 / 提示 / `--dry`；重生成 `docs/PROVENANCE-AUDIT.csv`（586 文件）与 `docs/PROVENANCE-LEDGER.auto.csv`（15 文件）；`docs/PROVENANCE-LEDGER.csv` 补 14 条 Wave K 文件行、2 行 `DELETED_WAVEK`、修 12 处 loc → `ledger_check violations=0`；`THIRD-PARTY-NOTICES.md` 留痕式重写；`licenses/` 换为当前依赖 5 份原文、`tools/license.sha256` 同步；`gen_sbom.py` 去 tantivy 与 NuGet 覆盖表 → 19 组件；`check_dist.py` 常量更新（NOTICES 术语 + `licenses` ≥ 5）；`BUILD.md` / `docs/GATE.md` / `PROGRESS.md` / `CHANGELOG.md` 同步。数字见 §8.8。
 - 孵化仓 `InputPlus-Next` 在 Wave E 施工期间的 HEAD 为 `7805fe2`（干净）；主干（`src/InputPlus.{HoldDrag,Gestures,Host}`）与孵化仓三库源码逐字节一致（S1 迁入时除 csproj 外）- 孵化仓 `InputPlus-Next`（已移到 `D:/Local AI/git/InputPlus-Next`）的 git 历史**始于 2026-12-16**，晚于其代码写作时间；详见该仓 `docs/GATE.md` 的 `## Git 时间线`。不要把本仓或被仓的 commit 日期当作隔离/先后的证据。
 
 
@@ -357,3 +372,38 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 | `cargo test --offline`（`src/iphook`） | `test result: ok. 18 passed; 0 failed; 0 ignored`（本轮未改 iphook，回归确认） |
 
 说明：Wave J 为纯命名/兼容层改动，无算法与数据结构改动，运行效率与 Wave I 等价（自检耗时 ~64s 持平；新增 5 条断言无性能回退迹象）；旧键仅在 `Compat/LegacyConfig/` 读取，序列化不再写出旧键（`SelfTest.W4` / `SelfTest.Wheelflow` 迁移断言钉住读旧写新语义）。
+
+### 8.8 Wave K / Wave L 验证记录（2026-12-17 实跑）
+
+范围：Wave K（`7663d55`，依赖清零 + 自研替代：索引内核 `src/ipidx`、Lua 运行时、PDF 文本抽取、拼音内核 `ChinesePinyin.cs`、WMI 亮度）+ Wave L-1（`5750e71` + `c337c15`，拼音内核多音字/词组消歧 + 9 项止血）+ Wave L-2（本轮，账本/审计矩阵/脚本/SBOM/声明/文档收口，不改业务逻辑）。主仓分支 `compliance/w0-w1`。
+
+| 命令 | 结果 |
+| --- | --- |
+| `cargo test --offline --manifest-path src/ipidx/Cargo.toml` | `65 passed; 0 failed`（37 个单元测试 + 28 个夹具集成测试）；`src/ipidx/Cargo.lock` 仅 `ipidx 0.1.0` 自身（零第三方 crate） |
+| `cargo test --offline --manifest-path src/iphook/Cargo.toml` | `test result: ok. 18 passed; 0 failed; 0 ignored` |
+| `dotnet build "src/InputPlus/InputPlus.csproj" -c Debug -v:minimal` | 0 警告 0 错误（增量） |
+| `--selftest`（Debug 产物，隔离 `INPUTPLUS_DATA` 临时目录） | 退出码 0：`==== 通过 10578 项，失败 0 项，按设计跳过 1 项 ====`（Wave L-1 派单要求 ≥ 上一基线 10546；新增 `TestPinyinKernel` 37 条与止血守卫断言） |
+| `--selftest --only=PinyinKernel` | 退出码 0：`通过 37 项，失败 0 项`（表完整性 395 组 / 无非法音节 key / 藏仓苍舱沧→cang / 词组消歧 / ASCII 透传 / 标点跳过） |
+| `python tools/ledger_check.py` | `rows=194 exact=178 summary=16 scanned=15 covered=15 missing=0 violations=0` rc=0 |
+| `python tools/audit_capslock_surface.py --out <C 盘临时路径>` | rc=0（跨盘 `--out` 不再抛 `ValueError: path is on mount 'C:'`；显示路径回退为绝对路径） |
+| `python tools/audit_capslock_surface.py --dry` | rc=0：`audit: 586 files (dry, 未写入)`，不写文件 |
+| `python tools/audit_capslock_surface.py`（默认仓内 `--out`） | `audit: 586 files -> 已覆写仓库内 tracked 文件: docs/PROVENANCE-AUDIT.csv（请 git diff 复核）`；disposition 保留 579 / 隔离 7；verdict 纯自研 368 / 行为规格 211 / 兼容数据 1 / 隔离（兼容层）6 |
+| `python tools/ledger_scan.py --dry` / 正式生成 | `files=15 (dry, 未写入)` / `ledger candidates written: 15 files -> 已覆写仓库内 tracked 文件: docs/PROVENANCE-LEDGER.auto.csv（请 git diff 复核）`，rc=0 |
+| `python tools/gen_sbom.py --strict --out <tmp>` | `components=19 with_license=19 allowlisted=0 missing=0` rc=0（15 个 Rust crates + 4 个 legacy 留痕组件：AltSnap / AltDrag / CapsLock+ / AutoHotkey） |
+| `python tools/check_dist.py --source-only` | `SOURCE COMPLIANCE GUARD PASSED` rc=0（校验 LICENSE、`THIRD-PARTY-NOTICES.md` 必备术语（含 `tantivy` 历史留痕与 `windows`/`Apache-2.0`/`Unicode-3.0` 当前依赖）、无盘符路径、`licenses/` ≥ 5 份且单份 ≥ 600 B、`tools/license.sha256` 登记表、`gen_sbom.py --strict` 全组件带许可） |
+| `check_dist.py --source-only` 负例（临时改名 `licenses/windows-rs-MIT.txt` 后恢复） | rc=1：`licenses/ 下至少需要 5 份许可证全文（实际 4）`；恢复后 rc=0 PASS |
+
+**声明 / 许可文本 / SBOM 变更摘要（Wave L-2）**
+
+- `THIRD-PARTY-NOTICES.md`：留痕式重写（无盘符路径）。顶部说明当前树依赖 + v1.9.50 及以前历史随包组件，历史义务不撤回。AltSnap / AltDrag 段保留署名/许可/版权与历史派生事实，删去「仍在 `Modules/HoldDrag/Core/` 中沿用」的失实描述（该目录已删，当前实现位于 `src/InputPlus.HoldDrag/`，隔离重写；历史 GPLv3 义务继续适用；派生认定以 GATE G2 律师意见为准）。tantivy 段与 NuGet 5 包表改为历史记录并保留原许可/版权列。新增「当前源码树实际第三方依赖」：`src/iphook` 15 个 crates（见 `Cargo.lock`），许可 `MIT OR Apache-2.0`，`unicode-ident 1.0.27` 为 `(MIT OR Apache-2.0) AND Unicode-3.0`；`src/ipidx` 零第三方依赖、主程序无 `PackageReference`。
+- `licenses/`：删 6 份已移除依赖文本（moonsharp / pdfpig / system-management / tantivy / tinypinyin / uiautomationclient），新增 5 份逐字节取自本机 cargo registry 的真实许可全文：`windows-rs-MIT.txt`（1,141 B）、`windows-rs-Apache-2.0.txt`（11,351 B）、`rust-proc-macro-MIT.txt`（1,023 B）、`rust-proc-macro-Apache-2.0.txt`（9,723 B）、`unicode-ident-Unicode-3.0.txt`（1,995 B）。
+- `tools/license.sha256`：12 行（6 行注释 + `LICENSE` 原 sha 不变 + 5 份新文本条目，大写 sha256 + 两空格 + 相对路径）。
+- `tools/gen_sbom.py`：删除硬编码 `tantivy` 组件与 `SPDX_OVERRIDE` 5 个 NuGet 覆盖；保留 4 个 legacy 留痕组件。
+- `tools/ledger_check.py`：`STATUSES` 增 `DONE_WAVEK` / `DELETED_WAVEK`；`docs/PROVENANCE-LEDGER.csv` 新增 14 行 Wave K 文件 + 2 行旧路径 `DELETED_WAVEK` 改名注记 + 12 处 loc 漂移按实测更新。
+- `tools/audit_capslock_surface.py` / `tools/ledger_scan.py`：新增 `--dry`；输出写临时文件后 `os.replace` 原子替换；仓内默认输出打印「已覆写仓库内 tracked 文件…（请 git diff 复核）」；显示路径不再依赖同盘 `os.path.relpath`。
+
+**未验证项 / 外部依赖**
+
+- Release `dotnet publish` 单文件与 `tools/check_symbols.py --dir <stage>` 本轮未跑（Wave L-2 不改业务代码；由 QA 后续补跑）。
+- GATE G2（律师对历史派生/许可的最终认定）、G3 真机清单、G6（FTO）仍为外部依赖，未闭合；本分支仍按 GPLv3 陈述，不宣称「已切换许可」「已 clean room」或「零法律风险」。
+- `README.md` 中对 tantivy 的历史表述按派单不碰（G2 前由产品/律师定稿）。

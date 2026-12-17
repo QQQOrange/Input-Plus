@@ -18,7 +18,11 @@
 
 用法
 ----
-    python tools/ledger_scan.py [--root src] [--out docs/PROVENANCE-LEDGER.auto.csv]
+    python tools/ledger_scan.py [--root src] [--out docs/PROVENANCE-LEDGER.auto.csv] [--dry]
+
+安全写盘（Wave L-2）：先写同目录 `<out>.tmp` 再 `os.replace` 原子替换，读方不会看到半截
+文件；`--out` 落在仓库内时打印「已覆写仓库内 tracked 文件: <相对路径>（请 git diff 复核）」，
+提醒别把自动产物的改动混进无关提交；`--dry` 只扫描打印统计，不写任何文件。
 
 退出码：0 = 正常产出（是否有未登记文件都不影响退出码；这是生成器不是门禁）。
 """
@@ -72,10 +76,37 @@ def scan(root: str) -> list[tuple[str, int, str, int]]:
     return rows
 
 
+def repo_display_path(path: str) -> tuple[bool, str]:
+    """返回 (是否位于仓库根内, 显示路径)。跨盘时 os.path.relpath 抛 ValueError，这里回退绝对路径。"""
+    full = os.path.abspath(path)
+    try:
+        rel = os.path.relpath(full, ROOT)
+    except ValueError:
+        return False, full.replace("\\", "/")
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return False, full.replace("\\", "/")
+    return True, rel.replace("\\", "/")
+
+
+def write_text_atomic(path: str, text: str, encoding: str = "utf-8") -> str:
+    """先写同目录临时文件再 os.replace 原子替换；返回日志用提示（仓内文件带覆写提醒）。"""
+    full = os.path.abspath(path)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    tmp = full + ".tmp"
+    with open(tmp, "w", encoding=encoding, newline="\n") as f:
+        f.write(text)
+    os.replace(tmp, full)
+    inside, shown = repo_display_path(full)
+    if inside:
+        return f"已覆写仓库内 tracked 文件: {shown}（请 git diff 复核）"
+    return shown
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="账本候选生成器（只读）")
     ap.add_argument("--root", default=os.path.join(ROOT, "src"))
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "PROVENANCE-LEDGER.auto.csv"))
+    ap.add_argument("--dry", action="store_true", help="只扫描打印统计，不写任何文件")
     args = ap.parse_args()
 
     rows = scan(args.root)
@@ -87,10 +118,12 @@ def main() -> int:
     ]
     for rel, loc, hits, first in sorted(rows):
         lines.append(f"{rel},{loc},{hits},{first}")
-    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    with open(args.out, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(lines) + "\n")
-    print(f"ledger candidates written: {args.out} (files={len(rows)})")
+    if args.dry:
+        _inside, shown = repo_display_path(args.out)
+        print(f"ledger candidates scan: files={len(rows)} -> {shown} (dry, 未写入)")
+        return 0
+    note = write_text_atomic(args.out, "\n".join(lines) + "\n", encoding="utf-8")
+    print(f"ledger candidates written: {len(rows)} files -> {note}")
     return 0
 
 

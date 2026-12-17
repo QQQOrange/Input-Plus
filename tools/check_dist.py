@@ -34,13 +34,16 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FROZEN_MAX = (1, 9, 50)
-REQUIRED_NOTICE_TERMS = ("tantivy", "AltSnap", "AltDrag", "CapsLock+", "AutoHotkey")
+REQUIRED_NOTICE_TERMS = ("tantivy", "AltSnap", "AltDrag", "CapsLock+", "AutoHotkey",
+                         "windows", "Apache-2.0", "Unicode-3.0")
 NAME_RE = re.compile(r"^(\d+(?:\.\d+)+)(\+lic)?$")
 
 # ---- LICENSE 文本守卫（D-11）----
 LICENSE_MIN_BYTES = 20000
-LICENSE_MIN_LICENSE_TEXTS = 6          # >= 1.9.51 起（见 docs/GATE.md D-14；Wave H 删 liquidDX11 后 7→6）
-LICENSE_MIN_TEXT_BYTES = 600           # 单份许可证全文下限（现两个 MIT 各 1,099 B）
+# Wave L-2：licenses/ 只列当前源码树实际依赖（Rust crates：windows 系 + proc-macro 系 + unicode-ident）
+# = 5 份原文（windows-rs MIT / Apache-2.0、rust-proc-macro MIT / Apache-2.0、unicode-ident Unicode-3.0）
+LICENSE_MIN_LICENSE_TEXTS = 5
+LICENSE_MIN_TEXT_BYTES = 600           # 单份许可证全文下限（现有 5 份实测 1,023–11,351 B）
 LICENSE_KEYWORDS = ("GNU GENERAL PUBLIC LICENSE", "Version 3")
 LICENSE_PLACEHOLDERS = ("PLACEHOLDER", "TODO", "TBD", "<insert", "待补")
 
@@ -219,7 +222,8 @@ def check_notices_coverage(folder: str, errors: list[str]) -> None:
 
 
 def check_common_texts(folder: str, errors: list[str], min_license_texts: int = LICENSE_MIN_LICENSE_TEXTS) -> None:
-    """公共合规文本。`min_license_texts` 由版本决定：>= 1.9.51 起为 7，更早的补发目录仍是 2。"""
+    """公共合规文本。`min_license_texts` 由版本决定：>= 1.9.51 起为 LICENSE_MIN_LICENSE_TEXTS（当前 5），
+    更早的补发目录仍是 2。"""
     for required in ("LICENSE", "THIRD-PARTY-NOTICES.txt", "sbom.cdx.json"):
         if not os.path.exists(os.path.join(folder, required)):
             errors.append(f"{folder}: 缺少 {required}")

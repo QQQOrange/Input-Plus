@@ -28,7 +28,11 @@
 
 用法
 ----
-    python tools/audit_capslock_surface.py [--out docs/PROVENANCE-AUDIT.csv]
+    python tools/audit_capslock_surface.py [--out docs/PROVENANCE-AUDIT.csv] [--dry]
+
+安全写盘（Wave L-2）：先写同目录 `<out>.tmp` 再 `os.replace` 原子替换；`--out` 在仓库内时
+打印「已覆写仓库内 tracked 文件: <相对路径>（请 git diff 复核）」；`--out` 在任何盘符都能用
+（显示路径绝不做跨盘 relpath，跨盘时回退绝对路径）；`--dry` 只扫描打印统计，不写文件。
 
 退出码：0 = 正常产出。
 """
@@ -37,6 +41,7 @@ from __future__ import annotations
 import argparse
 import csv
 import glob
+import io
 import os
 import re
 import sys
@@ -164,17 +169,22 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="旧版键盘脚本行为面审计矩阵生成器（只读）")
     ap.add_argument("--root", default=os.path.join(ROOT, "src", "InputPlus"))
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "PROVENANCE-AUDIT.csv"))
+    ap.add_argument("--dry", action="store_true", help="只扫描打印统计，不写任何文件")
     args = ap.parse_args()
 
     rows = audit(args.root)
     cols = ["path", "domain", "loc", "ahk_concept_or_naming", "same_name_in_upstream", "verdict", "disposition", "evidence"]
-    with open(args.out, "w", encoding="utf-8-sig", newline="") as f:
-        f.write("# 旧版键盘脚本（AutoHotkey）行为面审计矩阵；由 tools/audit_capslock_surface.py 生成，口径见脚本头注释\n")
-        w = csv.DictWriter(f, fieldnames=cols)
+    if args.dry:
+        print(f"audit: {len(rows)} files (dry, 未写入)")
+    else:
+        buf = io.StringIO(newline="")
+        buf.write("# 旧版键盘脚本（AutoHotkey）行为面审计矩阵；由 tools/audit_capslock_surface.py 生成，口径见脚本头注释\n")
+        w = csv.DictWriter(buf, fieldnames=cols)
         w.writeheader()
         w.writerows(rows)
+        note = ledger_scan.write_text_atomic(args.out, buf.getvalue(), encoding="utf-8-sig")
+        print(f"audit: {len(rows)} files -> {note}")
     from collections import Counter
-    print(f"audit: {len(rows)} files -> {os.path.relpath(args.out, ROOT)}")
     for k, v in sorted(Counter(r["disposition"] for r in rows).items()):
         print(f"  disposition {k}: {v}")
     for k, v in sorted(Counter(r["verdict"] for r in rows).items()):

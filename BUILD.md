@@ -7,13 +7,14 @@
 
 ```powershell
 cd src\ipidx
-cargo build --release        # 产物：target\release\ipidx.dll（约 5.5 MB）
+cargo build --release        # 产物：target\release\ipidx.dll
 ```
 
-- 依赖是 **vendored** 的：`third_party\tantivy`（v0.27.0），不需要联网拉仓库；
-- 首次构建约 30~60 秒（tantivy 本体），之后增量几秒；
-- 自测：`cargo test`（18 个单元测试 + 27 个夹具集成测试，覆盖中文子串 / 拼音 /
-  ext / size / date / path / 取反 / 目录 vs 文件 / 正则 / glob / 删除 / 统计）；
+- 依赖：**零第三方 crate**（`src/ipidx/Cargo.toml` 的 `[dependencies]` 为空，`src/ipidx/Cargo.lock` 只含 `ipidx 0.1.0` 自身）；
+  `third_party\tantivy` 已在 Wave K 删除，不再需要 vendored 源码树，离线即可构建；
+- 自测：`cargo test --offline --manifest-path src/ipidx/Cargo.toml`（2026-12-17 实测 65 passed / 0 failed：
+  37 个单元测试 + 28 个夹具集成测试，覆盖中文子串 / 拼音 /
+  ext / size / date / path / 取反 / 目录 vs 文件 / 正则 / glob / 排序 / 删除 / 统计）；
 - `ipidx.dll` 由主工程 csproj 以 `Content` 拷进输出目录与发布目录，
   单文件发布时靠 `IncludeNativeLibrariesForSelfExtract` 一起打包、运行时解压加载；
 - **Release 构建缺这个 dll 会直接失败**（`EnsureIpIdxNative` 目标），
@@ -40,7 +41,7 @@ v1.5.8.2 起支持 **Windows 10 1809+（build 17763）与 Windows 11，x64**（T
 （**这是一组 A/B 对比实验，说明"省掉了什么"，不是"现在多大"**；绝对值随功能增长，
 当前体积见下面「发布形态只有一个」那节）。
 代价是失去编译期的系统版本约束，最低版本改在 `App.EnsureSupportedOs()`（运行期检查）里。
-Win7/Win10 与 x86 的形态已经删除：Rust 侧的 tantivy 要求 1.91+ 工具链，
+Win7/Win10 与 x86 的形态已经删除：Rust 侧（`ipidx` / `iphook`）要求 1.91+ 工具链，
 两条线共用一份源码的代价已经大过收益。
 
 ```powershell
@@ -109,14 +110,18 @@ CI 机器没有真实桌面，个别用例会因环境限制跳过）。
 > 也试过把运行时整个打进去，体积从 5 MB 涨到 75 MB。
 > 现在是一个**框架依赖的单文件**（**1.7.128 实测 19,653,671 B ≈ 18.7 MiB**）：体积和"只有一个 exe"都保住了，
 > 代价是机器上要先装 .NET 10 桌面运行时（README 顶部有下载地址）。
-> 这里曾写「约 3.8 MB」，那个数早已过期（`tools\release.ps1` 的产物随 Qbar/tantivy 等先后长进来）。
+> 这里曾写「约 3.8 MB」，那个数早已过期（`tools\release.ps1` 的产物随 Qbar / 原生索引内核等先后长进来）。
 > **报体积前先实测，不要引用本文的数字** —— 数字会漂，命令不会。
 
 ## 自检
 
-程序内置 2000+ 项自检，覆盖按键模型、表达式求值、Qbar 检索与标签、
+程序内置 10000+ 项自检，覆盖按键模型、表达式求值、Qbar 检索与标签、
 设置读写、旧版 ini 迁移、窗口与进程、输入注入、键盘钩子、组合键状态机、
 加密与备份、横条与连续调节。
+
+> 2026-12-17 实测基线（Debug 构建、隔离 `INPUTPLUS_DATA` 临时目录）：
+> `--selftest` 退出码 0，`==== 通过 10578 项，失败 0 项，按设计跳过 1 项 ====`；
+> `dotnet build src\InputPlus\InputPlus.csproj -c Debug -v:minimal` 0 警告 0 错误。
 
 ```powershell
 dist\<版本>\InputPlus.exe --selftest

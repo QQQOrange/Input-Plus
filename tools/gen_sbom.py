@@ -2,15 +2,15 @@
 """生成 Input-Plus 发行物的 CycloneDX 1.5 SBOM（离线）。
 
 数据来源：
-  · csproj 里的 <Version> 与 <PackageReference>；
+  · csproj 里的 `<Version>` 与 `<PackageReference>`（Wave K 起主工程已无任何 NuGet 包引用，该路为空）；
   · src/ipidx、src/iphook 的 Cargo.lock（全部解析到的 crate）；
   · 本地 NuGet 包缓存里的 .nuspec 与 Cargo registry 源码目录里的 Cargo.toml（尽力读取 license）；
   · `docs/SBOM-EVIDENCE-WAVE-G.tsv`（Wave G 取证：本地读不到 license 的 Rust 传递项按
     name@version 回退查该表，`licenseSource=evidence`）；
-  · 主仓内置/参考的第三方组件表（AltSnap / AltDrag / tantivy / CapsLock+ / AutoHotkey）。
+  · 主仓历史/参考的第三方组件表（AltSnap / AltDrag / CapsLock+ / AutoHotkey，scope 标注为历史留痕）。
 
 用法：
-  python tools/gen_sbom.py [--out sbom.cdx.json] [--version 1.9.50]
+  python tools/gen_sbom.py [--out sbom.cdx.json] [--version 1.9.50] [--strict]
 """
 from __future__ import annotations
 
@@ -24,20 +24,6 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# NuGet 包 nuspec 里的许可字段有三种不合格形态（实测）：
-#   · 缺字段（TinyPinyin.Net 1.0.2）；
-#   · 给 GitHub URL 而不是 SPDX 表达式（MoonSharp 2.0.0 走 licenseUrl）；
-#   · 给 `LicenseRef-…`（Interop.UIAutomationClient 用 <license type="file">）。
-# 这三类都没法被 SBOM 消费方当 SPDX 用。下面这张表把它们对齐到**核对过的权威事实**：
-# 每个值都有 `licenses/<…>.txt` 的全文与 `THIRD-PARTY-NOTICES.md` 的署名行，
-# 且 Nuspec / 官方仓库许可是同一许可（不是我们在猜）。
-SPDX_OVERRIDE: dict[str, str] = {
-    "MoonSharp": "BSD-3-Clause",
-    "PdfPig": "Apache-2.0",
-    "Interop.UIAutomationClient": "MIT",
-    "System.Management": "MIT",
-    "TinyPinyin.Net": "MIT",
-}
 ALLOWLIST_PATH = os.path.join(ROOT, "tools", "sbom_allowlist.txt")
 
 # Wave G（SBOM-GAP-23）：23 个 Rust 传递项的 license 不在本地 registry，
@@ -186,11 +172,8 @@ def cargo_license(name: str, version: str) -> str | None:
 def build_sbom(version: str) -> dict:
     comps: list[dict] = []
 
-    # 随包/参考的第三方组件（人工维护，许可证以 NOTICES 为准）
-    comps.append(component(
-        "tantivy", "0.27.0", "library", "pkg:cargo/tantivy@0.27.0", "MIT",
-        {"scope": "required", "vendored": "third_party/tantivy", "patches": "2 (VENDOR.md)"},
-    ))
+    # 历史/参考的第三方组件（人工维护：v1.9.50 及以前随包或作为参考；不是当前依赖，
+    # 许可沿用 licenses/ 与 THIRD-PARTY-NOTICES.md 的历史留痕口径）
     comps.append(component(
         "AltSnap", "main", "application", "pkg:generic/AltSnap", "GPL-3.0-or-later",
         {"scope": "legacy-v1.9.50", "notice": "THIRD-PARTY-NOTICES.md"},
@@ -208,41 +191,31 @@ def build_sbom(version: str) -> dict:
         {"scope": "reference-note", "notice": "THIRD-PARTY-NOTICES.md"},
     ))
 
-    # NuGet 直接依赖
+    # NuGet 直接依赖（Wave K 起主工程无 PackageReference，本段为空；保留解析路径以便将来重开时自动入 SBOM）
     for name, ver in parse_package_refs():
-        raw = nuget_license(name, ver)
-        if name in SPDX_OVERRIDE:
-            lic, lic_src = SPDX_OVERRIDE[name], "override"
-        elif raw:
-            lic, lic_src = raw, "nuspec"
-        else:
-            lic, lic_src = None, "missing"
+        lic = nuget_license(name, ver)
+        lic_src = "nuspec" if lic else "missing"
         comps.append(component(
             name, ver, "library", f"pkg:nuget/{name}@{ver}", lic,
             {"scope": "required", "licenseSource": lic_src},
         ))
 
-    # Rust 依赖（来自 Cargo.lock）
+    # Rust 依赖（来自 Cargo.lock；本仓自有 crate 与本地路径依赖不入 SBOM）
     own = {"ipidx", "iphook"}
     evidence = load_cargo_license_evidence()
     for pair, source in parse_cargo_locks():
         name, ver = pair.split("@", 1)
-        if name in own:
+        if name in own or source == "path":
             continue
-        lic = "GPL-3.0-only" if name == "tantivy" else cargo_license(name, ver)
-        if name == "tantivy":
-            continue  # 已由上面的具名组件表示
+        lic = cargo_license(name, ver)
         lic_src = "cargo" if lic else "missing"
         if not lic:
             lic = evidence.get(f"{name}@{ver}")
             if lic:
                 lic_src = "evidence"
-        scope = "required" if source != "path" else "workspace"
-        if source == "path":
-            continue  # 本地路径依赖（tantivy 已是具名组件）
         comps.append(component(
             name, ver, "library", f"pkg:cargo/{name}@{ver}", lic,
-            {"scope": scope, "licenseSource": lic_src},
+            {"scope": "required", "licenseSource": lic_src},
         ))
 
     # 去重并按 purl 排序
