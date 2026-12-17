@@ -387,6 +387,10 @@ public sealed partial class HotkeyEngine
         _activeTriggerVk = vk;
         _activeTrigger = trigger;
         _activeLayer = trigger?.LayerId ?? 1;
+        /* Wave L-9：记下本次会话开始时 Raw 物理事件的序号基线。
+         * Raw 之后看到这颗键的抬起（抬起序号 > 基线）而钩子没送到抬起时，
+         * ReconcileTriggerWithPhysical 就靠它把残留会话复位。 */
+        _triggerSessionSeq = PhysicalKeys?.Sequence ?? -1;
 
         // 自检模式：立刻进层，不等真实时间流逝
         if (EnterLayerImmediatelyForTest && !SimulateShortPressForTest)
@@ -533,6 +537,7 @@ public sealed partial class HotkeyEngine
 
         _layerActive = false;
         _activeTriggerVk = -1;
+        _triggerSessionSeq = -1;
         _activeTrigger = null;
         _activeLayer = -1;
         /* 只清"重复判定"表。欠着的抬起继续留在 _swallowedUp 里，

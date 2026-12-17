@@ -381,6 +381,21 @@ public sealed partial class HotkeyEngine
              * 放过空格（预装是独立的一位）。不撤掉的话，用户在菜单里按空格会被吞掉
              * 而没人补发 —— 菜单里空格是很常用的确认/翻页键。 */
             DisarmSnippetSpace("弹出物独占键鼠");
+
+            /* ★ Wave L-9：闸门开着不等于"什么都不记"。
+             *
+             * 修饰键的按下/抬起必须照常记进状态表，并且把这颗键「欠着的抬起」销账。
+             * 否则菜单开着时松开的 Win/Shift（抬起走 0.1 这条早退）永远留在
+             * `_lwinDown = true` 上 —— 菜单关掉后层里的组合键全被拼成 `caps_lwin_xxx`；
+             * 而先前在层里被吞过按下的键，抬起也会一直挂在 _swallowedUp 账上，
+             * 让 SyncModifierFlagsWithPhysical 以为它还"被吞着"，连物理纠偏都跳过。
+             * 注意触发键本身不会进这个分支（PopupPassthroughApplies 对触发键恒 false）。 */
+            UpdateModifierState(vk, down);
+            if (!down)
+            {
+                _swallowedDown.TryRemove(vk, out _);
+                _swallowedUp.TryRemove(vk, out _);
+            }
             return false;
         }
 

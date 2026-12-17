@@ -93,6 +93,7 @@ public sealed partial class AppHost
         try { Core.App.InjectionBridge.Detach(); _hookHostRelay = false; } catch { }
         try { _hookHost?.Kill(); _hookHost = null; } catch { }
         try { _foreground?.Dispose(); _foreground = null; } catch { }
+        try { Engine.PhysicalKeys = null; } catch { }
         try { _deviceTracker?.Dispose(); _deviceTracker = null; } catch { }
         try { _wakeWindow?.Dispose(); _wakeWindow = null; } catch { }
         try { Sync?.DisposeClient(); } catch { }

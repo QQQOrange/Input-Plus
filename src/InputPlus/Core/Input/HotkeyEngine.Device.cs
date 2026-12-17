@@ -112,6 +112,19 @@ public sealed partial class HotkeyEngine
         /* 鼠标按下 = 焦点/插入符很可能已经换了地方，片段缓冲不再可信。
          * 只标记、不清空：用户可能只是点了下别处又点回来继续打字。 */
         if (down) _snippetBuffer.MarkUntrusted();
+
+        /* ★ Wave L-9：点鼠标的时候顺手用 Raw 物理状态核对一次触发键。
+         *
+         * 幽灵层里用户最先发现的就是"鼠标按键失灵"（层把未绑定的左右键吞了），
+         * 而鼠标点击本身不走键盘 Raw 通道 —— 不在这里核对的话，用户只点鼠标
+         * 不碰键盘时状态永远自愈不了（连层卡住的 30 秒看门狗都会被鼠标事件
+         * 刷新 _lastKeyActivity 而一直不触发）。真按着触发键时这一眼是 O(1)，
+         * 不会误伤。 */
+        if (_triggerHeld || _layerActive)
+        {
+            try { ReconcileTriggerWithPhysical("鼠标按键时核对触发键"); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "鼠标按键：核对触发键"); }
+        }
         /* 鼠标侧暂时还是布尔：注入的当普通级别 0，非注入的当 -1。
          * 自检探针（LevelSelfTest）只走键盘 F24，不会到这条路上来；
          * 将来鼠标也要分级时，把这个方法的第三个参数一起升成 int 再传下去。 */

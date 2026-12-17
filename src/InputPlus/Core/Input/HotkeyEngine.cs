@@ -437,6 +437,7 @@ public sealed partial class HotkeyEngine : IDisposable, IMacroEngineProbe
         _triggerHeld = false;
         _layerActive = false;
         _activeTriggerVk = -1;
+        _triggerSessionSeq = -1;
         _activeTrigger = null;
         _activeLayer = -1;
         _swallowedDown.Clear();
@@ -454,6 +455,125 @@ public sealed partial class HotkeyEngine : IDisposable, IMacroEngineProbe
         ClearContinuousRepeat();
         ReleaseRemappedKeys();      // 复位时把改键的目标键松开，避免粘键
         lock (_remapGate) _gestureLastTick.Clear();   // 双击判定作废，避免跨会话误触发
+    }
+
+    /// <summary>
+    /// 用 Raw Input 的物理按键状态核对触发键会话（Wave L-9，2026-12-17）。
+    ///
+    /// 现场：按住 Caps 在层里按「附加菜单」→ 菜单（本程序窗口）成为前台 →
+    /// 提权时低级钩子收不到投递给本进程窗口的输入 → 菜单开着时松开的 Caps
+    /// 抬起事件只有 Raw Input 看到；而 FeedFromRaw 当时把它当"钩子已处理过的重复键"
+    /// 丢掉了。菜单关掉（闸门恢复层）后 _triggerHeld/_layerActive 仍为 true，
+    /// 层把未绑定的鼠标左右键全吞掉 —— 用户看到的是"鼠标按键突然失效"，
+    /// 疯狂按 Esc 触发层里的安全阀才恢复。
+    ///
+    /// 判据（只认 Raw 的真实物理证据，不猜）：
+    ///   ① Raw 看到过这颗触发键的物理抬起，且抬起序号晚于本次会话开始时的基线；
+    ///   ② 或者会话开始已超过 300ms、Raw 事件序号在动，而这颗键现在物理上没按着
+    ///      （覆盖「Raw 的按下/抬起都比钩子先处理、基线已经越过那颗抬起」的极端顺序）。
+    /// 只满足"现在没按着"不算数 —— 按下刚发生、Raw 还没到的那几毫秒也长这样，
+    /// 拿它当判据会把每次正常长按都误杀（v4.5.4 的 GetAsyncKeyState 自愈就是这么坏的）。
+    ///
+    /// 返回 true = 确实发现并复位了残留会话。
+    /// </summary>
+    internal bool ReconcileTriggerWithPhysical(string reason)
+    {
+        if (!_triggerHeld && !_layerActive) return false;
+
+        var keys = PhysicalKeys;
+        if (keys == null) return false;
+
+        int vk = _activeTriggerVk;
+        if (vk < 0) return false;
+
+        /* 修饰键触发键（右 Alt 等）的通用码 / 左右码要当同一族看：
+         * Raw 报的 VK 与配置里的可能一个走通用码、一个走左右码（同 SameKey 口径）。 */
+        long upSeq = 0;
+        foreach (int code in FamilyCodes(vk))
+        {
+            long s = keys.LastUpSequence(code);
+            if (s > upSeq) upSeq = s;
+        }
+        bool downNow = RawDownFamily(keys, vk);
+        bool releasedBySeq = _triggerSessionSeq >= 0 && upSeq > _triggerSessionSeq;
+        bool probeMoved = _triggerSessionSeq >= 0 && keys.Sequence > _triggerSessionSeq;
+        bool goneForAWhile = probeMoved
+            && (DateTime.Now - _triggerDownTime).TotalMilliseconds > 300
+            && !downNow;
+        if (!releasedBySeq && !goneForAWhile) return false;
+
+        CoreLog.Info($"触发键抬起没进引擎（{reason}）：按 Raw Input 的物理状态补账复位" +
+                     $"（upSeq={upSeq} 会话基线={_triggerSessionSeq} 现在按着={downNow}）");
+        ResetTriggerState(reason);
+        return true;
+    }
+
+    /// <summary>
+    /// 用 Raw Input 的物理按键状态核对残留的修饰键标记（Wave L-9）。
+    ///
+    /// 只在「输入可能被自家窗口挡住」的边界调用（弹出物关闭、前台离开自家窗口），
+    /// 不在每个按键上调用 —— 普通打字时钩子与 Raw 的到达顺序有几毫秒差，
+    /// 每键都拿 Raw 状态覆盖会把刚按下的 Shift 误清掉。
+    /// </summary>
+    internal bool ReconcileModifiersWithPhysical(string reason)
+    {
+        bool any = false;
+        any |= ClearModifierIfPhysicallyUp(ref _ctrlDown, VK.LControl, "Ctrl", reason);
+        any |= ClearModifierIfPhysicallyUp(ref _shiftDown, VK.LShift, "Shift", reason);
+        any |= ClearModifierIfPhysicallyUp(ref _laltDown, VK.LMenu, "Alt", reason);
+        any |= ClearModifierIfPhysicallyUp(ref _lwinDown, VK.LWin, "Win", reason);
+        any |= ClearModifierIfPhysicallyUp(ref _rwinDown, VK.RWin, "Win", reason);
+        return any;
+    }
+
+    private static bool RawDownFamily(IPhysicalKeyState keys, int vk)
+    {
+        foreach (int code in FamilyCodes(vk))
+            if (keys.IsDown(code)) return true;
+        return false;
+    }
+
+    private bool ClearModifierIfPhysicallyUp(ref bool flag, int familyVk, string name, string reason)
+    {
+        if (!flag) return false;
+        var keys = PhysicalKeys;
+        if (keys == null) return false;
+        if (RawDownFamily(keys, familyVk)) return false;
+
+        flag = false;
+        /* 顺手把这颗修饰键「欠着的抬起」销账：否则层内组 combo 时
+         * SyncModifierFlagsWithPhysical 会因为它还在 _swallowedUp 里而跳过纠偏。 */
+        foreach (int code in FamilyCodes(familyVk))
+        {
+            _swallowedDown.TryRemove(code, out _);
+            _swallowedUp.TryRemove(code, out _);
+        }
+        CoreLog.Info($"修饰键抬起没进引擎（{reason}）：按 Raw Input 清除残留的 {name} 修饰状态");
+        return true;
+    }
+
+    /// <summary>两条输入通道的「自家窗口」合并判据（纯函数，自检直接喂）。</summary>
+    internal static bool EffectiveOwnWindowInput(bool cachedOwn, bool elevated, bool foregroundSelfNow)
+        => cachedOwn || (elevated && foregroundSelfNow);
+
+    /// <summary>
+    /// 此刻前台窗口是否属于本进程 —— 直接问系统，不依赖前台监听回调的异步更新。
+    ///
+    /// 为什么不能只信 <see cref="OwnWindowInputMode"/>：它读的 ForegroundProcess 由
+    /// WinEvent 回调更新，而回调投递到界面线程、与 Raw Input 的 WM_INPUT 同队排队；
+    /// 菜单刚 Show 出来那一下，按键的 Raw 事件完全可能先于前台事件被处理 ——
+    /// 那一瞬间 cached 还是旧程序的进程名，导致"自家窗口"通道没生效、触发键抬起被丢。
+    /// </summary>
+    private static bool ForegroundIsSelfNow()
+    {
+        try
+        {
+            IntPtr h = GetForegroundWindow();
+            if (h == IntPtr.Zero) return false;
+            GetWindowThreadProcessId(h, out uint pid);
+            return pid != 0 && pid == (uint)Environment.ProcessId;
+        }
+        catch { return false; }
     }
 
     /// <summary>
@@ -718,6 +838,17 @@ public sealed partial class HotkeyEngine : IDisposable, IMacroEngineProbe
         try
         {
             CoreLog.Info($"[输入] 弹出物独占键鼠：{(open ? "开（层暂停，键鼠放行）" : "关（层恢复）")}");
+            if (!open)
+            {
+                /* ★ Wave L-9：菜单开着的时候前台是我们自己的窗口，触发键的抬起
+                 * 低级钩子收不到（只有 Raw 看得见）；菜单关掉的这一刻先用 Raw 对账，
+                 * 该结束的会话当场结束 —— 否则层带着残留的"按着"恢复，鼠标左右键全被吞。
+                 * 顺手清掉菜单期间松开的修饰键（同样走了闸门放行、没进层里的抬起处理）。 */
+                try { ReconcileTriggerWithPhysical("弹出物关闭后对账"); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "弹出物关闭：核对触发键"); }
+                try { ReconcileModifiersWithPhysical("弹出物关闭后对账"); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "弹出物关闭：核对修饰键"); }
+            }
             ScheduleSwallowTablePush();
             /* 闸门打开的一瞬间，把"欠着的抬起"清掉是不对的 —— 那些键的按下真的被吞过。
              * 但连续量动作（按住音量+）要停：那是由计时器驱动的，用户已经不在按它了。 */
@@ -956,6 +1087,25 @@ public sealed partial class HotkeyEngine : IDisposable, IMacroEngineProbe
     /// true（"当作按着"），这样自检里的 SimulateKey 不会被物理状态校验误伤。
     /// </summary>
     internal Func<int, bool>? PhysicalDownProbe { get; set; }
+
+    /// <summary>
+    /// Raw Input 维护的物理按键状态（Wave L-9）。
+    ///
+    /// 与 <see cref="PhysicalDownProbe"/> 的区别：那个默认读 GetAsyncKeyState ——
+    /// 触发键/层内修饰键的按下被我们自己的钩子吞掉了，系统层面那颗键"从未按下"，
+    /// 异步状态读出来永远是 false（v4.5.4 因此不敢拿它自愈）。
+    /// Raw Input 是设备级事件，不受吞键影响：它既看得见按着，也看得见抬起，
+    /// 还带序号能把「抬起发生在本次触发键会话开始之后」钉死。
+    /// 为空（Raw 注册失败 / 自检未注入）时所有对账逻辑一律跳过，行为与旧版一致。
+    /// </summary>
+    internal IPhysicalKeyState? PhysicalKeys { get; set; }
+
+    /// <summary>
+    /// 本次触发键会话开始时 Raw 物理事件的序号（-1 = 没有会话/没有 Raw 探针）。
+    /// 用 <see cref="IPhysicalKeyState.LastUpSequence"/> 与它比较就能知道
+    /// 这颗触发键在本次会话开始之后是否真的被松开过。
+    /// </summary>
+    private long _triggerSessionSeq = -1;
 
     private bool PhysicalChecksActive => PhysicalDownProbe != null || _hook.IsRunning;
 
@@ -1308,9 +1458,20 @@ public sealed partial class HotkeyEngine : IDisposable, IMacroEngineProbe
     internal bool FeedFromRaw(int vk, bool down, long hookCount, long nowMs,
                               bool physical = true, long packetId = 0)
     {
+        /* ★ Wave L-9：前台是不是自家窗口 —— 缓存值（前台监听）或此刻直接问系统。
+         *
+         * 只看缓存不够：前台监听的 WinEvent 回调投递到界面线程，与 Raw Input 的
+         * WM_INPUT 同队排队；菜单刚 Show 出来那一下，按键的 Raw 事件完全可能先到，
+         * 那一瞬 ForegroundProcess 还是上一个程序 → 自家窗口通道没生效。
+         * 提权时投递给本进程窗口的输入进不了低级钩子（UIPI），这一格判定错了
+         * 就等于把按键丢进黑洞（2026-12-17：菜单开着时松开的触发键抬起被丢，
+         * 菜单关掉后层残留、鼠标左右键全被吞）。 */
+        bool ownWindow = EffectiveOwnWindowInput(OwnWindowInputMode,
+            ElevationHelper.IsElevated, ForegroundIsSelfNow());
+
         /* 自家窗口那一路只吃物理键（见 FeedFromRaw(vk,down,physical) 的说明）。
          * 别的路径保持原样：远程桌面里"每个键都是注入的"，那一路不能按物理键过滤。 */
-        if (OwnWindowInputMode && !physical) return false;
+        if (ownWindow && !physical) return false;
 
         /* ---- 宿主模式：本进程**一个键都不许喂** ----
          *
@@ -1329,6 +1490,33 @@ public sealed partial class HotkeyEngine : IDisposable, IMacroEngineProbe
          *
          * 所以宿主模式下必须先退出，重装钩子的事交给 REHOOK 命令。 */
         if (HookDelegatedToHost) return false;
+
+        /* ★ Wave L-9：这颗 Raw 事件是不是「当前按住触发键的物理抬起」。
+         *
+         * 是的话它必须走正常按键通道交给 OnTriggerUp：短按补发原键 / 双击判定 /
+         * 修饰键清账 / TriggerHeldChanged 通知都挂在那条路上，不能在对账里被
+         * ResetTriggerState 抢先复位（那样 OnTriggerUp 的 `!_triggerHeld` 早退，
+         * 自家窗口前台期间的短按会丢掉 CapsLock 补发）。
+         *
+         * 所以这颗抬起：
+         *   · 不做下面那种"先对账复位"；
+         *   · 不受 hookJustMoved / 静默期门槛丢弃（哪怕钩子刚因为另一颗键动过计数，
+         *     比如唤起附加菜单的 Win 按下 —— 15:40:03 现场就是这里把它丢了）。 */
+        bool activeTriggerUp = physical && !down && _triggerHeld && SameKey(vk, _activeTriggerVk);
+
+        /* ★ Wave L-9：其余物理键进来时，先用 Raw 的物理状态对账触发键。
+         *
+         * Raw 是设备级事件：不管钩子收没收到、这颗键是不是被钩子吞了、前台是不是自家窗口，
+         * 它都看得见触发键的物理抬起。所以只要 Raw 看到过抬起（序号晚于本次会话开始时的基线），
+         * 引擎就不能再停在"按住"上 —— 哪怕这颗键本身等下会被下面某个门槛丢掉。
+         * 这一步放在最前面，现场那条 15:40:03 的丢抬起链路（钩子刚处理过 Win 按下 →
+         * hookJustMoved 把随后的 Caps 抬起当重复丢掉）就从根上不成立了。
+         * 触发键自己的抬起除外（见上）：交给 OnTriggerUp 走完整收尾。 */
+        if (physical && !activeTriggerUp)
+        {
+            try { ReconcileTriggerWithPhysical("Raw Input 对账"); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "Raw Input：核对触发键"); }
+        }
 
         /* 先数「钩子漏掉了几个键」：偶尔漏一个键是正常的（钩子被摘的那一刻、
          * 注入事件被上游钩子吃掉一次），连续漏掉 3 个才说明它真的不在链上了。
@@ -1354,17 +1542,34 @@ public sealed partial class HotkeyEngine : IDisposable, IMacroEngineProbe
          * 静默锚点也停在旧时间，钩子恢复后可能两边同时喂键。 */
         if (hookJustMoved)
         {
+            /* ★ Wave L-9：前台是自家窗口时，钩子计数动过只能说明它处理了**之前**那颗键
+             * （比如唤起菜单的 Caps+Win 里的 Win 按下），绝不代表眼前这颗 Raw 键也进过引擎。
+             * 旧写法在这里一律当成"钩子已经处理过的重复键"丢掉并返回 —— 菜单开着时
+             * 松开的触发键抬起恰好落在这条分支上，于是 _triggerHeld/_layerActive 永久残留，
+             * 菜单关掉后层把未绑定的鼠标左右键全吞掉（用户只能疯狂按 Esc 退出层）。
+             * 自家窗口通道不交还、不丢弃：对齐采样后继续往下把这颗键喂给引擎。 */
+            if (!ownWindow && !activeTriggerUp)
+            {
+                _hookSeenAtMs = nowMs;
+                _lastHookSample = hookCount;
+                _missedStreak = 0;
+                _missedSinceMs = 0;
+                if (RawFallbackActive)
+                {
+                    CoreLog.Info("键盘钩子恢复，热键交还给它");
+                    RawFallbackActive = false;
+                    KeyboardHook.TraceNote($"raw-fallback OFF: 钩子恢复，hookCount={hookCount}");
+                }
+                return false;
+            }
+            if (activeTriggerUp && !ownWindow)
+            {
+                CoreLog.Info("触发键抬起没进钩子：Raw Input 补喂给 OnTriggerUp（不丢弃）");
+            }
             _hookSeenAtMs = nowMs;
             _lastHookSample = hookCount;
             _missedStreak = 0;
             _missedSinceMs = 0;
-            if (RawFallbackActive)
-            {
-                CoreLog.Info("键盘钩子恢复，热键交还给它");
-                RawFallbackActive = false;
-                KeyboardHook.TraceNote($"raw-fallback OFF: 钩子恢复，hookCount={hookCount}");
-            }
-            return false;
         }
 
         /* ★ 自家窗口在前台：钩子可能一个键都收不到（Qbar 现场，2026-12-03）。
@@ -1376,10 +1581,11 @@ public sealed partial class HotkeyEngine : IDisposable, IMacroEngineProbe
          *
          * 不会重复喂：钩子真在工作时，下一颗键会让 `hookCount` 动 → 上面那段
          * `hookJustMoved` 立刻把兜底关掉并丢弃这颗 raw 键，两边只留一条。 */
-        if (OwnWindowInputMode && !RawFallbackActive)
+        if (ownWindow && !RawFallbackActive)
         {
             RawFallbackActive = true;
-            CoreLog.Warn($"[钩子] 自家窗口在前台（{ForegroundProcess}）而钩子没有计数：改由 Raw Input 驱动");
+            CoreLog.Warn($"[钩子] 自家窗口在前台（{(OwnWindowInputMode ? ForegroundProcess : SelfProcessName)}）" +
+                         "而钩子没有计数：改由 Raw Input 驱动");
         }
 
         /* 「漏了多久」而不是「漏了几个」（2026-12-02 修）：泵线程 2ms 一拍，
@@ -1389,7 +1595,7 @@ public sealed partial class HotkeyEngine : IDisposable, IMacroEngineProbe
         long missedFor = _missedSinceMs == 0 ? 0 : nowMs - _missedSinceMs;
         /* 自家窗口那一格不看静默期：钩子在那里的表现不是"慢半拍"而是"彻底没有"，
          * 等那 1 秒毫无意义（用户已经开始打字了）。 */
-        if ((!usable || missedFor < MissedGraceMs) && !OwnWindowInputMode)
+        if ((!usable || missedFor < MissedGraceMs) && !ownWindow && !activeTriggerUp)
         {
             _lastHookSample = hookCount;
             return false;
@@ -1639,6 +1845,10 @@ public sealed partial class HotkeyEngine : IDisposable, IMacroEngineProbe
     /// </param>
     public bool SimulateKey(int vk, bool down, uint nativeFlags = 0)
         => OnKeyEvent(vk, down, injectLevel: -1, nativeFlags);
+
+    /// <summary>仅供自检：走真实的鼠标按键入口（含 Wave L-9 的触发键对账）。</summary>
+    internal bool SimulateMouseButtonForTest(int vk, bool down)
+        => OnMouseButton(vk, down, injected: false);
 
     /// <summary>
     /// 仅供自检 / 探针：把注入的按键也当作真实按键处理。

@@ -252,6 +252,9 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
         _deviceTracker = new KeyboardDeviceTracker();
         if (_deviceTracker.Start())
         {
+            /* Wave L-9：把 Raw 物理按键状态交给引擎（触发键会话对账 / 弹出物关闭对账）。
+             * Raw 是设备级事件，不受低级钩子吞键、UIPI 盲区、钩子被摘影响。 */
+            Engine.PhysicalKeys = new TrackerPhysicalKeyState(_deviceTracker);
             Engine.DeviceResolver = (vk, down) => _deviceTracker?.ResolveDevice(vk, down);
                 /* 按住拖拽也按设备区分（v1.6.0）：最多等 60ms 就把这一问放过去，
                  * 免得在键盘钩子里卡太久 —— 判不出来时内核按"所有键盘"处理。 */
@@ -401,7 +404,10 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
             }
         }
         else
+        {
+            Engine.PhysicalKeys = null;
             _deviceTracker.Dispose();
+        }
 
         /* 锁屏 / 睡眠唤醒 / 会话切换期间低级键盘钩子不在链上：触发键的抬起没人收，
          * 回来不能还停在"按住"（否则松开触发键后左右键照样拖窗口 / 改大小）。
@@ -1027,7 +1033,20 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
     {
         /* 片段要按应用限定，必须每换一次前台就更新 ——
          * 所以放在下面的"层没变就返回"之前。 */
+        string prev = Engine.ForegroundProcess;
         Engine.ForegroundProcess = process;
+
+        /* ★ Wave L-9：前台从自家窗口（附加菜单 / Qbar / 设置页）切回别的程序时，
+         * 用 Raw 物理状态对账一次。自家窗口在前台的那段时间提权时的低级钩子收不到
+         * 投递给本进程窗口的输入，松开的触发键 / 修饰键只有 Raw 看得见 ——
+         * 不核对的话层会带着"还按着"恢复，鼠标左右键全被吞（直到 Esc 或看门狗）。 */
+        if (HotkeyEngine.IsOwnProcess(prev) && !HotkeyEngine.IsOwnProcess(process))
+        {
+            try { Engine.ReconcileTriggerWithPhysical("前台离开自家窗口"); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "前台切换：核对触发键"); }
+            try { Engine.ReconcileModifiersWithPhysical("前台离开自家窗口"); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "前台切换：核对修饰键"); }
+        }
 
         /* ★ 2026-12-03：前台换成**我们自己的窗口**（Qbar / 设置页 / 吐司 / 附加菜单）时，
          * 只更新 ForegroundProcess，**不动叠加层**。

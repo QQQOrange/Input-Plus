@@ -519,6 +519,9 @@ public static partial class SelfTest
         T(nameof(TestGestureCornerBorrow), TestGestureCornerBorrow);
         T(nameof(TestGestureScopeOrder), TestGestureScopeOrder);
         T(nameof(TestW3Contracts), TestW3Contracts);
+        /* Wave L-9（2026-12-17）：自家窗口前台时触发键抬起被 Raw 丢弃 → 幽灵层吞鼠标左右键。
+         * 单跑：--only=W9RawReconcile */
+        T(nameof(TestW9RawReconcile), TestW9RawReconcile);
         T(nameof(TestTrailNightColor), TestTrailNightColor);
         /* v1.9.13：名称框跟着轨迹一起压暗（"以相同的程度" = 同一个 DefaultFactor）。 */
         T(nameof(TestGestureLabelNight), TestGestureLabelNight);

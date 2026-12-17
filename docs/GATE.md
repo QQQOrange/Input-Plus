@@ -572,3 +572,38 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 
 - 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17//InputPlus.exe` 换为 Wave L-8 构建（旧 Wave L-7 exe 改名 `.old-L7-旧版运行中-可删`）；**若旧实例仍在运行，须先托盘完全退出再启动新包**，否则仍是旧行为。
 - 遗留 / 说明：① Raw 第二路依赖 `KeyboardDeviceTracker.Start()` 成功（注册失败时仅剩钩子那一路，钩子在自家窗口前台期间的盲区仍在；启动日志 `Raw Input 已注册` 可查）；② 设备名单不是「所有键盘」时，钩子那一路的 `DeviceResolver` 仍在钩子回调里最多等 60ms（现场 `钩子回调耗时 50–65ms` 即此），Raw 那一路不阻塞；③ 鼠标触发键不走 Raw 第二路，其抬起由鼠标钩子清位（鼠标钩子在自家窗口前台下正常）；④ 触发键被 `ConsumeTrigger` 吞掉时 `IsPhysicallyDown` 一律报「没按下」（`GestureService.Sample.cs` 同结论），不能拿它做按住态复核，故仍以 Raw Input 为第二路；⑤ 孵化仓 `D:/Local AI/git/InputPlus-Next/tests/InputPlus.Tests/DragTests.cs` 未同步（不阻断主仓）。
+
+### 8.14 层内附加菜单关闭后鼠标按键失效 / 幽灵层修复（Wave L-9，2026-12-17 实跑）
+
+范围：用户反馈「有时候会出 bug，用着用着突然鼠标按键就失效了，疯狂按 Esc 才恢复过来」→ 导出隔离目录加密日志定位根因 + 修复触发键状态机的 Raw 物理状态对账 + 回归自检 + 桌面验证包更新。
+
+- **日志证据**（`--export-log` 解密 `INPUTPLUS_DATA/logs/app.log`，2026-12-17）：
+  - `15:39:52.095–15:39:59.691` 层 1 连续 `caps_s/caps_f/caps_e → moveLeft/moveRight/moveUp`（Caps 长按在层内，含自动重复）。
+  - `15:40:03.051 动作：attachMenu` → `15:40:03.063 [输入] 弹出物独占键鼠：开（层暂停，键鼠放行）` → `15:40:03.082 [中键菜单] 开菜单耗时：…建窗+上屏+抢前台=24ms 总计=29ms` → `15:40:03.082 [中键菜单] 已弹出：IsActive=True IsVisible=True（6 条，fromKeyboard=True）` → `15:40:03.105–03.134 [收藏] 句柄快照…`（菜单是自家窗口并抢到前台）。
+  - 菜单开着期间**无任何** `[钩子] 前台是自家窗口（…）… 改由 Raw Input 驱动` 行（当日同类告警只在主窗口/Qbar 长驻前台时出现）；`14:54:08.725` 曾实测 `前台是自家窗口期间 Raw 收到 70 个按键、钩子 0 个`（提权 UIPI 不把投递给本进程窗口的输入送进低级钩子）。
+  - `15:40:04.513 [附加菜单] 激活行：打开文件所在位置 · kind=Action … action=revealForegroundFile` 同毫秒 `15:40:04.513 [输入] 弹出物独占键鼠：关（层恢复）` → `15:40:04.519 点击：action=revealForegroundFile arg=（排队执行）` → `15:40:04.521 动作：revealForegroundFile` → `15:40:05.086 [打开位置] 已发出：/select,…`；菜单关闭后重试点菜单动作时，鼠标左键点击本身已被残留层吞掉（菜单关闭时恢复的是幽灵层）。
+  - `15:40:17.533 层里按了 Esc：退出层` + `15:40:17.533 引擎状态复位（按 Esc 退出层）：丢弃未完成的触发键会话`（与用户「疯狂按 Esc 才恢复」吻合；距闸门关闭约 13 秒、早于 30 秒看门狗）。
+  - 其他：`12:29:11.493 句柄仍在链上但系统已停止投递…（osStripped=0 rearms=2 installed=True pumpStalledMs=62）`、`12:29:11.494 键盘钩子漏掉了 12 个物理按键…重装一次`、`15:38:55.711 鼠标钩子回调耗时 1004ms(msg=0x200)` 等为当日其它钩子抖动/重装观察项，与本次幽灵层链路无关。
+- **根因**：用户按住 Caps（进层 1）在层内按 `caps_lwin` 调出附加菜单 → 菜单（本程序 `inputplus.exe` 窗口）成为前台 → 提权时低级键盘钩子收不到投递给本进程窗口的输入（Raw 收到、钩子 0）→ 菜单开着时用户松开 Caps，其**抬起**只有 Raw Input 看到；`HotkeyEngine.FeedFromRaw` 当时：① `hookJustMoved` 分支（钩子计数刚因 `caps_lwin` 的 Win 按下动过）把它当「钩子已处理过的重复键」直接 `return false` 丢弃；② 即便过了该分支，`(!usable || missedFor < MissedGraceMs) && !OwnWindowInputMode` 也会丢弃（前台监听 `ForegroundWatcher` 回调与 `WM_INPUT` 同队排队，菜单刚 Show 时缓存 `ForegroundProcess` 可能尚未变成自己）；③ 闸门打开的 0.1 分支直接 `return false` 不记修饰键状态，闸门关闭 `OnPopupGateChanged(false)` 只重推吞键表、不做任何触发键会话对账；`AppHost.OnForegroundChanged` 前台切回也无比判。→ `_triggerHeld=true`、`_layerActive=true`（幽灵层），菜单关掉后层内未绑定的鼠标左/右/中键全部被吞（`SwallowFor("层模式内（触发键按住中）")`）→ 用户感知「鼠标按键突然失效」；鼠标事件还刷新 `_lastKeyActivity` 使 30 秒看门狗迟迟不触发；唯一出口是 `OnKeyDownInLayer` 的 Esc 安全阀（`层里按了 Esc：退出层`）。
+- **修复**：
+  - `KeyboardDeviceTracker`：新增 Raw 物理按键状态（`_physicalDown` 集合防自动重复计数失衡、`Dictionary<int,long> _physicalLastUp`、单调 `_physicalSequence`），`ReadRawInput` 在 `KeyObserved` 之前 `TrackPhysical`（只记 `physical=true` 真实设备事件，注入/探针不计）；新增内部 `IPhysicalKeyState`（`Sequence` / `IsDown` / `LastUpSequence`）与适配器 `TrackerPhysicalKeyState`、自检缝 `TrackPhysicalForTest`。
+  - `HotkeyEngine`：① 新增 `PhysicalKeys`（`AppHost` 在 `_deviceTracker.Start()` 成功后注入，失败/退出置 null；为空时全部对账跳过、行为同旧版）；② `OnTriggerDown` 记 `_triggerSessionSeq = PhysicalKeys?.Sequence ?? -1` 会话基线，`OnTriggerUp`/`ResetTriggerState` 清 -1；③ `ReconcileTriggerWithPhysical(reason)` 按 Raw 物理证据复位残留会话：`LastUpSequence`（同族取最大）晚于基线，或会话超 300ms 且序号前进而此刻物理未按着（真按着时不误伤；触发键为修饰键时按 `FamilyCodes` 同族匹配）；④ `ReconcileModifiersWithPhysical(reason)` 按 Raw 物理状态清残留 Ctrl/Shift/Alt/Win 标记并从 `_swallowedDown/_swallowedUp` 销账；⑤ `EffectiveOwnWindowInput(cachedOwn, elevated, foregroundSelfNow)` 合并判据 + `ForegroundIsSelfNow()`（直接 `GetForegroundWindow` 查 PID，绕开前台监听异步延迟）；⑥ `FeedFromRaw`：触发键自己的物理抬起 `activeTriggerUp` 直通 `OnTriggerUp`（不做先对对账复位、不被 `hookJustMoved`/静默期门槛丢弃，短按补发与双击判定照常），其余物理键进门先对账；`ownWindow` 采用合并判据，`ownWindow` 下 `hookJustMoved` 对齐采样后继续喂键而非 `return false`；`(!RawFallbackActive)` 告警带进程名兜底；⑦ `OnPopupGateChanged(false)` 先对账触发键与修饰键再重推吞键表；`OnKeyEvent` 0.1 闸门放行分支补 `UpdateModifierState(vk, down)` 并对抬起键销 `_swallowedDown/_swallowedUp`；`OnMouseButton` 在 `_triggerHeld || _layerActive` 时对账（用户只点鼠标也能自愈）；`SimulateMouseButtonForTest` 自检缝。
+  - `AppHost.OnForegroundChanged`：先存 `prev = Engine.ForegroundProcess` 再赋值；`IsOwnProcess(prev) && !IsOwnProcess(process)`（前台离开自家窗口）时对账触发键与修饰键；`AppHost.Shell.Dispose` 置空 `Engine.PhysicalKeys`。
+- **新增回归**：`SelfTest.W9.cs` 新增 `TestW9RawReconcile` 29 条（`W9 ` 前缀）——『EffectiveOwnWindowInput』5 条 + 自己进程名判定 1；物理状态追踪器（序号/按下/重复按下一次抬起/注入不计）5 条；幽灵层现场复现（层内吞左键 → 闸门 + hookCount 前进 + Raw 抬起 → 退出层且左键不再被吞）4 条；关闸门对账 3 条；点鼠标自愈 1 条；正常长按 330ms 不误伤 2 条；无 Raw 探针对账跳过 1 条；前台离开自家窗口判据 3 条；自家窗口前台短按经 Raw 按下/抬起仍补发一次原键 2 条；闸门开着时松开的 Win 不再残留（命中 `caps_b`）1 条；关闸门按 Raw 清残留 Ctrl（命中 `caps_q` 而非 `caps_ctrl_q`）1 条。
+- **golden**：`docs/golden/holddrag-config.golden.txt`、`docs/golden/drag-sim.golden.txt` 逐字节不变。
+
+| 命令 | 结果 |
+| --- | --- |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Debug -f net10.0-windows -r win-x64` | 0 警告 0 错误 |
+| `--selftest --only=W9RawReconcile`（Debug，隔离 `INPUTPLUS_DATA`） | 通过 34 项，失败 0 项（含环境 3 + 剪贴板门禁 2；W9 断言 29 条） |
+| `--selftest --only=W4`（Debug，隔离 `INPUTPLUS_DATA`） | 通过 212 项，失败 0 项（Wave L-7/L-8 断言不回归） |
+| `--selftest`（Debug，隔离 `INPUTPLUS_DATA`） | 退出码 0：`==== 通过 10658 项，失败 0 项，按设计跳过 1 项 ====`（较 Wave L-8 基线 10627–10630 多 29 条 = 新增 `TestW9RawReconcile` 断言，±2 为前台焦点环境依赖；`grep -c "[FAIL]"` = 0） |
+| `dotnet publish ... -p:PublishSingleFile=true -p:IncludeDiagnostics=false -p:DebugType=none` | 成功，单文件 `InputPlus.exe` 6,494,223 B（SHA-256 `3A15E9CA287085DD3342B19E3E6E4344CC2803CF6627DE0D9E7A470BB2395F88`） |
+| `python tools/check_symbols.py --dir <stage>` | `SYMBOL GATE PASSED (files=1 bytes=6494223)` rc=0 |
+| `python tools/ledger_check.py` | `rows=195 exact=179 summary=16 scanned=15 covered=15 missing=0 violations=0` rc=0（`HotkeyEngine.KeyEvents.cs` 662→677、新增 `SelfTest.W9.cs` 418 行、`docs/PROVENANCE-AUDIT.csv` 588→589） |
+| `python tools/audit_capslock_surface.py` | 587 文件（保留 580 / 隔离 7 / 兼容数据 1）；`docs/PROVENANCE-AUDIT.csv` 9 行 loc 变化/新增 1 行（HotkeyEngine.Device / KeyEvents / Triggers / HotkeyEngine / KeyboardDeviceTracker / SelfTest.W9 / SelfTest.cs / AppHost.Shell / AppHost） |
+| `python tools/gen_sbom.py --strict` | `components=19 with_license=19 allowlisted=0 missing=0` rc=0 |
+| `python tools/check_dist.py --source-only` | `SOURCE COMPLIANCE GUARD PASSED` rc=0 |
+
+- 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17//InputPlus.exe` 换为 Wave L-9 构建（旧 Wave L-8 exe 改名 `.old-L8-旧版运行中-可删`）；**若旧实例仍在运行，须先托盘完全退出再启动新包**，否则仍是旧行为。复测：按住 Caps 进层 1 → 按 `Caps+Win` 唤出附加菜单 → 菜单开着时松开 Caps → 关闭菜单后点左/右键应正常（不再被吞），层随触发键松开退出；再测正常短按 Caps 仍切换大写、长按进层功能正常。
+- 遗留 / 说明：① 触发键会话对账依赖 `KeyboardDeviceTracker.Start()` 成功（启动日志 `Raw Input 已注册` 可查；注册失败时仅保留前台离开自家窗口/闸门关闭的钩子侧路径，Raw 对账自动跳过、行为同旧版）；② `ReconcileTriggerWithPhysical` 的 300ms 兜底判据要求 Raw 序号在会话开始后有前进且触发键物理未按着，正常长按因 `IsDown` 为真不受影响；注入型触发键（`AcceptInjectedLevel` 开启时）不计入物理状态，不会触发 300ms 兜底；③ 菜单开着期间注入/远程输入（`physical=false`）不走自家窗口通道与对账；④ 当日日志中 `12:29` 钩子停止投递/重装、`15:38:55` 鼠标钩子回调 1004ms、Enter 回调 60–67ms（设备名单解析等待）为独立观察项，未在本 Wave 改动；⑤ 孵化仓 `D:/Local AI/git/InputPlus-Next/tests/InputPlus.Tests/DragTests.cs` 未同步（不阻断主仓）。

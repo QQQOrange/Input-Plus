@@ -5,6 +5,41 @@ using static InputPlus.Core.Interop.NativeMethods;
 namespace InputPlus.Core.Input;
 
 /// <summary>
+/// 物理按键状态（由 Raw Input 维护，与低级钩子是否吞键、是否收得到按键无关）。
+///
+/// 存在的理由：低级键盘钩子在「前台是自家窗口（提权时 UIPI）」、被系统摘掉、
+/// 泵卡住等情况下会漏掉按键的抬起；而 Raw Input 是设备级事件，不受钩子影响。
+/// 引擎用它做两件事（2026-12-17，Wave L-9）：
+///   · 触发键的抬起丢了 → 按「本次会话开始之后出现过这颗触发键的物理抬起」补账复位；
+///   · 弹出物（附加菜单）关闭 / 前台离开自家窗口后，核对残留的修饰键状态。
+/// </summary>
+internal interface IPhysicalKeyState
+{
+    /// <summary>物理键盘事件（按下 / 抬起）的单调序号；会话开始时记下它做基线。</summary>
+    long Sequence { get; }
+
+    /// <summary>这颗键此刻在物理上是否按着（只算真实设备事件，不含注入）。</summary>
+    bool IsDown(int vk);
+
+    /// <summary>这颗键最近一次物理抬起的事件序号；从没抬起过返回 0。</summary>
+    long LastUpSequence(int vk);
+}
+
+/// <summary>
+/// 把 <see cref="KeyboardDeviceTracker"/> 的 Raw 物理状态接成 <see cref="IPhysicalKeyState"/>。
+/// 单独拆一个内部适配器，避免给公开的追踪器类增加公开接口面。
+/// </summary>
+internal sealed class TrackerPhysicalKeyState : IPhysicalKeyState
+{
+    private readonly KeyboardDeviceTracker _tracker;
+    public TrackerPhysicalKeyState(KeyboardDeviceTracker tracker) => _tracker = tracker;
+
+    public long Sequence => _tracker.PhysicalSequence;
+    public bool IsDown(int vk) => _tracker.IsPhysicallyDown(vk);
+    public long LastUpSequence(int vk) => _tracker.LastPhysicalUpSequence(vk);
+}
+
+/// <summary>
 /// 把"这次按键来自哪只键盘"提供给键盘钩子。
 ///
 /// ## 为什么必须用 Raw Input
@@ -52,8 +87,56 @@ public sealed class KeyboardDeviceTracker : IDisposable
     private readonly object _gate = new();
     private readonly List<Entry> _recent = new(MaxEntries);
 
+    /* Raw 物理按键状态（Wave L-9）：只记真实设备事件，注入/探针不参与。
+     * 用集合而不是计数：键盘自动重复会反复发 down（同一颗键的重复 down），
+     * 计数会在抬起时多减不掉，永远停在"按着"。 */
+    private readonly HashSet<int> _physicalDown = new();
+    private readonly Dictionary<int, long> _physicalLastUp = new();
+    private long _physicalSequence;
+
     private HwndSource? _source;
     private bool _registered;
+
+    /// <summary>物理键盘事件序号（单调递增；只统计真实设备事件）。</summary>
+    internal long PhysicalSequence => Interlocked.Read(ref _physicalSequence);
+
+    /// <summary>这颗键此刻在物理上是否按着（只算真实设备事件）。</summary>
+    internal bool IsPhysicallyDown(int vk)
+    {
+        lock (_gate) return _physicalDown.Contains(vk);
+    }
+
+    /// <summary>这颗键最近一次物理抬起的事件序号（没抬起过返回 0）。</summary>
+    internal long LastPhysicalUpSequence(int vk)
+    {
+        lock (_gate) return _physicalLastUp.TryGetValue(vk, out long seq) ? seq : 0;
+    }
+
+    /// <summary>仅供自检：直接喂一颗 Raw 键盘事件进物理状态表。</summary>
+    internal void TrackPhysicalForTest(int vk, bool down, bool physical)
+        => TrackPhysical(vk, down, physical);
+
+    /// <summary>
+    /// 记一颗 Raw 键盘事件的物理按下/抬起（在 KeyObserved 之前调用，订阅方查到的就是最新状态）。
+    /// 注入事件（physical=false）不记：它们不是用户的手指。
+    /// </summary>
+    private void TrackPhysical(int vk, bool down, bool physical)
+    {
+        if (!physical) return;
+        long seq = Interlocked.Increment(ref _physicalSequence);
+        lock (_gate)
+        {
+            if (down)
+            {
+                _physicalDown.Add(vk);
+            }
+            else
+            {
+                _physicalDown.Remove(vk);
+                _physicalLastUp[vk] = seq;
+            }
+        }
+    }
 
     /// <summary>内部：一条 Raw 键盘事件。</summary>
     internal readonly record struct Entry(string Device, int Vk, bool Down, long Tick);
@@ -194,6 +277,11 @@ public sealed class KeyboardDeviceTracker : IDisposable
             try { devPath = KeyboardDevices.PathOf(header.Device); }
             catch { devPath = ""; }
             bool physical = DeviceKeyOf(devPath).Length > 0;
+
+            /* ★ 2026-12-17（Wave L-9）：先把物理状态记下来再抛事件 ——
+             * FeedFromRaw 的订阅方会立刻用「最近一次物理抬起序号」核对触发键会话，
+             * 记晚一步的话这颗抬起事件本身就会漏掉对账。 */
+            TrackPhysical(kb.VKey, down, physical);
 
             if (KeyObserved != null)
             {
