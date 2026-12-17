@@ -607,3 +607,33 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 
 - 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17//InputPlus.exe` 换为 Wave L-9 构建（旧 Wave L-8 exe 改名 `.old-L8-旧版运行中-可删`）；**若旧实例仍在运行，须先托盘完全退出再启动新包**，否则仍是旧行为。复测：按住 Caps 进层 1 → 按 `Caps+Win` 唤出附加菜单 → 菜单开着时松开 Caps → 关闭菜单后点左/右键应正常（不再被吞），层随触发键松开退出；再测正常短按 Caps 仍切换大写、长按进层功能正常。
 - 遗留 / 说明：① 触发键会话对账依赖 `KeyboardDeviceTracker.Start()` 成功（启动日志 `Raw Input 已注册` 可查；注册失败时仅保留前台离开自家窗口/闸门关闭的钩子侧路径，Raw 对账自动跳过、行为同旧版）；② `ReconcileTriggerWithPhysical` 的 300ms 兜底判据要求 Raw 序号在会话开始后有前进且触发键物理未按着，正常长按因 `IsDown` 为真不受影响；注入型触发键（`AcceptInjectedLevel` 开启时）不计入物理状态，不会触发 300ms 兜底；③ 菜单开着期间注入/远程输入（`physical=false`）不走自家窗口通道与对账；④ 当日日志中 `12:29` 钩子停止投递/重装、`15:38:55` 鼠标钩子回调 1004ms、Enter 回调 60–67ms（设备名单解析等待）为独立观察项，未在本 Wave 改动；⑤ 孵化仓 `D:/Local AI/git/InputPlus-Next/tests/InputPlus.Tests/DragTests.cs` 未同步（不阻断主仓）。
+
+### 8.15 换包后旧实例未退出 → 新 exe 被单实例静默吞掉（Wave L-10，2026-12-17 实跑）
+
+- **范围**：`Core/BuildIdentity.cs`（新增）、`Core/SingleInstance.cs`、`App.xaml.cs`、`UI/AppHost.cs`、`SelfTest.W10.cs`（新增）、`SelfTest.cs`。
+- **反馈与日志证据**（用户反馈「这个问题仍然没有得到解决。」；用验证包内 Wave L-9 exe `--export-log` 解密 `D:\Desktop\InputPlus-验证包-2026-12-17\InputPlus Data\logs\app.log`，导出时间 16:27:18）：
+  - `16:23:04.533 [INFO] 已有实例在运行，唤醒它并退出` —— 用户双击的新版 exe 只做了单实例唤醒就退出；`Win32_Process` 查得唯一 `InputPlus.exe` 为 PID 7632、`CreationDate 2026/12/17 15:21:21`（早于 15:38 的 Wave L-8 与 16:09 的 Wave L-9 换包，实为 Wave L-7 旧构建）；日志自 `15:21:22 Input Plus 已启动（管理员：True）` 后无任何新启动记录，直到 `16:26:40 托盘退出已启动` → `16:26:44 [退出] 收到退出请求` → `16:26:46` 干净退出。即 Wave L-9 代码从未被加载运行。
+  - 16:23 旧实例上复现的仍是 L-9 根因的同一条链：`16:23:29.140 触发键 capslock 期间按了其它键（vk=0x5B lwin），立即进入第 1 层` + `动作：attachMenu` → `16:23:29.150 弹出物独占键鼠：开（层暂停，键鼠放行）` → `16:23:29.166 [中键菜单] 已弹出：IsActive=True IsVisible=True（6 条，fromKeyboard=True）` → `16:23:29.626 [附加菜单] 前台已换成别的程序、菜单却还在 → 巡检收窗` + `弹出物独占键鼠：关（层恢复）` → `16:23:30.571 动作：attachMenu` → `16:23:30.595 已弹出` → `16:23:32.110 激活行：打开文件所在位置 … revealForegroundFile` + `弹出物独占键鼠：关（层恢复）` → `16:23:32.680 [打开位置] 已发出` → 之后 14 秒无任何点击日志 → `16:23:46.105 层里按了 Esc：退出层` + `引擎状态复位（按 Esc 退出层）：丢弃未完成的触发键会话`。期间无任何 `[钩子] 自家窗口在前台…` / `触发键抬起没进引擎` 等 L-9 新增日志行。
+- **根因**：单实例分支在已有实例运行时只写一句「已有实例在运行，唤醒它并退出」并 `ActivateExisting()`；新 exe 被旧进程劫持后静默退出，日志/界面都不提示「旧进程不会加载新代码」。用户换包后启动的仍是 15:21 的旧进程，因此 Wave L-9 修复没有机会生效。
+- **修复（防呆 + 可观测）**：
+  - `Core/BuildIdentity.cs`：`Snapshot(ExePath, WrittenAtUtc, SizeBytes, Version)`、`CaptureOwn()`（`Environment.ProcessPath` → `MainModule` 兜底，失败不抛）、`Describe()`、`IsOwnExeNewerThanRunning(ownWrittenUtc, runningStartedUtc)`（差值 > 2 秒；容差避免同秒 / 复制误差误报）、`BuildStaleNotice(...)`（写明旧 PID、启动时间、磁盘 exe 写入时间、路径与「托盘右键退出 → 重新启动」步骤）。
+  - `Core/SingleInstance.cs`：`RunningInstanceInfo(Pid, StartedAtUtc, ExePath)` + `FindRunningInstance()`（按进程名找除自身外的进程，读不到 `StartTime` 的跳过，多个取启动最早）。
+  - `App.xaml.cs` 单实例分支：写日志后调用 `FindRunningInstance()` 核对，记一行 `[单实例] 本次启动的程序：…；运行中的实例：PID … 启动于 …`；若 `IsOwnExeNewerThanRunning` → 记 `[单实例] 检测到旧实例…` 并（非 `--tray` 时）用 `MessageBox` 弹 `BuildStaleNotice`，再 `ActivateExisting()`；`--tray` 静默自启不弹窗只记日志。
+  - `UI/AppHost.cs`：启动日志新增 `[构建] exe=… 写入=… 大小=… 版本=… PID=…`，翻日志即可核对当前跑的是哪份二进制。
+- **新增回归**：`SelfTest.W10.cs` `TestW10StaleInstanceGuard` 12 条（`W10 ` 前缀）：新 exe 写入晚于进程启动判旧实例 1；同 exe / 同刻 / +1s / +2s 边界不误报 4；+3s 判旧实例 1；正常启动（进程晚于写入）不误报 1；提示含 PID / 双时间 / 路径 1、含托盘退出重启步骤 1、路径未知不炸 1；本机 exe 身份读取 1、描述行 1。
+- **golden**：未涉及（`docs/golden/holddrag-config.golden.txt`、`docs/golden/drag-sim.golden.txt` 逐字节不变）。
+
+| 命令 | 结果 |
+| --- | --- |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Debug -f net10.0-windows -r win-x64` | 0 警告 0 错误 |
+| `--selftest --only=W10StaleInstanceGuard`（Debug，隔离 `INPUTPLUS_DATA`） | 通过 17 项，失败 0 项（含环境 3 + 剪贴板门禁 2；W10 断言 12 条） |
+| `--selftest`（Debug，隔离 `INPUTPLUS_DATA`） | 退出码 0：`==== 通过 10669 项，失败 0 项，按设计跳过 1 项 ====`（较 Wave L-9 基线 10658 多 11：新增 `TestW10StaleInstanceGuard` 12 条，1 条前台焦点环境依赖差异 ±2；`grep -c "[FAIL]"` = 0） |
+| `dotnet publish ... -p:PublishSingleFile=true -p:IncludeDiagnostics=false -p:DebugType=none` | 成功，单文件 `InputPlus.exe` 6,498,319 B（SHA-256 `6B9CA2A12C40AD7E06AF06E2129CEDAEF364BDFD440429272D80F618C07644F0`） |
+| `python tools/check_symbols.py --dir <stage>` | `SYMBOL GATE PASSED (files=1 bytes=6498319)` rc=0 |
+| `python tools/ledger_check.py` | `rows=196 exact=180 summary=16 scanned=15 covered=15 missing=0 violations=0` rc=0（新增 `SelfTest.W10.cs` 73 行；`App.xaml.cs` 1701→1740；`docs/PROVENANCE-AUDIT.csv` 589→591） |
+| `python tools/audit_capslock_surface.py` | 589 文件（纯自研 370 / 行为规格 212 / 兼容数据 1 / 隔离 6；保留 582 / 隔离 7）；`docs/PROVENANCE-AUDIT.csv` 新增 2 行 + 4 行 loc 变化（`BuildIdentity.cs` / `SelfTest.W10.cs` / `App.xaml.cs` / `SingleInstance.cs` / `AppHost.cs` / `SelfTest.cs`） |
+| `python tools/gen_sbom.py --strict` | `components=19 with_license=19 allowlisted=0 missing=0` rc=0 |
+| `python tools/check_dist.py --source-only` | `SOURCE COMPLIANCE GUARD PASSED` rc=0 |
+
+- **桌面验证包**：`D:\Desktop\InputPlus-验证包-2026-12-17\InputPlus.exe` 换为 Wave L-10 构建（6,498,319 B，SHA-256 `6B9CA2A12C40AD7E06AF06E2129CEDAEF364BDFD440429272D80F618C07644F0`）；旧 Wave L-9 exe（16:09 曾换入但从未被实际加载）改名 `InputPlus.exe.old-L9-未运行-可删`。旧实例 PID 7632 已于 16:26:46 正常退出，当前无 `InputPlus.exe` 进程。复测：启动新包 → 启动日志应出现 `[构建] exe=… 写入=2026-12-17 16:3x … 大小=6498319 版本=1.9.50 PID=…` → 按住 Caps 进层 1 → `Caps+Win` 唤出附加菜单 → 菜单开着时松开 Caps → 关闭菜单后点左/右键应正常（不再被吞）；再回归短按 Caps 切换大写、长按进层、按住 Enter 拖动/缩放。若托盘里还有旧实例，新 exe 会弹窗写明旧 PID 与启动/写入时间并要求先退出旧实例。
+- **遗留 / 说明**：① 提示由新启动的 exe 弹出，旧实例无需具备新逻辑（保持原有唤醒行为即可）；② 系统时间被回调或 exe 时间戳被刻意改旧时判定可能不触发（日志仍记录双方身份）；③ 跨权限级别读不到旧进程 `StartTime` 时按「无法判定」处理、不弹窗（`FindRunningInstance` 返回 null），不会误报；④ Wave L-9 代码本身本次未改动，真实修复效果仍需在旧实例退出后用 L-10 包复测确认；⑤ 桌面验证包旧文件 `.old-L7-旧版运行中-可删`、`.old-L8-旧版运行中-可删`、`.old-L9-未运行-可删` 可在确认新包正常后删除。

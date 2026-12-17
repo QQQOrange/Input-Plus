@@ -1017,6 +1017,14 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
         });
 
         CoreLog.Info($"{AppInfo.ProductName} 已启动（管理员：{ElevationHelper.IsElevated}）");
+        /* ★ Wave L-10（2026-12-17）：启动时把"跑的是哪份 exe"写进日志（路径/写入时间/大小/版本）。
+         * 以后翻日志就能一眼确认这次复测用的是不是刚换进去的那份二进制，
+         * 不用再靠进程启动时间去猜（16:23 现场就是这么才确认旧实例没退）。 */
+        try
+        {
+            CoreLog.Info($"[构建] {BuildIdentity.Describe(BuildIdentity.CaptureOwn())} PID={Environment.ProcessId}");
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "记录构建标识"); }
 
         /* 设置文件读不出来时，用户看到的是"所有配置都没了"。
          * 日志里有 ERROR，但他不会去看 —— 必须主动说一句，

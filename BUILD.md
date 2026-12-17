@@ -121,7 +121,7 @@ CI 机器没有真实桌面，个别用例会因环境限制跳过）。
 加密与备份、横条与连续调节。
 
 > 2026-12-17 实测基线（Debug 构建、隔离 `INPUTPLUS_DATA` 临时目录）：
-> `--selftest` 退出码 0，`==== 通过 10658 项，失败 0 项，按设计跳过 1 项 ====`（2026-12-17 幽灵层修复 Wave L-9 后实测 10658（较 Wave L-8 基线 10627–10630 多 29 条 = 新增 `TestW9RawReconcile` 回归断言 29 条，±2 为前台焦点相关环境依赖断言））；
+> `--selftest` 退出码 0，`==== 通过 10669 项，失败 0 项，按设计跳过 1 项 ====`（2026-12-17 Wave L-10 后实测 10669（较 Wave L-9 基线 10658 多 11：新增 `TestW10StaleInstanceGuard` 回归断言 12 条，1 条为前台焦点相关环境依赖差异 ±2））；
 > `dotnet build src\InputPlus\InputPlus.csproj -c Debug -v:minimal` 0 警告 0 错误。
 
 ```powershell

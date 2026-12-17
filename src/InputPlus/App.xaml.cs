@@ -897,7 +897,46 @@ public partial class App : Application
             CoreLog.Info(quiet
                 ? "已有实例在运行；本次是静默自启（--tray），不唤醒窗口，直接退出"
                 : "已有实例在运行，唤醒它并退出");
-            if (!quiet) SingleInstance.ActivateExisting();
+
+            /* ★ Wave L-10（2026-12-17）：换了 exe 但旧实例还在跑时，不能只会静默唤醒。
+             * 现场：16:09 换入的新版被 15:21 启动的旧进程整个吞掉（16:23:04 只留下一句
+             * "已有实例在运行，唤醒它并退出"），用户实际复测的仍是旧代码。
+             * 判据：当前 exe 的写入时间晚于运行中进程的启动时间 → 正在跑的不是这份 exe。
+             * 除了写进日志，手动启动时还要弹窗明确告诉用户"先从托盘退出旧实例再重新启动"。 */
+            bool stale = false;
+            string? staleNotice = null;
+            try
+            {
+                var own = BuildIdentity.CaptureOwn();
+                var existing = SingleInstance.FindRunningInstance();
+                if (existing != null)
+                {
+                    CoreLog.Info($"[单实例] 本次启动的程序：{BuildIdentity.Describe(own)}；" +
+                                 $"运行中的实例：PID {existing.Pid} 启动于 {BuildIdentity.FormatLocal(existing.StartedAtUtc)}" +
+                                 $"{(string.IsNullOrEmpty(existing.ExePath) ? "" : " " + existing.ExePath)}");
+                    if (own.WrittenAtUtc != DateTime.MinValue
+                        && BuildIdentity.IsOwnExeNewerThanRunning(own.WrittenAtUtc, existing.StartedAtUtc))
+                    {
+                        stale = true;
+                        staleNotice = BuildIdentity.BuildStaleNotice(
+                            own.WrittenAtUtc, existing.StartedAtUtc, existing.Pid, existing.ExePath);
+                        CoreLog.Warn($"[单实例] 检测到旧实例：当前 exe 写入于 {BuildIdentity.FormatLocal(own.WrittenAtUtc)}，" +
+                                     $"晚于运行中实例的启动时间 {BuildIdentity.FormatLocal(existing.StartedAtUtc)}" +
+                                     "（旧进程不会加载新代码）→ 已提示用户退出旧实例后重新启动");
+                    }
+                }
+            }
+            catch (Exception ex) { CoreLog.Swallow(ex, "单实例：核对运行中实例是否旧版"); }
+
+            if (!quiet)
+            {
+                if (stale && staleNotice != null)
+                {
+                    try { MessageBox.Show(staleNotice, "Input Plus", MessageBoxButton.OK, MessageBoxImage.Warning); }
+                    catch (Exception ex) { CoreLog.Swallow(ex, "单实例：提示旧实例仍在运行"); }
+                }
+                SingleInstance.ActivateExisting();
+            }
             Environment.Exit(0);
             return;
         }

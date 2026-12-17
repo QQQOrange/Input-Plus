@@ -1,7 +1,7 @@
 ﻿# 旧版键盘脚本（AutoHotkey）行为面审计矩阵；由 tools/audit_capslock_surface.py 生成，口径见脚本头注释
 path,domain,loc,ahk_concept_or_naming,same_name_in_upstream,verdict,disposition,evidence
 src/InputPlus/App.xaml,根/App,13,否,否,纯自研,保留,
-src/InputPlus/App.xaml.cs,根/App,1701,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/App.xaml.cs,根/App,1740,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Compat/CapsLock/LegacyIniImporter.cs,Compat/CapsLock,355,是：capslock+; keyfunc_×87; mathboard; qbar; qrun; qsearch; qstyle; qweb; tabhotstring; winbind,是（86 个）,隔离（兼容层）,隔离,上游同名: activatesidewin|keyfunc_backspace|keyfunc_click_left|keyfunc_click_right|keyfunc_copy_1|keyfunc_copy_2|keyfunc_cut_1|keyfunc_cut_2|keyfunc_delete|keyfunc_deleteall|keyfunc_deleteline|keyfunc_deletetolinebeginning…
 src/InputPlus/Compat/CapsLock/LegacyIniReader.cs,Compat/CapsLock,126,否,否,隔离（兼容层）,隔离,
 src/InputPlus/Compat/CapsLock/LegacyProductNames.cs,Compat/CapsLock,42,是：capslock+; capslockplus,否,隔离（兼容层）,隔离,概念词已脱敏 / 仅行为规格
@@ -33,6 +33,7 @@ src/InputPlus/Core/App/HookHostLauncher.cs,Core/App,323,否,否,纯自研,保留
 src/InputPlus/Core/App/InjectionBridge.cs,Core/App,173,否,否,纯自研,保留,
 src/InputPlus/Core/AppInfo.cs,Core,28,否,否,纯自研,保留,
 src/InputPlus/Core/BindingDump.cs,Core,121,否,否,纯自研,保留,
+src/InputPlus/Core/BuildIdentity.cs,Core,93,否,否,纯自研,保留,
 src/InputPlus/Core/Caching/LruCache.cs,Core/Caching,114,否,否,纯自研,保留,
 src/InputPlus/Core/CaptureSelfTest.cs,Core,132,否,否,纯自研,保留,
 src/InputPlus/Core/CliFlags.cs,Core,278,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
@@ -268,7 +269,7 @@ src/InputPlus/Core/Settings/StartupTask.cs,Core/Settings,540,否,否,纯自研,�
 src/InputPlus/Core/Settings/SuggestionsOptions.cs,Core/Settings,114,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Settings/VaultRecovery.cs,Core/Settings,258,否,否,纯自研,保留,
 src/InputPlus/Core/SettingsJsonDump.cs,Core,38,否,否,纯自研,保留,
-src/InputPlus/Core/SingleInstance.cs,Core,262,否,否,纯自研,保留,
+src/InputPlus/Core/SingleInstance.cs,Core,304,否,否,纯自研,保留,
 src/InputPlus/Core/SnippetDump.cs,Core,110,否,否,纯自研,保留,
 src/InputPlus/Core/Suggestions/IRecommendationSource.cs,Core/Suggestions,196,否,否,纯自研,保留,
 src/InputPlus/Core/Suggestions/KnownFolders.cs,Core/Suggestions,70,否,否,纯自研,保留,
@@ -412,13 +413,14 @@ src/InputPlus/SelfTest.Startup.cs,SelfTest,1858,是：qbar,否,行为规格,保�
 src/InputPlus/SelfTest.SuggestParsers.cs,SelfTest,45,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Suggestions.cs,SelfTest,403,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Ui.cs,SelfTest,2290,是：caps+; capslock+; mathboard; qbar; winbind,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/SelfTest.W10.cs,SelfTest,73,否,否,纯自研,保留,
 src/InputPlus/SelfTest.W3.cs,SelfTest,666,否,否,纯自研,保留,
 src/InputPlus/SelfTest.W4.cs,SelfTest,814,否,否,纯自研,保留,
 src/InputPlus/SelfTest.W9.cs,SelfTest,418,是：caps+; qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.WeChatMedia.cs,SelfTest,232,否,否,纯自研,保留,
 src/InputPlus/SelfTest.WheelInjection.cs,SelfTest,116,是：caps+,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Wheelflow.cs,SelfTest,607,否,否,纯自研,保留,
-src/InputPlus/SelfTest.cs,SelfTest,1386,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/SelfTest.cs,SelfTest,1389,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Theme/Controls.xaml,Theme,1342,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Theme/Dark.xaml,Theme,120,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Theme/Light.xaml,Theme,108,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
@@ -433,7 +435,7 @@ src/InputPlus/UI/AppHost.Settings.cs,UI/根,498,是：qbar; winbind,否,行为�
 src/InputPlus/UI/AppHost.Shell.cs,UI/根,116,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/AppHost.Sync.cs,UI/根,361,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/AppHost.Windows.cs,UI/根,446,是：caps+; mathboard; qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
-src/InputPlus/UI/AppHost.cs,UI/根,1139,是：caps+; capslock+; mathboard; qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/UI/AppHost.cs,UI/根,1147,是：caps+; capslock+; mathboard; qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/ColorSwatch.cs,UI/根,103,否,否,纯自研,保留,
 src/InputPlus/UI/Controls/AppPickButtons.xaml,UI/Controls,56,否,否,纯自研,保留,
 src/InputPlus/UI/Controls/AppPickButtons.xaml.cs,UI/Controls,29,否,否,纯自研,保留,

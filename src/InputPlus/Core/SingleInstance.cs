@@ -221,6 +221,48 @@ public static class SingleInstance
         _owned = false;
     }
 
+    /// <summary>唤醒旧实例时，正在运行的另一个 Input Plus 进程的身份。</summary>
+    public sealed record RunningInstanceInfo(int Pid, DateTime StartedAtUtc, string? ExePath);
+
+    /// <summary>
+    /// 找当前会话里别的 Input Plus 进程，用于核对"磁盘上的 exe 是不是比它新"。
+    /// 读不到启动时间的进程跳过（判断不了新旧就不乱弹提示）；多个时取启动最早的。
+    /// 找不到返回 null。
+    /// </summary>
+    public static RunningInstanceInfo? FindRunningInstance()
+    {
+        try
+        {
+            using var current = Process.GetCurrentProcess();
+            Process[] procs = Process.GetProcessesByName(current.ProcessName);
+            RunningInstanceInfo? oldest = null;
+            try
+            {
+                foreach (var p in procs)
+                {
+                    try
+                    {
+                        if (p.Id == current.Id) continue;
+                        DateTime started;
+                        try { started = p.StartTime.ToUniversalTime(); }
+                        catch { continue; }
+                        string? path = null;
+                        try { path = p.MainModule?.FileName; } catch { }
+                        if (oldest == null || started < oldest.StartedAtUtc)
+                            oldest = new RunningInstanceInfo(p.Id, started, path);
+                    }
+                    catch { }
+                }
+            }
+            finally
+            {
+                foreach (var p in procs) { try { p.Dispose(); } catch { } }
+            }
+            return oldest;
+        }
+        catch { return null; }
+    }
+
     /// <summary>把已经运行的实例唤到前台。</summary>
     public static void ActivateExisting()
     {
