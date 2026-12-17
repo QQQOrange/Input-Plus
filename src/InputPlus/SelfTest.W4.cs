@@ -420,11 +420,11 @@ public static partial class SelfTest
         CheckEqual("W4 投影：ResizeAxesThreshold 直传", legacy.Tuning.ResizeAxesThreshold, 60);
         CheckEqual("W4 投影：旧 JSON 里的触发键仍是回车", legacy.TriggerVk, 0x0D);
 
-        // Q11：反例 —— ResizeCenter 旧 0 / 2 的语义与新引擎相反，必须显式重映射。
+        // Q11：四档 ResizeCenter 在新引擎里逐一保留，投影按恒等映射，不丢档。
         HoldDragEffective moved = HoldDragConfigProjection.Project("{\"ResizeCenter\":2}");
-        CheckEqual("W4 投影（反例）：旧 2（抓正中改移动）映射成 0", moved.Tuning.ResizeCenter, 0);
+        CheckEqual("W4 投影：旧 2（抓正中改移动）按 2 保留", moved.Tuning.ResizeCenter, 2);
         HoldDragEffective fixedRight = HoldDragConfigProjection.Project("{\"ResizeCenter\":0}");
-        CheckEqual("W4 投影（反例）：旧 0（固定改右下）映射成 1（保住能缩放）", fixedRight.Tuning.ResizeCenter, 1);
+        CheckEqual("W4 投影：旧 0（固定改右下）按 0 保留", fixedRight.Tuning.ResizeCenter, 0);
         HoldDragEffective nearestEdge = HoldDragConfigProjection.Project("{\"ResizeCenter\":3}");
         CheckEqual("W4 投影：旧 3（最近边单轴）映射成 3", nearestEdge.Tuning.ResizeCenter, 3);
         HoldDragEffective negGap = HoldDragConfigProjection.Project("{\"SnapGap\":-40}");
@@ -442,12 +442,13 @@ public static partial class SelfTest
         }
         if (normalizeOk) Check("W4 投影（反例）：负留缝 Normalize 不抛", true);
 
-        // 映射表逐格对账（设计 §3.4 ⚠W-2 / ⚠W-4）。
-        CheckEqual("W4 映射：ResizeCenter 0→1", HoldDragConfigProjection.MapResizeCenter(0), 1);
+        // 映射表逐格对账：四档恒等保留（固定右下 / 四向扩张 / 抓中改移动 / 最近边单轴）。
+        CheckEqual("W4 映射：ResizeCenter 0→0", HoldDragConfigProjection.MapResizeCenter(0), 0);
         CheckEqual("W4 映射：ResizeCenter 1→1", HoldDragConfigProjection.MapResizeCenter(1), 1);
-        CheckEqual("W4 映射：ResizeCenter 2→0", HoldDragConfigProjection.MapResizeCenter(2), 0);
+        CheckEqual("W4 映射：ResizeCenter 2→2", HoldDragConfigProjection.MapResizeCenter(2), 2);
         CheckEqual("W4 映射：ResizeCenter 3→3", HoldDragConfigProjection.MapResizeCenter(3), 3);
         CheckEqual("W4 映射：ResizeCenter 未知值按四向扩张", HoldDragConfigProjection.MapResizeCenter(9), 1);
+        CheckEqual("W4 映射：ResizeCenter 负值按四向扩张", HoldDragConfigProjection.MapResizeCenter(-1), 1);
 
         CheckEqual("W4 映射：ZoomFrac 16 → 6%/格", HoldDragConfigProjection.MapResizeRate(16), 6);
         CheckEqual("W4 映射：ZoomFrac 8 → 13%/格", HoldDragConfigProjection.MapResizeRate(8), 13);
@@ -577,21 +578,41 @@ public static partial class SelfTest
         CheckEqual("W4 契约：DragTuning 默认 HoldDelayMs=150", dt.HoldDelayMs, 150);
         CheckEqual("W4 契约：DragTuning 默认最小宽 120", dt.MinWindowWidth, 120);
         CheckEqual("W4 契约：DragTuning 默认最小高 90", dt.MinWindowHeight, 90);
+        CheckEqual("W4 契约：DragTuning 默认 ResizeFineRate=2", dt.ResizeFineRate, 2);
+        CheckEqual("W4 契约：DragTuning 默认 AutoRemaximize=1", dt.AutoRemaximize, 1);
+        Check("W4 契约：DragTuning 默认 AutoFocus=false", !dt.AutoFocus);
+        CheckEqual("W4 契约：DragTuning 默认 RefreshDelayMs=0", dt.RefreshDelayMs, 0);
 
         DragTuning dn = new DragTuning
         {
             ResizeCenter = 2, CenterFraction = 999, MoveTrans = -5, HoldDelayMs = 99999, ResizeRate = 77,
         }.Normalize();
-        CheckEqual("W4 契约：Normalize 把 ResizeCenter 2 归到 1", dn.ResizeCenter, 1);
-        CheckEqual("W4 契约：Normalize 把负 ResizeCenter 归到 0", new DragTuning { ResizeCenter = -1 }.Normalize().ResizeCenter, 0);
+        CheckEqual("W4 契约：Normalize 保留 ResizeCenter 2", dn.ResizeCenter, 2);
+        CheckEqual("W4 契约：Normalize 把负 ResizeCenter 归到 1", new DragTuning { ResizeCenter = -1 }.Normalize().ResizeCenter, 1);
+        CheckEqual("W4 契约：Normalize 保留 ResizeCenter 0", new DragTuning { ResizeCenter = 0 }.Normalize().ResizeCenter, 0);
+        CheckEqual("W4 契约：Normalize 保留 ResizeCenter 3", new DragTuning { ResizeCenter = 3 }.Normalize().ResizeCenter, 3);
         CheckEqual("W4 契约：Normalize 把 CenterFraction 夹到 512", dn.CenterFraction, 512);
         CheckEqual("W4 契约：Normalize 把 MoveTrans 夹到 0", dn.MoveTrans, 0);
         CheckEqual("W4 契约：Normalize 把 HoldDelayMs 夹到 2000", dn.HoldDelayMs, 2000);
         CheckEqual("W4 契约：Normalize 把 ResizeRate 夹到 32", dn.ResizeRate, 32);
+        CheckEqual("W4 契约：Normalize 把 ResizeFineRate 下限 1", new DragTuning { ResizeFineRate = 0 }.Normalize().ResizeFineRate, 1);
+        CheckEqual("W4 契约：Normalize 把 ResizeFineRate 上限 32", new DragTuning { ResizeFineRate = 99 }.Normalize().ResizeFineRate, 32);
+        CheckEqual("W4 契约：Normalize 把 AutoRemaximize 夹到 0..2", new DragTuning { AutoRemaximize = 9 }.Normalize().AutoRemaximize, 2);
+        CheckEqual("W4 契约：Normalize 把 RefreshDelayMs 夹到 0..255", new DragTuning { RefreshDelayMs = 999 }.Normalize().RefreshDelayMs, 255);
 
-        DragTuning round = DragTuning.Default with { CenterFraction = 30, ResizeRate = 7, HoldDelayMs = 180, ResizeBothAxes = false };
+        DragTuning round = DragTuning.Default with
+        {
+            CenterFraction = 30, ResizeRate = 7, HoldDelayMs = 180, ResizeBothAxes = false,
+            ResizeFineRate = 4, AutoRemaximize = 2, AutoFocus = true, RefreshDelayMs = 12,
+        };
         Check("W4 契约：DragOptionsWire 往返一致",
             DragOptionsWire.FromWire(DragOptionsWire.ToWire(round)) == round.Normalize());
+        Check("W4 契约：DragOptionsWire 写出新键 15 个",
+            DragOptionsWire.ToWire(round).Count == 15
+            && DragOptionsWire.ToWire(round).ContainsKey(nameof(DragTuning.ResizeFineRate))
+            && DragOptionsWire.ToWire(round).ContainsKey(nameof(DragTuning.AutoRemaximize))
+            && DragOptionsWire.ToWire(round).ContainsKey(nameof(DragTuning.AutoFocus))
+            && DragOptionsWire.ToWire(round).ContainsKey(nameof(DragTuning.RefreshDelayMs)));
 
         SnapTuning st = SnapTuning.Default;
         CheckEqual("W4 契约：SnapTuning 默认 EdgeThresholdPx=14", st.EdgeThresholdPx, 14.0);
@@ -600,14 +621,25 @@ public static partial class SelfTest
         CheckEqual("W4 契约：SnapTuning 默认 GapWeight=1", st.GapWeight, 1.0);
         CheckEqual("W4 契约：SnapTuning 默认 AlignPenaltyPerPx=0.25", st.AlignPenaltyPerPx, 0.25);
         Check("W4 契约：SnapTuning 默认两轴都贴", st.SnapToWorkArea && st.SnapToNeighbors);
+        Check("W4 契约：SnapTuning 默认内侧档与 Aero 贴边区开着", st.SnapInside && st.AeroZones);
+        CheckEqual("W4 契约：SnapTuning 默认 AeroEdgeBandPx=8", st.AeroEdgeBandPx, 8.0);
+        CheckEqual("W4 契约：SnapTuning 默认 AeroCornerBandPx=48", st.AeroCornerBandPx, 48.0);
 
         SnapTuning sn = new SnapTuning { EdgeThresholdPx = -5, GapPx = 999, GapWeight = double.NaN }.Normalize();
         CheckEqual("W4 契约：SnapTuning.Normalize 把负阈值夹到 0", sn.EdgeThresholdPx, 0.0);
         CheckEqual("W4 契约：SnapTuning.Normalize 把留缝夹到 512", sn.GapPx, 512.0);
         CheckEqual("W4 契约：SnapTuning.Normalize 把 NaN 权重退回 1", sn.GapWeight, 1.0);
-        SnapTuning sw = SnapTuning.Default with { EdgeThresholdPx = 20, GapPx = 0, SnapToWorkArea = false };
+        SnapTuning snAero = new SnapTuning { AeroEdgeBandPx = 999, AeroCornerBandPx = -3 }.Normalize();
+        CheckEqual("W4 契约：SnapTuning.Normalize 把 Aero 边带夹到 64", snAero.AeroEdgeBandPx, 64.0);
+        CheckEqual("W4 契约：SnapTuning.Normalize 把 Aero 角带夹到 0", snAero.AeroCornerBandPx, 0.0);
+        SnapTuning sw = SnapTuning.Default with
+        {
+            EdgeThresholdPx = 20, GapPx = 0, SnapToWorkArea = false,
+            SnapInside = false, AeroZones = false, AeroEdgeBandPx = 12, AeroCornerBandPx = 40,
+        };
         Check("W4 契约：SnapOptionsWire 往返一致",
             SnapOptionsWire.FromWire(SnapOptionsWire.ToWire(sw)) == sw.Normalize());
+        CheckEqual("W4 契约：SnapOptionsWire 写出新键 11 个", SnapOptionsWire.ToWire(sw).Count, 11);
 
         Translucency opaque = Translucency.FromAlpha(255);
         Check("W4 契约：255 是完全不透明", opaque.IsOpaque && !opaque.Dims);
@@ -651,11 +683,189 @@ public static partial class SelfTest
         IReadOnlyList<NineGridRow> grid = HoldDragConfigProbe.NineGrid(HoldDragConfigCliContract.ProbeWindow, DragTuning.Default);
         CheckEqual("W4 CLI：九宫格正好 9 行", grid.Count, 9);
         CheckEqual("W4 CLI：正中间一格判四向扩张", grid[4].Verdict, "四向扩张（宽高同时变）");
+        CheckEqual("W4 CLI：正中间一格边名为 Center/Center", grid[4].EdgeX + "/" + grid[4].EdgeY, "Center/Center");
         CheckEqual("W4 CLI：左上角判宽高同时变", grid[0].Verdict, "宽高同时变");
         CheckEqual("W4 CLI：上边中判单轴（只变高）", grid[1].Verdict, "只变高");
-        IReadOnlyList<NineGridRow> moveGrid = HoldDragConfigProbe.NineGrid(
+
+        IReadOnlyList<NineGridRow> fixedGrid = HoldDragConfigProbe.NineGrid(
             HoldDragConfigCliContract.ProbeWindow, new DragTuning { ResizeCenter = 0 });
-        Check("W4 CLI：ResizeCenter=0 时 9 格全判换成移动", moveGrid.Count == 9 && moveGrid.All(r => r.Verdict == "换成移动"));
+        Check("W4 CLI：ResizeCenter=0 时正中间固定改右下（Right/Bottom，宽高同时变）",
+            fixedGrid[4].EdgeX == "Right" && fixedGrid[4].EdgeY == "Bottom" && fixedGrid[4].Verdict == "宽高同时变",
+            fixedGrid[4].ToString());
+        Check("W4 CLI：ResizeCenter=0 时没有任何一格换成移动",
+            fixedGrid.All(r => r.Verdict != "换成移动"));
+
+        IReadOnlyList<NineGridRow> moveGrid = HoldDragConfigProbe.NineGrid(
+            HoldDragConfigCliContract.ProbeWindow, new DragTuning { ResizeCenter = 2 });
+        Check("W4 CLI：ResizeCenter=2 时只有正中间一格换成移动",
+            moveGrid.Count == 9 && moveGrid[4].Verdict == "换成移动"
+            && moveGrid.Where((_, i) => i != 4).All(r => r.Verdict != "换成移动"),
+            string.Join(" | ", moveGrid.Select(r => r.Label + ":" + r.Verdict)));
+
+        IReadOnlyList<NineGridRow> nearGrid = HoldDragConfigProbe.NineGrid(
+            HoldDragConfigCliContract.ProbeWindow, new DragTuning { ResizeCenter = 3 });
+        Check("W4 CLI：ResizeCenter=3 时正中间按最近边（平手取 Top）只变高",
+            nearGrid[4].EdgeX == "Center" && nearGrid[4].EdgeY == "Top" && nearGrid[4].Verdict == "只变高",
+            nearGrid[4].ToString());
+
+        TestHoldDragOriginFeatures();
+    }
+
+    /// <summary>
+    /// 原创能力补齐：四档 ResizeCenter、贴边分屏（AeroZones）、修饰键
+    /// （Ctrl 夹屏 / Shift 锁轴与细调缩放 / Space 临时关吸附）、邻窗内侧档、
+    /// 缩放贴邻窗边，以及新配置项的投影。
+    /// </summary>
+    private static void TestHoldDragOriginFeatures()
+    {
+        // ---- 投影：新补的配置面 ----
+        HoldDragEffective extra = HoldDragConfigProjection.Project(
+            "{\"FastZoomDivisor\":8,\"RestoreMaximizeMode\":2,\"AutoFocusOnDrag\":true,"
+            + "\"FrameIntervalMs\":12,\"SnapMode\":3,\"SnapEnabled\":true}");
+        CheckEqual("W4 新能力：FastZoomDivisor=8 → 细调缩放每格 13%", extra.Tuning.ResizeFineRate, 13);
+        CheckEqual("W4 新能力：RestoreMaximizeMode=2 直传", extra.Tuning.AutoRemaximize, 2);
+        Check("W4 新能力：AutoFocusOnDrag=true 直传", extra.Tuning.AutoFocus);
+        CheckEqual("W4 新能力：FrameIntervalMs=12 直传节流", extra.Tuning.RefreshDelayMs, 12);
+        Check("W4 新能力：SnapMode=3 → 邻窗内侧档打开", extra.Snap.SnapInside && extra.Snap.SnapToNeighbors);
+        Check("W4 新能力：SnapEnabled=true → Aero 贴边分屏打开", extra.Snap.AeroZones);
+
+        HoldDragEffective noInside = HoldDragConfigProjection.Project("{\"SnapMode\":2}");
+        Check("W4 新能力：SnapMode=2 不给内侧档但仍贴邻窗",
+            noInside.Snap.SnapToNeighbors && !noInside.Snap.SnapInside && noInside.Snap.AeroZones);
+        HoldDragEffective noAero = HoldDragConfigProjection.Project("{\"SnapEnabled\":false,\"SnapMode\":3}");
+        Check("W4 新能力：SnapEnabled=false 关掉 Aero 贴边分屏与工作区吸附",
+            !noAero.Snap.AeroZones && !noAero.Snap.SnapToWorkArea && noAero.Snap.SnapToNeighbors);
+
+        // ---- AeroZones 贴边分屏 ----
+        Rect monitor = new(0, 0, 1920, 1080);
+        Rect workArea = new(0, 0, 1920, 1040);
+        SnapTuning aero = SnapTuning.Default;
+        CheckEqual("W4 贴边分屏：右边带 → 右半屏", AeroZones.Classify(new PointD(1915, 500), monitor, aero), AeroDockZone.RightHalf);
+        CheckEqual("W4 贴边分屏：左边带 → 左半屏", AeroZones.Classify(new PointD(3, 500), monitor, aero), AeroDockZone.LeftHalf);
+        CheckEqual("W4 贴边分屏：顶边带 → 最大化", AeroZones.Classify(new PointD(960, 3), monitor, aero), AeroDockZone.Maximize);
+        CheckEqual("W4 贴边分屏：底边带 → 下半屏", AeroZones.Classify(new PointD(960, 1075), monitor, aero), AeroDockZone.BottomHalf);
+        CheckEqual("W4 贴边分屏：左上角 → 左上四分之一", AeroZones.Classify(new PointD(10, 10), monitor, aero), AeroDockZone.TopLeftQuarter);
+        CheckEqual("W4 贴边分屏：右下角 → 右下四分之一", AeroZones.Classify(new PointD(1910, 1070), monitor, aero), AeroDockZone.BottomRightQuarter);
+        CheckEqual("W4 贴边分屏：中间区域 → 不落位", AeroZones.Classify(new PointD(960, 500), monitor, aero), AeroDockZone.None);
+        CheckEqual("W4 贴边分屏：关掉 AeroZones → 永不落位",
+            AeroZones.Classify(new PointD(3, 500), monitor, aero with { AeroZones = false }), AeroDockZone.None);
+
+        Rect half = new(0, 0, 960, 520);
+        Check("W4 贴边分屏：左半屏目标 = 工作区左半", AeroZones.TargetRect(AeroDockZone.LeftHalf, workArea) == new Rect(0, 0, 960, 1040));
+        Check("W4 贴边分屏：右半屏目标 = 工作区右半", AeroZones.TargetRect(AeroDockZone.RightHalf, workArea) == new Rect(960, 0, 960, 1040));
+        Check("W4 贴边分屏：上半屏目标 = 工作区上半", AeroZones.TargetRect(AeroDockZone.TopHalf, workArea) == new Rect(0, 0, 1920, 520));
+        Check("W4 贴边分屏：下半屏目标 = 工作区下半", AeroZones.TargetRect(AeroDockZone.BottomHalf, workArea) == new Rect(0, 520, 1920, 520));
+        Check("W4 贴边分屏：左上四分之一", AeroZones.TargetRect(AeroDockZone.TopLeftQuarter, workArea) == half);
+        Check("W4 贴边分屏：右下四分之一", AeroZones.TargetRect(AeroDockZone.BottomRightQuarter, workArea) == new Rect(960, 520, 960, 520));
+        Check("W4 贴边分屏：最大化 = 整个工作区", AeroZones.TargetRect(AeroDockZone.Maximize, workArea) == workArea);
+        Rect odd = new(0, 0, 1921, 1039);
+        Check("W4 贴边分屏：奇数工作区下半取整后不越界",
+            AeroZones.TargetRect(AeroDockZone.BottomHalf, odd) == new Rect(0, 519, 1921, 520),
+            AeroZones.TargetRect(AeroDockZone.BottomHalf, odd).ToString());
+
+        // 双击按窗口内 3x3 格落位：中心格不改。
+        Rect win = new(100, 100, 300, 300);
+        CheckEqual("W4 双击落位：左上格", AeroZones.DockByPosition(win, new PointD(110, 110)), AeroDockZone.TopLeftQuarter);
+        CheckEqual("W4 双击落位：上中格", AeroZones.DockByPosition(win, new PointD(250, 110)), AeroDockZone.TopHalf);
+        CheckEqual("W4 双击落位：右上格", AeroZones.DockByPosition(win, new PointD(390, 110)), AeroDockZone.TopRightQuarter);
+        CheckEqual("W4 双击落位：左中格", AeroZones.DockByPosition(win, new PointD(110, 250)), AeroDockZone.LeftHalf);
+        CheckEqual("W4 双击落位：正中格不改", AeroZones.DockByPosition(win, new PointD(250, 250)), AeroDockZone.None);
+        CheckEqual("W4 双击落位：右中格", AeroZones.DockByPosition(win, new PointD(390, 250)), AeroDockZone.RightHalf);
+        CheckEqual("W4 双击落位：下中格", AeroZones.DockByPosition(win, new PointD(250, 390)), AeroDockZone.BottomHalf);
+        CheckEqual("W4 双击落位：窗口外不改", AeroZones.DockByPosition(win, new PointD(50, 50)), AeroDockZone.None);
+
+        // ---- 四档 ResizeCenter（forced 缩放路径）----
+        Rect centerWin = new(100, 100, 400, 300);
+        PointD center = new(300, 250);
+        PointD drag = new(10, 10);
+        DragIntent forcedMove = DragIntentClassifier.ClassifyWithForce(centerWin, center, drag, DragTuning.Default, DragMode.Move);
+        CheckEqual("W4 四档：给 Move 会话强制力 → 仍是移动", forcedMove.Mode, DragMode.Move);
+        DragIntent forcedOne = DragIntentClassifier.ClassifyWithForce(centerWin, center, drag, new DragTuning { ResizeCenter = 1 }, DragMode.Resize);
+        Check("W4 四档：1 = 正中间四向扩张",
+            forcedOne.Mode == DragMode.Resize && forcedOne.Edges == (ResizeEdges.Left | ResizeEdges.Top | ResizeEdges.Right | ResizeEdges.Bottom),
+            forcedOne.Edges.ToString());
+        DragIntent forcedZero = DragIntentClassifier.ClassifyWithForce(centerWin, center, drag, new DragTuning { ResizeCenter = 0 }, DragMode.Resize);
+        Check("W4 四档：0 = 正中间固定改右下",
+            forcedZero.Mode == DragMode.Resize && forcedZero.Edges == (ResizeEdges.Right | ResizeEdges.Bottom),
+            forcedZero.Edges.ToString());
+        DragIntent forcedTwo = DragIntentClassifier.ClassifyWithForce(centerWin, center, drag, new DragTuning { ResizeCenter = 2 }, DragMode.Resize);
+        Check("W4 四档：2 = 抓正中间转成移动", forcedTwo.Mode == DragMode.Move);
+        DragIntent forcedThree = DragIntentClassifier.ClassifyWithForce(centerWin, center, drag, new DragTuning { ResizeCenter = 3 }, DragMode.Resize);
+        Check("W4 四档：3 = 正中间按最近边（上下更近）单轴",
+            forcedThree.Mode == DragMode.Resize && forcedThree.Edges == ResizeEdges.Top, forcedThree.Edges.ToString());
+        DragIntent forcedEdge = DragIntentClassifier.ClassifyWithForce(centerWin, new PointD(104, 104), drag, new DragTuning { ResizeCenter = 2 }, DragMode.Resize);
+        Check("W4 四档：边带命中不受中心带策略影响",
+            forcedEdge.Mode == DragMode.Resize && (forcedEdge.Edges & (ResizeEdges.Left | ResizeEdges.Top)) == (ResizeEdges.Left | ResizeEdges.Top),
+            forcedEdge.Edges.ToString());
+        DragIntent plain = DragIntentClassifier.Classify(centerWin, center, drag, new DragTuning { ResizeCenter = 1 });
+        Check("W4 四档：普通 Classify（无绑定）在正中间仍是移动", plain.Mode == DragMode.Move);
+        CheckEqual("W4 四档：NearestSide 平手取左", DragIntentClassifier.NearestSide(1, 1, 2, 2), ResizeEdges.Left);
+        CheckEqual("W4 四档：NearestSide 取最近边", DragIntentClassifier.NearestSide(8, 2, 5, 6), ResizeEdges.Right);
+
+        // ---- 修饰键约束 ----
+        Check("W4 修饰键：Ctrl 夹到整屏边界",
+            DragConstraints.Constrain(new PointD(-50, 40), new PointD(10, 10), DragModifiers.Control, new Rect(0, 0, 100, 100)) == new PointD(0, 40));
+        Check("W4 修饰键：Shift 锁水平轴",
+            DragConstraints.Constrain(new PointD(100, 20), new PointD(10, 10), DragModifiers.Shift, new Rect(0, 0, 100, 100)) == new PointD(100, 10));
+        Check("W4 修饰键：Shift 锁垂直轴",
+            DragConstraints.Constrain(new PointD(20, 100), new PointD(10, 10), DragModifiers.Shift, new Rect(0, 0, 100, 100)) == new PointD(10, 100));
+        Check("W4 修饰键：Ctrl+Shift 先夹屏再锁轴",
+            DragConstraints.Constrain(new PointD(500, 20), new PointD(10, 10), DragModifiers.Control | DragModifiers.Shift, new Rect(0, 0, 100, 100)) == new PointD(100, 10));
+        Check("W4 修饰键：Space 临时关吸附、不是细调",
+            DragConstraints.SuppressesSnap(DragModifiers.Space) && !DragConstraints.FineZoom(DragModifiers.Space));
+        Check("W4 修饰键：Shift 是细调缩放、不关吸附",
+            DragConstraints.FineZoom(DragModifiers.Shift) && !DragConstraints.SuppressesSnap(DragModifiers.Shift));
+        Check("W4 修饰键：Alt 不触发任何约束",
+            !DragConstraints.ClampsCursor(DragModifiers.Alt) && !DragConstraints.LocksAxis(DragModifiers.Alt)
+            && !DragConstraints.SuppressesSnap(DragModifiers.Alt) && !DragConstraints.FineZoom(DragModifiers.Alt));
+
+        // ---- 滚轮缩放：普通档与 Shift 细调档 ----
+        Rect wheelBase = new(200, 200, 400, 300);
+        Rect wheelNormal = WheelResizeSolver.Resize(
+            wheelBase, ResizeEdges.Left | ResizeEdges.Top | ResizeEdges.Right | ResizeEdges.Bottom, WheelResizeSolver.WheelDelta, DragTuning.Default);
+        CheckNear("W4 滚轮：普通档每格 5% 宽 420", (float)wheelNormal.Width, 420f, 1e-3f);
+        CheckNear("W4 滚轮：普通档四向绕中心 x=190", (float)wheelNormal.X, 190f, 1e-3f);
+        CheckNear("W4 滚轮：普通档高 315", (float)wheelNormal.Height, 315f, 1e-3f);
+        Rect wheelFine = WheelResizeSolver.Resize(
+            wheelBase, ResizeEdges.Left | ResizeEdges.Top | ResizeEdges.Right | ResizeEdges.Bottom, WheelResizeSolver.WheelDelta, DragTuning.Default, 2);
+        CheckNear("W4 滚轮：Shift 细调 2% 宽 408", (float)wheelFine.Width, 408f, 1e-3f);
+        CheckNear("W4 滚轮：Shift 细调绕中心 x=196", (float)wheelFine.X, 196f, 1e-3f);
+
+        // ---- 邻窗内侧档与缩放贴邻窗 ----
+        SnapTuning snap = SnapTuning.Default with
+        {
+            SnapToWorkArea = false, SnapToNeighbors = true, SnapInside = true, GapPx = 10, NeighborThresholdPx = 16,
+        };
+        Rect neighbor = new(0, 0, 500, 600);
+        Rect inside = new(10, 100, 200, 200);
+        Rect snappedInside = SnapSolver.Apply(inside, new[] { neighbor }, workArea, snap);
+        Check("W4 吸附内侧：窗口在邻窗纵向范围内 → 左边贴齐邻窗左边",
+            snappedInside == new Rect(0, 100, 200, 200), snappedInside.ToString());
+        Rect noInsideRect = SnapSolver.Apply(inside, new[] { neighbor }, workArea, snap with { SnapInside = false });
+        Check("W4 吸附内侧：关掉 SnapInside 不再贴邻窗内边",
+            noInsideRect == inside, noInsideRect.ToString());
+
+        Rect neighborWide = new(0, 0, 600, 500);
+        Rect insideY = new(100, 10, 200, 200);
+        Rect snappedInsideY = SnapSolver.Apply(insideY, new[] { neighborWide }, workArea, snap);
+        Check("W4 吸附内侧：窗口在邻窗横向范围内 → 上边贴齐邻窗上边",
+            snappedInsideY == new Rect(100, 0, 200, 200), snappedInsideY.ToString());
+
+        SnapTuning resizeSnap = SnapTuning.Default with { SnapToWorkArea = false, SnapToNeighbors = true };
+        Rect neighborRight = new(500, 0, 400, 600);
+        Rect resizeNear = new(100, 100, 390, 300);
+        Rect resizeSnapped = SnapSolver.SnapResize(resizeNear, ResizeEdges.Right, workArea, 120, 90, resizeSnap, new[] { neighborRight });
+        Check("W4 缩放吸附：右边距邻窗左边界 10px 内 → 贴到邻窗边",
+            resizeSnapped == new Rect(100, 100, 400, 300), resizeSnapped.ToString());
+        Rect resizeNoNeighbor = SnapSolver.SnapResize(
+            resizeNear, ResizeEdges.Right, workArea, 120, 90, resizeSnap with { SnapToNeighbors = false }, new[] { neighborRight });
+        Check("W4 缩放吸附：关掉 SnapToNeighbors 后不贴邻窗",
+            resizeNoNeighbor == resizeNear, resizeNoNeighbor.ToString());
+        Rect resizeMinGuard = SnapSolver.SnapResize(
+            new Rect(10, 100, 100, 300), ResizeEdges.Right, workArea, 120, 90, resizeSnap, new[] { neighborRight });
+        Check("W4 缩放吸附：最小宽度压过邻窗吸附", resizeMinGuard == new Rect(10, 100, 100, 300), resizeMinGuard.ToString());
+        Rect resizeWork = SnapSolver.SnapResize(new Rect(2, 100, 300, 300), ResizeEdges.Left, workArea, 120, 90, SnapTuning.Default);
+        Check("W4 缩放吸附：贴工作区左边仍生效", resizeWork == new Rect(0, 100, 302, 300), resizeWork.ToString());
     }
 
     /// <summary>Q15：<c>--holddrag-config</c> 报告形态 + 与 docs/golden/holddrag-config.golden.txt 逐字节对照。</summary>
@@ -697,13 +907,13 @@ public static partial class SelfTest
                 $"期望 {expected.Length} 字节 / 实际 {actual.Length} 字节");
         }
 
-        // 旧 ResizeCenter=2（→ 0）那档：九宫格每一格都写「换成移动」（Q15 的第二半句）。
+        // ResizeCenter=2（抓中间带才转成移动）：只有正中间一格写「换成移动」。
         const string moveJson = "{\"ResizeCenter\":2}";
         HoldDragCliConfig moveConfig = SampleHoldDragCliConfig(moveJson);
         string moveReport = HoldDragConfigCliContract.Build(moveConfig).Report;
         Check("W4 CLI：旧 ResizeCenter=2 的报告含「换成移动」", moveReport.Contains("换成移动", StringComparison.Ordinal));
-        Check("W4 CLI：旧 ResizeCenter=2 时九宫格 9 行全写换成移动",
-            moveReport.Split('\n').Count(l => l.Contains("换成移动", StringComparison.Ordinal)) == 9,
+        Check("W4 CLI：旧 ResizeCenter=2 时九宫格只有 1 行写换成移动",
+            moveReport.Split('\n').Count(l => l.Contains("换成移动", StringComparison.Ordinal)) == 1,
             moveReport.Split('\n').Count(l => l.Contains("换成移动", StringComparison.Ordinal)).ToString());
         Check("W4 CLI：AutoSnap 仍打整数档（AutoSnap      = 3）",
             moveReport.Contains("AutoSnap      = 3", StringComparison.Ordinal));

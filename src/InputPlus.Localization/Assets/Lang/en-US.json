@@ -5627,5 +5627,17 @@
   "按住触发键拖动窗口时把窗口压到这一档透明度，松手立刻还原。0 和 255 都表示关闭，有效值 1-254：1 几乎全透明，254 几乎看不出来。最小化 / 居中 / 置顶这些按键动作不会让窗口变透明。": "While you hold the trigger key and drag a window, its opacity is lowered to this level and restored as soon as you let go. 0 and 255 both mean off; valid values are 1-254: 1 is almost transparent, 254 is barely noticeable. One-shot actions such as minimize / center / always on top do not dim the window.",
   "拖的时候按住 Shift 锁定单轴（只横着或只竖着动），按住 Ctrl 把窗口限制在当前屏幕里。": "While dragging, hold Shift to lock to one axis (move only horizontally or only vertically), and hold Ctrl to keep the window inside the current screen.",
   "按住 Ctrl 拖：窗口被限制在当前这块屏幕的工作区里。": "Hold Ctrl while dragging: the window is kept inside the work area of the current screen.",
-  "按住触发键双击左键：窗口最大化/还原。双击右键：贴成四分之一屏（四角）。": "Double-click the left button while holding the trigger: maximize/restore the window. Double-click the right button: snap to a quarter of the screen (one of the four corners)."
+  "按住触发键双击左键：窗口最大化/还原。双击右键：贴成四分之一屏（四角）。": "Double-click the left button while holding the trigger: maximize/restore the window. Double-click the right button: snap to a quarter of the screen (one of the four corners).",
+  "再加窗口内侧与贴边分屏": "Plus window insides and edge docking",
+  "自动重新最大化": "Re-maximize automatically",
+  "拖走一个最大化的窗口到另一台显示器时，落位后重新最大化；可选一秒后自动还原。": "When a maximized window is dragged to another monitor, maximize it again after docking; optionally restore it after one second.",
+  "拖到别的显示器时重新最大化": "Re-maximize on another monitor",
+  "换屏重新最大化，一秒后自动还原": "Re-maximize on another monitor, restore after one second",
+  "拖动时置前": "Bring to front while dragging",
+  "开始拖动窗口时把它切到前台。": "Bring the dragged window to the foreground when the drag begins.",
+  "细调缩放步长": "Fine zoom step",
+  "按住 Shift 滚轮缩放时的分母。出厂 64 = 每格约 1.56%；数字越大越细。": "Divisor for Shift + wheel zoom. Default 64 ≈ 1.56% per step; larger is finer.",
+  "刷新间隔": "Refresh interval",
+  "每提交一次窗口几何后等待多少毫秒再跟下一帧（0 = 不等待）。数值越小越跟手，越大越省 CPU。": "Milliseconds to wait after each committed geometry frame before following the next one (0 = no wait). Smaller feels smoother; larger saves CPU.",
+  "贴边吸附分四档：关 / 只贴屏幕边和任务栏 / 再加别的窗口外侧 / 再加窗口内侧与贴边分屏。距离由「吸附距离」决定。": "Snapping has four levels: off / screen edges and the taskbar only / plus the outside of other windows / plus window insides and edge docking. The distance is set by the snap distance."
 }

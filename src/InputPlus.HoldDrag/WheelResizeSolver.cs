@@ -13,14 +13,15 @@ public static class WheelResizeSolver
 
     public static double Notches(int wheelDelta) => wheelDelta / (double)WheelDelta;
 
-    public static Rect Resize(Rect current, ResizeEdges edges, int wheelDelta, DragTuning? tuning = null)
+    public static Rect Resize(Rect current, ResizeEdges edges, int wheelDelta, DragTuning? tuning = null, int? ratePercent = null)
     {
         DragTuning t = (tuning ?? DragTuning.Default).Normalize();
         double notches = Notches(wheelDelta);
         if (notches == 0.0 || double.IsNaN(notches)) return current;
 
         ResizeEdges active = edges == ResizeEdges.None ? ResizeEdges.Right | ResizeEdges.Bottom : edges;
-        double factor = Math.Pow(1.0 + t.ResizeRate / 100.0, notches);
+        int rate = Math.Clamp(ratePercent ?? t.ResizeRate, 1, 32);
+        double factor = Math.Pow(1.0 + rate / 100.0, notches);
 
         double left = current.Left;
         double top = current.Top;

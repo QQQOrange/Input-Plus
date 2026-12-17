@@ -153,7 +153,9 @@ public sealed class DragController
     /// so following pointer samples continue from it.  Ignored outside
     /// Dragging/Resizing, when resizing is blacklisted, or for a zero delta.
     /// </summary>
-    public DragStep PointerWheel(int wheelDelta, long atUs)
+    public DragStep PointerWheel(int wheelDelta, long atUs) => PointerWheel(wheelDelta, atUs, DragModifiers.None);
+
+    public DragStep PointerWheel(int wheelDelta, long atUs, DragModifiers modifiers)
     {
         DragPhase phase = _machine.Phase;
         if (phase is not (DragPhase.Dragging or DragPhase.Resizing)) return new DragStep(phase, new[] { DragEffect.None });
@@ -161,8 +163,20 @@ public sealed class DragController
         if (wheelDelta == 0) return new DragStep(phase, new[] { DragEffect.None });
 
         ResizeEdges edges = _intent.Edges == ResizeEdges.None ? ResizeEdges.Right | ResizeEdges.Bottom : _intent.Edges;
-        Rect resized = WheelResizeSolver.Resize(_working, _intent.Edges, wheelDelta, _tuning);
-        resized = QuantizeResize(_working, resized, edges);
+        // Shift switches to the fine zoom step; the gesture's own edges win.
+        int rate = DragConstraints.FineZoom(modifiers) ? _tuning.ResizeFineRate : _tuning.ResizeRate;
+        Rect resized = WheelResizeSolver.Resize(_working, _intent.Edges, wheelDelta, _tuning, rate);
+        if (DragConstraints.SuppressesSnap(modifiers))
+        {
+            resized = QuantizeResize(_working, resized, edges);
+        }
+        else
+        {
+            resized = QuantizeResize(_working, resized, edges);
+            Rect workArea = _snapshot.WorkAreaAt(LastCursor);
+            IReadOnlyList<Rect>? neighbors = _neighbors.Count > 0 ? _neighbors : null;
+            resized = SnapSolver.SnapResize(resized, edges, workArea, _tuning.MinWindowWidth, _tuning.MinWindowHeight, _snapTuning, neighbors);
+        }
         if (resized == _working) return new DragStep(phase, new[] { DragEffect.None });
 
         _working = resized;
@@ -255,9 +269,9 @@ public sealed class DragController
     public DragStep PointerMove(PointD position, long atUs, DragModifiers modifiers)
     {
         EnsureHoldElapsed(atUs);
-        Rect workArea = _snapshot.WorkAreaAt(position);
+        Rect clampBounds = _snapshot.MonitorAt(_startCursor).Bounds;
         PointD anchor = _machine.Phase == DragPhase.Resizing ? _resizeStart : _startCursor;
-        PointD cursor = DragConstraints.Constrain(position, anchor, modifiers, workArea);
+        PointD cursor = DragConstraints.Constrain(position, anchor, modifiers, clampBounds);
         LastCursor = cursor;
 
         DragStep step = _machine.Dispatch(DragTrigger.PointerMove);
@@ -331,9 +345,9 @@ public sealed class DragController
     {
         if (_machine.Phase is DragPhase.Dragging or DragPhase.Resizing)
         {
-            Rect workArea = _snapshot.WorkAreaAt(position);
+            Rect clampBounds = _snapshot.MonitorAt(_startCursor).Bounds;
             PointD anchor = _machine.Phase == DragPhase.Resizing ? _resizeStart : _startCursor;
-            PointD cursor = DragConstraints.Constrain(position, anchor, modifiers, workArea);
+            PointD cursor = DragConstraints.Constrain(position, anchor, modifiers, clampBounds);
             LastCursor = cursor;
             // Make sure the terminal position is submitted before the forced flush.
             if (_machine.Phase == DragPhase.Resizing) ApplyResize(cursor, atUs, modifiers);
@@ -412,23 +426,8 @@ public sealed class DragController
     /// horizontal when the two distances are equal).  Policy 0 disables
     /// resizing altogether, so a forced resize still yields a move there.
     /// </summary>
-    private DragIntent ClassifyMode(Rect window, PointD cursor, PointD dragDelta)
-    {
-        if (_forced == DragMode.Move) return DragIntent.Move(_tuning.ResizeBothAxes);
-        DragIntent classified = DragIntentClassifier.Classify(window, cursor, dragDelta, _tuning);
-        if (_forced != DragMode.Resize) return classified;
-        if (classified.Mode == DragMode.Resize) return classified;
-        if (_tuning.ResizeCenter == 0) return classified;
-        if (_tuning.ResizeCenter == 3)
-        {
-            ResizeEdges tie = (cursor.X - window.Left) <= (window.Right - cursor.X) ? ResizeEdges.Left : ResizeEdges.Right;
-            tie |= (cursor.Y - window.Top) <= (window.Bottom - cursor.Y) ? ResizeEdges.Top : ResizeEdges.Bottom;
-            return DragIntent.Resize(tie, _tuning.ResizeBothAxes);
-        }
-        return DragIntent.Resize(
-            ResizeEdges.Left | ResizeEdges.Top | ResizeEdges.Right | ResizeEdges.Bottom,
-            _tuning.ResizeBothAxes);
-    }
+    private DragIntent ClassifyMode(Rect window, PointD cursor, PointD dragDelta) =>
+        DragIntentClassifier.ClassifyWithForce(window, cursor, dragDelta, _tuning, _forced);
 
     /// <summary>Union of the blacklisted actions for a window's class, process and title.</summary>
     private BlockedActions ResolveBlocked(string? className, string? processName, string? title)
@@ -464,6 +463,33 @@ public sealed class DragController
         if (DragConstraints.LocksAxis(modifiers)) delta = DragConstraints.LockAxis(delta);
         Rect proposed = _original.Translate(delta.X, delta.Y);
         Rect workArea = _snapshot.WorkAreaAt(position);
+
+        if (DragConstraints.SuppressesSnap(modifiers))
+        {
+            // Space suspends both dock zones and magnets for the rest of this drag.
+            _working = proposed;
+            BeginDragAlpha();
+            _committer.Submit(proposed, atUs);
+            return;
+        }
+
+        // Screen-edge dock zones (maximise / halves / quarters) take priority
+        // over magnets; leaving every band simply recomputes from the original
+        // rectangle, which restores the pre-dock size at the pointer.
+        if (_snapTuning.AeroZones)
+        {
+            Rect monitorBounds = _snapshot.MonitorAt(position).Bounds;
+            AeroDockZone zone = AeroZones.Classify(position, monitorBounds, _snapTuning);
+            if (zone != AeroDockZone.None)
+            {
+                Rect target = AeroZones.TargetRect(zone, workArea);
+                _working = target;
+                BeginDragAlpha();
+                _committer.Submit(target, atUs);
+                return;
+            }
+        }
+
         // Threshold-only magnets: outside the magnet zones the window tracks
         // the pointer exactly; inside a zone it clicks flush to the edge.  No
         // per-frame "gravity" pull — that made the window drift away from the
@@ -482,9 +508,13 @@ public sealed class DragController
         if (DragConstraints.LocksAxis(modifiers)) delta = DragConstraints.LockAxis(delta);
         Rect resized = LayoutSolver.Resize(_resizeBase, _intent.Edges, delta, _tuning.MinWindowWidth, _tuning.MinWindowHeight);
         resized = QuantizeResize(_resizeBase, resized, _intent.Edges);
-        Rect workArea = _snapshot.WorkAreaAt(position);
-        resized = SnapSolver.SnapResize(
-            resized, _intent.Edges, workArea, _tuning.MinWindowWidth, _tuning.MinWindowHeight, _snapTuning);
+        if (!DragConstraints.SuppressesSnap(modifiers))
+        {
+            Rect workArea = _snapshot.WorkAreaAt(position);
+            IReadOnlyList<Rect>? neighbors = _neighbors.Count > 0 ? _neighbors : null;
+            resized = SnapSolver.SnapResize(
+                resized, _intent.Edges, workArea, _tuning.MinWindowWidth, _tuning.MinWindowHeight, _snapTuning, neighbors);
+        }
         _working = resized;
         BeginDragAlpha();
         _committer.Submit(resized, atUs);

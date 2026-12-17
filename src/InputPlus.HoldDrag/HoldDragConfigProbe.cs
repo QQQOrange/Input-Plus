@@ -47,10 +47,9 @@ public static class HoldDragConfigProbe
     }
 
     /// <summary>
-    /// Short label of a resize-centre policy.  The wording is the historical
-    /// four-step wording (0 fixed bottom-right, 1 four-way expansion, 2 turns
-    /// into move, 3 nearest single side); the normaliser folds 2 into 1, so the
-    /// second step is only reachable from an un-normalised value.
+    /// Short label of a resize-centre policy: 0 fixed bottom-right, 1 four-way
+    /// expansion around the centre, 2 the grab turns into a move, 3 the single
+    /// nearest side.
     /// </summary>
     public static string ResizeCenterLabel(int policy) => policy switch
     {
@@ -76,7 +75,10 @@ public static class HoldDragConfigProbe
         foreach ((string label, double fx, double fy) in probes)
         {
             var grab = new PointD(window.X + (window.Width * fx), window.Y + (window.Height * fy));
-            DragIntent intent = DragIntentClassifier.Classify(window, grab, dragDelta, t);
+            // Probe the resize-pinned classification (the real path when a
+            // button is mapped to resize), so the centre-band ResizeCenter
+            // policy is visible in the table.
+            DragIntent intent = DragIntentClassifier.ClassifyWithForce(window, grab, dragDelta, t, DragMode.Resize);
             string edgeX = HorizontalEdge(intent);
             string edgeY = VerticalEdge(intent);
             if (intent.Mode == DragMode.Move)
@@ -135,16 +137,22 @@ public static class HoldDragConfigProbe
     private static string HorizontalEdge(DragIntent intent)
     {
         if (intent.Mode != DragMode.Resize) return "None";
-        if ((intent.Edges & ResizeEdges.Left) != 0) return "Left";
-        if ((intent.Edges & ResizeEdges.Right) != 0) return "Right";
+        bool left = (intent.Edges & ResizeEdges.Left) != 0;
+        bool right = (intent.Edges & ResizeEdges.Right) != 0;
+        if (left && right) return "Center";
+        if (left) return "Left";
+        if (right) return "Right";
         return "Center";
     }
 
     private static string VerticalEdge(DragIntent intent)
     {
         if (intent.Mode != DragMode.Resize) return "None";
-        if ((intent.Edges & ResizeEdges.Top) != 0) return "Top";
-        if ((intent.Edges & ResizeEdges.Bottom) != 0) return "Bottom";
+        bool top = (intent.Edges & ResizeEdges.Top) != 0;
+        bool bottom = (intent.Edges & ResizeEdges.Bottom) != 0;
+        if (top && bottom) return "Center";
+        if (top) return "Top";
+        if (bottom) return "Bottom";
         return "Center";
     }
 
@@ -152,14 +160,16 @@ public static class HoldDragConfigProbe
     {
         if (intent.Mode == DragMode.Move)
         {
-            // Policy 0 disables resizing (every grab point becomes a move); the
-            // remaining policies reach a move verdict only inside the centre
-            // band, which historically meant four-way expansion (policy 3 falls
-            // back to the horizontal tie of its diagonal criterion).
-            if (tuning.ResizeCenter == 0) return "换成移动";
-            if (tuning.ResizeCenter == 3) return "只变宽";
-            return "四向扩张（宽高同时变）";
+            // Only the centre band of policy 2 (centre grab turns into move)
+            // reaches a move verdict from the classifier.
+            return "换成移动";
         }
+        bool left = (intent.Edges & ResizeEdges.Left) != 0;
+        bool right = (intent.Edges & ResizeEdges.Right) != 0;
+        bool top = (intent.Edges & ResizeEdges.Top) != 0;
+        bool bottom = (intent.Edges & ResizeEdges.Bottom) != 0;
+        bool allFour = left && right && top && bottom;
+        if (allFour) return "四向扩张（宽高同时变）";
         bool horizontal = intent.ResizesHorizontally;
         bool vertical = intent.ResizesVertically;
         if (horizontal && vertical) return "宽高同时变";

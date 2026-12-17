@@ -61,8 +61,9 @@ public static class GestureOptionsWire
         return fallback;
     }
 
-    private static double ParseText(string text, double fallback)
-        => double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed)
+    private static double ParseText(string text, double fallback) =>
+        double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed)
+        && double.IsFinite(parsed)
             ? parsed
             : fallback;
 }

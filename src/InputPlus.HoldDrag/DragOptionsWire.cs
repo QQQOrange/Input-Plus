@@ -26,6 +26,10 @@ public static class DragOptionsWire
             [nameof(DragTuning.HoldDelayMs)] = t.HoldDelayMs.ToString(CultureInfo.InvariantCulture),
             [nameof(DragTuning.MinWindowWidth)] = t.MinWindowWidth.ToString(CultureInfo.InvariantCulture),
             [nameof(DragTuning.MinWindowHeight)] = t.MinWindowHeight.ToString(CultureInfo.InvariantCulture),
+            [nameof(DragTuning.ResizeFineRate)] = t.ResizeFineRate.ToString(CultureInfo.InvariantCulture),
+            [nameof(DragTuning.AutoRemaximize)] = t.AutoRemaximize.ToString(CultureInfo.InvariantCulture),
+            [nameof(DragTuning.AutoFocus)] = t.AutoFocus ? "true" : "false",
+            [nameof(DragTuning.RefreshDelayMs)] = t.RefreshDelayMs.ToString(CultureInfo.InvariantCulture),
         };
     }
 
@@ -44,6 +48,10 @@ public static class DragOptionsWire
         if (TryInt(values, nameof(DragTuning.HoldDelayMs), out i)) t = t with { HoldDelayMs = i };
         if (TryInt(values, nameof(DragTuning.MinWindowWidth), out i)) t = t with { MinWindowWidth = i };
         if (TryInt(values, nameof(DragTuning.MinWindowHeight), out i)) t = t with { MinWindowHeight = i };
+        if (TryInt(values, nameof(DragTuning.ResizeFineRate), out i)) t = t with { ResizeFineRate = i };
+        if (TryInt(values, nameof(DragTuning.AutoRemaximize), out i)) t = t with { AutoRemaximize = i };
+        if (TryBool(values, nameof(DragTuning.AutoFocus), out b)) t = t with { AutoFocus = b };
+        if (TryInt(values, nameof(DragTuning.RefreshDelayMs), out i)) t = t with { RefreshDelayMs = i };
         return t.Normalize();
     }
 

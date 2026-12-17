@@ -60,11 +60,14 @@ internal partial class HoldDragView : UserControl
         FillActionBox(X1Box);
         FillActionBox(X2Box);
 
-        // 旧版的第四档（"再加别的窗口的内侧"）在新引擎里没有等价物，已并进第三档；
-        // 盘上还写着 3 的老配置按 2 显示（投影时 2 与 3 也走同一条路）。
+        // 四档：0 关 / 1 只贴屏幕边 / 2 再加别的窗口外侧 / 3 再加窗口内侧与贴边分屏。
         AutoSnapBox.Items.Add(Item(Loc.T("关"), "0"));
         AutoSnapBox.Items.Add(Item(Loc.T("只贴屏幕边和任务栏"), "1"));
         AutoSnapBox.Items.Add(Item(Loc.T("再加别的窗口"), "2"));
+        AutoSnapBox.Items.Add(Item(Loc.T("再加窗口内侧与贴边分屏"), "3"));
+        RestoreMaximizeBox.Items.Add(Item(Loc.T("关"), "0"));
+        RestoreMaximizeBox.Items.Add(Item(Loc.T("拖到别的显示器时重新最大化"), "1"));
+        RestoreMaximizeBox.Items.Add(Item(Loc.T("换屏重新最大化，一秒后自动还原"), "2"));
     }
 
     private static ComboBoxItem Item(string text, string tag) =>
@@ -127,7 +130,9 @@ internal partial class HoldDragView : UserControl
             Select(MiddleBox, cfg.MiddleButtonAction);
             Select(X1Box, cfg.Side1Action);
             Select(X2Box, cfg.Side2Action);
-            Select(AutoSnapBox, Num(Math.Min(cfg.SnapMode, 2)));
+            Select(AutoSnapBox, Num(Math.Clamp(cfg.SnapMode, 0, 3)));
+            Select(RestoreMaximizeBox, Num(Math.Clamp(cfg.RestoreMaximizeMode, 0, 2)));
+            AutoFocusBox.IsChecked = cfg.AutoFocusOnDrag;
             SnapThresholdBox.Text = Num(cfg.SnapEdgePx);
             SnapGapBox.Text = Num(cfg.SnapGapPx);
             // 拖动半透明：0 与 255 都是"关"，所以这里按字段原值显示，
@@ -135,8 +140,9 @@ internal partial class HoldDragView : UserControl
             MoveTransBox.Text = Num(cfg.MoveOpacity);
             WheelResizeBox.IsChecked = cfg.WheelResizes;
             ZoomFracBox.Text = Num(cfg.ZoomDivisor);
+            FastZoomBox.Text = Num(cfg.FastZoomDivisor);
             MoveRateBox.Text = Num(cfg.MovePixelsPerTick);
-            ResizeRateBox.Text = Num(cfg.ResizePixelsPerTick);
+            RefreshDelayBox.Text = Num(cfg.FrameIntervalMs);
             ProcessBlacklistBox.Text = cfg.ExcludedProcesses;
             WindowBlacklistBox.Text = cfg.ExcludedWindows;
         }
@@ -482,7 +488,10 @@ internal partial class HoldDragView : UserControl
             case "Side1Action": _cfg.Side1Action = value; break;
             case "Side2Action": _cfg.Side2Action = value; break;
             case "SnapMode":
-                _cfg.SnapMode = ParseInt(value, _cfg.SnapMode);
+                _cfg.SnapMode = Math.Clamp(ParseInt(value, _cfg.SnapMode), 0, 3);
+                break;
+            case "RestoreMaximizeMode":
+                _cfg.RestoreMaximizeMode = Math.Clamp(ParseInt(value, _cfg.RestoreMaximizeMode), 0, 2);
                 break;
             default: return;
         }
@@ -498,6 +507,7 @@ internal partial class HoldDragView : UserControl
         {
             case "WheelResizes": _cfg.WheelResizes = on; break;
             case "ConsumeTrigger": _cfg.ConsumeTrigger = on; break;
+            case "AutoFocusOnDrag": _cfg.AutoFocusOnDrag = on; break;
             default: return;
         }
         ScheduleCommit();
@@ -518,9 +528,10 @@ internal partial class HoldDragView : UserControl
             case "MoveOpacity": _cfg.MoveOpacity = Math.Clamp(n, 0, 255); break;
             case "HoldDelayMs": _cfg.HoldDelayMs = Math.Clamp(n, 0, 5000); break;
             case "MovePixelsPerTick": _cfg.MovePixelsPerTick = Math.Clamp(n, 1, 8); break;
-            case "ResizePixelsPerTick": _cfg.ResizePixelsPerTick = Math.Clamp(n, 1, 8); break;
             // 滚轮缩放的分母：max(2, …)，上限是 8 位无符号整数的物理边界 255。
             case "ZoomDivisor": _cfg.ZoomDivisor = Math.Clamp(n, 2, 255); break;
+            case "FastZoomDivisor": _cfg.FastZoomDivisor = Math.Clamp(n, 2, 255); break;
+            case "FrameIntervalMs": _cfg.FrameIntervalMs = Math.Clamp(n, 0, 255); break;
             default: return;
         }
         ScheduleCommit();
@@ -651,8 +662,11 @@ internal partial class HoldDragView : UserControl
         _cfg.SnapEnabled = true;
         _cfg.WheelResizes = true;
         _cfg.ZoomDivisor = 20;
+        _cfg.FastZoomDivisor = 64;
         _cfg.MovePixelsPerTick = 2;
-        _cfg.ResizePixelsPerTick = 5;
+        _cfg.FrameIntervalMs = 0;
+        _cfg.RestoreMaximizeMode = 1;
+        _cfg.AutoFocusOnDrag = false;
         _cfg.ExcludedProcesses = "wps.exe" + Environment.NewLine + "code.exe";
         Fill();
         RefreshStatus();

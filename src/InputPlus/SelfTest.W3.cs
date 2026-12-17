@@ -195,6 +195,48 @@ public static partial class SelfTest
         });
         CheckEqual("W3 阈值：新键坏值回退基准（不回看旧键）", broken.Threshold, 0.05);
 
+        // 新键是空白串 = 没写：回退旧键（与缺键同义）
+        AlignTuning blankNew = GestureOptionsWire.FromWire(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [GestureOptionsWire.ThresholdKey] = "   ",
+            [GestureOptionsWire.LegacyThresholdKey] = "0.06",
+            [GestureOptionsWire.ImmediateThresholdKey] = "",
+            [GestureOptionsWire.LegacyImmediateThresholdKey] = "0.04",
+        });
+        CheckEqual("W3 阈值：新键空白串回退旧键 Threshold", blankNew.Threshold, 0.06);
+        CheckEqual("W3 阈值：新键空串回退旧键 ImmediateThreshold", blankNew.ImmediateThreshold, 0.04);
+
+        // 非有限数（NaN / Infinity）按坏值处理，回退基准，不能把 NaN 带进引擎
+        AlignTuning nonFinite = GestureOptionsWire.FromWire(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [GestureOptionsWire.ThresholdKey] = "NaN",
+            [GestureOptionsWire.ImmediateThresholdKey] = "Infinity",
+            [GestureOptionsWire.TieMarginKey] = "-Infinity",
+        }, new AlignTuning { Threshold = 0.07, ImmediateThreshold = 0.03, TieMarginRatio = 0.25 });
+        CheckEqual("W3 阈值：NaN 阈值回退基准", nonFinite.Threshold, 0.07);
+        CheckEqual("W3 阈值：Infinity 立即阈值回退基准", nonFinite.ImmediateThreshold, 0.03);
+        CheckNear("W3 阈值：-Infinity 边距回退基准比例", (float)nonFinite.TieMarginRatio, 0.25f, 1e-4f);
+
+        // 夹取边界：低于下限贴 0.001，高于上限贴 1.0，负边距贴 0，边距超阈值贴 1
+        AlignTuning tooLow = GestureOptionsWire.FromWire(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [GestureOptionsWire.ThresholdKey] = "0.0001",
+            [GestureOptionsWire.ImmediateThresholdKey] = "0",
+            [GestureOptionsWire.TieMarginKey] = "-1",
+        });
+        CheckEqual("W3 阈值：阈值低于下限夹到 0.001", tooLow.Threshold, 0.001);
+        CheckEqual("W3 阈值：立即阈值 0 夹到 0.001", tooLow.ImmediateThreshold, 0.001);
+        CheckEqual("W3 阈值：负边距比例夹到 0", tooLow.TieMarginRatio, 0.0);
+        AlignTuning tooHigh = GestureOptionsWire.FromWire(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [GestureOptionsWire.ThresholdKey] = "5",
+            [GestureOptionsWire.ImmediateThresholdKey] = "2",
+            [GestureOptionsWire.TieMarginKey] = "9",
+        });
+        CheckEqual("W3 阈值：阈值高于上限夹到 1", tooHigh.Threshold, 1.0);
+        CheckEqual("W3 阈值：立即阈值高于上限夹到 1", tooHigh.ImmediateThreshold, 1.0);
+        CheckEqual("W3 阈值：边距大于阈值时比例夹到 1", tooHigh.TieMarginRatio, 1.0);
+
         // ToWire 只写新键：恰好三个键、键集合 = Keys、无旧前缀
         var outWire = GestureOptionsWire.ToWire(AlignTuning.Default);
         Check("W3 阈值：ToWire 正好三个键", outWire.Count == 3);

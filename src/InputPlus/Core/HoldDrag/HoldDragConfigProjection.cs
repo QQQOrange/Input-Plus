@@ -360,13 +360,16 @@ internal sealed class HoldDragEffective
 /// </summary>
 internal static class HoldDragConfigProjection
 {
-    /// <summary>旧值 → 新值的 ResizeCenter 重映射（设计 §3.4 ⚠W-2）。</summary>
+    /// <summary>
+    /// 旧值 → 新值的 ResizeCenter 映射。新引擎四档语义与旧版逐一对应，所以是恒等映射：
+    /// 0 固定改右下 / 1 四向扩张 / 2 抓正中转移动 / 3 按最近一条边单轴；未知值归四向扩张。
+    /// </summary>
     public static int MapResizeCenter(int legacy) => legacy switch
     {
-        0 => 1, // 旧 0 = 抓正中固定改右下；新 0 = 完全不能缩放。改判成四向扩张（保住"能缩放"）
-        1 => 1, // 四向扩张 → 四向扩张
-        2 => 0, // 旧 2 = 抓正中改成移动；新 0 = 全部变移动（保住"中间带回移动"的意图）
-        3 => 3, // 按最近一条边（单轴）
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        3 => 3,
         _ => 1,
     };
 
@@ -388,15 +391,21 @@ internal static class HoldDragConfigProjection
             MoveTrans = doc.MoveOpacity,
             MoveRate = doc.MovePixelsPerTick,
             ResizeRate = MapResizeRate(doc.ZoomDivisor),
+            ResizeFineRate = MapResizeRate(doc.FastZoomDivisor),
             ResizeCenter = MapResizeCenter(doc.CenterResizeMode),
             ResizeBothAxes = doc.DualAxisResize,
             ResizeAxesThreshold = doc.AxisAdoptPx,
             HoldDelayMs = Math.Clamp(doc.HoldDelayMs, 0, 2000),
+            AutoRemaximize = doc.RestoreMaximizeMode,
+            AutoFocus = doc.AutoFocusOnDrag,
+            RefreshDelayMs = doc.FrameIntervalMs,
         }.Normalize();
 
-        // AutoSnap 四档：0 = 关；1 = 只贴屏幕边；2/3 = 再加别的窗口（"内侧"那一档新引擎没有）。
-        // 旧的 AeroSnap 总闸一起算进来：它关掉时连屏幕边都不贴（UI 里这一项已并进「吸附」下拉）。
+        // 吸附档位：0 = 关；1 = 只贴屏幕边；2 = 再加别的窗口外侧/对齐；3 = 再加窗口内侧。
+        // AeroSnap（贴边分屏族）在界面里并进了「吸附」总闸：它关掉时既没磁吸也没贴边分屏；
+        // AutoSnap=0 只关磁吸，贴边分屏仍按 AeroSnap/总闸走。
         bool snapToNeighbors = doc.SnapMode >= 2;
+        bool snapInside = doc.SnapMode >= 3;
         bool snapToWorkArea = doc.SnapEnabled && doc.SnapMode >= 1;
         SnapTuning snap = new SnapTuning
         {
@@ -404,6 +413,8 @@ internal static class HoldDragConfigProjection
             GapPx = Math.Max(0, doc.SnapGapPx),
             SnapToWorkArea = snapToWorkArea,
             SnapToNeighbors = snapToNeighbors,
+            SnapInside = snapInside,
+            AeroZones = doc.SnapEnabled,
         }.Normalize();
 
         var captionless = new List<string>();

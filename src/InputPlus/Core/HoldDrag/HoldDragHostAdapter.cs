@@ -55,6 +55,13 @@ internal sealed class HoldDragHostAdapter : IDisposable
     private const int VkControl = 0x11;
     private const int VkMenu = 0x12;
     private const int VkEscape = 0x1B;
+    private const int VkSpace = 0x20;
+    private const int VkLShift = 0xA0;
+    private const int VkRShift = 0xA1;
+    private const int VkLControl = 0xA2;
+    private const int VkRControl = 0xA3;
+    private const int VkLMenu = 0xA4;
+    private const int VkRMenu = 0xA5;
     private const int SwMinimize = 6;
     private const int SwMaximize = 3;
     private const int SwRestore = 9;
@@ -114,6 +121,15 @@ internal sealed class HoldDragHostAdapter : IDisposable
     private double _activeScale = 1.0;
     private int _cursorX;
     private int _cursorY;
+
+    // ---- 修饰键 / 自动再最大化 ----
+    private bool _spaceHeld;
+    private Host.PixelRect _startMonitorBounds;
+    private bool _sessionStartedMaximized;
+    private bool _remaximized;
+    private long _remaximizedAtMs;
+    private bool _autoLocked;
+    private int _refreshDelayMs;
 
     // ---- 双击判据（第一次抬键时窗口没动才算一下点击） ----
     private long _tapAtMs;
@@ -192,6 +208,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 AppSettings? settings = _settings();
                 bool enabled = settings is not null && settings.HoldDragEnabled && !_suspended;
                 _effective = HoldDragConfigProjection.Project(settings?.HoldDragJson);
+                _refreshDelayMs = _effective.Tuning.RefreshDelayMs;
                 bool wasActive = _active;
                 _active = enabled && _hook is not null && _keyHook is not null;
                 if (wasActive != _active)
@@ -304,6 +321,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
             {
                 controller.Tick(NowUs());
                 SyncFromController();
+                MaybeRestoreRemaximized();
             }
             catch (Exception ex)
             {
@@ -407,6 +425,23 @@ internal sealed class HoldDragHostAdapter : IDisposable
                     // 取消归取消，键仍透传（回退钩子模式下返回值才生效）：与 native 路径和"Esc 不吞"一致。
                     return false;
                 }
+                // 拖动期间的修饰键：空格临时关吸附（连键吞掉，防漏进目标程序）；
+                // Shift 切细调档并锁单轴（同样吞掉，防输入法/选区）。
+                if (_controller is not null
+                    && _controller.Phase is DragPhase.Dragging or DragPhase.Resizing
+                    && !injected)
+                {
+                    if (vk == VkSpace)
+                    {
+                        _spaceHeld = down;
+                        return true;
+                    }
+                    if (IsModifierVk(vk))
+                    {
+                        return true;
+                    }
+                }
+                if (vk == VkSpace && !down) _spaceHeld = false;
                 if (_effective.TriggerIsMouse) return false;
                 if (vk != _effective.TriggerVk) return false;
                 if (injected) return false;
@@ -498,7 +533,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
             if (phase is not (DragPhase.Dragging or DragPhase.Resizing)) return false;
             try
             {
-                _controller.PointerWheel(delta, NowUs());
+                _controller.PointerWheel(delta, NowUs(), ReadModifiers());
                 SyncFromController();
                 return true;
             }
@@ -523,6 +558,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 PointD position = ToLogicalPoint(x, y);
                 _controller.PointerMove(position, NowUs(), ReadModifiers());
                 SyncFromController();
+                TryAutoRemaximize(x, y);
             }
             catch (Exception ex)
             {
@@ -678,7 +714,17 @@ internal sealed class HoldDragHostAdapter : IDisposable
         _cursorY = y;
         _activeScale = scale;
         _alphaOnWindow = ReadAlpha(hwnd);
+        _spaceHeld = false;
+        _startMonitorBounds = monitor.Bounds;
+        _sessionStartedMaximized = maximized;
+        _remaximized = false;
+        _remaximizedAtMs = 0;
+        _autoLocked = false;
         controller.SetWindowAlpha(_alphaOnWindow);
+        if (eff.Tuning.AutoFocus && action == HoldDragAction.Move)
+        {
+            try { NativeMethods.SetForegroundWindow(hwnd); } catch { }
+        }
         return true;
     }
 
@@ -715,6 +761,11 @@ internal sealed class HoldDragHostAdapter : IDisposable
             _controller = null;
             _sessionHwnd = nint.Zero;
             _sessionVk = 0;
+            _spaceHeld = false;
+            _remaximized = false;
+            _remaximizedAtMs = 0;
+            _autoLocked = false;
+            _sessionStartedMaximized = false;
         }
     }
 
@@ -785,17 +836,85 @@ internal sealed class HoldDragHostAdapter : IDisposable
         }
         else
         {
+            // 双击右键：按抓点在窗口内的 3x3 格把窗口停靠到对应半屏/四分之一屏；
+            // 正中间一格不改。最大化窗口先还原再落位。
+            PointD cursor = ToLogicalPoint(x, y);
             RefreshMonitors();
             Host.MonitorInfo monitor = MonitorFor(x, y);
-            int midX = (monitor.WorkArea.Left + monitor.WorkArea.Right) / 2;
-            int midY = (monitor.WorkArea.Top + monitor.WorkArea.Bottom) / 2;
-            bool left = x < midX;
-            bool top = y < midY;
-            WindowService.Snap(hwnd, left
-                ? (top ? SnapSide.TopLeft : SnapSide.BottomLeft)
-                : (top ? SnapSide.TopRight : SnapSide.BottomRight));
+            double scale = monitor.Dpi > 0 ? monitor.Dpi / 96.0 : 1.0;
+            Rect windowLogical = ReadWindowRect(hwnd, scale);
+            if (windowLogical.Width <= 0.0 || windowLogical.Height <= 0.0) return true;
+            AeroDockZone zone = AeroZones.DockByPosition(windowLogical, cursor);
+            if (zone == AeroDockZone.None) return true;
+            Rect target = AeroZones.TargetRect(zone, ToLogicalRect(monitor.WorkArea, scale));
+            if (NativeMethods.IsZoomed(hwnd)) NativeMethods.ShowWindow(hwnd, SwRestore);
+            var physical = new Host.PixelRect(
+                (int)Math.Round(target.Left * scale),
+                (int)Math.Round(target.Top * scale),
+                (int)Math.Round((target.Left + target.Width) * scale),
+                (int)Math.Round((target.Top + target.Height) * scale));
+            _platform.TryMoveWindow(hwnd, physical);
         }
         return true;
+    }
+
+    private static bool IsModifierVk(int vk) =>
+        vk is VkShift or VkLShift or VkRShift or VkControl or VkLControl or VkRControl or VkMenu or VkLMenu or VkRMenu;
+
+    private static Rect ReadWindowRect(nint hwnd, double scale)
+    {
+        if (!NativeMethods.GetWindowRect(hwnd, out NativeMethods.RECT rect)) return default;
+        return ToLogicalRect(new Host.PixelRect(rect.Left, rect.Top, rect.Right, rect.Bottom), scale);
+    }
+
+    /// <summary>
+    /// 最大化窗口被拖到另一台显示器：按 <see cref="DragTuning.AutoRemaximize"/> 在目标屏重新最大化
+    /// （模式 2 一秒后在 <see cref="MaybeRestoreRemaximized"/> 里还原回普通窗口继续拖）。
+    /// </summary>
+    private void TryAutoRemaximize(int x, int y)
+    {
+        if (!_sessionStartedMaximized || _remaximized || _autoLocked) return;
+        HoldDragEffective? eff = _effective;
+        DragController? controller = _controller;
+        if (eff is null || controller is null || eff.Tuning.AutoRemaximize <= 0) return;
+        if (_sessionAction != HoldDragAction.Move || controller.Phase != DragPhase.Dragging) return;
+        Host.MonitorInfo monitor = MonitorFor(x, y);
+        if (monitor.Bounds.Left == _startMonitorBounds.Left && monitor.Bounds.Top == _startMonitorBounds.Top
+            && monitor.Bounds.Width == _startMonitorBounds.Width && monitor.Bounds.Height == _startMonitorBounds.Height)
+        {
+            return;
+        }
+        double scale = monitor.Dpi > 0 ? monitor.Dpi / 96.0 : 1.0;
+        Rect target = ToLogicalRect(monitor.WorkArea, scale);
+        var physical = new Host.PixelRect(
+            (int)Math.Round(target.Left * scale),
+            (int)Math.Round(target.Top * scale),
+            (int)Math.Round((target.Left + target.Width) * scale),
+            (int)Math.Round((target.Top + target.Height) * scale));
+        _platform.TryMoveWindow(_sessionHwnd, physical);
+        NativeMethods.ShowWindow(_sessionHwnd, SwMaximize);
+        _remaximized = true;
+        _remaximizedAtMs = NowMs();
+        if (eff.Tuning.AutoRemaximize == 1) _autoLocked = true;
+    }
+
+    private void MaybeRestoreRemaximized()
+    {
+        if (!_remaximized || _controller is null) return;
+        HoldDragEffective? eff = _effective;
+        if (eff is null || eff.Tuning.AutoRemaximize != 2) return;
+        if (NowMs() - _remaximizedAtMs < 1000) return;
+        _remaximized = false;
+        _remaximizedAtMs = 0;
+        try
+        {
+            NativeMethods.ShowWindow(_sessionHwnd, SwRestore);
+            _autoLocked = false;
+        }
+        catch (Exception ex)
+        {
+            Report(ex, "还原自动再最大化窗口");
+        }
     }
 
     // ---------------- 引擎 → 窗口 ----------------
@@ -810,7 +929,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
         DragController controller = _controller!;
         try
         {
-            if (controller.Committer.AppliedCount != _appliedCount)
+            if (!_autoLocked && controller.Committer.AppliedCount != _appliedCount)
             {
                 _appliedCount = controller.Committer.AppliedCount;
                 Rect logical = controller.CommittedRect;
@@ -937,6 +1056,9 @@ internal sealed class HoldDragHostAdapter : IDisposable
                                 CoreLog.Info($"[按住拖拽] 窗口落位 第{item.Ordinal}次 成功={ok} hwnd=0x{pair.Key:X} "
                                              + $"矩形={item.Rect.Left},{item.Rect.Top},{item.Rect.Width}x{item.Rect.Height}");
                             }
+                            // 节流：每写完一帧按设置歇一会儿，让被拖的慢窗口跟上再放下帧。
+                            int delay = _refreshDelayMs;
+                            if (ok && delay > 0) Thread.Sleep(delay);
                         }
                         if (item.HasAlpha)
                         {
@@ -1144,12 +1266,13 @@ internal sealed class HoldDragHostAdapter : IDisposable
         }
     }
 
-    private static DragModifiers ReadModifiers()
+    private DragModifiers ReadModifiers()
     {
         DragModifiers modifiers = DragModifiers.None;
-        if ((NativeMethods.GetAsyncKeyState(VkShift) & 0x8000) != 0) modifiers |= DragModifiers.Shift;
-        if ((NativeMethods.GetAsyncKeyState(VkControl) & 0x8000) != 0) modifiers |= DragModifiers.Control;
-        if ((NativeMethods.GetAsyncKeyState(VkMenu) & 0x8000) != 0) modifiers |= DragModifiers.Alt;
+        if ((NativeMethods.GetAsyncKeyState(VkShift) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkLShift) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkRShift) & 0x8000) != 0) modifiers |= DragModifiers.Shift;
+        if ((NativeMethods.GetAsyncKeyState(VkControl) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkLControl) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkRControl) & 0x8000) != 0) modifiers |= DragModifiers.Control;
+        if ((NativeMethods.GetAsyncKeyState(VkMenu) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkLMenu) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkRMenu) & 0x8000) != 0) modifiers |= DragModifiers.Alt;
+        if (_spaceHeld || (NativeMethods.GetAsyncKeyState(VkSpace) & 0x8000) != 0) modifiers |= DragModifiers.Space;
         return modifiers;
     }
 

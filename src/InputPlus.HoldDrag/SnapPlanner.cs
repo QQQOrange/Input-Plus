@@ -17,6 +17,7 @@ public enum SnapSource
     WorkEdge,
     NeighborSide,
     NeighborAlign,
+    NeighborInside,
 }
 
 /// <summary>
@@ -61,6 +62,14 @@ public sealed record SnapTuning
     public bool SnapToWorkArea { get; init; } = true;
     public bool SnapToNeighbors { get; init; } = true;
 
+    /// <summary>Third snap level: also align to the inner borders of a containing neighbour window.</summary>
+    public bool SnapInside { get; init; } = true;
+
+    /// <summary>Screen-edge dock family (maximise / halves / quarters), independent of magnet snapping.</summary>
+    public bool AeroZones { get; init; } = true;
+    public double AeroEdgeBandPx { get; init; } = 8.0;
+    public double AeroCornerBandPx { get; init; } = 48.0;
+
     public static SnapTuning Default { get; } = new();
 
     public SnapTuning Normalize() => this with
@@ -70,6 +79,8 @@ public sealed record SnapTuning
         GapPx = Clamp(GapPx, 0.0, 512.0, 10.0),
         GapWeight = Clamp(GapWeight, 0.0, 4.0, 1.0),
         AlignPenaltyPerPx = Clamp(AlignPenaltyPerPx, 0.0, 10.0, 0.25),
+        AeroEdgeBandPx = Clamp(AeroEdgeBandPx, 0.0, 64.0, 8.0),
+        AeroCornerBandPx = Clamp(AeroCornerBandPx, 0.0, 256.0, 48.0),
     };
 
     private static double Clamp(double value, double low, double high, double fallback) =>
@@ -95,6 +106,10 @@ public static class SnapOptionsWire
             [nameof(SnapTuning.AlignPenaltyPerPx)] = t.AlignPenaltyPerPx.ToString("R", CultureInfo.InvariantCulture),
             [nameof(SnapTuning.SnapToWorkArea)] = t.SnapToWorkArea ? "true" : "false",
             [nameof(SnapTuning.SnapToNeighbors)] = t.SnapToNeighbors ? "true" : "false",
+            [nameof(SnapTuning.SnapInside)] = t.SnapInside ? "true" : "false",
+            [nameof(SnapTuning.AeroZones)] = t.AeroZones ? "true" : "false",
+            [nameof(SnapTuning.AeroEdgeBandPx)] = t.AeroEdgeBandPx.ToString("R", CultureInfo.InvariantCulture),
+            [nameof(SnapTuning.AeroCornerBandPx)] = t.AeroCornerBandPx.ToString("R", CultureInfo.InvariantCulture),
         };
     }
 
@@ -109,6 +124,10 @@ public static class SnapOptionsWire
         if (TryDouble(values, nameof(SnapTuning.AlignPenaltyPerPx), out d)) t = t with { AlignPenaltyPerPx = d };
         if (TryBool(values, nameof(SnapTuning.SnapToWorkArea), out bool b)) t = t with { SnapToWorkArea = b };
         if (TryBool(values, nameof(SnapTuning.SnapToNeighbors), out b)) t = t with { SnapToNeighbors = b };
+        if (TryBool(values, nameof(SnapTuning.SnapInside), out b)) t = t with { SnapInside = b };
+        if (TryBool(values, nameof(SnapTuning.AeroZones), out b)) t = t with { AeroZones = b };
+        if (TryDouble(values, nameof(SnapTuning.AeroEdgeBandPx), out d)) t = t with { AeroEdgeBandPx = d };
+        if (TryDouble(values, nameof(SnapTuning.AeroCornerBandPx), out d)) t = t with { AeroCornerBandPx = d };
         return t.Normalize();
     }
 
@@ -178,6 +197,16 @@ public static partial class SnapSolver
                     Offer(xs, SnapAxis.Horizontal, SnapSource.NeighborAlign, n.CenterX - moving.CenterX, t.NeighborThresholdPx, i, 0.0, t.GapWeight, penalty);
                 }
 
+                if (t.SnapInside && overlapY > 0.0
+                    && moving.Top >= n.Top - 0.5 && moving.Bottom <= n.Bottom + 0.5)
+                {
+                    // Third level: the moving window is inside the neighbour's
+                    // vertical span, so its own borders can dock to the
+                    // neighbour's inner left/right borders.
+                    Offer(xs, SnapAxis.Horizontal, SnapSource.NeighborInside, n.Left - moving.Left, t.NeighborThresholdPx, i, 0.0, t.GapWeight, 0.0);
+                    Offer(xs, SnapAxis.Horizontal, SnapSource.NeighborInside, n.Right - moving.Right, t.NeighborThresholdPx, i, 0.0, t.GapWeight, 0.0);
+                }
+
                 if (overlapX > 0.0)
                 {
                     Offer(ys, SnapAxis.Vertical, SnapSource.NeighborSide, n.Bottom + t.GapPx - moving.Top, t.NeighborThresholdPx, i, t.GapPx, t.GapWeight, 0.0);
@@ -189,6 +218,13 @@ public static partial class SnapSolver
                     Offer(ys, SnapAxis.Vertical, SnapSource.NeighborAlign, n.Top - moving.Top, t.NeighborThresholdPx, i, 0.0, t.GapWeight, penalty);
                     Offer(ys, SnapAxis.Vertical, SnapSource.NeighborAlign, n.Bottom - moving.Bottom, t.NeighborThresholdPx, i, 0.0, t.GapWeight, penalty);
                     Offer(ys, SnapAxis.Vertical, SnapSource.NeighborAlign, n.CenterY - moving.CenterY, t.NeighborThresholdPx, i, 0.0, t.GapWeight, penalty);
+                }
+
+                if (t.SnapInside && overlapX > 0.0
+                    && moving.Left >= n.Left - 0.5 && moving.Right <= n.Right + 0.5)
+                {
+                    Offer(ys, SnapAxis.Vertical, SnapSource.NeighborInside, n.Top - moving.Top, t.NeighborThresholdPx, i, 0.0, t.GapWeight, 0.0);
+                    Offer(ys, SnapAxis.Vertical, SnapSource.NeighborInside, n.Bottom - moving.Bottom, t.NeighborThresholdPx, i, 0.0, t.GapWeight, 0.0);
                 }
             }
         }
@@ -225,10 +261,14 @@ public static partial class SnapSolver
         Rect workArea,
         double minWidth,
         double minHeight,
-        SnapTuning? tuning = null)
+        SnapTuning? tuning = null,
+        IReadOnlyList<Rect>? neighbors = null)
     {
         SnapTuning t = (tuning ?? SnapTuning.Default).Normalize();
-        if (!t.SnapToWorkArea || t.EdgeThresholdPx <= 0.0) return rect;
+        if ((!t.SnapToWorkArea || t.EdgeThresholdPx <= 0.0) && !t.SnapToNeighbors) return rect;
+        // Scale factor: a zero threshold disables only the work-area border magnet.
+        double workEdge = t.SnapToWorkArea ? t.EdgeThresholdPx : 0.0;
+        IReadOnlyList<Rect>? edgeNeighbors = t.SnapToNeighbors ? neighbors : null;
         double left = rect.Left;
         double top = rect.Top;
         double right = rect.Right;
@@ -241,18 +281,28 @@ public static partial class SnapSolver
         // centre-out geometry, so that axis does not snap at all.
         if (resizeLeft && !resizeRight)
         {
-            if (Math.Abs(rect.Left - workArea.Left) <= t.EdgeThresholdPx
+            if (workEdge > 0.0 && Math.Abs(rect.Left - workArea.Left) <= workEdge
                 && rect.Right - workArea.Left >= minWidth)
             {
                 left = workArea.Left;
             }
+            else if (TryNeighborEdge(edgeNeighbors, rect.Left, rect.Top, rect.Bottom, vertical: false, t.NeighborThresholdPx, out double target)
+                     && rect.Right - target >= minWidth)
+            {
+                left = target;
+            }
         }
         else if (resizeRight && !resizeLeft)
         {
-            if (Math.Abs(rect.Right - workArea.Right) <= t.EdgeThresholdPx
+            if (workEdge > 0.0 && Math.Abs(rect.Right - workArea.Right) <= workEdge
                 && workArea.Right - rect.Left >= minWidth)
             {
                 right = workArea.Right;
+            }
+            else if (TryNeighborEdge(edgeNeighbors, rect.Right, rect.Top, rect.Bottom, vertical: false, t.NeighborThresholdPx, out double target)
+                     && target - rect.Left >= minWidth)
+            {
+                right = target;
             }
         }
 
@@ -260,22 +310,78 @@ public static partial class SnapSolver
         bool resizeBottom = (edges & ResizeEdges.Bottom) != 0;
         if (resizeTop && !resizeBottom)
         {
-            if (Math.Abs(rect.Top - workArea.Top) <= t.EdgeThresholdPx
+            if (workEdge > 0.0 && Math.Abs(rect.Top - workArea.Top) <= workEdge
                 && rect.Bottom - workArea.Top >= minHeight)
             {
                 top = workArea.Top;
             }
+            else if (TryNeighborEdge(edgeNeighbors, rect.Top, rect.Left, rect.Right, vertical: true, t.NeighborThresholdPx, out double target)
+                     && rect.Bottom - target >= minHeight)
+            {
+                top = target;
+            }
         }
         else if (resizeBottom && !resizeTop)
         {
-            if (Math.Abs(rect.Bottom - workArea.Bottom) <= t.EdgeThresholdPx
+            if (workEdge > 0.0 && Math.Abs(rect.Bottom - workArea.Bottom) <= workEdge
                 && workArea.Bottom - rect.Top >= minHeight)
             {
                 bottom = workArea.Bottom;
             }
+            else if (TryNeighborEdge(edgeNeighbors, rect.Bottom, rect.Left, rect.Right, vertical: true, t.NeighborThresholdPx, out double target)
+                     && target - rect.Top >= minHeight)
+            {
+                bottom = target;
+            }
         }
 
         return Rect.FromEdges(left, top, right, bottom);
+    }
+
+    /// <summary>
+    /// Nearest neighbour border on the resizing axis whose distance to
+    /// <paramref name="edgePos"/> is within <paramref name="threshold"/> and
+    /// whose perpendicular span overlaps the window.  Both borders of each
+    /// neighbour are candidates; the closest one wins.
+    /// </summary>
+    private static bool TryNeighborEdge(
+        IReadOnlyList<Rect>? neighbors,
+        double edgePos,
+        double spanLow,
+        double spanHigh,
+        bool vertical,
+        double threshold,
+        out double target)
+    {
+        target = 0.0;
+        if (neighbors is null || neighbors.Count == 0 || threshold <= 0.0) return false;
+        double best = double.PositiveInfinity;
+        bool found = false;
+        for (int i = 0; i < neighbors.Count; i++)
+        {
+            Rect n = neighbors[i];
+            double overlap = vertical
+                ? Math.Min(spanHigh, n.Right) - Math.Max(spanLow, n.Left)
+                : Math.Min(spanHigh, n.Bottom) - Math.Max(spanLow, n.Top);
+            if (overlap <= 0.0) continue;
+            double low = vertical ? n.Top : n.Left;
+            double high = vertical ? n.Bottom : n.Right;
+            double dLow = Math.Abs(edgePos - low);
+            if (dLow <= threshold && dLow < best)
+            {
+                best = dLow;
+                target = low;
+                found = true;
+            }
+            double dHigh = Math.Abs(edgePos - high);
+            if (dHigh <= threshold && dHigh < best)
+            {
+                best = dHigh;
+                target = high;
+                found = true;
+            }
+        }
+        return found;
     }
 
     private static void Offer(
