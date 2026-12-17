@@ -714,4 +714,241 @@ public static partial class SelfTest
             fuzzyHits.Count > 0 && fuzzyHits.Any(h => Path.GetFileName(h.Path).IndexOf("chrome", StringComparison.OrdinalIgnoreCase) >= 0),
             DescribeHits(fuzzyHits));
     }
+
+    /// <summary>
+    /// 拼音内核（<see cref="ChinesePinyin"/>）：表完整性 + 多音字读音集合 + 常用词消歧。
+    ///
+    /// 这一层最容易出的错是"看起来在工作"：整张表少一个字、音节组名打错、
+    /// 词条里某个字的音节其实不在它的读音集合里 —— 都不会让程序崩，只会让某个词读错。
+    /// 所以断言直接打在数据本身与转换结果上（规格见 docs/design/pinyin-kernel.md）。
+    /// </summary>
+    private static void TestPinyinKernel()
+    {
+        TestPinyinTableIntegrity();
+        TestPinyinPolyphone();
+        TestPinyinPhraseDisambiguation();
+        TestPinyinContractKept();
+    }
+
+    /// <summary>表完整性：音节组名、组数、字数、组内去重、多音表与词表自洽。</summary>
+    private static void TestPinyinTableIntegrity()
+    {
+        IReadOnlyList<string> rows = ChinesePinyin.TableRowsForTest;
+
+        var badKeys = new List<string>();
+        var dupChars = new List<string>();
+        var main = new HashSet<char>();
+        int groups = 0;
+        foreach (string row in rows)
+        {
+            int colon = row.IndexOf(':');
+            if (colon <= 0 || colon >= row.Length - 1)
+            {
+                badKeys.Add("行格式非法:" + row);
+                continue;
+            }
+
+            groups++;
+            string key = row.Substring(colon + 1);
+            if (!IsLowerAsciiWord(key)) badKeys.Add(key);
+
+            var inRow = new HashSet<char>();
+            for (int i = 0; i < colon; i++)
+            {
+                main.Add(row[i]);
+                if (!inRow.Add(row[i])) dupChars.Add(key + ":" + row[i]);
+            }
+        }
+
+        Check("拼音表：音节组名全部是纯小写字母（0 个非法音节）",
+            badKeys.Count == 0, string.Join(",", badKeys));
+        Check("拼音表：主表 395 个音节组", groups == 395, groups.ToString());
+        Check("拼音表：组内没有重复汉字", dupChars.Count == 0, string.Join(",", dupChars));
+        Check("拼音表：收录汉字 ≥ 2495",
+            ChinesePinyin.CharCountForTest >= 2495, ChinesePinyin.CharCountForTest.ToString());
+        Check("拼音表：藏仓苍舱沧 归在 cang 组（不是非法的 can_g）",
+            main.Contains('藏') && ChinesePinyin.ReadingsForTest('藏').Contains("cang"),
+            string.Join("/", ChinesePinyin.ReadingsForTest('藏')));
+
+        var altProblems = new List<string>();
+        int altGroups = 0;
+        foreach (string row in ChinesePinyin.AltRowsForTest)
+        {
+            int colon = row.IndexOf(':');
+            if (colon <= 0 || colon >= row.Length - 1)
+            {
+                altProblems.Add("行格式非法:" + row);
+                continue;
+            }
+
+            altGroups++;
+            string key = row.Substring(colon + 1);
+            if (!IsLowerAsciiWord(key)) altProblems.Add("音节非法:" + key);
+            for (int i = 0; i < colon; i++)
+            {
+                if (!main.Contains(row[i])) altProblems.Add("主表没有:" + row[i]);
+            }
+        }
+
+        Check("拼音表：多音补充表的音节合法、每个字都在主表里",
+            altProblems.Count == 0 && altGroups > 0, string.Join(",", altProblems));
+
+        /* 词表自洽：字数 == 音节数、每个字的音节都在它的读音集合里、没有重复词。
+         * 这条是数据守卫 —— 手写词条时最容易在这里出错，而出错的后果就是"悄悄读错"。 */
+        var phraseProblems = new List<string>();
+        var words = new HashSet<string>(StringComparer.Ordinal);
+        int phrases = 0;
+        foreach (string row in ChinesePinyin.PhraseRowsForTest)
+        {
+            int colon = row.IndexOf(':');
+            if (colon <= 0 || colon >= row.Length - 1)
+            {
+                phraseProblems.Add("行格式非法:" + row);
+                continue;
+            }
+
+            string word = row.Substring(0, colon);
+            string[] syllables = row.Substring(colon + 1).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (!words.Add(word)) phraseProblems.Add("重复词:" + word);
+            if (syllables.Length != word.Length)
+            {
+                phraseProblems.Add("音节数不符:" + row);
+                continue;
+            }
+
+            phrases++;
+            for (int i = 0; i < word.Length; i++)
+            {
+                if (!ChinesePinyin.ReadingsForTest(word[i]).Contains(syllables[i]))
+                    phraseProblems.Add(word + "/" + word[i] + "=" + syllables[i]);
+            }
+        }
+
+        Check("词组表：每个字的音节都在该字的读音集合里且与字数一致",
+            phraseProblems.Count == 0, string.Join(",", phraseProblems));
+        Check("词组表：词条 ≥ 40 条，且全部装载成功",
+            phrases >= 40 && ChinesePinyin.PhraseCountForTest == phrases,
+            phrases + " 条 / 装载 " + ChinesePinyin.PhraseCountForTest);
+    }
+
+    /// <summary>多音字：读音集合保留全部读音，主读音仍是表里首次出现的那一档。</summary>
+    private static void TestPinyinPolyphone()
+    {
+        IReadOnlyList<string> zhong = ChinesePinyin.ReadingsForTest('重');
+        Check("多音字：重 收集到 chong 与 zhong 两个读音",
+            zhong.Count == 2 && zhong.Contains("chong") && zhong.Contains("zhong"),
+            string.Join("/", zhong));
+        Check("多音字：重 的主读音仍是首次出现的 chong（单字默认输出不退化）",
+            zhong.Count > 0 && zhong[0] == "chong" && ChinesePinyin.ToFull("重") == "chong",
+            ChinesePinyin.ToFull("重"));
+
+        IReadOnlyList<string> chang = ChinesePinyin.ReadingsForTest('长');
+        Check("多音字：长 收集到 chang 与 zhang", 
+            chang.Contains("chang") && chang.Contains("zhang") && chang[0] == "chang",
+            string.Join("/", chang));
+
+        IReadOnlyList<string> xing = ChinesePinyin.ReadingsForTest('行');
+        Check("多音字：行 收集到 hang 与 xing",
+            xing.Contains("hang") && xing.Contains("xing") && xing[0] == "hang",
+            string.Join("/", xing));
+
+        Check("多音字：未收录的字没有读音", ChinesePinyin.ReadingsForTest('龘').Count == 0);
+    }
+
+    /// <summary>常用词消歧：整词按词条音节输出（含最长匹配优先）。</summary>
+    private static void TestPinyinPhraseDisambiguation()
+    {
+        (string Word, string Full, string Initials)[] cases =
+        {
+            ("重要", "zhongyao", "ZY"),
+            ("重庆", "chongqing", "CQ"),
+            ("重复", "chongfu", "CF"),
+            ("重新", "chongxin", "CX"),
+            ("银行", "yinhang", "YH"),
+            ("行为", "xingwei", "XW"),
+            ("行业", "hangye", "HY"),
+            ("一行", "yixing", "YX"),
+            ("行动", "xingdong", "XD"),
+            ("音乐", "yinyue", "YY"),
+            ("快乐", "kuaile", "KL"),
+            ("乐器", "yueqi", "YQ"),
+            ("成长", "chengzhang", "CZ"),
+            ("校长", "xiaozhang", "XZ"),
+            ("长江", "changjiang", "CJ"),
+            ("长大", "zhangda", "ZD"),
+            ("地方", "difang", "DF"),
+            ("地点", "didian", "DD"),
+            ("地面", "dimian", "DM"),
+            ("便宜", "pianyi", "PY"),
+            ("方便", "fangbian", "FB"),
+            ("参加", "canjia", "CJ"),
+            ("人参", "renshen", "RS"),
+            ("了解", "liaojie", "LJ"),
+            ("了不起", "liaobuqi", "LBQ"),
+            ("倔强", "juejiang", "JJ"),
+            ("西藏", "xizang", "XZ"),
+            ("弹琴", "tanqin", "TQ"),
+            ("会计", "kuaiji", "KJ"),
+            ("角色", "juese", "JS"),
+        };
+
+        var wrong = new List<string>();
+        foreach ((string word, string full, string initials) in cases)
+        {
+            string gotFull = ChinesePinyin.ToFull(word);
+            string gotInitials = ChinesePinyin.ToInitials(word);
+            if (gotFull != full || gotInitials != initials)
+                wrong.Add(word + "→" + gotFull + "/" + gotInitials + "（期望 " + full + "/" + initials + "）");
+        }
+        Check("词组消歧：" + cases.Length + " 条常用多音词读音正确", wrong.Count == 0, string.Join("；", wrong));
+
+        /* 最长匹配优先：同一位置既有三字词又有两字词时取三字词；更长的词不被短词切碎。 */
+        CheckEqual("词组消歧：最长匹配取三字词（了不起 而不是 了解+起）",
+            ChinesePinyin.ToFull("了不起"), "liaobuqi");
+        CheckEqual("词组消歧：整词优先（目的地 而不是 目的+地）",
+            ChinesePinyin.ToFull("目的地"), "mudidi");
+        CheckEqual("词组消歧：词在句子里照样命中（请下载重要文件）",
+            ChinesePinyin.ToFull("请下载重要文件"), "qingxiazaizhongyaowenjian");
+        CheckEqual("词组消歧：没有词条覆盖的字仍走单字主读音",
+            ChinesePinyin.ToFull("重重"), "chongchong");
+        CheckEqual("词组消歧：词条不外溢到相邻字符（重重要）",
+            ChinesePinyin.ToFull("重重要"), "chongzhongyao");
+    }
+
+    /// <summary>行为契约不退化：与改造前的 <see cref="QbarPinyin"/> 口径逐条对齐。</summary>
+    private static void TestPinyinContractKept()
+    {
+        const string bad = "藏仓苍舱沧";
+        CheckEqual("拼音契约：藏仓苍舱沧 全拼都是 cang", ChinesePinyin.ToFull(bad), "cangcangcangcangcang");
+        CheckEqual("拼音契约：藏仓苍舱沧 首字母都是 C", ChinesePinyin.ToInitials(bad), "CCCCC");
+
+        CheckEqual("拼音契约：年度总结 全拼", ChinesePinyin.ToFull("年度总结"), "nianduzongjie");
+        CheckEqual("拼音契约：年度总结 首字母", ChinesePinyin.ToInitials("年度总结"), "NDZJ");
+        CheckEqual("拼音契约：QbarPinyin.Initials 小写", QbarPinyin.Initials("年度总结"), "ndzj");
+        CheckEqual("拼音契约：QbarPinyin.Full", QbarPinyin.Full("年度总结"), "nianduzongjie");
+
+        CheckEqual("拼音契约：ASCII 原样保留并转小写", ChinesePinyin.ToFull("a1-Bc.txt"), "a1bctxt");
+        CheckEqual("拼音契约：ASCII 首字母转大写", ChinesePinyin.ToInitials("a1-Bc.txt"), "A1BCTXT");
+        CheckEqual("拼音契约：标点与空格跳过", ChinesePinyin.ToFull("报，告 书（终）"), "baogaoshuzhong");
+
+        CheckEqual("拼音契约：未收录汉字保留原字", ChinesePinyin.ToFull("龘龘"), "龘龘");
+        CheckEqual("拼音契约：null 与空串返回空串", ChinesePinyin.ToFull(null) + ChinesePinyin.ToFull(""), "");
+        CheckEqual("拼音契约：首字母 null 与空串返回空串",
+            ChinesePinyin.ToInitials(null) + ChinesePinyin.ToInitials(""), "");
+
+        /* 只有 ASCII 小写字母才算合法音节：含数字 / 下划线 / 大写都判非法。 */
+        Check("拼音表：音节合法性判据本身可用",
+            IsLowerAsciiWord("zhong") && !IsLowerAsciiWord("can_g") && !IsLowerAsciiWord("Zhong") && !IsLowerAsciiWord(""));
+    }
+
+    /// <summary>音节组名判据：非空、全部是 ASCII 小写字母。</summary>
+    private static bool IsLowerAsciiWord(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] < 'a' || text[i] > 'z') return false;
+        }
+        return true;
+    }
 }

@@ -60,7 +60,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="PathBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Tag="ShowPath" Click="OnWg2ToggleChanged" />
+                                  VerticalAlignment="Center" Tag="ShowPath" Click="OnGestureToggleChanged" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -76,7 +76,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="PathBorderBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Tag="ShowPathBorder" Click="OnWg2ToggleChanged" />
+                                  VerticalAlignment="Center" Tag="ShowPathBorder" Click="OnGestureToggleChanged" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -95,7 +95,7 @@
                             <Slider x:Name="PathWidthSlider" Width="130" Minimum="1" Maximum="4"
                                     SmallChange="0.5" LargeChange="0.5" TickFrequency="0.5"
                                     IsSnapToTickEnabled="True" VerticalAlignment="Center"
-                                    ValueChanged="OnWg2SliderChanged" />
+                                    ValueChanged="OnGestureSliderChanged" />
                             <TextBlock x:Name="PathWidthText" Style="{StaticResource Text.Secondary}" Width="34"
                                        Margin="8,0,0,0" VerticalAlignment="Center" Text="1.5" />
                         </StackPanel>
@@ -239,7 +239,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="GestureNameBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Tag="ShowGestureName" Click="OnWg2ToggleChanged" />
+                                  VerticalAlignment="Center" Tag="ShowGestureName" Click="OnGestureToggleChanged" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -255,7 +255,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="FadeOutBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Tag="FadeOutExecuted" Click="OnWg2ToggleChanged" />
+                                  VerticalAlignment="Center" Tag="FadeOutExecuted" Click="OnGestureToggleChanged" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -401,7 +401,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="TimeoutIndicatorBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Tag="ShowStartTimeoutIndicator" Click="OnWg2ToggleChanged" />
+                                  VerticalAlignment="Center" Tag="ShowStartTimeoutIndicator" Click="OnGestureToggleChanged" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -558,7 +558,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="FullscreenBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Tag="DisableInFullscreen" Click="OnWg2ToggleChanged" />
+                                  VerticalAlignment="Center" Tag="DisableInFullscreen" Click="OnGestureToggleChanged" />
                     </Grid>
 
                     <Border Style="{StaticResource Divider}" />
@@ -574,7 +574,7 @@
                                        Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" x:Name="TopmostBox" Style="{StaticResource ToggleSwitch}"
-                                  VerticalAlignment="Center" Tag="PrefWindowTopmost" Click="OnWg2ToggleChanged" />
+                                  VerticalAlignment="Center" Tag="PrefWindowTopmost" Click="OnGestureToggleChanged" />
                     </Grid>
                 </StackPanel>
             </Border>

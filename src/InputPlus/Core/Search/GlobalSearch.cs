@@ -79,7 +79,7 @@ public static class GlobalSearch
         ("layers", "触发键与层", "layer trigger 触发键 层 切换"),
         ("gestures", "鼠标手势", "gesture 手势 鼠标 画 笔画"),
         ("scroll", "平滑滚动", "scroll smooth 滚动 滚轮 缓动"),
-        ("holddrag", "按住拖拽", "holddrag altdrag 拖拽 拖动 缩放 窗口 按住"),
+        ("holddrag", "按住拖拽", "holddrag drag 拖拽 拖动 缩放 窗口 按住"),
         ("backup", "同步与备份", "sync backup webdav 同步 备份 导出 导入"),
         ("settings", "设置", "settings 设置 选项 全局 外观 主题 通知"),
         ("test", "测试", "test 测试 诊断 按键 钩子"),
@@ -126,7 +126,7 @@ public static class GlobalSearch
         ("gestures", "手势动作目录（140+ 种动作）", "鼠标手势 · 动作", "action 动作 目录 分类 列表"),
         ("gestures", "多步手势（最多 8 步）", "鼠标手势 · 多步", "step 多步 分段 停顿 连续"),
         ("gestures", "手势菜单（画完弹一列快选）", "鼠标手势 · 菜单", "menu 菜单 快选 数字 选项"),
-        ("gestures", "Lua 脚本动作", "鼠标手势 · Lua", "lua script 脚本 模板 moonSharp 代码"),
+        ("gestures", "Lua 脚本动作", "鼠标手势 · Lua", "lua script 脚本 模板 lua 代码"),
         ("gestures", "手势设置：外观与参数", "鼠标手势 · 右上角齿轮", "settings 设置 外观 参数 轨迹 颜色 名称 描边 位置 容差 起手 换向"),
         ("gestures", "全屏程序里不接管", "鼠标手势 · 设置 · 手势参数", "fullscreen 全屏 游戏 不接管 禁用"),
         ("gestures", "录制新手势 / 回放看效果", "鼠标手势 · 顶部按钮", "record replay 录制 回放 演示 预览"),
@@ -136,7 +136,7 @@ public static class GlobalSearch
         ("scroll", "按程序单独配置滚动", "平滑滚动 · 程序例外", "app 程序 例外 每个程序 单独"),
 
         // ---- 按住拖拽 ----
-        ("holddrag", "按住拖拽：按住触发键拖窗口", "按住拖拽", "holddrag altdrag 拖拽 拖动 缩放 窗口 enter"),
+        ("holddrag", "按住拖拽：按住触发键拖窗口", "按住拖拽", "holddrag drag 拖拽 拖动 缩放 窗口 enter"),
         ("holddrag", "按住拖拽的触发键（默认 Enter）", "按住拖拽 · 触发键", "trigger 触发键 enter 回车 自定义"),
         ("holddrag", "长按多久才算数", "按住拖拽 · 长按", "hold 长按 毫秒 阈值 误触"),
         ("holddrag", "只让勾上的键盘发出触发键", "按住拖拽 · 设备", "device 键盘 设备 只认 多选"),

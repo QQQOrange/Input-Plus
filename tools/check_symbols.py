@@ -18,7 +18,8 @@ r"""发行物符号门禁（R-16 / D-07）。
                  FrameClock / WheelGate / WheelVerdict
   2. 诊断残留    SelfTest（证明 `-p:IncludeDiagnostics=false` 真的生效）
   3. 本轮清理项  QuickAchieve / MacroRepair / repair-quickachieve（防回归入包）
-  4. 隐私        \b64381\b / D:\\Downloads / AltSnap-main / altdrag-master
+  4. 隐私        \b64381\b / D:\\Downloads / D:\\Local AI / C:\\Users\\64381 /
+                 AltSnap-main / altdrag-master
 
   ⚠ Wave E 收窄（GATE-RULE-W3W4，见 docs/GATE.md §6）：原来那两条「\bWg[A-Z]\w*」「WGestures?」
   会连**发布过的配置键名**（WgThreshold / WgImmediateThreshold / WgTieMargin）与 6 条保留的
@@ -81,6 +82,10 @@ GROUPS: list[tuple[str, str]] = [
     ("cleanup", r"repair-quickachieve"),
     ("privacy", r"\b64381\b"),
     ("privacy", r"D:\\Downloads"),
+    # Wave L-1：开发机的源码根目录与用户目录同样属于本机信息 —— 自检源码/发行物里
+    # 带上它们，和带上用户名是同一种泄露。规则只匹配字面路径，不影响正常文案。
+    ("privacy", r"D:\\Local AI"),
+    ("privacy", r"C:\\Users\\64381"),
     ("privacy", r"AltSnap-main"),
     ("privacy", r"altdrag-master"),
 ]

@@ -5,6 +5,7 @@ edition = "2021"
 rust-version = "1.91"
 description = "Input-Plus 的进程内文件索引与正文索引内核，以 cdylib 形式供 InputPlus 调用"
 publish = false
+license = "GPL-3.0-only"
 
 [lib]
 name = "ipidx"

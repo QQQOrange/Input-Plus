@@ -11,7 +11,7 @@ using InputPlus.Core.Windows;
 namespace InputPlus;
 
 /// <summary>
-/// 自检：Capslox 3.0 的基础层语义 + 「唤出窗口」动画。
+/// 自检：默认方案（基础层）的语义 + 「唤出窗口」动画。
 ///
 /// 两块都是"看得见的行为"，靠肉眼验证不可靠：
 ///   · 动画的跳过条件一旦写反，用户会看到后台窗口莫名其妙抽一下；
@@ -31,11 +31,11 @@ public static partial class SelfTest
     [DllImport("user32.dll")]
     private static extern bool DestroyWindow(IntPtr hwnd);
 
-    private static void TestCapsloxLayer()
+    private static void TestDefaultLayer()
     {
         TestSummonAnimator();
-        TestCapsloxSchemeDefaults();
-        TestCapsloxMigration();
+        TestDefaultSchemeDefaults();
+        TestDefaultSchemeMigration();
         TestSummonSettings();
     }
 
@@ -122,9 +122,9 @@ public static partial class SelfTest
                 new NativeMethods.RECT { Left = 140, Top = 74, Right = 1060, Bottom = 626 }, 8));
     }
 
-    // ---------------- ② 默认表：Capslox 3.0 语义 + 纯增益键位 ----------------
+    // ---------------- ② 默认表：基础层语义 + 纯增益键位 ----------------
 
-    private static void TestCapsloxSchemeDefaults()
+    private static void TestDefaultSchemeDefaults()
     {
         var s = DefaultSettings.Create();
 
@@ -143,7 +143,7 @@ public static partial class SelfTest
         CheckEqual("默认表：Caps+Shift+/ = 打开设置（edit_keymap 降级）",
             Find(s, "caps_shift_slash")?.Action, "openSettings");
 
-        // Keyboard enhance 独有的键位不许被 Capslox 表冲掉
+        // Keyboard enhance 独有的键位不许被默认方案的基础层表冲掉
         // （2026-12-13 用户改口径：Caps+Q 不再是 Qbar，改成直接弹设置页）
         CheckEqual("默认表：Caps+Q 打开设置页", Find(s, "caps_q")?.Action, "openSettings");
         // 2026-12-13 用户指定：基础层 Caps+Win = 附加菜单。
@@ -164,7 +164,7 @@ public static partial class SelfTest
 
     // ---------------- ④ 迁移：只改老默认值、幂等、不动经典方案 ----------------
 
-    private static void TestCapsloxMigration()
+    private static void TestDefaultSchemeMigration()
     {
         /* 造一份"老配置"：版本号 0 + 几条老默认值。
          * caps_lalt_d 故意改成 9 —— 用户自己动过的值，迁移一个字都不许改。 */

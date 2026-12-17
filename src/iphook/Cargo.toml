@@ -1,4 +1,4 @@
-# `license` 声明待法务确认，见仓库 docs/GATE.md（本 crate 不发布到 crates.io）。
+# 许可证与仓库根目录 LICENSE 一致（GPL-3.0-only）；本 crate 不发布到 crates.io。
 [package]
 name = "iphook"
 version = "0.1.0"
@@ -6,6 +6,7 @@ edition = "2021"
 rust-version = "1.91"
 description = "InputPlus 的原生低级键盘钩子（独立线程消息泵、键状态表与无锁事件环）"
 publish = false
+license = "GPL-3.0-only"
 
 [lib]
 name = "iphook"

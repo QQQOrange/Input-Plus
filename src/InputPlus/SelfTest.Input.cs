@@ -408,8 +408,11 @@ public static partial class SelfTest
          * 这条判据挡的就是"把窗口标题当成用户打的字"：一旦当真，组字判定会误以为
          * 触发词没上屏，于是只回删 1 个字（`;ipdv` 留在屏幕上，2026-11-23 现场）。
          * 只钉"不误伤"这一侧：正例依赖当前前台窗口，CI 上没有桌面，判了只会抖。 */
+        /* 用一条普普通通的示例路径当正文：它既不是窗口标题，也不含任何本机目录信息
+         * （自检源码会进仓库，写死开发机的盘符或用户名等于把本地路径泄露出去）。 */
+        string samplePath = Path.Combine(Path.GetTempPath(), "InputPlus", "文档样例.txt");
         Check("镜像：普通正文不会被当成窗口标题",
-            !Core.Input.TextMirror.LooksLikeWindowTitle(@"D:\Local AI\git\Input-Plus源代码"));
+            !Core.Input.TextMirror.LooksLikeWindowTitle(samplePath));
         Check("镜像：空尾巴不会被当成窗口标题",
             !Core.Input.TextMirror.LooksLikeWindowTitle(""));
         Check("镜像：null 尾巴不会被当成窗口标题",

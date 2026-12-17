@@ -64,7 +64,7 @@ public partial class GestureOptionsView : UserControl
             TargetActiveRadio.IsChecked = !pointerTarget;
             UpdateTargetModeHint(opts);
             UpdateColorSwatches();
-            SyncWg2Controls(opts);
+            SyncGestureControls(opts);
             SyncLabelStyle(_host.Settings.GestureLabel);
         }
         finally { _loading = false; }
@@ -112,7 +112,7 @@ public partial class GestureOptionsView : UserControl
     // ─────────────────── 旧版手势引擎的手势外观偏好 ───────────────────
 
     /// <summary>把 旧版手势引擎 那套外观偏好灌进控件（只读配置，不触发保存）。</summary>
-    private void SyncWg2Controls(GestureOptions o)
+    private void SyncGestureControls(GestureOptions o)
     {
         PathBox.IsChecked = o.ShowPath;
         PathBorderBox.IsChecked = o.ShowPathBorder;
@@ -128,7 +128,7 @@ public partial class GestureOptionsView : UserControl
         /* 笔画平滑：只影响画出来的那条线，不影响识别（点列照旧）。 */
 
 
-        UpdateWg2Swatches();
+        UpdateGestureSwatches();
     }
 
 
@@ -137,7 +137,7 @@ public partial class GestureOptionsView : UserControl
     /// ShowPath 是计算属性，真正的开关是 ShowTrail —— 两个一起写，
     /// 否则老配置里 ShowTrail=false 会把刚打开的勾选又压回去。
     /// </summary>
-    private void OnWg2ToggleChanged(object sender, RoutedEventArgs e)
+    private void OnGestureToggleChanged(object sender, RoutedEventArgs e)
     {
         if (_loading || _host == null || sender is not CheckBox box) return;
         var o = _host.Settings.GestureOptions;
@@ -161,11 +161,11 @@ public partial class GestureOptionsView : UserControl
             default: return;
         }
         _host.SaveSettings();
-        UpdateWg2Swatches();
+        UpdateGestureSwatches();
     }
 
     /// <summary>轨迹粗细滑杆。</summary>
-    private void OnWg2SliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    private void OnGestureSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_loading || _host == null) return;
         var o = _host.Settings.GestureOptions;
@@ -207,10 +207,10 @@ public partial class GestureOptionsView : UserControl
             default: return;
         }
         _host.SaveSettings();
-        UpdateWg2Swatches();
+        UpdateGestureSwatches();
     }
 
-    private void UpdateWg2Swatches()
+    private void UpdateGestureSwatches()
     {
         if (_host == null) return;
         var o = _host.Settings.GestureOptions;

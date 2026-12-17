@@ -654,6 +654,11 @@ public static partial class SelfTest
         Section("Qbar 语义层");
         T(nameof(TestQbarSemantics), TestQbarSemantics);
 
+        /* 拼音内核（数据自维护）：表完整性 + 多音字读音集合 + 常用词消歧 + 老口径不退化。
+         * 与「Qbar 语义层」分开一节，方便单独跑 `--only=Pinyin`。 */
+        Section("拼音内核");
+        T(nameof(TestPinyinKernel), TestPinyinKernel);
+
         Section("Qbar 展开窗口");
         T(nameof(TestQbarExpandSort), TestQbarExpandSort);
         T(nameof(TestQbarTitleSegments), TestQbarTitleSegments);
@@ -817,7 +822,7 @@ public static partial class SelfTest
 
         Section("窗口绑定");
         T(nameof(TestWindowBindings), TestWindowBindings);
-        T(nameof(TestCapsloxLayer), TestCapsloxLayer);
+        T(nameof(TestDefaultLayer), TestDefaultLayer);
         T(nameof(TestScreenPlacement), TestScreenPlacement);
         T(nameof(TestQbarDipFirstOpen), TestQbarDipFirstOpen);
         T(nameof(TestWindowSearchCache), TestWindowSearchCache);
