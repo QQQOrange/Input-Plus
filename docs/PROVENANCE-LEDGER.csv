@@ -181,7 +181,7 @@ tools/audit_capslock_surface.py,198,低,自研（只读审计矩阵生成器）,
 docs/PROVENANCE-AUDIT.csv,588,低,自研（审计矩阵，自动生成）,文档,新增（Wave H P0-1）+ 重生成（Wave L-2）：586 个文件逐文件判定（纯自研 368 / 行为规格 211 / 兼容数据 1 / 隔离（兼容层）6；处置 保留 579 / 隔离 7）；由 tools/audit_capslock_surface.py 原子写重生成,合规改造组,DONE_WAVEH
 src/InputPlus/Compat/LegacyConfig/DragSettings.LegacyKeys.cs,52,中,旧版按住拖拽配置 JSON 键名（36 个旧键拼写；set-only 只读）,B,新增（Wave J D-WI-1）：旧 HoldDragJson 键名兼容层；反序列化落新属性、写回只写新键；兼容周期 2 个大版本后整文件删除,合规改造组,DONE_WAVEJ
 src/InputPlus/Compat/LegacyConfig/ScrollOptions.LegacyKeys.cs,31,中,旧版平滑滚动配置 JSON 键名（Scroll 11 键 + ScrollApps 2 键；set-only 只读）,B,新增（Wave J D-WI-1）：旧 settings.json 滚动键名兼容层；反序列化落新属性、写回只写新键；兼容周期 2 个大版本后整文件删除,合规改造组,DONE_WAVEJ
-src/InputPlus/Core/Qbar/ChinesePinyin.cs,244,低,自研（Wave K：多音字 + 常用词消歧拼音内核）,D,新增（Wave K）：自研拼音内核（单读音表起步）；Wave L-1 升级为多读音 + 常用词词组消歧并补 37 条自检断言（规格见 docs/design/pinyin-kernel.md）,合规改造组,DONE_WAVEK
+src/InputPlus/Core/Qbar/ChinesePinyin.cs,244,低,自研（Wave K：多音字 + 常用词消歧拼音内核）,D,新增（Wave K）：自研拼音内核（单读音表起步）；Wave L-1 升级为多读音 + 常用词词组消歧并补 32 条自检断言（TestPinyinKernel，位于 src/InputPlus/SelfTest.QbarSearch.cs；规格见 docs/design/pinyin-kernel.md）,合规改造组,DONE_WAVEK
 src/InputPlus/Core/Qbar/Content/PdfTextExtractor.cs,1754,低,自研（Wave K：PDF 文本抽取）,D,新增（Wave K）：自研 PDF 文本抽取，替代已移除的第三方 PDF 库,合规改造组,DONE_WAVEK
 src/InputPlus/Core/Scripting/LuaPattern.cs,485,低,自研（Wave K：Lua 模式匹配）,D,新增（Wave K）：自研 Lua 运行时模块（模式匹配）,合规改造组,DONE_WAVEK
 src/InputPlus/Core/Scripting/LuaRuntime.cs,946,低,自研（Wave K：Lua 运行时）,D,新增（Wave K）：自研 Lua 运行时（解释器核心），替代已移除的第三方脚本引擎,合规改造组,DONE_WAVEK
