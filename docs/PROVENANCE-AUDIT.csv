@@ -92,9 +92,10 @@ src/InputPlus/Core/Glass/ThinAcrylic.cs,Core/Glass,300,是：qbar,否,行为规�
 src/InputPlus/Core/Health/CrashGuard.cs,Core/Health,276,否,否,纯自研,保留,
 src/InputPlus/Core/Health/CrashReportCli.cs,Core/Health,88,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/DragSimCli.cs,Core/HoldDrag,303,否,否,纯自研,保留,
+src/InputPlus/Core/HoldDrag/GeometryPumpQueue.cs,Core/HoldDrag,171,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/HoldDragConfigCli.cs,Core/HoldDrag,60,否,否,纯自研,保留,
-src/InputPlus/Core/HoldDrag/HoldDragConfigProjection.cs,Core/HoldDrag,502,否,否,纯自研,保留,
-src/InputPlus/Core/HoldDrag/HoldDragHostAdapter.cs,Core/HoldDrag,1235,否,否,纯自研,保留,
+src/InputPlus/Core/HoldDrag/HoldDragConfigProjection.cs,Core/HoldDrag,513,否,否,纯自研,保留,
+src/InputPlus/Core/HoldDrag/HoldDragHostAdapter.cs,Core/HoldDrag,1386,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/HoldDragKeyText.cs,Core/HoldDrag,90,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/HoldDragService.cs,Core/HoldDrag,168,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/OwnWindowRegistry.cs,Core/HoldDrag,54,否,否,纯自研,保留,
@@ -414,8 +415,8 @@ src/InputPlus/SelfTest.SuggestParsers.cs,SelfTest,45,是：qbar,否,行为规格
 src/InputPlus/SelfTest.Suggestions.cs,SelfTest,403,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Ui.cs,SelfTest,2290,是：caps+; mathboard; qbar; winbind,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.W10.cs,SelfTest,73,否,否,纯自研,保留,
-src/InputPlus/SelfTest.W3.cs,SelfTest,713,否,否,纯自研,保留,
-src/InputPlus/SelfTest.W4.cs,SelfTest,814,否,否,纯自研,保留,
+src/InputPlus/SelfTest.W3.cs,SelfTest,755,否,否,纯自研,保留,
+src/InputPlus/SelfTest.W4.cs,SelfTest,1195,否,否,纯自研,保留,
 src/InputPlus/SelfTest.W9.cs,SelfTest,418,是：caps+; qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.WeChatMedia.cs,SelfTest,232,否,否,纯自研,保留,
 src/InputPlus/SelfTest.WheelInjection.cs,SelfTest,116,是：caps+,否,行为规格,保留,概念词已脱敏 / 仅行为规格
@@ -483,8 +484,8 @@ src/InputPlus/UI/Views/GuideView.xaml,UI/Views,240,是：caps+; qbar,否,行为�
 src/InputPlus/UI/Views/GuideView.xaml.cs,UI/Views,231,是：caps+; qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/Views/HelpView.xaml,UI/Views,179,否,否,纯自研,保留,
 src/InputPlus/UI/Views/HelpView.xaml.cs,UI/Views,876,是：caps+; qbar; winbind,否,行为规格,保留,概念词已脱敏 / 仅行为规格
-src/InputPlus/UI/Views/HoldDragView.xaml,UI/Views,523,否,否,纯自研,保留,
-src/InputPlus/UI/Views/HoldDragView.xaml.cs,UI/Views,688,否,否,纯自研,保留,
+src/InputPlus/UI/Views/HoldDragView.xaml,UI/Views,571,否,否,纯自研,保留,
+src/InputPlus/UI/Views/HoldDragView.xaml.cs,UI/Views,702,否,否,纯自研,保留,
 src/InputPlus/UI/Views/HotstringView.xaml,UI/Views,542,是：caps+; qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/Views/HotstringView.xaml.cs,UI/Views,2416,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/Views/KeyTestView.xaml,UI/Views,148,否,否,纯自研,保留,

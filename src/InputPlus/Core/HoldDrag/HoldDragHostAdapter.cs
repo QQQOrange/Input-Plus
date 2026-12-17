@@ -31,7 +31,9 @@ namespace InputPlus.Core.HoldDrag;
 ///      <c>Committer</c> 新提交的矩形排进几何泵；
 ///   7. 几何泵线程（<see cref="GeometryPump"/>）异步落窗：钩子回调只做纯计算与登记，
 ///      真正慢的 <c>SetWindowPos</c> / 透明度写入都在泵线程；泵只保留最新一份待写矩形，
-///      慢窗口追不上时自动丢弃过期帧、绝不拖住鼠标钩子回调；
+///      慢窗口追不上时自动丢弃过期帧、绝不拖住鼠标钩子回调；移动 / 自动再最大化 / 还原
+///      统一经 <see cref="GeometryPumpQueue"/> 按入队顺序落地（后入队的最大化或还原不会被
+///      早先排队的普通移动帧盖掉）；
 ///   8. Raw Input 的第二路触发键来源（<see cref="NotifyRawKey"/>）：低级键盘钩子看不到
 ///      投递给本进程窗口的按键（提权时前台是自家窗口：现场日志 Raw 收到 N 颗、钩子 0 颗），
 ///      触发键的抬起只走这一路 —— 没有它 _triggerDown 会一直停在"按着"，
@@ -85,10 +87,10 @@ internal sealed class HoldDragHostAdapter : IDisposable
     // ---- 几何泵（窗口落地线程） ----
     private readonly object _geoGate = new();
     private readonly AutoResetEvent _geoSample = new(false);
+    private readonly ManualResetEventSlim _geoExit = new(false);
+    private readonly GeometryPumpQueue _geoQueue = new();
     private readonly Thread _geoThread;
     private bool _geoStop;
-    private readonly Dictionary<nint, PendingGeometry> _geoPending = new();
-    private readonly Dictionary<nint, PendingSnapshot> _geoDraining = new();
 
     private KeyboardHook? _hook;
 
@@ -399,6 +401,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
         lock (_geoGate)
         {
             _geoStop = true;
+            _geoExit.Set();
             _geoSample.Set();
         }
         try { if (_geoThread.IsAlive) _geoThread.Join(500); } catch { }
@@ -909,8 +912,9 @@ internal sealed class HoldDragHostAdapter : IDisposable
             (int)Math.Round(target.Top * scale),
             (int)Math.Round((target.Left + target.Width) * scale),
             (int)Math.Round((target.Top + target.Height) * scale));
-        _platform.TryMoveWindow(_sessionHwnd, physical);
-        NativeMethods.ShowWindow(_sessionHwnd, SwMaximize);
+        // 窗口写入交给几何泵按序落地：钩子线程不直接 SetWindowPos / ShowWindow，且与同帧
+        // 已入队的普通移动帧严格按入队顺序执行（最大化总在其后，陈旧移动帧被队列丢弃）。
+        EnqueueMaximize(_sessionHwnd, physical);
         _remaximized = true;
         _remaximizedAtMs = NowMs();
         // 模式 1 整个会话把窗口钉在最大化；模式 2 在还原前（_remaximizedAtMs != 0）
@@ -929,9 +933,10 @@ internal sealed class HoldDragHostAdapter : IDisposable
         _remaximizedAtMs = 0;   // 解除几何同步冻结；_remaximized 保持 true：一秒后不再反复最大化/还原
         try
         {
-            NativeMethods.ShowWindow(_sessionHwnd, SwRestore);
+            // 还原与补推都排进几何泵：还原在前、最新矩形在后（按入队顺序）。
+            EnqueueRestore(_sessionHwnd);
             _autoLocked = false;
-            // 冻结期间 Committer 仍在推进而 _appliedCount 没跟：-1 保证立刻把最新矩形补推给窗口。
+            // 冻结期间 Committer 仍在推进而 _appliedCount 没跟：-1 保证立刻把最新矩形排进队列。
             _appliedCount = -1;
             SyncFromController();
         }
@@ -989,57 +994,34 @@ internal sealed class HoldDragHostAdapter : IDisposable
 
     private void EnqueueMove(nint hwnd, Host.PixelRect rect, int ordinal)
     {
-        lock (_geoGate)
-        {
-            if (!_geoPending.TryGetValue(hwnd, out PendingGeometry? pending))
-            {
-                pending = new PendingGeometry();
-                _geoPending[hwnd] = pending;
-            }
-            pending.HasMove = true;
-            pending.Rect = rect;
-            pending.Ordinal = ordinal;
-        }
+        _geoQueue.EnqueueMove(hwnd, rect, ordinal);
         _geoSample.Set();
     }
 
     private void EnqueueAlpha(nint hwnd, byte alpha)
     {
-        lock (_geoGate)
-        {
-            if (!_geoPending.TryGetValue(hwnd, out PendingGeometry? pending))
-            {
-                pending = new PendingGeometry();
-                _geoPending[hwnd] = pending;
-            }
-            pending.HasAlpha = true;
-            pending.Alpha = alpha;
-        }
+        _geoQueue.EnqueueAlpha(hwnd, alpha);
         _geoSample.Set();
     }
 
-    private sealed class PendingGeometry
+    private void EnqueueMaximize(nint hwnd, Host.PixelRect workArea)
     {
-        public bool HasMove;
-        public Host.PixelRect Rect;
-        public int Ordinal;
-        public bool HasAlpha;
-        public byte Alpha;
+        _geoQueue.EnqueueMaximize(hwnd, workArea);
+        _geoSample.Set();
     }
 
-    private struct PendingSnapshot
+    private void EnqueueRestore(nint hwnd)
     {
-        public bool HasMove;
-        public Host.PixelRect Rect;
-        public int Ordinal;
-        public bool HasAlpha;
-        public byte Alpha;
+        _geoQueue.EnqueueRestore(hwnd);
+        _geoSample.Set();
     }
 
     /// <summary>
     /// 几何泵：同一窗口只保留最新一份待写矩形/透明度，慢窗口追不上时丢弃过期帧而不是排队 ——
     /// 指针停下时窗口最终一定落在最后那一份矩形上，不会出现"松手后还在往前滑"。
     /// 钩子线程因此永远不被 <c>SetWindowPos</c> 阻塞；不同窗口的收尾操作分键保存，新会话不会覆盖旧窗口的最终落位/透明度还原。
+    /// 移动 / 最大化 / 还原统一走 <see cref="GeometryPumpQueue"/>，同一窗口的写入只由本线程按入队顺序
+    /// 落地（后入队的最大化 / 还原不会被早先排队的普通移动帧盖掉）。
     /// </summary>
     private void GeometryPump()
     {
@@ -1049,61 +1031,68 @@ internal sealed class HoldDragHostAdapter : IDisposable
             while (true)
             {
                 bool stopping;
-                lock (_geoGate)
+                lock (_geoGate) stopping = _geoStop;
+                List<GeometryWriteBatch> batches = _geoQueue.DrainAll();
+                if (batches.Count == 0)
                 {
-                    stopping = _geoStop;
-                    if (_geoPending.Count == 0)
-                    {
-                        if (stopping) return;
-                        break;
-                    }
-                    _geoDraining.Clear();
-                    foreach (KeyValuePair<nint, PendingGeometry> pair in _geoPending)
-                    {
-                        PendingGeometry pending = pair.Value;
-                        if (!pending.HasMove && !pending.HasAlpha) continue;
-                        _geoDraining[pair.Key] = new PendingSnapshot
-                        {
-                            HasMove = pending.HasMove,
-                            Rect = pending.Rect,
-                            Ordinal = pending.Ordinal,
-                            HasAlpha = pending.HasAlpha,
-                            Alpha = pending.Alpha,
-                        };
-                        pending.HasMove = false;
-                        pending.HasAlpha = false;
-                    }
+                    if (stopping) return;
+                    break;
                 }
-                foreach (KeyValuePair<nint, PendingSnapshot> pair in _geoDraining)
+                foreach (GeometryWriteBatch batch in batches)
                 {
-                    PendingSnapshot item = pair.Value;
-                    try
-                    {
-                        if (item.HasMove)
-                        {
-                            bool ok = _platform.TryMoveWindow(pair.Key, item.Rect);
-                            if (item.Ordinal == 1 || !ok)
-                            {
-                                CoreLog.Info($"[按住拖拽] 窗口落位 第{item.Ordinal}次 成功={ok} hwnd=0x{pair.Key:X} "
-                                             + $"矩形={item.Rect.Left},{item.Rect.Top},{item.Rect.Width}x{item.Rect.Height}");
-                            }
-                            // 节流：每写完一帧按设置歇一会儿，让被拖的慢窗口跟上再放下帧。
-                            int delay = _refreshDelayMs;
-                            if (ok && delay > 0) Thread.Sleep(delay);
-                        }
-                        if (item.HasAlpha)
-                        {
-                            _platform.TrySetLayeredAlpha(pair.Key, item.Alpha);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Report(ex, "提交按住拖拽几何");
-                    }
+                    if (!ApplyGeometryBatch(batch)) return;
                 }
                 if (stopping) return;
             }
         }
+    }
+
+    /// <summary>在泵线程按序落地一个窗口的这批操作；返回 false 表示收到退出请求（睡眠被提前唤醒）。</summary>
+    private bool ApplyGeometryBatch(GeometryWriteBatch batch)
+    {
+        try
+        {
+            foreach (GeometryWriteOp op in batch.Ops)
+            {
+                switch (op.Kind)
+                {
+                    case GeometryWriteKind.Move:
+                    {
+                        bool ok = _platform.TryMoveWindow(batch.Hwnd, op.Rect);
+                        if (op.Ordinal == 1 || !ok)
+                        {
+                            CoreLog.Info($"[按住拖拽] 窗口落位 第{op.Ordinal}次 成功={ok} hwnd=0x{batch.Hwnd:X} "
+                                         + $"矩形={op.Rect.Left},{op.Rect.Top},{op.Rect.Width}x{op.Rect.Height}");
+                        }
+                        // 节流：每写完一帧按设置歇一会儿，让被拖的慢窗口跟上再放下帧。
+                        // 用可被 Dispose 提前唤醒的等待：收尾不陪满这一觉，泵也不会在释放后还写窗口。
+                        int delay = _refreshDelayMs;
+                        if (ok && delay > 0 && _geoExit.Wait(delay)) return false;
+                        break;
+                    }
+                    case GeometryWriteKind.Maximize:
+                    {
+                        bool ok = _platform.TryMoveWindow(batch.Hwnd, op.Rect);
+                        NativeMethods.ShowWindow(batch.Hwnd, SwMaximize);
+                        CoreLog.Info($"[按住拖拽] 自动再最大化落位 成功={ok} hwnd=0x{batch.Hwnd:X} "
+                                     + $"矩形={op.Rect.Left},{op.Rect.Top},{op.Rect.Width}x{op.Rect.Height}");
+                        break;
+                    }
+                    case GeometryWriteKind.Restore:
+                        NativeMethods.ShowWindow(batch.Hwnd, SwRestore);
+                        break;
+                }
+            }
+            if (batch.HasAlpha)
+            {
+                _platform.TrySetLayeredAlpha(batch.Hwnd, batch.Alpha);
+            }
+        }
+        catch (Exception ex)
+        {
+            Report(ex, "提交按住拖拽几何");
+        }
+        return true;
     }
 
     private void Remember(nint hwnd, int original)

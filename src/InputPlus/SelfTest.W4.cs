@@ -914,6 +914,129 @@ public static partial class SelfTest
         Check("W4 贴边分屏联动：离开边带从原矩形恢复、不保留半屏尺寸",
             restoredAero == new Rect(760, 370, 400, 300), restoredAero.ToString());
         aeroCtl.PointerUp(new PointD(960, 520), 500_000);
+
+        TestGeometryPumpQueueOrdering();
+    }
+
+    /// <summary>
+    /// 几何泵队列的排序契约（Wave N 后竞态修复）：自动再最大化 / 一秒后还原原先在钩子线程
+    /// 与计时器线程直接写窗，泵线程可能晚一步把同一帧更早入队的普通移动帧写下去，把最大化
+    /// 冲掉且之后冻结不再补写。现在三类写入同队、按入队序号落地：
+    ///   · 同窗口连发移动帧只留最新一份（合并，不排队）；
+    ///   · 先移动后最大化 → 陈旧移动被丢弃，只落地最大化；
+    ///   · 最大化之后的新移动（新会话）→ 最大化在前、移动在后；
+    ///   · 一秒后还原 + 补推最新矩形 → 还原在前、新移动在后（更早的旧移动丢弃）；
+    ///   · 最大化尚未落地就到点还原 → 仍按最大化→还原顺序；
+    ///   · 透明度独立合并为最新一份；多窗口分桶互不串。
+    /// </summary>
+    private static void TestGeometryPumpQueueOrdering()
+    {
+        static string Describe(List<GeometryWriteBatch> batches) => string.Join(" | ", batches.Select(b =>
+            $"0x{b.Hwnd:X}:[{string.Join(",", b.Ops.Select(o => $"{o.Kind}@{o.Sequence}/{o.Ordinal}"))}]"
+            + (b.HasAlpha ? $":a={b.Alpha}" : "")));
+
+        var r1 = new Host.PixelRect(10, 20, 410, 320);
+        var r2 = new Host.PixelRect(30, 40, 430, 340);
+        var r3 = new Host.PixelRect(50, 60, 450, 360);
+        var work = new Host.PixelRect(0, 0, 1920, 1040);
+
+        // ① 连发多帧同窗口合并，只留最新一份；排空后无残留。
+        var queue = new GeometryPumpQueue();
+        queue.EnqueueMove(0x101, r1, 1);
+        queue.EnqueueMove(0x101, r2, 2);
+        queue.EnqueueMove(0x101, r3, 3);
+        List<GeometryWriteBatch> burst = queue.DrainAll();
+        Check("W4 几何泵队列：连发三帧同批只留最新一帧",
+            burst.Count == 1 && burst[0].Hwnd == 0x101 && burst[0].Ops.Count == 1
+            && burst[0].Ops[0].Kind == GeometryWriteKind.Move && burst[0].Ops[0].Rect == r3
+            && burst[0].Ops[0].Ordinal == 3,
+            Describe(burst));
+        Check("W4 几何泵队列：排空后无残留", !queue.HasPending && queue.DrainAll().Count == 0);
+
+        // ② 先移动、后最大化：陈旧的移动帧被丢弃，只落地最大化（不会被泵晚写盖掉最大化）。
+        queue = new GeometryPumpQueue();
+        queue.EnqueueMove(0x201, r1, 5);
+        queue.EnqueueMaximize(0x201, work);
+        List<GeometryWriteBatch> maxOnly = queue.DrainAll();
+        Check("W4 几何泵队列：先移动后最大化 → 陈旧移动丢弃、仅最大化",
+            maxOnly.Count == 1 && maxOnly[0].Ops.Count == 1
+            && maxOnly[0].Ops[0].Kind == GeometryWriteKind.Maximize && maxOnly[0].Ops[0].Rect == work,
+            Describe(maxOnly));
+
+        // ③ 最大化之后的新移动（如新会话首帧）：最大化在前、移动在后。
+        queue = new GeometryPumpQueue();
+        queue.EnqueueMaximize(0x301, work);
+        queue.EnqueueMove(0x301, r2, 7);
+        List<GeometryWriteBatch> maxThenMove = queue.DrainAll();
+        Check("W4 几何泵队列：最大化在前、其后新移动在后（按入队顺序）",
+            maxThenMove.Count == 1 && maxThenMove[0].Ops.Count == 2
+            && maxThenMove[0].Ops[0].Kind == GeometryWriteKind.Maximize && maxThenMove[0].Ops[0].Rect == work
+            && maxThenMove[0].Ops[1].Kind == GeometryWriteKind.Move && maxThenMove[0].Ops[1].Rect == r2,
+            Describe(maxThenMove));
+
+        // ④ 一秒后还原 + 补推最新矩形：还原在前、新移动在后，更早的旧移动被丢弃。
+        queue = new GeometryPumpQueue();
+        queue.EnqueueMove(0x401, r1, 8);
+        queue.EnqueueMaximize(0x401, work);
+        List<GeometryWriteBatch> maxFirst = queue.DrainAll();
+        Check("W4 几何泵队列：还原前先落地最大化",
+            maxFirst.Count == 1 && maxFirst[0].Ops.Count == 1
+            && maxFirst[0].Ops[0].Kind == GeometryWriteKind.Maximize,
+            Describe(maxFirst));
+        queue.EnqueueMove(0x401, r1, 9);      // 冻结前同帧/残留的旧移动
+        queue.EnqueueRestore(0x401);
+        queue.EnqueueMove(0x401, r2, 10);     // 还原后补推的最新矩形
+        List<GeometryWriteBatch> restoreThenMove = queue.DrainAll();
+        Check("W4 几何泵队列：还原后补推 → 还原在前、新移动在后、旧移动丢弃",
+            restoreThenMove.Count == 1 && restoreThenMove[0].Ops.Count == 2
+            && restoreThenMove[0].Ops[0].Kind == GeometryWriteKind.Restore
+            && restoreThenMove[0].Ops[1].Kind == GeometryWriteKind.Move
+            && restoreThenMove[0].Ops[1].Rect == r2 && restoreThenMove[0].Ops[1].Ordinal == 10,
+            Describe(restoreThenMove));
+
+        // ⑤ 最大化尚未落地就到点还原（泵被慢窗口拖住）：仍按最大化 → 还原顺序。
+        queue = new GeometryPumpQueue();
+        queue.EnqueueMaximize(0x501, work);
+        queue.EnqueueRestore(0x501);
+        List<GeometryWriteBatch> maxRestore = queue.DrainAll();
+        Check("W4 几何泵队列：最大化未落地时到点还原 → 先最大化再还原",
+            maxRestore.Count == 1 && maxRestore[0].Ops.Count == 2
+            && maxRestore[0].Ops[0].Kind == GeometryWriteKind.Maximize
+            && maxRestore[0].Ops[1].Kind == GeometryWriteKind.Restore,
+            Describe(maxRestore));
+
+        // ⑥ 还原晚于旧移动且之后没有新移动：只留还原。
+        queue = new GeometryPumpQueue();
+        queue.EnqueueMove(0x801, r1, 2);
+        queue.EnqueueRestore(0x801);
+        List<GeometryWriteBatch> restoreOnly = queue.DrainAll();
+        Check("W4 几何泵队列：还原晚于旧移动 → 丢弃旧移动只留还原",
+            restoreOnly.Count == 1 && restoreOnly[0].Ops.Count == 1
+            && restoreOnly[0].Ops[0].Kind == GeometryWriteKind.Restore,
+            Describe(restoreOnly));
+
+        // ⑦ 透明度独立合并为最新一份，无几何操作也随批次落地。
+        queue = new GeometryPumpQueue();
+        queue.EnqueueAlpha(0x601, 200);
+        queue.EnqueueAlpha(0x601, 255);
+        List<GeometryWriteBatch> alpha = queue.DrainAll();
+        Check("W4 几何泵队列：透明度合并为最新一份（无几何操作也落地）",
+            alpha.Count == 1 && alpha[0].Ops.Count == 0 && alpha[0].HasAlpha && alpha[0].Alpha == 255,
+            Describe(alpha));
+
+        // ⑧ 多窗口分桶互不串：各自批次带各自的几何操作与透明度。
+        queue = new GeometryPumpQueue();
+        queue.EnqueueMove(0x701, r1, 1);
+        queue.EnqueueMaximize(0x702, work);
+        queue.EnqueueAlpha(0x702, 220);
+        List<GeometryWriteBatch> multi = queue.DrainAll();
+        Check("W4 几何泵队列：多窗口分桶互不串",
+            multi.Count == 2
+            && multi.Count(b => b.Hwnd == 0x701 && b.Ops.Count == 1
+                && b.Ops[0].Kind == GeometryWriteKind.Move && !b.HasAlpha) == 1
+            && multi.Count(b => b.Hwnd == 0x702 && b.Ops.Count == 1
+                && b.Ops[0].Kind == GeometryWriteKind.Maximize && b.HasAlpha && b.Alpha == 220) == 1,
+            Describe(multi));
     }
 
     /// <summary>Q15：<c>--holddrag-config</c> 报告形态 + 与 docs/golden/holddrag-config.golden.txt 逐字节对照。</summary>
