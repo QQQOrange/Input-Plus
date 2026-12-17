@@ -569,9 +569,9 @@ Only a PBKDF2-HMAC-SHA256 derivation (600,000 iterations, random salt) is stored
 plaintext. The password file is independent of `settings.json`, is not exported, and survives
 *Reset all settings*.
 
-### Migrating from classic CapsLock+
+### Migrating from a legacy keyboard configuration
 
-*Settings → Import from CapsLock+*, pick the old `CapsLock+settings.ini`: `[Keys]` entries map
+*Settings → Data and maintenance → Import*, pick the old `settings.ini`: `[Keys]` entries map
 to actions with parameters, `[QSearch]` / `[QRun]` / `[QWeb]` / `[TabHotString]` are imported,
 `autostart`, `mouseSpeed` and `allowClipboard` come along. Anything that cannot be mapped is
 listed for manual confirmation.

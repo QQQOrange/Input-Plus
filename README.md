@@ -821,7 +821,7 @@ InputPlus.exe --gesture-import "D:\备份\gestures.json" --keep  :: 只往后追
 ### 从旧版手势配置导入
 
 「鼠标手势」页右上角「从旧版手势配置导入」，选 `gestures.json`（也兼容旧版手势软件的 `.wg28bw` 备份包）。
-首次启动时如果检测到旧版默认目录（`%APPDATA%\WGestures2\<版本>\gestures.json`）且手势列表还是空的，会自动导入一次。
+首次启动时如果检测到旧版手势软件的默认目录（`%APPDATA%\WGestures2\<版本>\gestures.json`）且手势列表还是空的，会自动导入一次。
 
 | 旧版配置 | 本软件 |
 | --- | --- |
@@ -1027,7 +1027,7 @@ SendKeys → 发送按键序列，RunApp → 启动程序，WebSearch → 打开
 
 ### 从旧版键盘配置导入
 
-「设置 → 从旧版 CapsLock+ 导入设置」，选择旧的 `CapsLock+settings.ini`：
+「设置 → 数据与维护 → 导入」，选择旧的 `settings.ini`：
 
 - `[Keys]` 里的 `keyFunc_xxx(参数)` 会映射成新版的「动作 + 参数」
 - `[QSearch]` / `[QRun]` / `[QWeb]` / `[TabHotString]` 全部导入
