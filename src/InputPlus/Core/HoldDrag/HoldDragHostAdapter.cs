@@ -31,7 +31,11 @@ namespace InputPlus.Core.HoldDrag;
 ///      <c>Committer</c> 新提交的矩形排进几何泵；
 ///   7. 几何泵线程（<see cref="GeometryPump"/>）异步落窗：钩子回调只做纯计算与登记，
 ///      真正慢的 <c>SetWindowPos</c> / 透明度写入都在泵线程；泵只保留最新一份待写矩形，
-///      慢窗口追不上时自动丢弃过期帧、绝不拖住鼠标钩子回调。
+///      慢窗口追不上时自动丢弃过期帧、绝不拖住鼠标钩子回调；
+///   8. Raw Input 的第二路触发键来源（<see cref="NotifyRawKey"/>）：低级键盘钩子看不到
+///      投递给本进程窗口的按键（提权时前台是自家窗口：现场日志 Raw 收到 N 颗、钩子 0 颗），
+///      触发键的抬起只走这一路 —— 没有它 _triggerDown 会一直停在"按着"，
+///      松开触发键后左右键照样拖 / 缩（2026-12-17 反馈）。
 ///
 /// 坐标约定：进 <see cref="DragController"/> 的一切坐标/矩形都是**逻辑单位**（按所在显示器的
 /// DPI 用 <see cref="DragTap.ToLogical"/> 换算），出 <c>Committer.Committed</c> 后按同一比例转回
@@ -97,6 +101,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
 
     // ---- 触发键状态 ----
     private bool _triggerDown;
+    private bool _triggerSwallowed;   // 这颗触发键的按下是钩子吞掉的（短按未拖成时松手要补发）
     private long _triggerDownUs;
 
     // ---- 当前会话 ----
@@ -198,6 +203,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 {
                     if (_controller is not null) EndSession(_cursorX, _cursorY, NowUs(), cancel: true);
                     _triggerDown = false;
+                    _triggerSwallowed = false;
                 }
             }
             catch (Exception ex)
@@ -243,6 +249,47 @@ internal sealed class HoldDragHostAdapter : IDisposable
             else _timer.Change(Timeout.Infinite, Timeout.Infinite);
         }
         Apply();
+    }
+
+    /// <summary>
+    /// Raw Input 看到的触发键事件（AppHost 从 <c>KeyboardDeviceTracker.RawKeyResolved</c> 转来）。
+    ///
+    /// 低级键盘钩子看不到**投递给本进程窗口**的按键（提权时前台是 inputplus.exe 的现场日志：
+    /// Raw 收到 70 颗、钩子 0 颗）—— 触发键的抬起只走这条路。没有它，_triggerDown 会一直停在
+    /// "按着"，之后不按触发键点左右键照样拖窗口 / 改大小（2026-12-17 反馈）。
+    /// 与钩子那一路幂等：同一次按下 / 抬起两边都到只算一次；设备名单直接用 Raw 解析出的设备判，
+    /// 不再经过会阻塞的 <c>DeviceResolver</c>。
+    /// 在 UI 线程调用：锁内只跑状态机，补发在锁外（理由见 <c>HandleTrigger</c> 的说明）。
+    /// </summary>
+    public void NotifyRawKey(int vk, bool down, bool physical, string? deviceId)
+    {
+        int replay = 0;
+        lock (_gate)
+        {
+            if (_disposed || !_active || _effective is null) return;
+            if (!physical) return;                    // 注入键（含探针 / 远程工具注入）不当触发键
+            if (_effective.TriggerIsMouse) return;    // 鼠标触发键走优先鼠标表
+            if (vk != _effective.TriggerVk) return;
+            try { HandleTrigger(down, vk, NowUs(), TriggerSource.Raw, deviceId, out replay); }
+            catch (Exception ex) { Report(ex, "处理按住拖拽 Raw 触发键"); }
+        }
+        if (replay != 0) ReplayTriggerTap(replay);
+    }
+
+    /// <summary>
+    /// 锁屏 / 睡眠唤醒 / 会话切换之后把"触发键按着"的状态强制清掉（<see cref="InputSafety"/> 的
+    /// 同款理由：那段时间低级钩子不在链上，抬起没人收）。不清的话解锁回来还停在按住态，
+    /// 左右键会继续拖窗口 / 改大小。
+    /// </summary>
+    public void ReleaseTrigger(string reason)
+    {
+        lock (_gate)
+        {
+            if (!_triggerDown) return;
+            _triggerDown = false;
+            _triggerSwallowed = false;
+            CoreLog.Info($"[按住拖拽] 强制退出触发键按住态（{reason}）");
+        }
     }
 
     /// <summary>计时器回调：长按到点（HoldWait → Armed）；提交已改为即时，这里只做相位推进与兜底下发。</summary>
@@ -345,6 +392,8 @@ internal sealed class HoldDragHostAdapter : IDisposable
     /// <summary>键盘：触发键 / Esc 取消。返回 true 表示吞掉这颗键。</summary>
     private bool OnKeyHook(int vk, bool down, int injectionLevel, uint nativeFlags)
     {
+        bool swallow = false;
+        int replay = 0;
         lock (_gate)
         {
             if (!_active || _effective is null) return false;
@@ -361,8 +410,8 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 if (_effective.TriggerIsMouse) return false;
                 if (vk != _effective.TriggerVk) return false;
                 if (injected) return false;
-                HandleTrigger(down, vk, now);
-                return _effective.Document.ConsumeTrigger && _triggerDown;
+                HandleTrigger(down, vk, now, TriggerSource.KeyHook, null, out replay);
+                swallow = _effective.Document.ConsumeTrigger && _triggerDown;
             }
             catch (Exception ex)
             {
@@ -370,6 +419,8 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 return false;
             }
         }
+        if (replay != 0) ReplayTriggerTap(replay);
+        return swallow;
     }
 
     /// <summary>
@@ -378,6 +429,8 @@ internal sealed class HoldDragHostAdapter : IDisposable
     /// </summary>
     private bool OnMousePriority(int vk, bool down, bool injected, int x, int y)
     {
+        bool swallow = false;
+        int replay = 0;
         lock (_gate)
         {
             if (!_active || _effective is null) return false;
@@ -387,38 +440,41 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 if (_effective.TriggerIsMouse && vk == _effective.TriggerVk)
                 {
                     if (injected) return false;
-                    HandleTrigger(down, vk, now);
-                    return _effective.Document.ConsumeTrigger && _triggerDown;
+                    HandleTrigger(down, vk, now, TriggerSource.MouseHook, null, out replay);
+                    swallow = _effective.Document.ConsumeTrigger && _triggerDown;
                 }
-                if (injected) return false;
-
-                if (!down)
+                else
                 {
-                    if (_controller is not null && vk == _sessionVk)
+                    if (injected) return false;
+
+                    if (!down)
                     {
-                        EndSession(x, y, now, cancel: false);
-                        return true;
-                    }
-                    return false;
-                }
-
-                if (!_triggerDown) return false;
-
-                HoldDragAction action = HoldDragActions.ToAction(_effective.Document.ActionFor(vk));
-                CoreLog.Info($"[按住拖拽] 鼠标键 vk=0x{vk:X2} ↓ 触发键已按住 → 动作={action} ({x},{y})");
-                switch (action)
-                {
-                    case HoldDragAction.Move:
-                    case HoldDragAction.Resize:
-                        return BeginSession(vk, action, x, y);
-                    case HoldDragAction.Close:
-                    case HoldDragAction.Minimize:
-                    case HoldDragAction.Lower:
-                    case HoldDragAction.AlwaysOnTop:
-                    case HoldDragAction.Center:
-                        return RunOneShot(action, vk, x, y);
-                    default:
+                        if (_controller is not null && vk == _sessionVk)
+                        {
+                            EndSession(x, y, now, cancel: false);
+                            return true;
+                        }
                         return false;
+                    }
+
+                    if (!_triggerDown) return false;
+
+                    HoldDragAction action = HoldDragActions.ToAction(_effective.Document.ActionFor(vk));
+                    CoreLog.Info($"[按住拖拽] 鼠标键 vk=0x{vk:X2} ↓ 触发键已按住 → 动作={action} ({x},{y})");
+                    switch (action)
+                    {
+                        case HoldDragAction.Move:
+                        case HoldDragAction.Resize:
+                            return BeginSession(vk, action, x, y);
+                        case HoldDragAction.Close:
+                        case HoldDragAction.Minimize:
+                        case HoldDragAction.Lower:
+                        case HoldDragAction.AlwaysOnTop:
+                        case HoldDragAction.Center:
+                            return RunOneShot(action, vk, x, y);
+                        default:
+                            return false;
+                    }
                 }
             }
             catch (Exception ex)
@@ -427,6 +483,8 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 return false;
             }
         }
+        if (replay != 0) ReplayTriggerTap(replay);
+        return swallow;
     }
 
     /// <summary>优先滚轮回调：拖 / 缩期间滚一格 = 按最近边缩放一档（<c>WheelResizes</c> 为闸）。</summary>
@@ -479,48 +537,92 @@ internal sealed class HoldDragHostAdapter : IDisposable
         {
             // 钩子重装缝隙里的按键都丢了：把"按下过"的状态清掉，否则会留下一个永远收不到
             // 抬起的触发键（表现就是"按住触发键点鼠标没反应"）。
+            if (_triggerDown) CoreLog.Info("[按住拖拽] 钩子重装：清掉残留的触发键按住状态");
             _triggerDown = false;
+            _triggerSwallowed = false;
             _rearms++;
         }
     }
 
     // ---------------- 触发键与动作 ----------------
 
-    private void HandleTrigger(bool down, int vk, long nowUs)
+    /// <summary>触发键事件的来路：键盘钩子 / 鼠标钩子 / Raw Input 第二路（钩子盲区）。</summary>
+    private enum TriggerSource
     {
+        KeyHook,
+        MouseHook,
+        Raw,
+    }
+
+    /// <summary>
+    /// 触发键状态机：<paramref name="down"/> 置位 / 清位；抬起那一颗若"钩子吞过按下且没拖成"，
+    /// 经 <paramref name="replayVk"/> 交回给调用方补发（0 = 不用补）。
+    ///
+    /// 补发**不在这里做**：调用方在锁外调 <see cref="ReplayTriggerTap"/>。Raw 那一路在 UI 线程上，
+    /// 而 SendInput 注入的键会在发送内部同步回调钩子 —— 持着 _gate 等它，钩子回调又等在 _gate 上
+    /// 就互相卡死了（钩子那两路走同一条出口也一样安全）。
+    /// </summary>
+    private void HandleTrigger(bool down, int vk, long nowUs, TriggerSource source, string? rawDevice, out int replayVk)
+    {
+        replayVk = 0;
         DragSettings doc = _effective!.Document;
+        bool fromHook = source != TriggerSource.Raw;
         if (down)
         {
-            if (_triggerDown) return; // 自动重复：不重置长按计时
-            string? device = null;
-            try { device = DeviceResolver?.Invoke(vk); }
-            catch { }
+            if (_triggerDown)
+            {
+                // 自动重复：不重置长按计时。钩子看到的这一下确实被吞了 → 记下短按要补发。
+                if (fromHook && doc.ConsumeTrigger && !_effective.TriggerIsMouse) _triggerSwallowed = true;
+                return;
+            }
+
+            string? device;
+            if (fromHook)
+            {
+                device = null;
+                try { device = DeviceResolver?.Invoke(vk); }
+                catch { }
+            }
+            else
+            {
+                device = rawDevice;                // Raw 已解析出设备：不阻塞、直接判名单
+            }
             if (!HoldDragDeviceScope.Allows(doc.DeviceScope, device))
             {
-                CoreLog.Warn($"[按住拖拽] 触发键被设备名单拦下 vk=0x{vk:X2} 设备={device ?? "(空)"} 名单={doc.DeviceScope}");
+                CoreLog.Warn($"[按住拖拽] 触发键被设备名单拦下 vk=0x{vk:X2} 设备={device ?? "(空)"} 名单={doc.DeviceScope}"
+                             + (fromHook ? "" : "（Raw）"));
                 return;
             }
             _triggerDown = true;
             _triggerDownUs = nowUs;
+            _triggerSwallowed = fromHook && doc.ConsumeTrigger && !_effective.TriggerIsMouse;
+            if (!fromHook)
+            {
+                CoreLog.Info($"[按住拖拽] 触发键按下走 Raw（钩子没收到）vk=0x{vk:X2} 设备={device ?? "(空)"}");
+            }
             return;
         }
 
         if (!_triggerDown) return;
         _triggerDown = false;
-        if (_controller is not null) return; // 拖拽中松触发键不算结束：松鼠标键才算
+        bool swallowed = _triggerSwallowed;
+        _triggerSwallowed = false;
+        if (!fromHook) CoreLog.Info($"[按住拖拽] 触发键松开走 Raw（钩子没收到）vk=0x{vk:X2}");
+        if (_controller is not null) return;   // 拖拽中松触发键不算结束：松鼠标键才算
+        if (swallowed && !_effective.TriggerIsMouse) replayVk = vk;
+    }
 
-        if (doc.ConsumeTrigger && !_effective.TriggerIsMouse)
+    /// <summary>短按（没拖）的那一下在松手时补发一次，Enter 照常能打字。必须在锁外调用。</summary>
+    private void ReplayTriggerTap(int vk)
+    {
+        try
         {
-            // 短按（没拖）的那一下在松手时补发一次，Enter 照常能打字。
-            try
-            {
-                InputSender.KeyDown(vk);
-                InputSender.KeyUp(vk);
-            }
-            catch (Exception ex)
-            {
-                Report(ex, "补发触发键");
-            }
+            InputSender.KeyDown(vk);
+            InputSender.KeyUp(vk);
+        }
+        catch (Exception ex)
+        {
+            Report(ex, "补发触发键");
         }
     }
 

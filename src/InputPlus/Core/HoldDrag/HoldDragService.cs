@@ -78,6 +78,20 @@ public sealed class HoldDragService : IDisposable
     /// </summary>
     public void Attach(KeyboardHook? hook, KeyboardHook? keyHook) => _adapter.Attach(hook, keyHook);
 
+    /// <summary>
+    /// Raw Input 的第二路触发键事件（带设备标识）。低级键盘钩子收不到"投递给本程序窗口"的按键时
+    /// （提权时前台是自家窗口），触发键的按下 / 抬起只靠这一路；没有它，松开触发键之后
+    /// 按住拖拽状态不会退出，左右键还能拖窗口 / 改大小。与钩子那一路幂等。
+    /// </summary>
+    public void NotifyRawKey(int vk, bool down, bool physical, string? deviceId)
+        => _adapter.NotifyRawKey(vk, down, physical, deviceId);
+
+    /// <summary>
+    /// 锁屏 / 睡眠唤醒 / 会话切换之后把触发键"按着"的状态强制清掉：
+    /// 那段时间低级钩子不在链上，抬起事件没人收，不清就会停在按住态。
+    /// </summary>
+    public void ReleaseTrigger(string reason) => _adapter.ReleaseTrigger(reason);
+
     /// <summary>已接上的鼠标钩子（自检核对接线用）。</summary>
     internal KeyboardHook? PointerHookForTest => _adapter.PointerHook;
 

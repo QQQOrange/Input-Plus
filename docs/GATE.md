@@ -14,7 +14,7 @@
 | --- | --- | --- | --- |
 | **G1 无残留表达（三个 P0）** | 手势、按住拖拽、平滑滚动的新实现中不存在旧实现的标识符、常量组合与来源引述 | 孵化仓 `tools/gates/g1_residual_terms.py` 机检（74 文件、0 命中、14 条白名单）+ 人工抽查 | **孵化仓通过**；批次 1 已把 W2（平滑滚动）接入主仓并删除旧滚轮内核 5 文件 + 4 个旧自检；**Wave E 已把 W3（手势）/ W4（按住拖拽）接入 `InputPlus.{Gestures,HoldDrag,Host}` 三净室库并退役旧实现**（36 删 / 52 增 / 63 改；见 §6 与 §8.2） |
 | **G2 许可可切换** | 律师 memo：无 GPL 派生面；clean-room 协议与声明有效 | 律师签字 | **未闭合（外部依赖）** |
-| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 106/106 逻辑/数值测试通过（Wave G 后：S4 补 1 条虚分派）；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**；**Wave G 后 10715–10717 项通过 0 失败**（S7 时点 10715、S9 实测 10717；差 2 为前台焦点相关的取词断言，实测见 §8.4）（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2；QA2 F-13 后复跑仍 10685）；**Wave H 后 10523 项通过 0 失败**（玻璃自检 5 组随层下线，较 Wave G 少；复跑 2 次通过，见 §8.5）；**Wave I 后 10525 项通过 0 失败**（+2 条旧配置键迁移断言，复跑 2 次一致，见 §8.6）；**Wave J 后 10530 项通过 0 失败**（+5 条：旧键迁移断言 4 + 写回命名断言 1，复跑 2 次一致，见 §8.7）；**Wave L 后 10579–10580 项通过 0 失败**（QA 复核两次 10579、Wave L-3 复跑 10580；±1 为前台焦点相关环境依赖断言；Wave L-1 拼音内核分组 32 条全 PASS；Debug / 隔离 `INPUTPLUS_DATA`，见 §8.8）；**Wave L-4（按住拖拽触发键修复）后 10592 项通过 0 失败**（+12 条键盘接线回归断言，见 §8.9）；**Wave L-5（按住拖拽第三方窗口接管门修复）后 10595–10597 项通过 0 失败**（+5 条接管门回归断言，±2 为前台焦点相关环境依赖断言，两次实测 10595、10597，见 §8.10）；**Wave L-6（按住拖拽跟手性修复）后 10607 项通过 0 失败**（+10 条跟手回归断言，见 §8.11）；**Wave L-7（右键缩放修复）后 10619 项通过 0 失败**（+12 条缩放几何回归断言，见 §8.12）；**真机清单未执行（外部环境）** |
+| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 106/106 逻辑/数值测试通过（Wave G 后：S4 补 1 条虚分派）；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**；**Wave G 后 10715–10717 项通过 0 失败**（S7 时点 10715、S9 实测 10717；差 2 为前台焦点相关的取词断言，实测见 §8.4）（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2；QA2 F-13 后复跑仍 10685）；**Wave H 后 10523 项通过 0 失败**（玻璃自检 5 组随层下线，较 Wave G 少；复跑 2 次通过，见 §8.5）；**Wave I 后 10525 项通过 0 失败**（+2 条旧配置键迁移断言，复跑 2 次一致，见 §8.6）；**Wave J 后 10530 项通过 0 失败**（+5 条：旧键迁移断言 4 + 写回命名断言 1，复跑 2 次一致，见 §8.7）；**Wave L 后 10579–10580 项通过 0 失败**（QA 复核两次 10579、Wave L-3 复跑 10580；±1 为前台焦点相关环境依赖断言；Wave L-1 拼音内核分组 32 条全 PASS；Debug / 隔离 `INPUTPLUS_DATA`，见 §8.8）；**Wave L-4（按住拖拽触发键修复）后 10592 项通过 0 失败**（+12 条键盘接线回归断言，见 §8.9）；**Wave L-5（按住拖拽第三方窗口接管门修复）后 10595–10597 项通过 0 失败**（+5 条接管门回归断言，±2 为前台焦点相关环境依赖断言，两次实测 10595、10597，见 §8.10）；**Wave L-6（按住拖拽跟手性修复）后 10607 项通过 0 失败**（+10 条跟手回归断言，见 §8.11）；**Wave L-7（右键缩放修复）后 10619 项通过 0 失败**（+12 条缩放几何回归断言，见 §8.12）；**Wave L-8（触发键释放丢失修复）后 10627–10630 项通过 0 失败**（+10 条触发键释放回归断言，两次实测 10627、10630，±2 为前台焦点相关环境依赖断言，见 §8.13）；**真机清单未执行（外部环境）** |
 | **G4 声明完整** | NOTICES 覆盖当前依赖（Rust crates）与历史留痕（tantivy / 5 个 NuGet / AltSnap / AltDrag 派生事实 / AHK 说明）；发行目录含 LICENSE + NOTICES + 许可证全文 + SBOM；Cargo license 字段一致；已发布 `dist/<ver>/` 未被回填 | 解包检查 + `tools/check_dist.py` 守卫 | **本分支已完成可做部分**（Wave L-2 实跑）：NOTICES 留痕式重写；Cargo license 统一 `GPL-3.0-only`；`licenses/` 只列当前依赖 5 份原文（`tools/license.sha256` 同步）；`gen_sbom.py --strict` 19 组件 / 19 带许可；`check_dist.py --source-only` PASS；`dist/1.9.50` 未动，补发文本见 `dist/1.9.50+lic/`；下一版本打包脚本已接入守卫 |
 | **G5 灰区登记** | 键盘钩子 Track A 完成、Track B 明确决策；`upstream/` 已处置；349 个站点图标已替换；`Wg2*` / `WGestures*` / `LiquidGlass` 命名清理 | 决策记录 + 资产清单 + 走查 | Track A 完成（见 §2）；Track B **明确决策：暂不做**（P2，非发布阻断）；`upstream/` 已加来源说明；图标已替换为自绘 monogram 并纳入脚本；`Wg2*` / `WGestures*` / `AltDrag*` / `AltSnap*` 类名已随 Wave E 退役（只留 3 个历史配置键 + 6 条互操作文案 + `%APPDATA%\WGestures2` 导入目录，见 `GATE-RULE-W3W4`）；**Wave G G6a 已把内部类型与文件名改名（`LiquidGlass`→`GlassSurface`、`LiquidPresets`→`GlassPresets`、`LiquidRuntime`→`GlassLook`、`LiquidPreset`→`GlassPreset`，11 个文件）并去掉上游引述（零持久化键名、零 UI 文案、零数值改动；`QbarOptions` 的 14 个 `Liquid*` 键保留）；**Wave H 已把液态玻璃层整体删除（`src/ipglass`、`Core/Glass` 玻璃 5 文件、玻璃自检 4 文件、`tools/glass-probe`、许可/声明/CI 条目），该层不再存在**；三档预设数值重设（G6b）随层下线不再适用** |
 | **G6 FTO** | 手势 / 滚动 / 吸附相关专利检索完成并有结论 | 检索报告 | **未闭合（外部依赖）** |
@@ -535,3 +535,40 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 
 - 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17//InputPlus.exe` 换为 Wave L-7 构建（旧 Wave L-6 exe 改名 `.old-L6-旧版运行中-可删`）；**若旧实例仍在运行，须先托盘完全退出再启动新包**，否则仍是旧行为。
 - 遗留 / 说明：① 孵化仓 `D:/Local AI/git/InputPlus-Next/tests/InputPlus.Tests/DragTests.cs` 仍按旧契约（加权吸附、8 ms 合并、四边同加 delta 的 `Check.Near(720.0, widened.X)`）断言，与主仓 Wave L-6/L-7 新语义不一致，后续同步孵化仓（不阻断主仓构建/自检）；② `ResizeCenter=3`（最近边单轴）与 `ResizeCenter=0`（转移动）路径行为按原设计未变；③ 四向扩张的最小尺寸夹取是 `delta` 过大时宽高各自停在下限、中心保持不动，不额外做「撞边反推位移」回弹；④ 日志里偶发 `鼠标钩子回调耗时 31–374ms` 警告属慢窗口/系统调度抖动，与右键缩放几何无关（几何泵已异步落窗）。
+
+### 8.13 按住拖拽触发键释放丢失修复（Wave L-8，2026-12-17 实跑）
+
+范围：用户反馈「松开触发键之后，左键和右键都还是能够继续执行移动或者拖拽改变大小功能，按住拖拽仍然会在没有按住触发键的情况下通过左右键触发」→ 导出验证包加密日志定位根因 + 修复触发键状态机的第二路来源 + 回归自检 + 桌面验证包更新。
+
+- **日志证据**（`--export-log` 解密验证包 `InputPlus Data/logs/app.log`）：
+  - `14:53:53.225 钩子线程 tid=18324 安装结果=0xB67084B` + `14:53:53.248 [按住拖拽] 触发键键盘钩子已启动（托管专用线程，installed=True）` → 专用键盘钩子安装正常（同刻 `tid=25944 安装结果=0x0` 是手势共用的 mouse-only 钩子，按设计不装键盘；`tid=25640 鼠标钩子线程 安装结果=0x9F00785` 是原生鼠标线程）。
+  - `14:53:53.612 [WARN] 钩子回调耗时 65ms（vk=0x0D）` → 触发键 Enter 按下进了专用键盘钩子（回调里 `DeviceResolver` 等 Raw 最多 60ms，用户设备名单为 `VID_0483&PID_2031；VID_1532&PID_00A4；VID_0483&PID_2034`）→ 吞键并 `_triggerDown=true`。
+  - `14:54:02.206 [注入#1] enter↓` / `[注入#2] enter↑` → 触发键抬起被钩子看到时正常清位并补发（此时前台还不是自家窗口）。
+  - `14:54:03.637 已有实例在运行，唤醒它并退出` → `14:54:03.853 [WARN] 钩子回调耗时 50ms（vk=0x0D）`（再次按下 Enter）→ `14:54:03.913 [主窗口] 显示 (默认页)：抢前台=True`（前台切成 `inputplus.exe` 自己的主窗口）。
+  - `14:54:04.114 [按住拖拽] 鼠标键 vk=0x02 ↓ 触发键已按住 → 动作=Resize (2284,1384)` → `会话开始 … proc=InputPlus` → `14:54:04.219 窗口落位 第1次 成功=True` → `14:54:04.344 [钩子] 自家窗口在前台（inputplus.exe）而钩子没有计数：改由 Raw Input 驱动` → `14:54:08.725 [钩子] 前台是自家窗口（inputplus.exe）期间 Raw 收到 70 个按键、钩子 0 个`。
+  - `14:54:08.726`～`14:54:23.417` 每隔 1–2 秒连续出现 `鼠标键 vk=0x01/0x02 ↓ 触发键已按住 → 动作=Move/Resize` + `会话开始 … proc=InputPlus` + `会话结束 cancel=False 提交次数=… 阶段=Settled`，**期间再无任何 `[注入#3..] enter↓/↑`**（前台切成自家窗口后触发键抬起与自动重复都没进钩子）。
+- **根因**：`_triggerDown` 的唯一置位 / 清位入口是按住拖拽专用键盘钩子的 `OnKeyHook → HandleTrigger`。低级键盘钩子看不到**投递给本进程窗口**的按键（提权时前台是 `inputplus.exe`：Raw 收到 70 颗、钩子 0 颗）；热键引擎为此早有 `OwnWindowInputMode` / `FeedFromRaw` Raw 兜底，**按住拖拽没有**。于是触发键抬起只到了 Raw Input，`HandleTrigger(false)` 永不执行，`_triggerDown` 一直停在 true（`OnTick` 只在有会话时才跑，不做自愈；`OnHookRearmed` 没有触发，日志无重装记录）→ 之后不按触发键点左键 / 右键照样起 Move / Resize 会话；`TriggerHeld` 也一直为 true，鼠标手势同样被挡。
+- **修复**：
+  - `Core/Input/KeyboardDeviceTracker.cs`：新增 `RawKeyResolved` 事件（设备解析完成、`_recent` 登记之后触发，带设备标识；注入事件不触发）。
+  - `Core/HoldDrag/HoldDragHostAdapter.cs`：新增 `NotifyRawKey(vk, down, physical, deviceId)`，把 Raw 看到的触发键按下 / 抬起接进同一状态机（只认 `physical`、鼠标触发键不参与、设备名单直接用 Raw 解析出的设备判、不调用会阻塞的 `DeviceResolver`）；与钩子那一路幂等（同一次按下 / 抬起两边都到只算一次）；新增 `_triggerSwallowed` 区分「钩子吞过按下」与「Raw 单独看到的按下」——只有前者在松手时补发短按；Raw 单独驱动时打 `[按住拖拽] 触发键按下走 Raw（钩子没收到）` / `触发键松开走 Raw（钩子没收到）` 诊断日志。
+  - 补发改在 `_gate` 锁外发送（`ReplayTriggerTap`）：Raw 那一路在 UI 线程上，`SendInput` 注入的键会在发送内部同步回调钩子，持锁发送有互等风险；`OnKeyHook` / `OnMousePriority` 同样走这条出口，吞键返回值不变。
+  - 新增 `ReleaseTrigger(reason)`：`AppHost` 订阅 `InputSafety.SessionBecameActive`（锁屏 / 解锁 / 睡眠唤醒），强制清掉残留的按住态；`OnHookRearmed` 清残留时记日志。
+  - `Core/HoldDrag/HoldDragService.cs` 透传 `NotifyRawKey` / `ReleaseTrigger`；`UI/AppHost.cs` 在 `_deviceTracker.RawKeyResolved` 上转发（过滤自检探针 F24）。
+- **新增回归**：`SelfTest.W4.cs` 新增 `TestHoldDragTriggerRelease` 10 条（`W4 释放回归：` 前缀）——钩子按下 → Raw 抬起退出按住态并只补发一次、同一次抬起两边都到不重复补发、钩子盲区 Raw 按下 / 抬起驱动状态机且不补发、Raw 设备不在名单不进入按住态、注入事件与非触发键不驱动、Raw 先到钩子后到仍吞键并补发一次、会话恢复强制退出残留按住态不补发。
+- **golden**：`docs/golden/holddrag-config.golden.txt`、`docs/golden/drag-sim.golden.txt` 逐字节不变。
+
+| 命令 | 结果 |
+| --- | --- |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Debug -v:minimal` | 0 警告 0 错误（39.26s） |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Release -v:minimal` | 0 警告 0 错误（10.36s） |
+| `--selftest --only=W4`（Debug，隔离 `INPUTPLUS_DATA`） | 通过 212 项，失败 0 项（原 202 + 10 条释放回归断言；`--drag-sim` / `--holddrag-config` golden 逐字节通过） |
+| `--selftest`（Debug，隔离 `INPUTPLUS_DATA`） | 退出码 0：两次 10627、10630 通过，失败 0、按设计跳过 1（同机 HEAD 基线实测 10618–10620，±2 为前台焦点相关环境依赖断言；较基线 +10 = 10 条释放回归断言；`grep -c "[FAIL]"` = 0） |
+| `dotnet publish ... -p:PublishSingleFile=true -p:IncludeDiagnostics=false -p:DebugType=none` | 成功，单文件 `InputPlus.exe` 6,490,127 B（SHA-256 `1BC2A3CBD89FC94954AE592808AF087651118429CA6A2E574A1D2CCE60FDF739`） |
+| `python tools/check_symbols.py --dir <stage>` | `SYMBOL GATE PASSED (files=1 bytes=6490127)` rc=0 |
+| `python tools/ledger_check.py` | `rows=194 exact=178 summary=16 scanned=15 covered=15 missing=0 violations=0` rc=0（`HoldDragHostAdapter.cs` 1133→1235、`SelfTest.W4.cs` 722→814） |
+| `python tools/audit_capslock_surface.py` | 586 文件（保留 579 / 隔离 7 / 兼容数据 1）；`docs/PROVENANCE-AUDIT.csv` 5 行 loc 变化（HoldDragHostAdapter / HoldDragService / KeyboardDeviceTracker / SelfTest.W4 / AppHost） |
+| `python tools/gen_sbom.py --strict` | `components=19 with_license=19 allowlisted=0 missing=0` rc=0 |
+| `python tools/check_dist.py --source-only` | `SOURCE COMPLIANCE GUARD PASSED` rc=0 |
+
+- 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17//InputPlus.exe` 换为 Wave L-8 构建（旧 Wave L-7 exe 改名 `.old-L7-旧版运行中-可删`）；**若旧实例仍在运行，须先托盘完全退出再启动新包**，否则仍是旧行为。
+- 遗留 / 说明：① Raw 第二路依赖 `KeyboardDeviceTracker.Start()` 成功（注册失败时仅剩钩子那一路，钩子在自家窗口前台期间的盲区仍在；启动日志 `Raw Input 已注册` 可查）；② 设备名单不是「所有键盘」时，钩子那一路的 `DeviceResolver` 仍在钩子回调里最多等 60ms（现场 `钩子回调耗时 50–65ms` 即此），Raw 那一路不阻塞；③ 鼠标触发键不走 Raw 第二路，其抬起由鼠标钩子清位（鼠标钩子在自家窗口前台下正常）；④ 触发键被 `ConsumeTrigger` 吞掉时 `IsPhysicallyDown` 一律报「没按下」（`GestureService.Sample.cs` 同结论），不能拿它做按住态复核，故仍以 Raw Input 为第二路；⑤ 孵化仓 `D:/Local AI/git/InputPlus-Next/tests/InputPlus.Tests/DragTests.cs` 未同步（不阻断主仓）。

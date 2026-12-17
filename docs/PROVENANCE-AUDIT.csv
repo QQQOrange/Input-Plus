@@ -93,9 +93,9 @@ src/InputPlus/Core/Health/CrashReportCli.cs,Core/Health,88,否,否,纯自研,保
 src/InputPlus/Core/HoldDrag/DragSimCli.cs,Core/HoldDrag,303,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/HoldDragConfigCli.cs,Core/HoldDrag,60,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/HoldDragConfigProjection.cs,Core/HoldDrag,502,否,否,纯自研,保留,
-src/InputPlus/Core/HoldDrag/HoldDragHostAdapter.cs,Core/HoldDrag,1133,否,否,纯自研,保留,
+src/InputPlus/Core/HoldDrag/HoldDragHostAdapter.cs,Core/HoldDrag,1235,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/HoldDragKeyText.cs,Core/HoldDrag,90,否,否,纯自研,保留,
-src/InputPlus/Core/HoldDrag/HoldDragService.cs,Core/HoldDrag,154,否,否,纯自研,保留,
+src/InputPlus/Core/HoldDrag/HoldDragService.cs,Core/HoldDrag,168,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/OwnWindowRegistry.cs,Core/HoldDrag,54,否,否,纯自研,保留,
 src/InputPlus/Core/HookHost.cs,Core,523,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/HookSelfTest.cs,Core,114,否,否,纯自研,保留,
@@ -141,7 +141,7 @@ src/InputPlus/Core/Input/InputSender.cs,Core/Input,2410,否,否,纯自研,保留
 src/InputPlus/Core/Input/KeyCaptureSink.cs,Core/Input,77,否,否,纯自研,保留,
 src/InputPlus/Core/Input/KeyName.cs,Core/Input,465,是：capslock+,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Input/KeyRemapMap.cs,Core/Input,357,否,否,纯自研,保留,
-src/InputPlus/Core/Input/KeyboardDeviceTracker.cs,Core/Input,407,否,否,纯自研,保留,
+src/InputPlus/Core/Input/KeyboardDeviceTracker.cs,Core/Input,424,否,否,纯自研,保留,
 src/InputPlus/Core/Input/KeyboardDevices.cs,Core/Input,414,否,否,纯自研,保留,
 src/InputPlus/Core/Input/KeyboardHook.cs,Core/Input,1784,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Input/ModifierTracker.cs,Core/Input,115,否,否,纯自研,保留,
@@ -413,7 +413,7 @@ src/InputPlus/SelfTest.SuggestParsers.cs,SelfTest,45,是：qbar,否,行为规格
 src/InputPlus/SelfTest.Suggestions.cs,SelfTest,403,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Ui.cs,SelfTest,2290,是：caps+; capslock+; mathboard; qbar; winbind,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.W3.cs,SelfTest,666,否,否,纯自研,保留,
-src/InputPlus/SelfTest.W4.cs,SelfTest,722,否,否,纯自研,保留,
+src/InputPlus/SelfTest.W4.cs,SelfTest,814,否,否,纯自研,保留,
 src/InputPlus/SelfTest.WeChatMedia.cs,SelfTest,232,否,否,纯自研,保留,
 src/InputPlus/SelfTest.WheelInjection.cs,SelfTest,116,是：caps+,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Wheelflow.cs,SelfTest,607,否,否,纯自研,保留,
@@ -432,7 +432,7 @@ src/InputPlus/UI/AppHost.Settings.cs,UI/根,498,是：qbar; winbind,否,行为�
 src/InputPlus/UI/AppHost.Shell.cs,UI/根,115,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/AppHost.Sync.cs,UI/根,361,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/AppHost.Windows.cs,UI/根,446,是：caps+; mathboard; qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
-src/InputPlus/UI/AppHost.cs,UI/根,1101,是：caps+; capslock+; mathboard; qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/UI/AppHost.cs,UI/根,1120,是：caps+; capslock+; mathboard; qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/ColorSwatch.cs,UI/根,103,否,否,纯自研,保留,
 src/InputPlus/UI/Controls/AppPickButtons.xaml,UI/Controls,56,否,否,纯自研,保留,
 src/InputPlus/UI/Controls/AppPickButtons.xaml.cs,UI/Controls,29,否,否,纯自研,保留,

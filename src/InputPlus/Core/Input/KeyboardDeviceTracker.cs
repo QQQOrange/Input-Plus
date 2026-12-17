@@ -143,6 +143,16 @@ public sealed class KeyboardDeviceTracker : IDisposable
     /// <summary>参数：虚拟键、是否按下、是否来自可识别的物理设备（注入/远程输入通常为 false）。</summary>
     public event Action<int, bool, bool>? KeyObserved;
 
+    /// <summary>
+    /// 设备解析完成之后的 Raw 键盘事件：虚拟键、是否按下、是否来自可识别的物理设备、设备标识。
+    ///
+    /// 与 <see cref="KeyObserved"/> 的区别是这里**已经解析出设备标识**
+    /// （`VID_xxxx&amp;PID_yyyy` 或 `枚举器\硬件ID`），_recent 也已登记过；
+    /// 需要"这次按键来自哪只键盘"的订阅方（按住拖拽的 Raw 第二路）用这一条。
+    /// 解析不出设备的（注入事件）不会触发这一条。在 UI 线程上同步触发，订阅方必须立刻返回。
+    /// </summary>
+    public event Action<int, bool, bool, string>? RawKeyResolved;
+
     private void ReadRawInput(IntPtr lParam)
     {
         uint size = 0;
@@ -199,6 +209,13 @@ public sealed class KeyboardDeviceTracker : IDisposable
             {
                 _recent.Add(new Entry(device, kb.VKey, down, Environment.TickCount64));
                 if (_recent.Count > MaxEntries) _recent.RemoveRange(0, _recent.Count - MaxEntries);
+            }
+
+            /* 设备解析完成、_recent 已登记之后再抛：订阅方（按住拖拽）要的正是设备标识本身，
+             * 不再回头等 ResolveDevice。仍在 UI 线程同步触发。 */
+            if (RawKeyResolved != null)
+            {
+                try { RawKeyResolved(kb.VKey, down, physical, device); } catch { }   /* 预期内：侧支异常不能影响输入 */
             }
         }
         finally { Marshal.FreeHGlobal(buffer); }

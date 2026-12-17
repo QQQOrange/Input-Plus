@@ -28,6 +28,7 @@ public static partial class SelfTest
         Section("按住拖拽（W4 契约）");
         TestHoldDragProjection();
         TestHoldDragKeyboardWiring();
+        TestHoldDragTriggerRelease();
         TestHoldDragTargetWindowGate();
         TestHoldDragResponsiveness();
         TestHoldDragResizeGeometry();
@@ -135,6 +136,97 @@ public static partial class SelfTest
             keys.RaiseKeyEventForTest(0x0D, down: false);
             Check("W4 回归：匹配设备短按仍补发一颗", sent.Count == 2 && !svc.IsTriggerHeld,
                 string.Join(",", sent));
+        }
+        finally
+        {
+            InputSender.SenderForTest = prevSender;
+            try { svc.Dispose(); } catch { }
+            try { pointer.Dispose(); } catch { }
+            try { keys.Dispose(); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// 回归（松开触发键后左右键仍能拖 / 缩）：_triggerDown 过去只由按住拖拽专用键盘钩子的
+    /// KeyEvent 清位。低级键盘钩子看不到投递给本程序窗口的按键（提权时前台是 inputplus.exe：
+    /// 现场日志 Raw 收到 70 颗、钩子 0 颗）—— 触发键的抬起只到了 Raw Input，
+    /// HandleTrigger(false) 永不执行，_triggerDown 一直停在 true，之后不按触发键点左右键
+    /// 照样起 Move / Resize 会话（2026-12-17 反馈）。
+    ///
+    /// 这里钉住 Raw 第二路（<see cref="HoldDragService.NotifyRawKey"/>）的契约：
+    ///   · 钩子看到按下（吞掉）→ Raw 看到抬起（钩子丢了抬起）→ 退出按住态；短按补发恰好一次；
+    ///   · 钩子全程看不到（前台自家窗口）→ Raw 按下 / 抬起同样驱动状态机，且不补发（按下没被吞）；
+    ///   · Raw 那一路按真实设备判名单（不经过会阻塞的 DeviceResolver），不在名单不进入按住态；
+    ///   · 注入事件（physical=false）与非触发键不驱动；
+    ///   · Raw 与钩子同一次按下 / 抬起两边都到只算一次（幂等）；Raw 先到也不丢补发；
+    ///   · 会话恢复（锁屏 / 解锁）强制清掉残留的按住态。
+    /// </summary>
+    private static void TestHoldDragTriggerRelease()
+    {
+        var settings = new AppSettings
+        {
+            HoldDragEnabled = true,
+            HoldDragJson =
+                "{\"TriggerChord\":\"K:0x0D\",\"ConsumeTrigger\":true,\"DeviceScope\":\"VID_1111&PID_2222\"}",
+        };
+        var svc = new HoldDragService(() => settings, null);
+        var pointer = new KeyboardHook();
+        var keys = new KeyboardHook();
+        Action<int, bool>? prevSender = InputSender.SenderForTest;
+        var sent = new List<(int Vk, bool Up)>();
+        InputSender.SenderForTest = (vk, up) => sent.Add((vk, up));
+        try
+        {
+            svc.Attach(pointer, keys);
+            svc.DeviceResolver = _ => "VID_1111&PID_2222";
+            svc.ApplySettings();
+
+            // ① 钩子看到按下（吞掉）→ 钩子没看到抬起 → Raw 看到抬起：退出按住态并补发一次。
+            bool down = keys.RaiseKeyEventForTest(0x0D, down: true);
+            Check("W4 释放回归：钩子按下触发键 → 吞键并进入按住态", down && svc.IsTriggerHeld);
+            svc.NotifyRawKey(0x0D, down: false, physical: true, "VID_1111&PID_2222");
+            Check("W4 释放回归：钩子丢了抬起、Raw 看到抬起 → 退出按住态（不再残留按住）", !svc.IsTriggerHeld);
+            Check("W4 释放回归：被吞下的短按由 Raw 抬起补发恰好一颗（按下+抬起）",
+                sent.Count == 2 && sent[0] == (0x0D, false) && sent[1] == (0x0D, true),
+                string.Join(",", sent));
+            svc.NotifyRawKey(0x0D, down: false, physical: true, "VID_1111&PID_2222");
+            bool upAfterRaw = keys.RaiseKeyEventForTest(0x0D, down: false);
+            Check("W4 释放回归：同一颗抬起钩子与 Raw 两边都到只算一次（不重复补发）",
+                !upAfterRaw && sent.Count == 2 && !svc.IsTriggerHeld, sent.Count.ToString());
+
+            // ② 钩子全程看不到（前台自家窗口）：Raw 按下 → 按住；Raw 抬起 → 退出。
+            sent.Clear();
+            svc.NotifyRawKey(0x0D, down: true, physical: true, "VID_1111&PID_2222");
+            Check("W4 释放回归：钩子盲区里 Raw 按下同样进入按住态", svc.IsTriggerHeld);
+            svc.NotifyRawKey(0x0D, down: false, physical: true, "VID_1111&PID_2222");
+            Check("W4 释放回归：钩子盲区里 Raw 抬起同样退出按住态、且不补发（按下没被吞）",
+                !svc.IsTriggerHeld && sent.Count == 0, sent.Count.ToString());
+
+            // ③ Raw 那一路按真实设备判名单：不匹配的设备不进入按住态。
+            svc.NotifyRawKey(0x0D, down: true, physical: true, "VID_9999&PID_8888");
+            Check("W4 释放回归：Raw 设备不在名单 → 不进入按住态", !svc.IsTriggerHeld);
+
+            // ④ 注入事件（physical=false）与非触发键不驱动。
+            svc.NotifyRawKey(0x0D, down: true, physical: false, "VID_1111&PID_2222");
+            svc.NotifyRawKey(0x41 /*A*/, down: true, physical: true, "VID_1111&PID_2222");
+            Check("W4 释放回归：注入事件与非触发键不驱动触发键状态机", !svc.IsTriggerHeld);
+
+            // ⑤ Raw 先到、钩子后到：Raw 按下 → 钩子按下（吞掉）→ 钩子抬起 → 补发一次；随后 Raw 抬起不重复。
+            sent.Clear();
+            svc.NotifyRawKey(0x0D, down: true, physical: true, "VID_1111&PID_2222");
+            bool hookDown = keys.RaiseKeyEventForTest(0x0D, down: true);
+            bool hookUp = keys.RaiseKeyEventForTest(0x0D, down: false);
+            svc.NotifyRawKey(0x0D, down: false, physical: true, "VID_1111&PID_2222");
+            Check("W4 释放回归：Raw 先到、钩子同一次按下仍吞键，抬起后退出按住态并补发一次",
+                hookDown && !hookUp && !svc.IsTriggerHeld && sent.Count == 2,
+                $"down={hookDown} up={hookUp} sent={sent.Count}");
+
+            // ⑥ 会话恢复（锁屏 / 解锁）强制清掉残留的按住态，且不补发。
+            sent.Clear();
+            svc.NotifyRawKey(0x0D, down: true, physical: true, "VID_1111&PID_2222");
+            svc.ReleaseTrigger("会话切换");
+            Check("W4 释放回归：会话恢复强制退出残留的按住态（不补发）",
+                !svc.IsTriggerHeld && sent.Count == 0, sent.Count.ToString());
         }
         finally
         {

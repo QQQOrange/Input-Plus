@@ -257,6 +257,16 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
                  * 免得在键盘钩子里卡太久 —— 判不出来时内核按"所有键盘"处理。 */
                 HoldDrag.DeviceResolver = vk => _deviceTracker?.ResolveDevice(vk, true, 60);
 
+            /* 按住拖拽的触发键还要 Raw 这一路：低级键盘钩子看不到"投递给自家窗口"的按键
+             * （现场日志：前台是 inputplus.exe 期间 Raw 收到 70 颗、钩子 0 颗），触发键的
+             * 抬起只有 Raw 看得见；没这一路 _triggerDown 会一直停在"按着"，松开触发键后
+             * 左右键照样拖窗口 / 改大小（2026-12-17 反馈）。带设备标识，名单直接按真实设备判。 */
+            _deviceTracker.RawKeyResolved += (vk, down, physical, device) =>
+            {
+                if (Core.Input.InputSender.IsSelfTestEcho(vk)) return;
+                HoldDrag.NotifyRawKey(vk, down, physical, device);
+            };
+
             /* 宏录制的第二路来源：远程桌面 / 向日葵这类工具的按键可能进不了低级钩子，
              * 但 Raw Input 看得到。去重在录制器里做（同一个物理按键两路都会到）。 */
             _deviceTracker.KeyObserved += (vk, down, physical) =>
@@ -392,6 +402,15 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
         }
         else
             _deviceTracker.Dispose();
+
+        /* 锁屏 / 睡眠唤醒 / 会话切换期间低级键盘钩子不在链上：触发键的抬起没人收，
+         * 回来不能还停在"按住"（否则松开触发键后左右键照样拖窗口 / 改大小）。
+         * 与 K3 的修饰键复位同一个理由。 */
+        Core.Input.InputSafety.SessionBecameActive += reason =>
+        {
+            try { HoldDrag.ReleaseTrigger(reason); }
+            catch (Exception ex) { CoreLog.Swallow(ex, "会话恢复后复位按住拖拽触发键"); }
+        };
 
         /* 按应用自动启用层：监听前台窗口，命中规则就把对应层设为叠加层。
          * 只记进程名（隐私），命中失败不影响任何既有功能。 */
