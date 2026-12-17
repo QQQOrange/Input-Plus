@@ -103,6 +103,7 @@ public sealed partial class AppHost
         try { Scroll.Dispose(); } catch { }
         try { FileDialogBar.Dispose(); } catch { }
         try { HoldDrag.Dispose(); } catch { }
+        try { _holdDragKeyHook?.Dispose(); _holdDragKeyHook = null; } catch { }
         try { Gestures.Dispose(); } catch { }
         Engine.Dispose();
         _tray?.Dispose();

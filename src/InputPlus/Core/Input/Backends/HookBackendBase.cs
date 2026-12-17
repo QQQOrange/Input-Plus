@@ -23,6 +23,17 @@ internal abstract class HookBackendBase : IHookBackend
     /// <summary>`Start(mouseOnly: true)` 起的实例（手势 / 平滑滚动那条）：只装鼠标钩子。</summary>
     protected readonly bool MouseOnly;
 
+    /// <summary>
+    /// `Start(mouseOnly: false, keyboardOnly: true)` 起的实例（按住拖拽的触发键那条）：
+    /// 只装键盘钩子，**不装鼠标钩子**。
+    ///
+    /// 为什么需要它：手势共用那条是 mouse-only 的（没有键盘句柄，`KeyEvent` 永不触发），
+    /// 而按住拖拽的触发键必须从一条真的会回调的键盘钩子上听，并且吞键靠的是回调返回值
+    /// （原生 iphook 忽略 C# 的 KeyEvent 返回值，装进原生表又分不清设备范围）。
+    /// 单独起一条只装键盘的托管钩子，既不动手势的鼠标链，也不依赖引擎钩子归谁。
+    /// </summary>
+    protected readonly bool KeyboardOnly;
+
     /// <summary>键盘钩子句柄（原生模式恒 <see cref="IntPtr.Zero"/>，键盘在 iphook 里）。</summary>
     protected IntPtr Hook;
 
@@ -62,10 +73,11 @@ internal abstract class HookBackendBase : IHookBackend
 
     private Thread? _carrier;
 
-    protected HookBackendBase(IHookBackendHost host, bool mouseOnly)
+    protected HookBackendBase(IHookBackendHost host, bool mouseOnly, bool keyboardOnly = false)
     {
         Host = host;
         MouseOnly = mouseOnly;
+        KeyboardOnly = keyboardOnly && !mouseOnly;
     }
 
     public abstract string Name { get; }
@@ -139,6 +151,10 @@ internal abstract class HookBackendBase : IHookBackend
             }
         }
         /* （MouseOnly 的实例本来就没有键盘句柄，重装只走下面这段鼠标路径。） */
+
+        /* 只装键盘的实例本来就没有鼠标句柄：重装不能顺手装回一条鼠标钩子，
+         * 否则又回到"多一条 WH_MOUSE_LL"的老路上。 */
+        if (KeyboardOnly) return;
 
         /* 实验开关 CLP_NO_MOUSE_HOOK=1 时 Start 不装鼠标钩子；看门狗也必须认这个开关，
          * 否则 5 秒后的第一次重装就把它装回去了，排查"键盘钩子被摘"的实验结论被悄悄推翻。 */

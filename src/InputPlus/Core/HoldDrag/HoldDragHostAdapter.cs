@@ -68,6 +68,14 @@ internal sealed class HoldDragHostAdapter : IDisposable
     private readonly Timer _timer;
 
     private KeyboardHook? _hook;
+
+    /// <summary>
+    /// 触发键的键盘来源。必须是一条**真的装了键盘钩子**的实例（只装键盘的专用实例）：
+    /// 手势共用那条 <see cref="_hook"/> 是 mouse-only 的，只装 WH_MOUSE_LL，`KeyEvent`
+    /// 永远不会触发；hook-host 模式与原生 iphook 模式下吞键又都不看 C# 返回值。
+    /// </summary>
+    private KeyboardHook? _keyHook;
+
     private HoldDragEffective? _effective;
     private bool _suspended;
     private bool _active;
@@ -107,7 +115,13 @@ internal sealed class HoldDragHostAdapter : IDisposable
     public Func<int, string?>? DeviceResolver { get; set; }
 
     /// <summary>钩子装着且开关开着（界面状态行用）。</summary>
-    public bool Installed => _hook is not null && _active;
+    public bool Installed => _hook is not null && _keyHook is not null && _active;
+
+    /// <summary>已经接上的键盘钩子（诊断/自检用）。</summary>
+    internal KeyboardHook? KeyHook => _keyHook;
+
+    /// <summary>已经接上的鼠标钩子（诊断/自检用）。</summary>
+    internal KeyboardHook? PointerHook => _hook;
 
     /// <summary>触发键按着，或者正在拖 / 缩 —— 鼠标手势看到它就这一笔让路。</summary>
     public bool TriggerHeld
@@ -154,7 +168,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 AppSettings? settings = _settings();
                 bool enabled = settings is not null && settings.HoldDragEnabled && !_suspended;
                 _effective = HoldDragConfigProjection.Project(settings?.HoldDragJson);
-                _active = enabled && _hook is not null;
+                _active = enabled && _hook is not null && _keyHook is not null;
                 if (!_active)
                 {
                     if (_controller is not null) EndSession(_cursorX, _cursorY, NowUs(), cancel: true);
@@ -169,17 +183,18 @@ internal sealed class HoldDragHostAdapter : IDisposable
     }
 
     /// <summary>
-    /// 挂到主仓的钩子栈上（与手势共用同一条 WH_MOUSE_LL 与 WH_KEYBOARD_LL）。
-    /// 幂等：同一个 hook 再调一次只刷新投影；换 hook 会先把旧的退订干净。
+    /// 挂到主仓的钩子栈上：鼠标侧挂手势共用那条（<paramref name="hook"/>），
+    /// 触发键挂真正装了键盘钩子的专用实例（<paramref name="keyHook"/>）。
+    /// 幂等：同一对 hook 再调一次只刷新投影；换 hook 会先把旧的退订干净。
     /// </summary>
-    public void Attach(KeyboardHook? hook)
+    public void Attach(KeyboardHook? hook, KeyboardHook? keyHook)
     {
         if (_disposed) return;
         lock (_gate)
         {
-            if (ReferenceEquals(_hook, hook))
+            if (ReferenceEquals(_hook, hook) && ReferenceEquals(_keyHook, keyHook))
             {
-                // 同一条钩子：不重复订阅，交给下面的 Apply 刷新投影。
+                // 同两条钩子：不重复订阅，交给下面的 Apply 刷新投影。
             }
             else
             {
@@ -187,14 +202,19 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 if (hook is not null)
                 {
                     _hook = hook;
-                    hook.KeyEvent += OnKeyHook;
                     hook.MouseMoveEvent += OnMoveHook;
                     hook.AddPriorityMouseHook(Priority, OnMousePriority);
                     hook.AddPriorityWheelHook(Priority, OnWheelPriority);
                     hook.Rearmed += OnHookRearmed;
                 }
+                if (keyHook is not null)
+                {
+                    _keyHook = keyHook;
+                    keyHook.KeyEvent += OnKeyHook;
+                    keyHook.Rearmed += OnHookRearmed;
+                }
             }
-            if (_hook is not null) _timer.Change(TickIntervalMs, TickIntervalMs);
+            if (_hook is not null && _keyHook is not null) _timer.Change(TickIntervalMs, TickIntervalMs);
             else _timer.Change(Timeout.Infinite, Timeout.Infinite);
         }
         Apply();
@@ -868,13 +888,21 @@ internal sealed class HoldDragHostAdapter : IDisposable
     private void DetachHookLocked()
     {
         KeyboardHook? hook = _hook;
+        KeyboardHook? keyHook = _keyHook;
         _hook = null;
-        if (hook is null) return;
-        try { hook.KeyEvent -= OnKeyHook; } catch { }
-        try { hook.MouseMoveEvent -= OnMoveHook; } catch { }
-        try { hook.RemovePriorityMouseHook(OnMousePriority); } catch { }
-        try { hook.RemovePriorityWheelHook(OnWheelPriority); } catch { }
-        try { hook.Rearmed -= OnHookRearmed; } catch { }
+        _keyHook = null;
+        if (hook is not null)
+        {
+            try { hook.MouseMoveEvent -= OnMoveHook; } catch { }
+            try { hook.RemovePriorityMouseHook(OnMousePriority); } catch { }
+            try { hook.RemovePriorityWheelHook(OnWheelPriority); } catch { }
+            try { hook.Rearmed -= OnHookRearmed; } catch { }
+        }
+        if (keyHook is not null)
+        {
+            try { keyHook.KeyEvent -= OnKeyHook; } catch { }
+            try { keyHook.Rearmed -= OnHookRearmed; } catch { }
+        }
     }
 
     private void Report(Exception ex, string what)

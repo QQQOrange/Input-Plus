@@ -40,6 +40,18 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
     private bool _mouseOnly;
 
     /// <summary>
+    /// 这条实例只装键盘钩子（按住拖拽触发键专用）。
+    ///
+    /// 与 <see cref="_mouseOnly"/> 相对：不是"只要鼠标"，而是"只要键盘"。
+    /// 只装键盘的实例固定走托管专用线程，不碰进程级原生 iphook（那是引擎的键盘钩子），
+    /// 也不装鼠标钩子（鼠标链继续由手势共用那条 mouse-only 实例承担）。
+    /// </summary>
+    private bool _keyboardOnly;
+
+    /// <summary>是否「只装键盘」实例（诊断/自检用）。</summary>
+    public bool KeyboardOnly => _keyboardOnly;
+
+    /// <summary>
     /// 当前**在跑的那一条拓扑**（<see cref="IHookBackend"/>）。null = 没在跑。
     ///
     /// 为什么是"一个对象"而不是四个字段：这个类原先用
@@ -319,6 +331,16 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
         }
         return swallowed;
     }
+
+    /// <summary>
+    /// 自检专用：按真实钩子回调的**同一广播入口**（<see cref="RaiseKeyEvent"/>）发一颗
+    /// 物理按键事件，不装任何系统钩子、不经系统输入。
+    ///
+    /// 用途：钉住"按住拖拽的触发键必须从会发 KeyEvent 的键盘钩子进来"这条接线 ——
+    /// 不启动钩子线程也能走完订阅者链与吞键返回值，避免自检去动全机钩子链。
+    /// </summary>
+    internal bool RaiseKeyEventForTest(int vk, bool down)
+        => RaiseKeyEvent(vk, down, injectionLevel: -1, nativeFlags: 0);
 
     private HookProc? _mouseProc;
     private IntPtr _mouseHook = IntPtr.Zero;
@@ -712,12 +734,14 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
     /// 装完之后 <see cref="_backend"/> 就是"在跑的那一份状态"的唯一拥有者：
     /// 意愿标志、句柄、载体线程、代次、泵全在它自己身上，本类只剩转发与鼠标钩子。
     /// </summary>
-    public void Start(bool mouseOnly = false)
+    public void Start(bool mouseOnly = false, bool keyboardOnly = false)
     {
         /* 判"已经有一条在跑"：语义与拆分前的 `if (_running) return;` 一致 ——
          * 重复 Start 绝不会装出第二条钩子（那正是"同一个键被两边各判一次"的来源）。 */
         if (_backend is { IsStarted: true }) return;
+        if (mouseOnly) keyboardOnly = false;
         _mouseOnly = mouseOnly;
+        _keyboardOnly = keyboardOnly;
 
         /* 新一次安装从干净的修饰键账开始：上一次停止时可能有键正按着、
          * 它那颗抬起永远不会来（钩子已经不在链上），账留着就会让
@@ -732,7 +756,7 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
          * 原生回调实测 0.3 微秒，跟这个不是一个数量级。
          *
          * 起不来的话**原样往下走**，下面两条路一个字都不改。 */
-        if (!mouseOnly)
+        if (!mouseOnly && !keyboardOnly)
         {
             var native = new NativeBackend(this);
             /* 先把"在跑的那一份"挂上，再让它装：装的过程中泵已经在交付事件，
@@ -753,7 +777,7 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
          *
          * 依据：程序里的 --diag / KeyDiagnostics 就是装在自己的线程上，
          * 在我们的所有测试里从未失效过；而装在后台线程上的那条链路会时好时坏。 */
-        if (Environment.GetEnvironmentVariable("CLP_HOOK_UI_THREAD") == "1")
+        if (!keyboardOnly && Environment.GetEnvironmentVariable("CLP_HOOK_UI_THREAD") == "1")
         {
             var ui = new UiThreadBackend(this);
             _backend = ui;
@@ -764,7 +788,7 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
 
         /* 托管专用线程。这条**必须永远可用**：dll 没随程序发布、或者
          * `CLP_NATIVE_HOOK=0` 强制退回时，全靠它。 */
-        var managed = new ManagedThreadBackend(this, mouseOnly);
+        var managed = new ManagedThreadBackend(this, mouseOnly, keyboardOnly);
         _backend = managed;
         managed.Install();
         StartWatchdog();
@@ -1682,7 +1706,7 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
         {
             /* 没在跑（上一次 Stop 之后没起来）：直接按上一次的模式起来。
              * 与拆分前的 `Stop(); Sleep(80); Start(mouseOnly);` 同效，只是不用先空停一次。 */
-            Start(_mouseOnly);
+            Start(_mouseOnly, _keyboardOnly);
             return;
         }
 
@@ -1722,7 +1746,7 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
             CoreLog.Warn("[钩子] 原生键盘钩子已不在（IsActive=false）：整体重装");
             Stop();
             Thread.Sleep(80);
-            Start(_mouseOnly);
+            Start(_mouseOnly, _keyboardOnly);
             return;
         }
 
@@ -1752,8 +1776,9 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
          * 于是手势和滚动整场失效，而 `IsRunning` 又永远报 false。
          * 这一句是 1.6.2 顺手带进来的真 bug，这里补掉。 */
         bool mouseOnly = _mouseOnly;
+        bool keyboardOnly = _keyboardOnly;
         Stop();
         Thread.Sleep(80);
-        Start(mouseOnly);
+        Start(mouseOnly, keyboardOnly);
     }
 }

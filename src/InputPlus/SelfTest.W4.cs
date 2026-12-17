@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using InputPlus.Core.HoldDrag;
 using InputPlus.Core.Input;
+using InputPlus.Core.Settings;
 using InputPlus.HoldDrag;
 
 namespace InputPlus;
@@ -26,6 +27,7 @@ public static partial class SelfTest
     {
         Section("按住拖拽（W4 契约）");
         TestHoldDragProjection();
+        TestHoldDragKeyboardWiring();
         TestHoldDragContractValues();
         TestHoldDragConfigCli();
         TestDragSimCli();
@@ -57,6 +59,87 @@ public static partial class SelfTest
         {
             AutoSnapLevel = doc.SnapMode,
         };
+    }
+
+    /// <summary>
+    /// 回归（按住拖拽失效）：Wave E-2 把手势共用那条 mouse-only 钩子同时当键盘源，
+    /// 那条只装 WH_MOUSE_LL，`KeyEvent` 永不触发，`_triggerDown` 恒 false ——
+    /// 鼠标键回调一进 `OnMousePriority` 就 `if (!_triggerDown) return false;` 放行。
+    ///
+    /// 这里不装任何系统钩子、不发真实按键：只经 <see cref="KeyboardHook.RaiseKeyEventForTest"/>
+    /// 走与真实钩子回调**同一个广播入口**（`RaiseKeyEvent`），钉住四件事：
+    ///   · 触发键必须来自专用键盘钩子；旧接线的鼠标钩子上发 KeyEvent 不会再驱动适配层；
+    ///   · 按下被吞并进入按住态、按住期间自动重复仍吞、松手放行并退出按住态；
+    ///   · 没拖拽的短按补发恰好一颗（按下+抬起各一次）；
+    ///   · 设备范围不匹配时既不吞键也不进入按住态。
+    /// </summary>
+    private static void TestHoldDragKeyboardWiring()
+    {
+        var settings = new AppSettings
+        {
+            HoldDragEnabled = true,
+            HoldDragJson = "{\"TriggerChord\":\"K:0x0D\",\"ConsumeTrigger\":true}",
+        };
+        var svc = new HoldDragService(() => settings, null);
+        var pointer = new KeyboardHook();
+        var keys = new KeyboardHook();
+        Action<int, bool>? prevSender = InputSender.SenderForTest;
+        var sent = new List<(int Vk, bool Up)>();
+        InputSender.SenderForTest = (vk, up) => sent.Add((vk, up));
+        try
+        {
+            svc.Attach(pointer, keys);
+            svc.ApplySettings();
+            Check("W4 回归：按住拖拽键鼠两条钩子都接上且开关开着", svc.Installed);
+            Check("W4 回归：适配层拿到的键盘钩子就是传入的专用实例",
+                ReferenceEquals(svc.KeyHookForTest, keys) && ReferenceEquals(svc.PointerHookForTest, pointer));
+
+            // 旧接线：手势共用（鼠标）钩子上的 KeyEvent 绝不能驱动按住拖拽。
+            bool pointerKey = pointer.RaiseKeyEventForTest(0x0D, down: true);
+            Check("W4 回归：旧接线（鼠标钩子）KeyEvent 不驱动按住拖拽",
+                !pointerKey && !svc.IsTriggerHeld);
+
+            // 新接线：专用键盘钩子的 KeyEvent 驱动触发键状态机。
+            bool down = keys.RaiseKeyEventForTest(0x0D, down: true);
+            Check("W4 回归：键盘钩子触发键按下 → 吞键并进入按住态", down && svc.IsTriggerHeld);
+            bool repeat = keys.RaiseKeyEventForTest(0x0D, down: true);
+            Check("W4 回归：按住期间自动重复仍吞键且保持按住", repeat && svc.IsTriggerHeld);
+
+            bool up = keys.RaiseKeyEventForTest(0x0D, down: false);
+            Check("W4 回归：触发键松开放行抬起并退出按住态", !up && !svc.IsTriggerHeld);
+            Check("W4 回归：短按未拖拽 → 补发一次按下+抬起",
+                sent.Count == 2 && sent[0] == (0x0D, false) && sent[1] == (0x0D, true),
+                string.Join(",", sent));
+            bool upAgain = keys.RaiseKeyEventForTest(0x0D, down: false);
+            Check("W4 回归：多余的抬起不补发", !upAgain && sent.Count == 2, sent.Count.ToString());
+
+            // 非触发键：一律不吞，也不改变按住态。
+            bool other = keys.RaiseKeyEventForTest(0x41 /*A*/, down: true);
+            Check("W4 回归：非触发键不被按住拖拽吞掉", !other && sent.Count == 2);
+
+            // 设备范围：不匹配的物理键盘不吞键、不进入按住态；匹配后才接管。
+            sent.Clear();
+            settings.HoldDragJson =
+                "{\"TriggerChord\":\"K:0x0D\",\"ConsumeTrigger\":true,\"DeviceScope\":\"VID_1111&PID_2222\"}";
+            svc.ApplySettings();
+            svc.DeviceResolver = _ => "VID_9999&PID_8888";
+            bool rejected = keys.RaiseKeyEventForTest(0x0D, down: true);
+            Check("W4 回归：设备范围不匹配 → 触发键不吞也不按住", !rejected && !svc.IsTriggerHeld);
+
+            svc.DeviceResolver = _ => "VID_1111&PID_2222";
+            bool allowed = keys.RaiseKeyEventForTest(0x0D, down: true);
+            Check("W4 回归：设备范围匹配 → 吞键并按住", allowed && svc.IsTriggerHeld);
+            keys.RaiseKeyEventForTest(0x0D, down: false);
+            Check("W4 回归：匹配设备短按仍补发一颗", sent.Count == 2 && !svc.IsTriggerHeld,
+                string.Join(",", sent));
+        }
+        finally
+        {
+            InputSender.SenderForTest = prevSender;
+            try { svc.Dispose(); } catch { }
+            try { pointer.Dispose(); } catch { }
+            try { keys.Dispose(); } catch { }
+        }
     }
 
     /// <summary>Q10 / Q11：老用户盘上那份旧 JSON → 新引擎的 DragTuning / SnapTuning。</summary>

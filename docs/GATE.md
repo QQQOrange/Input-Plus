@@ -14,7 +14,7 @@
 | --- | --- | --- | --- |
 | **G1 无残留表达（三个 P0）** | 手势、按住拖拽、平滑滚动的新实现中不存在旧实现的标识符、常量组合与来源引述 | 孵化仓 `tools/gates/g1_residual_terms.py` 机检（74 文件、0 命中、14 条白名单）+ 人工抽查 | **孵化仓通过**；批次 1 已把 W2（平滑滚动）接入主仓并删除旧滚轮内核 5 文件 + 4 个旧自检；**Wave E 已把 W3（手势）/ W4（按住拖拽）接入 `InputPlus.{Gestures,HoldDrag,Host}` 三净室库并退役旧实现**（36 删 / 52 增 / 63 改；见 §6 与 §8.2） |
 | **G2 许可可切换** | 律师 memo：无 GPL 派生面；clean-room 协议与声明有效 | 律师签字 | **未闭合（外部依赖）** |
-| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 106/106 逻辑/数值测试通过（Wave G 后：S4 补 1 条虚分派）；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**；**Wave G 后 10715–10717 项通过 0 失败**（S7 时点 10715、S9 实测 10717；差 2 为前台焦点相关的取词断言，实测见 §8.4）（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2；QA2 F-13 后复跑仍 10685）；**Wave H 后 10523 项通过 0 失败**（玻璃自检 5 组随层下线，较 Wave G 少；复跑 2 次通过，见 §8.5）；**Wave I 后 10525 项通过 0 失败**（+2 条旧配置键迁移断言，复跑 2 次一致，见 §8.6）；**Wave J 后 10530 项通过 0 失败**（+5 条：旧键迁移断言 4 + 写回命名断言 1，复跑 2 次一致，见 §8.7）；**Wave L 后 10579–10580 项通过 0 失败**（QA 复核两次 10579、Wave L-3 复跑 10580；±1 为前台焦点相关环境依赖断言；Wave L-1 拼音内核分组 32 条全 PASS；Debug / 隔离 `INPUTPLUS_DATA`，见 §8.8）；**真机清单未执行（外部环境）** |
+| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 106/106 逻辑/数值测试通过（Wave G 后：S4 补 1 条虚分派）；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**；**Wave G 后 10715–10717 项通过 0 失败**（S7 时点 10715、S9 实测 10717；差 2 为前台焦点相关的取词断言，实测见 §8.4）（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2；QA2 F-13 后复跑仍 10685）；**Wave H 后 10523 项通过 0 失败**（玻璃自检 5 组随层下线，较 Wave G 少；复跑 2 次通过，见 §8.5）；**Wave I 后 10525 项通过 0 失败**（+2 条旧配置键迁移断言，复跑 2 次一致，见 §8.6）；**Wave J 后 10530 项通过 0 失败**（+5 条：旧键迁移断言 4 + 写回命名断言 1，复跑 2 次一致，见 §8.7）；**Wave L 后 10579–10580 项通过 0 失败**（QA 复核两次 10579、Wave L-3 复跑 10580；±1 为前台焦点相关环境依赖断言；Wave L-1 拼音内核分组 32 条全 PASS；Debug / 隔离 `INPUTPLUS_DATA`，见 §8.8）；**Wave L-4（按住拖拽触发键修复）后 10592 项通过 0 失败**（+12 条键盘接线回归断言，见 §8.9）；**真机清单未执行（外部环境）** |
 | **G4 声明完整** | NOTICES 覆盖当前依赖（Rust crates）与历史留痕（tantivy / 5 个 NuGet / AltSnap / AltDrag 派生事实 / AHK 说明）；发行目录含 LICENSE + NOTICES + 许可证全文 + SBOM；Cargo license 字段一致；已发布 `dist/<ver>/` 未被回填 | 解包检查 + `tools/check_dist.py` 守卫 | **本分支已完成可做部分**（Wave L-2 实跑）：NOTICES 留痕式重写；Cargo license 统一 `GPL-3.0-only`；`licenses/` 只列当前依赖 5 份原文（`tools/license.sha256` 同步）；`gen_sbom.py --strict` 19 组件 / 19 带许可；`check_dist.py --source-only` PASS；`dist/1.9.50` 未动，补发文本见 `dist/1.9.50+lic/`；下一版本打包脚本已接入守卫 |
 | **G5 灰区登记** | 键盘钩子 Track A 完成、Track B 明确决策；`upstream/` 已处置；349 个站点图标已替换；`Wg2*` / `WGestures*` / `LiquidGlass` 命名清理 | 决策记录 + 资产清单 + 走查 | Track A 完成（见 §2）；Track B **明确决策：暂不做**（P2，非发布阻断）；`upstream/` 已加来源说明；图标已替换为自绘 monogram 并纳入脚本；`Wg2*` / `WGestures*` / `AltDrag*` / `AltSnap*` 类名已随 Wave E 退役（只留 3 个历史配置键 + 6 条互操作文案 + `%APPDATA%\WGestures2` 导入目录，见 `GATE-RULE-W3W4`）；**Wave G G6a 已把内部类型与文件名改名（`LiquidGlass`→`GlassSurface`、`LiquidPresets`→`GlassPresets`、`LiquidRuntime`→`GlassLook`、`LiquidPreset`→`GlassPreset`，11 个文件）并去掉上游引述（零持久化键名、零 UI 文案、零数值改动；`QbarOptions` 的 14 个 `Liquid*` 键保留）；**Wave H 已把液态玻璃层整体删除（`src/ipglass`、`Core/Glass` 玻璃 5 文件、玻璃自检 4 文件、`tools/glass-probe`、许可/声明/CI 条目），该层不再存在**；三档预设数值重设（G6b）随层下线不再适用** |
 | **G6 FTO** | 手势 / 滚动 / 吸附相关专利检索完成并有结论 | 检索报告 | **未闭合（外部依赖）** |
@@ -414,3 +414,26 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 - R2：自检数字口径按实测改正 —— 全量 `10578 → 10579–10580`（QA 两次 10579、Wave L-3 复跑 10580；±1 为前台焦点相关环境依赖断言）；`TestPinyinKernel` 断言数 `37 → 32`（`--only=PinyinKernel` 汇总 37 = 分组 32 + 环境 3 + 更新/收尾 2）。历史提交 `c337c15` 的提交信息里「37」为口径误读（不改历史），以仓内文档 32 / 10579–10580 为准。
 - R3：`TestPinyinKernel` 所在文件更正为 `src/InputPlus/SelfTest.QbarSearch.cs`（`PROGRESS.md` 原写的 `SelfTest.PinyinKernel.cs` 不存在）。
 - S2：`BUILD.md` 单文件体积补 Wave L 实测 6,490,127 B（`-p:IncludeDiagnostics=false`），1.7.128 的 19,653,671 B 标为历史对照。
+
+### 8.9 按住拖拽修复（Wave L-4，2026-12-17 实跑）
+
+范围：用户反馈桌面验证包中「按住拖拽」(HoldDrag) 失效 → 根因定位 + 修复 + 回归自检。
+
+- **根因**：Wave E-2（`d2e54cf`）后 `HoldDragHostAdapter.Attach(Gestures.Hook)` 把触发键订阅在手势服务自建的 `KeyboardHook.Start(mouseOnly: true)` 实例上；该实例只装 `WH_MOUSE_LL`，`KeyEvent` 永不触发，`_triggerDown` 恒为 false，`OnMousePriority` 开头即 `return false` 放行，按触发键点鼠标完全无反应。`--hookhost` 模式下键盘钩子在宿主进程、主进程 `Engine.Hook` 未安装，宿主回传的 `KEY` 只进 `KeyCaptureSink` / `Engine.ApplyRemoteKey`（仅计数 / `KeySeen`），同样不驱动 HoldDrag；原生 `iphook` 又丢弃 C# `KeyEvent` 返回值。旧自检只覆盖投影 / CLI / golden，不测钩子接线，故此前自检全绿但功能失效。
+- **修复**：`KeyboardHook.Start(mouseOnly, keyboardOnly)` 增加「只装键盘」形态（`HookBackendBase` / `ManagedThreadBackend` 透传，只装 `WH_KEYBOARD_LL`、不碰进程级 `iphook`）；`HoldDragHostAdapter` 改为双来源 —— 鼠标侧 `_hook` = `Gestures.Hook`，触发键 `_keyHook` = `AppHost.EnsureHoldDragKeyHook()` 在 `HoldDragEnabled == true` 时懒启动的专用键盘钩子，`Installed` / `_active` 要求两条都在位；`AppHost.SettingsChanged` 时补建 / 重挂 / `ApplySettings`；`AppHost.Shell.Dispose` 释放专用钩子。
+- **新增回归**：`SelfTest.W4.cs` `TestHoldDragKeyboardWiring` 12 条 —— 旧接线不驱动 / 键盘钩子按下吞键并进入按住态 / 重复按下仍吞 / 松开放行并退出按住 / 短按补发 `(0x0D,false),(0x0D,true)` 恰一次 / 多余抬起不补发 / 非触发键不吞 / `DeviceScope` 不匹配不吞不按住且匹配时短按仍补发。
+
+| 命令 | 结果 |
+| --- | --- |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Debug -v:minimal` | 0 警告 0 错误 |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Release -v:minimal` | 0 警告 0 错误 |
+| `--selftest --only=W4`（Debug，隔离 `INPUTPLUS_DATA`） | 通过 175 项，失败 0 项（含 12 条新回归断言全部 PASS） |
+| `--selftest`（Debug，隔离 `INPUTPLUS_DATA`） | 退出码 0，`==== 通过 10592 项，失败 0 项，按设计跳过 1 项 ====`（较 Wave L 的 10579–10580 多 12 条 = 新增回归断言；±1 为前台焦点相关的环境依赖断言） |
+| `dotnet publish ... -p:PublishSingleFile=true -p:IncludeDiagnostics=false -p:DebugType=none` | 成功，单文件 `InputPlus.exe` 6,481,935 B（SHA-256 `6525EA56BF29492DD229D1BAC72B6E37239350E3F88A2B9ECE7E9A9130072671`） |
+| `python tools/check_symbols.py --dir <stage>` | `SYMBOL GATE PASSED (files=1 bytes=6481935)` rc=0（注：`IncludeDiagnostics=true` 的诊断包会命中 `\bSelfTest\b`，属门禁预期；发行 / 验证包统一用 Release 默认 `false`） |
+| `python tools/ledger_check.py` | `rows=194 exact=178 summary=16 scanned=15 covered=15 missing=0 violations=0` rc=0（`HoldDragHostAdapter.cs` 922→950、`SelfTest.W4.cs` 469→552 两行 loc 同步） |
+| `python tools/gen_sbom.py --strict` | `components=19 with_license=19 allowlisted=0 missing=0` rc=0 |
+| `python tools/check_dist.py --source-only` | `SOURCE COMPLIANCE GUARD PASSED` rc=0 |
+
+- 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17//InputPlus.exe` 已换为新构建（`InputPlus Data\` 原样保留）；旧 exe 因运行中被占用改名同目录 `InputPlus.exe.old-旧版运行中-可删`，退出旧实例后可删。
+- 遗留 / 注意：`DeviceScope` 仍限定三台 VID/PID（`VID_0483&PID_2031；VID_1532&PID_00A4；VID_0483&PID_2034`），当前键盘不在名单内会按设备过滤；专用键盘钩子常驻（托盘关闭按住拖拽时仅 `_active=false`，不销毁）；`NativeHook.SetSwallowEnabled` 仍无调用方。

@@ -72,8 +72,17 @@ public sealed class HoldDragService : IDisposable
     /// <summary>钩子被系统重装（自愈）的次数。</summary>
     public int Rescues => _adapter.Rearms;
 
-    /// <summary>挂到主仓钩子栈（AppHost 传的是手势共用那条；同一条再调是幂等的）。</summary>
-    public void Attach(KeyboardHook? hook) => _adapter.Attach(hook);
+    /// <summary>
+    /// 挂到主仓钩子栈：鼠标侧是手势共用那条（<paramref name="hook"/>），
+    /// 触发键是专用只装键盘的实例（<paramref name="keyHook"/>）。同一对再调是幂等的。
+    /// </summary>
+    public void Attach(KeyboardHook? hook, KeyboardHook? keyHook) => _adapter.Attach(hook, keyHook);
+
+    /// <summary>已接上的鼠标钩子（自检核对接线用）。</summary>
+    internal KeyboardHook? PointerHookForTest => _adapter.PointerHook;
+
+    /// <summary>已接上的键盘触发钩子（自检核对接线用）。</summary>
+    internal KeyboardHook? KeyHookForTest => _adapter.KeyHook;
 
     /// <summary>界面编辑用的副本（改完再交给 <see cref="ApplyEditedConfig"/>）。</summary>
     internal DragSettings EditableConfig()

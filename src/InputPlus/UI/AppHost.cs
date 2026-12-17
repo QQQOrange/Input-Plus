@@ -34,6 +34,13 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
     private GestureMenusWindow? _gestureMenus;
     private bool _disposed;
 
+    /// <summary>
+    /// 按住拖拽专用的键盘钩子（只装键盘的托管实例）。
+    /// 手势共用那条是 mouse-only 的，`KeyEvent` 永远不会触发；这里单独起一条真正装
+    /// WH_KEYBOARD_LL 的实例，触发键的按下/抬起与吞键都由它送进 <see cref="HoldDrag"/>。
+    /// </summary>
+    private Core.Input.KeyboardHook? _holdDragKeyHook;
+
     public AppSettings Settings { get; set; }
     public HotkeyEngine Engine { get; }
     public ActionCatalog Actions { get; private set; }
@@ -198,19 +205,23 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
             try { FileDialogBar.Apply(); } catch (Exception ex) { CoreLog.Swallow(ex, "应用文件对话框浮层设置"); }
         };
 
-        /* 按住拖拽：挂在手势共用那条钩子上（不再自建第二套键鼠钩子），开关在「按住拖拽」页。
-         * 配置存在设置里，所以它也随备份/同步/导入导出走。
+        /* 按住拖拽：鼠标侧挂在手势共用那条钩子上；触发键另走一条**只装键盘**的专用钩子
+         * （手势那条是 mouse-only，只装 WH_MOUSE_LL，KeyEvent 永远不触发，hook-host 模式下
+         * 键盘钩子又还在宿主进程里 —— 挂上去触发键永远到不了适配层）。开关在「按住拖拽」页，
+         * 开关关着时连键盘钩子都不起，只有打开后才建一条。配置存在设置里，所以它也随备份/同步/导入导出走。
          * 设成关的时候这里什么都不做 —— 出厂是关的：它的触发键默认是长按 Enter，
          * 默认就接管会让人以为键盘坏了。 */
         HoldDrag = new Core.HoldDrag.HoldDragService(
             () => Settings,
             settings => { try { SettingsStore.RequestSave(settings); } catch { } });
-        HoldDrag.Attach(Gestures.Hook);
+        EnsureHoldDragKeyHook();
+        HoldDrag.Attach(Gestures.Hook, _holdDragKeyHook);
         SettingsChanged += () =>
         {
             try
             {
-                HoldDrag.Attach(Gestures.Hook);
+                EnsureHoldDragKeyHook();
+                HoldDrag.Attach(Gestures.Hook, _holdDragKeyHook);
                 HoldDrag.ApplySettings();
             }
             catch (Exception ex) { CoreLog.Swallow(ex, "应用按住拖拽设置"); }
@@ -424,6 +435,29 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
     private System.Threading.Timer? _scrollAttachTimer;
 
     /// <summary>
+    /// 按住拖拽的触发键钩子（只装键盘的托管实例）：开关打开且还没建时才起一条。
+    ///
+    /// 为什么必须单独一条：手势共用那条是 `Start(mouseOnly: true)` 起的，只装 WH_MOUSE_LL，
+    /// `KeyEvent` 永远不会触发；hook-host 模式下键盘钩子又装在宿主进程里，主进程的引擎钩子
+    /// 没装；即便本进程装的是原生 iphook，它的回调也忽略 C# `KeyEvent` 的吞键返回值。
+    /// 只有这条自己装的键盘钩子能让「触发键按下/抬起 + 吞键 + 设备范围过滤」在两种权限拓扑下
+    /// 走同一套语义。开关关着时不起，避免给不用该功能的用户常驻多一条钩子。
+    /// </summary>
+    private void EnsureHoldDragKeyHook()
+    {
+        if (_holdDragKeyHook is not null) return;
+        try
+        {
+            if (Settings?.HoldDragEnabled != true) return;
+            var hook = new Core.Input.KeyboardHook();
+            hook.Start(mouseOnly: false, keyboardOnly: true);
+            _holdDragKeyHook = hook;
+            CoreLog.Info($"[按住拖拽] 触发键键盘钩子已启动（{hook.BackendName}，installed={hook.HookInstalled}）");
+        }
+        catch (Exception ex) { CoreLog.Swallow(ex, "启动按住拖拽键盘钩子"); }
+    }
+
+    /// <summary>
     /// 把手势钩子补订到平滑滚动上（见构造处的说明）。
     /// 每秒试一次，最多 10 次；成功就停，失败留一行日志。
     /// </summary>
@@ -445,7 +479,7 @@ public sealed partial class AppHost : IDisposable, IMacrosHost
             if (Gestures.Hook is { MouseHookInstalled: true } hook)
             {
                 Scroll.Attach(hook);
-                HoldDrag?.Attach(hook);
+                HoldDrag?.Attach(hook, _holdDragKeyHook);
                 if (attempt > 0)
                     CoreLog.Info($"平滑滚动：第 {attempt} 次重试把订阅补上了（之前钩子没建起来/没装上）");
                 StopScrollAttachTimer();

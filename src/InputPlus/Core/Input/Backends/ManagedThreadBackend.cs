@@ -19,7 +19,8 @@ namespace InputPlus.Core.Input;
 /// </summary>
 internal sealed class ManagedThreadBackend : HookBackendBase
 {
-    public ManagedThreadBackend(IHookBackendHost host, bool mouseOnly) : base(host, mouseOnly) { }
+    public ManagedThreadBackend(IHookBackendHost host, bool mouseOnly, bool keyboardOnly = false)
+        : base(host, mouseOnly, keyboardOnly) { }
 
     public override string Name => "托管专用线程";
 
@@ -92,8 +93,10 @@ internal sealed class ManagedThreadBackend : HookBackendBase
         CoreLog.Info($"钩子线程 tid={myTid} 安装结果=0x{myHook.ToInt64():X}；{desktopText}");
 
         /* 鼠标钩子装在**同一条线程**上（低级钩子事件只投给装它的线程）。
-         * 句柄仍归宿主（`_mouseHook`），这里只是"在正确的线程上把它装起来"。 */
-        var myMouseHook = Host.InstallMouseHook();
+         * 句柄仍归宿主（`_mouseHook`），这里只是"在正确的线程上把它装起来"。
+         * 只装键盘的实例（按住拖拽触发键那条）跳过这一步：它只要键盘回调，
+         * 多装一条 WH_MOUSE_LL 只会让每次指针移动多绕一圈钩子链。 */
+        var myMouseHook = KeyboardOnly ? IntPtr.Zero : Host.InstallMouseHook();
 
         /* trace 自证：钩子到底装上没有、句柄是多少。
          * 排查"trace 一条按键都没记到"时，这一行是分水岭 ——
@@ -103,7 +106,7 @@ internal sealed class ManagedThreadBackend : HookBackendBase
 
         if (!MouseOnly && myHook == IntPtr.Zero)
             Host.MarkHookError("键盘钩子安装失败", Marshal.GetLastWin32Error());
-        if (myMouseHook == IntPtr.Zero && !Host.MouseHookSuppressed)
+        if (!KeyboardOnly && myMouseHook == IntPtr.Zero && !Host.MouseHookSuppressed)
             Host.MarkHookError("鼠标钩子安装失败", Marshal.GetLastWin32Error());
 
         /* 两个钩子都试过了 —— 放行 `Install()` 的等待循环。
