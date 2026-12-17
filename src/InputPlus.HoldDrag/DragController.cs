@@ -265,7 +265,7 @@ public sealed class DragController
         {
             _intent = DragIntent.Move(_tuning.ResizeBothAxes);
             DragIntent first = ClassifyMode(_working, cursor, cursor - _lastCursor);
-            if (_forced == DragMode.Resize && first.Mode == DragMode.Resize && (_blocked & BlockedActions.Resize) == 0)
+            if (first.Mode == DragMode.Resize && _forced != DragMode.Move && (_blocked & BlockedActions.Resize) == 0)
             {
                 _intent = first;
                 _resizeBase = _working;
@@ -453,11 +453,12 @@ public sealed class DragController
         if (DragConstraints.LocksAxis(modifiers)) delta = DragConstraints.LockAxis(delta);
         Rect proposed = _original.Translate(delta.X, delta.Y);
         Rect workArea = _snapshot.WorkAreaAt(position);
-        Rect snapped = LayoutSolver.Snap(proposed, workArea, position, _tuning);
-        if (_neighbors.Count > 0)
-        {
-            snapped = SnapSolver.Apply(snapped, _neighbors, workArea, _snapTuning);
-        }
+        // Threshold-only magnets: outside the magnet zones the window tracks
+        // the pointer exactly; inside a zone it clicks flush to the edge.  No
+        // per-frame "gravity" pull — that made the window drift away from the
+        // pointer and feel sticky / laggy compared with direct dragging.
+        IReadOnlyList<Rect>? neighbors = _neighbors.Count > 0 ? _neighbors : null;
+        Rect snapped = SnapSolver.Apply(proposed, neighbors, workArea, _snapTuning);
         _working = snapped;
         BeginDragAlpha();
         _committer.Submit(snapped, atUs);
@@ -470,6 +471,9 @@ public sealed class DragController
         if (DragConstraints.LocksAxis(modifiers)) delta = DragConstraints.LockAxis(delta);
         Rect resized = LayoutSolver.Resize(_resizeBase, _intent.Edges, delta, _tuning.MinWindowWidth, _tuning.MinWindowHeight);
         resized = QuantizeResize(_resizeBase, resized, _intent.Edges);
+        Rect workArea = _snapshot.WorkAreaAt(position);
+        resized = SnapSolver.SnapResize(
+            resized, _intent.Edges, workArea, _tuning.MinWindowWidth, _tuning.MinWindowHeight, _snapTuning);
         _working = resized;
         BeginDragAlpha();
         _committer.Submit(resized, atUs);

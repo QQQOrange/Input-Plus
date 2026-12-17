@@ -121,7 +121,7 @@ CI 机器没有真实桌面，个别用例会因环境限制跳过）。
 加密与备份、横条与连续调节。
 
 > 2026-12-17 实测基线（Debug 构建、隔离 `INPUTPLUS_DATA` 临时目录）：
-> `--selftest` 退出码 0，`==== 通过 10595–10597 项，失败 0 项，按设计跳过 1 项 ====`（2026-12-17 按住拖拽第三方窗口接管门修复后两次实测 10595、10597；较 Wave L-4 的 10592 多 3–5 条 = 新增 `TestHoldDragTargetWindowGate` 接管门回归断言 5 条，±2 为前台焦点相关的环境依赖断言）；
+> `--selftest` 退出码 0，`==== 通过 10607 项，失败 0 项，按设计跳过 1 项 ====`（2026-12-17 按住拖拽跟手性修复 Wave L-6 后实测 10607；较 Wave L-5 的 10595–10597 多 10 条 = 新增 `TestHoldDragResponsiveness` 跟手回归断言 10 条）；
 > `dotnet build src\InputPlus\InputPlus.csproj -c Debug -v:minimal` 0 警告 0 错误。
 
 ```powershell

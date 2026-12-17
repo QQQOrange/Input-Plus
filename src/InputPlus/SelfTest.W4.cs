@@ -29,6 +29,7 @@ public static partial class SelfTest
         TestHoldDragProjection();
         TestHoldDragKeyboardWiring();
         TestHoldDragTargetWindowGate();
+        TestHoldDragResponsiveness();
         TestHoldDragContractValues();
         TestHoldDragConfigCli();
         TestDragSimCli();
@@ -167,6 +168,67 @@ public static partial class SelfTest
             HoldDragHostAdapter.AllowsTargetWindow(ownAllowed: false, isOwnProcess: true, hasCaption: true));
         Check("W4 接管门回归：本程序无标题栏、未登记的附加菜单/覆盖层拒绝",
             !HoldDragHostAdapter.AllowsTargetWindow(ownAllowed: false, isOwnProcess: true, hasCaption: false));
+    }
+
+    /// <summary>
+    /// 回归（按住拖拽「不跟手、比原版差」）：旧引擎每次移动都做加权粘性吸附
+    /// （窗口被持续拉向工作区边/中心锚点，丢位移甚至反向），加上 8 ms 合并窗口
+    /// 让首帧挂起、运动呈阶梯；这里钉住修复后的手感契约：
+    ///   · 远离磁区时逐帧位移与光标 1:1，首帧立即提交（无 8 ms 延迟）；
+    ///   · 屏幕中部不做居中/边缘拉拽（无粘性吸附）；
+    ///   · 只有进入吸附阈值才贴工作区边，离开阈值立即脱离；
+    ///   · 缩放拖动的边同样只在阈值内贴工作区边，且不突破最小尺寸。
+    /// </summary>
+    private static void TestHoldDragResponsiveness()
+    {
+        var snapshot = new DesktopSnapshot(new[]
+        {
+            new MonitorInfo(new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1040), 96),
+        });
+        DragTuning tuning = DragTuning.Default with { HoldDelayMs = 0 };
+
+        var controller = new DragController(snapshot, tuning);
+        controller.PointerDown(1L, new Rect(300, 300, 400, 300), new PointD(500, 450), 0);
+        controller.PointerMove(new PointD(560, 480), 1_000);
+        Rect first = controller.CommittedRect;
+        Check("W4 跟手回归：远离边时首帧立即提交且位移 1:1",
+            controller.Committer.AppliedCount == 1 && first == new Rect(360, 330, 400, 300),
+            $"count={controller.Committer.AppliedCount} rect={first}");
+        controller.PointerMove(new PointD(960, 780), 2_000);
+        Rect middle = controller.CommittedRect;
+        Check("W4 跟手回归：屏幕中部不做居中/边缘拉拽（无粘性吸附）",
+            middle == new Rect(760, 630, 400, 300),
+            middle.ToString());
+        controller.PointerUp(new PointD(960, 780), 3_000);
+        Check("W4 跟手回归：松手停在最后光标位置（不漂移）",
+            controller.CommittedRect == new Rect(760, 630, 400, 300),
+            controller.CommittedRect.ToString());
+
+        var edge = new DragController(snapshot, tuning);
+        edge.PointerDown(2L, new Rect(10, 200, 400, 300), new PointD(210, 350), 0);
+        edge.PointerMove(new PointD(213, 350), 1_000); // 提议左边 13，命中 14px 阈值
+        Check("W4 跟手回归：进入吸附阈值内贴左工作区边",
+            edge.CommittedRect == new Rect(0, 200, 400, 300),
+            edge.CommittedRect.ToString());
+        edge.PointerMove(new PointD(220, 350), 2_000); // 提议左边 20，已离开阈值
+        Check("W4 跟手回归：离开吸附阈值立即脱离（不粘住）",
+            edge.CommittedRect == new Rect(20, 200, 400, 300),
+            edge.CommittedRect.ToString());
+
+        Rect workArea = new(0, 0, 1920, 1040);
+        SnapTuning snap = SnapTuning.Default;
+        Rect leftSnap = SnapSolver.SnapResize(new Rect(9, 200, 400, 300), ResizeEdges.Left, workArea, 120, 90, snap);
+        Check("W4 跟手回归：缩放拖动左边 9px 内贴工作区左边",
+            leftSnap == new Rect(0, 200, 409, 300), leftSnap.ToString());
+        Rect rightSnap = SnapSolver.SnapResize(new Rect(1500, 200, 412, 300), ResizeEdges.Right, workArea, 120, 90, snap);
+        Check("W4 跟手回归：缩放拖动右边在阈值内贴工作区右边",
+            rightSnap == new Rect(1500, 200, 420, 300), rightSnap.ToString());
+        Rect bottomSnap = SnapSolver.SnapResize(new Rect(100, 700, 500, 333), ResizeEdges.Bottom, workArea, 120, 90, snap);
+        Check("W4 跟手回归：缩放拖动下边在阈值内贴工作区下边",
+            bottomSnap == new Rect(100, 700, 500, 340), bottomSnap.ToString());
+        Rect minGuard = SnapSolver.SnapResize(new Rect(9, 200, 100, 500), ResizeEdges.Left, workArea, 120, 90, snap);
+        Check("W4 跟手回归：缩放贴边不突破最小宽度",
+            minGuard == new Rect(9, 200, 100, 500), minGuard.ToString());
     }
 
     /// <summary>Q10 / Q11：老用户盘上那份旧 JSON → 新引擎的 DragTuning / SnapTuning。</summary>
@@ -518,6 +580,10 @@ public static partial class SelfTest
             report.Contains("4 move phase=Dragging effects=ApplyMove committed=", StringComparison.Ordinal)
             && report.Contains("9 move phase=Resizing effects=ApplyResize committed=", StringComparison.Ordinal)
             && report.Contains("11 up phase=Settled effects=None committed=", StringComparison.Ordinal));
+        Check("W4 跟手回归：--drag-sim 首段逐帧位移与光标 1:1（无粘性拉拽/无首帧挂起）",
+            report.Contains("3 move phase=Dragging effects=BeginDrag,ApplyMove committed=220.0,160.0,400.0,300.0\r\n", StringComparison.Ordinal)
+            && report.Contains("4 move phase=Dragging effects=ApplyMove committed=360.0,250.0,400.0,300.0\r\n", StringComparison.Ordinal)
+            && report.Contains("5 up phase=Settled effects=None committed=360.0,250.0,400.0,300.0\r\n", StringComparison.Ordinal));
 
         // 两次构建逐字节一致（同一脚本恒定输出，可作回归基线）。
         DragSimResult again = DragSimCliContract.Build(DragSimScript);

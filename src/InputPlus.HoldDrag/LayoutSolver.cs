@@ -1,54 +1,13 @@
 namespace InputPlus.HoldDrag;
 
 /// <summary>
-/// Pure geometry solvers for window translation, snapping and resizing.
-/// No Win32 calls, no state.
+/// Pure geometry solvers for window translation and resizing.  No Win32 calls,
+/// no state.  Snapping lives in <see cref="SnapSolver"/> and is strictly
+/// threshold based: the window only moves when it actually enters a magnet
+/// zone, and otherwise follows the pointer one-to-one.
 /// </summary>
 public static class LayoutSolver
 {
-    /// <summary>
-    /// Translation that pulls the window towards the screen anchors weighted by
-    /// the cursor's sticky zone weights: each role (low edge, centre, high edge)
-    /// aligns the matching window anchor with the matching work-area anchor and
-    /// the blended result keeps the motion continuous across zone borders.  Per
-    /// axis there are three anchor pairings; combined across axes all nine cells
-    /// (low/mid/high x low/mid/high) are reachable.
-    /// </summary>
-    public static PointD SnapDelta(Rect window, Rect workArea, PointD cursor, DragTuning tuning)
-    {
-        ArgumentNullException.ThrowIfNull(tuning);
-        EdgeWeights weights = EdgeWeights.FromPoint(workArea, cursor);
-        return WeightedDelta(window, workArea, weights);
-    }
-
-    public static PointD WeightedDelta(Rect window, Rect workArea, EdgeWeights weights)
-    {
-        double dx = AxisDelta(
-            window.Left, window.CenterX, window.Right,
-            workArea.Left, workArea.CenterX, workArea.Right,
-            weights.LowX, weights.MidX, weights.HighX);
-        double dy = AxisDelta(
-            window.Top, window.CenterY, window.Bottom,
-            workArea.Top, workArea.CenterY, workArea.Bottom,
-            weights.LowY, weights.MidY, weights.HighY);
-        return new PointD(dx, dy);
-    }
-
-    private static double AxisDelta(
-        double wLow, double wMid, double wHigh,
-        double sLow, double sMid, double sHigh,
-        double wl, double wm, double wh)
-    {
-        return wl * (sLow - wLow) + wm * (sMid - wMid) + wh * (sHigh - wHigh);
-    }
-
-    /// <summary>Apply weighted snapping to a proposed window rectangle.</summary>
-    public static Rect Snap(Rect proposed, Rect workArea, PointD cursor, DragTuning tuning)
-    {
-        PointD delta = SnapDelta(proposed, workArea, cursor, tuning);
-        return proposed.Translate(delta.X, delta.Y);
-    }
-
     /// <summary>Apply a cursor delta to the chosen resize edges, honouring minimum size.</summary>
     public static Rect Resize(Rect original, ResizeEdges edges, PointD delta, int minWidth, int minHeight)
     {

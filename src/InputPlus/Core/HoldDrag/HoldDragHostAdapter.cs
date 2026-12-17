@@ -27,7 +27,11 @@ namespace InputPlus.Core.HoldDrag;
 ///   3. 鼠标移动 → <c>controller.PointerMove(逻辑坐标, nowUs, 修饰键)</c>；
 ///   4. 滚轮 → 仅当 <c>WheelResizes</c> 为真且正在拖/缩 → <c>controller.PointerWheel(原始 delta, nowUs)</c>；
 ///   5. 鼠标键抬起 → <c>controller.PointerUp</c>；Esc → <c>controller.Cancel()</c>；
-///   6. 每 8 ms <see cref="OnTick"/> → <c>controller.Tick(nowUs)</c>，并把 <c>Committer</c> 新提交的矩形下发。
+///   6. 每 8 ms <see cref="OnTick"/> → <c>controller.Tick(nowUs)</c>（长按到点推进），并把
+///      <c>Committer</c> 新提交的矩形排进几何泵；
+///   7. 几何泵线程（<see cref="GeometryPump"/>）异步落窗：钩子回调只做纯计算与登记，
+///      真正慢的 <c>SetWindowPos</c> / 透明度写入都在泵线程；泵只保留最新一份待写矩形，
+///      慢窗口追不上时自动丢弃过期帧、绝不拖住鼠标钩子回调。
 ///
 /// 坐标约定：进 <see cref="DragController"/> 的一切坐标/矩形都是**逻辑单位**（按所在显示器的
 /// DPI 用 <see cref="DragTap.ToLogical"/> 换算），出 <c>Committer.Committed</c> 后按同一比例转回
@@ -66,6 +70,14 @@ internal sealed class HoldDragHostAdapter : IDisposable
     private readonly List<Host.MonitorInfo> _monitors = new();
     private readonly WindowRestoreLedger _ledger = new();
     private readonly Timer _timer;
+
+    // ---- 几何泵（窗口落地线程） ----
+    private readonly object _geoGate = new();
+    private readonly AutoResetEvent _geoSample = new(false);
+    private readonly Thread _geoThread;
+    private bool _geoStop;
+    private readonly Dictionary<nint, PendingGeometry> _geoPending = new();
+    private readonly Dictionary<nint, PendingSnapshot> _geoDraining = new();
 
     private KeyboardHook? _hook;
 
@@ -108,6 +120,13 @@ internal sealed class HoldDragHostAdapter : IDisposable
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _platform = platform ?? throw new ArgumentNullException(nameof(platform));
         _timer = new Timer(_ => OnTick(), null, Timeout.Infinite, Timeout.Infinite);
+        _geoThread = new Thread(GeometryPump)
+        {
+            IsBackground = true,
+            Priority = ThreadPriority.AboveNormal,
+            Name = "InputPlus.HoldDrag.GeometryPump",
+        };
+        _geoThread.Start();
         RefreshMonitors();
     }
 
@@ -226,7 +245,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
         Apply();
     }
 
-    /// <summary>计时器回调：长按到点（HoldWait → Armed）与 <c>WindowCommitter</c> 的 8 ms 合并提交。</summary>
+    /// <summary>计时器回调：长按到点（HoldWait → Armed）；提交已改为即时，这里只做相位推进与兜底下发。</summary>
     internal void OnTick()
     {
         lock (_gate)
@@ -312,6 +331,12 @@ internal sealed class HoldDragHostAdapter : IDisposable
             _timer.Change(Timeout.Infinite, Timeout.Infinite);
         }
         try { _timer.Dispose(); } catch { }
+        lock (_geoGate)
+        {
+            _geoStop = true;
+            _geoSample.Set();
+        }
+        try { if (_geoThread.IsAlive) _geoThread.Join(500); } catch { }
         RestoreAllAlphas();
     }
 
@@ -673,7 +698,11 @@ internal sealed class HoldDragHostAdapter : IDisposable
 
     // ---------------- 引擎 → 窗口 ----------------
 
-    /// <summary>把 <c>Committer</c> 新提交的矩形与引擎当前的 alpha 落到窗口上。</summary>
+    /// <summary>
+    /// 把 <c>Committer</c> 新提交的矩形与引擎当前的 alpha 排进几何泵。只做坐标换算与
+    /// 登记（微秒级，不碰 win32 窗口写入），因此可以在鼠标钩子回调里直接调用；真正的
+    /// <c>TryMoveWindow</c> / <c>TrySetLayeredAlpha</c> 由 <see cref="GeometryPump"/> 线程执行。
+    /// </summary>
     private void SyncFromController()
     {
         DragController controller = _controller!;
@@ -688,19 +717,14 @@ internal sealed class HoldDragHostAdapter : IDisposable
                     (int)Math.Round(logical.Y * _activeScale),
                     (int)Math.Round((logical.X + logical.Width) * _activeScale),
                     (int)Math.Round((logical.Y + logical.Height) * _activeScale));
-                bool ok = _platform.TryMoveWindow(_sessionHwnd, physical);
-                if (_appliedCount == 1 || !ok)
-                {
-                    CoreLog.Info($"[按住拖拽] 窗口落位 第{_appliedCount}次 成功={ok} hwnd=0x{_sessionHwnd:X} "
-                                 + $"矩形={physical.Left},{physical.Top},{physical.Right - physical.Left}x{physical.Bottom - physical.Top}");
-                }
+                EnqueueMove(_sessionHwnd, physical, _appliedCount);
             }
 
             int alpha = controller.AppliedAlpha;
             if (alpha != _alphaOnWindow)
             {
                 if (alpha < 255) Remember(hwnd: _sessionHwnd, original: _alphaOnWindow);
-                _platform.TrySetLayeredAlpha(_sessionHwnd, (byte)alpha);
+                EnqueueAlpha(_sessionHwnd, (byte)alpha);
                 _alphaOnWindow = alpha;
                 if (alpha >= 255) Forget(_sessionHwnd);
             }
@@ -708,6 +732,122 @@ internal sealed class HoldDragHostAdapter : IDisposable
         catch (Exception ex)
         {
             Report(ex, "提交按住拖拽几何");
+        }
+    }
+
+    private void EnqueueMove(nint hwnd, Host.PixelRect rect, int ordinal)
+    {
+        lock (_geoGate)
+        {
+            if (!_geoPending.TryGetValue(hwnd, out PendingGeometry? pending))
+            {
+                pending = new PendingGeometry();
+                _geoPending[hwnd] = pending;
+            }
+            pending.HasMove = true;
+            pending.Rect = rect;
+            pending.Ordinal = ordinal;
+        }
+        _geoSample.Set();
+    }
+
+    private void EnqueueAlpha(nint hwnd, byte alpha)
+    {
+        lock (_geoGate)
+        {
+            if (!_geoPending.TryGetValue(hwnd, out PendingGeometry? pending))
+            {
+                pending = new PendingGeometry();
+                _geoPending[hwnd] = pending;
+            }
+            pending.HasAlpha = true;
+            pending.Alpha = alpha;
+        }
+        _geoSample.Set();
+    }
+
+    private sealed class PendingGeometry
+    {
+        public bool HasMove;
+        public Host.PixelRect Rect;
+        public int Ordinal;
+        public bool HasAlpha;
+        public byte Alpha;
+    }
+
+    private struct PendingSnapshot
+    {
+        public bool HasMove;
+        public Host.PixelRect Rect;
+        public int Ordinal;
+        public bool HasAlpha;
+        public byte Alpha;
+    }
+
+    /// <summary>
+    /// 几何泵：同一窗口只保留最新一份待写矩形/透明度，慢窗口追不上时丢弃过期帧而不是排队 ——
+    /// 指针停下时窗口最终一定落在最后那一份矩形上，不会出现"松手后还在往前滑"。
+    /// 钩子线程因此永远不被 <c>SetWindowPos</c> 阻塞；不同窗口的收尾操作分键保存，新会话不会覆盖旧窗口的最终落位/透明度还原。
+    /// </summary>
+    private void GeometryPump()
+    {
+        while (true)
+        {
+            _geoSample.WaitOne();
+            while (true)
+            {
+                bool stopping;
+                lock (_geoGate)
+                {
+                    stopping = _geoStop;
+                    if (_geoPending.Count == 0)
+                    {
+                        if (stopping) return;
+                        break;
+                    }
+                    _geoDraining.Clear();
+                    foreach (KeyValuePair<nint, PendingGeometry> pair in _geoPending)
+                    {
+                        PendingGeometry pending = pair.Value;
+                        if (!pending.HasMove && !pending.HasAlpha) continue;
+                        _geoDraining[pair.Key] = new PendingSnapshot
+                        {
+                            HasMove = pending.HasMove,
+                            Rect = pending.Rect,
+                            Ordinal = pending.Ordinal,
+                            HasAlpha = pending.HasAlpha,
+                            Alpha = pending.Alpha,
+                        };
+                        pending.HasMove = false;
+                        pending.HasAlpha = false;
+                    }
+                }
+                foreach (KeyValuePair<nint, PendingSnapshot> pair in _geoDraining)
+                {
+                    PendingSnapshot item = pair.Value;
+                    try
+                    {
+                        if (item.HasMove)
+                        {
+                            bool ok = _platform.TryMoveWindow(pair.Key, item.Rect);
+                            if (item.Ordinal == 1 || !ok)
+                            {
+                                CoreLog.Info($"[按住拖拽] 窗口落位 第{item.Ordinal}次 成功={ok} hwnd=0x{pair.Key:X} "
+                                             + $"矩形={item.Rect.Left},{item.Rect.Top},{item.Rect.Width}x{item.Rect.Height}");
+                            }
+                        }
+                        if (item.HasAlpha)
+                        {
+                            _platform.TrySetLayeredAlpha(pair.Key, item.Alpha);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Report(ex, "提交按住拖拽几何");
+                    }
+                }
+                if (stopping) return;
+            }
         }
     }
 

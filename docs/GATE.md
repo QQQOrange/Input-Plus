@@ -14,7 +14,7 @@
 | --- | --- | --- | --- |
 | **G1 无残留表达（三个 P0）** | 手势、按住拖拽、平滑滚动的新实现中不存在旧实现的标识符、常量组合与来源引述 | 孵化仓 `tools/gates/g1_residual_terms.py` 机检（74 文件、0 命中、14 条白名单）+ 人工抽查 | **孵化仓通过**；批次 1 已把 W2（平滑滚动）接入主仓并删除旧滚轮内核 5 文件 + 4 个旧自检；**Wave E 已把 W3（手势）/ W4（按住拖拽）接入 `InputPlus.{Gestures,HoldDrag,Host}` 三净室库并退役旧实现**（36 删 / 52 增 / 63 改；见 §6 与 §8.2） |
 | **G2 许可可切换** | 律师 memo：无 GPL 派生面；clean-room 协议与声明有效 | 律师签字 | **未闭合（外部依赖）** |
-| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 106/106 逻辑/数值测试通过（Wave G 后：S4 补 1 条虚分派）；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**；**Wave G 后 10715–10717 项通过 0 失败**（S7 时点 10715、S9 实测 10717；差 2 为前台焦点相关的取词断言，实测见 §8.4）（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2；QA2 F-13 后复跑仍 10685）；**Wave H 后 10523 项通过 0 失败**（玻璃自检 5 组随层下线，较 Wave G 少；复跑 2 次通过，见 §8.5）；**Wave I 后 10525 项通过 0 失败**（+2 条旧配置键迁移断言，复跑 2 次一致，见 §8.6）；**Wave J 后 10530 项通过 0 失败**（+5 条：旧键迁移断言 4 + 写回命名断言 1，复跑 2 次一致，见 §8.7）；**Wave L 后 10579–10580 项通过 0 失败**（QA 复核两次 10579、Wave L-3 复跑 10580；±1 为前台焦点相关环境依赖断言；Wave L-1 拼音内核分组 32 条全 PASS；Debug / 隔离 `INPUTPLUS_DATA`，见 §8.8）；**Wave L-4（按住拖拽触发键修复）后 10592 项通过 0 失败**（+12 条键盘接线回归断言，见 §8.9）；**Wave L-5（按住拖拽第三方窗口接管门修复）后 10595–10597 项通过 0 失败**（+5 条接管门回归断言，±2 为前台焦点相关环境依赖断言，两次实测 10595、10597，见 §8.10）；**真机清单未执行（外部环境）** |
+| **G3 行为等价** | 蓝图各验收矩阵全绿 + 至少一轮真机清单 | 测试报告 + 人工签字 | 孵化仓 106/106 逻辑/数值测试通过（Wave G 后：S4 补 1 条虚分派）；主仓 `--selftest` 全量：批次 1 时 10798 项，**Wave E（含 QA 修订 `7f8a935`）后 10683–10685 项通过 0 失败**；**Wave G 后 10715–10717 项通过 0 失败**（S7 时点 10715、S9 实测 10717；差 2 为前台焦点相关的取词断言，实测见 §8.4）（QA 修订证据跑 10683；差 1~2 条为前台焦点相关的环境依赖断言 —— 取词预览 3 条与 `SelfTest.Input.cs:737 TestCopyChordEndToEnd`，均按设计跳过 1 项，见 §8.2；QA2 F-13 后复跑仍 10685）；**Wave H 后 10523 项通过 0 失败**（玻璃自检 5 组随层下线，较 Wave G 少；复跑 2 次通过，见 §8.5）；**Wave I 后 10525 项通过 0 失败**（+2 条旧配置键迁移断言，复跑 2 次一致，见 §8.6）；**Wave J 后 10530 项通过 0 失败**（+5 条：旧键迁移断言 4 + 写回命名断言 1，复跑 2 次一致，见 §8.7）；**Wave L 后 10579–10580 项通过 0 失败**（QA 复核两次 10579、Wave L-3 复跑 10580；±1 为前台焦点相关环境依赖断言；Wave L-1 拼音内核分组 32 条全 PASS；Debug / 隔离 `INPUTPLUS_DATA`，见 §8.8）；**Wave L-4（按住拖拽触发键修复）后 10592 项通过 0 失败**（+12 条键盘接线回归断言，见 §8.9）；**Wave L-5（按住拖拽第三方窗口接管门修复）后 10595–10597 项通过 0 失败**（+5 条接管门回归断言，±2 为前台焦点相关环境依赖断言，两次实测 10595、10597，见 §8.10）；**Wave L-6（按住拖拽跟手性修复）后 10607 项通过 0 失败**（+10 条跟手回归断言，见 §8.11）；**真机清单未执行（外部环境）** |
 | **G4 声明完整** | NOTICES 覆盖当前依赖（Rust crates）与历史留痕（tantivy / 5 个 NuGet / AltSnap / AltDrag 派生事实 / AHK 说明）；发行目录含 LICENSE + NOTICES + 许可证全文 + SBOM；Cargo license 字段一致；已发布 `dist/<ver>/` 未被回填 | 解包检查 + `tools/check_dist.py` 守卫 | **本分支已完成可做部分**（Wave L-2 实跑）：NOTICES 留痕式重写；Cargo license 统一 `GPL-3.0-only`；`licenses/` 只列当前依赖 5 份原文（`tools/license.sha256` 同步）；`gen_sbom.py --strict` 19 组件 / 19 带许可；`check_dist.py --source-only` PASS；`dist/1.9.50` 未动，补发文本见 `dist/1.9.50+lic/`；下一版本打包脚本已接入守卫 |
 | **G5 灰区登记** | 键盘钩子 Track A 完成、Track B 明确决策；`upstream/` 已处置；349 个站点图标已替换；`Wg2*` / `WGestures*` / `LiquidGlass` 命名清理 | 决策记录 + 资产清单 + 走查 | Track A 完成（见 §2）；Track B **明确决策：暂不做**（P2，非发布阻断）；`upstream/` 已加来源说明；图标已替换为自绘 monogram 并纳入脚本；`Wg2*` / `WGestures*` / `AltDrag*` / `AltSnap*` 类名已随 Wave E 退役（只留 3 个历史配置键 + 6 条互操作文案 + `%APPDATA%\WGestures2` 导入目录，见 `GATE-RULE-W3W4`）；**Wave G G6a 已把内部类型与文件名改名（`LiquidGlass`→`GlassSurface`、`LiquidPresets`→`GlassPresets`、`LiquidRuntime`→`GlassLook`、`LiquidPreset`→`GlassPreset`，11 个文件）并去掉上游引述（零持久化键名、零 UI 文案、零数值改动；`QbarOptions` 的 14 个 `Liquid*` 键保留）；**Wave H 已把液态玻璃层整体删除（`src/ipglass`、`Core/Glass` 玻璃 5 文件、玻璃自检 4 文件、`tools/glass-probe`、许可/声明/CI 条目），该层不再存在**；三档预设数值重设（G6b）随层下线不再适用** |
 | **G6 FTO** | 手势 / 滚动 / 吸附相关专利检索完成并有结论 | 检索报告 | **未闭合（外部依赖）** |
@@ -462,3 +462,41 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 
 - 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17//InputPlus.exe` 换为 Wave L-5 构建；**用户机器上旧的 `InputPlus.exe` 实例（PID 16956）仍在运行 Wave L-4 之前/之代码，必须先托盘退出旧实例再启动新包**，否则仍表现为「没用」。
 - 遗留 / 可选优化：`ReinstallMouseHook` 先装新后卸旧的顺序与 `WatchInputHealth` / `RestartCore` 自愈退避（非本次阻塞项）；钩子回调偶发超时（旧日志 `13:04:10 鼠标钩子回调耗时 1005ms（msg=0x20A）`）与 `HoldDragHostAdapter._gate` 跨线程争用；`DeviceScope` 仍限定三台 VID/PID。
+
+### 8.11 按住拖拽跟手性修复（Wave L-6，2026-12-17 实跑）
+
+范围：用户反馈 Wave L-5 后「现在倒是能触发功能了，但是非常不跟手，而且整体效率比原版差太多了」「比原版差」→ 对照原版 HoldDrag 定位根因 + 修复 + `--drag-sim` 复现对比 + 跟手回归自检 + 桌面验证包更新。
+
+- **原版参照**：`HoldDrag源代码/holddrag/src/Core/DragWorker.cs` 用独立 `AboveNormal` 工作线程 + `PostThreadMessageW` 合并过期移动后写窗（`FrameIntervalMs` 可选节流、默认每事件直接写窗）；`SnapEngine.cs` 只做工作区边 8 px 阈值吸附（移动 `SnapMove` 与缩放 `SnapResize` 都有），**不做居中吸附、不做邻窗吸附**。
+- **根因（三层叠加）**：
+  1. **加权粘性吸附**：`LayoutSolver.Snap` 用 `EdgeWeights.Triple` 的 t² 权重把每帧矩形往工作区边/中心锚点拉，即使没进入贴边阈值也有「重力」—— 复现脚本光标累计 +(100,100)，修复前窗口前两帧原地 `700,400`，第三帧 `712.8,394.8`（X 只走 12.8、Y 反向 -5.2），松手 `717.7,403.4`（总位移仅 17.7,3.4）。
+  2. **8 ms 合并窗口**：`WindowCommitter`（`CoalesceWindowUs=8000`）首帧只挂起、8 ms 后才提交，鼠标事件不逐帧落地。
+  3. **钩子回调内同步写窗**：`OnMoveHook → SyncFromController → Win32HostPlatform.TryMoveWindow` 同步 `SetWindowPos(..., 0x214)`（无 `SWP_ASYNCWINDOWPOS`），慢窗口会阻塞整个低级鼠标钩子。
+  4. 附带缺陷：缩放没有吸附（`ApplyResize` 未调吸附）；`PointerMove` 首次移动分类要求 `_forced == Resize`，未强制模式（`--drag-sim` / 几何分类器）抓边带也先当 Move。
+- **修复**：
+  - `LayoutSolver.cs`：删除 `SnapDelta` / `WeightedDelta` / `AxisDelta` / `Snap`，只保留 `Resize` / `Move` 与 `SnapSolver.Contain`。
+  - `DragController.cs`：`ApplyMove` 改为 `proposed = 原始矩形平移 → SnapSolver.Apply(proposed, neighbors, workArea, _snapTuning)`（阈值型：工作区边 14 px + 邻窗 16 px，进入才贴、离开即脱离，无加权拉拽）；`ApplyResize` 在 `QuantizeResize` 后调用新增的 `SnapSolver.SnapResize`（只贴正在拖的那条工作区边、阈值 `EdgeThresholdPx`、不破最小尺寸）；`PointerMove` 首次移动分支改为 `first.Mode == DragMode.Resize && _forced != DragMode.Move && (_blocked & BlockedActions.Resize) == 0`。
+  - `DragSessionMachine.cs`：`WindowCommitter` 改为即时提交（矩形 != Committed 就立即 `Committed=rect; AppliedCount++` 并返回 true；`Tick`/`Flush` 返回 false、`HasPending` 恒 false；删除 `CoalesceWindowUs`）。
+  - `HoldDragHostAdapter.cs`：新增专用后台线程 `GeometryPump`（`AboveNormal`，名 `InputPlus.HoldDrag.GeometryPump`）；`SyncFromController` 只做坐标换算与 `EnqueueMove` / `EnqueueAlpha`，`GeometryPump` 按窗口句柄合并登记（`Dictionary<nint, PendingGeometry> _geoPending` / `_geoDraining`，只保留最新一帧，慢窗口追不上丢过期帧、静止时必落最后一帧），真正 `SetWindowPos` / 半透明写入都在泵线程；不同窗口的收尾（移动+alpha 还原）分键保存；`Dispose` 先停泵再 `RestoreAllAlphas`。8 ms `Timer` 保留，仅负责 `HoldWait → Armed` 相位推进与兜底同步。
+  - `SnapPlanner.cs`：新增 `SnapResize(rect, edges, workArea, minWidth, minHeight, tuning)`。
+- **修复前后 `--drag-sim` 对比**（同一脚本：`screen 1920 1080 96 / window 700 400 500 300 / down 960 540 0 / move 980 560 / move 1000 580 / move 1020 600 / move 1040 620 / up 1060 640`，光标累计 +(100,100)）：
+  - 修复前：`700.0,400.0`（原地两帧）→ `712.8,394.8`（X 反向）→ 松手 `717.7,403.4`（总位移 17.7,3.4）。
+  - 修复后：`720.0,420.0` → `740.0,440.0` → `760.0,460.0` → `780.0,480.0` → 松手 `800.0,500.0`（每帧 1:1，首帧立即提交）。
+  - `docs/golden/drag-sim.golden.txt` 重生成（12 行 / 853 字节，CRLF、UTF-8 无 BOM）；第 8 步由旧 `Dragging effects=BeginDrag,ApplyMove` 更正为 `Resizing effects=ApplyResize`（首次移动分类修复）。
+- **新增回归**：`SelfTest.W4.cs` `TestHoldDragResponsiveness` 10 条（`W4 跟手回归：` 前缀）——首帧立即提交 1:1、屏幕中部无居中/边缘拉拽、松手不回弹、贴边进入阈值、离开即脱离、`SnapResize` 左/右/下边贴边与最小宽度保护；`TestDragSimCli` 追加 1 条逐帧 1:1 断言。
+
+| 命令 | 结果 |
+| --- | --- |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Debug -p:Platform=x64` | 0 警告 0 错误（34.88s） |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Release -p:Platform=x64` | 0 警告 0 错误（9.51s） |
+| `--selftest --only=W4`（Debug，隔离 `INPUTPLUS_DATA`） | 通过 190 项，失败 0 项（原 180 + 10 条跟手回归断言；`--drag-sim` golden 逐字节通过） |
+| `--selftest`（Debug，隔离 `INPUTPLUS_DATA`） | 退出码 0：`==== 通过 10607 项，失败 0 项，按设计跳过 1 项 ====`（较 Wave L-5 多 10 条；`grep -c "[FAIL]"` = 0） |
+| `dotnet publish ... -p:PublishSingleFile=true -p:IncludeDiagnostics=false -p:DebugType=none` | 成功，单文件 `InputPlus.exe` 6,477,327 B（SHA-256 `92F5055F8086EC56124241E1B78505BB9DB8C112A4D50EA9DB119573A51FFEB5`） |
+| `python tools/check_symbols.py --dir <stage>` | `SYMBOL GATE PASSED (files=1 bytes=6477327)` rc=0 |
+| `python tools/ledger_check.py` | `rows=194 exact=178 summary=16 scanned=15 covered=15 missing=0 violations=0` rc=0（`HoldDragHostAdapter.cs` 993→1133、`SelfTest.W4.cs` 579→645、库目录 2562→2477、golden 861→853 字节四行同步） |
+| `python tools/audit_capslock_surface.py` | 586 文件（保留 579 / 隔离 7 / 兼容数据 1）；`docs/PROVENANCE-AUDIT.csv` 仅行 96/416 loc 变化 |
+| `python tools/gen_sbom.py --strict` | `components=19 with_license=19 allowlisted=0 missing=0` rc=0 |
+| `python tools/check_dist.py --source-only` | `SOURCE COMPLIANCE GUARD PASSED` rc=0 |
+
+- 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17//InputPlus.exe` 换为 Wave L-6 构建；**用户机器上的旧实例仍在运行 Wave L-5 及以前代码（旧 exe 已改名 `.old-L5-旧版运行中-可删`），必须先托盘完全退出旧实例再启动新包**，否则仍是旧手感。
+- 遗留 / 说明：① 孵化仓 `D:/Local AI/git/InputPlus-Next/tests/InputPlus.Tests/DragTests.cs` 仍按旧契约（`LayoutSnapDeltaMath` 加权吸附、`CommitterCoalesceAndFlush` 8 ms 合并）断言，与主仓 Wave L-6 新行为不一致，后续需同步孵化仓（不阻断主仓构建/自检）；② `FrameIntervalMs`、`MovePixelsPerTick`→`DragTuning.MoveRate`、`AsyncWindowMove`、`SnapRebound`、`DragStartThreshold`、`ResizePixelsPerTick` 仍只读写/存/报告，引擎未使用；③ 几何泵线程与 `OnTick`/钩子回调仍共用 `_gate` 做登记与状态读取，但锁内已无 `SetWindowPos`/`TrySetLayeredAlpha`；④ 原版 `DragWorker` 的「慢窗自动降频/节流」参数语义未迁移（现由几何泵按帧合并天然限流）。

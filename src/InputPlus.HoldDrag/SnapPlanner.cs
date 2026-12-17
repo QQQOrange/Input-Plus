@@ -212,6 +212,65 @@ public static partial class SnapSolver
         return moving.Translate(plan.Dx, plan.Dy);
     }
 
+    /// <summary>
+    /// Threshold-only magnet for resizing: snaps the edge actually being dragged
+    /// (left/right/top/bottom) flush to the matching work-area border when it is
+    /// within <see cref="SnapTuning.EdgeThresholdPx"/>.  The opposite edge never
+    /// moves and the minimum size wins over a snap.  With snapping disabled or a
+    /// zero threshold the rectangle is returned unchanged.
+    /// </summary>
+    public static Rect SnapResize(
+        Rect rect,
+        ResizeEdges edges,
+        Rect workArea,
+        double minWidth,
+        double minHeight,
+        SnapTuning? tuning = null)
+    {
+        SnapTuning t = (tuning ?? SnapTuning.Default).Normalize();
+        if (!t.SnapToWorkArea || t.EdgeThresholdPx <= 0.0) return rect;
+        double left = rect.Left;
+        double top = rect.Top;
+        double right = rect.Right;
+        double bottom = rect.Bottom;
+
+        if ((edges & ResizeEdges.Left) != 0)
+        {
+            if (Math.Abs(rect.Left - workArea.Left) <= t.EdgeThresholdPx
+                && rect.Right - workArea.Left >= minWidth)
+            {
+                left = workArea.Left;
+            }
+        }
+        else if ((edges & ResizeEdges.Right) != 0)
+        {
+            if (Math.Abs(rect.Right - workArea.Right) <= t.EdgeThresholdPx
+                && workArea.Right - rect.Left >= minWidth)
+            {
+                right = workArea.Right;
+            }
+        }
+
+        if ((edges & ResizeEdges.Top) != 0)
+        {
+            if (Math.Abs(rect.Top - workArea.Top) <= t.EdgeThresholdPx
+                && rect.Bottom - workArea.Top >= minHeight)
+            {
+                top = workArea.Top;
+            }
+        }
+        else if ((edges & ResizeEdges.Bottom) != 0)
+        {
+            if (Math.Abs(rect.Bottom - workArea.Bottom) <= t.EdgeThresholdPx
+                && workArea.Bottom - rect.Top >= minHeight)
+            {
+                bottom = workArea.Bottom;
+            }
+        }
+
+        return Rect.FromEdges(left, top, right, bottom);
+    }
+
     private static void Offer(
         List<SnapCandidate> list,
         SnapAxis axis,

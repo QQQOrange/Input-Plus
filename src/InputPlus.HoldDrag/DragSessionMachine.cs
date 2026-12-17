@@ -148,78 +148,40 @@ public sealed class DragSessionMachine
 }
 
 /// <summary>
-/// Coalesces window geometry commits: updates arriving inside an 8 ms window
-/// keep only the freshest rectangle and are committed together when the window
-/// elapses (or immediately on Flush).
+/// Window geometry commit ledger.  Every distinct rectangle handed to
+/// <see cref="Submit"/> becomes the committed rectangle immediately — there is
+/// no coalescing delay, so each pointer sample that moves the window produces
+/// exactly one commit and the window never trails the cursor by a fixed time
+/// slice.  Repeated identical rectangles are ignored.  The host adapter owns
+/// the actual window write and coalesces slow targets on its own worker.
 /// </summary>
 public sealed class WindowCommitter
 {
-    public const long CoalesceWindowUs = 8000;
-
-    private bool _hasPending;
-    private Rect _pending;
-    private long _windowStartUs;
-
     public Rect Committed { get; private set; }
 
     public int AppliedCount { get; private set; }
 
-    public bool HasPending => _hasPending;
+    public bool HasPending => false;
 
-    public Rect Pending => _pending;
+    public Rect Pending => Committed;
 
     public void Reset(Rect initial)
     {
         Committed = initial;
-        _pending = initial;
-        _hasPending = false;
-        _windowStartUs = 0;
         AppliedCount = 0;
     }
 
     public bool Submit(Rect rect, long atUs)
     {
-        if (!_hasPending)
-        {
-            _hasPending = true;
-            _pending = rect;
-            _windowStartUs = atUs;
-        }
-        else
-        {
-            _pending = rect;
-        }
-        if (atUs - _windowStartUs >= CoalesceWindowUs)
-        {
-            CommitPending();
-            return true;
-        }
-        return false;
-    }
-
-    public bool Tick(long atUs)
-    {
-        if (_hasPending && atUs - _windowStartUs >= CoalesceWindowUs)
-        {
-            CommitPending();
-            return true;
-        }
-        return false;
-    }
-
-    public bool Flush()
-    {
-        if (!_hasPending) return false;
-        CommitPending();
+        if (rect == Committed) return false;
+        Committed = rect;
+        AppliedCount++;
         return true;
     }
 
-    private void CommitPending()
-    {
-        Committed = _pending;
-        _hasPending = false;
-        AppliedCount++;
-    }
+    public bool Tick(long atUs) => false;
+
+    public bool Flush() => false;
 }
 
 /// <summary>
