@@ -287,8 +287,6 @@
                          参数细节都在「使用说明 → ⑪ 鼠标手势」里讲。 -->
                     <TextBlock Style="{StaticResource Text.Secondary}" TextWrapping="Wrap" Margin="0,8,0,0"
                                Text="{loc:T '另外带一套自己的鼠标手势：按住右键 / 中键 / 侧键画一笔就执行一个动作，还能用屏幕四角悬停和贴边滚轮；每个程序可以有自己的一套手势，也可以整体暂停。各个参数（最小识别距离、起始超时、起手距离、换向系数、匹配容差）是什么意思，见「使用说明 → ⑪ 鼠标手势」。'}" />
-                    <TextBlock Style="{StaticResource Text.Tertiary}" TextWrapping="Wrap" Margin="0,12,0,0"
-                               Text="{loc:T '本程序的键盘语义参考 Junkai Chen 的 CapsLock+ 项目；界面、引擎与全部设置系统为本项目重新实现。'}" />
                 </StackPanel>
             </Border>
 

@@ -190,7 +190,7 @@ public partial class KeysView
                     ? Loc.T("这些键只属于当前这台设备")
                     : Loc.T("鼠标键和键盘键一样可以绑功能、也可以当发送目标");
 
-        /* WGestures 这类手势软件挂在低级鼠标钩子上，只认硬件事件。
+        /* 第三方手势软件挂在低级鼠标钩子上，只认硬件事件。
          * 侧键改成中键后，它看到的是我们注入的中键，不会把它当成新的手势起点。
          * 这句话不能省：否则用户会以为是改键没生效。 */
         if (_selectedKey is "mouseX1" or "mouseX2" or "mouseMiddle")

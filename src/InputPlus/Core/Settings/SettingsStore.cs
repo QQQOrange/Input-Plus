@@ -5,6 +5,7 @@ using System.Threading;
 using InputPlus.Core.Gestures;
 using InputPlus.Core.Input;
 using InputPlus.Core.Settings;
+using GestureWire = InputPlus.Gestures.GestureOptionsWire;
 
 namespace InputPlus.Core.Settings;
 
@@ -1802,7 +1803,7 @@ public static class SettingsStore
     }
 
     /// <summary>
-    /// 旧配置里阈值用的是带旧前缀的键（WgThreshold / WgImmediateThreshold / WgTieMargin）。
+    /// 旧配置里阈值用的是旧键名（拼写收口在 <c>GestureOptionsWire.LegacyKeys</c>，只读不写）。
     /// 读进来先落到新字段上，再把这些旧键从扩展字段里清掉：下次保存只写新键。
     /// </summary>
     private static void MigrateLegacyGestureOptionKeys(GestureOptions go)
@@ -1829,9 +1830,9 @@ public static class SettingsStore
             value = 0;
             return false;
         }
-        if (TryRead(extra, "WgThreshold", out double threshold)) go.AcceptThreshold = threshold;
-        if (TryRead(extra, "WgImmediateThreshold", out double immediate)) go.EarlyAcceptThreshold = immediate;
-        if (TryRead(extra, "WgTieMargin", out double tie)) go.AmbiguityMargin = tie;
+        if (TryRead(extra, GestureWire.LegacyThresholdKey, out double threshold)) go.AcceptThreshold = threshold;
+        if (TryRead(extra, GestureWire.LegacyImmediateThresholdKey, out double immediate)) go.EarlyAcceptThreshold = immediate;
+        if (TryRead(extra, GestureWire.LegacyTieMarginKey, out double tie)) go.AmbiguityMargin = tie;
         go.LegacyUnknown = null;
     }
 
@@ -3027,7 +3028,6 @@ new() { Key = "notepad", Value = "notepad.exe", Comment = "记事本" },
         s.Web = BuiltinWebEntries();
         s.HotStrings = new List<QEntry>
         {
-            new() { Key = "clp", Value = "CapsLock+", Comment = "展开成 CapsLock+" },
             new() { Key = "@@", Value = "你的邮箱@example.com", Comment = "邮箱" },
         };
 
@@ -3209,7 +3209,7 @@ new() { Key = "notepad", Value = "notepad.exe", Comment = "记事本" },
         B("caps_win_0", "doNothing"),
     };
 
-    /// <summary>经典布局（CapsLock+ 3.0 之前）。</summary>
+    /// <summary>经典布局（旧版 3.0 之前的按键约定）。</summary>
     public static List<KeyBinding> ClassicScheme()
     {
         var list = CapsloxScheme();

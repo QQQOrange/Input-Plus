@@ -210,7 +210,7 @@ public static partial class SelfTest
                 KeyName.BuildComboEx(parsed.Value.Mods, parsed.Value.Key), combo);
         }
 
-        // 老布局（上游 CapsLock+ 用的形式）也要继续认
+        // 老布局（旧版键盘工具用的形式）也要继续认
         var old1 = KeyName.ParseCombo("caps_lalt_q");
         Check("老形式 caps_lalt_q 仍是 Alt 层", old1?.Mods == KeyModifiers.Alt);
         CheckEqual("老形式 caps_lalt_q 的键", old1?.Key, "q");
@@ -2043,7 +2043,7 @@ public static partial class SelfTest
                 Check("鼠标串键：真按中键仍然照常触发", realFired, "");
 
                 /* 回声的副本：带标记的那一份先回来（销账），紧接着第三方鼠标工具
-                 * （WGestures / 厂商驱动 / 滚轮增强）又把同一颗中键复制一份、抹掉
+                 * （手势软件 / 厂商驱动 / 滚轮增强）又把同一颗中键复制一份、抹掉
                  * 标记发出来。账已经空了，配对认不出它 —— 现场就是这样：
                  *   inj=1 放行 → 4ms 后 inj=0「吞：原键替换层」
                  * 副本不能当成用户真按的中键，否则中键上的宏会再跑一遍。 */

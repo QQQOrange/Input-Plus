@@ -41,7 +41,6 @@ Windows 10 1809+ / Windows 11（x64、x86）；Win7 SP1 版为自包含包	Windo
 关于这个程序	About this app
 Input Plus（Input Plus）是一个 Windows 键盘增强工具：按住一个触发键进入功能层，就能把任意按键变成快捷键 —— 光标移动、文字选择、窗口切换、打开网页、播放宏，全部可以自己配。	Input Plus is a Windows keyboard utility: hold a trigger key to enter a function layer, then any key becomes a shortcut — move the cursor, select text, switch windows, open websites, play macros. All of it is up to you.
 支持 10 个独立图层，每层可以有自己的触发键和整套按键绑定。所有配置都在图形界面里完成，也支持 WebDAV 同步与导入导出。	Ten independent layers, each with its own trigger key and full set of bindings. All configuration happens in the GUI, with WebDAV sync, import and export.
-本程序的按键语义源自 Junkai Chen 的 AutoHotkey 版 CapsLock+，界面、引擎与全部设置系统为重新实现。	The key semantics come from Junkai Chen's AutoHotkey-based CapsLock+; the UI, engine and settings system are a fresh implementation.
 帮助与反馈	Help & feedback
 遇到问题先看「使用说明」的常见问题，再查「更新日志」；确定是 bug 就到 GitHub 提 issue，附上诊断信息最快。	Start with the FAQ in the documentation, then check the changelog; if it is a bug, open an issue on GitHub — including the diagnostics gets it fixed fastest.
 使用说明	Documentation
@@ -126,7 +125,6 @@ Caps+C / V 用剪贴板 1，Caps+LAlt+C / V 用剪贴板 2，不会覆盖系统�
 清空历史	Clear history
 鼠标手势：按住鼠标键画一笔，执行一个动作	Mouse gestures: hold a mouse button, draw a stroke, run an action
 在任意程序里按住右键 / 中键 / 侧键画个形状，松手即执行。不用离开键盘，也不依赖别的软件。	Hold the right, middle, or a side button in any app, draw a shape, and release. Your keyboard stays where it is, and no third-party tool is needed.
-从 WGestures 导入	Import from WGestures
 录制新手势	Record a gesture
 启用手势	Enable gestures
 显示轨迹	Show trail
@@ -134,7 +132,6 @@ Caps+C / V 用剪贴板 1，Caps+LAlt+C / V 用剪贴板 2，不会覆盖系统�
 像素	px
 匹配容差	Match tolerance
 筛选手势…	Filter gestures…
-还没有手势。点右上角「录制新手势」，或从 WGestures 导入现有配置。	No gestures yet. Click “Record a gesture” in the top-right corner, or import your existing WGestures configuration.
 手势详情	Gesture details
 名称	Name
 起始键	Start button
@@ -556,7 +553,7 @@ Unicode 注入	Unicode injection
 界面语言	Interface language
 切换后立即生效，不用重启	Applies immediately; no restart needed
 数据与维护	Data and maintenance
-导入导出的配置（.clpconf）或备份文件；旧版 CapsLock+ 的 settings.ini 也能直接选	Import an exported config (.clpconf) or a backup file; legacy CapsLock+ settings.ini is also accepted
+导入导出的配置（.clpconf）或备份文件；旧版键盘设置文件 settings.ini 也能直接选	Import an exported config (.clpconf) or a backup file; a legacy keyboard settings file (settings.ini) is also accepted
 打开设置文件	Open settings file
 重新加载配置	Reload settings
 重置全部设置	Reset all settings
@@ -1115,11 +1112,9 @@ Raw Input 一路是 0 —— 这一路本来最可靠（不受钩子超时影响
 手势	Gesture
 侧键 1	Side 1
 侧键 2	Side 2
-WG 手势	WG gesture
 原触发位置：屏幕角落 + 滚轮	Original trigger: screen corner + wheel
 原动作会带上选中的文字搜索，这里只打开网址	The original searched for the selected text; this only opens the site
 原来是无窗口执行的命令，现在会闪一下命令行窗口	The original ran without a console window; this version briefly shows one
-原动作是 WGestures 脚本，已改为打开设置页	The original was a WGestures script; replaced with “open settings”
 按键写法无法翻译	Key notation could not be translated
 管道已连接	Pipe connected
 连接主程序失败：	Failed to connect to the main process: 
@@ -1467,9 +1462,9 @@ Input Plus 设置窗口	Input Plus settings window
 2K 屏，不凑近也认得出	for 2K screens, readable from a distance
 基础层	Base layer
 找不到这个文件	Cannot find that file
-文件太大了（{0:0.#} MB），不像是 CapsLock+ 的设置文件	The file is too large ({0:0.#} MB); it does not look like a CapsLock+ settings file.
-这个文件里没有任何 CapsLock+ 的设置段（Global / Keys / QSearch …）。	This file has no CapsLock+ settings section (Global / Keys / QSearch …).
-请确认选的是旧版 CapsLock+ 目录下的 settings.ini。	Make sure you picked settings.ini from the old CapsLock+ folder.
+文件太大了（{0:0.#} MB），不像是旧版键盘设置文件	The file is too large ({0:0.#} MB); it does not look like a legacy keyboard settings file.
+这个文件里没有任何旧版设置段（Global / Keys / QSearch …）。	This file has no legacy settings section (Global / Keys / QSearch …).
+请确认选的是旧版键盘工具目录下的 settings.ini。	Make sure you picked settings.ini from the old keyboard tool's folder.
 分享码是空的	The share code is empty
 分享码格式不对：	Malformed share code: 
 这份分享码来自更新版本（v{0}），请先升级	This share code comes from a newer version (v{0}); please update first
@@ -1680,7 +1675,6 @@ Yandex 图片	Yandex Images
 阿里云盘	Alibaba Cloud Drive
 雪球	Xueqiu
 韦氏词典	Merriam-Webster
-展开成 CapsLock+	expand to CapsLock+
 你的邮箱@example.com	you@example.com
 邮箱	email
 触发词重复	Duplicate trigger
@@ -1922,7 +1916,6 @@ DDC 屏{0}：{1}，量程 0~{2}	DDC display {0}: {1}, range 0~{2}
 配置已重新加载	Settings reloaded
 同步：	Sync: 
 Qbar 打不开，详情见日志	Can't open Qbar — see the log for details
-已从 WGestures 导入 {0} 条手势（{1} 条需手动处理）	Imported {0} gestures from WGestures ({1} need manual attention)
 键盘钩子已自动恢复	Keyboard hook recovered automatically
  已启动	 started
 打开设置…	Open settings…
@@ -2145,8 +2138,6 @@ InputPlus 配置|*{0};*{1}	InputPlus config|*{0};*{1}
 取不到这个窗口的程序，改用「选择程序…」挑 exe	Could not read that window's program — use "Choose program…" to pick the exe
 笔画已录制，记得点保存	Stroke recorded — remember to save
 现在按住鼠标键画一笔	Now hold a mouse button and draw
-选择 WGestures 配置	Choose a WGestures configuration
-WGestures 配置 (gestures.json)|gestures.json|JSON (*.json)|*.json	WGestures config (gestures.json)|gestures.json|JSON (*.json)|*.json
 已导入 {0} 条，跳过 {1} 条	Imported {0}, skipped {1}
 导入失败：{0}	Import failed: {0}
 已暂停	Paused
@@ -2775,8 +2766,8 @@ Input Plus v{0} 规则体检 · {1}	Input Plus v{0} rule check · {1}
 {0}%（系统步进 {1}%，按整数倍补偿，长期平均正好 {2}%）	{0}% (the system moves {1}% per step; presses are averaged to land on {2}%)
  · 单个键可在「按键映射 → 编辑绑定」里单独设步进	 · a single key can override the step under "Key mapping → Edit binding"
 {0}%（按住时按 1% 细调）	{0}% (hold to fine-tune in 1% steps)
-选择旧版 CapsLock+settings.ini	Choose the old CapsLock+settings.ini
-CapsLock+ 设置文件|*.ini|所有文件|*.*	CapsLock+ settings|*.ini|All files|*.*
+选择旧版键盘设置文件（settings.ini）	Choose the old keyboard settings file (settings.ini)
+旧版设置文件|*.ini|所有文件|*.*	Legacy settings|*.ini|All files|*.*
 这个文件里没有可导入的设置（按键 / 搜索 / 程序 / 网址 / 热字串都是 0 项），当前配置没有改动。	Nothing to import in this file (0 keys / searches / programs / URLs / hotstrings). Your current settings were left untouched.
 导入完成：\n· 按键 {0} 项\n· 搜索指令 {1} 条\n· 程序 {2} 个\n	Import finished:\n· {0} keys\n· {1} search engines\n· {2} programs\n
 · 网址 {0} 个\n· 文字替换 {1} 条	· {0} URLs\n· {1} text replacements
@@ -2976,7 +2967,6 @@ Qbar：{0}	Qbar: {0}
 两个键同时按下触发动作。被配置的这两个键会有约 70ms 的按下延迟（否则无法区分连打和同按），未配置的键不受影响。	Pressing both keys together runs an action. Those two keys get about 70ms of press latency (otherwise a quick double press cannot be told apart); other keys are unaffected.
 从文件管理器里挑一个 exe	Pick an exe from the file manager
 从文件管理器里选一个 exe	Pick an exe from the file manager
-从旧版 CapsLock+ 导入设置	Import settings from the old CapsLock+
 从资源管理器挑一个 exe（程序没在运行也能绑）	Choose an exe in Explorer (works even if the app is not running)
 从资源管理器里挑一个 exe：程序还没启动也能加。	Pick an .exe in Explorer — the program does not have to be running.
 以管理员身份启动后，「选中文字 → 直接搜索」会失效。\n\n	Running as administrator breaks "select text → direct search".\n\n
@@ -3085,7 +3075,6 @@ Qbar：{0}	Qbar: {0}
 替换内容默认打码为 ●●●●●●；备注在左侧图标上（悬停可见）。点右上角的眼睛按钮可临时显示原文。	Replacement text is masked as ●●●●●● by default; the note lives on the left icon (hover to read). Use the eye button at the top right to reveal the text temporarily.
 本次先用默认设置启动（原文件没有被删除，可以手工修复后换回去）。	Started with default settings this time (the original file was not deleted; repair it by hand and swap it back).
 检测到「基础改键」里有修饰键互换（例如 Ctrl ↔ Alt）：\n	A modifier swap is active under "Base remaps" (e.g. Ctrl ↔ Alt):\n
-欢迎使用 CapsLock+	Welcome to Input Plus
 正在显示替换内容，点一下隐藏	Alias text is visible — click to hide
 正文只显示备注；没有备注的显示「（无备注）」。替换内容不会出现在列表里。	The list shows only notes; entries without one show "(no note)". Replacement text never appears in the list.
 正文显示备注；没有备注的显示「（无备注）」。点右上角眼睛按钮可临时显示真正的替换内容。	The list shows the note; entries without one show "(no note)". Use the eye button at the top right to see the actual replacement text.

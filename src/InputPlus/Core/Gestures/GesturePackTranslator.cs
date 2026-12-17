@@ -331,7 +331,7 @@ public static class GesturePackTranslator
         GestureIntentRecord intent, string appPath, AppSettings settings, JsonElement? menuCommand)
     {
         string name = intent.Name;
-        if (string.IsNullOrWhiteSpace(name)) name = "WG 手势";
+        if (string.IsNullOrWhiteSpace(name)) name = "未命名手势";
 
         string? button = null;                   // left/right/middle/x1/x2
         string? chord = null;                    // 第二颗鼠标键：按住 button 再点它

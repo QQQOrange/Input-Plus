@@ -138,22 +138,69 @@ public static partial class SelfTest
         CheckEqual("W3 偏好：套用后名称框描边宽 2", appliedStyle.BorderWidth, 2.0);
         CheckEqual("W3 偏好：套用后名称框位置 0.5", appliedStyle.Position, 0.5);
 
-        // ---- 三个对齐阈值（发布过的三个键名不改；读写只有这一处适配） ----
-        CheckEqual("W3 阈值：对齐阈值键名不变", GestureOptionsWire.ThresholdKey, "WgThreshold");
-        CheckEqual("W3 阈值：立即阈值键名不变", GestureOptionsWire.ImmediateThresholdKey, "WgImmediateThreshold");
-        CheckEqual("W3 阈值：平手边距键名不变", GestureOptionsWire.TieMarginKey, "WgTieMargin");
+        // ---- Wave M：三个对齐阈值 wire 键改自有名；旧名只读兼容、写只写新名 ----
+        CheckEqual("W3 阈值：对齐阈值键名", GestureOptionsWire.ThresholdKey, "AlignThreshold");
+        CheckEqual("W3 阈值：立即阈值键名", GestureOptionsWire.ImmediateThresholdKey, "AlignImmediateThreshold");
+        CheckEqual("W3 阈值：平手边距键名", GestureOptionsWire.TieMarginKey, "AlignTieMargin");
         CheckEqual("W3 阈值：正好三个键", GestureOptionsWire.Keys.Length, 3);
+        Check("W3 阈值：Keys 不含旧前缀", GestureOptionsWire.Keys.All(k => !k.StartsWith("Wg", StringComparison.Ordinal)));
 
-        // Q12：旧配置里那三个数读进来要落在正确的地方（边距是绝对量，要除回阈值才是比例）
+        // 旧名（只读）拼写钉死：防后来改名把旧配置读丢
+        CheckEqual("W3 阈值：旧键①", GestureOptionsWire.LegacyThresholdKey, "WgThreshold");
+        CheckEqual("W3 阈值：旧键②", GestureOptionsWire.LegacyImmediateThresholdKey, "WgImmediateThreshold");
+        CheckEqual("W3 阈值：旧键③", GestureOptionsWire.LegacyTieMarginKey, "WgTieMargin");
+        CheckEqual("W3 阈值：旧键正好三个", GestureOptionsWire.LegacyKeys.Length, 3);
+
+        // 新键读取：与旧版同值、同换算（0.01 / 0.05 = 0.2）
         AlignTuning wire = GestureOptionsWire.FromWire(new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["WgThreshold"] = "0.05",
-            ["WgTieMargin"] = "0.01",
-            ["WgImmediateThreshold"] = "0.035",
+            [GestureOptionsWire.ThresholdKey] = "0.05",
+            [GestureOptionsWire.TieMarginKey] = "0.01",
+            [GestureOptionsWire.ImmediateThresholdKey] = "0.035",
         });
-        CheckEqual("W3 阈值：WgThreshold → Threshold", wire.Threshold, 0.05);
-        CheckNear("W3 阈值：WgTieMargin 0.01 除以阈值 = 比例 0.2", (float)wire.TieMarginRatio, 0.2f, 1e-4f);
-        CheckEqual("W3 阈值：WgImmediateThreshold → ImmediateThreshold", wire.ImmediateThreshold, 0.035);
+        CheckEqual("W3 阈值：新键 → Threshold", wire.Threshold, 0.05);
+        CheckNear("W3 阈值：新键 TieMargin 0.01 / 阈值 = 0.2", (float)wire.TieMarginRatio, 0.2f, 1e-4f);
+        CheckEqual("W3 阈值：新键 → ImmediateThreshold", wire.ImmediateThreshold, 0.035);
+
+        // 只含旧键的旧配置 → 阈值与旧版一致生效（读旧）
+        AlignTuning legacy = GestureOptionsWire.FromWire(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [GestureOptionsWire.LegacyThresholdKey] = "0.05",
+            [GestureOptionsWire.LegacyTieMarginKey] = "0.01",
+            [GestureOptionsWire.LegacyImmediateThresholdKey] = "0.035",
+        });
+        CheckEqual("W3 阈值：旧键 → Threshold", legacy.Threshold, 0.05);
+        CheckNear("W3 阈值：旧键 TieMargin 0.01 / 阈值 = 0.2", (float)legacy.TieMarginRatio, 0.2f, 1e-4f);
+        CheckEqual("W3 阈值：旧键 → ImmediateThreshold", legacy.ImmediateThreshold, 0.035);
+
+        // 新旧并存：新键优先（0.016 / 0.08 = 0.2）
+        AlignTuning both = GestureOptionsWire.FromWire(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [GestureOptionsWire.ThresholdKey] = "0.08",
+            [GestureOptionsWire.LegacyThresholdKey] = "0.05",
+            [GestureOptionsWire.TieMarginKey] = "0.016",
+            [GestureOptionsWire.LegacyTieMarginKey] = "0.01",
+            [GestureOptionsWire.ImmediateThresholdKey] = "0.05",
+            [GestureOptionsWire.LegacyImmediateThresholdKey] = "0.035",
+        });
+        CheckEqual("W3 阈值：新旧并存新键优先 Threshold", both.Threshold, 0.08);
+        CheckEqual("W3 阈值：新旧并存新键优先 ImmediateThreshold", both.ImmediateThreshold, 0.05);
+        CheckNear("W3 阈值：新旧并存新键优先 TieMarginRatio", (float)both.TieMarginRatio, 0.2f, 1e-4f);
+
+        // 新键坏值 → 回退基准，不回看旧键
+        AlignTuning broken = GestureOptionsWire.FromWire(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [GestureOptionsWire.ThresholdKey] = "abc",
+            [GestureOptionsWire.LegacyThresholdKey] = "0.06",
+        });
+        CheckEqual("W3 阈值：新键坏值回退基准（不回看旧键）", broken.Threshold, 0.05);
+
+        // ToWire 只写新键：恰好三个键、键集合 = Keys、无旧前缀
+        var outWire = GestureOptionsWire.ToWire(AlignTuning.Default);
+        Check("W3 阈值：ToWire 正好三个键", outWire.Count == 3);
+        Check("W3 阈值：ToWire 键集合 = 新三键",
+            outWire.Keys.OrderBy(k => k, StringComparer.Ordinal).SequenceEqual(GestureOptionsWire.Keys.OrderBy(k => k, StringComparer.Ordinal)));
+        Check("W3 阈值：ToWire 不含旧前缀", outWire.Keys.All(k => !k.StartsWith("Wg", StringComparison.Ordinal)));
 
         // 出厂值：0.05 / 0.2 / 0.035
         AlignTuning def = AlignTuning.Default;

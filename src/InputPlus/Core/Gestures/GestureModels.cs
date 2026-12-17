@@ -127,7 +127,7 @@ public sealed class MouseGesture
     public bool LegacyImported { get; set; }
 
     /// <summary>
-    /// 旧配置键兼容：v1.x 写出的键名（<c>FromWGestures</c>）反序列化时落到
+    /// 旧配置键兼容：v1.x 写出的旧键名由本属性反序列化时落到
     /// <see cref="LegacyImported"/>；本属性没有 getter，保存时不会写回旧键。
     /// </summary>
     [JsonPropertyName("FromWGestures")]

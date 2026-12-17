@@ -22,9 +22,9 @@ r"""发行物符号门禁（R-16 / D-07）。
                  AltSnap-main / altdrag-master
 
   ⚠ Wave E 收窄（GATE-RULE-W3W4，见 docs/GATE.md §6）：原来那两条「\bWg[A-Z]\w*」「WGestures?」
-  会连**发布过的配置键名**（WgThreshold / WgImmediateThreshold / WgTieMargin）与 6 条保留的
-  互操作文案（如「从 WGestures 导入」）一起拦下 —— 它们的名字不许改（改名 = 老用户阈值丢失、
-  互操作入口失去含义），所以规则改成逐名列举，放过且只放过这 9 个标识符。
+  会连**发布过的配置键名**与 6 条互操作文案一起拦下。Wave M 已把 3 个阈值 wire 键改名为
+  AlignThreshold / AlignImmediateThreshold / AlignTieMargin（旧名只读兼容，只在 GestureOptionsWire
+  的 Legacy* 常量里），互作文案已从资源移除；判据正则保持逐名列举，不放宽。
   原 `\bWg[A-Z]\w*` 因 `2` 不是大写字母，从来没拦过 Wg2EdgeTrack/Wg2Triggers/Wg2Color，
   收窄时顺手补上（真空白，不是放宽）。
 
@@ -60,11 +60,11 @@ ALLOWLIST = os.path.join(ROOT, "tools", "symbols_allowlist.txt")
 
 # (组名, 正则)：区分大小写；`\b` 只对 ASCII 词字符边界成立，正合此处需要。
 GROUPS: list[tuple[str, str]] = [
-    # GATE-RULE-W3W4：逐名列举的退役类型名（原 `\bWg[A-Z]\w*` 会连 3 个配置键一起拦）
+    # GATE-RULE-W3W4：逐名列举的退役类型名（原 `\bWg[A-Z]\w*` 会连当时的配置键一起拦）
     ("old-engine", r"\bWg(?:2(?:EdgeTrack|Triggers|Color)|Engine|Path|Stroke|Vec2|Corner|Math|Prefs|Step|StrokeStep|CornerStep|StrokeDistance)\b"),
     ("old-engine", r"AltDrag\w*"),
     ("old-engine", r"AltSnap\w*"),
-    # GATE-RULE-W3W4：只拦退役的两个类名与「WGestures 2」；6 条互操作文案保留（如「从 WGestures 导入」）
+    # GATE-RULE-W3W4：只拦退役的两个类名与「WGestures 2」（互作文案已随 Wave M 从资源移除）
     ("old-engine", r"WGestures(?:Importer|Prefs|2)"),
     ("old-engine", r"\bSnapEngine\b"),
     ("old-engine", r"SmoothScroll"),

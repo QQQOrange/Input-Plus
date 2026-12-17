@@ -95,8 +95,8 @@ public static class VK
 
 /// <summary>
 /// 虚拟键码 &lt;-&gt; 设置文件里使用的按键名。
-/// 键名沿用上游 CapsLock+ 的写法（a、f1、backquote、leftSquareBracket……），
-/// 这样从旧版 CapsLock+settings.ini 迁移时不需要额外映射。
+/// 键名沿用旧版键盘配置的写法（a、f1、backquote、leftSquareBracket……），
+/// 这样从旧版 settings.ini 迁移时不需要额外映射。
 /// </summary>
 public static class KeyName
 {

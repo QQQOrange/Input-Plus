@@ -14,6 +14,7 @@ using InputPlus.Core.Settings;
 using InputPlus.Core.Text;
 using InputPlus.Core.Update;
 using InputPlus.Core.Windows;
+using GestureWire = InputPlus.Gestures.GestureOptionsWire;
 
 namespace InputPlus;
 
@@ -872,6 +873,30 @@ public static partial class SelfTest
         Check("每个默认绑定都有对应动作", DefaultSettings.Create().Keys.All(k =>
             k.Action.Length > 0));
 
+        /* ---- Wave M：默认热字串不再出现旧产品名（只留 @@ 邮箱示例） ---- */
+        var defHot = DefaultSettings.Create();
+        CheckEqual("WaveM 默认热字串：只剩 1 条", defHot.HotStrings.Count, 1);
+        Check("WaveM 默认热字串：只剩 @@ 邮箱示例", defHot.HotStrings[0].Key == "@@" && defHot.HotStrings.All(h => h.Key != "clp"));
+        Check("WaveM 默认热字串：序列化不含旧产品名",
+            !System.Text.Json.JsonSerializer.Serialize(defHot, SettingsStore.JsonOptions).Contains("CapsLock+"));
+
+        /* ---- Wave M：旧 settings 的旧阈值键 → 读旧写新（迁到新字段、清扩展字段、再存只写新名） ---- */
+        string legacyThresholdJson = "{\"GestureOptions\":{\""
+            + GestureWire.LegacyThresholdKey + "\":0.06,\""
+            + GestureWire.LegacyImmediateThresholdKey + "\":0.04,\""
+            + GestureWire.LegacyTieMarginKey + "\":0.012}}";
+        var legacyLoaded = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(
+            legacyThresholdJson, SettingsStore.JsonOptions)!;
+        SettingsStore.Normalize(legacyLoaded);
+        CheckEqual("WaveM 阈值迁移：AcceptThreshold", legacyLoaded.GestureOptions.AcceptThreshold, 0.06);
+        CheckEqual("WaveM 阈值迁移：EarlyAcceptThreshold", legacyLoaded.GestureOptions.EarlyAcceptThreshold, 0.04);
+        CheckEqual("WaveM 阈值迁移：AmbiguityMargin", legacyLoaded.GestureOptions.AmbiguityMargin, 0.012);
+        Check("WaveM 阈值迁移：LegacyUnknown 已清空", legacyLoaded.GestureOptions.LegacyUnknown == null);
+        string legacySaved = System.Text.Json.JsonSerializer.Serialize(legacyLoaded, SettingsStore.JsonOptions);
+        Check("WaveM 阈值迁移：保存不含旧键", !legacySaved.Contains(GestureWire.LegacyThresholdKey)
+            && !legacySaved.Contains(GestureWire.LegacyImmediateThresholdKey)
+            && !legacySaved.Contains(GestureWire.LegacyTieMarginKey));
+
         /* 备份/恢复使用 CopyInto 原地替换：漏掉 Hotstring 会让用户换机后
          * 前缀符号和空格触发方式悄悄回到默认值。 */
         var copySrc = DefaultSettings.Create();
@@ -1126,7 +1151,7 @@ public static partial class SelfTest
         /* ---- 选错文件绝不能把用户配置清空 ----
          *
          * 导入的实现是 `Settings = result.Settings`（整份替换）。
-         * 早先 Import 对"不是 CapsLock+ 的 ini"照样返回一份**默认设置**，
+         * 早先 Import 对"不是旧版设置的 ini"照样返回一份**默认设置**，
          * 于是误选 README / 别的程序的 ini，结果就是配置被出厂默认覆盖，
          * 弹窗还写着"导入完成：按键 0 项"。这里钉住三条：
          *   ① 空文件 → 抛异常（而不是返回默认值）；

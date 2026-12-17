@@ -1281,7 +1281,7 @@ public static partial class SelfTest
         // 版本号
         var ver = typeof(AppInfo).Assembly.GetName().Version;
         /* 版本号会随发布递增，这里只校验"能取到且 >= 1"。
-         * 1.0 是改名 Input Plus 后的第一个版本 —— 比 CapsLock+ 的 5.x 小，
+         * 1.0 是改名 Input Plus 后的第一个版本 —— 比旧版的 5.x 小，
          * 但不是倒退：换了牌子就重新从 1.0 数，写死在测试里反而会挡住正常发版。 */
         Check("版本号有效", ver != null && ver.Major >= 1, ver?.ToString() ?? "(null)");
     }

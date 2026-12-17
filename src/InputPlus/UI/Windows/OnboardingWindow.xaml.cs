@@ -59,8 +59,8 @@ public partial class OnboardingWindow : Window
 
         (StepTitle.Text, StepSubtitle.Text) = _step switch
         {
-            /* 这里是**本程序**的欢迎页，不是上游 CapsLock+ 的：
-             * 标题以前写的是"欢迎使用 CapsLock+"，第一次打开的用户会以为装错了软件。 */
+            /* 这里是**本程序**的欢迎页，不是别的软件的：
+             * 标题以前借用过旧产品的名字，第一次打开的用户会以为装错了软件。 */
             0 => (Loc.F("欢迎使用 {0}", Core.AppInfo.ProductName),
                   Loc.T("花一分钟做几个选择，之后就能一直用了。")),
             1 => (Loc.T("启动方式"), Loc.T("让它在你需要的时候一定在。")),

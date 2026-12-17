@@ -369,7 +369,7 @@ public partial class MainWindow : Window
             "test" => (Loc.T("测试"), Loc.T("按键 · 切层 · 诊断")),
             "help" => (Loc.T("快捷键速查"), Loc.T("随时查看")),
             "about" => (Loc.T("关于"), Loc.T("版本与更新")),
-            _ => ("CapsLock+", ""),
+            _ => ("Input Plus", ""),
         };
 
         switch (view)

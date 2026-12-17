@@ -1,18 +1,26 @@
 namespace InputPlus.Gestures;
 
 /// <summary>
-/// Wire codec for the three user-facing alignment thresholds.  Released
-/// configuration files keep their historical key names; only this adapter
-/// knows those spellings, every other source file uses AlignTuning names.
+/// Wire codec for the three user-facing alignment thresholds.  Current
+/// configuration files use the three <c>Align*</c> keys below; the legacy
+/// spellings are accepted on read only and are never written back.  Only
+/// this adapter knows the legacy spellings; every other source file uses
+/// AlignTuning names.
 /// </summary>
 public static class GestureOptionsWire
 {
-    // Historical wire keys retained verbatim for configuration compatibility.
-    public const string ThresholdKey = "WgThreshold"; // g1-allow: released config wire key
-    public const string ImmediateThresholdKey = "WgImmediateThreshold"; // g1-allow: released config wire key
-    public const string TieMarginKey = "WgTieMargin"; // g1-allow: released config wire key
+    // Current wire keys: the only names ToWire emits; FromWire prefers them.
+    public const string ThresholdKey = "AlignThreshold";
+    public const string ImmediateThresholdKey = "AlignImmediateThreshold";
+    public const string TieMarginKey = "AlignTieMargin";
+
+    // Legacy wire keys: read-only compatibility with released configuration files.
+    public const string LegacyThresholdKey = "WgThreshold"; // g1-allow: legacy read-only wire key
+    public const string LegacyImmediateThresholdKey = "WgImmediateThreshold"; // g1-allow: legacy read-only wire key
+    public const string LegacyTieMarginKey = "WgTieMargin"; // g1-allow: legacy read-only wire key
 
     public static readonly string[] Keys = { ThresholdKey, ImmediateThresholdKey, TieMarginKey };
+    public static readonly string[] LegacyKeys = { LegacyThresholdKey, LegacyImmediateThresholdKey, LegacyTieMarginKey };
 
     public static Dictionary<string, string> ToWire(AlignTuning tuning)
     {
@@ -30,9 +38,9 @@ public static class GestureOptionsWire
     {
         ArgumentNullException.ThrowIfNull(values);
         AlignTuning t = baseTuning ?? AlignTuning.Default;
-        double threshold = Parse(values, ThresholdKey, t.Threshold);
-        double immediate = Parse(values, ImmediateThresholdKey, t.ImmediateThreshold);
-        double tieAbsolute = Parse(values, TieMarginKey, t.TieMarginRatio * threshold);
+        double threshold = ParseEither(values, ThresholdKey, LegacyThresholdKey, t.Threshold);
+        double immediate = ParseEither(values, ImmediateThresholdKey, LegacyImmediateThresholdKey, t.ImmediateThreshold);
+        double tieAbsolute = ParseEither(values, TieMarginKey, LegacyTieMarginKey, t.TieMarginRatio * threshold);
         threshold = Math.Clamp(threshold, 0.001, 1.0);
         immediate = Math.Clamp(immediate, 0.001, 1.0);
         double ratio = threshold <= 0.0 ? t.TieMarginRatio : Math.Clamp(tieAbsolute / threshold, 0.0, 1.0);
@@ -44,11 +52,17 @@ public static class GestureOptionsWire
         };
     }
 
-    private static double Parse(IReadOnlyDictionary<string, string> values, string key, double fallback)
+    private static double ParseEither(IReadOnlyDictionary<string, string> values, string key, string legacyKey, double fallback)
     {
-        if (!values.TryGetValue(key, out string? text) || string.IsNullOrWhiteSpace(text)) return fallback;
-        return double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed)
+        if (values.TryGetValue(key, out string? text) && !string.IsNullOrWhiteSpace(text))
+            return ParseText(text, fallback);
+        if (values.TryGetValue(legacyKey, out string? legacyText) && !string.IsNullOrWhiteSpace(legacyText))
+            return ParseText(legacyText, fallback);
+        return fallback;
+    }
+
+    private static double ParseText(string text, double fallback)
+        => double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed)
             ? parsed
             : fallback;
-    }
 }

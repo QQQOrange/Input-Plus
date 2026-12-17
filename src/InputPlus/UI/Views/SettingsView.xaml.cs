@@ -1647,8 +1647,8 @@ public partial class SettingsView : UserControl
         if (_host == null) return;
         var dlg = new OpenFileDialog
         {
-            Title = Loc.T("选择旧版 CapsLock+settings.ini"),
-            Filter = Loc.T("CapsLock+ 设置文件|*.ini|所有文件|*.*"),
+            Title = Loc.T("选择旧版键盘设置文件（settings.ini）"),
+            Filter = Loc.T("旧版设置文件|*.ini|所有文件|*.*"),
         };
         if (dlg.ShowDialog() != true) return;
         try

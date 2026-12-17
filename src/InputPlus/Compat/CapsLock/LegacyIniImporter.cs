@@ -6,7 +6,7 @@ using InputPlus.Core.Settings;
 namespace InputPlus.Compat.CapsLock;
 
 /// <summary>
-/// 旧版 CapsLock+settings.ini 迁移器。
+/// 旧版键盘设置 settings.ini 迁移器。
 /// 旧版从 UTF-16 的 ini 读取配置；这里手工解析，
 /// 把 keyFunc_xxx(参数) 映射成新版的“动作 ID + 参数”。
 /// </summary>
@@ -111,7 +111,7 @@ public static class LegacyIniImporter
 
     /// <summary>读取旧 ini（UTF-16 / UTF-8 自动识别）并生成新版设置。</summary>
     /// <exception cref="InvalidOperationException">
-    /// 文件不是 CapsLock+ 的设置文件 / 一个可识别的段都没有 —— 这时**绝不能**
+    /// 文件不是旧版设置文件 / 一个可识别的段都没有 —— 这时**绝不能**
     /// 返回"默认设置"，因为调用方会拿它整份替换用户当前配置。
     /// </exception>
     public static ImportResult Import(string iniPath)
@@ -123,12 +123,12 @@ public static class LegacyIniImporter
         if (!info.Exists) throw new FileNotFoundException("找不到这个文件", iniPath);
         if (info.Length > MaxBytes)
             throw new InvalidOperationException(
-                Loc.F("文件太大了（{0:0.#} MB），不像是 CapsLock+ 的设置文件", info.Length / 1024.0 / 1024.0));
+                Loc.F("文件太大了（{0:0.#} MB），不像是旧版键盘设置文件", info.Length / 1024.0 / 1024.0));
 
         var warnings = new List<string>();
         var sections = ParseIni(iniPath);
 
-        /* 一个认识的段都没有 → 这不是 CapsLock+ 的 ini。
+        /* 一个认识的段都没有 → 这不是旧版设置的 ini。
          *
          * 必须在这里拦住：调用方拿到 ImportResult 就直接 `Settings = result.Settings`。
          * 若这里返回"默认设置"（以前的行为），用户误选一个 README / 别的程序的 ini，
@@ -140,8 +140,8 @@ public static class LegacyIniImporter
         };
         if (sections.Count == 0 || !knownSections.Any(sections.ContainsKey))
             throw new InvalidOperationException(
-                "这个文件里没有任何 CapsLock+ 的设置段（Global / Keys / QSearch …）。"
-                + "请确认选的是旧版 CapsLock+ 目录下的 settings.ini。");
+                "这个文件里没有任何旧版设置段（Global / Keys / QSearch …）。"
+                + "请确认选的是旧版键盘工具目录下的 settings.ini。");
 
         var settings = DefaultSettings.Create();
         int keys = 0, search = 0, run = 0, web = 0, hs = 0;

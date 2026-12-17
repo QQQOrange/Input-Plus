@@ -770,7 +770,7 @@ public partial class BackupView : UserControl
         };
         if (dlg.ShowDialog() != true) return;
 
-        /* 旧版 CapsLock+ 的 settings.ini 也允许从这里选。
+        /* 旧版键盘设置的 settings.ini 也允许从这里选。
          * 以前它是个单独的按钮（"从旧版导入"），现在合并成「导入」一个入口，
          * 用户不必再判断"我这份文件该点哪个按钮"。 */
         if (dlg.FileName.EndsWith(".ini", StringComparison.OrdinalIgnoreCase))
@@ -861,7 +861,7 @@ public partial class BackupView : UserControl
         }
     }
 
-    /// <summary>旧版 CapsLock+ 的 settings.ini 导入（保留能力，但不再是单独按钮）。</summary>
+    /// <summary>旧版键盘设置的 settings.ini 导入（保留能力，但不再是单独按钮）。</summary>
     private void ImportLegacyIni(string path)
     {
         if (_host == null) return;

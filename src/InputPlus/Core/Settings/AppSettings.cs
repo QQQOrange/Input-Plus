@@ -539,7 +539,7 @@ public sealed class GlobalOptions
     /// <summary>热键方案：capslox（默认）或 capslock_plus（3.0 之前的经典布局）。</summary>
     public string HotkeyScheme { get; set; } = "capslox";
 
-    /// <summary>独立剪贴板功能（Caps+C/X/V 使用 CapsLock+ 专属剪贴板）。</summary>
+    /// <summary>独立剪贴板功能（Caps+C/X/V 使用本软件的独立剪贴板）。</summary>
     public bool AllowClipboard { get; set; } = true;
 
     /// <summary>Caps+LAlt 时鼠标速度 1~20。</summary>
