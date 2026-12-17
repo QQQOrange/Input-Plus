@@ -196,23 +196,33 @@ public sealed partial class GestureService
     internal static (MouseGesture? Hit, double Score) MatchWithScope(
         List<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> points, GestureOptions opts,
         InputPlus.Core.Gestures.GestureAnchor startZone = InputPlus.Core.Gestures.GestureAnchor.None)
+        => MatchWithScope(bucket, points, GestureEngineAdapter.DrawnShape(points), opts, startZone);
+
+    /// <summary>
+    /// 同上，但手绘形状由调用方先建好（分层匹配一次建形状、四个桶共用）。
+    /// 本方法内部只建一次形状；桶内每条候选只做一次模板距离，不再重走整条管线。
+    /// </summary>
+    internal static (MouseGesture? Hit, double Score) MatchWithScope(
+        List<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> points,
+        GestureShape? drawn, GestureOptions opts,
+        InputPlus.Core.Gestures.GestureAnchor startZone = InputPlus.Core.Gestures.GestureAnchor.None)
     {
-        var (hit, score) = GestureEngineAdapter.Match(bucket, points, opts, false, startZone);
+        var (hit, score) = GestureEngineAdapter.MatchDrawn(bucket, drawn, opts, false, startZone);
         if (hit == null) return (null, score);
 
         double threshold = Math.Max(GestureEngineAdapter.ThresholdOf(opts, false), 1e-6);
 
-        /* ① 每一档留一条最优。d 顺手算一次就存下来 —— 下面还要拿它做 |Δ分数|，
-         *    重复算一遍等于把每条候选的 DP 再跑一次（钱包手势 20 条就是 20 次）。 */
+        /* ① 每一档留一条最优。d 顺手算一次就存下来 —— 下面还要拿它做 |Δ分数|。
+         *    ★ 形状只建一次（上面 MatchDrawn 用的同一个 drawn），这里每条候选
+         *    只查一次模板缓存 + 一次形状距离；以前这里对每条候选调 Distance，
+         *    每条都把整条手绘轨迹重新走一遍校正/抽稀/归一化/重采样。 */
         var perRank = new Dictionary<int, (MouseGesture G, double D)>();
         foreach (var g in bucket)
         {
             if (g == null || g.IsWildcard) continue;
             if (!GestureEngineAdapter.CanMatch(g)) continue;
 
-            double d = ReferenceEquals(g, hit)
-                ? GestureEngineAdapter.Distance(hit, points, startZone)
-                : GestureEngineAdapter.Distance(g, points, startZone);
+            double d = GestureEngineAdapter.DistanceToDrawn(g, drawn, startZone);
             if (!(d <= threshold)) continue;      // 超出阈值：不算候选
 
             int rank = ScopeRank(g);
@@ -276,8 +286,16 @@ public sealed partial class GestureService
         if (a.HasStartConstraint || b.HasStartConstraint) return double.PositiveInfinity;
         if (!a.HasPath || !b.HasPath) return double.PositiveInfinity;
         if (ReferenceEquals(a, b)) return 0;
-        /* 方向沿用引擎：模板是 receiver、另一条的路径当 drawn（GestureEngineAdapter.Distance）。*/
-        double d = GestureEngineAdapter.Distance(b, a.Points());
+        /* 方向沿用引擎：模板是 receiver、另一条的路径当 drawn。
+         * 以前这里调 GestureEngineAdapter.Distance(b, a.Points()) —— 每条候选的模板点
+         * 都要现建一遍形状。其实 a 的模板形状与"把 a.Points() 当手绘"走的是同一条
+         * 管线（template == DrawnShape(Points())），直接查缓存即可。
+         * 唯一的差异是 Distance 对不足 3 点的"手绘"返回 +∞，这里保留那一条。 */
+        if (a.Points().Count < 3) return double.PositiveInfinity;
+        var sa = GestureEngineAdapter.TemplateFor(a);
+        var sb = GestureEngineAdapter.TemplateFor(b);
+        if (sa == null || sb == null) return double.PositiveInfinity;
+        double d = sb.DistanceTo(sa);
         return double.IsNaN(d) ? double.PositiveInfinity : d;
     }
 

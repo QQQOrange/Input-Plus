@@ -169,6 +169,25 @@ internal static class GestureEngineAdapter
     }
 
     /// <summary>
+    /// 一条手势对一个**已经建好**的手绘形状的距离。
+    ///
+    /// 手绘形状的构造（校正 → 抽稀 → 归一化 → 重采样）是整条管线里最贵的一步；
+    /// 同一笔对多条候选打分时只需要建一次，之后每条候选只做一次模板缓存查找 + DTW。
+    /// 以前 <c>MatchWithScope</c> 对着候选循环调 <see cref="Distance"/>，每条候选
+    /// 都把整条手绘轨迹重新走一遍 —— 候选 50 条、轨迹 800 点就是 50 次整管线，
+    /// 松手结算被拖长到几百毫秒。这里把"建形状"和"比形状"拆开。
+    /// </summary>
+    internal static double DistanceToDrawn(
+        MouseGesture g, GestureShape? drawn, GestureAnchor startZone = GestureAnchor.None)
+    {
+        if (drawn == null) return double.PositiveInfinity;
+        GestureShape? tpl = TemplateFor(g);
+        if (tpl == null) return double.PositiveInfinity;
+        if (!StartMet(g, startZone)) return double.PositiveInfinity;
+        return tpl.DistanceTo(drawn);
+    }
+
+    /// <summary>
     /// 识别阈值：立即执行更严一档（<see cref="GestureOptions.EarlyAcceptThreshold"/>）。
     /// 配置坏值退回引擎默认（<see cref="AlignTuning.Threshold"/>）。
     /// </summary>
@@ -189,6 +208,18 @@ internal static class GestureEngineAdapter
         GestureOptions opts,
         bool immediate = false,
         GestureAnchor startZone = GestureAnchor.None)
+        => MatchDrawn(bucket, DrawnShape(points), opts, immediate, startZone);
+
+    /// <summary>
+    /// 与 <see cref="Match"/> 同一套判据，入参是**已经建好**的手绘形状
+    /// （分层匹配一次建形状、多个桶共用，不必每桶重走整条管线）。
+    /// </summary>
+    internal static (MouseGesture? Hit, double Score) MatchDrawn(
+        IReadOnlyList<MouseGesture> bucket,
+        GestureShape? drawn,
+        GestureOptions opts,
+        bool immediate = false,
+        GestureAnchor startZone = GestureAnchor.None)
     {
         if (bucket == null || bucket.Count == 0) return (null, 1);
 
@@ -196,7 +227,6 @@ internal static class GestureEngineAdapter
         double tie = opts.AmbiguityMargin > 0 ? opts.AmbiguityMargin : 0.01;
         if (immediate) tie = Math.Max(tie, 0.02);
 
-        GestureShape? drawn = DrawnShape(points);
         if (drawn == null) return (null, 1);
 
         MouseGesture? best = null;
@@ -238,12 +268,13 @@ internal static class GestureEngineAdapter
 
     /// <summary>未命中时说清「差多少」——只给日志用，不参与判定。</summary>
     public static string Explain(
-        IReadOnlyList<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> points, GestureOptions opts)
+        IReadOnlyList<MouseGesture> bucket, IReadOnlyList<GestureMath.Pt> points, GestureOptions opts,
+        GestureShape? prebuilt = null)
     {
         if (bucket == null || bucket.Count == 0) return "没有候选手势";
         double threshold = ThresholdOf(opts, false);
 
-        GestureShape? drawn = DrawnShape(points);
+        GestureShape? drawn = prebuilt ?? DrawnShape(points);
         if (drawn == null) return "手绘点不足 3 个（画得太短）";
 
         MouseGesture? nearest = null;

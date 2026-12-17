@@ -2024,6 +2024,104 @@ public static partial class SelfTest
     }
 
     /// <summary>
+    /// 2026-12-17：用户报「提示手势太频繁 / 轨迹不流畅 / 划完到触发间隔久」的回归钉子。
+    /// <list type="number">
+    /// <item>频率护栏阈值 60 次/10s（不再是 20），点击 59 不算、60 才算；</item>
+    /// <item>覆盖层成批喂点：批内不重建几何、批尾只重建一次，批外单点仍是同步语义；</item>
+    /// <item>host 成批喂点逐点分派与接缝规则与单点 AddPoint 完全一致。</item>
+    /// </list>
+    /// </summary>
+    private static void TestGestureSmoothnessGuard()
+    {
+        Section("手势：频率护栏与覆盖层合并重绘");
+
+        Check("频率护栏：窗口内 59 次还没到上限", !GestureService.BurstLimitReached(59));
+        Check("频率护栏：第 60 次才触发上限", GestureService.BurstLimitReached(60));
+        Check("频率护栏：超过 60 也只算触发", GestureService.BurstLimitReached(61));
+
+        InputPlus.UI.Windows.GestureOverlayWindow? overlay = null;
+        try
+        {
+            overlay = new InputPlus.UI.Windows.GestureOverlayWindow();
+            overlay.Begin(new GestureOptions());
+            var trail = overlay.FindName("Trail") as System.Windows.Shapes.Path;
+            int before = overlay.RepaintCountForTest;
+
+            overlay.BeginBatch();
+            overlay.AddPoint(0, 0);
+            overlay.AddPoint(30, 0);
+            overlay.AddPoint(60, 0);
+            overlay.AddPoint(90, 0);
+            CheckEqual("成批喂点：批内不重建几何", overlay.RepaintCountForTest, before);
+            Check("成批喂点：批内同步看几何还是空的（等批尾一次画）", trail?.Data == null);
+
+            overlay.EndBatch();
+            CheckEqual("成批喂点：批尾整批只重建一次几何", overlay.RepaintCountForTest, before + 1);
+            Check("成批喂点：批尾几何同步就位（不依赖下一帧）", trail?.Data != null);
+
+            overlay.EndBatch();
+            CheckEqual("成批喂点：多余的收批不重复重建", overlay.RepaintCountForTest, before + 1);
+
+            overlay.AddPoint(120, 0);
+            CheckEqual("单点 AddPoint：批外仍同步重建一次", overlay.RepaintCountForTest, before + 2);
+        }
+        catch (Exception ex)
+        {
+            Check("覆盖层合并重绘能走通", false, ex.GetType().Name + ": " + ex.Message);
+        }
+        finally
+        {
+            try { overlay?.Close(); } catch { }
+        }
+
+        var left = new System.Windows.Rect(0, 0, 1920, 1080);
+        var right = new System.Windows.Rect(1920, 0, 1920, 1080);
+        var leftSurface = new FakeOverlaySurface();
+        var rightSurface = new FakeOverlaySurface();
+        var monitorList = new List<(System.Windows.Rect Bounds, double Scale)>
+        {
+            (left, 1.5), (right, 1.0),
+        };
+        var host = InputPlus.UI.Windows.GestureOverlayHost.ForTest(
+            monitorList,
+            (bounds, _) => bounds.Left < 1 ? leftSurface : rightSurface);
+        try
+        {
+            host.Begin(new GestureOptions());
+            leftSurface.Points.Clear();
+            rightSurface.Points.Clear();
+
+            host.AddPoints(new[]
+            {
+                new GestureMath.Pt(100, 500),
+                new GestureMath.Pt(200, 500),
+                new GestureMath.Pt(1925, 500),
+            });
+
+            CheckEqual("成批喂点：左屏共收 3 个点（2 个自己的 + 跨屏顶缝 1 个）",
+                leftSurface.Points.Count, 3);
+            CheckEqual("成批喂点：左屏线头顶到接缝",
+                $"{(int)leftSurface.Points[^1].X},{(int)leftSurface.Points[^1].Y}", "1925,500");
+            CheckEqual("成批喂点：右屏收 2 个点（上一台屏最后点 + 当前点）",
+                rightSurface.Points.Count, 2);
+            CheckEqual("成批喂点：右屏起点是左屏最后一个点",
+                $"{(int)rightSurface.Points[0].X},{(int)rightSurface.Points[0].Y}", "200,500");
+            CheckEqual("成批喂点：右屏终点是当前点",
+                $"{(int)rightSurface.Points[^1].X},{(int)rightSurface.Points[^1].Y}", "1925,500");
+
+            leftSurface.Points.Clear();
+            rightSurface.Points.Clear();
+            host.AddPoints(Array.Empty<GestureMath.Pt>());
+            Check("成批喂点：空批什么都不喂",
+                leftSurface.Points.Count == 0 && rightSurface.Points.Count == 0);
+        }
+        finally
+        {
+            try { host.Close(); } catch { }
+        }
+    }
+
+    /// <summary>
     /// 自检用的假表面：只记"收到了哪些点 / 被要求显示什么"，一个 WPF 对象都不建。
     /// 有了它，<c>GestureOverlayHost</c> 的分派逻辑能在**不需要真实显示器**的前提下被钉住。
     /// </summary>

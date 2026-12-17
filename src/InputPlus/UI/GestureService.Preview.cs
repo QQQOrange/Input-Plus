@@ -235,10 +235,11 @@ public sealed partial class GestureService
         double score = 1;
 
         /* 立即执行要更保守：旧版手势工具 引擎的阈值再收紧一档、对"两条都像"零容忍
-         * —— 画到一半猜错就是误触发。 */
-        var (immediateHit, immediateScore) = GestureEngineAdapter.Match(scoped, points, opts, immediate: true);
+         * —— 画到一半猜错就是误触发。手绘形状只建一次，三段匹配共用。 */
+        var drawn = GestureEngineAdapter.DrawnShape(points);
+        var (immediateHit, immediateScore) = GestureEngineAdapter.MatchDrawn(scoped, drawn, opts, immediate: true);
         if (immediateHit == null)
-            (immediateHit, immediateScore) = GestureEngineAdapter.Match(global, points, opts, immediate: true);
+            (immediateHit, immediateScore) = GestureEngineAdapter.MatchDrawn(global, drawn, opts, immediate: true);
         if (immediateHit != null) { hit = immediateHit; score = immediateScore; }
 
         /* 通配手势只认形状真正匹配的，不能像 PickStroke 那样兜底取第一条：
@@ -250,7 +251,7 @@ public sealed partial class GestureService
             {
                 var wild = bucket.Where(g => g.IsWildcard && GestureEngineAdapter.CanMatch(g)).ToList();
                 if (wild.Count == 0) continue;
-                var (candidate, matchScore) = GestureEngineAdapter.Match(wild, points, opts, immediate: true);
+                var (candidate, matchScore) = GestureEngineAdapter.MatchDrawn(wild, drawn, opts, immediate: true);
                 if (candidate != null) { hit = candidate; score = matchScore; break; }
             }
         }

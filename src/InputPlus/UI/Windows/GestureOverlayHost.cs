@@ -372,6 +372,41 @@ public sealed class GestureOverlayHost
         _prevIndex = index;
     }
 
+    /// <summary>
+    /// 成批收点（一拍里的全部新点）：逐点分派与接缝规则和 <see cref="AddPoint"/> 完全一致，
+    /// 区别只在真实窗口上套了一层批次 —— 批内先收完所有点，批尾只重建一次几何。
+    /// 没有这层合并，一拍 3~8 个中间点会重建 3~8 次 <c>StreamGeometry</c>。
+    /// </summary>
+    public void AddPoints(IReadOnlyList<GestureMath.Pt> points)
+    {
+        if (points == null || points.Count == 0) return;
+
+        for (int i = 0; i < _slots.Count; i++)
+        {
+            if (_slots[i].Surface is GestureOverlayWindow w)
+            {
+                try { w.BeginBatch(); }
+                catch (Exception ex) { CoreLog.Swallow(ex, "覆盖层开批"); }
+            }
+        }
+        try
+        {
+            for (int i = 0; i < points.Count; i++)
+                AddPoint(points[i].X, points[i].Y);
+        }
+        finally
+        {
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                if (_slots[i].Surface is GestureOverlayWindow w)
+                {
+                    try { w.EndBatch(); }
+                    catch (Exception ex) { CoreLog.Swallow(ex, "覆盖层收批"); }
+                }
+            }
+        }
+    }
+
     private void SafeAddPoint(int index, double px, double py)
     {
         try { _slots[index].Surface.AddPoint(px, py); }

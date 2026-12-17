@@ -190,10 +190,14 @@ public sealed partial class GestureService
         var scopedPlain = strokes.Where(g => IsScoped(g) && !g.HasStartConstraint).ToList();
         var globalPlain = strokes.Where(g => !IsScoped(g) && !g.HasStartConstraint).ToList();
 
+        /* 手绘形状整笔只建一次：四个桶、桶内每条候选共用它。
+         * 以前每个非空桶的 Match 都要重新走一遍 校正→抽稀→归一化→重采样。 */
+        var drawn = GestureEngineAdapter.DrawnShape(points);
+
         foreach (var bucket in new[] { scopedStarted, globalStarted, scopedPlain, globalPlain })
         {
             if (bucket.Count == 0) continue;
-            var (hit, score) = MatchWithScope(bucket, points, opts, zone);
+            var (hit, score) = MatchWithScope(bucket, points, drawn, opts, zone);
             if (hit != null) return (hit, score);
         }
 

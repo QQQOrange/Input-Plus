@@ -598,9 +598,36 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     /// 用 <see cref="GestureTrailBuilder.Seal"/> 而不是 <c>Add</c>：它就是"线头跟着光标"那一步 ——
     /// 采样不够远时顶掉最后一个点，而不是让线停在上一格上。
     /// </summary>
+    /// <summary>批次深度：>0 时只收点不重建几何（见 <see cref="EndBatch"/>）。</summary>
+    private int _batchDepth;
+    private bool _batchDirty;
+
+    /// <summary>
+    /// 开始一批喂点：批内 <see cref="AddPoint"/> 只做采样（<see cref="GestureTrailBuilder.Seal"/>），
+    /// 不重建几何；<see cref="EndBatch"/> 时整体重绘一次。
+    /// 一拍的多个点一次画完，既不掉中间点也不重复重建 <c>StreamGeometry</c>。
+    /// </summary>
+    public void BeginBatch() => _batchDepth++;
+
+    /// <summary>结束一批：本批确有点进来才补一次重绘（force，绕开节流）。</summary>
+    public void EndBatch()
+    {
+        if (_batchDepth <= 0) return;
+        if (--_batchDepth > 0) return;
+        if (!_batchDirty) return;
+        _batchDirty = false;
+        Repaint(force: true);
+    }
+
     public void AddPoint(double px, double py)
     {
         _trail.Seal(new Vec2(px, py));
+
+        if (_batchDepth > 0)
+        {
+            _batchDirty = true;
+            return;
+        }
 
         /* 这一笔的第一帧绕过重绘节流：否则起手那一下常常落在节流窗口里，
          * 屏幕上要等到下一帧才有东西 —— 快划时就是"整笔都没显示"。 */
@@ -613,12 +640,16 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
         Repaint(force: true);
     }
 
+    /// <summary>仅供自检：真正重建几何并赋给三支笔的次数（看合并重绘有没有生效）。</summary>
+    internal int RepaintCountForTest { get; private set; }
+
     /// <summary>重建三支笔的几何（三层共用同一个 Geometry 实例，WPF 只需布局一次）。</summary>
     private void Repaint(bool force = false)
     {
         long now = Environment.TickCount64;
         if (!force && now - _lastPaintAt < PaintIntervalMs) return;
         _lastPaintAt = now;
+        RepaintCountForTest++;
 
         Geometry? geometry = BuildTrailGeometry();
         Trail.Data = geometry;
@@ -663,7 +694,8 @@ public sealed partial class GestureOverlayWindow : Window, IOverlaySurface
     /// </summary>
     public void ClearTrail()
     {
-        GestureTrace.Write($"ClearTrail caller={new System.Diagnostics.StackTrace(1, false).GetFrame(0)?.GetMethod()?.Name}");
+        /* 以前这里每清一次都 `new StackTrace(1, false)` 找调用方写追踪 ——
+         * 手势收尾那一拍每次都要停在哪里，纯为一行诊断日志分配栈帧不划算。 */
         _trail.Reset();
         _firstPaintPending = false;
         _lastPaintAt = 0;

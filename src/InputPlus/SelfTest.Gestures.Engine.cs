@@ -46,6 +46,54 @@ public static partial class SelfTest
     private static List<GestureMath.Pt> Pts(params (double X, double Y)[] screen)
         => screen.Select(p => new GestureMath.Pt(p.X, p.Y)).ToList();
 
+    /// <summary>
+    /// 2026-12-17：形状复用的等价性 —— 盘查"不流畅 / 划完到触发久"时把
+    /// 每候选重建一次形状改成整笔建一次（<c>MatchDrawn</c> / <c>DistanceToDrawn</c>）。
+    /// 性能改了，判据不许漂移：同一输入下新旧两条路必须命中同一条、分数逐位相同。
+    /// </summary>
+    private static void TestGesturePathReuse()
+    {
+        Section("手势识别：预建形状复用与旧路径等价");
+        var opts = GestureOptions.Default;
+        var a = RecentredGesture((0, 0), (300, 0), (300, 100));
+        var b = RecentredGesture((0, 0), (300, 0), (300, 100));
+        a.Name = "全局甲";
+        b.Name = "程序乙";
+        b.AppPath = @"C:\Tools\code.exe";
+        var points = Pts((4, 3), (305, -2), (310, 104), (150, 1));
+
+        var drawn = GestureEngineAdapter.DrawnShape(points);
+        Check("预建形状非空（测试前提）", drawn != null);
+
+        var (hitOld, scoreOld) = GestureEngineAdapter.Match(new[] { a }, points, opts);
+        var (hitNew, scoreNew) = GestureEngineAdapter.MatchDrawn(new[] { a }, drawn, opts);
+        Check("预建形状匹配：命中同一条", ReferenceEquals(hitOld, hitNew), hitNew?.Name ?? "null");
+        Check("预建形状匹配：分数逐位相同", scoreOld == scoreNew, $"{scoreOld:R} vs {scoreNew:R}");
+
+        var (immOld, immScoreOld) = GestureEngineAdapter.Match(new[] { a }, points, opts, immediate: true);
+        var (immNew, immScoreNew) = GestureEngineAdapter.MatchDrawn(new[] { a }, drawn, opts, immediate: true);
+        Check("预建形状匹配（立即执行阈值）：命中同一条", ReferenceEquals(immOld, immNew));
+        Check("预建形状匹配（立即执行阈值）：分数逐位相同", immScoreOld == immScoreNew);
+
+        double dOld = GestureEngineAdapter.Distance(a, points);
+        double dNew = GestureEngineAdapter.DistanceToDrawn(a, drawn);
+        Check("DistanceToDrawn 与 Distance 同值",
+            Math.Abs(dOld - dNew) < 1e-12, $"{dOld:R} vs {dNew:R}");
+        Check("空形状不命中",
+            GestureEngineAdapter.MatchDrawn(new[] { a }, null, opts).Hit == null);
+
+        var bucket = new List<MouseGesture> { a, b };
+        var (scopeOldHit, scopeOldScore) = GestureService.MatchWithScope(bucket, points, opts);
+        var (scopeNewHit, scopeNewScore) = GestureService.MatchWithScope(bucket, points, drawn, opts);
+        Check("层级择优：预建形状重载选中同一条",
+            ReferenceEquals(scopeOldHit, scopeNewHit), scopeNewHit?.Name ?? "null");
+        Check("层级择优：预建形状重载分数逐位相同", scopeOldScore == scopeNewScore);
+
+        string explainOld = GestureEngineAdapter.Explain(bucket, points, opts);
+        string explainNew = GestureEngineAdapter.Explain(bucket, points, opts, drawn);
+        CheckEqual("未命中说明：预建形状重载逐字相同", explainNew, explainOld);
+    }
+
     private static void TestGestureEngine()
     {
         var opts = GestureOptions.Default;

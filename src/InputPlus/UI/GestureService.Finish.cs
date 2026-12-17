@@ -62,6 +62,8 @@ public sealed partial class GestureService
             _middleTap = default;
             points = new List<GestureMath.Pt>(_points);
             _points.Clear();
+            _overlayFeed.Clear();
+            _overlayPointCount = 0;
             vk = _vk;
             app = _appPath;
             corner = _cornerCandidate;
@@ -76,8 +78,8 @@ public sealed partial class GestureService
         double extent = GestureMath.Extent(points);
         var (px, py) = CursorPos();
 
-        /* 只有真正画了一笔（不是点击）才计入"手势太频繁"的窗口 —— 口径见 OnButton 那段。 */
-        if (extent >= opts.MinMove) lock (_gate) _gestureBurst.Enqueue(Environment.TickCount64);
+        /* ★ 频率护栏的计数不在这里：只统计**真正执行了动作**的手势，入队在 Execute
+         *（见 GestureService.cs 字段区那段口径说明）。未识别、取消、纯点击都不计。 */
 
         /* ★ 这里是「笔画平滑」拆除后的现场，不是漏写 —— 别再照着补回来。
          *
@@ -185,8 +187,10 @@ public sealed partial class GestureService
         if (hit != null)
         {
             /* 有"同形状、带组合键"的另一条（右键 ↓← 与 右键 ↓←+左键 这种）：
-             * 松手先别执行，挂 ChordGraceMs 等下一下子键 —— 否则组合那条永远轮不到。 */
-            if (AwaitChordPlanned(HasChordTwin(Settings(), vk, app, points, opts), hit, extent, opts.MinMove))
+             * 松手先别执行，挂 ChordGraceMs 等下一下子键 —— 否则组合那条永远轮不到。
+             * 先短路：只有"笔画命中且越过最小距离"才可能等组合，别为其余情况建形状。 */
+            if (hit is { Kind: "stroke" } && extent >= opts.MinMove
+                && AwaitChordPlanned(HasChordTwin(Settings(), vk, app, points, opts), hit, extent, opts.MinMove))
             {
                 ArmChordWindow(hit, points, vk, app, px, py, score);
                 return;
@@ -295,6 +299,8 @@ public sealed partial class GestureService
         g.UseCount++;
         g.LastUsed = DateTime.Now;
         RaiseGestureRecognized(g);
+        /* 频率护栏：只记**真正执行**的手势（见 GestureService.cs 字段区口径说明）。 */
+        lock (_gate) _gestureBurst.Enqueue(Environment.TickCount64);
         string action = g.Action;
         string arg = g.Arg;
         /* 老配置里可能残留上一个动作的参数（例如从 sendKeys 换成“直接搜索”）。
@@ -331,14 +337,19 @@ public sealed partial class GestureService
                 catch (Exception ex) { CoreLog.Swallow(ex, "写手势执行轨迹"); }
 
                 /* ★ 沿用 旧版手势引擎的顺序（`SendKeysCommand.Execute` → `a.H.B(query.WinId)`）：
-                 * 它在**发键之前**再把目标窗口切一次前台，而不是只在检查阶段切。
+                 * 它在**发键之前**确认目标窗口在前台，而不是只在检查阶段切。
                  * 为什么这一下不能省：画手势那几百毫秒里焦点可能已经变了
                  * （浮层收起的动画、上一笔动作的提示条、系统弹出），
                  * 而快捷键型动作是发给"此刻的前台"的 —— 切晚了就等于发给别人。
-                 * 上面那次 Activate 只决定"要不要投递到输入队列"，这一次才是"发给谁"。 */
+                 * 但目标**已经在前台**时直接跳过（见下面那次检查）：
+                 * 正常在某个窗口上画手势时目标就是前台，不必再切一次。 */
                 if (target != IntPtr.Zero)
                 {
-                    try { WindowService.Activate(target); }
+                    try
+                    {
+                        if (NativeMethods.GetForegroundWindow() != target)
+                            WindowService.Activate(target);
+                    }
                     catch (Exception ex) { CoreLog.Swallow(ex, "发键前再切一次目标窗口"); }
                 }
 
@@ -358,27 +369,34 @@ public sealed partial class GestureService
             }
 
             /* 先切窗口再发键：快捷键型动作（Ctrl+W / Ctrl+C …）落在焦点窗口上，
-             * 而画手势时那颗按键被我们吞了，焦点还停在上一个窗口。切过去
-             * 等一帧，让目标窗口真的拿到焦点，再发键。 */
+             * 而画手势时那颗按键被我们吞了，焦点还停在上一个窗口。
+             *
+             * ★ 2026-12-17（用户反馈"划完手势到触发中间间隔太久、卡卡的"）：
+             *   · 以前不管目标在不在前台都无条件 Activate + BeginInvoke(Run, Input)。
+             *     当场实测（%TEMP%\inputplus-gesture.log）：目标不是前台时
+             *     Finish → 执行 要 60~140ms，目标就是前台（无需切换）时只要 1~8ms。
+             *   · 现在：目标**已经在前台**就不切、也不再绕一圈输入优先级队列，
+             *     直接 Run()（仍会复核一次前台，见 Run 里那段）；
+             *     真的需要切换时才 Activate，成功后再排输入优先级让焦点落地。 */
+            bool switched = false;
             if (target != IntPtr.Zero)
             {
                 try
                 {
-                    if (WindowService.Activate(target))
-                    {
-                        /* 切完窗口不要睡 70ms：把动作排到输入优先级队列的下一拍，
-                         * 既让焦点切换落地，又满足"松手立刻生效"。 */
-                        var dispatcher = System.Windows.Application.Current?.Dispatcher;
-                        if (dispatcher != null)
-                            dispatcher.BeginInvoke(new Action(Run), DispatcherPriority.Input);
-                        else
-                            Run();
-                        return;
-                    }
+                    if (NativeMethods.GetForegroundWindow() != target)
+                        switched = WindowService.Activate(target);
                 }
                 catch (Exception ex) { CoreLog.Swallow(ex, "切到手势目标窗口"); }
             }
-
+            if (switched)
+            {
+                var dispatcher = System.Windows.Application.Current?.Dispatcher;
+                if (dispatcher != null)
+                    dispatcher.BeginInvoke(new Action(Run), DispatcherPriority.Input);
+                else
+                    Run();
+                return;
+            }
             Run();
         });
     }

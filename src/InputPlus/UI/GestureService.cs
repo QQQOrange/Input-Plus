@@ -103,6 +103,11 @@ public sealed partial class GestureService : IDisposable
     private const int RaiseIntervalMs = 200;
 
     private readonly List<GestureMath.Pt> _points = new();
+    /* 已经喂给覆盖层（轨迹）的 _points 下标：OnPoll 每拍把上次之后新进的点
+     * **全部**按顺序补喂，而不是只喂当前光标位置一个点（只喂一个点会让轨迹
+     * 在高回报率/卡拍时一跳一跳）。只有界面线程读写。 */
+    private int _overlayPointCount;
+    private readonly List<GestureMath.Pt> _overlayFeed = new();
     private GestureMath.Pt _start;
     private GestureMath.Pt _last;
     private int _vk;
@@ -218,14 +223,23 @@ public sealed partial class GestureService : IDisposable
     private long _lastTapAt;
     private GestureMath.Pt _lastTapPt;
 
-    /* 防止“按住鼠标乱划”：滑动窗口里最多允许 20 次新手势，
-     * 超过后短暂停用手势并提示，避免误触/脚本刷动作。 */
+    /* 防止"按住鼠标乱划 / 脚本刷动作"：滑动窗口里最多允许成笔**执行**这么多次，
+     * 超过后短暂停用手势并提示一次。
+     *
+     * ★ 口径修正（用户反馈"提示手势太频繁"）：
+     *   · 只统计**真正执行了动作**的手势（入队在 Execute），未识别、被取消、
+     *     只画出形状没命中的笔画一律不计 —— 以前在 Finish 里按"extent ≥ MinMove"
+     *     无条件入队，用户来回试几种手势划 20 下（含没认出来的）就撞上限；
+     *   · 上限从 20 次/10 秒放宽到 60 次/10 秒（≈ 每秒 6 次，正常人很难持续做到，
+     *     仍然挡得住脚本连发）；冷却从 3 秒缩到 1.5 秒；
+     *   · 冷却期内再次按下**不再重复弹提示**（以前每按一次都 ShowToast + 重置
+     *     覆盖层收起排期），安静放行这一下，等冷却过去即可。 */
     private readonly Queue<long> _gestureBurst = new();
     private long _gestureBurstBlockedUntil;
-    private const int GestureBurstLimit = 20;
+    private const int GestureBurstLimit = 60;
     private const int GestureSegmentLimit = 20;
     private const long GestureBurstWindowMs = 10_000;
-    private const long GestureBurstCooldownMs = 3_000;
+    private const long GestureBurstCooldownMs = 1_500;
 
     /* 立即执行后，物理鼠标键还按着：它的抬起必须由我们吞掉，
      * 否则系统会收到一个"没有按下"的抬起。
@@ -717,8 +731,9 @@ public sealed partial class GestureService : IDisposable
     }
 
     /// <summary>
-    /// 10 秒窗口内的"真起笔"次数（窗口外的旧记录顺手扔掉）。
-    /// 口径见 <see cref="OnButton"/>：只有 extent ≥ MinMove 的笔画才会被 <see cref="Finish"/> 记进来。
+    /// 10 秒窗口内的"已执行手势"次数（窗口外的旧记录顺手扔掉）。
+    /// 只有真正执行了动作的笔画才会被 <see cref="Execute"/> 记进来；
+    /// 未识别/取消/纯点击一律不计（见字段区那段口径说明）。
     /// </summary>
     private int BurstCount(long now)
     {
@@ -729,6 +744,9 @@ public sealed partial class GestureService : IDisposable
             return _gestureBurst.Count;
         }
     }
+
+    /// <summary>窗口内次数是否已经达到频率上限（纯函数，自检直接喂值）。</summary>
+    internal static bool BurstLimitReached(int countInWindow) => countInWindow >= GestureBurstLimit;
 
     /// <summary>
     /// 指针此刻是不是压在**本程序的浮层**上（菜单弹窗 / Qbar / Toast / OSD / 手势覆盖层）。
@@ -1228,23 +1246,24 @@ public sealed partial class GestureService : IDisposable
                 return false;
             }
 
-            /* 防止乱画：同一时间窗里连续**真起笔**太多次，就暂停识别一会儿。
+            /* 防止乱画/脚本刷动作：同一时间窗里连续**执行**了太多手势，就暂停识别一会儿。
              *
              * ⚠ 这里只「暂停识别手势」，**绝不吞这一下**（v1.4.3 修）。以前两个分支都是
              * `_swallowUpVk = vk; return true` —— 按下和抬起一起吞掉、还不补发，
              * 用户看到的就是"鼠标右键（左键也一样）整个没反应、菜单也不弹"，
              * 而且越点越没反应：每次点击都进这个分支，3 秒冷却里全被吃掉。
              *
-             * 统计口径也一起改了：只有**真画了一笔**（extent ≥ MinMove，见 Finish）
-             * 才计数。普通点击不再往窗口里堆 —— 否则连点二十下右键就把自己送进冷却。
-             */
+             * 统计口径（v1.9.50 修正）：只统计**真正执行了动作**的手势（入队在 Execute），
+             * 未识别、取消、纯点击都不计入 —— 以前在 Finish 里按"extent ≥ MinMove"
+             * 无条件入队，正常用户试几个手势就收到"手势太频繁，已达到限制"。
+             * 冷却期内只安静放行，不再每按一下都弹一次提示（那会不停地重置覆盖层）。 */
             long burstNow = Environment.TickCount64;
             if (burstNow < _gestureBurstBlockedUntil)
             {
-                ShowToast("手势太频繁，已达到限制", px, py);
+                AttachDiag("  -> 手势频率冷却中：这一下放行");
                 return false;   // 放行：这一下交给系统，右键菜单照常弹
             }
-            if (BurstCount(burstNow) >= GestureBurstLimit)
+            if (BurstLimitReached(BurstCount(burstNow)))
             {
                 lock (_gate) _gestureBurst.Clear();
                 _gestureBurstBlockedUntil = burstNow + GestureBurstCooldownMs;
@@ -1271,6 +1290,7 @@ public sealed partial class GestureService : IDisposable
                 _start = new GestureMath.Pt(px, py);
                 _last = _start;
                 _points.Add(_start);
+                _overlayPointCount = 1;   // 起手点由下面 Ui 里的 host.AddPoint 直接喂过
                 /* 采样环从"此刻"开始算：按下之前攒的点不属于这一笔（见 _moveRing）。 */
                 _moveRead = Volatile.Read(ref _moveWrite);
                 _startGateCrossed = false;

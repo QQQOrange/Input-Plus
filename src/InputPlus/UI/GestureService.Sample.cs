@@ -140,6 +140,8 @@ public sealed partial class GestureService
             _segStart = 0;
             _multiExpected = false;
             _points.Clear();
+            _overlayFeed.Clear();
+            _overlayPointCount = 0;
             _chordSwallow = 0;
             /* 中键那半截"点击"状态跟着一起清：抬起丢了（安全桌面/锁屏）之后
              * 残留的 pending 会让下一次中键抬起读到上一笔的命中结论。 */
@@ -287,6 +289,7 @@ public sealed partial class GestureService
         int startGate = Settings().GestureOptions.EffectiveMinMove;
         int dragTimeout = Settings().GestureOptions.StartDragTimeoutMs;
         int timeoutMs = Math.Clamp(Settings().GestureOptions.StartTimeoutMs, 100, 3000);
+        bool showPath = Settings().GestureOptions.ShowPath;
         List<GestureMath.Pt>? snapshot = null;
         double extent = 0;
         int replayNowVk = 0;   // 判拖拽要**当场**补发的键（v1.7.117，出锁后再发）
@@ -314,6 +317,16 @@ public sealed partial class GestureService
                 _lastMoveAt = now;
                 _ = _tracker?.Move(px, py);
             }
+
+            /* 本拍新进的轨迹点（环形缓冲 + 当前光标位置）抄给覆盖层：
+             * 出锁后按顺序全部喂进去（见 _overlayPointCount 注释）。 */
+            _overlayFeed.Clear();
+            if (showPath)
+            {
+                for (int i = _overlayPointCount; i < _points.Count; i++)
+                    _overlayFeed.Add(_points[i]);
+            }
+            _overlayPointCount = _points.Count;
 
             /* 多步手势：停 300ms 就算"这一步做完了"，把这一小段切出来存成一步。
              * 单笔手势不进来 —— 它的整条轨迹还要原样比形状。 */
@@ -443,8 +456,15 @@ public sealed partial class GestureService
             _overlayHost?.ShowPassive();
         }
 
-        if (Settings().GestureOptions.ShowPath)
-            _overlayHost?.AddPoint(px, py);
+        /* 把这一拍新进的轨迹点**全部**按顺序喂给覆盖层。
+         * 以前这里只喂当前光标位置 (px,py) 一个点：钩子环形缓冲补回来的中间点
+         * 全部不上屏，快划/掉拍时轨迹就会一段一段跳（用户说的"不流畅"）。
+         * 覆盖层侧用 AddPoints 成批合并重绘：一拍的多个点全部 Seal 后只重建一次几何。 */
+        if (showPath && _overlayFeed.Count > 0)
+        {
+            _overlayHost?.AddPoints(_overlayFeed);
+            _overlayFeed.Clear();
+        }
 
         /* G1（2026-12-03）：预判（"现在最像哪条" + "够不够立即执行"）搬到后台线程。
          * 见 QueuePreview —— 这里只投递，不在界面线程上跑 DP。

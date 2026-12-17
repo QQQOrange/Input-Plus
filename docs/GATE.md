@@ -720,3 +720,29 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 | `docs/golden/holddrag-config.golden.txt` / `drag-sim.golden.txt` | `SelfTest.W4` 内逐字节比对通过，两份 golden 未改 |
 
 - **未做 / 说明**：① `TryDoubleTap` 与一次性动作（最小化等）仍在钩子线程直接写窗（不在会话几何同步范围内，且双击判据触发时泵通常已排空）；② `TryAutoRemaximize` 不挂 `OnTick` 的结论不变（拖动必然经 `OnMoveHook` 启动，恢复侧由 `OnTick` 驱动）；③ GUI 手工真机清单（G3）仍未执行，以上为自动化自检与静态复核，未宣称真机观感验收。
+
+
+### 8.19 手势流畅度 / 频率提示 / 触发延迟修复验证记录（2026-12-17 实跑）
+
+- **目标**：响应用户反馈「提示手势太频繁 / 手势不流畅 / 划完到触发间隔太久、卡卡的」，针对三处根因修复并补回归断言；不改变识别判据与对外行为契约。
+- **改动**：
+  1. **频率护栏口径**（`GestureService.cs` / `GestureService.Finish.cs`）：旧实现 `Finish` 按 `extent >= MinMove` 无条件把每一笔（含未识别、取消、`execute:false`）入队 `_gestureBurst`，上限 20 次/10s，冷却 3s，且冷却期内每次按下都再弹一次「手势太频繁」并重置覆盖层排期。现改为只在 `Execute` 中 `UseCount++` / `RaiseGestureRecognized` 之后入队（练习模式不入队）；上限 60 次/10s、冷却 1500ms；冷却期只 `AttachDiag` 并放行，撞上限那一下仍提示一次；新增纯函数 `BurstLimitReached(int)`。另一条独立提示 `GestureSegmentLimit = 20`（「手势划动太多，已达到限制」）未动。
+  2. **形状只建一次**（`GestureEngineAdapter.cs` / `GestureService.Match.cs` / `.Query.cs` / `.Preview.cs`）：新增 `DistanceToDrawn`、`MatchDrawn` 与 `Explain(..., prebuilt)`；`Match` 委托 `MatchDrawn(DrawnShape(points))`。`MatchWithScope` 增 `drawn` 重载，逐候选改用 `DistanceToDrawn`（旧实现每条候选都重跑校正→抽稀→归一化→重采样）；`TemplateDistance` 改用 `TemplateFor` 模板缓存（保留 `<3` 点 +∞ 与起手约束判定）；`MatchLayered` 整笔建一次形状供四个桶共用；`MatchImmediate` 整笔建一次形状供三段共用。`Finish` 仅在 `hit` 为笔画且 `extent >= MinMove` 时才求 `HasChordTwin`（其余情况短路）。
+  3. **采样喂满 + 覆盖层成批重绘**（`GestureService.Sample.cs` / `GestureService.cs` / `GestureService.Finish.cs` / `GestureOverlayHost.cs` / `GestureOverlayWindow.xaml.cs`）：`OnPoll` 用 `_overlayPointCount` 追踪 `_points`，每拍把新进的轨迹点全部抄入 `_overlayFeed` 并以 `GestureOverlayHost.AddPoints` 成批喂给覆盖层；`AddPoints` 对真实窗口 `BeginBatch/EndBatch`，批内只做 `Seal` 不重建几何，批尾只 `Repaint(force: true)` 一次，单点 `AddPoint` 及批外调用仍同步重建；`ResetActive` / `Finish` 清理 `_overlayFeed` 并归零计数。`ClearTrail` 移除每次 `new StackTrace(1, false)` 诊断写盘。新增 `RepaintCountForTest` 供自检计次。
+  4. **执行前切窗短路**（`GestureService.Finish.cs`）：`Execute` 外层与 `Run` 内仅在 `GetForegroundWindow() != target` 时才 `Activate`；仅当 `Activate` 成功（`switched`）才 `BeginInvoke(Run, DispatcherPriority.Input)`，否则直接 `Run()`。目标已在前台时不再重复切窗与多绕一拍队列。
+- **测试**：`SelfTest.Gestures.Engine.cs` 新增 `TestGesturePathReuse`：`MatchDrawn` 与 `Match`（含 `immediate`）命中同条且分数逐位相同、`DistanceToDrawn` 与 `Distance` 同值、空形状不命中、`MatchWithScope` 预建形状重载同条同分、`Explain` 预建形状逐字相同；`SelfTest.Gestures.cs` 新增 `TestGestureSmoothnessGuard`：`BurstLimitReached(59/60/61)`、覆盖层批内不重建/批尾只重建一次/多余收批不重复/批外单点同步重建、`host.AddPoints` 跨屏接缝分派与空批；`SelfTest.cs` 注册两条。
+- **实测**（本机 Windows，隔离 `INPUTPLUS_DATA`）：
+
+| 命令 | 结果 |
+| --- | --- |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Debug` / `-c Release` | 成功，0 警告 0 错误 |
+| `--selftest --only=Gesture` | 通过 1928 项，失败 0 项 |
+| `--selftest`（全量） | 退出码 0：`==== 通过 10832 项，失败 0 项，按设计跳过 1 项 ====`（`grep -c "[FAIL]"` = 0） |
+| `python tools/ledger_check.py` | `rows=198 exact=182 summary=16 scanned=10 covered=10 missing=0 violations=0` rc=0（9 行 loc 更新：GestureService 2491 / Match 626 / OverlayWindow 1007 / EngineAdapter 474 / SelfTest.Gestures 2179 / Finish 510 / Preview 299 / Query 217 / Sample 474） |
+| `python tools/audit_capslock_surface.py --dry` | 590 文件（保留 583 / 隔离 7；纯自研 374 / 行为规格 209 / 兼容数据 1 / 隔离（兼容层）6），无新增文件故计数未变 |
+| `python tools/gen_sbom.py --strict` | `version=1.9.50, components=19, with_license=19, allowlisted=0, missing=0` rc=0（产物 `sbom.cdx.json` 已删除、未入库） |
+| `python tools/check_dist.py --source-only` | `SOURCE COMPLIANCE GUARD PASSED` rc=0 |
+| `python tools/check_symbols.py --dir <stage> --allowlist tools/symbols_allowlist.txt` | `SYMBOL GATE PASSED (files=1 bytes=6522895)` rc=0 |
+| 桌面验证包 `D:\Desktop\InputPlus-验证包-2026-12-17` | 新 `InputPlus.exe` 已部署（6,522,895 B，SHA-256 `910fb0e0…8bbf8917`）；旧版备份改名 `InputPlus.exe.old-WaveN-可删`；新写 `打包说明.txt`（无 BOM、CRLF）；`InputPlus Data` / `InputPlus Back` 未动 |
+
+- **未做 / 说明**：① `settings.json` 为加密封装，内置 52 条手势的 `WaitChordAfterRelease` 实值未核对；② 未做真机手感复测（G3 手势手工清单仍待执行），以上为自动化自检与静态复核；③ 孵化仓 `InputPlus-Next` 本轮未同步；④ 不宣称已合规或零风险（G2/G6 未闭合）。
