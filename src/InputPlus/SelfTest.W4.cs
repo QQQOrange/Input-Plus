@@ -28,6 +28,7 @@ public static partial class SelfTest
         Section("按住拖拽（W4 契约）");
         TestHoldDragProjection();
         TestHoldDragKeyboardWiring();
+        TestHoldDragTargetWindowGate();
         TestHoldDragContractValues();
         TestHoldDragConfigCli();
         TestDragSimCli();
@@ -140,6 +141,32 @@ public static partial class SelfTest
             try { pointer.Dispose(); } catch { }
             try { keys.Dispose(); } catch { }
         }
+    }
+
+    /// <summary>
+    /// 回归（按住拖拽对第三方窗口失效）：接管门曾写成
+    /// `if (!OwnWindowRegistry.IsAllowed(hwnd)) { if (!IsOwnProcess(window) || !HasCaption(hwnd)) return false; }`
+    /// —— 别家窗口的 hwnd 不在本程序登记表里（`ownAllowed=false`）、`isOwnProcess=false`，
+    /// 于是**所有第三方窗口**在 `BeginSession` / `RunOneShot` 入口被静默拒绝，
+    /// 触发了「按住触发键 + 左键拖」也一动不动。
+    ///
+    /// 正确口径：登记表只约束**本程序自己的窗口**；别家窗口一律放行。
+    /// 这里钉住四象限（含"别家无标题栏窗口必须放行"这条回归点）。
+    /// </summary>
+    private static void TestHoldDragTargetWindowGate()
+    {
+        // 别家窗口：无论有没有标题栏、有没有登记，一律放行。
+        Check("W4 接管门回归：别家普通窗口放行",
+            HoldDragHostAdapter.AllowsTargetWindow(ownAllowed: false, isOwnProcess: false, hasCaption: true));
+        Check("W4 接管门回归：别家无标题栏窗口（自绘/游戏/工具窗）也放行",
+            HoldDragHostAdapter.AllowsTargetWindow(ownAllowed: false, isOwnProcess: false, hasCaption: false));
+        // 本程序窗口：登记过的主窗口放行；没登记但有系统标题栏的设置窗/对话框放行；无标题栏的附加菜单/覆盖层/Toast 拒绝。
+        Check("W4 接管门回归：本程序登记的主窗口放行",
+            HoldDragHostAdapter.AllowsTargetWindow(ownAllowed: true, isOwnProcess: true, hasCaption: false));
+        Check("W4 接管门回归：本程序有标题栏的设置窗/对话框放行",
+            HoldDragHostAdapter.AllowsTargetWindow(ownAllowed: false, isOwnProcess: true, hasCaption: true));
+        Check("W4 接管门回归：本程序无标题栏、未登记的附加菜单/覆盖层拒绝",
+            !HoldDragHostAdapter.AllowsTargetWindow(ownAllowed: false, isOwnProcess: true, hasCaption: false));
     }
 
     /// <summary>Q10 / Q11：老用户盘上那份旧 JSON → 新引擎的 DragTuning / SnapTuning。</summary>

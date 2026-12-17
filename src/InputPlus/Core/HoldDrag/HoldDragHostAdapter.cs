@@ -168,7 +168,13 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 AppSettings? settings = _settings();
                 bool enabled = settings is not null && settings.HoldDragEnabled && !_suspended;
                 _effective = HoldDragConfigProjection.Project(settings?.HoldDragJson);
+                bool wasActive = _active;
                 _active = enabled && _hook is not null && _keyHook is not null;
+                if (wasActive != _active)
+                {
+                    CoreLog.Info($"[按住拖拽] 接管状态 active={_active}（开关={enabled} 鼠标钩子={_hook is not null} "
+                                 + $"触发键钩子={_keyHook is not null} 配置={_effective is not null} 暂停={_suspended}）");
+                }
                 if (!_active)
                 {
                     if (_controller is not null) EndSession(_cursorX, _cursorY, NowUs(), cancel: true);
@@ -374,6 +380,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 if (!_triggerDown) return false;
 
                 HoldDragAction action = HoldDragActions.ToAction(_effective.Document.ActionFor(vk));
+                CoreLog.Info($"[按住拖拽] 鼠标键 vk=0x{vk:X2} ↓ 触发键已按住 → 动作={action} ({x},{y})");
                 switch (action)
                 {
                     case HoldDragAction.Move:
@@ -463,7 +470,11 @@ internal sealed class HoldDragHostAdapter : IDisposable
             string? device = null;
             try { device = DeviceResolver?.Invoke(vk); }
             catch { }
-            if (!HoldDragDeviceScope.Allows(doc.DeviceScope, device)) return;
+            if (!HoldDragDeviceScope.Allows(doc.DeviceScope, device))
+            {
+                CoreLog.Warn($"[按住拖拽] 触发键被设备名单拦下 vk=0x{vk:X2} 设备={device ?? "(空)"} 名单={doc.DeviceScope}");
+                return;
+            }
             _triggerDown = true;
             _triggerDownUs = nowUs;
             return;
@@ -491,18 +502,19 @@ internal sealed class HoldDragHostAdapter : IDisposable
     private bool BeginSession(int vk, HoldDragAction action, int x, int y)
     {
         HoldDragEffective eff = _effective!;
-        if (!_platform.TryGetForegroundWindow(out Host.WindowSnapshot window)) return false;
+        if (!_platform.TryGetForegroundWindow(out Host.WindowSnapshot window)) { Reject("取前台窗口失败"); return false; }
         nint hwnd = (nint)window.Handle;
-        if (hwnd == nint.Zero) return false;
-        if (!OwnWindowRegistry.IsAllowed(hwnd))
+        if (hwnd == nint.Zero) { Reject("前台窗口句柄为 0"); return false; }
+        if (!AllowsTargetWindow(OwnWindowRegistry.IsAllowed(hwnd), IsOwnProcess(window), HasCaption(hwnd)))
         {
             // 自家窗口：登记过的主窗口放行；其余只放行有系统标题栏的（设置窗、对话框），
-            // 附加菜单 / 覆盖层 / Toast 一律不拖。
-            if (!IsOwnProcess(window) || !HasCaption(hwnd)) return false;
+            // 附加菜单 / 覆盖层 / Toast 一律不拖。**别的程序的窗口不受这条限制。**
+            Reject($"本程序的无标题栏窗口不允许拖动 hwnd=0x{hwnd:X}");
+            return false;
         }
-        if (NativeMethods.IsIconic(hwnd)) return false; // 最小化窗口不接管
+        if (NativeMethods.IsIconic(hwnd)) { Reject("窗口已最小化"); return false; } // 最小化窗口不接管
 
-        if (TryDoubleTap(vk, action, hwnd, x, y)) return true;
+        if (TryDoubleTap(vk, action, hwnd, x, y)) { CoreLog.Info("[按住拖拽] 双击判据命中，直接执行"); return true; }
 
         RefreshMonitors();
         Host.MonitorInfo monitor = MonitorFor(x, y);
@@ -511,7 +523,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
         Rect visible = ToLogicalRect(window.Bounds, scale);
         Rect restored = visible;
         bool maximized = NativeMethods.IsZoomed(hwnd);
-        if (maximized && !TryGetNormalBounds(hwnd, out restored, scale)) return false;
+        if (maximized && !TryGetNormalBounds(hwnd, out restored, scale)) { Reject("最大化窗口取还原矩形失败"); return false; }
 
         DragMode forced = action == HoldDragAction.Resize ? DragMode.Resize : DragMode.Move;
         var controller = new DragController(
@@ -520,9 +532,17 @@ internal sealed class HoldDragHostAdapter : IDisposable
         DragStep step = maximized
             ? controller.PointerDownMaximized(hwnd, visible, restored, position, _triggerDownUs, window.ClassName, window.ProcessName, forced, window.Title)
             : controller.PointerDown(hwnd, visible, position, _triggerDownUs, window.ClassName, window.ProcessName, forced, window.Title);
-        if (step.Phase == DragPhase.Idle) return false; // 黑名单拦下了：这颗键放回去
+        if (step.Phase == DragPhase.Idle)
+        {
+            var rule = controller.LastBlockedRule;
+            Reject($"黑名单拦下 class={window.ClassName} proc={window.ProcessName} title={window.Title} "
+                   + $"规则={(rule is null ? "?" : rule.Pattern + "|" + rule.ClassPattern)}");
+            return false; // 黑名单拦下了：这颗键放回去
+        }
 
         _controller = controller;
+        CoreLog.Info($"[按住拖拽] 会话开始 hwnd=0x{hwnd:X} vk=0x{vk:X2} 动作={action} 阶段={step.Phase} "
+                     + $"class={window.ClassName} proc={window.ProcessName} 矩形={visible}");
         _sessionHwnd = hwnd;
         _sessionVk = vk;
         _sessionAction = action;
@@ -545,6 +565,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
             if (cancel) controller.Cancel();
             else controller.PointerUp(position, nowUs, ReadModifiers());
             SyncFromController();
+            CoreLog.Info($"[按住拖拽] 会话结束 cancel={cancel} 提交次数={controller.Committer.AppliedCount} 阶段={controller.Phase}");
 
             if (_sessionAction is HoldDragAction.Move or HoldDragAction.Resize && controller.Committer.AppliedCount == 0)
             {
@@ -575,7 +596,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
         if (!_platform.TryGetForegroundWindow(out Host.WindowSnapshot window)) return false;
         nint hwnd = (nint)window.Handle;
         if (hwnd == nint.Zero) return false;
-        if (!OwnWindowRegistry.IsAllowed(hwnd) && !(IsOwnProcess(window) && HasCaption(hwnd))) return false;
+        if (!AllowsTargetWindow(OwnWindowRegistry.IsAllowed(hwnd), IsOwnProcess(window), HasCaption(hwnd))) return false;
         HoldDragEffective eff = _effective!;
         if (eff.Blacklist.IsBlocked(window.ClassName, window.ProcessName, window.Title, BlockedActions.Move, out _)) return false;
 
@@ -667,7 +688,12 @@ internal sealed class HoldDragHostAdapter : IDisposable
                     (int)Math.Round(logical.Y * _activeScale),
                     (int)Math.Round((logical.X + logical.Width) * _activeScale),
                     (int)Math.Round((logical.Y + logical.Height) * _activeScale));
-                _platform.TryMoveWindow(_sessionHwnd, physical);
+                bool ok = _platform.TryMoveWindow(_sessionHwnd, physical);
+                if (_appliedCount == 1 || !ok)
+                {
+                    CoreLog.Info($"[按住拖拽] 窗口落位 第{_appliedCount}次 成功={ok} hwnd=0x{_sessionHwnd:X} "
+                                 + $"矩形={physical.Left},{physical.Top},{physical.Right - physical.Left}x{physical.Bottom - physical.Top}");
+                }
             }
 
             int alpha = controller.AppliedAlpha;
@@ -904,6 +930,23 @@ internal sealed class HoldDragHostAdapter : IDisposable
             try { keyHook.Rearmed -= OnHookRearmed; } catch { }
         }
     }
+
+    /// <summary>
+    /// 前台窗口能不能被接管（拖拽 / 一次性窗口动作共用）。
+    ///
+    /// 这里是**白名单只针对自家窗口**：别的程序的窗口一律放行；本程序自己的窗口只放行
+    /// 登记过的主窗口（<paramref name="ownAllowed"/>）与有系统标题栏的（设置窗、对话框），
+    /// 附加菜单 / 手势覆盖层 / OSD / Toast 这些无标题栏的自绘窗不接管，否则会先拖走它们。
+    ///
+    /// 旧写法是 `if (!ownAllowed &amp;&amp; !(isOwnProcess &amp;&amp; hasCaption)) return false` ——
+    /// 对**别家窗口** `ownAllowed` 恒为 false、`isOwnProcess` 也是 false，整条门恒拒：
+    /// 所有第三方窗口都拖不动（且只在适配层静默 `return false`，日志一条没有）。
+    /// 抽成纯函数由自检钉住四象限，别再写反。
+    /// </summary>
+    internal static bool AllowsTargetWindow(bool ownAllowed, bool isOwnProcess, bool hasCaption)
+        => ownAllowed || !isOwnProcess || hasCaption;
+
+    private static void Reject(string why) => CoreLog.Warn($"[按住拖拽] 未接管：{why}");
 
     private void Report(Exception ex, string what)
     {

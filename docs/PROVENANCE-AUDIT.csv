@@ -93,7 +93,7 @@ src/InputPlus/Core/Health/CrashReportCli.cs,Core/Health,88,否,否,纯自研,保
 src/InputPlus/Core/HoldDrag/DragSimCli.cs,Core/HoldDrag,303,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/HoldDragConfigCli.cs,Core/HoldDrag,60,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/HoldDragConfigProjection.cs,Core/HoldDrag,502,否,否,纯自研,保留,
-src/InputPlus/Core/HoldDrag/HoldDragHostAdapter.cs,Core/HoldDrag,950,否,否,纯自研,保留,
+src/InputPlus/Core/HoldDrag/HoldDragHostAdapter.cs,Core/HoldDrag,993,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/HoldDragKeyText.cs,Core/HoldDrag,90,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/HoldDragService.cs,Core/HoldDrag,154,否,否,纯自研,保留,
 src/InputPlus/Core/HoldDrag/OwnWindowRegistry.cs,Core/HoldDrag,54,否,否,纯自研,保留,
@@ -413,7 +413,7 @@ src/InputPlus/SelfTest.SuggestParsers.cs,SelfTest,45,是：qbar,否,行为规格
 src/InputPlus/SelfTest.Suggestions.cs,SelfTest,403,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Ui.cs,SelfTest,2290,是：caps+; capslock+; mathboard; qbar; winbind,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.W3.cs,SelfTest,666,否,否,纯自研,保留,
-src/InputPlus/SelfTest.W4.cs,SelfTest,552,否,否,纯自研,保留,
+src/InputPlus/SelfTest.W4.cs,SelfTest,579,否,否,纯自研,保留,
 src/InputPlus/SelfTest.WeChatMedia.cs,SelfTest,232,否,否,纯自研,保留,
 src/InputPlus/SelfTest.WheelInjection.cs,SelfTest,116,是：caps+,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Wheelflow.cs,SelfTest,607,否,否,纯自研,保留,
