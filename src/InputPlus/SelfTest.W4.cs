@@ -866,6 +866,54 @@ public static partial class SelfTest
         Check("W4 缩放吸附：最小宽度压过邻窗吸附", resizeMinGuard == new Rect(10, 100, 100, 300), resizeMinGuard.ToString());
         Rect resizeWork = SnapSolver.SnapResize(new Rect(2, 100, 300, 300), ResizeEdges.Left, workArea, 120, 90, SnapTuning.Default);
         Check("W4 缩放吸附：贴工作区左边仍生效", resizeWork == new Rect(0, 100, 302, 300), resizeWork.ToString());
+
+        // ---- 控制器联动：Dragging（Move 意图）时滚轮按右下缩放、滚轮后平移保留尺寸、Shift 细调 ----
+        var wheelSnapshot = new DesktopSnapshot(new[]
+        {
+            new MonitorInfo(new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1040), 96),
+        });
+        DragTuning wheelTuning = new DragTuning { ResizeRate = 5, ResizeFineRate = 2, HoldDelayMs = 150 };
+        SnapTuning noSnap = SnapTuning.Default with { SnapToWorkArea = false, SnapToNeighbors = false, AeroZones = false };
+        var dragWheel = new DragController(wheelSnapshot, wheelTuning, null, noSnap);
+        dragWheel.PointerDown(11L, new Rect(300, 200, 400, 300), new PointD(500, 350), 0);
+        dragWheel.PointerMove(new PointD(560, 400), 200_000);
+        CheckEqual("W4 拖动滚轮：Dragging 的 Move 意图 edges=None", dragWheel.LastIntent.Edges, ResizeEdges.None);
+        DragStep wheelStep = dragWheel.PointerWheel(WheelResizeSolver.WheelDelta, 300_000);
+        Check("W4 拖动滚轮：Dragging 阶段滚一格产出 ApplyResize",
+            wheelStep.Effects.Contains(DragEffect.ApplyResize), string.Join(",", wheelStep.Effects));
+        Rect afterWheel = dragWheel.CommittedRect;
+        CheckNear("W4 拖动滚轮：Move 意图按右下放大 5% 宽 420", (float)afterWheel.Width, 420f, 1e-3f);
+        CheckNear("W4 拖动滚轮：右下放大不动左上角 x=360", (float)afterWheel.X, 360f, 1e-3f);
+        CheckNear("W4 拖动滚轮：右下放大高 315", (float)afterWheel.Height, 315f, 1e-3f);
+        dragWheel.PointerMove(new PointD(600, 430), 400_000);
+        Rect afterMoveWheel = dragWheel.CommittedRect;
+        Check("W4 拖动滚轮：滚轮后继续平移保留缩放尺寸",
+            Math.Abs(afterMoveWheel.Width - 420.0) < 1e-3 && Math.Abs(afterMoveWheel.Height - 315.0) < 1e-3
+            && Math.Abs(afterMoveWheel.X - 400.0) < 1e-3 && Math.Abs(afterMoveWheel.Y - 280.0) < 1e-3,
+            afterMoveWheel.ToString());
+        dragWheel.PointerWheel(WheelResizeSolver.WheelDelta, 500_000, DragModifiers.Shift);
+        Rect wheelFineRect = dragWheel.CommittedRect;
+        CheckNear("W4 拖动滚轮：Shift 细调 2% 宽 428", (float)wheelFineRect.Width, 428f, 1e-3f);
+        CheckNear("W4 拖动滚轮：Shift 细调高 321", (float)wheelFineRect.Height, 321f, 1e-3f);
+        CheckNear("W4 拖动滚轮：Shift 细调仍不动左上角 x=400", (float)wheelFineRect.X, 400f, 1e-3f);
+        dragWheel.PointerUp(new PointD(600, 430), 600_000);
+
+        // ---- 控制器联动：贴边分屏落位、空格临时关掉落位、离开边带恢复原尺寸 ----
+        var aeroCtl = new DragController(wheelSnapshot, wheelTuning, null, SnapTuning.Default with { SnapToWorkArea = false, SnapToNeighbors = false, AeroZones = true });
+        aeroCtl.PointerDown(12L, new Rect(600, 400, 400, 300), new PointD(800, 550), 0);
+        aeroCtl.PointerMove(new PointD(4, 550), 200_000, DragModifiers.Space);
+        Rect spaceHeld = aeroCtl.CommittedRect;
+        Check("W4 贴边分屏联动：按空格时不落位、只跟光标平移",
+            spaceHeld == new Rect(-196, 400, 400, 300), spaceHeld.ToString());
+        aeroCtl.PointerMove(new PointD(4, 550), 300_000, DragModifiers.None);
+        Check("W4 贴边分屏联动：松开空格仍在左边带 → 落到左半屏",
+            aeroCtl.CommittedRect == AeroZones.TargetRect(AeroDockZone.LeftHalf, new Rect(0, 0, 1920, 1040)),
+            aeroCtl.CommittedRect.ToString());
+        aeroCtl.PointerMove(new PointD(960, 520), 400_000, DragModifiers.None);
+        Rect restoredAero = aeroCtl.CommittedRect;
+        Check("W4 贴边分屏联动：离开边带从原矩形恢复、不保留半屏尺寸",
+            restoredAero == new Rect(760, 370, 400, 300), restoredAero.ToString());
+        aeroCtl.PointerUp(new PointD(960, 520), 500_000);
     }
 
     /// <summary>Q15：<c>--holddrag-config</c> 报告形态 + 与 docs/golden/holddrag-config.golden.txt 逐字节对照。</summary>

@@ -427,10 +427,20 @@ internal sealed class HoldDragHostAdapter : IDisposable
                 }
                 // 拖动期间的修饰键：空格临时关吸附（连键吞掉，防漏进目标程序）；
                 // Shift 切细调档并锁单轴（同样吞掉，防输入法/选区）。
+                // 触发键本身若就被设成修饰键或空格：仍喂给触发状态机（否则拖动中抬起被吞，
+                // _triggerDown 一直挂着，之后不按触发键也会拖窗口），且不能把它当约束键。
                 if (_controller is not null
                     && _controller.Phase is DragPhase.Dragging or DragPhase.Resizing
                     && !injected)
                 {
+                    bool triggerKey = !_effective.TriggerIsMouse && vk == _effective.TriggerVk;
+                    if (triggerKey)
+                    {
+                        HandleTrigger(down, vk, now, TriggerSource.KeyHook, null, out replay);
+                        // 与常规触发键路径同一吞键口径：只在仍处于按住态时吞（抬起放行）；
+                        // 拖动中 HandleTrigger 不会产出补发（_controller 非空），可直接返回。
+                        return _effective.Document.ConsumeTrigger && _triggerDown;
+                    }
                     if (vk == VkSpace)
                     {
                         _spaceHeld = down;
@@ -493,6 +503,13 @@ internal sealed class HoldDragHostAdapter : IDisposable
                     }
 
                     if (!_triggerDown) return false;
+
+                    if (_controller is not null)
+                    {
+                        // 已有会话在拖：其余鼠标键按下不另开会话（否则旧会话的账本 / 透明度记录被覆盖）；
+                        // 这颗键吞不吞仍按「吞掉触发键」设置。
+                        return _effective.Document.ConsumeTrigger && _triggerDown;
+                    }
 
                     HoldDragAction action = HoldDragActions.ToAction(_effective.Document.ActionFor(vk));
                     CoreLog.Info($"[按住拖拽] 鼠标键 vk=0x{vk:X2} ↓ 触发键已按住 → 动作={action} ({x},{y})");
@@ -740,9 +757,9 @@ internal sealed class HoldDragHostAdapter : IDisposable
             SyncFromController();
             CoreLog.Info($"[按住拖拽] 会话结束 cancel={cancel} 提交次数={controller.Committer.AppliedCount} 阶段={controller.Phase}");
 
-            if (_sessionAction is HoldDragAction.Move or HoldDragAction.Resize && controller.Committer.AppliedCount == 0)
+            if (!cancel && _sessionAction is HoldDragAction.Move or HoldDragAction.Resize && controller.Committer.AppliedCount == 0)
             {
-                // 没挪过 = 一下点击，双击判据从这一刻起算。
+                // 没挪过 = 一下点击，双击判据从这一刻起算。Esc 取消不算点击。
                 _tapAtMs = NowMs();
                 _tapHwnd = _sessionHwnd;
                 _tapVk = _sessionVk;
@@ -750,6 +767,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
             else
             {
                 _tapAtMs = 0;
+                if (cancel) { _tapHwnd = 0; _tapVk = 0; }
             }
         }
         catch (Exception ex)
@@ -838,10 +856,10 @@ internal sealed class HoldDragHostAdapter : IDisposable
         {
             // 双击右键：按抓点在窗口内的 3x3 格把窗口停靠到对应半屏/四分之一屏；
             // 正中间一格不改。最大化窗口先还原再落位。
-            PointD cursor = ToLogicalPoint(x, y);
             RefreshMonitors();
             Host.MonitorInfo monitor = MonitorFor(x, y);
             double scale = monitor.Dpi > 0 ? monitor.Dpi / 96.0 : 1.0;
+            PointD cursor = new DragTap(x, y, 0).ToLogical(ToHdMonitor(monitor));
             Rect windowLogical = ReadWindowRect(hwnd, scale);
             if (windowLogical.Width <= 0.0 || windowLogical.Height <= 0.0) return true;
             AeroDockZone zone = AeroZones.DockByPosition(windowLogical, cursor);
@@ -895,27 +913,40 @@ internal sealed class HoldDragHostAdapter : IDisposable
         NativeMethods.ShowWindow(_sessionHwnd, SwMaximize);
         _remaximized = true;
         _remaximizedAtMs = NowMs();
+        // 模式 1 整个会话把窗口钉在最大化；模式 2 在还原前（_remaximizedAtMs != 0）
+        // 同样冻结几何同步（见 SyncFromController），否则下一帧 SetWindowPos 就把最大化冲掉。
         if (eff.Tuning.AutoRemaximize == 1) _autoLocked = true;
     }
 
     private void MaybeRestoreRemaximized()
     {
-        if (!_remaximized || _controller is null) return;
+        // _remaximized 表示"本次会话已自动再最大化过"（用于阻止重复触发）；
+        // _remaximizedAtMs 非 0 才表示"还在等这一秒的还原时刻"。
+        if (!_remaximized || _remaximizedAtMs == 0 || _controller is null) return;
         HoldDragEffective? eff = _effective;
         if (eff is null || eff.Tuning.AutoRemaximize != 2) return;
         if (NowMs() - _remaximizedAtMs < 1000) return;
-        _remaximized = false;
-        _remaximizedAtMs = 0;
+        _remaximizedAtMs = 0;   // 解除几何同步冻结；_remaximized 保持 true：一秒后不再反复最大化/还原
         try
         {
             NativeMethods.ShowWindow(_sessionHwnd, SwRestore);
             _autoLocked = false;
+            // 冻结期间 Committer 仍在推进而 _appliedCount 没跟：-1 保证立刻把最新矩形补推给窗口。
+            _appliedCount = -1;
+            SyncFromController();
         }
         catch (Exception ex)
         {
             Report(ex, "还原自动再最大化窗口");
         }
     }
+
+    /// <summary>
+    /// 自动再最大化把窗口钉在最大化态的这段时间里，不能把引擎的普通矩形推给窗口：
+    /// 模式 1 整个会话冻结（<c>_autoLocked</c>）；模式 2 冻结到一秒后还原为止
+    /// （<c>_remaximizedAtMs != 0</c>）。
+    /// </summary>
+    private bool IsGeometryFrozen() => _autoLocked || (_remaximized && _remaximizedAtMs != 0);
 
     // ---------------- 引擎 → 窗口 ----------------
 
@@ -929,7 +960,7 @@ internal sealed class HoldDragHostAdapter : IDisposable
         DragController controller = _controller!;
         try
         {
-            if (!_autoLocked && controller.Committer.AppliedCount != _appliedCount)
+            if (!IsGeometryFrozen() && controller.Committer.AppliedCount != _appliedCount)
             {
                 _appliedCount = controller.Committer.AppliedCount;
                 Rect logical = controller.CommittedRect;
@@ -1269,10 +1300,18 @@ internal sealed class HoldDragHostAdapter : IDisposable
     private DragModifiers ReadModifiers()
     {
         DragModifiers modifiers = DragModifiers.None;
-        if ((NativeMethods.GetAsyncKeyState(VkShift) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkLShift) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkRShift) & 0x8000) != 0) modifiers |= DragModifiers.Shift;
-        if ((NativeMethods.GetAsyncKeyState(VkControl) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkLControl) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkRControl) & 0x8000) != 0) modifiers |= DragModifiers.Control;
-        if ((NativeMethods.GetAsyncKeyState(VkMenu) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkLMenu) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkRMenu) & 0x8000) != 0) modifiers |= DragModifiers.Alt;
-        if (_spaceHeld || (NativeMethods.GetAsyncKeyState(VkSpace) & 0x8000) != 0) modifiers |= DragModifiers.Space;
+        HoldDragEffective? eff = _effective;
+        int triggerVk = eff is not null && !eff.TriggerIsMouse ? eff.TriggerVk : 0;
+        // 触发键自己若是修饰键 / 空格（Alt、Shift、Ctrl、空格都能设成触发键）：
+        // 它全程按着是"触发"，不是"约束"，不能读成夹屏 / 锁轴 / 细调 / 关吸附。
+        bool shiftIsTrigger = triggerVk is VkShift or VkLShift or VkRShift;
+        bool ctrlIsTrigger = triggerVk is VkControl or VkLControl or VkRControl;
+        bool altIsTrigger = triggerVk is VkMenu or VkLMenu or VkRMenu;
+        bool spaceIsTrigger = triggerVk == VkSpace;
+        if (!shiftIsTrigger && ((NativeMethods.GetAsyncKeyState(VkShift) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkLShift) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkRShift) & 0x8000) != 0)) modifiers |= DragModifiers.Shift;
+        if (!ctrlIsTrigger && ((NativeMethods.GetAsyncKeyState(VkControl) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkLControl) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkRControl) & 0x8000) != 0)) modifiers |= DragModifiers.Control;
+        if (!altIsTrigger && ((NativeMethods.GetAsyncKeyState(VkMenu) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkLMenu) & 0x8000) != 0 || (NativeMethods.GetAsyncKeyState(VkRMenu) & 0x8000) != 0)) modifiers |= DragModifiers.Alt;
+        if (!spaceIsTrigger && (_spaceHeld || (NativeMethods.GetAsyncKeyState(VkSpace) & 0x8000) != 0)) modifiers |= DragModifiers.Space;
         return modifiers;
     }
 

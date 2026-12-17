@@ -61,6 +61,11 @@ public sealed class DragController
     private DragMode _forced = DragMode.None;
     private int _currentAlpha = Translucency.OpaqueAlpha;
     private int _appliedAlpha = Translucency.OpaqueAlpha;
+    // True while the working rectangle is a screen-edge dock target rather than
+    // a pointer-tracked frame.  The dock rect is unrelated to the grab offset,
+    // so classifying the pointer against it would turn a plain drag into an
+    // edge resize as soon as the cursor happens to cross the docked frame.
+    private bool _aeroDocked;
 
     public DragController(
         DesktopSnapshot snapshot,
@@ -165,7 +170,7 @@ public sealed class DragController
         ResizeEdges edges = _intent.Edges == ResizeEdges.None ? ResizeEdges.Right | ResizeEdges.Bottom : _intent.Edges;
         // Shift switches to the fine zoom step; the gesture's own edges win.
         int rate = DragConstraints.FineZoom(modifiers) ? _tuning.ResizeFineRate : _tuning.ResizeRate;
-        Rect resized = WheelResizeSolver.Resize(_working, _intent.Edges, wheelDelta, _tuning, rate);
+        Rect resized = WheelResizeSolver.Resize(_working, edges, wheelDelta, _tuning, rate);
         if (DragConstraints.SuppressesSnap(modifiers))
         {
             resized = QuantizeResize(_working, resized, edges);
@@ -190,6 +195,7 @@ public sealed class DragController
             _original = resized;
             _startCursor = LastCursor;
             _resizeBase = resized;
+            _aeroDocked = false;
         }
         BeginDragAlpha();
         _committer.Submit(resized, atUs);
@@ -294,19 +300,21 @@ public sealed class DragController
         }
         else if (_machine.Phase == DragPhase.Dragging)
         {
-            DragIntent candidate = ClassifyMode(_working, cursor, cursor - _lastCursor);
-            if (candidate.Mode == DragMode.Resize && (_blocked & BlockedActions.Resize) == 0)
+            if (!_aeroDocked)
             {
-                _intent = candidate;
-                _resizeBase = _working;
-                _resizeStart = cursor;
-                step = _machine.EnterResize();
-                ApplyResize(cursor, atUs, modifiers);
+                DragIntent candidate = ClassifyMode(_working, cursor, cursor - _lastCursor);
+                if (candidate.Mode == DragMode.Resize && (_blocked & BlockedActions.Resize) == 0)
+                {
+                    _intent = candidate;
+                    _resizeBase = _working;
+                    _resizeStart = cursor;
+                    step = _machine.EnterResize();
+                    ApplyResize(cursor, atUs, modifiers);
+                    _lastCursor = cursor;
+                    return step;
+                }
             }
-            else
-            {
-                ApplyMove(cursor, atUs, modifiers);
-            }
+            ApplyMove(cursor, atUs, modifiers);
         }
         else if (_machine.Phase == DragPhase.Resizing)
         {
@@ -405,6 +413,7 @@ public sealed class DragController
         _original = restoredBounds;
         _working = restoredBounds;
         _resizeBase = restoredBounds;
+        _aeroDocked = false;
         _startCursor = position;
         _lastCursor = position;
         _resizeStart = position;
@@ -467,6 +476,7 @@ public sealed class DragController
         if (DragConstraints.SuppressesSnap(modifiers))
         {
             // Space suspends both dock zones and magnets for the rest of this drag.
+            _aeroDocked = false;
             _working = proposed;
             BeginDragAlpha();
             _committer.Submit(proposed, atUs);
@@ -483,6 +493,7 @@ public sealed class DragController
             if (zone != AeroDockZone.None)
             {
                 Rect target = AeroZones.TargetRect(zone, workArea);
+                _aeroDocked = true;
                 _working = target;
                 BeginDragAlpha();
                 _committer.Submit(target, atUs);
@@ -494,6 +505,7 @@ public sealed class DragController
         // the pointer exactly; inside a zone it clicks flush to the edge.  No
         // per-frame "gravity" pull — that made the window drift away from the
         // pointer and feel sticky / laggy compared with direct dragging.
+        _aeroDocked = false;
         IReadOnlyList<Rect>? neighbors = _neighbors.Count > 0 ? _neighbors : null;
         Rect snapped = SnapSolver.Apply(proposed, neighbors, workArea, _snapTuning);
         _working = snapped;
