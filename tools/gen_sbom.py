@@ -22,6 +22,13 @@ import os
 import re
 import sys
 
+# Windows CI 的 Python 3.12 默认 stdout/stderr = cp1252，下面的中文诊断行会抛
+# UnicodeEncodeError，把真正的「哪些组件缺许可」盖成编码错误（v1.9.51 首次 CI 实测）。
+# 强制 UTF-8 并确保不可编码字符替换输出，错误信息必须完整可见。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 ALLOWLIST_PATH = os.path.join(ROOT, "tools", "sbom_allowlist.txt")

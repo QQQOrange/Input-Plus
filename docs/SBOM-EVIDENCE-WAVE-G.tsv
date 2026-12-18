@@ -28,3 +28,9 @@ windows_x86_64_gnu@0.52.6	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com
 windows_x86_64_gnullvm@0.52.6	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/microsoft/windows-rs	https://crates.io/api/v1/crates/windows_x86_64_gnullvm/0.52.6	2026-12-16
 wit-bindgen@0.57.1	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	https://github.com/bytecodealliance/wit-bindgen	https://crates.io/api/v1/crates/wit-bindgen/0.57.1	2026-12-16
 zerocopy-derive@0.8.64	BSD-2-Clause OR Apache-2.0 OR MIT	BSD-2-Clause OR Apache-2.0 OR MIT	https://github.com/google/zerocopy	https://crates.io/api/v1/crates/zerocopy-derive/0.8.64	2026-12-16
+# 2026-12-18 CI 冷缓存补录：这三个 crate 的 license 只在开发机 warm registry 里读得到；
+# Windows CI 的 cargo build 不下载非目标平台 crate，gen_sbom.py 的 registry 回退取不到，
+# --strict 会误报 missing（v1.9.51 首次 release CI 因此失败）。按 crates.io API 补证。
+bitflags@2.13.2	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/bitflags/bitflags	https://crates.io/api/v1/crates/bitflags/2.13.2	2026-12-18
+libc@0.2.191	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/rust-lang/libc	https://crates.io/api/v1/crates/libc/0.2.191	2026-12-18
+time-macros@0.2.32	MIT OR Apache-2.0	MIT OR Apache-2.0	https://github.com/time-rs/time	https://crates.io/api/v1/crates/time-macros/0.2.32	2026-12-18
