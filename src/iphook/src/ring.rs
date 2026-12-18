@@ -58,6 +58,9 @@ pub struct EventRing {
     write_pos: AtomicU64,
     /// Absolute index of the next slot to read.
     read_pos: AtomicU64,
+    /// Which consumer generation is allowed to drain. A stale pump sees epoch
+    /// mismatch and drains nothing, so two pumps can never race on this SPSC ring.
+    consumer_epoch: AtomicU64,
     dropped: AtomicU64,
     slots: [Slot; CAPACITY],
 }
@@ -67,6 +70,7 @@ impl EventRing {
         Self {
             write_pos: AtomicU64::new(0),
             read_pos: AtomicU64::new(0),
+            consumer_epoch: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             slots: [const { Slot::new() }; CAPACITY],
         }
@@ -96,7 +100,28 @@ impl EventRing {
     /// returns the number copied.
     ///
     /// Safety: `out` must be valid for writes of up to `cap` `HookEvent`s.
+    ///
+    /// This is the legacy entry point kept for old hosts: it ignores the epoch
+    /// gate entirely, so an older iphook.dll / older C# pump behaves exactly as
+    /// before.
     pub unsafe fn drain(&self, out: *mut HookEvent, cap: u32) -> u32 {
+        self.drain_inner(out, cap)
+    }
+
+    /// Epoch-checked drain: a stale consumer generation gets **nothing** (and
+    /// never advances `read_pos`), which is what makes a forced pump rebuild
+    /// safe — the old pump may still be stuck in a callback, but it can no
+    /// longer steal events from the new one.
+    ///
+    /// Safety: `out` must be valid for writes of up to `cap` `HookEvent`s.
+    pub unsafe fn drain_epoch(&self, out: *mut HookEvent, cap: u32, epoch: u64) -> u32 {
+        if epoch != self.consumer_epoch.load(Ordering::Acquire) {
+            return 0;
+        }
+        self.drain_inner(out, cap)
+    }
+
+    unsafe fn drain_inner(&self, out: *mut HookEvent, cap: u32) -> u32 {
         let mut copied: u32 = 0;
         let mut r = self.read_pos.load(Ordering::Relaxed);
         let w = self.write_pos.load(Ordering::Acquire);
@@ -111,6 +136,19 @@ impl EventRing {
             self.read_pos.store(r, Ordering::Release);
         }
         copied
+    }
+
+    /// Bind a new consumer generation, dropping any backlog left by the old
+    /// one. `write_pos` (hence `seq`) is untouched, so sequence numbers stay
+    /// monotonic across a rebuild — no duplicate, no out-of-order delivery.
+    pub fn bind_consumer(&self, epoch: u64) {
+        self.consumer_epoch.store(epoch, Ordering::Release);
+        self.reset_consumer();
+    }
+
+    #[cfg(test)]
+    pub fn consumer_epoch(&self) -> u64 {
+        self.consumer_epoch.load(Ordering::Acquire)
     }
 
     /// Events waiting to be drained.
@@ -211,5 +249,70 @@ mod tests {
         ring.publish(ev(0x9B));
         assert_eq!(unsafe { ring.drain(out.as_mut_ptr(), 1) }, 1);
         assert_eq!(out[0].seq, 12);
+    }
+
+    #[test]
+    fn epoch_mismatch_returns_zero_and_never_advances_read_pos() {
+        let ring = Box::new(EventRing::new());
+        ring.bind_consumer(7);
+        ring.publish(ev(0x41));
+        ring.publish(ev(0x42));
+
+        let mut out = [HookEvent::EMPTY; 4];
+        // A stale pump gets nothing even though events are queued.
+        assert_eq!(unsafe { ring.drain_epoch(out.as_mut_ptr(), 4, 6) }, 0);
+        assert_eq!(ring.pending(), 2);
+
+        // Still stale after more publishes: read_pos must not move at all.
+        ring.publish(ev(0x43));
+        assert_eq!(unsafe { ring.drain_epoch(out.as_mut_ptr(), 4, 0) }, 0);
+        assert_eq!(ring.pending(), 3);
+
+        // The bound generation drains all three in FIFO order.
+        assert_eq!(unsafe { ring.drain_epoch(out.as_mut_ptr(), 4, 7) }, 3);
+        assert_eq!([out[0].vk, out[1].vk, out[2].vk], [0x41, 0x42, 0x43]);
+        assert_eq!(ring.pending(), 0);
+    }
+
+    #[test]
+    fn bind_consumer_drops_backlog_but_keeps_seq_monotonic_and_ordered() {
+        let ring = Box::new(EventRing::new());
+        for i in 0..10 {
+            assert!(ring.publish(ev(i)));
+        }
+        assert_eq!(ring.pending(), 10);
+
+        ring.bind_consumer(2);
+        assert_eq!(ring.consumer_epoch(), 2);
+        assert_eq!(ring.pending(), 0, "backlog must be discarded on bind");
+        assert_eq!(ring.dropped(), 0, "bind is a deliberate reset, not a drop");
+
+        // Legacy drain still works (backward compatibility with old hosts).
+        ring.publish(ev(0xAA));
+        let mut out = [HookEvent::EMPTY; 8];
+        assert_eq!(unsafe { ring.drain(out.as_mut_ptr(), 8) }, 1);
+        assert_eq!(out[0].vk, 0xAA);
+        assert_eq!(out[0].seq, 10, "seq survives bind: 10 published before it");
+
+        // Epoch drain across a second bind: seq keeps climbing, no repeats,
+        // no out-of-order events.
+        ring.bind_consumer(3);
+        let mut seen = Vec::new();
+        for i in 0..20 {
+            assert!(ring.publish(ev(0x100 + i)));
+            let n = unsafe { ring.drain_epoch(out.as_mut_ptr(), 8, 3) };
+            assert_eq!(n, 1);
+            assert_eq!(out[0].vk, 0x100 + i, "no duplicate / out-of-order event");
+            seen.push(out[0].seq);
+        }
+        seen.dedup();
+        assert_eq!(seen.len(), 20, "every seq must be unique");
+        assert!(seen.windows(2).all(|w| w[1] == w[0] + 1), "seq must be strictly monotonic");
+        assert_eq!(seen[0], 11, "first seq after both binds continues from 10 + one legacy drain");
+
+        // Old generation is inert even at the end.
+        ring.publish(ev(0x200));
+        assert_eq!(unsafe { ring.drain_epoch(out.as_mut_ptr(), 8, 2) }, 0);
+        assert_eq!(ring.pending(), 1);
     }
 }

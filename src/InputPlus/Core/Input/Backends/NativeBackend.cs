@@ -49,6 +49,12 @@ internal sealed class NativeBackend : HookBackendBase
     /// </summary>
     private int _pumpGen;
 
+    /// <summary>
+    /// 是否已经成功给 ring 绑定过消费代次（只有新 dll 才会置位）。
+    /// 没绑定过时泵一律走老的 <see cref="NativeHook.Drain"/> —— 默认关时行为与现网逐字一致。
+    /// </summary>
+    private volatile bool _epochBindingActive;
+
     /// <summary>起泵的单飞闸（0/1）—— 两条泵抢同一个环形队列会丢事件、乱序。</summary>
     private int _pumpStarting;
 
@@ -195,6 +201,7 @@ internal sealed class NativeBackend : HookBackendBase
 
         try { _pump?.Join(1000); } catch (Exception ex) { CoreLog.Swallow(ex, "停原生泵线程"); }
         _pump = null;
+        _epochBindingActive = false;
         _watch?.Dispose();
         _watch = null;
 
@@ -306,7 +313,7 @@ internal sealed class NativeBackend : HookBackendBase
     /// 现场（2026-12-14 用户报"录制的时候键盘钩子掉了"）就是每 10 秒
     /// "自检失败 → 正在重装 → 重装后仍然失败"连刷 9 轮，只能重启进程。
     /// </summary>
-    private void StartPump()
+    private void StartPump(bool force = false)
     {
         if (Interlocked.CompareExchange(ref _pumpStarting, 1, 0) != 0)
         {
@@ -329,11 +336,22 @@ internal sealed class NativeBackend : HookBackendBase
         }
         try
         {
-            /* 已经有一条活泵就不要再起第二条 —— 这是重建路径的兜底保险。 */
-            if (_pump is { IsAlive: true }) return;
+            /* 已经有一条活泵就不要再起第二条 —— 这是重建路径的兜底保险。
+             * force 例外：强制重建就是要顶掉那条"还活着但心跳停了"的泵。 */
+            if (_pump is { IsAlive: true } && !force) return;
 
             /* 先加代次再起线程：旧泵即使还卡在某一轮里，下一圈也会看到自己不是当前代。 */
             int pumpGen = Interlocked.Increment(ref _pumpGen);
+            if (force)
+            {
+                /* 原子交接：先把 ring 的消费者绑定到新代次 —— 旧泵从此一行都取不到，
+                 * 积压也一并丢弃；seq 仍单调，新泵接手不会重复/乱序。
+                 * 旧 dll 缺导出时 BindConsumer 自己降级，这里据标志退回老 Drain。 */
+                NativeHook.BindConsumer((ulong)pumpGen);
+                _epochBindingActive = NativeHook.EpochBindingSupported;
+                CoreLog.Info($"[钩子] ring 消费代次已绑定到 gen={pumpGen}"
+                             + (_epochBindingActive ? "" : "（旧 dll 不支持，退回普通 drain）"));
+            }
             _pump = new Thread(() => PumpLoop(pumpGen))
             {
                 IsBackground = true,
@@ -395,7 +413,14 @@ internal sealed class NativeBackend : HookBackendBase
     {
         NativeHook.HookEvent[] buf = [];
         int n;
-        try { n = NativeHook.Drain(out buf, 256); }
+        try
+        {
+            /* 默认（没强制重建过）走老 Drain，行为与现网逐字一致；
+             * 只有绑定的新代次存在时才用 epoch 取事件 —— 旧泵自动失效。 */
+            n = _epochBindingActive
+                ? (int)NativeHook.DrainEpoch((ulong)pumpGen, out buf, 256)
+                : NativeHook.Drain(out buf, 256);
+        }
         catch (Exception ex) { CoreLog.Swallow(ex, "drain 原生事件"); n = 0; }
 
         if (n == 0)
@@ -447,18 +472,27 @@ internal sealed class NativeBackend : HookBackendBase
     /// 抢同一个环形队列（丢事件、down/up 乱序），比不修更糟。
     /// </summary>
     /// <returns>真的重建了吗</returns>
-    internal bool EnsurePump(string why)
+    internal bool EnsurePump(string why, bool force = false)
     {
-        if (_pump is { IsAlive: true }) return false;
+        /* ★ force 覆盖"线程还活着就不重建"的拒绝：PumpStalled 那一格线程还活着但
+         * 心跳停了，不 force 就永远修不了（见 HookPumpPolicy）。默认 false 的老
+         * 调用点（宏录制前预检、探针的 PumpExited 分支）行为一个字不变。 */
+        if (_pump is { IsAlive: true } && !force) return false;
 
-        CoreLog.Warn($"[钩子] 原生泵线程不在了（{why}）：重建泵线程（**不重装钩子**）—— " +
+        CoreLog.Warn($"[钩子] 原生泵线程{(force ? "（强制重建）" : "")}不在了（{why}）：重建泵线程（**不重装钩子**）—— " +
                      $"钩子侧 IsActive={NativeHook.IsActive}，" +
                      $"原生累计事件={NativeHook.EventCount()}，C# 累计交付={Host.DeliveredKeyCount}，" +
                      $"累计心跳={Interlocked.Read(ref _pumpBeats)}，最后一次心跳在 " +
                      $"{(PumpStalledMs < 0 ? "从未跑过" : PumpStalledMs + "ms 前")}");
-        StartPump();
+        StartPump(force);
         return _pump is { IsAlive: true };
     }
+
+    /// <summary>
+    /// 强制重建泵（PumpStalled 那一格的唯一修法）：先在 ring 上绑定新消费代次，
+    /// 让卡住的老泵彻底失效，再起新泵。只重建泵，不碰键盘钩子链。
+    /// </summary>
+    internal bool ForceRebuildPump(string why) => EnsurePump(why, force: true);
 
     /// <summary>诊断用：每秒记录一次原生钩子与泵线程的计数（`CLP_HOOK_WATCH=1`）。</summary>
     private void StartWatch()

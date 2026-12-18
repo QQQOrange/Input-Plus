@@ -1765,6 +1765,12 @@ public sealed partial class HotkeyEngine : IDisposable, IMacroEngineProbe
     /// </summary>
     public bool EnsureHookPump(string why) => _hook.EnsureNativePump(why);
 
+    /// <summary>
+    /// 强制重建泵（PumpStalled 的受控修法）：先绑 ring 新消费代次，再起新泵。
+    /// 只有设置里的 ForcePumpRebuild 打开时探针才会调它，默认路径完全不碰。
+    /// </summary>
+    public bool ForceRebuildHookPump(string why) => _hook.ForceRebuildNativePump(why);
+
     /// <summary>本进程当前有没有在装钩子（宿主模式下为 false）。</summary>
     public bool HookOwned => _hook.IsRunning;
 

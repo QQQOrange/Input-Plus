@@ -12,9 +12,10 @@ namespace InputPlus.Core.App;
 ///   * **SendInput** 被 UIPI 拦的是"低 → 高"：普通进程往提升窗口送键会被拒
 ///     （ERROR_ACCESS_DENIED = 5），提升进程往普通窗口送键是允许的。
 ///
-/// 于是"钩子放在提升进程、注入放在普通权限的钩子宿主"这套组合是自洽的：
-/// 看得全，且注入端与钩子端在同一完整性级别（注入事件自己也能被看见，
-/// 回声抑制 / 防双触发靠的就是这一点）。
+/// 钩子放在提升的**主进程**（只有它看得见提升窗口的输入），注入也从主进程
+/// 直接 SendInput —— 高 → 低本来就允许，不必再借一个"通常同样提升的"中继宿主。
+/// <see cref="InjectionRoute.HookHost"/> 只保留给历史/诊断路径（可回退），
+/// 实际走哪条以 <see cref="ResolveRoute"/> 的判据为准。
 /// </summary>
 internal enum InjectionRoute
 {
@@ -23,6 +24,16 @@ internal enum InjectionRoute
 
     /// <summary>下沉给 --hookhost 子进程（普通权限）去 SendInput。</summary>
     HookHost,
+}
+
+/// <summary>钩子由谁装（与"注入走哪条路"是两件事）。</summary>
+internal enum HookOwner
+{
+    /// <summary>本进程装钩子（提权时的常态，也是回退态）。</summary>
+    InProcess,
+
+    /// <summary>交给 --hookhost 子进程装（仅普通权限且确实交接成功）。</summary>
+    Host,
 }
 
 /// <summary>一次注入为什么注定失败。</summary>
@@ -66,16 +77,26 @@ internal static class ElevationState
     internal static void ForceElevatedForTest(bool? elevated) => _cachedElevated = elevated;
 
     /// <summary>
-    /// 注入路由：提升 ⇒ 下沉给普通权限的钩子宿主；未提升 ⇒ 本进程直接发。
-    ///
-    /// 这是本文件唯一要记住的规则，写成纯函数是为了能被自检钉住
-    /// （见 SelfTest.Elevation）。
+    /// 历史路由规则（保留给回退/诊断）：提升 ⇒ HookHost，未提升 ⇒ 本进程直接发。
+    /// 现网默认由 <see cref="ResolveRoute"/> 压过它 —— 宿主同级或没就绪时一律本进程发。
+    /// 写成纯函数是为了能被自检钉住（见 SelfTest.Elevation）。
     /// </summary>
     internal static InjectionRoute RouteFor(bool elevated)
         => elevated ? InjectionRoute.HookHost : InjectionRoute.InProcess;
 
     /// <summary>当前进程的注入路由（不考虑目标窗口）。</summary>
     internal static InjectionRoute Route => RouteFor(Elevated);
+
+    /// <summary>
+    /// 钩子归谁装（纯判据，自检逐格钉住）。
+    ///
+    /// 提权时**永远**在本进程：只有提升的钩子看得见提升窗口的输入，
+    /// 而经 ShellExecute 拉起的宿主通常仍然提升 —— 交给它没有收益，
+    /// 还会让热键整体失灵（宿主并不装钩子）。
+    /// 未提权时只有"宿主已 READY 且引擎真的交出去了"才算宿主持有。
+    /// </summary>
+    internal static HookOwner HookOwnerFor(bool elevated, bool hostReady, bool hookDelegated)
+        => elevated || !hostReady || !hookDelegated ? HookOwner.InProcess : HookOwner.Host;
 
     /// <summary>
     /// 结合目标窗口与宿主可用性算出实际走哪条路。

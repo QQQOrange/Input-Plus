@@ -1822,6 +1822,10 @@ public sealed class AppSettings
     public int QuitHotkeyVersion { get; set; }
 
     public GlobalOptions Global { get; set; } = new();
+
+    /// <summary>仅调试用的高级开关（默认全关，零行为变更）。</summary>
+    public AdvancedOptions Advanced { get; set; } = new();
+
     public QbarOptions Qbar { get; set; } = new();
 
     /// <summary>文件对话框搜索栏的开关与外观。</summary>

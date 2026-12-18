@@ -1,0 +1,47 @@
+classDiagram
+    class HostStateSnapshot {
+        +bool Capture
+        +bool Enabled
+        +bool Suspended
+        +bool Swallow
+        +bool Scope
+    }
+    class HookHost {
+        +ParseHostState(line) HostStateSnapshot?
+        +ApplyHostState(s, engine) void
+        +OrphanScopeExpired(scopeHeld, own, missSince, now, grace) bool
+        +ApplySnippetScope(taken, engine) void
+    }
+    class AppHost {
+        +BuildHostState() HostStateSnapshot
+        +SendHostState() void
+        +NotifyHostPopupSnippetScope(taken) void
+        +ProbeHookOnce(why, verbose) void
+    }
+    class ElevationState {
+        +HookOwnerFor(elevated, hostReady, delegated) HookOwner
+        +ResolveRoute(selfElev, recvElev, hostLive, hostElev) InjectionRoute
+    }
+    class EventRing {
+        +consumer_epoch AtomicU64
+        +publish(ev) bool
+        +drain_epoch(out, cap, epoch) u32
+        +bind_consumer(epoch) void
+        +reset_consumer() void
+    }
+    class NativeBackend {
+        -ulong _pumpGen
+        +EnsurePump(why) bool
+        +ForceRebuildPump(why) bool
+        -StartPump(force, gen) void
+    }
+    class HookPumpPolicy {
+        +Judge(nativeMode, nativeDelta, hookDelta, pumpDelta, pumpAlive) Verdict
+        +ShouldForceRebuild(verdict, enabled) bool
+    }
+    AppHost ..> HostStateSnapshot : 生成/发送
+    HookHost ..> HostStateSnapshot : 解析/幂等应用
+    AppHost ..> HookPumpPolicy : 判定泵处置
+    AppHost ..> ElevationState : 判定钩子归属/注入路由
+    NativeBackend ..> EventRing : 以 _pumpGen 作为消费代次
+    NativeBackend ..> HookPumpPolicy : Verdict 驱动重建

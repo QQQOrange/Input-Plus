@@ -86,6 +86,7 @@ public static class SettingsStore
         if (copy == null) return;
 
         target.Global = copy.Global;
+        target.Advanced = copy.Advanced;
         target.Qbar = copy.Qbar;
         target.Sync = copy.Sync;
         target.Security = copy.Security;
@@ -1853,6 +1854,8 @@ public static class SettingsStore
         SanitizeNulls(s);
 
         s.Global ??= new GlobalOptions();
+        /* 调试开关段：老配置没有这一段时给默认（全 false），行为与加字段前逐字一致。 */
+        s.Advanced ??= new AdvancedOptions();
         s.Qbar ??= new QbarOptions();
         s.Qbar.Pinned ??= new List<QEntry>();
         s.Qbar.Search ??= new Core.Qbar.Search.QbarSearchOptions();

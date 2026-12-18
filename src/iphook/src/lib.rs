@@ -44,6 +44,23 @@ pub extern "C" fn iphook_drain(out: *mut HookEvent, cap: u32) -> u32 {
     catch_unwind(|| unsafe { RUNTIME.ring.drain(out, cap) }).unwrap_or(0)
 }
 
+/// Epoch-checked drain for a forcibly rebuilt pump. A stale generation gets 0
+/// and cannot advance the ring's read position (see `ring::drain_epoch`).
+#[no_mangle]
+pub extern "C" fn iphook_drain_epoch(out: *mut HookEvent, cap: u32, epoch: u64) -> u32 {
+    if out.is_null() || cap == 0 {
+        return 0;
+    }
+    catch_unwind(|| unsafe { RUNTIME.ring.drain_epoch(out, cap, epoch) }).unwrap_or(0)
+}
+
+/// Bind the consumer generation and drop the old pump's backlog. `seq` stays
+/// monotonic, so events delivered after a rebuild are never duplicated.
+#[no_mangle]
+pub extern "C" fn iphook_bind_consumer(epoch: u64) {
+    let _ = catch_unwind(|| RUNTIME.ring.bind_consumer(epoch));
+}
+
 /// 队列满导致丢弃的事件数。
 #[no_mangle]
 pub extern "C" fn iphook_dropped() -> u64 {

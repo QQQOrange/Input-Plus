@@ -65,6 +65,10 @@ internal static class NativeHook
 
     // ── 事件流 ──
     [DllImport(Dll)] private static extern uint iphook_drain([Out] HookEvent[] buffer, uint cap);
+    /* 泵强制重建时的"消费代次"绑定（新 dll 才有）。旧 dll 缺导出时下面两个包装
+     * 会吞掉 EntryPointNotFoundException/DllNotFoundException，降级为"不修"。 */
+    [DllImport(Dll)] private static extern uint iphook_drain_epoch([Out] HookEvent[] buffer, uint cap, ulong epoch);
+    [DllImport(Dll)] private static extern void iphook_bind_consumer(ulong epoch);
     [DllImport(Dll)] private static extern uint iphook_pending();
     [DllImport(Dll)] private static extern ulong iphook_dropped();
     [DllImport(Dll)] private static extern void iphook_ring_clear();
@@ -292,6 +296,69 @@ internal static class NativeHook
         {
             CoreLog.Swallow(ex, "drain 原生事件");
             return 0;
+        }
+    }
+
+    /// <summary>这个 dll 是否支持消费代次绑定（旧 dll 缺导出时为 false，调用方必须降级为"不修"）。</summary>
+    internal static bool EpochBindingSupported => !_epochUnsupported;
+    private static volatile bool _epochUnsupported;
+
+    /// <summary>
+    /// 带代次取事件：只有当前绑定的那一代消费者能取到，旧泵一行都拿不到（也不会推进 read_pos）。
+    /// 旧 dll 没有 <c>iphook_drain_epoch</c> 时静默降级为 0 —— 调用方据此退回普通 <see cref="Drain"/>。
+    /// </summary>
+    internal static uint DrainEpoch(ulong epoch, out HookEvent[] buffer, int max = 256)
+    {
+        buffer = DrainBuffer;
+        if (!IsActive || _epochUnsupported) return 0;
+        int cap = Math.Min(max, DrainBuffer.Length);
+        try
+        {
+            return iphook_drain_epoch(DrainBuffer, (uint)cap, epoch);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _epochUnsupported = true;
+            return 0;
+        }
+        catch (DllNotFoundException)
+        {
+            _epochUnsupported = true;
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "drain 原生事件（代次）");
+            return 0;
+        }
+    }
+
+    /// <summary>设计里的单参签名：只问"取到几条"，缓冲区仍是静态复用的那一块。</summary>
+    internal static uint DrainEpoch(ulong epoch) => DrainEpoch(epoch, out _, 256);
+
+    /// <summary>
+    /// 绑定新的消费代次并丢弃旧泵留下的积压；<c>seq</c> 仍单调，故不会重复/乱序。
+    /// 旧 dll 缺导出时只是记一次日志并置位降级标志，**绝不抛异常打崩泵线程**。
+    /// </summary>
+    internal static void BindConsumer(ulong epoch)
+    {
+        if (_epochUnsupported) return;
+        try
+        {
+            iphook_bind_consumer(epoch);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _epochUnsupported = true;
+            CoreLog.Warn("[原生钩子] 这个 iphook.dll 不支持消费代次绑定，强制重建泵的功能不可用（降级为只报不修）");
+        }
+        catch (DllNotFoundException)
+        {
+            _epochUnsupported = true;
+        }
+        catch (Exception ex)
+        {
+            CoreLog.Swallow(ex, "绑定原生泵消费代次");
         }
     }
 

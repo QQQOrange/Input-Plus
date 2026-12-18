@@ -1,6 +1,7 @@
 using InputPlus.Core.Security;
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Text;
@@ -76,6 +77,75 @@ internal static class HookHost
     internal static bool OrphanScopeExpired(bool scopeHeld, bool foregroundIsOwn,
                                            long missSinceMs, long nowMs, int graceMs)
         => scopeHeld && !foregroundIsOwn && missSinceMs != 0 && nowMs - missSinceMs >= graceMs;
+
+    /// <summary>跨进程"可观察状态"命令前缀（主程序 → 宿主）。</summary>
+    internal const string StateCommandPrefix = "STATE";
+
+    /// <summary>
+    /// 宿主侧五项状态的一次快照（<c>STATE a b c d e</c>，每个是 0/1）。
+    ///
+    /// 为什么要它：CAPTURE/ENABLED/SUSPEND/SWALLOW/SNIPSCOPE 以前都是**一次性命令**，
+    /// 管道断一次（宿主重启、写入被拒）就永久失联 —— 用户看到的是"关掉面板后哪儿都不展开"
+    /// 或者"托盘暂停之后宿主照样吞键"。状态走"最新值槽 + 重连/周期补发"，
+    /// 以可观察事实为准，而不是赌某一条命令一定送到。
+    /// </summary>
+    internal readonly record struct HostStateSnapshot(
+        bool Capture, bool Enabled, bool Suspended, bool Swallow, bool Scope);
+
+    /// <summary>把快照序列化成线格式（纯函数，自检钉住往返无损）。</summary>
+    internal static string ToHostStateWire(HostStateSnapshot s)
+        => string.Format(CultureInfo.InvariantCulture,
+            "{0} {1} {2} {3} {4} {5}", StateCommandPrefix,
+            s.Capture ? 1 : 0, s.Enabled ? 1 : 0, s.Suspended ? 1 : 0,
+            s.Swallow ? 1 : 0, s.Scope ? 1 : 0);
+
+    /// <summary>
+    /// 解析 <c>STATE a b c d e</c>（纯函数，自检钉住）。格式不对一律返回 null —— 
+    /// 老宿主不认识这一行会忽略，新宿主收到坏行也不能把状态改成半个。
+    /// </summary>
+    internal static HostStateSnapshot? ParseHostState(string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return null;
+        string[] parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 6) return null;
+        if (!string.Equals(parts[0], StateCommandPrefix, StringComparison.Ordinal)) return null;
+
+        bool[] bits = new bool[5];
+        for (int i = 0; i < bits.Length; i++)
+        {
+            if (parts[i + 1].Length != 1) return null;
+            char c = parts[i + 1][0];
+            if (c != '0' && c != '1') return null;
+            bits[i] = c == '1';
+        }
+        return new HostStateSnapshot(bits[0], bits[1], bits[2], bits[3], bits[4]);
+    }
+
+    /// <summary>
+    /// 幂等落实一份状态快照：<paramref name="engine"/> 可空（中继/没引擎时只动闸门那一位）。
+    ///
+    /// 五项都是"赋值"不是"翻转"，连发两次与发一次等价 —— 这是"重连补发不怕重复"的前提。
+    /// Swallow 的语义与 <c>SWALLOW</c> 命令的 on 一致：true = 钩子还能吞键。
+    /// </summary>
+    internal static void ApplyHostState(HostStateSnapshot s, HotkeyEngine? engine)
+    {
+        if (engine != null)
+        {
+            engine.CaptureMode = s.Capture;
+            engine.Enabled = s.Enabled;
+            engine.Suspended = s.Suspended;
+            engine.SwallowUnavailable = !s.Swallow;
+        }
+        // 闸门是深度计数（Enter 可嵌套）：已接管时不再 Enter，保证"连发两次"真正幂等。
+        if (s.Scope)
+        {
+            if (!SnippetScope.ExpandedByPopup) ApplySnippetScope(true, engine);
+        }
+        else
+        {
+            ApplySnippetScope(false, engine);
+        }
+    }
 
     /// <param name="relayOnly">
     /// 中继模式：不装钩子，只执行主程序发来的 <c>INJECT</c> 命令（见
@@ -297,6 +367,24 @@ internal static class HookHost
                             bool on = cmdLine.Trim().EndsWith("1", StringComparison.Ordinal);
                             engine!.Suspended = on;
                             CoreLog.Info($"钩子宿主：引擎{(on ? "挂起（录制中）" : "恢复")}（SUSPEND {(on ? 1 : 0)}）");
+                        }
+                        else if (cmdLine.StartsWith(StateCommandPrefix + " ", StringComparison.Ordinal))
+                        {
+                            /* 五项状态一起落：这是"可观察事实为准"的补发通道。
+                             * 老宿主没有 STATE 分支会自然忽略（协议兼容），
+                             * 每次都是幂等赋值，重连补发/3s 周期补发都不会产生副作用。 */
+                            var snapshot = ParseHostState(cmdLine);
+                            if (snapshot.HasValue)
+                            {
+                                ApplyHostState(snapshot.Value, engine);
+                                CoreLog.Info($"钩子宿主：应用状态快照 "
+                                    + $"CAPTURE={(snapshot.Value.Capture ? 1 : 0)} "
+                                    + $"ENABLED={(snapshot.Value.Enabled ? 1 : 0)} "
+                                    + $"SUSPEND={(snapshot.Value.Suspended ? 1 : 0)} "
+                                    + $"SWALLOW={(snapshot.Value.Swallow ? 1 : 0)} "
+                                    + $"SCOPE={(snapshot.Value.Scope ? 1 : 0)}");
+                            }
+                            else Trace("忽略格式不对的 STATE 行：" + cmdLine);
                         }
                         else if (cmdLine.StartsWith(ScopeCommandPrefix, StringComparison.Ordinal))
                         {

@@ -1,6 +1,8 @@
 using System;
 using InputPlus.Core.App;
 using InputPlus.Core.Input;
+using InputPlus.Core.Settings;
+using InputPlus.UI;
 using static InputPlus.Core.Interop.NativeMethods;
 
 namespace InputPlus;
@@ -178,5 +180,60 @@ public static partial class SelfTest
         Check("普通权限重启标记：只生效一次、过期旧标记不算、可以撤销",
             noneYet && consumed && !consumedAgain && staleIgnored && cancelWorks,
             $"初始为空={noneYet}, 首次读={consumed}, 再读={!consumedAgain}, 过期忽略={staleIgnored}, 撤销={cancelWorks}");
+    }
+
+    /// <summary>
+    /// 提权窗口覆盖的"降级方案"自检（P0-1）：确认钩子装在提升进程、注入本进程直接发，
+    /// 且所有高风险改动默认关、可回退。不启动任何进程、不弹 UAC。
+    /// </summary>
+    private static void TestElevatedHookPlacement()
+    {
+        /* ① 钩子归属：提权时无论宿主 READY 与否、有没有"交出去"，都必须在本进程。
+         * 宿主从 ShellExecute 拉起来通常仍然提升，它根本不装钩子 —— 
+         * 判成 Host 就是热键整体失灵。 */
+        bool elevatedAlwaysInProcess =
+               ElevationState.HookOwnerFor(true, true, true) == HookOwner.InProcess
+            && ElevationState.HookOwnerFor(true, true, false) == HookOwner.InProcess
+            && ElevationState.HookOwnerFor(true, false, true) == HookOwner.InProcess
+            && ElevationState.HookOwnerFor(true, false, false) == HookOwner.InProcess;
+        Check("提权钩子归属：elevated 时恒为 InProcess（宿主何时都不装钩子）", elevatedAlwaysInProcess);
+
+        bool normalCells =
+               ElevationState.HookOwnerFor(false, true, true) == HookOwner.Host
+            && ElevationState.HookOwnerFor(false, true, false) == HookOwner.InProcess
+            && ElevationState.HookOwnerFor(false, false, true) == HookOwner.InProcess
+            && ElevationState.HookOwnerFor(false, false, false) == HookOwner.InProcess;
+        Check("提权钩子归属：普通权限只有 READY + 已交出才算宿主持有", normalCells);
+
+        /* ② 路由真值表（回退路径的纯判据仍在，且 ResolveRoute 三条例外照旧压过它）。 */
+        bool routeTable =
+               ElevationState.RouteFor(true) == InjectionRoute.HookHost
+            && ElevationState.RouteFor(false) == InjectionRoute.InProcess
+            && ElevationState.ResolveRoute(true, false, true, false) == InjectionRoute.HookHost
+            && ElevationState.ResolveRoute(true, false, true, true) == InjectionRoute.InProcess
+            && ElevationState.ResolveRoute(true, false, false, false) == InjectionRoute.InProcess
+            && ElevationState.ResolveRoute(false, false, true, false) == InjectionRoute.InProcess;
+        Check("提权注入路线：RouteFor/ResolveRoute 真值表不变（默认 InProcess 由 ResolveRoute 保证）", routeTable);
+
+        /* ③ 默认关：两个高风险开关出厂必须 false —— 默认 false 时行为与现网逐字一致。 */
+        var options = new AdvancedOptions();
+        Check("提权回退开关：ForceLegacyRelayHost / ForcePumpRebuild 默认 false",
+            !options.ForceLegacyRelayHost && !options.ForcePumpRebuild);
+
+        /* ④ 录键 CHANGE 事件只订阅一次：提权早退分支与正常分支都调 EnsureCaptureSinkHooked，
+         * 少了这一格就会一次录键切两次状态。 */
+        bool hooked = false;
+        bool first = AppHost.ClaimCaptureSinkSubscription(ref hooked);
+        bool second = AppHost.ClaimCaptureSinkSubscription(ref hooked);
+        bool third = AppHost.ClaimCaptureSinkSubscription(ref hooked);
+        Check("提权订阅：录键 Changed 只挂一次（重复调用不再订阅）",
+            first && !second && !third && hooked);
+
+        /* ⑤ 文案与现状一致：不能再告诉用户"注入下沉给普通权限中继"。 */
+        string text = ElevationNotice.Text;
+        Check("提权文案：钩子在提升进程、本进程直接 SendInput（无过时中继说法）",
+            text.Contains("提升的进程", StringComparison.Ordinal)
+            && text.Contains("直接发送", StringComparison.Ordinal)
+            && !text.Contains("改由普通权限的中继进程代发", StringComparison.Ordinal), text);
     }
 }

@@ -87,4 +87,66 @@ internal static class HookPumpPolicy
         if (pumpDelta > 0) return Verdict.PumpBusy;
         return pumpAlive ? Verdict.PumpStalled : Verdict.PumpExited;
     }
+
+    /// <summary>
+    /// PumpStalled 是否值得强制重建泵（纯函数，自检逐格钉住）。
+    ///
+    /// 默认 false = 保持"只报不修"的现网行为：两条泵抢同一个 SPSC ring 会丢事件、
+    /// down/up 乱序，比不修更糟。只有真正做了消费代次绑定（ring 层）之后才有资格打开。
+    /// </summary>
+    internal static bool ShouldForceRebuild(Verdict v, bool enabled)
+        => enabled && v == Verdict.PumpStalled;
+}
+
+/// <summary>
+/// 故障注入状态机用的泵控制面：生产由 AppHost 的适配器实现，自检用 fake 实现，
+/// 全程不碰真实全局钩子。
+/// </summary>
+internal interface IHookPumpControl
+{
+    /// <summary>先在 ring 上绑定新消费代次、再起新泵（原子交接）。false = 没能重建。</summary>
+    bool RebuildWithNewEpoch();
+
+    /// <summary>重建之后复验（注入探针，成功即恢复）。</summary>
+    bool Reverify();
+
+    /// <summary>失败时给用户一次降级提示。</summary>
+    void NotifyDegraded();
+
+    /// <summary>失败时退避（拉长下一次探针间隔）。</summary>
+    void BackOff();
+}
+
+/// <summary>受控强制重建的结局。</summary>
+internal enum PumpFaultOutcome
+{
+    /// <summary>开关没开 / 判据不是 PumpStalled：什么都没做。</summary>
+    NoAction = 0,
+
+    /// <summary>重建成功且复验通过。</summary>
+    RebuiltAndRecovered = 1,
+
+    /// <summary>重建了但复验没过（或压根没重建）：已提示 + 已退避。</summary>
+    RebuiltButFailed = 2,
+}
+
+/// <summary>
+/// Stalled → 绑定新代次重建 → 复验 → 失败则 notify + backoff（纯状态机，自检可驱动）。
+/// </summary>
+internal static class HookPumpRecovery
+{
+    internal static PumpFaultOutcome RecoverPump(
+        IHookPumpControl control, HookPumpPolicy.Verdict verdict, bool forceEnabled)
+    {
+        if (!HookPumpPolicy.ShouldForceRebuild(verdict, forceEnabled))
+            return PumpFaultOutcome.NoAction;
+
+        if (!control.RebuildWithNewEpoch() || !control.Reverify())
+        {
+            control.NotifyDegraded();
+            control.BackOff();
+            return PumpFaultOutcome.RebuiltButFailed;
+        }
+        return PumpFaultOutcome.RebuiltAndRecovered;
+    }
 }

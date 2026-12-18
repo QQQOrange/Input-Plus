@@ -1,0 +1,28 @@
+sequenceDiagram
+    participant P as 探针 AppHost.ProbeHookOnce
+    participant K as HookPumpPolicy
+    participant B as NativeBackend
+    participant R as iphook EventRing
+    participant M as 主程序 AppHost
+
+    Note over M: P0-2 跨段状态对账
+    M->>M: BuildHostState() 读 Capture/Enabled/Suspended/Swallow/Scope
+    M->>R: STATE c e s w scope（重连时 + 每 3s 补发）
+    Note over R: 宿主幂等 ApplyHostState；SNIPSCOPE 保留前台归属兜底
+
+    Note over P: P0-3 泵卡死处置
+    P->>K: Judge(nativeΔ, hookΔ, pumpΔ, pumpAlive)
+    K-->>P: PumpStalled
+    alt ForcePumpRebuild = true（默认 false）
+        P->>B: ForceRebuildPump()
+        B->>B: gen = ++_pumpGen
+        B->>R: bind_consumer(gen)：旧 epoch 失效 + 清积压
+        B->>B: StartPump(force, gen)
+        P->>P: ProbeHook 复验；失败则 notify + backoff
+    else 默认
+        P->>P: 只记日志 + 一次性提示，不重建
+    end
+
+    Note over M: P0-1 提权（现状确认，不改拓扑）
+    M->>M: ElevationState.HookOwnerFor(elevated=true,...) = InProcess
+    M->>M: 钩子留在提升主进程；Route=InProcess；日志报 IL/Route

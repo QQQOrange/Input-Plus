@@ -2,6 +2,15 @@
 > 本文件只保留最近约 30 个版本 —— 不是历史被删了，是它太长了（1.24MB）：
 > 每次发版的 diff、GitHub 的渲染、编辑器的打开都要付这份钱。
 
+## v1.9.51 — P0 健壮性加固：跨进程状态可观察事实兜底、提权钩子归属澄清、泵卡死代次交接（默认关）（2026-12-18）
+
+> 来源：对重构版四大子系统做「自研 vs 原版」对比评审后落的 P0 三项。全部默认关/零行为变更，本地搜索内核未动。
+
+- **跨进程状态改为「可观察事实为准」（T02）**：原先只有 SNIPSCOPE 有断线兜底，CAPTURE/ENABLED/SUSPENDED/SWALLOW 都是一次性命令，管道丢一段就静默失效。新增 `HostStateSnapshot`（Capture/Enabled/Suspended/Swallow/Scope 五项）与 wire `STATE <0|1>×5`、纯函数 `ParseHostState` 严格校验（6 段、前缀精确、值∈{0,1}，坏行仅 Trace）、幂等 `ApplyHostState`（闸门用 `ExpandedByPopup` 防重复 Enter）；宿主 ctlThread 加 `STATE ` 分支且兼容旧宿主忽略未知行。主侧 `BuildHostState`/`SendHostState`/`FlushHostState`/`TryFlushLatestState` 用「最新值槽」(失败留槽、新值覆盖、成功清槽)，挂到 PumpHookTraffic 3s 巡检、控制管道重连、宿主 READY 交接三处。新增 `SelfTest.HostState.cs`：32 种组合往返、坏行拒绝、连发两次幂等、断线补发、`OrphanScopeExpired` 真值表含「回到自家窗口」、D26 接线断言。
+- **提权窗口钩子归属澄清（T01，降级实现）**：实码确认提权时钩子本就装在提升进程（`Engine.Start(installHook:!HookHostReady)`）、高 IL 钩子可见提权窗口，原「显式提权钩子进程」方案风险过高且目标已达成，故降级为零行为风险版——新增纯判据 `HookOwnerFor`（elevated 恒 InProcess）与 `HookOwner` 枚举；订正 `ElevationNotice.Text`/`ElevationState` 里"注入下沉给普通权限中继"的 stale 文案；提权早退加结构化日志 `IL=Elevated, Hook=InProcess, Route=InProcess`；订阅统一走 `ClaimCaptureSinkSubscription` 只挂一次；新增默认关 `ForceLegacyRelayHost` 仅供调试（默认 false 时行为逐字不变）。relay 协议未动。新增 `TestElevatedHookPlacement` 验真值表/默认关/订阅一次/文案订正。
+- **泵卡死安全修复 + 故障注入自检（T03，默认关）**：`iphook/ring.rs` 的 `EventRing` 增 `consumer_epoch`，新增 `drain_epoch`（epoch 不符返回 0 且不推进 read_pos）/`bind_consumer`（置 epoch + reset_consumer，seq 单调），保留旧 `drain`；`lib.rs` 导出 `iphook_drain_epoch`/`iphook_bind_consumer`（catch_unwind + 空/cap 守卫）。`NativeHook` P/Invoke 缺导出时吞 EntryPointNotFound/DllNotFound 降级为"不修"；`NativeBackend` 用 `_pumpGen` 绑代次、重建前 `BindConsumer`、`EnsurePump(force)` 可覆盖 IsAlive 拒绝、`ForceRebuildPump`；`HookPumpPolicy` 新增纯函数 `ShouldForceRebuild` 与 `IHookPumpControl`/`PumpFaultOutcome`/`HookPumpRecovery` 状态机；探针 PumpStalled 分支接 `ForcePumpRebuild`（**默认关**，old-pump 夺队列问题由代次绑定解决）。新增 `SelfTest.HookPumpFault` 用 fake 驱动全状态机，不碰全局钩子；Rust 2 个 ring 单测。真机泵卡死恢复/提权 UAC 行为当前环境不可复现，默认关保证此刻零风险，留待真机 soak 后再决定是否默认开。
+- **构建/测试基线**：`dotnet build` Debug 0 警告 0 错误；`cargo test --offline` iphook 20 passed / 0 failed；`--selftest` 全量两次独立隔离目录 **10870 通过 / 0 失败 / 1 跳过**（基线 10846/1/1 的唯一 p99 抖动本次未复现）；新增子集 HostState 16/0、ElevatedHookPlacement 11/0、HookPumpFault 11/0。QA 独立复现并判定路由 NoOne。设计文档见 `docs/design/P0-1.9.50-detailed-design.md`。
+
 ## 未发布 — 合规重构（Wave K / Wave L）
 
 > 尚未发布；此处只记改动范围，版本号仍为 1.9.50。

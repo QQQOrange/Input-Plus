@@ -891,6 +891,7 @@ public static partial class SelfTest
         Section("提权");
         T(nameof(TestElevation), TestElevation);
         T(nameof(TestElevationRoute), TestElevationRoute);
+        T(nameof(TestElevatedHookPlacement), TestElevatedHookPlacement);
 
         Section("提权取词");
         T(nameof(TestSelectionElevated), TestSelectionElevated);
@@ -1154,10 +1155,15 @@ public static partial class SelfTest
         T(nameof(TestHookHostGate), TestHookHostGate);
         /* 等宿主 READY 的结束判据（v1.9.5）：READY 最优先 / 宿主死立刻放手 / 预算到才认输。 */
         T(nameof(TestHookHostWait), TestHookHostWait);
+        /* 跨进程状态"以可观察事实为准"（P0-2）：STATE 往返、幂等、断线补发、闸门兜底真值表。 */
+        T(nameof(TestHostState), TestHostState);
         /* 补喂的有界 + 幂等、重装限频（写错一次就是"打 3 个字出现 6 个"）。 */
         T(nameof(TestRawReplayPolicy), TestRawReplayPolicy);
         /* 「探针没回声」是钩子死了还是泵死了（v1.9.18：泵一死，Rearm 一万次也没用）。 */
         T(nameof(TestHookPumpVerdict), TestHookPumpVerdict);
+        /* 泵卡死的 E2E 故障注入状态机（P0-3）：默认关零行为变更，
+         * 开时绑定新代次 → 起新泵 → 复验 → 失败 notify+backoff（fake 驱动，不碰全局钩子）。 */
+        T(nameof(TestHookPumpFault), TestHookPumpFault);
         /* 重装额度是「每 10 分钟两次」而不是一辈子两次；录制中优先挂起；「句柄在但投递停」与
            「句柄失效」必须分开说（v1.9.20：现场句柄在、投递停，却被报成"被摘/正常"）。 */
         T(nameof(TestHookHygiene), TestHookHygiene);

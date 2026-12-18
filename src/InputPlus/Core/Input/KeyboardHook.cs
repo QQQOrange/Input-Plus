@@ -960,6 +960,13 @@ public sealed class KeyboardHook : IDisposable, IHookBackendHost
     /// <returns>真的重建了吗</returns>
     public bool EnsureNativePump(string why) => (_backend as NativeBackend)?.EnsurePump(why) ?? false;
 
+    /// <summary>
+    /// 强制重建泵（仅 PumpStalled 且开关打开时走）：先绑定新消费代次再起新泵。
+    /// 非原生模式下是 no-op（返回 false），与 <see cref="EnsureNativePump"/> 的中性语义一致。
+    /// </summary>
+    internal bool ForceRebuildNativePump(string why)
+        => (_backend as NativeBackend)?.ForceRebuildPump(why) ?? false;
+
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
         long t0 = Stopwatch.GetTimestamp();

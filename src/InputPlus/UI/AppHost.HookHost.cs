@@ -43,6 +43,15 @@ public sealed partial class AppHost
     /// </summary>
     private int _snippetScopePending = -1;
 
+    /// <summary>
+    /// 整份宿主状态的最新值槽（null = 没有待发；否则是一条完整的 <c>STATE a b c d e</c> 行）。
+    ///
+    /// 和片段闸门同理：状态不是事件，不能走"满了就拒收"的 <see cref="_hookHostCommands"/>。
+    /// 但它比事件优先级更高 —— 控制管道每轮先推状态、再推普通命令，
+    /// 所以断线期间攒下的那一份一定先落到宿主，恢复的是"可观察事实"而不是补发旧事件。
+    /// </summary>
+    private string? _hostStatePending;
+
     /// <summary>钩子宿主进程（最小进程，只装钩子跑热键）。</summary>
     private System.Diagnostics.Process? _hookHost;
 
@@ -391,6 +400,9 @@ public sealed partial class AppHost
          * 放在 CAS 之前 —— 这几个字节比下面那一整轮探活便宜得多，
          * 不该因为"上一轮还没跑完"就跟着被跳过。 */
         FlushSnippetScopeCommand();
+        /* 五项状态同样按"可观察事实"补发（3s 一次）：断线期间丢的那条状态，
+         * 下一次巡检就会重新送一遍，最后写入者赢，不怕重复。 */
+        SendHostState();
 
         if (Interlocked.CompareExchange(ref _hookTrafficBusy, 1, 0) != 0) return;
         _ = System.Threading.Tasks.Task.Run(() =>
@@ -612,6 +624,57 @@ public sealed partial class AppHost
     }
 
     /// <summary>
+    /// 采集主进程眼里的五项宿主状态（纯读，不发送）。
+    ///
+    /// 只从"可观察事实"取值：引擎自己的开关 + 闸门静态量，不看"上次命令发没发成功"。
+    /// 这样断线/队列满之后，下一轮补发的一定是**当前真值**而不是旧命令。
+    /// </summary>
+    internal Core.HookHost.HostStateSnapshot BuildHostState()
+        => new(Engine.CaptureMode, Engine.Enabled, Engine.Suspended,
+               Engine.SwallowUnavailable, Core.Input.SnippetScope.ExpandedByPopup);
+
+    /// <summary>把当前状态写进"最新值槽"并推一次。推不出去就留槽里，由重连/3s 巡检补发。</summary>
+    internal void SendHostState()
+    {
+        if (!Engine.HookDelegatedToHost) return;   // 钩子在本进程时没有宿主可发
+        string wire = Core.HookHost.ToHostStateWire(BuildHostState());
+        Interlocked.Exchange(ref _hostStatePending, wire);
+        FlushHostState();
+    }
+
+    /// <summary>把"状态最新值"推一次；推不出去（队列满）就原样留槽。</summary>
+    private void FlushHostState()
+    {
+        if (TryFlushLatestState(ref _hostStatePending, SendHookHostCommand)) return;
+        CoreLog.WarnOnce("钩子宿主命令队列已满（状态快照）",
+            "钩子宿主命令队列已满：状态快照留给下一轮重发（重连点/3s 巡检）");
+    }
+
+    /// <summary>
+    /// 最新值槽的通用语义（逻辑在这里，发送通道由调用方传入，自检换成假的）：
+    /// 没有待发 → 什么都不做；成功 → 只清"我推出去的那个值"；失败 → 槽里原样留着。
+    /// </summary>
+    /// <returns>true = 已无待发；false = 还堵着。</returns>
+    internal static bool TryFlushLatestState(ref string? pending, Func<string, bool> send)
+    {
+        string? wire = Volatile.Read(ref pending);
+        if (wire == null) return true;
+        if (!send(wire)) return false;
+        Interlocked.CompareExchange(ref pending, null, wire);
+        return true;
+    }
+
+    /// <summary>
+    /// 状态快照的两个补发点（自检 D26 接线断言用）。
+    /// 常量集中在代码里，自检断言这两个点都登记了 —— 删掉任何一处调用点就红。
+    /// </summary>
+    internal static readonly string[] HostStateCheckpoints =
+    {
+        "PumpHookTraffic(3s)",
+        "StartHookHostControlPipe(重连)",
+    };
+
+    /// <summary>
     /// 宿主的控制通道（本进程是服务端，宿主是客户端）。
     /// 目前只用来通知"开始/结束录键"：录键期间宿主不能吞键，否则触发键录不到。
     /// </summary>
@@ -628,14 +691,17 @@ public sealed partial class AppHost
                         System.IO.Pipes.PipeTransmissionMode.Byte,
                         System.IO.Pipes.PipeOptions.None);
                     server.WaitForConnection();
-                    CoreLog.Info("钩子宿主控制通道已连上（CAPTURE/SWALLOW/REHOOK/SNIPSCOPE 走这条）");
-                    /* 重连的第一件事：把可能积在"最新值槽"里的闸门状态补发出去。
+                    CoreLog.Info("钩子宿主控制通道已连上（CAPTURE/SWALLOW/REHOOK/SNIPSCOPE/STATE 走这条）");
+                    /* 重连的第一件事：把可能积在"最新值槽"里的状态补发出去。
                      * 断线期间攒下的那一条如果还留着，宿主会一直按旧状态跑 ——
-                     * 那正是"关掉面板之后别名再也不展开"的样子。 */
+                     * 那正是"关掉面板之后别名再也不展开"的样子。
+                     * 状态在同一循环里比普通命令优先：每轮先推状态，再推一条事件。 */
                     FlushSnippetScopeCommand();
+                    FlushHostState();
                     using var w = new System.IO.StreamWriter(server, System.Text.Encoding.UTF8) { AutoFlush = true };
                     while (server.IsConnected && !ct.IsCancellationRequested)
                     {
+                        if (_hostStatePending != null) FlushHostState();
                         if (_hookHostCommands.TryDequeue(out string? cmd)) w.WriteLine(cmd);
                         else Thread.Sleep(30);
                     }
@@ -644,6 +710,18 @@ public sealed partial class AppHost
                 catch { Thread.Sleep(500); }
             }
         });
+    }
+
+    /// <summary>
+    /// 录键 Changed 订阅的"只挂一次"判据（纯函数，自检钉住）。
+    /// 提权早退分支和正常启动分支都会调用 EnsureCaptureSinkHooked —— 
+    /// 少了这一格，两个入口各挂一次，录一次键会切两次状态。
+    /// </summary>
+    internal static bool ClaimCaptureSinkSubscription(ref bool hooked)
+    {
+        if (hooked) return false;
+        hooked = true;
+        return true;
     }
 
     /// <summary>
@@ -657,8 +735,7 @@ public sealed partial class AppHost
     /// </summary>
     private void EnsureCaptureSinkHooked()
     {
-        if (_captureSinkHooked) return;
-        _captureSinkHooked = true;
+        if (!ClaimCaptureSinkSubscription(ref _captureSinkHooked)) return;
         KeyCaptureSink.Changed += open =>
         {
             Engine.CaptureMode = open;
@@ -727,9 +804,15 @@ public sealed partial class AppHost
          * 所以钩子一定装在本进程（这本就是提权时唯一正确的形态：提升的钩子才看得见
          * 提升窗口的输入），`HookDelegatedToHost` 不会被置真，热键不会整体失灵。
          * 自证：`--tray` 提权启动时日志里那条 `[权限] …；注入路线：InProcess（钩子在本进程）`。 */
-        if (Core.App.ElevationState.Elevated)
+        /* 调试逃生开关（默认 false）：打开才回到"提权拉中继宿主"的老路径，
+         * 协议一个字不改（INJECT/RELAY 都在）。默认 false 时下面这段早退照旧。 */
+        bool forceLegacyRelay = Settings.Advanced.ForceLegacyRelayHost;
+
+        if (Core.App.ElevationState.Elevated && !forceLegacyRelay)
         {
-            CoreLog.Info("[权限] 提权模式下不再拉同级中继宿主（宿主也是提升的，中继无意义；钩子留在本进程）；"
+            /* 结构化日志：IL / 钩子归属 / 注入路线各占一个字段，排障时一眼分清三件事。 */
+            CoreLog.Info("[权限] IL=Elevated, Hook=InProcess, Route=InProcess；"
+                         + "提权模式下不再拉同级中继宿主（宿主也是提升的，中继无意义；钩子留在本进程）；"
                          + "注入路线：InProcess（本进程直接 SendInput）");
 
             /* 以前这段订阅排在"拉宿主"之后，提前返回就漏了 ——
@@ -745,8 +828,9 @@ public sealed partial class AppHost
             if (string.IsNullOrEmpty(exe)) return false;
 
             /* 普通权限下宿主就是"钩子进程"（不是中继）：由它装钩子、跑热键。
-             * `--relay` 只留给历史路径与诊断，正常启动不再使用。 */
-            bool wantRelay = false;
+             * --relay 只留给历史路径与诊断（提权 + ForceLegacyRelayHost=true 时走老路），
+             * 正常启动不再使用。 */
+            bool wantRelay = Core.App.ElevationState.Elevated;
 
             var hostArgs = new List<string> { "--hookhost", pipeName, Environment.ProcessId.ToString() };
             if (wantRelay) hostArgs.Add("--relay");
@@ -985,6 +1069,9 @@ public sealed partial class AppHost
                     CoreLog.Info("钩子宿主就绪时 Qbar 已接管片段：补发闸门命令");
                     NotifyHostPopupSnippetScope(true);
                 }
+                /* 交接点也补一份完整状态：主进程此刻的状态可能和宿主"上次那条命令"
+                 * 已经不一致（启动那一秒用户切了层/开了捕获窗），以可观察事实为准。 */
+                SendHostState();
                 return true;
             }
 
@@ -1157,6 +1244,43 @@ public sealed partial class AppHost
         if (_silentWhileInstalledNotified) return;
         _silentWhileInstalledNotified = true;
         Notify(Loc.T("键盘钩子还在，但系统不再把按键投递给它（多半是安全软件或链上更前面的钩子拦了投递）：已改用 Raw Input —— 热键与工作流录制正常，吞键和长按抑制暂时用不了"));
+    }
+
+    /// <summary>
+    /// 泵故障状态机的生产适配器（自检用 fake 替身，不碰真实钩子）。
+    /// 只在 ForcePumpRebuild 打开、且判据是 PumpStalled 时才会被 new 出来。
+    /// </summary>
+    private sealed class EnginePumpControl : IHookPumpControl
+    {
+        private readonly AppHost _host;
+
+        internal EnginePumpControl(AppHost host) { _host = host; }
+
+        public bool RebuildWithNewEpoch()
+            => _host.Engine.ForceRebuildHookPump("探针判定泵卡死（强制重建，已绑新消费代次）");
+
+        public bool Reverify()
+        {
+            for (int attempt = 1; attempt <= 3; attempt++)
+            {
+                Thread.Sleep(150);
+                if (_host.Engine.ProbeHook(900) == true) return true;
+            }
+            return false;
+        }
+
+        public void NotifyDegraded()
+        {
+            if (_host._degradedNotified) return;
+            _host._degradedNotified = true;
+            _host.Notify(Loc.T("键盘钩子失效了，热键暂时用不了：可以继续用，也可以稍后重启程序恢复"));
+        }
+
+        public void BackOff()
+        {
+            _host._probeFailures++;
+            _host.BackOffProbeInterval();
+        }
     }
 
     private void ProbeHookOnce(string why, bool verbose = false)
@@ -1345,6 +1469,28 @@ public sealed partial class AppHost
                                  $"（当前 vk=0x{Engine.HookStuckVk:X2}，已卡 {Engine.HookCallbackStuckMs}ms，" +
                                  $"探针期间原生收到 {nativeDelta} 个、C# 交付 0 个）。" +
                                  $"重建泵没用，本次不重装钩子（{why}）");
+
+                    /* ★ P0-3：受控强制重建（默认关）。开关没开时下面这段完全不执行，
+                     * 行为与现网逐字一致（只报不修）。打开后才走"绑新消费代次 → 起新泵 → 复验"；
+                     * 失败仍落到同一条提示出口 + 退避，不让用户面对"热键全没了还没人说话"。 */
+                    bool forcePumpRebuild = Settings.Advanced.ForcePumpRebuild;
+                    if (HookPumpPolicy.ShouldForceRebuild(verdict, forcePumpRebuild))
+                    {
+                        PumpFaultOutcome outcome = HookPumpRecovery.RecoverPump(
+                            new EnginePumpControl(this), verdict, forcePumpRebuild);
+                        if (outcome == PumpFaultOutcome.RebuiltAndRecovered)
+                        {
+                            _probeFailures = 0;
+                            if (!verbose) SetProbeInterval(TimeSpan.FromSeconds(60));
+                            CoreLog.Info("强制重建泵线程后自检通过：钩子已恢复（ring 已绑新消费代次）");
+                        }
+                        else
+                        {
+                            CoreLog.Warn("强制重建泵线程没能救回来：已按降级节奏提示并退避");
+                        }
+                        return;
+                    }
+
                     /* ★ 1.9.18（R3）：同 PumpExited 那条 —— 以前这里直接 return，
                      * 用户面对的是"热键全没了"却没有任何提示。走同一条 Notify 出口。
                      *
