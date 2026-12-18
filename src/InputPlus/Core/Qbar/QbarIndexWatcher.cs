@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -865,7 +865,7 @@ internal static class QbarIndexWatcher
             /* ★ TD-10：前缀先去重、**收敛**，再拿它把 `_upsert` 里落在旧子树下的条目剔掉。
              *
              * 剔掉不是为了"正确"，是为了不做无用功：下游 `OnWatcherBatch` 本来就把
-             * Upserted 排在 Deleted/DeletedPrefixes 之前，而 ipidx 的删除只吃它之前的 add ——
+             * Upserted 排在 Deleted/DeletedPrefixes 之前，而 tantivy 的删除只吃它之前的 add ——
              * 所以那些条目加了也会被同一批的删除吃掉。这里剔掉只是省一次白写。
              *
              * 局限（诚实写在代码里，不靠注释掩盖）：如果同一批里"删掉一个目录又立刻重建它、
@@ -892,7 +892,8 @@ internal static class QbarIndexWatcher
              *
              * 为什么必须做（不只是优化）：删一棵大树（`rm -rf node_modules`）时内核会给
              * **每一个**被删条目各报一条 REMOVED，三万条文件就带三万条"不可能有子树"的前缀。
-             * 每条前缀在 Rust 侧是一次删除操作，而每条删除在 commit 时都要对每个段求值一次，
+             * 每条前缀在 Rust 侧是一次删除操作，而每条删除在 commit 时都要对每个段求值一次
+             * （vendored tantivy `index_writer.rs:95-122` 的 `advance_deletes`），
              * 那是三万 × 段数 次词条字典 seek —— 而这一整批的正确性只需要那几个上层目录。
              * 丢掉的全是冗余：被丢的每一条要么已被上层前缀覆盖，要么它自己的那条记录
              * 在 `_deleted`（精确删除）里，本来就会被处理。 */
@@ -931,7 +932,7 @@ internal static class QbarIndexWatcher
 
             /* F06：**不再**在监视线程上同步调 `_onBatch`。
              *
-             * 为什么：`_onBatch`（→ OnWatcherBatch → Upsert/Delete/DeletePrefix → ipidx 提交）
+             * 为什么：`_onBatch`（→ OnWatcherBatch → Upsert/Delete/DeletePrefix → tantivy 提交）
              * 慢起来是几十上百毫秒，而这正跑在"监视线程"上 —— 期间目录变更全部积压在内核缓冲里，
              * 溢出就丢事件（就是上面 ErrorNotifyEnumDir 那条）。改成入单消费者写队列
              * （FIFO 保序 + 代次过滤 + 溢出丢最旧并交由重扫兜底）。 */

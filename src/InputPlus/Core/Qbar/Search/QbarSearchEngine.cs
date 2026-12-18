@@ -142,8 +142,8 @@ internal sealed class QbarSearchOutcome
     /// </summary>
     public string Profile { get; set; } = "";
 
-    /// <summary>本次结果由谁提供："builtin"（进程内索引）/ "off"（索引不可用，结果为 0，不静默换源）。</summary>
-    public string Backend { get; set; } = "builtin";
+    /// <summary>本次结果由谁提供："tantivy"（进程内索引）/ "off"（索引不可用，结果为 0，不静默换源）。</summary>
+    public string Backend { get; set; } = "tantivy";
 
     /// <summary>实际发给索引的查询描述（没走索引时为空）。</summary>
     public string BackendQuery { get; set; } = "";
@@ -213,7 +213,7 @@ internal static class QbarSearchEngine
     /// <summary>
     /// 普通关键词要不要顺带查正文（设置页「正文索引 → 普通关键词也搜正文」）。
     /// 查询上下文从设置里现搭，所以这里是个"最近一次上下文"的静态快照 ——
-    /// 与 <see cref="QbarIndexBackend.FacetsEnabled"/> 同类，不做成参数是为了
+    /// 与 <see cref="QbarTantivyBackend.FacetsEnabled"/> 同类，不做成参数是为了
     /// 不动后端那条已经稳定的调用签名。
     /// </summary>
     internal static bool ContentMergeEnabled { get; private set; } = true;
@@ -265,17 +265,17 @@ internal static class QbarSearchEngine
 
         var search = Stopwatch.StartNew();
 
-        /* 单一后端：进程内 ipidx 索引。索引没就绪就**明确提示、结果为 0**，
+        /* 单一后端：进程内 tantivy 索引。索引没就绪就**明确提示、结果为 0**，
          * 不静默换源 —— 改造前有一条"降级到内存快照"的备用路，两个索引的覆盖面
          * 差一个量级，静默降级会让用户以为"文件不存在"（旧 DECISIONS D25 的教训）。
          * TryRun 返回 true 但 0 条是**有效结果**，不是失败。 */
         IReadOnlyList<FileSearchHit> raw = Array.Empty<FileSearchHit>();
-        bool usedBackend = QbarIndexBackend.TryRun(
+        bool usedBackend = QbarTantivyBackend.TryRun(
             spec, window, out List<FileSearchHit> indexHits, out string indexQuery, out string backendDetail);
         if (usedBackend)
         {
             raw = indexHits;
-            outcome.Backend = "builtin";
+            outcome.Backend = "tantivy";
             outcome.BackendQuery = indexQuery;
         }
         else
@@ -356,7 +356,7 @@ internal static class QbarSearchEngine
             outcome.Hits.Add(view);
         }
 
-        BuildFacets(outcome, QbarIndexBackend.LastIndexFacets);
+        BuildFacets(outcome, QbarTantivyBackend.LastIndexFacets);
 
         if (profile != null)
         {
@@ -560,7 +560,7 @@ internal static class QbarSearchEngine
                 /* 模糊兜底：索引用「每个字符都出现」把候选捞出来（子序列的必要条件，
                  * 所以不漏），这里再判真子序列并打分。编辑距离 1 的近似命中
                  * （索引标 fz=2）直接收下并标注"近似"。 */
-                List<IndexHit> fuzzyRaw = QbarIndexBackend.Fuzzy(text, 24, translation.Spec);
+                List<IndexHit> fuzzyRaw = QbarTantivyBackend.Fuzzy(text, 24, translation.Spec);
                 var fuzzy = new List<FileSearchHit>(fuzzyRaw.Count);
                 foreach (IndexHit raw in fuzzyRaw)
                 {

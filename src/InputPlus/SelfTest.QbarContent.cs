@@ -357,7 +357,7 @@ public static partial class SelfTest
     /// 现场链路：点重建 → <c>_cts.Cancel()</c> → 抽取线程还没退干净、文件句柄还开着
     /// → `Directory.Delete(recursive: true)` 失败被空 catch 吞掉 → 照样 `Start()`
     /// → 在一份旧 schema 的目录上重开 →
-    /// `索引 schema 版本不匹配（磁盘 N，当前程序需要 M），需要重建`。
+    /// `Schema error: 'An index exists but the schema does not match.'`。
     /// 用户看到的是"点了重建，报失败，还卡着不动"，而屏幕上没有任何可行动的线索。
     ///
     /// 这条断言钉住三件事（任何一条漏掉都会让"假成功"回来）：

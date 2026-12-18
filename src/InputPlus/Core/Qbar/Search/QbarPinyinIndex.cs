@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 
 namespace InputPlus.Core.Qbar.Search;
@@ -9,7 +9,7 @@ internal readonly record struct QbarPinyinHit(string Path, bool IsDir, int Quali
 /// 拼音检索的门面。
 ///
 /// 改造前它是一张自己建的内存表（把 CJK 名字的拼音首字母/全拼摊进 string[]）。
-/// 现在拼音进了 ipidx 索引本身（<c>pinyin</c> / <c>pinyin_initials</c> 两个字段），
+/// 现在拼音进了 tantivy 索引本身（<c>pinyin</c> / <c>pinyin_initials</c> 两个字段），
 /// 这里只保留**同一套对外形状**，让上层（<c>QbarSearchEngine.TryEnhance</c>）一行都不用改：
 ///   · <see cref="Ready"/> / <see cref="Building"/> / <see cref="Count"/> 转成索引的状态；
 ///   · <see cref="Query"/> 走索引拿候选，再用 <see cref="QbarPinyin.Quality"/> 打同一套档位分。
@@ -72,12 +72,12 @@ internal static class QbarPinyinIndex
         if (!QbarIndex.Ready) return hits;
 
         /* 多要一批：索引给的是"拼音里含这些 2-gram"的超集，判档之后会掉一批。 */
-        List<IndexHit> raw = QbarIndexBackend.Pinyin(q, Math.Min(limit * 8, 400), null);
+        List<IndexHit> raw = QbarTantivyBackend.Pinyin(q, Math.Min(limit * 8, 400), null);
         if (raw.Count == 0)
         {
             /* 子序列（yh → yinhang）在 2-gram AND 里查不到：两段拼音中间隔着别的字母。
              * 索引侧的模糊入口用「逐字符 1-gram AND」兜住这个必要条件，再来这里判档。 */
-            raw = QbarIndexBackend.Fuzzy(q, Math.Min(limit * 8, 400), null);
+            raw = QbarTantivyBackend.Fuzzy(q, Math.Min(limit * 8, 400), null);
         }
 
         var scored = new List<(int Quality, string Path, bool IsDir)>(raw.Count);

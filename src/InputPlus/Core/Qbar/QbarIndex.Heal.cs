@@ -71,7 +71,7 @@ internal static partial class QbarIndex
 
         /* 从没打开过索引（CLP_NO_INDEX / 原生库缺失 / 夹具还没发布）：没有目录可重开。
          * 别去 OpenEx("") —— 那是一定失败的，只会白写一条误导人的日志。 */
-        string dir = IndexNative.CurrentDir;
+        string dir = TantivyApi.CurrentDir;
         if (dir.Length == 0) return HealResult.NotAttempted;
 
         /* 快照一份再重放：重放期间 `_pendingOps` 可能被新批次追加（扫描线程在等 WriteGate，
@@ -128,8 +128,8 @@ internal static partial class QbarIndex
             landedBase = DocsIfKnown();
             /* 只认第一次：即使那次读不到（-1）也不在后几次补，否则会把前一次 Close 的落盘算进去。 */
             if (attempt == 1) firstBase = landedBase;
-            IndexNative.Close();
-            int rc = IndexNative.OpenEx(dir);
+            TantivyApi.Close();
+            int rc = TantivyApi.OpenEx(dir);
             if (rc != 0)
             {
                 /* 重开失败本身就说明目录还被占着，直接进下一轮退避。
@@ -170,7 +170,7 @@ internal static partial class QbarIndex
 
             /* 落盘验证的基线与"实测增量"都相对 `landedBase` 算（`-1` = 读不到）。 */
             if (!ReplayOps(ops, jsonLegacy, out plannedAdds, out acceptedAdds, out string stop)
-                || !IndexNative.Commit())
+                || !TantivyApi.Commit())
             {
                 /* ★ 1.9.4：`stop` 是"删不掉所以没写"这类**带原因**的失败原话（见 ReplayOps）。
                  * 没有原因时（走到这里只是因为 commit 失败）沿用原来的话 ——
@@ -220,7 +220,7 @@ internal static partial class QbarIndex
                 forcedFullReplay = true;
                 int plannedAgain = 0, acceptedAgain = 0;
                 if (ReplayOps(ops, jsonLegacy, out plannedAgain, out acceptedAgain, out string stopAgain)
-                    && IndexNative.Commit())
+                    && TantivyApi.Commit())
                 {
                     plannedAdds = plannedAgain;
                     acceptedAdds = acceptedAgain;
@@ -339,7 +339,7 @@ internal static partial class QbarIndex
          * commit 失败"那一格，那个 writer 的待提交内容不可信（见 IsWriterKilledError）。
          * 重开的目的是让后面的写入不至于全变成"索引未打开"——
          * 一个坏批次不该让整块功能停摆。 */
-        IndexNative.Close();
+        TantivyApi.Close();
         /* 收尾这次重开也要过**同一道闸**（ShouldTryReopen + 补开暂停）：连续开不起来的时候
          * 再发一次只是多一行噪声。真需要打开时，EnsureOpenLocked / EnsureQueryable 会在
          * 暂停期结束后自己补开（它们看的是同一本账）。 */
@@ -347,7 +347,7 @@ internal static partial class QbarIndex
                               && ShouldTryReopen(writerDead: false, lastWriteOkMs: 0,
                                                  Environment.TickCount64, WriterDeadGraceMs,
                                                  Volatile.Read(ref _openFailStreak));
-        int reopen = tryFinalReopen ? IndexNative.OpenEx(dir) : -1;
+        int reopen = tryFinalReopen ? TantivyApi.OpenEx(dir) : -1;
         if (reopen != 0 && tryFinalReopen)
         {
             /* 打不开就退一步，别把索引永久留在"未打开"：目录已经记在
@@ -356,7 +356,7 @@ internal static partial class QbarIndex
              * 这里放弃之后索引一直"未打开"，连原本可搜的 83,578 条也读不到了。 */
             NoteOpenFailure(reopen, "重开重放收尾");
             CoreLog.WarnOnce("索引重开失败",
-                "索引重开重放失败后仍打不开索引（rc=" + reopen + "）：" + IndexNative.LastError
+                "索引重开重放失败后仍打不开索引（rc=" + reopen + "）：" + TantivyApi.LastError
                 + "。索引暂时停在未打开，下次写入 / 查询时用 " + dir + " 补开");
         }
         else if (reopen == 0)
@@ -467,7 +467,7 @@ internal static partial class QbarIndex
     /// </summary>
     private static long DocsIfKnown()
     {
-        IndexStats stats = IndexNative.Stats();
+        IndexStats stats = TantivyApi.Stats();
         return stats.Ok ? stats.Docs : -1;
     }
 }

@@ -213,7 +213,7 @@ internal static class QbarQueryTranslator
 
         if (spec.ContentRequested)
         {
-            /* 这里只记录"这次查了正文"。正文索引没就绪时由后端（QbarIndexBackend）
+            /* 这里只记录"这次查了正文"。正文索引没就绪时由后端（QbarTantivyBackend）
              * 把原因写得具体（未开启 / 正在建 / 抽不出来），翻译层不替它下结论。 */
             result.Stage("content",
                 "content=" + string.Join("|", spec.ContentTerms.Concat(spec.ContentPhrases)));

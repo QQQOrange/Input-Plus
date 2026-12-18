@@ -74,7 +74,7 @@ internal sealed class ContentStats
 /// <summary>
 /// 正文索引的 P/Invoke 层（ipidx.dll 里第二套 Index）。
 ///
-/// 与 <see cref="IndexNative"/> 的约定完全一致：UTF-8 字节 + 显式长度、出参是
+/// 与 <see cref="TantivyApi"/> 的约定完全一致：UTF-8 字节 + 显式长度、出参是
 /// <see cref="IpIdxBuf"/> 并由调用方归还、所有失败都变成可判断的返回值 + LastError。
 /// 唯一区别是它指向**另一个索引目录**，所以两套索引可以各自开关、各自重建。
 /// </summary>
@@ -89,7 +89,7 @@ internal static class ContentNative
 
     internal static string LastError { get; private set; } = "";
 
-    internal static bool Available => IndexNative.IsAvailable;
+    internal static bool Available => TantivyApi.IsAvailable;
 
     internal static int SchemaVersion()
     {
@@ -225,7 +225,7 @@ internal static class ContentNative
         var result = new ContentSearchResult();
         if (!Available)
         {
-            result.Error = IndexNative.StatusText;
+            result.Error = TantivyApi.StatusText;
             return result;
         }
         try
@@ -250,7 +250,7 @@ internal static class ContentNative
         var stats = new ContentStats();
         if (!Available)
         {
-            stats.Error = IndexNative.StatusText;
+            stats.Error = TantivyApi.StatusText;
             return stats;
         }
         try

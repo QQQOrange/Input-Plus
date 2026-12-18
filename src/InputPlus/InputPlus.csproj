@@ -96,7 +96,7 @@
     <IncludeDiagnostics Condition="'$(IncludeDiagnostics)' == '' and '$(Configuration)' == 'Release'">false</IncludeDiagnostics>
     <IncludeDiagnostics Condition="'$(IncludeDiagnostics)' == '' and '$(Configuration)' != 'Release'">true</IncludeDiagnostics>
     <!-- 原生库（ipidx.dll）随单文件发布一起打包，运行时解压到临时目录再加载。
-         见 Core/Qbar/Search/IndexNative.cs 的 DllImport("ipidx")。 -->
+         见 Core/Qbar/Search/TantivyApi.cs 的 DllImport("ipidx")。 -->
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
 

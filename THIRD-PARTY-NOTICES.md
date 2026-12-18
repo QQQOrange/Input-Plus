@@ -1,9 +1,10 @@
 # 第三方代码与许可声明 / Third-Party Notices
 
 > **口径（留痕式声明）**：本文件同时陈述两类事实 ——
-> ① **当前源码树**实际存在或链接的第三方组件（见「当前源码树实际第三方依赖」：`src/iphook` 的 Rust crates）；
+> ① **当前源码树**实际存在或链接的第三方组件（见「当前源码树实际第三方依赖」：vendored tantivy 0.27.0
+> 及其 Rust crates、`src/iphook` 的 Rust crates）；
 > ② **历史版本**（v1.9.50 及以前）曾随包分发、现已从当前树移除的组件（AltSnap / AltDrag 历史派生、
-> vendored tantivy、5 个 NuGet 运行时库）。
+> 5 个 NuGet 运行时库）。
 > **历史版本已产生的许可义务不因本文件更新而撤回**：已发布版本的分发仍受当时所附许可约束。
 > 本文件不是法律意见；许可切换、披露范围与衍生性最终认定以律师书面意见为准（`docs/GATE.md` G2）。
 
@@ -51,21 +52,18 @@ AltSnap 与 AltDrag 均为 **GPLv3（或更新版本）**；历史版本中这�
 
 ---
 
-## 历史记录：tantivy（v1.9.50 及以前随包，当前已移除）
+## tantivy
 
 - 项目：tantivy — https://github.com/quickwit-oss/tantivy
-- 版本：0.27.0（v1.9.50 及以前 vendored 于 `third_party/tantivy/`，作为 `src/ipidx` 的路径依赖随 `ipidx.dll` 分发）
-- 许可：MIT（原文为当时的 `third_party/tantivy/LICENSE`，随包副本为当时的 `licenses/tantivy-MIT.txt`）
+- 版本：0.27.0（vendored 于 `third_party/tantivy/`，作为 `src/ipidx` 的路径依赖随 `ipidx.dll` 分发）
+- 许可：MIT（原文见 `third_party/tantivy/LICENSE`，随包副本见 `licenses/tantivy-MIT.txt`）
 - 版权：Copyright (c) 2018 by the project authors, as listed in the AUTHORS file.
-  （当时权利人清单见 `third_party/tantivy/AUTHORS`）
-- 变更：当时含 Input Plus 的 2 处补丁（索引线程死因记录、原子写拒绝访问有界重试），
-  详见当时的 `third_party/tantivy/VENDOR.md`；`LICENSE`、`AUTHORS`、`CHANGELOG.md` 原样保留。
-- **当前状态**：`third_party/tantivy/` 已从当前树移除（Wave K）；本地索引内核改为自有实现 `src/ipidx`
-  （零第三方 crate 依赖，`src/ipidx/Cargo.lock` 只含 `ipidx` 自身），当前树不再包含或链接 tantivy。
-  v1.9.50 及以前已发布版本的 tantivy MIT 许可声明继续适用；已发布版本目录（如 `dist/1.9.50+lic/`）
-  保有当时的许可文本副本。
+  （权利人清单见 `third_party/tantivy/AUTHORS`）
+- 变更：含 Input Plus 的 2 处补丁（索引线程死因记录、原子写拒绝访问有界重试），
+  详见 `third_party/tantivy/VENDOR.md`；`LICENSE`、`AUTHORS`、`CHANGELOG.md` 原样保留。
+- 对外说明：本程序的本地全文索引基于 tantivy（MIT）构建，`ipidx` 为自有的 FFI/业务层。
 
-### MIT License（tantivy；历史版本许可原文，保留）
+### MIT License（tantivy）
 
 ```text
 Copyright (c) 2018 by the project authors, as listed in the AUTHORS file.
@@ -105,8 +103,12 @@ WMI 亮度 = `Core/Windows/WmiBrightness.cs`；UI Automation 改用 .NET 桌面�
 
 ## 当前源码树实际第三方依赖
 
-当前树内第三方代码依赖只剩 `src/iphook` 的 15 个 Rust crates（构建期拉取的库）。
-`src/ipidx` **零第三方 crate 依赖**；主程序 `InputPlus.csproj` 无 NuGet `PackageReference`。
+当前树内第三方代码依赖：
+- `src/ipidx`：vendored tantivy 0.27.0（`third_party/tantivy/`）及 `src/ipidx/Cargo.lock` 解析出的
+  135 个传递 Rust crates（构建期路径依赖 / crates.io 依赖，逐个组件与 SPDX 表达式见
+  `tools/gen_sbom.py` 生成的 CycloneDX SBOM）；
+- `src/iphook`：15 个 Rust crates（构建期拉取的库，见下表）。
+主程序 `InputPlus.csproj` 无 NuGet `PackageReference`。
 
 ### Rust crates（`src/iphook/Cargo.lock`，15 个）
 
@@ -131,9 +133,11 @@ WMI 亮度 = `Core/Windows/WmiBrightness.cs`；UI Automation 改用 .NET 桌面�
 许可原文（取自本机 cargo registry 的 crate 源码目录，逐字节复制）放在 `licenses/`：
 `windows-rs-MIT.txt`、`windows-rs-Apache-2.0.txt`（windows 系，Copyright (c) Microsoft Corporation）；
 `rust-proc-macro-MIT.txt`、`rust-proc-macro-Apache-2.0.txt`（proc-macro2 / quote / syn / unicode-ident）；
-`unicode-ident-Unicode-3.0.txt`（Unicode License V3，Copyright (c) 1991-2023 Unicode, Inc.）。
-`tools/license.sha256` 登记 `LICENSE` 与上述 5 份文本的 sha256；`tools/gen_sbom.py` 生成的
-CycloneDX SBOM 以本表为准（15 个 crates + 4 个历史/参考条目 = 19 个组件）。
+`unicode-ident-Unicode-3.0.txt`（Unicode License V3，Copyright (c) 1991-2023 Unicode, Inc.）；
+`tantivy-MIT.txt`（tantivy，Copyright (c) 2018 by the project authors）。
+`tools/license.sha256` 登记 `LICENSE` 与上述 6 份文本的 sha256；`tools/gen_sbom.py` 生成的
+CycloneDX SBOM 以本表为准（`src/ipidx` 135 个 crates + `src/iphook` 15 个 crates + 4 个历史/参考条目 = 154 个组件；
+vendored tantivy 本体作为本地路径依赖不入 SBOM，其许可见上节与 `licenses/tantivy-MIT.txt`）。
 
 ## 键盘钩子（`src/iphook`）参考说明
 

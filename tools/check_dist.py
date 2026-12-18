@@ -40,10 +40,10 @@ NAME_RE = re.compile(r"^(\d+(?:\.\d+)+)(\+lic)?$")
 
 # ---- LICENSE 文本守卫（D-11）----
 LICENSE_MIN_BYTES = 20000
-# Wave L-2：licenses/ 只列当前源码树实际依赖（Rust crates：windows 系 + proc-macro 系 + unicode-ident）
-# = 5 份原文（windows-rs MIT / Apache-2.0、rust-proc-macro MIT / Apache-2.0、unicode-ident Unicode-3.0）
-LICENSE_MIN_LICENSE_TEXTS = 5
-LICENSE_MIN_TEXT_BYTES = 600           # 单份许可证全文下限（现有 5 份实测 1,023–11,351 B）
+# Wave L-2：licenses/ 只列当前源码树实际依赖（Rust crates：windows 系 + proc-macro 系 + unicode-ident + tantivy）
+# = 6 份原文（windows-rs MIT / Apache-2.0、rust-proc-macro MIT / Apache-2.0、unicode-ident Unicode-3.0、tantivy MIT）
+LICENSE_MIN_LICENSE_TEXTS = 6
+LICENSE_MIN_TEXT_BYTES = 600           # 单份许可证全文下限（现有 6 份实测 1,023–11,351 B）
 LICENSE_KEYWORDS = ("GNU GENERAL PUBLIC LICENSE", "Version 3")
 LICENSE_PLACEHOLDERS = ("PLACEHOLDER", "TODO", "TBD", "<insert", "待补")
 
@@ -222,7 +222,7 @@ def check_notices_coverage(folder: str, errors: list[str]) -> None:
 
 
 def check_common_texts(folder: str, errors: list[str], min_license_texts: int = LICENSE_MIN_LICENSE_TEXTS) -> None:
-    """公共合规文本。`min_license_texts` 由版本决定：>= 1.9.51 起为 LICENSE_MIN_LICENSE_TEXTS（当前 5），
+    """公共合规文本。`min_license_texts` 由版本决定：>= 1.9.51 起为 LICENSE_MIN_LICENSE_TEXTS（当前 6），
     更早的补发目录仍是 2。"""
     for required in ("LICENSE", "THIRD-PARTY-NOTICES.txt", "sbom.cdx.json"):
         if not os.path.exists(os.path.join(folder, required)):

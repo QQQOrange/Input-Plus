@@ -6,15 +6,21 @@
 ## 1. 先编原生索引内核（ipidx.dll）
 
 ```powershell
-cd src\ipidx
-cargo build --release        # 产物：target\release\ipidx.dll
+# 推荐：带路径重映射的包装脚本（产物：src\ipidx\target\release\ipidx.dll）
+python tools\build_ipidx.py
+# 等价于在 src\ipidx 下用 CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=<仓库根>=. 调 cargo build --release
 ```
 
-- 依赖：**零第三方 crate**（`src/ipidx/Cargo.toml` 的 `[dependencies]` 为空，`src/ipidx/Cargo.lock` 只含 `ipidx 0.1.0` 自身）；
-  `third_party\tantivy` 已在 Wave K 删除，不再需要 vendored 源码树，离线即可构建；
-- 自测：`cargo test --offline --manifest-path src/ipidx/Cargo.toml`（2026-12-17 实测 65 passed / 0 failed：
-  37 个单元测试 + 28 个夹具集成测试，覆盖中文子串 / 拼音 /
-  ext / size / date / path / 取反 / 目录 vs 文件 / 正则 / glob / 排序 / 删除 / 统计）；
+> 必须重映射路径：`third_party\tantivy` 在 `src\ipidx` 包目录外，rustc 会把它的
+> 绝对源路径写进 panic location；不重映射时单文件发行物会带出本机源码根目录，
+> 命中 `tools/check_symbols.py` 的隐私规则（`D:\Local AI` / `C:\Users\<用户>`）。
+> 直接 `cargo build --release` 编出来的 dll 只适合本地调试，不要用于发布。
+
+- 依赖：vendored **tantivy 0.27.0**（`src/ipidx/Cargo.toml` 的 `tantivy = { path = "../../third_party/tantivy", default-features = false, features = ["mmap","lz4-compression","zstd-compression"] }`，
+  连同 `serde` / `serde_json` 等传递依赖共 135 个 crates；`src/ipidx/Cargo.lock` 已锁定，离线即可构建）；
+  `third_party\tantivy` 为保留 MIT 许可原文的本地源码树（`licenses/tantivy-MIT.txt`、`tools/license.sha256` 已登记，`THIRD-PARTY-NOTICES.md` 已署名）；
+- 自测：`cargo test --offline --manifest-path src/ipidx/Cargo.toml`（2026-12-18 实测夹具集成测试 28 passed / 0 failed；
+  覆盖中文子串 / 拼音 / ext / size / date / path / 取反 / 目录 vs 文件 / 正则 / glob / 排序 / 删除 / 统计）；
 - `ipidx.dll` 由主工程 csproj 以 `Content` 拷进输出目录与发布目录，
   单文件发布时靠 `IncludeNativeLibrariesForSelfExtract` 一起打包、运行时解压加载；
 - **Release 构建缺这个 dll 会直接失败**（`EnsureIpIdxNative` 目标），

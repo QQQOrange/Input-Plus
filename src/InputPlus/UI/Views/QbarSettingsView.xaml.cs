@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Net;
@@ -1561,7 +1561,7 @@ public partial class QbarSettingsView : UserControl
         if (_host == null || _suppress) return;
         QbarSearchOptions s = _host.Settings.Qbar.Search;
         s.RulesEnabled = SemanticRulesBox.IsChecked == true;
-        s.Backend = Core.Qbar.Search.QbarFileBackend.BuiltIn;   // 后端固定：界面上没有"换一条路"的入口
+        s.Backend = Core.Qbar.Search.QbarFileBackend.Tantivy;   // 后端固定：界面上没有"换一条路"的入口
 
         s.BuiltinRulesEnabled = SemanticBuiltinRulesBox.IsChecked == true;
         s.PinyinEnabled = SemanticPinyinBox.IsChecked == true;
@@ -1824,7 +1824,7 @@ public partial class QbarSettingsView : UserControl
     }
 
     /// <summary>
-    /// 文件搜索的状态行 —— 报的是进程内 ipidx 索引的状态。
+    /// 文件搜索的状态行 —— 报的是进程内 tantivy 索引的状态。
     ///
     /// 语义层把检索整块交给了进程内索引（单一后端，没有第二条路），所以这一页唯一
     /// 有意义的"索引状态"就是：原生库能不能加载、索引建到哪一步、建好之后有多少文件。
@@ -1893,10 +1893,10 @@ public partial class QbarSettingsView : UserControl
             QbarIndex.DroppedDocs, QbarIndex.ReplayedBackDocs, QbarIndex.HealCount,
             QbarIndex.CurrentPhase, QbarIndex.WriteFaultNote, QbarIndex.LastHealText);
 
-        if (!IndexNative.IsAvailable)
+        if (!TantivyApi.IsAvailable)
         {
             IndexState.Text = Loc.T("索引原生库没能加载");
-            IndexDetail.Text = IndexNative.StatusText
+            IndexDetail.Text = TantivyApi.StatusText
                                + "\n" + Loc.T("ipidx.dll 随程序发布，正常情况下就在程序目录里。这里报错时点「刷新状态」重试一次；仍然不行说明文件被杀软隔离或位数不对（只支持 x64）。");
             IndexDot.Fill = (Brush)FindResource("Brush.Warning");
             SetStartButton(Loc.T("重建索引"), true);
@@ -2057,7 +2057,7 @@ public partial class QbarSettingsView : UserControl
     /// <summary>一句话说清现在的索引状态（刷新回执、重建完成回执都用它）。</summary>
     private static string IndexSummaryLine()
     {
-        if (!IndexNative.IsAvailable) return Loc.T("索引原生库没能加载（ipidx.dll 不在或被杀软隔离）");
+        if (!TantivyApi.IsAvailable) return Loc.T("索引原生库没能加载（ipidx.dll 不在或被杀软隔离）");
 
         if (QbarIndex.Building || QbarIndex.Starting)
         {

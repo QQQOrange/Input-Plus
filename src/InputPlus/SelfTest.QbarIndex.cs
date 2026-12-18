@@ -13,7 +13,7 @@ namespace InputPlus;
 /// <summary>
 /// 文件索引与查询后端的自检。
 ///
-/// 这一组是"索引内核换成 ipidx"之后新增的主体用例：中文子串、拼音首字母/全拼、
+/// 这一组是"索引内核换成 tantivy"之后新增的主体用例：中文子串、拼音首字母/全拼、
 /// 正则、globs、谓词组合、取反、目录 vs 文件、排序与状态。每条都打在真实索引上
 /// （夹具树 → <see cref="QbarIndex.PublishForTest"/> → 查询），不是 mock。
 /// </summary>
@@ -37,7 +37,7 @@ public static partial class SelfTest
 
         W(@"文档\报告-2026.docx", "annual report body");
         /* 正则片段预筛（F5）要一条**真正存在**、形状又必须自动机才编得出来的名字：
-         * `^rep\b-?\d+\.docx$` 里的 `\b` 不被 ipidx 的自动机接受，只能靠 rep + .docx 两段预筛。 */
+         * `^rep\b-?\d+\.docx$` 里的 `\b` 不被 tantivy 的自动机接受，只能靠 rep + .docx 两段预筛。 */
         W(@"文档\rep-2026.docx", "regex fragment body");
         W(@"文档\说明.txt", "readme body");
         W(@"文档\设计稿\首页.html", "<html></html>");
@@ -101,7 +101,7 @@ public static partial class SelfTest
     /// <summary>夹具索引上跑一次查询（谓词全部下推 + 本地复核）。</summary>
     private static List<FileSearchHit> SearchFixture(QbarSearchSpec spec, int limit = 40)
     {
-        bool ok = QbarIndexBackend.TryRun(spec, limit, out List<FileSearchHit> hits, out _, out _);
+        bool ok = QbarTantivyBackend.TryRun(spec, limit, out List<FileSearchHit> hits, out _, out _);
         return ok ? hits : new List<FileSearchHit>();
     }
 
@@ -116,8 +116,8 @@ public static partial class SelfTest
     /// <summary>索引主体用例。约 70 条断言，全部走真实索引。</summary>
     private static void TestQbarIndex()
     {
-        Check("索引：native 库可加载", IndexNative.IsAvailable, IndexNative.StatusText);
-        Check("索引：native 库状态可读", IndexNative.StatusText.Length > 0, IndexNative.StatusText);
+        Check("索引：native 库可加载", TantivyApi.IsAvailable, TantivyApi.StatusText);
+        Check("索引：native 库状态可读", TantivyApi.StatusText.Length > 0, TantivyApi.StatusText);
         Check("索引：索引目录在数据目录下",
             QbarIndex.IndexDir.StartsWith(AppPaths.DataDir, StringComparison.OrdinalIgnoreCase), QbarIndex.IndexDir);
         Check("索引：旧快照目录名与新目录不同",
@@ -203,7 +203,7 @@ public static partial class SelfTest
             Check("索引：建过夹具之后账上至少有一个待清目录",
                 QbarIndex.FixtureDirCountForTest >= 1, QbarIndex.FixtureDirCountForTest.ToString());
 
-            IndexStats stats = IndexNative.Stats();
+            IndexStats stats = TantivyApi.Stats();
             Check("索引：stats 返回 ok", stats.Ok, stats.Error);
             Check("索引：stats 的 schema 版本对得上", stats.SchemaVersion == QbarIndex.SchemaVersion,
                 stats.SchemaVersion.ToString());
@@ -211,7 +211,7 @@ public static partial class SelfTest
 
             /* ---- 校准的幂等性（F1）----
              * 校准每 6 小时跑一次，它必须**幂等**：连跑两次后条数不变、路径不重复。
-             * 早期实现只 AddDocs 不删旧条目，ipidx 是 append-only，同一路径立刻变成
+             * 早期实现只 AddDocs 不删旧条目，tantivy 是 append-only，同一路径立刻变成
              * 两条文档 —— 用户看到的是"每个文件都出现两遍"，而这一天的索引体积翻倍。 */
             long docsBefore = QbarIndex.DocCount;
             long filesBefore = QbarIndex.FileCount;
@@ -240,19 +240,19 @@ public static partial class SelfTest
             Check("索引：连跑两次校准条数不翻倍",
                 docsAfter1 == docsBefore && docsAfter2 == docsBefore,
                 "校准前 " + docsBefore + " → 第一次 " + docsAfter1 + " → 第二次 " + docsAfter2
-                + "（改动 " + changed1 + "/" + changed2 + " · stats " + IndexNative.Stats().Docs
-                + " · 问题 " + QbarIndex.Problem + " · 目录 " + IndexNative.CurrentDir + "）");
+                + "（改动 " + changed1 + "/" + changed2 + " · stats " + TantivyApi.Stats().Docs
+                + " · 问题 " + QbarIndex.Problem + " · 目录 " + TantivyApi.CurrentDir + "）");
             Check("索引：连跑两次校准文件数不翻倍",
                 QbarIndex.FileCount == filesBefore,
                 "校准前 " + filesBefore + " → 现在 " + QbarIndex.FileCount);
-            IndexStats diagStats = IndexNative.Stats();
+            IndexStats diagStats = TantivyApi.Stats();
             Check("索引：校准后统计可读", diagStats.Ok && diagStats.Docs == docsBefore,
                 "ok=" + diagStats.Ok + " docs=" + diagStats.Docs + " files=" + diagStats.Files
-                + " err=" + diagStats.Error + " last=" + IndexNative.LastError
+                + " err=" + diagStats.Error + " last=" + TantivyApi.LastError
                 + " dir=" + diagStats.Dir + " seg=" + diagStats.Segments);
 
             var dupSpec = Spec(new List<string> { "filler" });
-            IndexSearchResult dupRaw = QbarIndex.Search(QbarIndexBackend.BuildQuery(dupSpec), 200);
+            IndexSearchResult dupRaw = QbarIndex.Search(QbarTantivyBackend.BuildQuery(dupSpec), 200);
             var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int duplicates = 0;
             foreach (IndexHit hit in dupRaw.Hits)
@@ -365,7 +365,7 @@ public static partial class SelfTest
             List<FileSearchHit> negTerm = SearchFixture(Spec(new List<string> { "filler" }, s => s.NegTerms.Add("002")));
             Check("索引：取反词剔除对应条目",
                 negTerm.Count > 0 && negTerm.All(h => h.Path.IndexOf("002", StringComparison.Ordinal) < 0),
-                DescribeHits(negTerm) + " · " + QbarIndexBackend.LastDetail + " · 根 " + root);
+                DescribeHits(negTerm) + " · " + QbarTantivyBackend.LastDetail + " · 根 " + root);
 
             /* ---- 短语（当作整体子串） ---- */
             List<FileSearchHit> phrase = SearchFixture(Spec(new List<string> { "报告-2026" }));
@@ -437,7 +437,7 @@ public static partial class SelfTest
                 " 条，隐藏 " + doNotIndex.HiddenDoNotIndex + " 条");
             Check("引擎：剔除数量写进诊断", doNotIndex.HiddenDoNotIndex > 0,
                 "DoNotIndex=" + doNotIndex.HiddenDoNotIndex);
-            Check("引擎：后端标记是 ipidx", unfiltered.Backend == "builtin", unfiltered.BackendText);
+            Check("引擎：后端标记是 tantivy", unfiltered.Backend == "tantivy", unfiltered.BackendText);
 
             var clear = new QbarQueryContext();
             QbarSearchOutcome precise = QbarSearchEngine.Run(clear, "filler-001", 10);
@@ -484,7 +484,7 @@ public static partial class SelfTest
              *
              * 注意：这一步会**真的删掉一个段文件**，所以放在所有查询用例之后、
              * 并且在它之后重新发布一次夹具索引（后面还要继续查）。 */
-            string damagedDir = IndexNative.CurrentDir;
+            string damagedDir = TantivyApi.CurrentDir;
             string? victim = null;
             if (damagedDir.Length > 0 && Directory.Exists(damagedDir))
             {
@@ -498,16 +498,16 @@ public static partial class SelfTest
                 victim ?? ("目录里没有 *.term/*.store/*.idx：" + damagedDir));
             if (victim != null)
             {
-                IndexNative.Close();
+                TantivyApi.Close();
                 File.Delete(victim);
-                int broken = IndexNative.OpenEx(damagedDir);
+                int broken = TantivyApi.OpenEx(damagedDir);
                 Check("索引：段文件缺一个之后打开会失败", broken != 0,
-                    "返回码 " + broken + " / " + IndexNative.LastError);
+                    "返回码 " + broken + " / " + TantivyApi.LastError);
 
-                IndexNative.Close();
+                TantivyApi.Close();
                 int healedRc = QbarIndex.OpenIndexWithRecovery(damagedDir, out bool healed);
                 Check("索引：损坏的索引目录能被自愈路径重建", healedRc == 0 && healed,
-                    "返回码 " + healedRc + " / 自愈 " + healed + " / " + IndexNative.LastError);
+                    "返回码 " + healedRc + " / 自愈 " + healed + " / " + TantivyApi.LastError);
                 Check("索引：自愈留痕写进了状态说明", QbarIndex.RecoveryNote.Contains("索引损坏"),
                     QbarIndex.RecoveryNote);
 
@@ -517,7 +517,7 @@ public static partial class SelfTest
                  * 它带着"commit 失败就把这一批重新 add 一次"的重试，而火绒正好会在
                  * 刚清空重建的目录上瞬时捏住 .store（本机已知环境行为）。 */
                 int wrote = QbarIndex.UpsertForTest(new[] { Path.Combine(root, "文档", "报告-2026.docx") });
-                IndexStats healedStats = IndexNative.Stats();
+                IndexStats healedStats = TantivyApi.Stats();
                 Check("索引：自愈后的目录能重新写入并提交", wrote > 0 && healedStats.Docs > 0,
                     "写入 " + wrote + " / DocCount " + healedStats.Docs + " / " + QbarIndex.Problem);
                 QbarIndex.ResetForTest();
@@ -540,7 +540,7 @@ public static partial class SelfTest
             long docsAfterDup = QbarIndex.DocCount;
             Check("索引：同一批重复路径只留一条", docsAfterDup == docsBeforeDup + 1,
                 docsBeforeDup + " → " + docsAfterDup + "（同一路径写了 3 次）");
-            IndexSearchResult dupOnce = QbarIndex.Search(QbarIndexBackend.BuildQuery(
+            IndexSearchResult dupOnce = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
                 Spec(new List<string> { "dup" })), 20);
             int dupHits = dupOnce.Hits.Count(h => string.Equals(h.Path, dupPath, StringComparison.OrdinalIgnoreCase));
             Check("索引：同一批重复路径查出来只有一条", dupHits == 1, "命中 " + dupHits + " 条");
@@ -581,7 +581,7 @@ public static partial class SelfTest
                 "丢条 " + QbarIndex.DroppedDocs + " · 可能残留 " + QbarIndex.StaleLeftDocs);
 
             int guardRetry = QbarIndex.UpsertForTest(new[] { guardPath });
-            IndexSearchResult guardHits = QbarIndex.Search(QbarIndexBackend.BuildQuery(
+            IndexSearchResult guardHits = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
                 Spec(new List<string> { "guard-probe" })), 20);
             int guardCount = guardHits.Hits.Count(h => string.Equals(h.Path, guardPath, StringComparison.OrdinalIgnoreCase));
             Check("索引：删除恢复后下一次写入补上，且同一路径只有一条",
@@ -595,7 +595,7 @@ public static partial class SelfTest
             QbarIndex.SetDeleteFaultForTest(2);
             int guardDeleted = QbarIndex.DeleteForTest(new[] { guardPath });
             QbarIndex.SetDeleteFaultForTest(0);
-            IndexSearchResult ghostProbe = QbarIndex.Search(QbarIndexBackend.BuildQuery(
+            IndexSearchResult ghostProbe = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
                 Spec(new List<string> { "guard-probe" })), 20);
             int ghostCount = ghostProbe.Hits.Count(h => string.Equals(h.Path, guardPath, StringComparison.OrdinalIgnoreCase));
             Check("索引：删除失败时那一条还在（幽灵条目就是这样来的）",
@@ -607,7 +607,7 @@ public static partial class SelfTest
 
             /* 任意一次写入都会先补删一次（见 DrainRetryDeletes）—— 这就是"自己好"的那一半。 */
             QbarIndex.UpsertForTest(new[] { Path.Combine(root, "文档", "说明.txt") });
-            IndexSearchResult ghostGone = QbarIndex.Search(QbarIndexBackend.BuildQuery(
+            IndexSearchResult ghostGone = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
                 Spec(new List<string> { "guard-probe" })), 20);
             int ghostLeft = ghostGone.Hits.Count(h => string.Equals(h.Path, guardPath, StringComparison.OrdinalIgnoreCase));
             Check("索引：下一次写入前补删掉幽灵条目（可能残留归零、条目消失）",
@@ -652,7 +652,7 @@ public static partial class SelfTest
             conflicted.Upserted.Add(ghostPath);
             conflicted.Deleted.Add(ghostPath);
             QbarIndex.OnWatcherBatchForTest(conflicted);
-            IndexSearchResult ghostHits = QbarIndex.Search(QbarIndexBackend.BuildQuery(
+            IndexSearchResult ghostHits = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
                 Spec(new List<string> { "ghost" })), 20);
             Check("索引：同名既增又删以删为准",
                 !ghostHits.Hits.Any(h => string.Equals(h.Path, ghostPath, StringComparison.OrdinalIgnoreCase)),
@@ -671,7 +671,7 @@ public static partial class SelfTest
 
             bool HasStale()
             {
-                IndexSearchResult r = QbarIndex.Search(QbarIndexBackend.BuildQuery(
+                IndexSearchResult r = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
                     Spec(new List<string> { "zombie" })), 20);
                 return r.Hits.Any(h => string.Equals(h.Path, stalePath, StringComparison.OrdinalIgnoreCase));
             }
@@ -723,7 +723,7 @@ public static partial class SelfTest
             string newFile = Path.Combine(newDir, "snapshot-probe.txt");
             File.WriteAllText(newFile, "probe", Encoding.UTF8);
             int stampChanged = QbarIndex.CalibrateFromStamps(CancellationToken.None);
-            IndexSearchResult probeHits = QbarIndex.Search(QbarIndexBackend.BuildQuery(
+            IndexSearchResult probeHits = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
                 Spec(new List<string> { "snapshot-probe" })), 20);
             Check("索引：启动快照能发现新增目录",
                 stampChanged > 0
@@ -772,7 +772,7 @@ public static partial class SelfTest
             Check("索引：二进制入口写入 40 条", binWritten == 40, binWritten.ToString());
             Check("索引：二进制写入后文档数恰好 +40", binDocsAfter - binDocsBefore == 40,
                 binDocsBefore + " → " + binDocsAfter + "（期望 +40，写入 " + binWritten
-                + " · 问题 " + QbarIndex.Problem + " · last " + IndexNative.LastError + "）");
+                + " · 问题 " + QbarIndex.Problem + " · last " + TantivyApi.LastError + "）");
 
             int mismatched = 0;
             string firstMismatch = "";
@@ -782,7 +782,7 @@ public static partial class SelfTest
                 /* 窗口给足 400 条：40 个 probe 名字高度相似（共同前缀 bin-probe-），
                  * 按 BM25 取前 5 条时目标可能不在里面 —— 那是"窗口太小"，不是"字段写错"。
                  * 断言仍然逐条比对四个字段，不退让。 */
-                IndexSearchResult one = QbarIndex.Search(QbarIndexBackend.BuildQuery(
+                IndexSearchResult one = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
                     Spec(new List<string> { leaf })), 400);
                 IndexHit? match = null;
                 foreach (IndexHit hit in one.Hits)
@@ -810,7 +810,7 @@ public static partial class SelfTest
             string binSubDir = Path.Combine(binDir, "bin-probe-dir");
             Directory.CreateDirectory(binSubDir);
             QbarIndex.UpsertForTest(new[] { binSubDir });
-            IndexSearchResult dirBack = QbarIndex.Search(QbarIndexBackend.BuildQuery(
+            IndexSearchResult dirBack = QbarIndex.Search(QbarTantivyBackend.BuildQuery(
                 Spec(new List<string> { "bin-probe-dir" })), 400);
             Check("索引：二进制写入的目录 isdir 位读回为真",
                 dirBack.Hits.Any(h => h.IsDir == 1
@@ -845,7 +845,7 @@ public static partial class SelfTest
         spec.PathPins.Add("Documents");
         spec.MinSize = 1024;
 
-        IndexQuery query = QbarIndexBackend.BuildQuery(spec);
+        IndexQuery query = QbarTantivyBackend.BuildQuery(spec);
         Check("查询构造：词被搬进索引查询", query.Terms.Count == 1 && query.Terms[0] == "报表", "");
         Check("查询构造：扩展名被搬进索引查询", query.Ext.Count == 1, "");
         Check("查询构造：取反词被搬进索引查询", query.Neg.Count == 1, "");
@@ -854,22 +854,22 @@ public static partial class SelfTest
         Check("查询构造：带 size 时只搜文件（目录没有大小）", query.Files && !query.Dirs, "");
 
         var dirs = new QbarSearchSpec { FoldersOnly = true };
-        IndexQuery dirQuery = QbarIndexBackend.BuildQuery(dirs);
+        IndexQuery dirQuery = QbarTantivyBackend.BuildQuery(dirs);
         Check("查询构造：folder: 只搜目录", dirQuery.Dirs && !dirQuery.Files, "");
 
         var glob = new QbarSearchSpec { Glob = "*.pdf" };
-        Check("查询构造：wfn 原样带给索引", QbarIndexBackend.BuildQuery(glob).Glob == "*.pdf", "");
+        Check("查询构造：wfn 原样带给索引", QbarTantivyBackend.BuildQuery(glob).Glob == "*.pdf", "");
 
         var regex = new QbarSearchSpec { RegexText = "^rep.*\\.docx$" };
-        Check("查询构造：正则原样带给索引", QbarIndexBackend.BuildQuery(regex).Regex.Length > 0, "");
+        Check("查询构造：正则原样带给索引", QbarTantivyBackend.BuildQuery(regex).Regex.Length > 0, "");
 
         Check("查询构造：描述串可读",
-            QbarIndexBackend.Describe(query).Contains("terms="), QbarIndexBackend.Describe(query));
+            QbarTantivyBackend.Describe(query).Contains("terms="), QbarTantivyBackend.Describe(query));
 
         /* spec 里没有任何谓词时，描述串要写"空查询"而不是空串。 */
         Check("查询构造：空查询有可读描述",
-            QbarIndexBackend.Describe(new IndexQuery()) == "(空查询)",
-            QbarIndexBackend.Describe(new IndexQuery()));
+            QbarTantivyBackend.Describe(new IndexQuery()) == "(空查询)",
+            QbarTantivyBackend.Describe(new IndexQuery()));
 
         /* ---- 谓词复核（不依赖索引） ---- */
         var filterSpec = new QbarSearchSpec();

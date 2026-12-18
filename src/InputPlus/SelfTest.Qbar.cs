@@ -1492,7 +1492,7 @@ public static partial class SelfTest
     }
 
     /// <summary>
-    /// 文件搜索只有一个内核：进程内 ipidx 索引（Core/Qbar/QbarIndex.cs）。
+    /// 文件搜索只有一个内核：进程内 tantivy 索引（Core/Qbar/QbarIndex.cs）。
     ///
     /// 这里验的是"接线对不对"，不是"索引全不全" —— 扫到哪一步取决于数据目录里的
     /// 索引状态，自检不该跟着它翻车，更不该顺手拉起一次扫盘（自检进程里 Start()
@@ -1513,7 +1513,7 @@ public static partial class SelfTest
             var spec = new Core.Qbar.Search.QbarSearchSpec();
             spec.Terms.Add(probe);
             count = Math.Max(0, Core.Qbar.QbarIndex.Search(
-                Core.Qbar.Search.QbarIndexBackend.BuildQuery(spec), 5).Total);
+                Core.Qbar.Search.QbarTantivyBackend.BuildQuery(spec), 5).Total);
             Check("文件索引查询不抛异常", true, probe);
             Check("不相干的词搜不到东西", count == 0, count.ToString());
         }

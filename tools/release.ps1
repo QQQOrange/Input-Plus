@@ -232,12 +232,12 @@ $licOut = Join-Path $outDir 'licenses'
 New-Item -ItemType Directory -Path $licOut -Force | Out-Null
 $licSrcDir = Join-Path $repo 'licenses'
 $licTexts = @(Get-ChildItem -LiteralPath $licSrcDir -Filter *.txt -File | Sort-Object Name)
-# >= 1.9.51 起要求 >= 5 份：当前源码树实际依赖（Rust crates）的许可原文 5 份
+# >= 1.9.51 起要求 >= 6 份：当前源码树实际依赖（Rust crates）的许可原文 6 份
 #   = windows-rs MIT / Apache-2.0、rust-proc-macro（proc-macro2 / quote / syn / unicode-ident 共用）
-#     MIT / Apache-2.0、unicode-ident Unicode-3.0。
-# 与 tools/check_dist.py 的 LICENSE_MIN_LICENSE_TEXTS（当前 5）保持同一口径；换依赖集时两处一起改。
+#     MIT / Apache-2.0、unicode-ident Unicode-3.0、tantivy MIT（vendored 0.27.0）。
+# 与 tools/check_dist.py 的 LICENSE_MIN_LICENSE_TEXTS（当前 6）保持同一口径；换依赖集时两处一起改。
 # 更早的版本线（含 1.9.50+lic 这类补发目录）仍按 2 份的旧下限，不改历史证据。
-$minLicTexts = if ([version]$version -gt [version]'1.9.50') { 5 } else { 2 }
+$minLicTexts = if ([version]$version -gt [version]'1.9.50') { 6 } else { 2 }
 if ($licTexts.Count -lt $minLicTexts) {
     throw ("licenses/ 下至少需要 {0} 份许可证全文（实际 {1}）" -f $minLicTexts, $licTexts.Count)
 }

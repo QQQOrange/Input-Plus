@@ -40,7 +40,7 @@ public static partial class SelfTest
     /// </summary>
     private static IReadOnlyList<FileSearchHit> SearchSpecFixture(QbarSearchSpec spec, int limit)
     {
-        QbarIndexBackend.TryRun(spec, limit, out List<FileSearchHit> hits, out _, out _);
+        QbarTantivyBackend.TryRun(spec, limit, out List<FileSearchHit> hits, out _, out _);
         return hits;
     }
 
@@ -703,7 +703,7 @@ public static partial class SelfTest
         /* 子序列兜底：索引只认 2-gram 子串，chrme 这种缩写走模糊入口
          * （索引给出"每个字符都出现"的候选，子序列判定与打分只在 QbarNameScore 里算）。 */
         var fuzzyHits = new List<FileSearchHit>();
-        foreach (IndexHit raw in QbarIndexBackend.Fuzzy("chrme", 10, null))
+        foreach (IndexHit raw in QbarTantivyBackend.Fuzzy("chrme", 10, null))
         {
             int score = raw.Fuzzy == 2
                 ? 120

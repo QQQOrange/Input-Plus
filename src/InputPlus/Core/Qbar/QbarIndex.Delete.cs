@@ -59,12 +59,12 @@ internal static partial class QbarIndex
                 _deleteError = "注入的删除失败（自检）";
                 continue;
             }
-            if (IndexNative.DeletePaths(paths) >= 0)
+            if (TantivyApi.DeletePaths(paths) >= 0)
             {
                 _deleteError = "";
                 return true;
             }
-            _deleteError = IndexNative.LastError;
+            _deleteError = TantivyApi.LastError;
             if (_deleteError.Length == 0) _deleteError = "ipidx_delete 返回失败但没有原话";
         }
         return false;
@@ -99,7 +99,7 @@ internal static partial class QbarIndex
     /// 重试队列：把上一次删不掉的路径再删一遍。成功就清账，失败就原样留着。
     /// <b>调用方必须持有 <see cref="WriteGate"/>，且必须排在本次写入的任何 add 之前。</b>
     ///
-    /// "排在 add 之前"是 ipidx 的语义要求（`删除` 只吃它之前的 add）。
+    /// "排在 add 之前"是 tantivy 的语义要求（`delete_term` 只吃它之前的 add）。
     /// 一次只试一遍：这一段在写热路径上，不能为了几条幽灵条目把每批写入都拖成两倍。
     ///
     /// ## 为什么"删掉了就立刻清账"，而不是等提交成功再清
@@ -109,7 +109,7 @@ internal static partial class QbarIndex
     ///     这条删除可能没落盘，幽灵再活一轮、账上却是 0。它最坏只是"多一条搜得到
     ///     的旧条目"，而且下一次真正的 upsert / 重扫 / 重建都会再清一遍；
     ///   · 留在队列里等下一次：队列会在**每次**写入前重发同一批删除，而一条
-    ///     迟到的 `删除` 会把它之后 add 进去的同路径文档一起删掉 ——
+    ///     迟到的 `delete_term` 会把它之后 add 进去的同路径文档一起删掉 ——
     ///     那是**文档消失**，比幽灵重得多。
     /// 所以清账宁可早、不可晚；没清干净的部分交给 `Close()`（它内部会 commit）与重扫。
     /// </summary>
@@ -129,9 +129,9 @@ internal static partial class QbarIndex
     // 枚举恒为空。结果：目录自己那条记录被删掉，底下**所有文件**的记录留在索引里、
     // 路径还是旧的 —— 用户搜得到这些文件，点开是"文件不存在"，直到 6 小时校准或整根重扫。
     //
-    // 现在换一条不需要磁盘的路：`pathid` 是 raw 文本字段、值就是**小写全路径**，
-    // 所以"整棵子树"在词条字典上就是一个字典序区间，
-    // Rust 侧 `ipidx_delete_prefix` 一次区间扫描删干净。
+    // 现在换一条不需要磁盘的路：`pathid` 是 raw 文本字段、值就是**小写全路径**
+    // （src/ipidx/src/lib.rs:1215），所以"整棵子树"在词条字典上就是一个字典序区间，
+    // Rust 侧 `ipidx_delete_prefix` 一次 `RangeQuery` 删干净。
 
     /// <summary>
     /// 目录前缀的归一化：**去空白 → 分隔符统一成 '\' → 去掉尾部所有 '\' → 补回恰好一个 '\' → 小写**。
@@ -156,7 +156,7 @@ internal static partial class QbarIndex
     }
 
     /// <summary>
-    /// 归一化前缀的**紧**上界（Rust 侧删除区间的开区间上界）。纯函数，自检钉格。
+    /// 归一化前缀的**紧**上界（Rust 侧 `RangeQuery` 的 <c>Bound::Excluded</c>）。纯函数，自检钉格。
     ///
     /// 为什么是"最后一个字符 +1"而不是拼一个 <c>'\u{10FFFF}'</c>：归一化保证了前缀以
     /// <c>'\'</c>(U+005C) 结尾，+1 就是 <c>']'</c>(U+005D)，这个上界**紧得不能再紧** ——
@@ -219,7 +219,7 @@ internal static partial class QbarIndex
                     _deleteError = "";
                     return true;
                 }
-                _deleteError = IndexNative.LastError;
+                _deleteError = TantivyApi.LastError;
             }
             catch (Exception ex)
             {
@@ -447,7 +447,7 @@ internal static partial class QbarIndex
         if (deletes != null && deletes.Count > 0)
         {
             /* 删除必须排在它对应的 add 之前 —— 这就是 upsert 的原语义，
-             * 也是 `删除` 的 opstamp 语义要求（只吃它之前 add 进去的文档）。 */
+             * 也是 `delete_term` 的 opstamp 语义要求（只吃它之前 add 进去的文档）。 */
             _pendingOps.Add(new PendingWrite { IsDelete = true, Paths = new List<string>(deletes) });
         }
         if (adds != null && adds.Count > 0)
@@ -469,10 +469,10 @@ internal static partial class QbarIndex
     /// <summary>
     /// `ipidx_delete_prefix` 的原始导入（TD-10）。
     ///
-    /// 为什么这条导入在这里，而不是在 `IndexNative`（那一层的规矩是所有 FFI 都在它一个文件里）：
+    /// 为什么这条导入在这里，而不是在 `TantivyApi`（那一层的规矩是所有 FFI 都在它一个文件里）：
     /// 它只有**这一个**调用点（<see cref="TryDeletePrefix"/>），参数形状也与 `DeletePaths`
     /// 不同（一组**目录前缀**，不是一组路径）。放这里，读到前缀删除的人在同一屏里就能看到
-    /// ABI 边界在哪；`IndexNative` 那边也就不用为一个方法开一个新形状。
+    /// ABI 边界在哪；`TantivyApi` 那边也就不用为一个方法开一个新形状。
     /// </summary>
     [System.Runtime.InteropServices.DllImport("ipidx", EntryPoint = "ipidx_delete_prefix",
         CallingConvention = System.Runtime.InteropServices.CallingConvention.Cdecl)]

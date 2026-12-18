@@ -10,7 +10,7 @@ using InputPlus.Core.Qbar.Search;
 namespace InputPlus.Core.Qbar;
 
 /// <summary>
-/// Qbar 的文件索引服务：进程内 ipidx 索引的**全生命周期**（建、增、查、诊断）。
+/// Qbar 的文件索引服务：进程内 tantivy 索引的**全生命周期**（建、增、查、诊断）。
 ///
 /// 为什么是这个形状：
 ///   · 索引在**本进程**里。用户机器上没装任何外部程序、也不启动外部进程，
@@ -59,7 +59,7 @@ internal static partial class QbarIndex
     ///
     /// 为什么分开：增量要的是"2 秒内能看到新文件"，批小一点反应快；而全量建索引时
     /// 每次 commit 都要合并段 —— 67 万条按 5000 一批是 135 次合并，实测这一段的耗时
-    /// 与 添加文档 相当。批放大到 2 万之后段更大、合并次数少一个量级，
+    /// 与 add_document 相当。批放大到 2 万之后段更大、合并次数少一个量级，
     /// 既快又压得更紧（实测建索引 23.1 s → 16 s，体积涨幅从 +9% 收到 +3%）。
     /// </summary>
     private const int BuildBatchDocs = 20000;
@@ -72,7 +72,7 @@ internal static partial class QbarIndex
      *
      * 15s → 60s（2026-12-02 真机复现）：上面这条推理对**单次** commit 成立，
      * 但漏了"段"这一层。每次 commit 都会在索引里多出一个段，而
-     * 段合并阈值是 8 —— 只要 watcher 持续有
+     * `LogMergePolicy` 的 `min_num_segments` 默认是 8 —— 只要 watcher 持续有
      * 事件（全盘 C:\ + D:\ 上任何程序写文件都算），15 秒一个段，两分钟就攒够
      * 8 个段，合并线程从头到尾不停。实测常驻实例 CPU 呈周期性尖峰
      * （0% → 5.4 个核 → 0%，约 30 秒一轮），段数在 14~20 之间震荡，永远收敛不了。
@@ -97,8 +97,8 @@ internal static partial class QbarIndex
     /// <summary>watcher 不可用时（权限/句柄）的兜底轮询周期。</summary>
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
 
-    /// <summary>索引目录：&lt;数据目录&gt;\file-index-ipidx。</summary>
-    internal static string IndexDir => Path.Combine(AppPaths.DataDir, "file-index-ipidx");
+    /// <summary>索引目录：&lt;数据目录&gt;\file-index-tantivy。</summary>
+    internal static string IndexDir => Path.Combine(AppPaths.DataDir, "file-index-tantivy");
 
     /// <summary>改造前的内存快照目录（names.bin / dirs.bin）。迁移完成后删除。</summary>
     internal static string LegacyDir => Path.Combine(AppPaths.DataDir, "file-index");
@@ -112,7 +112,7 @@ internal static partial class QbarIndex
     /// 此刻**真正活着**的索引线程数（<see cref="Worker"/> 第一行 +1，finally 里 −1）。
     ///
     /// 为什么需要它：点「重建索引」时新 worker 是"先 <see cref="OpenIndexWithRecovery"/>、
-    /// 后 <c>IndexNative.Close()</c>"，而 ipidx 同一份索引目录**只允许一个 写者**
+    /// 后 <c>TantivyApi.Close()</c>"，而 tantivy 同一份索引目录**只允许一个 IndexWriter**
     /// （连同一进程内都不行，抢不到锁就是 <c>IoError(Os { code: 5, PermissionDenied })</c>，
     /// 经 <c>ipidx_open</c> 变成返回码 -6）。GUI 里 writer 是**常驻**的 —— 重建与沿用两条路
     /// 最后都进 <see cref="CalibrateLoop"/>，老 worker 一直攥着 writer，只有 <see cref="Stop"/>
@@ -136,12 +136,12 @@ internal static partial class QbarIndex
     private static int _ready;
 
     /// <summary>
-    /// 这一轮全量建索引的写入通道是否已经彻底死了（写入失败到无法恢复）。
+    /// 这一轮全量建索引的写入通道是否已经彻底死了（Tantivy 的 writer 线程被 kill）。
     ///
     /// 为什么需要单独一个标志：<see cref="FlushBatch"/> 只能看到"这一批失败了"，
     /// 分不出"偶发一次 IO 错误"和"writer 没了、后面每一批都必然失败"。
     ///
-    /// **注意：`IndexNative.CurrentDir` 变空不是可靠信号。** 最初就是这么写的，后来查实
+    /// **注意：`TantivyApi.CurrentDir` 变空不是可靠信号。** 最初就是这么写的，后来查实
     /// `AddDocsBinary` 失败只 `return -1`、并不 `Close()`，而 `CurrentDir` 只在
     /// `OpenEx` / `Close()` 里清空 —— 于是 writer 被杀之后它一直是满的，判死永不触发。
     /// 真正的判据是"连续失败批数"，见 <see cref="WriterDeadOnFailure"/>。
@@ -232,7 +232,7 @@ internal static partial class QbarIndex
     /// ## 为什么要单独一本账
     ///
     /// 删除失败的后果是盘上**还留着一条旧条目**：watcher 报过的删除没生效（已删的文件仍搜得到），
-    /// 而 upsert 里"先删后加"的删除失败更糟 —— ipidx 是 append-only，同一路径会变成**两条文档**
+    /// 而 upsert 里"先删后加"的删除失败更糟 —— tantivy 是 append-only，同一路径会变成**两条文档**
     /// （搜索结果里两条一模一样的条目、`stats().docs` 虚高、索引体积一路涨）。
     ///
     /// 这两种都不是"丢条"。记进 `_droppedDocs` 会同时踩三个坑：恒等式
@@ -244,7 +244,7 @@ internal static partial class QbarIndex
     ///
     /// 杀软 / 同步盘的占用是**瞬时**的（本机现场：`PermissionDenied` 出现在一秒内，
     /// 下一批就好了），所以删不掉的路径排进 <see cref="_retryDeletes"/>，
-    /// 下一次写入前**在 add 之前**再删一遍。位置是硬要求：`删除` 只吃它**之前**的 add
+    /// 下一次写入前**在 add 之前**再删一遍。位置是硬要求：`delete_term` 只吃它**之前**的 add
     /// （src/ipidx/src/lib.rs 的 opstamp 语义），排到 add 之后就等于把刚写进去的一起删掉。
     /// </summary>
     private static int _staleQueued;
@@ -352,7 +352,7 @@ internal static partial class QbarIndex
     /// ## 为什么不能复用 `_commitFailStreak`
     ///
     /// QA 2026-12-12 ① 的现场：目录被永久拒写时**只有 1 次 commit 失败** —— 之后 writer 判死、
-    /// 索引停在"未打开"，后续批次在 <see cref="IndexNative.AddDocsBinary"/> 就失败，
+    /// 索引停在"未打开"，后续批次在 <see cref="TantivyApi.AddDocsBinary"/> 就失败，
     /// `Commit` 再也不会被调用，于是 `_commitFailStreak` 永远停在 1，那道"3 次失败才熔断"
     /// 的闸**永远不合上**。而 <see cref="EnsureOpenLocked"/> 每一批都来问一次，
     /// 2.6 秒里发了 1,377 次 `OpenEx`、写了 1,377 行日志（占 app.log 的 67%）、
@@ -391,8 +391,8 @@ internal static partial class QbarIndex
     ///
     /// ## 为什么不能只看 `CurrentDir`
     ///
-    /// 最初的写法是"`IndexNative.CurrentDir` 变空 = writer 死了"。**那条判据在真实现场不成立**：
-    /// `AddDocsBinary` 失败时只是 `return -1`（见 <c>IndexNative.cs:296-300</c>），
+    /// 最初的写法是"`TantivyApi.CurrentDir` 变空 = writer 死了"。**那条判据在真实现场不成立**：
+    /// `AddDocsBinary` 失败时只是 `return -1`（见 <c>TantivyApi.cs:296-300</c>），
     /// 并不调 <c>Close()</c>；而 `CurrentDir` 只在 `OpenEx` / `Close()` 里被清空。
     /// 于是 Rust 侧 writer 线程被 kill 之后，`CurrentDir` 一直是满的 ——
     /// 判死永不触发，`ready` 不清、`Done=true` 照写，修复等于没做。
@@ -487,7 +487,7 @@ internal static partial class QbarIndex
     /* ── 写入通道自愈（2026-12-12）─────────────────────────────────────
      *
      * 现场（真机日志，1.9.1）：一次 `commit` 因 PermissionDenied 失败之后，
-     * 同一个 writer 再 commit 会**"成功"却什么都没写进去** —— ipidx 的 writer 线程
+     * 同一个 writer 再 commit 会**"成功"却什么都没写进去** —— tantivy 的 writer 线程
      * 一旦因 IO 错误 panic 就被标记为 killed，之后所有 add/commit 都被它拒收。
      *
      *   13:21:18 [WARN] 提交索引失败：commit 失败：PermissionDenied … .store
@@ -508,13 +508,14 @@ internal static partial class QbarIndex
     /// <summary>
     /// 这条错误原话是不是"writer 线程已经被杀了"（这类错误下原地重试**必然假成功**）。
     ///
-    /// 判据卡在错误文案上而不是错误码：跨 FFI 的失败只剩一句文本，没有细分种类位。
-    /// 认两种：索引内核内部 panic 的文案，以及写入通道失效的英文标志文案（大小写不敏感）。
+    /// 判据卡在 tantivy 的原始文案上而不是错误码：Rust 侧把 panic 包成
+    /// `TantivyError::SystemError`，跨 FFI 只剩一句文本，没有可判的种类位。
+    /// 大小写不敏感 —— 真机日志里同时出现过 "An index writer was killed." 与
+    /// "an index writer was killed"，后者来自库内部 `format!` 的拼接路径。
     /// </summary>
     internal static bool IsWriterKilledError(string? error)
         => !string.IsNullOrEmpty(error)
-           && (error.Contains("内部 panic", StringComparison.OrdinalIgnoreCase)
-               || error.Contains("index writer was killed", StringComparison.OrdinalIgnoreCase));
+           && error.Contains("index writer was killed", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>自愈时最多换几个 writer（含第一次）。</summary>
     internal const int ReopenAttempts = 3;
@@ -671,7 +672,7 @@ internal static partial class QbarIndex
     /// 而接收缺口是客观已知的，照记。
     ///
     /// 这一格**不存在**"测不出缺口却写 `Done=true`"的风险，所以不许改成"记满 `planned`"：
-    /// `Stats()` 读不到 ⇒ 索引门没开 ⇒ `IndexNative.CurrentDir.Length == 0` ⇒
+    /// `Stats()` 读不到 ⇒ 索引门没开 ⇒ `TantivyApi.CurrentDir.Length == 0` ⇒
     /// `RoundIncomplete` 的 `writerClosed` 那一条**已经为真**，`Done` 本来就写不出去。
     /// 反过来"记满"会重演 2026-12-12 那 5,015 条那一课：盘上可能真有文档、只是读不到，
     /// 记满就是 `盘上 + 丢条 > 计划`。这一格的语义就是"不知道"，别在记账那端把"不知道"
@@ -975,11 +976,11 @@ internal static partial class QbarIndex
     /* ── 按需加载 / 空闲释放（v1.7.75）───────────────────────────────
      *
      * 现场：常驻内存 500MB~1GB，用户原话"索引怎么能放内存里，需要的时候再出来"。
-     * 事实是两个 ipidx writer 的写缓冲（每进程 128MB）+ 两份索引的 mmap 页面
+     * 事实是两个 tantivy writer 的写缓冲（每进程 128MB）+ 两份索引的 mmap 页面
      * 全都常驻。用户不是一直在搜文件 —— 那就不该为此常驻。
      *
      * 现在：启动只"上膛"，第一次搜索才打开索引；连续 _idleSleepMs 没有查询就关掉
-     * （Stop() 会取消 worker、停 watcher、IndexNative.Close() 释放 writer 与映射）。
+     * （Stop() 会取消 worker、停 watcher、TantivyApi.Close() 释放 writer 与映射）。
      * 代价是空闲后第一次搜索要等一次"打开 + 目录快照 diff"（通常几百毫秒，
      * 实测过冷打开 311MB 索引 ~100ms），换回来的是空闲时几乎不占内存。
      *
@@ -1138,8 +1139,8 @@ internal static partial class QbarIndex
     /// 一次 commit 失败就等于这一整段文档永久缺失（1.9.1 现场：307,200 → 127,873）。
     ///
     /// 为什么存"操作"而不是只存文档：upsert 的语义是"先按路径删旧、再加新"，只重放 add
-    /// 会把同一路径写成两条（ipidx 是 append-only，搜索结果里出现两个一模一样的条目）。
-    /// 而 delete 又不能简单地"全部提到最前面"——`删除` 只吃它**之前**的 add，
+    /// 会把同一路径写成两条（tantivy 是 append-only，搜索结果里出现两个一模一样的条目）。
+    /// 而 delete 又不能简单地"全部提到最前面"——`delete_term` 只吃它**之前**的 add，
     /// 顺序一乱就出现"删了又加回来"的幽灵条目。所以按发生顺序原样排。
     ///
     /// 只被持有 <see cref="WriteGate"/> 的写入路径碰；每次 commit 成功即清空，
@@ -1164,7 +1165,7 @@ internal static partial class QbarIndex
         ///
         /// 为什么不用同一个列表加个标记：两者的"重试"语义完全不同 —— 精确删除重试失败只是
         /// 一条幽灵，前缀删除失败的后果是**整棵旧子树**留在索引里（正是 TD-10 那个 bug），
-        /// 而且前缀绝不能被当成路径塞进 `_retryDeletes`（那条账只会按精确 `删除` 重发，
+        /// 而且前缀绝不能被当成路径塞进 `_retryDeletes`（那条账只会按精确 `delete_term` 重发，
         /// 发了也是白发，账还会被清零）。
         /// </summary>
         internal bool IsPrefixDelete;
@@ -1192,7 +1193,7 @@ internal static partial class QbarIndex
     /// <summary>
     /// 最后一次**成功打开**过的索引目录（QA 2026-12-12 ①）。
     ///
-    /// 为什么需要单独记住它：`IndexNative.CurrentDir` 是"现在开着哪个目录"，一旦
+    /// 为什么需要单独记住它：`TantivyApi.CurrentDir` 是"现在开着哪个目录"，一旦
     /// `Close()` 就清空 —— 而"索引被留在未打开状态"恰恰是我们唯一需要这个目录的时刻。
     /// 以前只能拿 <see cref="IndexDir"/> 兜底，可自检的夹具索引在
     /// `%TEMP%\inputplus-qbar-index-*` 下，拿默认目录去补开会打到另一份索引上
@@ -1419,20 +1420,20 @@ internal static partial class QbarIndex
              * 只读、不看熔断、不动 `_writerDead`，自检进程里是空操作。 */
             if (!Ready) EnsureQueryable("查询前");
         }
-        return IndexNative.IsAvailable ? run() : Unavailable();
+        return TantivyApi.IsAvailable ? run() : Unavailable();
     }
 
     internal static IndexSearchResult Search(IndexQuery query, int limit)
-        => Query(() => IndexNative.Search(query, limit));
+        => Query(() => TantivyApi.Search(query, limit));
 
     internal static IndexSearchResult PinyinSearch(IndexQuery query, int limit)
-        => Query(() => IndexNative.PinyinSearch(query, limit));
+        => Query(() => TantivyApi.PinyinSearch(query, limit));
 
     internal static IndexSearchResult FuzzySearch(IndexQuery query, int limit)
-        => Query(() => IndexNative.FuzzySearch(query, limit));
+        => Query(() => TantivyApi.FuzzySearch(query, limit));
 
     private static IndexSearchResult Unavailable()
-        => new() { Ok = false, Error = IndexNative.StatusText };
+        => new() { Ok = false, Error = TantivyApi.StatusText };
 
     // ─────────────────────────── 统计 / 状态 ───────────────────────────
 
@@ -1468,7 +1469,7 @@ internal static partial class QbarIndex
 
     private static void RefreshCounters(bool commit)
     {
-        IndexStats stats = IndexNative.Stats();
+        IndexStats stats = TantivyApi.Stats();
         if (stats.Ok)
         {
             Interlocked.Exchange(ref _docs, stats.Docs);
@@ -1566,7 +1567,7 @@ internal static partial class QbarIndex
     /// <summary>查询诊断用的一行摘要。</summary>
     internal static string Describe()
     {
-        if (!IndexNative.IsAvailable) return "索引库不可用（" + IndexNative.StatusText + "）";
+        if (!TantivyApi.IsAvailable) return "索引库不可用（" + TantivyApi.StatusText + "）";
         if (Building) return _status;
 
         /* 自愈过就要说出来：`问题` 那一栏记的是"本轮第一次失败的原话"，
@@ -1876,7 +1877,7 @@ internal static partial class QbarIndex
     ///
     /// **这条路上唯一的写入口是 <see cref="ApplyUpsert"/>**：它先按 `pathid` 删旧条目再 add。
     /// 早期版本在这里直接 `AddDocs`，于是每次校准（启动后 6 小时）都会把每个文件**再写一遍** ——
-    /// ipidx 是 append-only，同一路径变成两条文档：结果里出现两条一模一样的、
+    /// tantivy 是 append-only，同一路径变成两条文档：结果里出现两条一模一样的、
     /// `stats().files` 虚高、索引体积一路涨。校准的第一要务是"幂等"，不是"快"。
     /// </summary>
     internal static int Calibrate(CancellationToken token, int generation)
@@ -1894,12 +1895,12 @@ internal static partial class QbarIndex
              * 上面那道 break 只保护"下一个根"，管不到这里。
              *
              * 定级 P4 而不是 P3：RefreshCounters（:1799）**不写索引** —— 只读
-             * IndexNative.Stats() 刷四个计数器 + MaybeSuggestCompact 最多弹一次提示
+             * TantivyApi.Stats() 刷四个计数器 + MaybeSuggestCompact 最多弹一次提示
              * （有 _compactHintShown 单飞）。所以过期时的后果上限只有两条：
              *   ① 读一次**当前**索引的真实 stats（不是脏值，Stats() 是现读的）；
              *   ② 可能提前消耗掉那一次性的压缩提示机会。
              * 没有数据污染，不阻塞发布 —— 但补上它顺手还躲开一件事：
-             * 过期时 Stats() 可能正好撞上新一轮的 IndexNative.Close()/TryClearIndex()，
+             * 过期时 Stats() 可能正好撞上新一轮的 TantivyApi.Close()/TryClearIndex()，
              * 那是一次没有 WriteGate 保护的原生调用。 */
             if (changed > 0 && !IsRoundStale(token, generation)) RefreshCounters(commit: true);
         }
@@ -1923,7 +1924,7 @@ internal static partial class QbarIndex
         stack.Push(root);
         /* 一批 5000 条（原来是 512）：每批都会 delete+add+**commit**，
          * 而每次 commit 都要合并段 —— 25 万个文件按 512 一批是 488 次合并，
-         * 实测这一段的耗时和 添加文档 本身相当。放大到 5000 之后提交次数少一个量级。 */
+         * 实测这一段的耗时和 add_document 本身相当。放大到 5000 之后提交次数少一个量级。 */
         var batch = new List<string>(5000);
         while (stack.Count > 0)
         {

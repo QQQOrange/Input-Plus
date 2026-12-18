@@ -21,7 +21,7 @@ namespace InputPlus.Core;
 /// --qbar-bench 只报数字（命中 / 候选 / 耗时），不再做"新重复一致"：
 /// 索引换内核之后旧入口已经不存在，程序内没有第二个能自比的实现。
 /// 「与改造前一致」这条红线改由 docs\\qbar\\golden 下的基线 +
-/// tools/qbar-golden-compare.ps1 承担。
+/// tools/qbar-golden-compare.ps1 承担（见 TANTIVY-MIGRATION.md）。
 /// </summary>
 internal static class QbarSearchCli
 {
@@ -70,8 +70,8 @@ internal static class QbarSearchCli
         sb.AppendLine("归一化: " + translation.Normalized);
         sb.AppendLine("索引查询: " + translation.IndexText);
         sb.AppendLine("后端: " + outcome.BackendText);
-        if (QbarIndexBackend.LastRejectedSample.Length > 0)
-            sb.AppendLine("复核样本: " + QbarIndexBackend.LastRejectedSample);
+        if (QbarTantivyBackend.LastRejectedSample.Length > 0)
+            sb.AppendLine("复核样本: " + QbarTantivyBackend.LastRejectedSample);
         sb.AppendLine("请求: " + translation.RequestDetail);
         sb.AppendLine("上下文: " + translation.KeywordDetail);
         sb.AppendLine("分词: " + translation.Tokens);
@@ -203,9 +203,9 @@ internal static class QbarSearchCli
     private static string DegradedIndexReport(long elapsedMs)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("=== 文件索引状态（进程内 ipidx）· 降级报告 ===");
+        sb.AppendLine("=== 文件索引状态（进程内 tantivy）· 降级报告 ===");
         sb.AppendLine("时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
-        sb.AppendLine("原生库: " + IndexNative.StatusText);
+        sb.AppendLine("原生库: " + TantivyApi.StatusText);
         sb.AppendLine("索引目录: " + QbarIndex.IndexDir);
         sb.AppendLine("状态: " + QbarIndex.Status);
         if (QbarIndex.Problem.Length > 0) sb.AppendLine("问题: " + QbarIndex.Problem);
@@ -284,9 +284,9 @@ internal static class QbarSearchCli
         QbarIndex.EnsureQueryable("索引体检");
 
         var sb = new StringBuilder();
-        sb.AppendLine("=== 文件索引状态（进程内 ipidx） ===");
+        sb.AppendLine("=== 文件索引状态（进程内 tantivy） ===");
         sb.AppendLine("时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
-        sb.AppendLine("原生库: " + IndexNative.StatusText);
+        sb.AppendLine("原生库: " + TantivyApi.StatusText);
         sb.AppendLine("索引目录: " + QbarIndex.IndexDir);
         sb.AppendLine("旧快照目录: " + (Directory.Exists(QbarIndex.LegacyDir) ? "仍存在（下次建索引时删除）" : "已清理"));
         sb.AppendLine("状态: " + QbarIndex.Status);
@@ -323,7 +323,7 @@ internal static class QbarSearchCli
         sb.AppendLine("根目录: " + (QbarIndex.Roots.Count == 0 ? "（还没算）" : string.Join(" ；", QbarIndex.Roots)));
         sb.AppendLine("等待索引: " + waited + " ms");
 
-        IndexStats stats = IndexNative.Stats();
+        IndexStats stats = TantivyApi.Stats();
         sb.AppendLine();
         sb.AppendLine("文档总数: " + stats.Docs);
         sb.AppendLine("文件 / 目录: " + stats.Files + " / " + stats.Dirs);
@@ -496,7 +496,7 @@ internal static class QbarSearchCli
     {
         var spec = new QbarSearchSpec();
         spec.Terms.Add(name);
-        IndexSearchResult result = QbarIndex.Search(QbarIndexBackend.BuildQuery(spec), 5);
+        IndexSearchResult result = QbarIndex.Search(QbarTantivyBackend.BuildQuery(spec), 5);
         return result.Ok ? result.Hits.Count : 0;
     }
 
@@ -517,7 +517,7 @@ internal static class QbarSearchCli
             ? "（还没有）"
             : QbarIndex.BuiltAt.ToString("yyyy-MM-dd HH:mm:ss")));
         sb.AppendLine("候选窗口: " + context.Options.MaxCandidates + " 条；规则数: " + context.Resolver.Count);
-        sb.AppendLine("后端: 进程内 ipidx 索引 · " + IndexNative.StatusText);
+        sb.AppendLine("后端: 进程内 tantivy 索引 · " + TantivyApi.StatusText);
         sb.AppendLine();
 
         /* ---- 1) 翻译层自身开销 ---- */
@@ -583,7 +583,7 @@ internal static class QbarSearchCli
     /// <summary>
     /// 回归闸门：同一条查询跑两次，结果必须逐位一致。
     ///
-    /// 为什么不再比"旧入口"：索引内核换成 ipidx 之后旧入口（内存快照扫描）已经删除，
+    /// 为什么不再比"旧入口"：索引内核换成 tantivy 之后旧入口（内存快照扫描）已经删除，
     /// 进程内没有第二个能自比的实现。「与改造前保持一致」这条红线改由
     /// docs\qbar\golden 的基线 + tools/qbar-golden-compare.ps1 承担；
     /// 这里守的是另一半 —— 同一次运行里重复查询不能漂移

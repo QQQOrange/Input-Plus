@@ -950,6 +950,9 @@ public static partial class SelfTest
         T(nameof(TestWinBindCustomName), TestWinBindCustomName);
         T(nameof(TestQbarThemeContrast), TestQbarThemeContrast);
         T(nameof(TestQbarThemeChanged), TestQbarThemeChanged);
+        /* v1.9.50 判据：默认外观走原生亚克力（Attr=19 / state=4）+ 合成底透明 + DWM 圆角，
+           且 Show() 前定位不提前建 HWND（Wave H 曾误删合成底透明那一行导致面板发暗）。 */
+        T(nameof(TestQbarDefaultAppearanceGuard), TestQbarDefaultAppearanceGuard);
         T(nameof(TestQbarChipTextContrast), TestQbarChipTextContrast);
         T(nameof(TestQbarTabContrast), TestQbarTabContrast);
         T(nameof(TestQbarNativeIndex), TestQbarNativeIndex);

@@ -370,7 +370,7 @@ public static partial class SelfTest
     /// <summary>
     /// F06：目录监视的**单消费者写队列**（<see cref="WatcherWriteQueue"/>）。
     ///
-    /// 现场：`Flush()` 在监视线程上同步调 `_onBatch`（含 ipidx 提交），慢回调把监视线程
+    /// 现场：`Flush()` 在监视线程上同步调 `_onBatch`（含 tantivy 提交），慢回调把监视线程
     /// 按在钩子路径上 —— 期间目录变更全部积压、溢出即丢事件。
     ///
     /// 这一组全部走真实 `Enqueue` / 真实消费线程，只用"计数差量"断言（队列是进程级静态，
@@ -505,9 +505,9 @@ public static partial class SelfTest
     /// </summary>
     private static void TestQbarIndexPrefixDelete()
     {
-        if (!IndexNative.IsAvailable)
+        if (!TantivyApi.IsAvailable)
         {
-            Skip("前缀删除（TD-10）", "native 库不可用：" + IndexNative.StatusText);
+            Skip("前缀删除（TD-10）", "native 库不可用：" + TantivyApi.StatusText);
             return;
         }
 
@@ -539,7 +539,7 @@ public static partial class SelfTest
         Check("前缀删除：`a` 与 `ab` 归一化之后仍是两个不同的键",
             QbarIndex.NormalizePrefix("D:\\a") != QbarIndex.NormalizePrefix("D:\\ab"));
 
-        /* ── ①' 判据：紧上界（Rust 侧 区间查询 的 Excluded 边界）──────
+        /* ── ①' 判据：紧上界（Rust 侧 RangeQuery 的 Excluded 边界）──────
          *
          * 归一化保证结尾是 `\`(U+005C)，+1 得到 `]`(U+005D)。这个上界是**紧**的：
          * 以 prefix 开头的字符串一定小于它，其余一定不小于它。 */
@@ -590,7 +590,7 @@ public static partial class SelfTest
             Check("前缀删除：夹具树建索引成功", files >= 55, "写入 " + files + " 个文件");
             /* 夹具索引里的条数 = 4 个目录 + 55 个文件 = 59。用原生 stats 读，
              * 那才是"盘上到底有几条"，不受 _docs 这本缓存账的影响。 */
-            long docs = IndexNative.Stats().Docs;
+            long docs = TantivyApi.Stats().Docs;
             CheckEqual("前缀删除：夹具索引条数对得上（4 个目录 + 55 个文件）", docs, 59L);
 
             /* ②-a 直接调前缀删除入口：`a\` 下面有 `sub` 与 40 个文件 = 41 条。
@@ -598,7 +598,7 @@ public static partial class SelfTest
              * 后者正是 TD-10 的症状。 */
             CheckEqual("前缀删除：一条前缀被接受", QbarIndex.DeletePrefixForTest(dirA), 1);
             QbarIndex.Flush(true);
-            long afterA = IndexNative.Stats().Docs;
+            long afterA = TantivyApi.Stats().Docs;
             CheckEqual("前缀删除：子树条目精确减少 41 条（40 个文件 + 子目录 sub）", afterA, docs - 41);
 
             var rainLeft = SearchFixture(Spec(new List<string> { "rain" }));
@@ -624,7 +624,7 @@ public static partial class SelfTest
             if (delPrefix) removedBatch.DeletedPrefixes.Add(dirC);
             QbarIndex.OnWatcherBatchForTest(removedBatch);
             QbarIndex.Flush(true);
-            long afterC = IndexNative.Stats().Docs;
+            long afterC = TantivyApi.Stats().Docs;
             CheckEqual("前缀删除：删掉一个非空目录之后整棵子树消失（10 个文件 + 目录自己）",
                 afterC, afterA - 11);
             var rcGone = SearchFixture(Spec(new List<string> { "rc" }));
@@ -642,7 +642,7 @@ public static partial class SelfTest
             if (rsPrefix) renamedBatch.DeletedPrefixes.Add(dirAb);
             QbarIndex.OnWatcherBatchForTest(renamedBatch);
             QbarIndex.Flush(true);
-            long afterRename = IndexNative.Stats().Docs;
+            long afterRename = TantivyApi.Stats().Docs;
             CheckEqual("前缀删除：改名之后整棵旧子树消失（5 个文件 + 目录自己）", afterRename, afterC - 6);
             var rabGone = SearchFixture(Spec(new List<string> { "rab" }));
             CheckEqual("前缀删除：改名之后旧路径下一条都不剩（TD-10 的症状就是这个）", rabGone.Count, 0);

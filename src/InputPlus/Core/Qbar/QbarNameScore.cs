@@ -17,7 +17,7 @@ internal readonly record struct FileSearchHit(string Path, bool IsDir, int Score
                                                int[]? Highlights = null);
 
 /// <summary>
-/// 文件名打分。**全仓唯一一份**：索引后端换成了 ipidx，但"这个名字有多匹配"
+/// 文件名打分。**全仓唯一一份**：索引后端换成了 tantivy，但"这个名字有多匹配"
 /// 这件事与索引无关，仍然是这一套档位。
 ///
 /// 档位（与改造前逐字一致，改动必须在 DECISIONS 里说明为什么）：

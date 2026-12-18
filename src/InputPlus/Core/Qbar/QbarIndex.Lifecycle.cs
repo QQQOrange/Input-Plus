@@ -75,13 +75,13 @@ internal static partial class QbarIndex
             return false;
         }
 
-        if (!IndexNative.IsAvailable)
+        if (!TantivyApi.IsAvailable)
         {
             SetPhase(QbarPhase.Unavailable);
-            _problem = IndexNative.StatusText;
+            _problem = TantivyApi.StatusText;
             Volatile.Write(ref _cannotStart, 1);
-            CoreLog.Warn("文件索引未启动：" + IndexNative.StatusText);
-            NoticeOnce("文件搜索不可用：" + IndexNative.StatusText
+            CoreLog.Warn("文件索引未启动：" + TantivyApi.StatusText);
+            NoticeOnce("文件搜索不可用：" + TantivyApi.StatusText
                        + " · 设置 → 搜索 →「索引与后端」可查看状态");
             return false;
         }
@@ -172,7 +172,7 @@ internal static partial class QbarIndex
             }
             if (IsSelfTestProcess()) return;
             if (Environment.GetEnvironmentVariable("CLP_NO_INDEX") == "1") return;
-            if (!IndexNative.IsAvailable) return;
+            if (!TantivyApi.IsAvailable) return;
             if (Ready || Starting) return;
             if (Volatile.Read(ref _started) == 1) return;        // 已经有一个 worker 在跑
 
@@ -372,10 +372,10 @@ internal static partial class QbarIndex
              *
              * ① 撞锁的是**同一进程内的老 writer**。<see cref="Worker"/> 里的顺序是
              *    "先 <see cref="OpenIndexWithRecovery"/>（内部 index.writer_with_options）
-             *    、后 <c>IndexNative.Close()</c>"，而 ipidx 同一份索引目录只允许一个
-             *    写者 —— 抢不到锁返回
+             *    、后 <c>TantivyApi.Close()</c>"，而 tantivy 同一份索引目录只允许一个
+             *    IndexWriter —— 抢不到锁返回
              *    `IoError(Os { code: 5, PermissionDenied })`，ipidx_open 于是返回 -6。
-             *    Windows 上同进程内一样不行，ipidx 的错误原文就写着
+             *    Windows 上同进程内一样不行，tantivy 的错误原文就写着
              *    "in this process or in a different process"。
              *
              * ② 旧顺序注定了第一跳必撞锁：GUI 里 writer 是常驻的（重建/沿用两条路最后都进
@@ -398,7 +398,7 @@ internal static partial class QbarIndex
                 WaitLiveWorkersExit(3000);
                 /* 一定要在 lock 里 Close()：老 worker 可能正抱着 <see cref="WriteGate"/>
                  * 提交最后一批，lock 本身就把"它还没出临界区"这段时间等掉了。 */
-                lock (WriteGate) { IndexNative.Close(); }
+                lock (WriteGate) { TantivyApi.Close(); }
             }
 
             /* ── 删 state.json 排在"接班"之后（顺序是刻意的）──────────────────
@@ -575,7 +575,7 @@ internal static partial class QbarIndex
                     CommitLocked();
                     Interlocked.Exchange(ref _pendingSinceCommit, 0);
                 }
-                IndexNative.Close(); ForgetPendingReplayLocked();
+                TantivyApi.Close(); ForgetPendingReplayLocked();
             }
         }
         catch (Exception ex) { CoreLog.Swallow(ex, "停止文件索引"); }

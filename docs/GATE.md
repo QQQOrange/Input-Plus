@@ -839,3 +839,34 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 | 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17` | 新 `InputPlus.exe` 6,526,991 B（`7cb85dc4…98fca2180`）；旧版备份 `InputPlus.exe.old-70718cb-可删`；`打包说明.txt` 重写（无 BOM、CRLF）；`InputPlus Data` / `InputPlus Back` 未动 |
 
 - **未做 / 说明**：① `StrokeCanonicalizer` 仍在录制 / 编辑保存侧与自检中保留（识别路径不再吸附）；② 后退歪 6° / 12° 命中 backspace 属几何必然（两条模板本身只差约 5.5°，歪过中分线即更近另一条），非缺陷；③ GUI 手工真机清单（G3）未执行，以上为自动化自检、探针与静态复核，不宣称真机手感验收；④ 孵化仓已同步（`DtwMatcher.cs` + 文档 + 1 条刻度断言），主仓与孵化仓均只本地提交、未 push；⑤ 不宣称已合规或零风险（G2 / G6 未闭合）。
+
+### 8.23 索引内核回退 vendored tantivy + Qbar 弹窗默认外观恢复（2026-12-18 实跑）
+
+- **来源**：用户反馈「还是换成 tantivy，自己实现的简直是一坨屎，而且你为啥这次改完之后 qbar 弹窗的 ui 也变了，这个要恢复成原来的样子」。
+- **改动 1：索引内核整体回退 vendored tantivy**
+  - `third_party/tantivy`（609 文件；`git diff 7663d55^ -- third_party/tantivy` 为空，含 `LICENSE` / `AUTHORS` / `VENDOR.md`）与旧版 `src/ipidx`（`Cargo.toml` 依赖 `tantivy = { path = "../../third_party/tantivy", default-features = false, features = ["mmap","lz4-compression","zstd-compression"] }` + `serde`/`serde_json`；`src/lib.rs` 3304 行；`tests/fixture.rs` 452 行；`Cargo.lock` 150 包）回到 `7663d55^`（`f8c9c90` 之后、Wave K 之前）形态；删除 Wave K 自研 `src/ipidx/src/{index,json,mmap,regex,search}.rs`。
+  - C# 侧 33 个仅被 Wave K 改过的文件（`Core/Qbar/**`、`Core/FileDialog/**`、`Core/QbarSearchCli.cs`、`UI/Views/QbarSettingsView.xaml(.cs)`、`SelfTest.Qbar*.cs` 等）整体 `git checkout 7663d55^`；FFI 层/Qbar 后端名回到 `Core/Qbar/Search/TantivyApi.cs`（558 行）与 `QbarTantivyBackend.cs`（468 行），删除 `IndexNative.cs` / `QbarIndexBackend.cs`；`QbarFileBackend.Tantivy = 0`、`Backend="tantivy"`、索引目录 `file-index-tantivy` / `file-content-tantivy`、`ContentIndex` 锁/schema 判据恢复；交叉文件手工合并：`en-US.json` 6 行、`SettingsStore.NormalizeQbarBackend`（`QbarFileBackend.BuiltIn`→`Tantivy`）、`SelfTest.QbarSearch.cs` 2 处 `QbarTantivyBackend`、`SelfTest.QbarContent.cs` 注释、`InputPlus.csproj` / `App.xaml.cs` / `AppSettings.cs` 注释。Wave K 之后的自研 `ChinesePinyin`（Wave L-1 升级版）、Lua 运行时、`PdfTextExtractor`、`WmiBrightness` 及 Wave L-4..L-10 / M / N / 手势 / 单实例修复全部保留；全仓 grep 已无 `IndexNative|QbarIndexBackend|QbarFileBackend.BuiltIn|"builtin"|file-index-ipidx|file-content-ipidx` 残留。
+  - **路径隐私修复**：`src/ipidx` 的 vendored 依赖在包目录外，rustc 把绝对源路径写进 panic location（`D:\Local AI\…` ×189，命中 `tools/check_symbols.py` 隐私规则）；新增 `tools/build_ipidx.py`（`CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=<仓库根>=.`）重编 `ipidx.dll` 5,905,920 B（无 `Local AI` / `64381` 字节，路径为 `.\third_party\tantivy\…`）；`BUILD.md` §1 改用该脚本并说明原因。
+- **改动 2：Qbar 弹窗默认外观恢复（合成底透明）**
+  - **根因**：Wave H（`f8c9c90`）重写 `QbarWindow.xaml.cs` 的 `OnSourceInitialized` 时删掉了 `if (PresentationSource.FromVisual(this) is HwndSource hwndSource) { hwndSource.CompositionTarget.BackgroundColor = Colors.Transparent; }` —— 非分层窗口 WPF 合成底默认不透明，浅色亚克力（Attr=19 / state=4 / TintFill）透不上来、面板发暗；其余 1200+ 行删除为自 v1.9.49 起不可达的液态玻璃代码，`QbarWindow.xaml` / 主题 / 资源未变。
+  - 修复：`QbarWindow.xaml.cs`（4878→4882 行）仅恢复上述 4 行合成底透明，保留 `ApplyAccent`（Attr=19、state=4）、`CompositionTarget.BackgroundColor = Colors.Transparent`、`WindowChrome.EnableRounded(this)` 与 v1.9.50 的 `ScreenPlacement` 不提前建 HWND 判据；不恢复依赖已删 `Core.Glass` 的旧 `SelfTest.QbarMaterial.cs`，改为新增 `SelfTest.QbarAppearance.cs::TestQbarDefaultAppearanceGuard`（源码守卫：4 个必需 token + 3 个禁止 token + `TryGetWorkAreaDipFor` 区段无 `TryResolveWork(window` / `helper.EnsureHandle()`）并在 `SelfTest.cs` 注册。
+  - 说明：349 个 `Assets/engine-icons/*.png` 自 W5（`064f612`）起为合规自绘 monogram（影响 Qbar 结果行 / 标签图标），本轮未回退。
+- **许可 / 声明 / 账本**：`licenses/tantivy-MIT.txt` 恢复（SHA-256 `92D94F45…95E06D`），`licenses/` 6 份、`tools/license.sha256` 6 行；`check_dist.py` `LICENSE_MIN_LICENSE_TEXTS = 6`；`release.ps1` `$minLicTexts`（>1.9.50）= 6；`THIRD-PARTY-NOTICES.md` 改回「当前依赖：vendored tantivy 0.27.0（135 crates）+ `src/iphook` 15 crates；历史移除：AltSnap/AltDrag 派生、5 个 NuGet」；`PROVENANCE-LEDGER.csv` 恢复 41 条 Wave K 行口径、删除 7 条已删文件行、重算全部实存文件 loc、新增 `SelfTest.QbarAppearance.cs` 与 `tools/build_ipidx.py` 行；`PROVENANCE-LEDGER.auto.csv` 与 `PROVENANCE-AUDIT.csv` 重生成（591 文件；保留 584 / 隔离 7；纯自研 374 / 行为规格 210 / 兼容数据 1 / 隔离（兼容层）6）。
+
+| 命令 | 结果 |
+| --- | --- |
+| `python tools/build_ipidx.py --offline`（路径重映射后的 `cargo build --release --offline`） | 成功，`ipidx.dll` **5,905,920 B**（SHA-256 `1baae0fb80b61cd804d7a4055c13c96bf682f678b47a020ec9b2f2216f4ac7a0`；cargo 仅 1 条既有 `literal_anchor` dead_code 警告） |
+| `python tools/build_ipidx.py --test --offline` | `cargo test`：**59 passed / 0 failed**（31 单元 + 28 夹具集成；doc-tests 0） |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Debug -f net10.0-windows -r win-x64 -v m` | 成功，0 警告 0 错误 |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Release -f net10.0-windows -r win-x64 -v m` | 成功，0 警告 0 错误 |
+| `--selftest --only=TestQbarDefaultAppearanceGuard` / `QbarIndex` / `QbarRebuildOpen` / `QbarSemantics` / `Pinyin` / `SearchPanel`（隔离 `INPUTPLUS_DATA`） | 通过 **8 / 224 / 13 / 104 / 37 / 12** 项，失败 0（rc=0） |
+| `--selftest`（全量，Debug，隔离 `INPUTPLUS_DATA`，两次独立目录） | 退出码 0：第一次 `==== 通过 10845 项，失败 0 项，按设计跳过 1 项 ====`；用重映射后 dll 重跑 `==== 通过 10846 项，失败 0 项，按设计跳过 1 项 ====`（±1 为环境依赖断言） |
+| `dotnet publish src/InputPlus/InputPlus.csproj -c Release -f net10.0-windows -r win-x64 --self-contained false -o /tmp/stage-release-1218 -p:PublishSingleFile=true -p:IncludeDiagnostics=false -p:DebugType=none` | `InputPlus.exe` **11,831,311 B**（含 `ipidx.dll` 5.9 MB；精简版基线 6,526,991 B），SHA-256 `687b8292eba6a1d4c37f15a3c441cde3af443c4eecd72b1ccf3472f9fa4ee44e` |
+| `python tools/check_symbols.py --dir /tmp/stage-release-1218 --allowlist tools/symbols_allowlist.txt` | `SYMBOL GATE PASSED (files=1 bytes=11831311)` rc=0（exe 内 `Local AI` 0、`64381` 0、`third_party\tantivy` 189） |
+| `python tools/gen_sbom.py --strict --out <tmp>` | `version=1.9.50, components=154, with_license=154, allowlisted=0, missing=0`（135 ipidx + 15 iphook + 4 历史/参考） |
+| `python tools/check_dist.py --source-only` | `SOURCE COMPLIANCE GUARD PASSED` |
+| `python tools/ledger_check.py` | `rows=193 exact=177 summary=16 scanned=52 covered=52 missing=0 violations=0` rc=0 |
+| `python tools/ledger_scan.py` / `audit_capslock_surface.py` | 52 文件覆盖写 `PROVENANCE-LEDGER.auto.csv`；审计 591 文件（保留 584 / 隔离 7）重生成 `PROVENANCE-AUDIT.csv`（593 行） |
+| 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17` | 新 `InputPlus.exe` 11,831,311 B（`687b8292…4ee44e`）已部署；上一版 `InputPlus.exe`（6,526,991 B，`7cb85dc4…98fca2180`）改名 `InputPlus.exe.old-bbd1407-可删`，更早的 `old-70718cb` 备份移除；重写 `打包说明.txt`（无 BOM、35 行 CRLF）；`InputPlus Data` / `InputPlus Back` 未动 |
+
+- **未做 / 说明**：① G2（律师意见）/ G3（真机手工清单）/ G6（FTO）未闭合，不宣称已合规或零风险；② Qbar 外观为源码守卫 + 自检，未做真机目视截屏验收；③ 349 个引擎图标保持 W5 自绘 monogram；④ 旧 `file-index-ipidx` 目录若存在可手动删除（程序已回到 `file-index-tantivy` / `file-content-tantivy`，旧 tantivy 索引可沿用）；⑤ 仅本地提交、未 push、未新建 tag。

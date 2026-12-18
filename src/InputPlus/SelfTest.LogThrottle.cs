@@ -74,7 +74,7 @@ public static partial class SelfTest
          * 这条比节流重要：判错一次就是"索引永久空着，状态页说一切正常"。
          *
          * 为什么主判据是"连续失败批数"、而不是"CurrentDir 变空"：`AddDocsBinary`
-         * 失败时只 `return -1`（IndexNative.cs:296-300），**不调 `Close()`**；而
+         * 失败时只 `return -1`（TantivyApi.cs:296-300），**不调 `Close()`**；而
          * `CurrentDir` 只在 `OpenEx` / `Close()` 里被清空。于是 Rust 侧 writer 被
          * kill 之后 `CurrentDir` 一直是满的 —— 拿它判死，这条修复在真实现场
          * 永远不触发。现在 `writerClosed` 只保留为"确定死了"的快路径。
@@ -146,7 +146,7 @@ public static partial class SelfTest
          *
          * 这条判据是"重建之前"的前置条件。以前 `TryClearIndex` 删失败也照走，
          * 于是故障之后点「重建索引」能得到一份 4,802 条（正常 171,352 条）的假索引，
-         * 还写 Done=true。判据必须只认 ipidx 的产物：
+         * 还写 Done=true。判据必须只认 tantivy 的产物：
          * `state.json` / `dirstamps.json` 与索引同目录，但它们**本来就不该删**。
          */
         string probe = System.IO.Path.Combine(
@@ -204,11 +204,11 @@ public static partial class SelfTest
          * 整轮建索引作废（1.9.1 真机：307,200 条只落 127,873 条、41.6%）；判宽了 →
          * 一次普通 PermissionDenied 就重开一次索引，CPU 被重开循环吃掉。
          *
-         * 现场原话就是 ipidx 的 "An index writer was killed."。为什么要大小写不敏感：
+         * 现场原话就是 tantivy 的 "An index writer was killed."。为什么要大小写不敏感：
          * 真机日志里同一条错误出现过两种拼法（`An index writer was killed.` 与库内部
          * `format!` 拼出来的小写变体），而判据按字面匹配 —— 漏一个大小写就等于没修。
          */
-        CheckEqual("writer 判死：命中 ipidx 的原话",
+        CheckEqual("writer 判死：命中 tantivy 的原话",
             QbarIndex.IsWriterKilledError("写入文档失败：An index writer was killed."), true);
         CheckEqual("writer 判死：大小写变体也要命中（两种拼法真机都出现过）",
             QbarIndex.IsWriterKilledError("an index writer WAS killed"), true);
@@ -303,7 +303,7 @@ public static partial class SelfTest
         /* ── ⑪ 现在该不该再去试一次补开（QA ①，2026-12-12）──────────────
          *
          * 现场：索引目录被永久拒写时，`EnsureOpenLocked` 每一批都发一次 `OpenEx`，
-         * 2.6 秒里 1,377 次；而 `IndexNative.OpenEx` 失败时自己会打一行日志，
+         * 2.6 秒里 1,377 次；而 `TantivyApi.OpenEx` 失败时自己会打一行日志，
          * 于是 app.log 的 67%（521.8 KB / 775.7 KB）全是同一句话，CPU 单核均值 135.6%。
          *
          * 根因不在日志，在**判据**：熔断只在 `_commitFailStreak >= 3` 时置位，

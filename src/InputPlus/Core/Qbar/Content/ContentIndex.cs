@@ -13,8 +13,8 @@ using InputPlus.Core.Windows;
 namespace InputPlus.Core.Qbar.Content;
 
 /// <summary>
-/// 正文索引服务：把白名单文件里的文字抽出来，写进**自己那套** ipidx 索引
-/// （`%Data%\file-content-ipidx`），与文件名索引完全解耦。
+/// 正文索引服务：把白名单文件里的文字抽出来，写进**自己那套** tantivy 索引
+/// （`%Data%\file-content-tantivy`），与文件名索引完全解耦。
 ///
 /// 为什么解耦：
 ///   · 正文索引体积是文件名索引的十几倍，段合并会拖慢"打两个字就出结果"的查询；
@@ -48,7 +48,7 @@ internal static class ContentIndex
     ///
     /// ★ 2026-12-03：原来是 1500ms。配上面"每轮最多 40 条"的上限，等价于
     /// "只要 watcher 有流量就每 1.5 秒 commit 一次"，每次产出一个 4~40 文档的微段；
-    /// 而 ipidx 每 8 个段就会触发一次合并 —— 
+    /// 而 tantivy 的 LogMergePolicy 是 min_num_segments=8 —— 段数一到 8 就合并，
     /// 于是**一直在合并**：每次 commit 还要 reader.reload() 重开全部分段读取器。
     /// 实测 meta.json 里 8 个微段分别只有 4/15/16/27/31/36/39/42 条文档，
     /// 24k 文档的索引占了 167MB，内存锯齿 ±100~200MB、CPU 常年几个核。
@@ -72,7 +72,7 @@ internal static class ContentIndex
     /// <summary>进度变化。界面（右下角进度条 + 设置页）订阅它；回调可能在后台线程。</summary>
     internal static event Action<ProgressInfo>? ProgressChanged;
 
-    private static string DefaultDir => Path.Combine(AppPaths.DataDir, "file-content-ipidx");
+    private static string DefaultDir => Path.Combine(AppPaths.DataDir, "file-content-tantivy");
 
     private static string _dir = DefaultDir;
     private static string StatePath => Path.Combine(_dir, "state.json");
@@ -213,7 +213,7 @@ internal static class ContentIndex
         Asleep,
         /// <summary>索引目录里没有可沿用的索引，而本次又不允许建（运行时按需唤醒）。</summary>
         NotBuilt,
-        /// <summary>ipidx 写锁被另一个实例占着，正在/已经放弃重试；索引文件一个字节没动。</summary>
+        /// <summary>tantivy 写锁被另一个实例占着，正在/已经放弃重试；索引文件一个字节没动。</summary>
         LockBusy,
         /// <summary>用户点了重建，但旧索引目录删不掉（杀软/同步盘/残留句柄）。</summary>
         RebuildFailed,
@@ -444,17 +444,18 @@ internal static class ContentIndex
     /// <summary>
     /// 错误串是不是"索引写锁被别人占着"。
     ///
-    /// ipidx 打开失败时的报错是这两句之一：
-    ///   索引目录正被另一个实例占用：<目录>
-    ///   打开索引锁文件失败：<系统原因>
+    /// tantivy 的报错是这个样子：
+    ///   Failed to acquire Lockfile: LockBusy. Some("Failed to acquire index lock. …")
     /// 这种情况**绝不能删索引目录**：数据是好的，只是另一个进程（上一个实例、正在退出的实例、
     /// 或者用户同时开了便携版）持有写锁。
     /// </summary>
     private static bool LooksLikeLockBusy(string? error)
     {
         if (string.IsNullOrEmpty(error)) return false;
-        return error.Contains("正被另一个实例占用", StringComparison.Ordinal)
-               || error.Contains("索引锁文件", StringComparison.Ordinal);
+        return error.Contains("LockBusy", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("Lockfile", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("index lock", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("IndexWriter", StringComparison.OrdinalIgnoreCase);
     }
 
     // ─────────────────────────── 生命周期 ───────────────────────────
@@ -491,7 +492,7 @@ internal static class ContentIndex
             }
             if (!ContentNative.Available)
             {
-                _problem = ContentNative.Available ? "" : IndexNative.StatusText;
+                _problem = ContentNative.Available ? "" : TantivyApi.StatusText;
                 SetPhase(ContentPhase.Unavailable);
                 CoreLog.Warn("正文索引未启动：" + _problem);
                 return;
@@ -506,9 +507,9 @@ internal static class ContentIndex
                 /* ★ 2026-12-03：**锁被占 ≠ 索引坏了**。
                  *
                  * 现场：每次开机/重启都能在 app.log 里看到
-                 *   索引目录正被另一个实例占用：…；清掉索引目录重建一次
+                 *   Failed to acquire Lockfile: LockBusy …；清掉索引目录重建一次
                  * 然后是几十秒到几分钟的满核重建（用户报的"内存三百多兆、风扇响"）。
-                 * 真实原因往往只是**上一个实例/正在退出的实例还持有 ipidx 的写锁**，
+                 * 真实原因往往只是**上一个实例/正在退出的实例还持有 tantivy 的写锁**，
                  * 或者上一次被强杀留下了锁文件 —— 索引本身是好的。
                  * 把 475MB 的索引整个删掉重建，既费 CPU/内存，又让正文搜索在这段时间里不可用。
                  *
@@ -590,10 +591,10 @@ internal static class ContentIndex
             if (rc != 0)
             {
                 _problem = ContentNative.LastError;
-                if (_problem.Contains("schema 版本不匹配", StringComparison.OrdinalIgnoreCase))
+                if (_problem.Contains("schema does not match", StringComparison.OrdinalIgnoreCase))
                 {
-                    /* ★ 说人话：ipidx 的原文是
-                     *   索引 schema 版本不匹配（磁盘 N，当前程序需要 M），需要重建
+                    /* ★ 说人话：tantivy 的原文是
+                     *   Schema error: 'An index exists but the schema does not match.'
                      * 对用户零信息量 —— 他会以为"正文索引坏了"，却不知道该删什么。
                      * 真正发生的是：这份索引是**旧版本程序**建的，当前版本的字段定义和它对不上；
                      * 而且走到这里说明上面那次"清掉重建"也**没清掉**（清掉就重开成功了）。
@@ -695,11 +696,11 @@ internal static class ContentIndex
              * 现场（用户机器）：点「重建正文索引」→ 上面这一句 Cancel → 紧跟着去删索引目录
              * → 删不掉但被空 catch 吞掉 → 照样 Start() → 在一份**根本没删掉的旧目录**上重开
              * → 老 schema 与当前程序对不上 →
-             *   `索引 schema 版本不匹配（磁盘 N，当前程序需要 M），需要重建`
+             *   `Schema error: 'An index exists but the schema does not match.'`
              * 用户看到的就是"点了重建，报失败，还卡着不动"。
              *
              * 抽取线程（qbar-content-build，最低优先级）不会在 Cancel 的那一刻停：
-             * 它可能正抱着 WriteGate 往 ipidx 里写批、正在 Commit，段合并动辄几百毫秒。
+             * 它可能正抱着 WriteGate 往 tantivy 里写批、正在 Commit，段合并动辄几百毫秒。
              * 所以这里是**有界**等待（100ms 一次轮询，最多 3 秒）。
              * 超时就继续往下走：那时删目录会如实失败，那是一个真实的结论，
              * 比在这里死等用户什么都看不到强得多。 */
@@ -1426,7 +1427,7 @@ internal static class ContentIndex
         "Temp", "tmp", "cache", "Cache", "Caches", "packages", "NuGet", ".nuget",
         ".venv", "venv", "__pycache__", ".gradle", ".m2", ".cargo", ".rustup",
         "target", "dist", "build", "out", "vendor", "OneDriveTemp",
-        "file-index-ipidx", "file-content-ipidx",
+        "file-index-tantivy", "file-content-tantivy",
     };
 
     private static IEnumerable<string> EnumerateFiles(string root, CancellationToken token)

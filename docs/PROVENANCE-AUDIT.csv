@@ -178,7 +178,7 @@ src/InputPlus/Core/OpacityReset.cs,Core,56,否,否,纯自研,保留,
 src/InputPlus/Core/PointProbe.cs,Core,146,否,否,纯自研,保留,
 src/InputPlus/Core/Qbar/BrowserPageProbe.cs,Core/Qbar,245,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/ChinesePinyin.cs,Core/Qbar,244,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
-src/InputPlus/Core/Qbar/Content/ContentIndex.cs,Core/Qbar,1567,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/Core/Qbar/Content/ContentIndex.cs,Core/Qbar,1568,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/Content/ContentNative.cs,Core/Qbar,324,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/Content/PdfTextExtractor.cs,Core/Qbar,1754,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/Content/TextExtractor.cs,Core/Qbar,676,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
@@ -192,7 +192,7 @@ src/InputPlus/Core/Qbar/IndexHousekeeping.cs,Core/Qbar,124,是：qbar,否,行为
 src/InputPlus/Core/Qbar/PinnedFiles.cs,Core/Qbar,86,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/QbarChip.cs,Core/Qbar,98,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/QbarDictionary.cs,Core/Qbar,454,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
-src/InputPlus/Core/Qbar/QbarIndex.Api.cs,Core/Qbar,409,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/Core/Qbar/QbarIndex.Api.cs,Core/Qbar,411,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/QbarIndex.Build.cs,Core/Qbar,876,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/QbarIndex.Delete.cs,Core/Qbar,480,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/QbarIndex.Heal.cs,Core/Qbar,473,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
@@ -201,8 +201,8 @@ src/InputPlus/Core/Qbar/QbarIndex.Stamps.cs,Core/Qbar,377,是：qbar,否,行为�
 src/InputPlus/Core/Qbar/QbarIndex.State.cs,Core/Qbar,211,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/QbarIndex.TestHooks.cs,Core/Qbar,498,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/QbarIndex.Write.cs,Core/Qbar,684,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
-src/InputPlus/Core/Qbar/QbarIndex.cs,Core/Qbar,1996,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
-src/InputPlus/Core/Qbar/QbarIndexWatcher.cs,Core/Qbar,1060,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/Core/Qbar/QbarIndex.cs,Core/Qbar,1997,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/Core/Qbar/QbarIndexWatcher.cs,Core/Qbar,1061,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/QbarKeyTrace.cs,Core/Qbar,146,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/QbarNameScore.cs,Core/Qbar,182,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/QbarPhysicalExpand.cs,Core/Qbar,439,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
@@ -213,17 +213,17 @@ src/InputPlus/Core/Qbar/QbarService.cs,Core/Qbar,1053,是：qbar,否,行为规�
 src/InputPlus/Core/Qbar/QbarSpecFilter.cs,Core/Qbar,289,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/QbarTextMatch.cs,Core/Qbar,61,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/RecentTargets.cs,Core/Qbar,410,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
-src/InputPlus/Core/Qbar/Search/IndexNative.cs,Core/Qbar,558,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/Search/QbarCommandStore.cs,Core/Qbar,345,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/Search/QbarFilterCatalog.cs,Core/Qbar,251,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/Search/QbarHistory.cs,Core/Qbar,173,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
-src/InputPlus/Core/Qbar/Search/QbarIndexBackend.cs,Core/Qbar,468,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/Search/QbarPinyinIndex.cs,Core/Qbar,103,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/Search/QbarPriorityRules.cs,Core/Qbar,328,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/Search/QbarQueryTranslator.cs,Core/Qbar,695,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/Search/QbarSearchEngine.cs,Core/Qbar,668,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/Search/QbarSearchModels.cs,Core/Qbar,194,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/Search/QbarSyntaxValues.cs,Core/Qbar,213,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/Core/Qbar/Search/QbarTantivyBackend.cs,Core/Qbar,468,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/Core/Qbar/Search/TantivyApi.cs,Core/Qbar,558,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/SuggestionProvider.cs,Core/Qbar,1114,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Qbar/WatcherWriteQueue.cs,Core/Qbar,171,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/QbarKeyAudit.cs,Core,72,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
@@ -393,6 +393,7 @@ src/InputPlus/SelfTest.Osd.cs,SelfTest,1336,是：qbar,否,行为规格,保留,�
 src/InputPlus/SelfTest.OsdGlass.cs,SelfTest,382,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Qbar.RebuildOpen.cs,SelfTest,122,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Qbar.cs,SelfTest,2327,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/SelfTest.QbarAppearance.cs,SelfTest,85,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.QbarBuiltAt.cs,SelfTest,92,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.QbarCommit.cs,SelfTest,115,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.QbarContent.cs,SelfTest,663,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
@@ -421,7 +422,7 @@ src/InputPlus/SelfTest.W9.cs,SelfTest,418,是：caps+; qbar,否,行为规格,保
 src/InputPlus/SelfTest.WeChatMedia.cs,SelfTest,232,否,否,纯自研,保留,
 src/InputPlus/SelfTest.WheelInjection.cs,SelfTest,116,是：caps+,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Wheelflow.cs,SelfTest,607,否,否,纯自研,保留,
-src/InputPlus/SelfTest.cs,SelfTest,1392,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/SelfTest.cs,SelfTest,1395,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Theme/Controls.xaml,Theme,1342,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Theme/Dark.xaml,Theme,120,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Theme/Light.xaml,Theme,108,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
@@ -566,7 +567,7 @@ src/InputPlus/UI/Windows/QbarExpandWindow.xaml.cs,UI/Windows,791,是：qbar,否,
 src/InputPlus/UI/Windows/QbarTitleHighlight.cs,UI/Windows,96,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/Windows/QbarTitleSegment.cs,UI/Windows,14,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/Windows/QbarWindow.xaml,UI/Windows,152,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
-src/InputPlus/UI/Windows/QbarWindow.xaml.cs,UI/Windows,4878,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/UI/Windows/QbarWindow.xaml.cs,UI/Windows,4882,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/Windows/RecordingHudWindow.xaml,UI/Windows,37,否,否,纯自研,保留,
 src/InputPlus/UI/Windows/RecordingHudWindow.xaml.cs,UI/Windows,114,否,否,纯自研,保留,
 src/InputPlus/UI/Windows/RestoreWindow.xaml,UI/Windows,181,否,否,纯自研,保留,

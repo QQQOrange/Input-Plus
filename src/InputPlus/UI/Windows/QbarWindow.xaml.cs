@@ -1493,6 +1493,10 @@ public partial class QbarWindow : Window, IComponentConnector
 	protected override void OnSourceInitialized(EventArgs e)
 	{
 		base.OnSourceInitialized(e);
+		if (PresentationSource.FromVisual(this) is HwndSource hwndSource)
+		{
+			hwndSource.CompositionTarget.BackgroundColor = Colors.Transparent;
+		}
 		nint handle = new WindowInteropHelper(this).Handle;
 		if (handle != IntPtr.Zero)
 		{

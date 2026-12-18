@@ -53,7 +53,7 @@ internal static partial class QbarIndex
     {
         try
         {
-            if (!IndexNative.IsAvailable) return 0;
+            if (!TantivyApi.IsAvailable) return 0;
 
             string dir = Path.Combine(Path.GetTempPath(), FixtureDirPrefix + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
@@ -61,13 +61,13 @@ internal static partial class QbarIndex
 
             lock (WriteGate)
             {
-                IndexNative.Close();
+                TantivyApi.Close();
                 /* 换到夹具目录了：上一个索引里没提交的文档与这棵夹具树无关，别带过去 —
                  * 自检之间必须互不污染，否则一条用例的残留会让另一条"多出一条命中"。 */
                 ForgetPendingReplayLocked();
-                if (!IndexNative.Open(dir))
+                if (!TantivyApi.Open(dir))
                 {
-                    _problem = "夹具索引打不开：" + IndexNative.LastError;
+                    _problem = "夹具索引打不开：" + TantivyApi.LastError;
                     return 0;
                 }
                 /* 夹具目录也要记账：自检里"补开"走的是这条目录，不是默认索引目录。 */
@@ -101,12 +101,12 @@ internal static partial class QbarIndex
                  * 裸 commit 失败一次就等于整套夹具索引没发布出去，后面几十条断言全废。 */
                 ApplyUpsertDocs(docs, jsonLegacy: true);
 
-                IndexStats fixtureStats = IndexNative.Stats();
+                IndexStats fixtureStats = TantivyApi.Stats();
                 if (!fixtureStats.Ok || fixtureStats.Docs <= 0)
                 {
                     _problem = "夹具索引写入失败：" + (fixtureStats.Error.Length > 0
                         ? fixtureStats.Error
-                        : IndexNative.LastError);
+                        : TantivyApi.LastError);
                     return 0;
                 }
                 Interlocked.Exchange(ref _pendingSinceCommit, 0);
@@ -162,7 +162,7 @@ internal static partial class QbarIndex
     /// （两个进程同时自检时真的会发生，那时对方正拿着 writer 在写），
     /// 而名单里的每一个都是本进程自己建的、此刻必然没有别的进程在用。
     ///
-    /// 还开着的那个要先 <see cref="IndexNative.Close"/>：Windows 上段文件被 writer 持有，
+    /// 还开着的那个要先 <see cref="TantivyApi.Close"/>：Windows 上段文件被 writer 持有，
     /// 直接删会留下半个目录（这比不删更糟，下次 `OpenEx` 会读到残缺索引）。
     /// 删失败只记日志不抛：收尾清理不该把一次本来全绿的自检变成崩溃。
     /// </summary>
@@ -183,9 +183,9 @@ internal static partial class QbarIndex
             if (!IsFixtureDir(dir)) continue;
             try
             {
-                if (string.Equals(IndexNative.CurrentDir, dir, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(TantivyApi.CurrentDir, dir, StringComparison.OrdinalIgnoreCase))
                 {
-                    lock (WriteGate) { IndexNative.Close(); }
+                    lock (WriteGate) { TantivyApi.Close(); }
                 }
                 if (Directory.Exists(dir))
                 {
@@ -269,7 +269,7 @@ internal static partial class QbarIndex
         lock (WriteGate)
         {
             bool ok = ReplayOps(ops, false, out planned, out accepted, out stop);
-            if (ok && !IndexNative.Commit()) { ok = false; stop = "重放提交失败：" + IndexNative.LastError; }
+            if (ok && !TantivyApi.Commit()) { ok = false; stop = "重放提交失败：" + TantivyApi.LastError; }
             if (ok) RefreshCounters(commit: true);
             return ok;
         }
@@ -324,7 +324,7 @@ internal static partial class QbarIndex
         }
         lock (WriteGate)
         {
-            IndexNative.Close();
+            TantivyApi.Close();
             /* ★ 2026-12-12：自检之间不许通过留底清单串味 —— 一条用例把 writer 关掉之后
              * 留下的"待重放"如果被下一条用例偷偷重放进去，它的断言就会看到别人的文档。 */
             ForgetPendingReplayLocked();
@@ -468,7 +468,7 @@ internal static partial class QbarIndex
 
     /// <summary>
     /// 自检专用：包住 <see cref="RequestRebuildCore"/> 里"先接班、再开门"的那两行
-    /// （<see cref="WaitLiveWorkersExit"/> + <c>lock (WriteGate) { IndexNative.Close(); }</c>），
+    /// （<see cref="WaitLiveWorkersExit"/> + <c>lock (WriteGate) { TantivyApi.Close(); }</c>），
     /// 只包、不复制逻辑 —— 改生产代码那两行，这里跟着变。
     ///
     /// 为什么需要它：现场故障的可执行判据是"不关 writer 再开一次必然 -6、经过接班之后
@@ -479,7 +479,7 @@ internal static partial class QbarIndex
     internal static void QuiesceWriterForTest()
     {
         WaitLiveWorkersExit(3000);
-        lock (WriteGate) { IndexNative.Close(); }
+        lock (WriteGate) { TantivyApi.Close(); }
     }
 
     /// <summary>自检专用：Worker 走到"这一轮全量建完了"那一行时真正执行的那句。</summary>

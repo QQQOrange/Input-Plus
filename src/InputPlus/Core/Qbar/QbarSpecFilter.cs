@@ -14,7 +14,7 @@ namespace InputPlus.Core.Qbar;
 /// 否则「同一个查询换索引后端结果集不一样」这条红线立刻破。
 ///
 /// 一份实现、两个用途：
-///   · <c>QbarIndexBackend</c> 用它逐条复核索引给的候选；
+///   · <c>QbarTantivyBackend</c> 用它逐条复核索引给的候选；
 ///   · 自检与命令行诊断用它直接判一条路径（<see cref="AcceptPath"/>）。
 /// </summary>
 internal sealed class QbarSpecFilter
