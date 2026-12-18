@@ -170,7 +170,19 @@ public sealed class DtwMatcher
     {
         double dot = a.Cos[i] * b.Cos[j] + a.Sin[i] * b.Sin[j];
         double direction = 1.0 - Math.Clamp(dot, -1.0, 1.0);
-        double turn = Math.Abs(a.S[i] - b.S[j]);
-        return direction + TurnWeight * Math.Min(turn, 1.0);
+        return direction + TurnWeight * TurnDistance(a.S[i], b.S[j]);
+    }
+
+    /// <summary>
+    /// S 通道是累计转角（单位 π），物理上转满 2π 就回到同一朝向，所以两条笔画的
+    /// S 之差要按「模 2」取圆距离：差 2（2π）等价于 0。180° 调头在真值里是 +π，
+    /// 但逐点 Atan2 的符号会被手抖翻成 -π —— 不取模的话折返手势（→← 删除 / 上下来回）
+    /// 整段 S 差 2π，距离直接顶满阈值。
+    /// </summary>
+    private static double TurnDistance(double sa, double sb)
+    {
+        double d = Math.Abs(sa - sb) % 2.0;
+        if (d > 1.0) d = 2.0 - d;
+        return Math.Min(d, 1.0);
     }
 }

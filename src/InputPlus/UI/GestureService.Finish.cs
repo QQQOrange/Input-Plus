@@ -62,7 +62,6 @@ public sealed partial class GestureService
             _middleTap = default;
             points = new List<GestureMath.Pt>(_points);
             _points.Clear();
-            _overlayFeed.Clear();
             _overlayPointCount = 0;
             vk = _vk;
             app = _appPath;

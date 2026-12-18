@@ -59,13 +59,21 @@ public sealed class GestureTrailBuilder
         bool keep = distance >= _minSpacing;
         if (!keep && _kept.Count >= 2)
         {
+            /* 拐弯保点的前提是「上一段本身是条像样的线」（≥ minSpacing）：
+             * 2px 一采样的手抖轨迹上，相邻两段都只有 2px 长，任何一点噪声
+             * 都能凑出几十度转角；拿它当拐点会把每个采样点都收成顶点，
+             * 屏幕上就是 2px 一个尖角的锯齿。上一段太短时这一下只是线头推进，
+             * 交给 Seal 顶掉末点，不进顶点串。 */
             Vec2 previous = _kept[^2];
             Vec2 d1 = last - previous;
-            Vec2 d2 = point - last;
-            double cos = Vec2.Dot(d1, d2) / (d1.Length * d2.Length + 1e-15);
-            cos = Math.Clamp(cos, -1.0, 1.0);
-            double turnDegrees = Math.Acos(cos) * 180.0 / Math.PI;
-            keep = turnDegrees >= _minTurnDegrees;
+            if (d1.Length >= _minSpacing)
+            {
+                Vec2 d2 = point - last;
+                double cos = Vec2.Dot(d1, d2) / (d1.Length * d2.Length + 1e-15);
+                cos = Math.Clamp(cos, -1.0, 1.0);
+                double turnDegrees = Math.Acos(cos) * 180.0 / Math.PI;
+                keep = turnDegrees >= _minTurnDegrees;
+            }
         }
         if (keep) _kept.Add(point);
     }
@@ -87,7 +95,8 @@ public sealed class GestureTrailBuilder
             Vec2 d2 = finalPoint - last;
             double cos = Math.Clamp(Vec2.Dot(d1, d2) / (d1.Length * d2.Length + 1e-15), -1.0, 1.0);
             double turnDegrees = Math.Acos(cos) * 180.0 / Math.PI;
-            if (Vec2.Distance(last, finalPoint) < _minSpacing && turnDegrees < _minTurnDegrees)
+            bool trustedTurn = d1.Length >= _minSpacing && turnDegrees >= _minTurnDegrees;
+            if (Vec2.Distance(last, finalPoint) < _minSpacing && !trustedTurn)
             {
                 _kept[^1] = finalPoint;
                 return;
@@ -100,18 +109,80 @@ public sealed class GestureTrailBuilder
     {
         int n = _kept.Count;
         if (n < 2) return Array.Empty<BezierSegment>();
+
+        /* 渲染用的顶点串先按手抖幅度自适应低通，再建贝塞尔：
+         * 屏幕上的轨迹是给人看的，不必逐点穿过带噪声的原采样点 —— 逐点穿过
+         * 就等于把每一下手抖都画成折角。估计出来的抖动很小时（干净直线/直角）
+         * 原样返回，不改变任何现有形状；手抖越大抹得越宽，但首尾钉回原处，
+         * 线头始终贴住光标。 */
+        IReadOnlyList<Vec2> pts = _kept;
+        if (n >= 7)
+        {
+            /* 顶点平均间距是关键分辨：干净的大圆弧/折线按转角门限抽完很稀
+             *（30px 一级），插值本身就圆滑，不该再抹；只有手抖把顶点打密到
+             * 6~15px 一级时，顶点序列才是噪声锯齿，才需要低通。 */
+            double pathLength = 0.0;
+            for (int i = 1; i < n; i++) pathLength += Vec2.Distance(_kept[i - 1], _kept[i]);
+            double spacing = pathLength / (n - 1);
+            if (spacing <= _minSpacing * 3.0)
+            {
+                double estimate = StrokePreprocessor.EstimateJitter(_kept, 24.0);
+                if (estimate >= 0.35)
+                {
+                    double sigma = Math.Clamp(estimate * 6.0, 5.0, 40.0);
+                    IReadOnlyList<Vec2> smoothed = StrokePreprocessor.Smooth(_kept, sigma);
+                    var pinned = new Vec2[n];
+                    for (int i = 0; i < n; i++) pinned[i] = smoothed[i];
+                    pinned[0] = _kept[0];
+                    pinned[n - 1] = _kept[n - 1];
+                    pts = pinned;
+                }
+            }
+        }
+
+        /* 切线按弦长归一后取相邻两段的加权平均（每点一个切线，长度 ≤ 1）：
+         * 旧写法 (p1 - before)/6 在相邻段长短悬殊时（抽稀后的顶点串很常见）
+         * 控制臂会超过本段弦长，贝塞尔回头打圈 —— 又是一种锯齿。
+         * 加权平均后：直线段控制点正好落在 1/3、2/3，曲线/拐角不超调。 */
+        var tangent = new Vec2[n];
+        for (int i = 0; i < n; i++)
+        {
+            if (i == 0)
+            {
+                tangent[i] = Unit(pts[1] - pts[0]);
+            }
+            else if (i == n - 1)
+            {
+                tangent[i] = Unit(pts[n - 1] - pts[n - 2]);
+            }
+            else
+            {
+                Vec2 inVec = pts[i] - pts[i - 1];
+                Vec2 outVec = pts[i + 1] - pts[i];
+                double inLen = inVec.Length, outLen = outVec.Length;
+                if (inLen < 1e-9) tangent[i] = Unit(outVec);
+                else if (outLen < 1e-9) tangent[i] = Unit(inVec);
+                else tangent[i] = (inVec + outVec) / (inLen + outLen);
+            }
+        }
+
         var segments = new List<BezierSegment>(n - 1);
         for (int i = 0; i < n - 1; i++)
         {
-            Vec2 p0 = _kept[i];
-            Vec2 p1 = _kept[i + 1];
-            Vec2 before = i == 0 ? p0 : _kept[i - 1];
-            Vec2 after = i + 2 < n ? _kept[i + 2] : p1;
-            Vec2 c1 = p0 + (p1 - before) * (1.0 / 6.0);
-            Vec2 c2 = p1 - (after - p0) * (1.0 / 6.0);
+            Vec2 p0 = pts[i];
+            Vec2 p1 = pts[i + 1];
+            double chord = Vec2.Distance(p0, p1);
+            Vec2 c1 = p0 + tangent[i] * (chord / 3.0);
+            Vec2 c2 = p1 - tangent[i + 1] * (chord / 3.0);
             segments.Add(new BezierSegment(p0, c1, c2, p1));
         }
         return segments;
+    }
+
+    private static Vec2 Unit(Vec2 v)
+    {
+        double len = v.Length;
+        return len < 1e-9 ? default : v / len;
     }
 }
 

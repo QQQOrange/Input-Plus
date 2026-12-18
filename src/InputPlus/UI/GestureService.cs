@@ -107,7 +107,6 @@ public sealed partial class GestureService : IDisposable
      * **全部**按顺序补喂，而不是只喂当前光标位置一个点（只喂一个点会让轨迹
      * 在高回报率/卡拍时一跳一跳）。只有界面线程读写。 */
     private int _overlayPointCount;
-    private readonly List<GestureMath.Pt> _overlayFeed = new();
     private GestureMath.Pt _start;
     private GestureMath.Pt _last;
     private int _vk;

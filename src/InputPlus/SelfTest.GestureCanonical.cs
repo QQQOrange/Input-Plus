@@ -20,6 +20,7 @@ public static partial class SelfTest
         TestCanonicalAxisSnap();
         TestCanonicalDiagonal();
         TestCanonicalCorners();
+        TestCanonicalDenseSmoothed();
         TestCanonicalLetters();
         TestCanonicalMatch();
         TestCanonicalGates();
@@ -105,6 +106,55 @@ public static partial class SelfTest
             legs.Count == 2 ? $"段1 ({legs[0].Dx:E2},{legs[0].Dy:F1}) 段2 ({legs[1].Dx:F1},{legs[1].Dy:E2})" : "");
         Check("L 形方向串不变", PatternOf(lOut) == PatternOf(l),
             $"{PatternOf(l)} → {PatternOf(lOut)}");
+    }
+
+    // ── 4b. 密点 + 平滑后的圆角折线：不能被并成一条首尾弦 ─────────
+
+    /// <summary>
+    /// 2026-12-18：识别管线先把形状归一化到 0~1000、等距加密再平滑，喂给校正器的是
+    /// 4 单位一个点、拐角被抹成圆弧的密折线。旧的抽稀阈值是绝对 2 单位，弧上每一小段
+    /// 的转角都不到 <see cref="StrokeCanonicalizer"/> 的 CornerTurnDeg，切段器认不出拐点，
+    /// 整条会被并成一段再吸成首尾弦 —— 「→↘→」这种总转角 ≤45° 的弯形直接变成直线。
+    /// 这里钉住：密点平滑折线校正后仍保留它的弯。
+    /// </summary>
+    private static void TestCanonicalDenseSmoothed()
+    {
+        var corners = new[]
+        {
+            new GestureMath.Pt(0, 0), new GestureMath.Pt(200, 0), new GestureMath.Pt(400, 33),
+            new GestureMath.Pt(600, 200), new GestureMath.Pt(800, 400), new GestureMath.Pt(1000, 400),
+        };
+        var dense = new List<GestureMath.Pt>();
+        for (int i = 0; i + 1 < corners.Length; i++)
+        {
+            double len = (corners[i + 1] - corners[i]).Length;
+            int n = Math.Max(1, (int)Math.Ceiling(len / 4.0));
+            for (int k = i == 0 ? 0 : 1; k <= n; k++)
+            {
+                double t = (double)k / n;
+                dense.Add(new GestureMath.Pt(
+                    corners[i].X + (corners[i + 1].X - corners[i].X) * t,
+                    corners[i].Y + (corners[i + 1].Y - corners[i].Y) * t));
+            }
+        }
+        var smooth = InputPlus.Gestures.StrokePreprocessor.Smooth(
+                dense.Select(p => new InputPlus.Gestures.Vec2(p.X, p.Y)).ToArray(), 24.0)
+            .Select(v => new GestureMath.Pt(v.X, v.Y)).ToList();
+
+        var canon = StrokeCanonicalizer.Canonicalize(smooth);
+        double extent = GestureMath.Extent(smooth);
+        var a = canon[0];
+        var b = canon[canon.Count - 1];
+        double chord = (b - a).Length;
+        double maxDev = 0;
+        foreach (var p in canon)
+        {
+            double dev = Math.Abs((p.X - a.X) * (b.Y - a.Y) - (p.Y - a.Y) * (b.X - a.X)) / Math.Max(chord, 1e-9);
+            if (dev > maxDev) maxDev = dev;
+        }
+        Check("密点平滑折线校正后不被拉成首尾弦（保留弯）",
+            maxDev > extent * 0.04,
+            $"偏离首尾弦 {maxDev:F1} / 外接长边 {extent:F0}（阈值 {extent * 0.04:F1}）");
     }
 
     // ── 5. 字母：Z / C / S ───────────────────────────────────────

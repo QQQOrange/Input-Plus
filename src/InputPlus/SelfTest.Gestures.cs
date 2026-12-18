@@ -2122,6 +2122,75 @@ public static partial class SelfTest
     }
 
     /// <summary>
+    /// 2026-12-17：用户报「轨迹锯齿特别严重」的回归钉子。
+    /// 2px 采样 + ±3px 手抖时，旧轨迹构建器每个采样点都满足"转角 ≥ 12°"，
+    /// 200 多个噪声点全收成顶点，贝塞尔又逐点穿过，屏幕上就是锯齿。
+    /// </summary>
+    private static void TestGestureTrailSmooth()
+    {
+        Section("手势：轨迹平滑（锯齿修复）");
+
+        var trail = new InputPlus.Gestures.GestureTrailBuilder();
+        var rnd = new Random(4217);
+        for (int i = 0; i <= 120; i++)
+        {
+            trail.Seal(new InputPlus.Gestures.Vec2(
+                (rnd.NextDouble() - 0.5) * 6, i * 2 + (rnd.NextDouble() - 0.5) * 6));
+        }
+        for (int i = 1; i <= 120; i++)
+        {
+            trail.Seal(new InputPlus.Gestures.Vec2(
+                i * 2 + (rnd.NextDouble() - 0.5) * 6, 240 + (rnd.NextDouble() - 0.5) * 6));
+        }
+
+        var poly = InputPlus.Gestures.TrailGeometry.SamplePolyline(trail.BuildBezier(), 4);
+        double length = 0, turnSum = 0, maxTurn = 0, prevAngle = double.NaN;
+        for (int i = 1; i < poly.Count; i++)
+        {
+            double dx = poly[i].X - poly[i - 1].X, dy = poly[i].Y - poly[i - 1].Y;
+            double seg = Math.Sqrt(dx * dx + dy * dy);
+            if (seg < 1e-9) continue;
+            length += seg;
+            double angle = Math.Atan2(dy, dx);
+            if (!double.IsNaN(prevAngle))
+            {
+                double d = Math.Abs(angle - prevAngle);
+                if (d > Math.PI) d = 2 * Math.PI - d;
+                d = d * 180.0 / Math.PI;
+                turnSum += d;
+                if (d > maxTurn) maxTurn = d;
+            }
+            prevAngle = angle;
+        }
+        Log.AppendLine($"  [数值] 抖动轨迹：顶点={trail.Points.Count} 长度={length:0} 总转角={turnSum:0}° 最大转角={maxTurn:0}°");
+        Check("抖动 2px 采样：顶点数不再每个采样点一个", trail.Points.Count <= 120, trail.Points.Count.ToString());
+        Check("抖动轨迹平滑：总转角被压到 1200° 以内", turnSum < 1200, turnSum.ToString("0"));
+        Check("抖动轨迹平滑：长度贴近真实路径（480px ±60）",
+            length > 420 && length < 540, length.ToString("0.0"));
+        Check("抖动轨迹平滑：单步最大转角 ≤ 45°", maxTurn <= 45, maxTurn.ToString("0.0"));
+
+        /* 干净的大圆弧顶点很稀（约 30px 一个）：不能被当手抖低通抹小。 */
+        var circle = new InputPlus.Gestures.GestureTrailBuilder();
+        for (int i = 0; i <= 250; i++)
+        {
+            double a = 2 * Math.PI * i / 250;
+            circle.Seal(new InputPlus.Gestures.Vec2(80 * Math.Cos(a), 80 * Math.Sin(a)));
+        }
+        var circlePoly = InputPlus.Gestures.TrailGeometry.SamplePolyline(circle.BuildBezier(), 4);
+        double radiusSum = 0;
+        int radiusCount = 0;
+        foreach (var p in circlePoly)
+        {
+            radiusSum += Math.Sqrt(p.X * p.X + p.Y * p.Y);
+            radiusCount++;
+        }
+        double meanRadius = radiusCount == 0 ? 0 : radiusSum / radiusCount;
+        Log.AppendLine($"  [数值] 干净圆弧：顶点={circle.Points.Count} 平均半径={meanRadius:0.00}px（应为 80）");
+        Check("干净大圆弧不被平滑抹小（平均半径 80±1px）",
+            Math.Abs(meanRadius - 80.0) <= 1.0, meanRadius.ToString("0.00"));
+    }
+
+    /// <summary>
     /// 自检用的假表面：只记"收到了哪些点 / 被要求显示什么"，一个 WPF 对象都不建。
     /// 有了它，<c>GestureOverlayHost</c> 的分派逻辑能在**不需要真实显示器**的前提下被钉住。
     /// </summary>

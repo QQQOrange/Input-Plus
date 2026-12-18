@@ -493,6 +493,7 @@ public static partial class SelfTest
         T(nameof(TestGestureEngine), TestGestureEngine);
         T(nameof(TestGesturePathReuse), TestGesturePathReuse);
         T(nameof(TestGestureSmoothnessGuard), TestGestureSmoothnessGuard);
+        T(nameof(TestGestureTrailSmooth), TestGestureTrailSmooth);
         T(nameof(TestGestureMargin), TestGestureMargin);
         /* 旧引擎内部结构断言（SelfTest.Gestures.WG.cs）已随旧引擎退役，
            行为断言在 SelfTest.W3.cs 的 W3 契约节里重写。 */

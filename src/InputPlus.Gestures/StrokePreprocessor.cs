@@ -94,6 +94,95 @@ public static class StrokePreprocessor
     }
 
     /// <summary>
+    /// 沿弧长做高斯低通（半径 sigma，和点集同单位）。前后两侧走同一个核：
+    /// 手抖是逐点白噪声，等弧长重采样时会被放大成方向噪声（±8px 在 240px 的
+    /// 手势上就是 ±3.3% 长边）；按固定弧长窗口先压掉，拐角两侧一起被抹圆，
+    /// 形状比较不受影响，只有噪声被削掉。首尾点固定在原位。
+    /// </summary>
+    public static IReadOnlyList<Vec2> Smooth(IReadOnlyList<Vec2> points, double sigma)
+    {
+        ArgumentNullException.ThrowIfNull(points);
+        int n = points.Count;
+        if (n < 3 || !(sigma > 1e-9)) return points.ToArray();
+
+        double spacing = 0.0;
+        for (int i = 1; i < n; i++) spacing += Vec2.Distance(points[i - 1], points[i]);
+        spacing /= (n - 1);
+        if (spacing < 1e-9) return points.ToArray();
+
+        int radius = Math.Max(1, (int)Math.Round(2.5 * sigma / spacing));
+        var weights = new double[radius + 1];
+        double sumW = 0.0;
+        for (int k = 0; k <= radius; k++)
+        {
+            double x = k * spacing / sigma;
+            weights[k] = Math.Exp(-0.5 * x * x);
+            sumW += k == 0 ? weights[k] : 2.0 * weights[k];
+        }
+
+        var result = new Vec2[n];
+        for (int i = 0; i < n; i++)
+        {
+            double sx = 0.0, sy = 0.0, sw = 0.0;
+            for (int k = -radius; k <= radius; k++)
+            {
+                int idx = i + k;
+                // 端点按镜面延伸取邻点：不把端点钉在噪声原处，首尾切线也连续
+                if (idx < 0) idx = -idx;
+                else if (idx >= n) idx = 2 * n - 2 - idx;
+                idx = Math.Clamp(idx, 0, n - 1);
+                double w = weights[Math.Abs(k)];
+                sx += points[idx].X * w;
+                sy += points[idx].Y * w;
+                sw += w;
+            }
+            result[i] = new Vec2(sx / sw, sy / sw);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// 手抖幅度估计：在等弧长密点上，每个采样点相对「左右各前进约 span 弦长」的
+    /// 邻点弦的垂直距离，取中位数（拐角只占少数点，中位数稳健）。
+    /// 窗口按**欧氏弦长**而不是点数/弧长取：手抖会把轨迹折成锯齿、弧长虚增 2~3 倍，
+    /// 按点数取的窗口会全部落在同一小段锯齿里，残差恒接近 0、估不出噪声。
+    /// </summary>
+    public static double EstimateJitter(IReadOnlyList<Vec2> points, double span = 100.0)
+    {
+        ArgumentNullException.ThrowIfNull(points);
+        int n = points.Count;
+        if (n < 7) return 0.0;
+        double extent = Bounds.Of(points).Extent;
+        double reach = Math.Max(span, 0.08 * extent);
+        int stride = Math.Max(1, n / 192);
+        var residuals = new List<double>(n / stride + 1);
+        for (int i = stride; i < n - stride; i += stride)
+        {
+            int left = i - 1;
+            while (left > 0 && Vec2.Distance(points[i], points[left - 1]) < reach) left--;
+            int right = i + 1;
+            while (right < n - 1 && Vec2.Distance(points[i], points[right + 1]) < reach) right++;
+            if (left <= 0 && Vec2.Distance(points[i], points[left]) < reach * 0.5) continue;
+            if (right >= n - 1 && Vec2.Distance(points[i], points[right]) < reach * 0.5) continue;
+            Vec2 chord = points[right] - points[left];
+            double len = chord.Length;
+            if (len < 1e-9) continue;
+            residuals.Add(Math.Abs(Vec2.Cross(chord, points[i] - points[left]) / len));
+        }
+        if (residuals.Count == 0) return 0.0;
+        residuals.Sort();
+        return residuals[residuals.Count / 2];
+    }
+
+    /// <summary>按估计出的手抖幅度自适应选平滑宽度（干净形状几乎不动，越抖抹得越宽）。</summary>
+    public static IReadOnlyList<Vec2> SmoothAdaptive(IReadOnlyList<Vec2> points, double minSigma = 4.0, double maxSigma = 72.0, double gain = 3.5)
+    {
+        double jitter = EstimateJitter(points);
+        double sigma = Math.Clamp(gain * jitter, minSigma, maxSigma);
+        return Smooth(points, sigma);
+    }
+
+    /// <summary>
     /// Direction-merge stage: consecutive samples whose bearing from the last
     /// kept anchor stays within the merge angle (default 18 degrees) collapse
     /// into the anchor; a sample is kept as soon as it turns at least that far,
@@ -281,9 +370,11 @@ public static class StrokePreprocessor
     }
 
     /// <summary>
-    /// Compressed polyline used before canonicalisation: 32 px decimation,
-    /// de-jitter, 18 degree direction merge with integer snapping, the template
-    /// point cap (128 by default) and extent-scaled RDP simplification.
+    /// Legacy diagnostic compressor (fixed-pixel decimation / de-jitter / direction
+    /// merge / point cap / extent-scaled RDP). Not on the recognition path any more:
+    /// the template coordinate space (0..1000) and hand-drawn pixels have different
+    /// absolute units, so thinning must run after scale/density normalisation in
+    /// <c>GestureEngineAdapter.BuildShape</c>. Kept for probes and old callers.
     /// </summary>
     public static IReadOnlyList<Vec2> Compress(
         IReadOnlyList<Vec2> raw,
@@ -298,14 +389,20 @@ public static class StrokePreprocessor
         return Simplify(limited, RdpEpsilon(limited));
     }
 
-    /// <summary>Full preprocessing pipeline used for recognition queries and templates.</summary>
+    /// <summary>
+    /// Recognition preprocessing shared by templates and drawn strokes:
+    /// one de-jitter pass, translate/scale to the unit bounding box, equal
+    /// arc-length resampling. Absolute-unit thinning (decimation, direction
+    /// merge, RDP) is intentionally excluded — both sides are already mapped
+    /// to the same 0..1000 extent and density by the adapter.
+    /// </summary>
     public static ResampledStroke Prepare(
         IReadOnlyList<Vec2> raw,
         int sampleCount = ResampledStroke.DefaultSamples,
         int maxPoints = MaxTemplatePoints)
     {
-        IReadOnlyList<Vec2> simplified = Compress(raw, maxPoints);
-        IReadOnlyList<Vec2> canonical = Canonicalize(simplified, out _);
+        IReadOnlyList<Vec2> cleaned = Dejitter(raw);
+        IReadOnlyList<Vec2> canonical = Canonicalize(cleaned, out _);
         return Resample(canonical, sampleCount);
     }
 }

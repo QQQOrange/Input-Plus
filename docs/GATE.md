@@ -746,3 +746,40 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 | 桌面验证包 `D:\Desktop\InputPlus-验证包-2026-12-17` | 新 `InputPlus.exe` 已部署（6,522,895 B，SHA-256 `910fb0e0…8bbf8917`）；旧版备份改名 `InputPlus.exe.old-WaveN-可删`；新写 `打包说明.txt`（无 BOM、CRLF）；`InputPlus Data` / `InputPlus Back` 未动 |
 
 - **未做 / 说明**：① `settings.json` 为加密封装，内置 52 条手势的 `WaitChordAfterRelease` 实值未核对；② 未做真机手感复测（G3 手势手工清单仍待执行），以上为自动化自检与静态复核；③ 孵化仓 `InputPlus-Next` 本轮未同步；④ 不宣称已合规或零风险（G2/G6 未闭合）。
+
+
+### 8.20 手势识别匹配 / 轨迹锯齿 / 覆盖层竞态修复验证记录（2026-12-18 实跑）
+
+- **目标**：响应用户反馈「划了手势但和已设置的手势匹配不上」「手势轨迹锯齿状特别严重」「原创实现必须比旧实现更好」：修复模板与手绘尺度口径不一致、预处理拓扑分叉、180° 调头的 S 通道符号翻转、轨迹贝塞尔锯齿，以及采样轮询跨线程共享列表的竞态；并补齐密点平滑输入下轨迹校正把弯形拉成首尾弦的缺陷。
+- **根因与改动**：
+  1. **模板 / 手绘尺度与密度统一**（`src/InputPlus/UI/GestureEngineAdapter.cs`）：模板 `MouseGesture.Path` 是 0~1000 归一化坐标的 3~9 点稀疏折线，手绘是设备像素的数百点密采样；旧管线对两侧用同一套绝对单位阈值（32px 抽稀 / 2px 去抖 / 1px 网格 / 8px 最短段 / 4px 重采样 / 0.4% RDP），同一形状在两侧压出不同拓扑，DTW 逐点对不齐。`BuildShape` 改为：统一尺度（长边归一到 `TemplateExtent=1000`、外接矩形中心对齐）→ `Densify` 按 `DensityStep=4.0` 等弧长加密 → `StrokePreprocessor.SmoothAdaptive` 手抖自适应高斯低通（`minSigma=4, maxSigma=72, gain=3.5`，`EstimateJitter` 按欧氏弦长取窗、残差中位数）→ `StrokeCanonicalizer.Canonicalize`（仅非直线 `!IsStraightLine`）→ `StrokePreprocessor.Prepare`（一遍 `Dejitter` → 中心 / 尺度归一 → 64 点等弧长重采样）。`StrokePreprocessor.Prepare` 不再调用 `Compress`（绝对单位抽稀 / 18° 方向合并 / 1px 网格 / RDP 只保留为探针与旧调用）；`IsStraightLine`（首尾弦 ≥0.9 长边且各点偏离 ≤3% 长边）跳过方向吸附，保住「后退」(6°) 与 `backspace`(0.5°) 的方向差。
+  2. **180° 调头 S 通道**（`src/InputPlus.Gestures/DtwMatcher.cs`）：`SampleCost` 的累计转角项改为 `TurnWeight=0.10 × TurnDistance`，`TurnDistance` 对 S 取模 2 圆距离（`|sa-sb| % 2` 折到 `[0,1]` 再 `min(d,1)`），消除 ±π 翻转对折返类手势的失真。
+  3. **轨迹锯齿**（`src/InputPlus.Gestures/GestureTrail.cs`）：`Add` / `Seal` 只有上一段长度 ≥ `_minSpacing`(6px) 时才信任小间距点的高转角为拐点，否则让 `Seal` 顶掉末点；`BuildBezier` 在顶点平均间距 ≤ `_minSpacing*3`(18px) 且 `EstimateJitter(kept, 24) ≥ 0.35` 时按 `sigma=clamp(估计×6, 5, 40)` 做一次自适应高斯低通（首尾钉回原位），干净稀疏圆弧 / 折线不抹；切线改为弦长归一的相邻段加权平均，控制臂 `chord/3`（旧版固定 `/6` 在段长悬殊时打圈）；新增 `Unit(Vec2)`。
+  4. **`_overlayFeed` 跨线程竞态**（`GestureService.cs` / `.Sample.cs` / `.Finish.cs`）：`OnPoll` 在 `lock(_gate)` 内把新增点拷入局部副本并在锁内更新 `_overlayPointCount`，出锁只把副本喂 `AddPoints`；删除共享字段 `_overlayFeed` 与 `ResetActive` / `Finish` 里的 `Clear()`，避免钩子线程清集合与界面线程遍历撞「集合已修改」。
+  5. **密点平滑输入把弯形拉直**（`src/InputPlus/Core/Gestures/StrokeCanonicalizer.cs`）：平滑之后拐角是半径几十单位的圆弧、4 单位一个点，而校正器的抽稀阈值原为固定 `SimplifyEpsilon=2` 绝对单位，RDP 后弧上每一小段转角都不到 `CornerTurnDeg=35°`，`Split` 认不出拐点会把整条并成一段再吸成首尾弦（总转角 ≤45° 的「→↘→」直接变成直线，也是全量自检 `TestLivePreviewAmbiguity` 找不到缝隙样本的根因）。新增 `CornerSimplifyRatio=0.02`：抽稀阈值取 `max(SimplifyEpsilon, extent × 0.02)`，把圆角弧压回拐点，直腿 / 直角 / 字母形状的 RDP 结果不变（既有 `TestGestureCanonical` 39 项全过）。
+- **测试**：
+  - `SelfTest.Gestures.Margin.cs` 新增 ⑩ 稀疏 3 点折线模板 vs 2px 密采样 → 距离 0.00000；⑪ 左右折返 180° 调头 + 抖动 → 0.00156；⑫ 直线不吸附：`backspace`=0.00000、`后退`(6°)=0.00476 且 `Match` 命中 `backspace`。
+  - `SelfTest.Gestures.cs` 新增 `TestGestureTrailSmooth`：240↑+240→、2px 采样 ±3px 抖动（`Random(4217)`）→ kept ≤120、总转角 <1200°、长度 420~540、单步最大转角 ≤45°；干净圆弧 r80（250 点）平均半径 80±1px。
+  - `SelfTest.GestureCanonical.cs` 新增 `TestCanonicalDenseSmoothed`：密点 + `Smooth(24)` 的「→↘→」校正后偏离首尾弦 >4% 长边（反证：把 `CornerSimplifyRatio` 临时改 0.001 复跑 → `偏离首尾弦 0.0 / 外接长边 1042（阈值 41.7）` 该断言 FAIL，确认能拦住旧拉直缺陷）。
+  - `SelfTest.cs` 注册 `TestGestureTrailSmooth`（`TestGestureCanonical` 为新断言内部调用）。
+- **实测**（本机 Windows，隔离 `INPUTPLUS_DATA`）：
+
+| 命令 | 结果 |
+| --- | --- |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Debug -t:Rebuild` / `-c Release -t:Rebuild` | 成功，各 0 警告 0 错误 |
+| `--selftest --only=Gesture` | 退出码 0：`==== 通过 1937 项，失败 0 项 ====`（19 个用例方法） |
+| `--selftest --only=TestLivePreviewAmbiguity` | 退出码 0：通过 14 项，失败 0 项（探针扫描沿用原参数，未放宽断言语义） |
+| `--selftest --only=TestGestureMargin` | 退出码 0：通过 19 项，失败 0 项（手抖 ±0/2/4/6/8px 距离 0.021 / 0.030 / 0.015 / 0.043 / 0.000；r30=0.0339；段长 3:1=0.10747） |
+| `--selftest --only=TestGestureCanonical` | 退出码 0：通过 40 项，失败 0 项 |
+| `--selftest`（全量） | 退出码 0：`==== 通过 10842 项，失败 0 项，按设计跳过 1 项 ====`（`grep -c "[FAIL]"` = 0） |
+| 隔离 `--gesture-probe`（`/tmp/ip-probe-fixed`） | 退出码 0：`合计：162/162 次认出了自己（100%）`，54 条手势全部 3/3（旧基线 48/54）；撞车表仅剩既有同形对：`新建≈新建 0.0000`、`添加滴答清单任务≈搜索书签、历史记录 0.0000`、`后退≈backspace 0.0048` |
+| 实验台 `gprobe summary` / `margin` / `trail`（`/tmp/gprobe`） | summary 162/162；margin 同自检；trail：抖动 j=1/2/3/4/6/8 时 kept=62~226、总转角 276°~969°、最大单步转角 3°~17°（修复前 kept 200~239、总转角 13302°~30103°、最大转角 143°~180°）；干净圆 r80 均值 79.93px（79.08~80.09），抖动 1/2/4 为 78.84 / 78.79 / 79.44（修复首版曾抹小到 72.25，加间距门后恢复） |
+| `dotnet publish ... -p:PublishSingleFile=true` | `/tmp/stage-release/InputPlus.exe` = 6,531,087 B，SHA-256 `d2d6660a051fd7d7efb73fa866370ea0f59a318ae927cbfa0a1beb6220d777b9` |
+| `python tools/ledger_check.py` | `rows=198 exact=182 summary=16 scanned=10 covered=10 missing=0 violations=0` rc=0（共享库汇总 4622 行与 17 个 .cs 一致；`GestureEngineAdapter.cs` 572、`GestureService.cs` 2490、`GestureService.Sample.cs` 474、`SelfTest.Gestures.cs` 2248、`SelfTest.Gestures.Margin.cs` 311 等已同步） |
+| `python tools/audit_capslock_surface.py --dry` | `audit: 590 files (dry, 未写入)`；保留 583 / 隔离 7 |
+| `python tools/gen_sbom.py --strict` | `version=1.9.50, components=19, with_license=19, allowlisted=0, missing=0` rc=0（产物 `sbom.cdx.json` 已删除、未入库） |
+| `python tools/check_dist.py --source-only` | `SOURCE COMPLIANCE GUARD PASSED` rc=0 |
+| `python tools/check_symbols.py --dir <stage> --allowlist tools/symbols_allowlist.txt` | `SYMBOL GATE PASSED (files=1 bytes=6531087)` rc=0 |
+| 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17` | 新 `InputPlus.exe` 已部署（6,531,087 B，SHA-256 `d2d6660a…20d777b9`）；旧版备份改名 `InputPlus.exe.old-fc92b6b-可删`；重写 `打包说明.txt`（无 BOM、39 行 CRLF）；`InputPlus Data` / `InputPlus Back` 未动 |
+
+- **未做 / 说明**：① 收笔尾段容错（`MatchRelease` / `TrimTail`）未接入，`Finish` 未命中分支的 `Explain` 仍自行重建形状（仅诊断路径）；② `SelfTest.GestureCanonical` 之外未给 `StrokeCanonicalizer` 增加「平滑 sigma 最大 72 时 90° 圆角」的专项断言；③ 未执行 GUI 手工真机清单（G3），以上为自动化自检、探针与静态复核，不宣称真机观感验收；④ 孵化仓 `InputPlus-Next` 本轮尚未同步；⑤ 不宣称已合规或零风险（G2 / G6 未闭合）。

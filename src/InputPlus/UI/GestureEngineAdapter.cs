@@ -131,18 +131,116 @@ internal static class GestureEngineAdapter
     /// <summary>这条手势有没有可比的几何模板。</summary>
     public static bool CanMatch(MouseGesture? g) => g != null && TemplateFor(g) != null;
 
-    /// <summary>把一条折线加工成引擎的笔画（校正 → 抽稀/去抖/合并 → 归一化 → 重采样）。</summary>
+    /// <summary>模板坐标系的外接矩形长边：<see cref="MouseGesture.Path"/> 就把手势归一到 0~1000。</summary>
+    private const double TemplateExtent = 1000.0;
+
+    /// <summary>折线加密间距（模板坐标系单位，= 0.4% 长边；500px 手动轨迹的 2px 采点正好是这个密度）。</summary>
+    private const double DensityStep = 4.0;
+
+
+    /// <summary>把折线按固定弧长间距重采样成均匀点列（保留首尾，段内线性插值）。</summary>
+    private static List<GestureMath.Pt> Densify(IReadOnlyList<GestureMath.Pt> points, double spacing)
+    {
+        double total = 0;
+        for (int i = 1; i < points.Count; i++)
+        {
+            double dx = points[i].X - points[i - 1].X, dy = points[i].Y - points[i - 1].Y;
+            total += Math.Sqrt(dx * dx + dy * dy);
+        }
+        if (total < 1e-9) return new List<GestureMath.Pt> { points[0] };
+        int count = Math.Max(2, (int)Math.Ceiling(total / spacing) + 1);
+        var list = new List<GestureMath.Pt>(count);
+        int seg = 0;
+        double acc = 0, segLen = 0;
+        double SegLen(int i)
+        {
+            double dx = points[i + 1].X - points[i].X, dy = points[i + 1].Y - points[i].Y;
+            return Math.Sqrt(dx * dx + dy * dy);
+        }
+        segLen = SegLen(0);
+        for (int k = 0; k < count; k++)
+        {
+            double target = total * k / (count - 1);
+            while (seg < points.Count - 2 && acc + segLen < target)
+            {
+                acc += segLen;
+                seg++;
+                segLen = SegLen(seg);
+            }
+            double t = segLen < 1e-12 ? 0 : Math.Clamp((target - acc) / segLen, 0.0, 1.0);
+            var a = points[seg];
+            var b = points[seg + 1];
+            list.Add(new GestureMath.Pt(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// 是不是一条「直来直去」的单段笔画：首尾连线占满外接矩形，且所有点离这条线都很近。
+    /// 直线手势（← / ↑ / 一条斜划）的身份就是它的方向，不能拿去吸成水平/竖直 ——
+    /// 后退（6° 斜左）和 backspace（0.5° 平左）路径只差 6°，一吸就叠成同一条，
+    /// 用户配了两条就分不清该触发谁。直线两者都不吸，保留 0.005 的方向差。
+    /// </summary>
+    private static bool IsStraightLine(IReadOnlyList<GestureMath.Pt> points, double extent)
+    {
+        if (points.Count < 2 || extent < 1e-9) return false;
+        var a = points[0];
+        var b = points[points.Count - 1];
+        double dx = b.X - a.X, dy = b.Y - a.Y;
+        double chord = Math.Sqrt(dx * dx + dy * dy);
+        if (chord < 0.9 * extent) return false;
+        double tol = 0.03 * extent;
+        for (int i = 1; i < points.Count - 1; i++)
+        {
+            var p = points[i];
+            double cross = Math.Abs((p.X - a.X) * dy - (p.Y - a.Y) * dx);
+            if (cross / chord > tol) return false;
+        }
+        return true;
+    }
+
+    /// <summary>把一条折线加工成引擎的笔画（统一尺度 → 加密 → 手抖平滑 → 校正 → 去抖 → 归一化 → 重采样）。</summary>
     private static GestureShape? BuildShape(IReadOnlyList<GestureMath.Pt>? shape)
     {
         // 2 点也是一笔：单段直线手势（↓）的合成轨迹只有「起点 + 终点」。
         if (shape == null || shape.Count < 2) return null;
 
-        IReadOnlyList<GestureMath.Pt> work = shape;
-        if (CanonicalizeEnabled) work = StrokeCanonicalizer.Canonicalize(work);
+        /* 模板（Path 0~1000）与手绘（设备像素，可能 80px 也可能是 1290px）必须先进同一把尺：
+         * <see cref="StrokeCanonicalizer"/> 的 2px 合并 / 8px 最短段 / 4px 重采样，以及
+         * <see cref="StrokePreprocessor"/> 的 32px 抽稀 / 2px 去抖 / 1px 网格 / 0.4% RDP
+         * 全是「绝对单位」，不先归一，500px 手绘和 1000 单位模板的阈值相对强度差 2 倍。 */
+        var scaled = new GestureMath.Pt[shape.Count];
+        double minX = shape[0].X, maxX = shape[0].X, minY = shape[0].Y, maxY = shape[0].Y;
+        for (int i = 1; i < shape.Count; i++)
+        {
+            var p = shape[i];
+            if (p.X < minX) minX = p.X;
+            if (p.X > maxX) maxX = p.X;
+            if (p.Y < minY) minY = p.Y;
+            if (p.Y > maxY) maxY = p.Y;
+        }
+        double extent = Math.Max(maxX - minX, maxY - minY);
+        if (extent < 1.0) return null;                          // 没动过的轨迹不是一笔
+        double k = TemplateExtent / extent;
+        double cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5;
+        for (int i = 0; i < shape.Count; i++)
+            scaled[i] = new GestureMath.Pt((shape[i].X - cx) * k, (shape[i].Y - cy) * k);
+
+        /* 稀疏折线（模板 3~9 个点）和密采样手绘必须先加密成同一密度：
+         * 后续 RDP / 切段 / 去抖 / 合并全是按点序做的，点密度不同输出拓扑就不同 ——
+         * 同一形状模板压成 5 个点、手绘压成 9 个点，DTW 逐点对齐直接错位。 */
+        IReadOnlyList<GestureMath.Pt> work = Densify(scaled, DensityStep);
+        var dense = new Vec2[work.Count];
+        for (int i = 0; i < work.Count; i++) dense[i] = new Vec2(work[i].X, work[i].Y);
+        IReadOnlyList<Vec2> smoothed = StrokePreprocessor.SmoothAdaptive(dense);
+        var back = new GestureMath.Pt[smoothed.Count];
+        for (int i = 0; i < smoothed.Count; i++) back[i] = new GestureMath.Pt(smoothed[i].X, smoothed[i].Y);
+        work = back;
+        if (CanonicalizeEnabled && !IsStraightLine(scaled, extent))
+            work = StrokeCanonicalizer.Canonicalize(work);
 
         var raw = new Vec2[work.Count];
         for (int i = 0; i < work.Count; i++) raw[i] = new Vec2(work[i].X, work[i].Y);
-        if (Bounds.Of(raw).Extent < 1.0) return null;          // 没动过的轨迹不是一笔
 
         ResampledStroke stroke = StrokePreprocessor.Prepare(raw, ResampledStroke.DefaultSamples);
         return new GestureShape(stroke, work.Count);

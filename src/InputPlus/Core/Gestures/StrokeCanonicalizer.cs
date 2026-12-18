@@ -28,6 +28,9 @@ public static class StrokeCanonicalizer
     /// <summary>合并相邻段时，方向差小于这个角度就认为是一条线（不制造假拐点）。</summary>
     private const double MergeTurnDeg = 6.0;
 
+    /// <summary>抽稀阈值的外接矩形比例下限：压掉平滑留下的圆角弧，找回拐点（见 <c>Canonicalize</c>）。</summary>
+    private const double CornerSimplifyRatio = 0.02;
+
     /// <summary>校正参数。默认值就是线上用的值，自检里可以按需覆盖。</summary>
     public sealed class CanonicalizeOptions
     {
@@ -79,12 +82,20 @@ public static class StrokeCanonicalizer
     {
         var original = points == null ? new List<GestureMath.Pt>() : new List<GestureMath.Pt>(points);
         if (original.Count < 3) return original;
-        if (GestureMath.Extent(original) < MinShapeExtent) return original;
+        double extent = GestureMath.Extent(original);
+        if (extent < MinShapeExtent) return original;
 
         var o = options ?? new CanonicalizeOptions();
 
-        // 1) 去抖 + 抽稀：复用引擎自己的口径，别另造一套。
-        var thin = GestureEngineAdapter.Simplify(MergeNear(original, o.MergeDistance), o.SimplifyEpsilon);
+        /* 1) 去抖 + 抽稀：复用引擎自己的口径，别另造一套。
+         *
+         * 抽稀阈值要在「SimplifyEpsilon（绝对单位）」之外再加一个**按尺寸的比例**：
+         * 识别管线在 0~1000 模板坐标里跑（长边 1000），平滑之后的拐角是半径几十单位的
+         * 圆弧，2 个单位的绝对阈值留着弧上的十几个小段，每段转角都不到 CornerTurnDeg，
+         * Split 认不出拐点 —— 整条会被并成一段再吸成一条首尾弦（形状直接丢掉）。
+         * 2% 长边能把这种圆角弧压回一个拐点，直腿/直角形状的 RDP 结果不变。 */
+        double thinEpsilon = Math.Max(o.SimplifyEpsilon, extent * CornerSimplifyRatio);
+        var thin = GestureEngineAdapter.Simplify(MergeNear(original, o.MergeDistance), thinEpsilon);
         if (thin.Count < 2) return original;
 
         // 2) 按转角切段。
@@ -106,7 +117,6 @@ public static class StrokeCanonicalizer
         if (!string.Equals(before, after, StringComparison.Ordinal)) return original;
 
         // 守门②：双向 Hausdorff 偏差。
-        double extent = GestureMath.Extent(original);
         double limit = o.DeviationLimitOverride
             ?? Math.Clamp(extent * o.DeviationRatio, o.MinDeviationPx, o.MaxDeviationPx);
         if (Deviation(original, canonical) > limit) return original;

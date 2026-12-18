@@ -184,6 +184,54 @@ public static partial class SelfTest
         Check("校正放弃时（10° 歪 + 20px 圆角）距离仍在阈值内",
             worstDist < threshold,
             $"距离={worstDist:0.0000}（阈值 {threshold}）");
+
+        /* ── ⑩ 稀疏模板（Path 0~1000 只有 3~5 个点）vs 2px 密采样手绘 ────────
+         * 现场「划了和已设置的手势匹配不上」的主因：模板是 0~1000 归一化坐标的
+         * 3~9 点折线，手绘是设备像素的几百个点，旧管线拿同一套绝对单位阈值
+         * 各自抽稀/切段，同一形状压出不同拓扑，DTW 逐点对不齐。
+         * 这里钉住：归一化到同一尺度 + 等弧长加密后，稀疏模板与密采样手绘能比。 */
+        var sparseCorner = PathGesture(0, 0, 0, -1000, 1000, -1000);
+        var denseCorner = new List<GestureMath.Pt>();
+        for (int i = 0; i <= 120; i++) denseCorner.Add(new GestureMath.Pt(0, -i * 2));
+        for (int i = 1; i <= 120; i++) denseCorner.Add(new GestureMath.Pt(i * 2, -240));
+        double dSparseCorner = GestureEngineAdapter.Distance(sparseCorner, denseCorner);
+        Log.AppendLine($"  [数值] 稀疏 3 点折线模板 vs 2px 密采样：{dSparseCorner:0.00000}");
+        Check("稀疏模板与密采样手绘同形状：仍能命中",
+            dSparseCorner < threshold,
+            $"距离={dSparseCorner:0.0000}（阈值 {threshold}）");
+
+        /* ── ⑪ 折返手势：→← / 上下来回（180° 调头，S 通道 ±π 符号） ──────── */
+        var horizontalRetrace = PathGesture(0, 0, 1000, 0, 0, 0);
+        var retraceRnd = new Random(512);
+        var drawnRetrace = new List<GestureMath.Pt>();
+        for (int i = 0; i <= 120; i++) drawnRetrace.Add(new GestureMath.Pt(i * 2, (retraceRnd.NextDouble() - 0.5) * 4));
+        for (int i = 119; i >= 0; i--) drawnRetrace.Add(new GestureMath.Pt(i * 2, (retraceRnd.NextDouble() - 0.5) * 4));
+        double dRetrace = GestureEngineAdapter.Distance(horizontalRetrace, drawnRetrace);
+        Log.AppendLine($"  [数值] 左右折返（180° 调头）= {dRetrace:0.00000}");
+        Check("180° 调头折返手势仍认得（S 通道按模 2 圆距离比）",
+            dRetrace < threshold,
+            $"距离={dRetrace:0.0000}（阈值 {threshold}）");
+
+        /* ── ⑫ 直线手势不吸附：后退（6°）与 backspace（0.5°）必须分得开 ───── */
+        var backParent = PathGesture(0, 0, -1000, 106);
+        var backspace = PathGesture(0, 0, -1000, 8);
+        var drawnFlatLeft = new List<GestureMath.Pt>();
+        for (int i = 0; i <= 150; i++)
+        {
+            double x = -2.0 * i;
+            drawnFlatLeft.Add(new GestureMath.Pt(x, -x * (8.0 / 1000.0)));
+        }
+        double dBackspace = GestureEngineAdapter.Distance(backspace, drawnFlatLeft);
+        double dBackParent = GestureEngineAdapter.Distance(backParent, drawnFlatLeft);
+        Log.AppendLine($"  [数值] 直线方向：backspace={dBackspace:0.00000} 后退={dBackParent:0.00000}");
+        Check("直线手势不被吸成同一方向：平左比 6° 斜左更近",
+            dBackspace < threshold && dBackParent > dBackspace + 0.002,
+            $"backspace={dBackspace:0.0000} 后退={dBackParent:0.0000}");
+        var straightHit = GestureEngineAdapter.Match(
+            new[] { backParent, backspace }, drawnFlatLeft, opts).Hit;
+        Check("直线手势不吸附：命中 backspace 而不是后退",
+            ReferenceEquals(straightHit, backspace),
+            straightHit?.Name ?? "null");
     }
 
     /// <summary>两条轨迹是不是同一个东西（校正放弃时会原样返回）。</summary>

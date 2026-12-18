@@ -140,7 +140,6 @@ public sealed partial class GestureService
             _segStart = 0;
             _multiExpected = false;
             _points.Clear();
-            _overlayFeed.Clear();
             _overlayPointCount = 0;
             _chordSwallow = 0;
             /* 中键那半截"点击"状态跟着一起清：抬起丢了（安全桌面/锁屏）之后
@@ -291,6 +290,7 @@ public sealed partial class GestureService
         int timeoutMs = Math.Clamp(Settings().GestureOptions.StartTimeoutMs, 100, 3000);
         bool showPath = Settings().GestureOptions.ShowPath;
         List<GestureMath.Pt>? snapshot = null;
+        List<GestureMath.Pt>? overlayFeed = null;
         double extent = 0;
         int replayNowVk = 0;   // 判拖拽要**当场**补发的键（v1.7.117，出锁后再发）
         lock (_gate)
@@ -318,13 +318,16 @@ public sealed partial class GestureService
                 _ = _tracker?.Move(px, py);
             }
 
-            /* 本拍新进的轨迹点（环形缓冲 + 当前光标位置）抄给覆盖层：
-             * 出锁后按顺序全部喂进去（见 _overlayPointCount 注释）。 */
-            _overlayFeed.Clear();
-            if (showPath)
+            /* 本拍新进的轨迹点抄成**局部副本**再出锁喂给覆盖层：
+             * 以前是把共享的 _overlayFeed 填好、出锁后边喂边 Clear() —— 钩子线程
+             * 收笔/重置时拿着 _gate 也会 Clear() 同一张表，界面线程手里的迭代器
+             * 会撞上它（少喂点、甚至抛集合已修改）。现在锁内拷完就不再碰共享字段，
+             * 出锁只读自己的副本。 */
+            if (showPath && _points.Count > _overlayPointCount)
             {
+                overlayFeed = new List<GestureMath.Pt>(_points.Count - _overlayPointCount);
                 for (int i = _overlayPointCount; i < _points.Count; i++)
-                    _overlayFeed.Add(_points[i]);
+                    overlayFeed.Add(_points[i]);
             }
             _overlayPointCount = _points.Count;
 
@@ -460,11 +463,8 @@ public sealed partial class GestureService
          * 以前这里只喂当前光标位置 (px,py) 一个点：钩子环形缓冲补回来的中间点
          * 全部不上屏，快划/掉拍时轨迹就会一段一段跳（用户说的"不流畅"）。
          * 覆盖层侧用 AddPoints 成批合并重绘：一拍的多个点全部 Seal 后只重建一次几何。 */
-        if (showPath && _overlayFeed.Count > 0)
-        {
-            _overlayHost?.AddPoints(_overlayFeed);
-            _overlayFeed.Clear();
-        }
+        if (showPath && overlayFeed != null && overlayFeed.Count > 0)
+            _overlayHost?.AddPoints(overlayFeed);
 
         /* G1（2026-12-03）：预判（"现在最像哪条" + "够不够立即执行"）搬到后台线程。
          * 见 QueuePreview —— 这里只投递，不在界面线程上跑 DP。
