@@ -783,3 +783,23 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 | 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17` | 新 `InputPlus.exe` 已部署（6,531,087 B，SHA-256 `d2d6660a…20d777b9`）；旧版备份改名 `InputPlus.exe.old-fc92b6b-可删`；重写 `打包说明.txt`（无 BOM、39 行 CRLF）；`InputPlus Data` / `InputPlus Back` 未动 |
 
 - **未做 / 说明**：① 收笔尾段容错（`MatchRelease` / `TrimTail`）未接入，`Finish` 未命中分支的 `Explain` 仍自行重建形状（仅诊断路径）；② `SelfTest.GestureCanonical` 之外未给 `StrokeCanonicalizer` 增加「平滑 sigma 最大 72 时 90° 圆角」的专项断言；③ 未执行 GUI 手工真机清单（G3），以上为自动化自检、探针与静态复核，不宣称真机观感验收；④ 孵化仓 `InputPlus-Next` 本轮尚未同步；⑤ 不宣称已合规或零风险（G2 / G6 未闭合）。
+
+### 8.21 孵化仓同步发现的门面取形状口径缺口修复（2026-12-18 实跑）
+
+- **背景**：本地提交 `9ec065b` 后同步孵化仓 `InputPlus-Next`（共享库 `src/InputPlus.Gestures/` 4 个文件逐字节对齐），孵化仓测试 `W3.dtw.dangerous_pair_zero_flip` 未过：±6px 手抖接受率 52/120（门限 ≥96）。
+- **根因**：主程序走 `GestureEngineAdapter.BuildShape`（长边归一到 1000 → `DensityStep=4.0` 加密 → `SmoothAdaptive` → 非直线校正 → `Prepare`），而库门面 `GestureEngine`（`CommitFinal` / `MaybeEvaluatePreview`）与 `GestureTemplate.FromRaw` 直接调 `StrokePreprocessor.Prepare`，少了「同尺 + 加密 + 自适应低通」三步；8px 步长的模板折线上 ±6px 噪声是约 45° 方向噪声，`Dejitter` 三点二项平滑后仍超阈。
+- **改动**（`src/InputPlus.Gestures/StrokePreprocessor.cs` 408→477 行、`GestureEngine.cs`、`DtwMatcher.cs`）：`StrokePreprocessor` 新增 `Condition(raw, sampleCount)` —— 长边归一到 `ConditioningExtent=1000` → 按 `ConditioningDensityStep=4.0` 等弧长加密（私有 `Densify`）→ `SmoothAdaptive` → `Prepare`；`GestureEngine` 两处取查询形状与 `GestureTemplate.FromRaw` 改用 `Condition`。`GestureEngineAdapter.BuildShape` 与 `Prepare` 本体、`SmoothAdaptive` 参数均未改。
+- **影响面**：主程序运行路径不经过 `GestureEngine` / `GestureTemplate.FromRaw`（全仓引用仅限库内与 `SelfTest` 无引用），发布单文件大小 6,531,087 B 不变；主仓全量自检结果不变。
+
+| 命令 | 结果 |
+| --- | --- |
+| 主仓 `dotnet build src/InputPlus/InputPlus.csproj -c Debug -t:Rebuild` / `-c Release -t:Rebuild` | 成功，各 0 警告 0 错误 |
+| 主仓隔离 `--selftest`（全量，Debug） | 退出码 0：`==== 通过 10842 项，失败 0 项，按设计跳过 1 项 ====` |
+| 孵化仓 `dotnet run --project tests/InputPlus.Tests -c Release` | `total=106 passed=106 failed=0`；基准 `[bench] full=352ms indexed=96ms speedup=3.67x pruned=1061 aborted=11762`、`[diff] queries=480 pairs=11520 evaluated=11468 pruned=52 aborted=7632 accepted=246 ambiguous=59 rejected=175` |
+| 孵化仓 `python tools/gates/g1_residual_terms.py` | `scanned_files=74 hits=0 whitelisted=14` → `G1 PASSED` rc=0 |
+| 主仓 `python tools/ledger_check.py` | `rows=198 exact=182 summary=16 scanned=10 covered=10 missing=0 violations=0` rc=0（共享库汇总 17 个 .cs 合计 4691 行，已更新账本汇总行） |
+| 主仓 `dotnet publish ... -o /tmp/stage-release2` | `InputPlus.exe` 6,531,087 B，SHA-256 `b61b9cc7ef5e2d0b3d4f00411a554aca9994aa214b6faafea4f703d6e3171108` |
+| 主仓 `python tools/check_symbols.py --dir /tmp/stage-release2 --allowlist tools/symbols_allowlist.txt` | `SYMBOL GATE PASSED (files=1 bytes=6531087)` rc=0 |
+| 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17` | `InputPlus.exe` 更新为 6,531,087 B（`b61b9cc7…3171108`）；上一版备份改名 `InputPlus.exe.old-9ec065b-可删`（6,531,087 B，`d2d6660a…20d777b9`），更早的 `old-fc92b6b` 备份移除；`打包说明.txt` 同步更新哈希与说明（无 BOM、CRLF）；`InputPlus Data` / `InputPlus Back` 未动 |
+
+- **未做 / 说明**：不宣称已合规或零风险（G2/G6 未闭合）；真机手工清单（G3）未执行；`GestureTemplate.FromRaw` 的 `maxPoints` 参数保留签名未再使用（孵化仓同签名调用）。（`docs/GATE.md` §8.20 所列未做项仍有效。）

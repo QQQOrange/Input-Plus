@@ -213,7 +213,7 @@ public sealed class GestureEngine
             PreviewOutcome = GestureOutcome.Rejected(preview: true);
             return;
         }
-        ResampledStroke query = StrokePreprocessor.Prepare(_raw, _contract.SampleCount);
+        ResampledStroke query = StrokePreprocessor.Condition(_raw, _contract.SampleCount);
         PreviewOutcome = Evaluate(query, immediate: true, preview: true);
     }
 
@@ -223,7 +223,7 @@ public sealed class GestureEngine
         {
             return GestureOutcome.Rejected();
         }
-        ResampledStroke query = StrokePreprocessor.Prepare(_raw, _contract.SampleCount);
+        ResampledStroke query = StrokePreprocessor.Condition(_raw, _contract.SampleCount);
         return Evaluate(query, immediate: false, preview: false);
     }
 

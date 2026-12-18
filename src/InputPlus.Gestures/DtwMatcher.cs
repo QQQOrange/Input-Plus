@@ -18,7 +18,7 @@ public sealed record GestureTemplate(string Id, string Action, ResampledStroke S
     public static GestureTemplate FromRaw(string id, string action, IEnumerable<Vec2> rawPoints, int maxPoints = StrokePreprocessor.MaxTemplatePoints)
     {
         ArgumentNullException.ThrowIfNull(rawPoints);
-        return new GestureTemplate(id, action, StrokePreprocessor.Prepare(rawPoints.ToArray(), ResampledStroke.DefaultSamples, maxPoints));
+        return new GestureTemplate(id, action, StrokePreprocessor.Condition(rawPoints.ToArray(), ResampledStroke.DefaultSamples));
     }
 }
 

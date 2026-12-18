@@ -15,6 +15,12 @@ public static class StrokePreprocessor
     public const double DirectionMergeDegrees = 18.0;
     public const int MaxTemplatePoints = 128;
 
+    /// <summary>统一坐标系的长边：模板 <c>Path</c> 的 0~1000 归一化尺度。</summary>
+    public const double ConditioningExtent = 1000.0;
+
+    /// <summary>统一后的等弧长点距（= 长边的 0.4%，与 500px 手绘 ~2px 采点同密度）。</summary>
+    public const double ConditioningDensityStep = 4.0;
+
     public static IReadOnlyList<Vec2> Decimate(IReadOnlyList<Vec2> raw, double minStep = DefaultSampleStep)
     {
         ArgumentNullException.ThrowIfNull(raw);
@@ -387,6 +393,69 @@ public static class StrokePreprocessor
         IReadOnlyList<Vec2> merged = MergeDirections(cleaned, mergeDegrees, 1.0);
         IReadOnlyList<Vec2> limited = LimitCount(merged, maxPoints);
         return Simplify(limited, RdpEpsilon(limited));
+    }
+
+    /// <summary>
+    /// 把任意单位的原始轨迹（模板 0~1000、手绘设备像素、测试里的合成折线）放进同一把尺：
+    /// 等比缩放到长边 <see cref="ConditioningExtent"/> → 按 <see cref="ConditioningDensityStep"/>
+    /// 等弧长加密 → <see cref="SmoothAdaptive"/> 手抖低通 → 交给 <see cref="Prepare"/>。
+    /// 缺了「同尺 + 加密 + 低通」这三步，同一形状的稀疏模板与密采样手绘会落在不同的点密度和
+    /// 噪声水平上，绝对单位阈值与逐点 DTW 对齐都会错位（±6px 手抖在 8px 步长上就是 ~45° 方向噪声）。
+    /// </summary>
+    public static ResampledStroke Condition(
+        IReadOnlyList<Vec2> raw,
+        int sampleCount = ResampledStroke.DefaultSamples)
+    {
+        ArgumentNullException.ThrowIfNull(raw);
+        if (raw.Count < 3) return Prepare(raw, sampleCount);
+        double minX = raw[0].X, maxX = raw[0].X, minY = raw[0].Y, maxY = raw[0].Y;
+        for (int i = 1; i < raw.Count; i++)
+        {
+            Vec2 p = raw[i];
+            if (p.X < minX) minX = p.X;
+            if (p.X > maxX) maxX = p.X;
+            if (p.Y < minY) minY = p.Y;
+            if (p.Y > maxY) maxY = p.Y;
+        }
+        double extent = Math.Max(maxX - minX, maxY - minY);
+        if (!(extent > 1e-9)) return Prepare(raw, sampleCount);
+        double k = ConditioningExtent / extent;
+        double cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5;
+        var scaled = new Vec2[raw.Count];
+        for (int i = 0; i < raw.Count; i++)
+        {
+            scaled[i] = new Vec2((raw[i].X - cx) * k, (raw[i].Y - cy) * k);
+        }
+        IReadOnlyList<Vec2> dense = Densify(scaled, ConditioningDensityStep);
+        IReadOnlyList<Vec2> smoothed = SmoothAdaptive(dense);
+        return Prepare(smoothed, sampleCount);
+    }
+
+    /// <summary>等弧长加密（保留首尾，段内线性插值），点距不超过 spacing。</summary>
+    private static IReadOnlyList<Vec2> Densify(IReadOnlyList<Vec2> points, double spacing)
+    {
+        if (points.Count < 2) return points.ToArray();
+        double total = 0.0;
+        for (int i = 1; i < points.Count; i++) total += Vec2.Distance(points[i - 1], points[i]);
+        if (total < 1e-9) return points.ToArray();
+        int count = Math.Max(2, (int)Math.Ceiling(total / spacing) + 1);
+        var list = new Vec2[count];
+        int segment = 0;
+        double acc = 0.0;
+        double segLen = Vec2.Distance(points[0], points[1]);
+        for (int k = 0; k < count; k++)
+        {
+            double target = total * k / (count - 1);
+            while (segment < points.Count - 2 && acc + segLen < target)
+            {
+                acc += segLen;
+                segment++;
+                segLen = Vec2.Distance(points[segment], points[segment + 1]);
+            }
+            double t = segLen < 1e-12 ? 0.0 : Math.Clamp((target - acc) / segLen, 0.0, 1.0);
+            list[k] = Vec2.Lerp(points[segment], points[segment + 1], t);
+        }
+        return list;
     }
 
     /// <summary>
