@@ -17,8 +17,8 @@ namespace InputPlus;
 /// <item><b>排名</b>：<see cref="GestureRanking.TopN"/> 按距离升序、按 max 截断、空输入不抛；</item>
 /// <item><b>同源</b>：预览的"过了阈值"必须和结算的 <see cref="GestureEngineAdapter.Match"/> 逐点一致 ——
 ///       否则界面上说"会认成它"、松手却没反应，比不显示还糟；</item>
-/// <item><b>歧义</b>：两条候选都过阈值且差在容差内时，预览要说"太像，认不出来"，
-///       **不许**挑一条说"会认成 A"；</item>
+/// <item><b>并列不拒判</b>：两条候选距离并列（或很近）时不再判"太像，认不出来"——
+///       过阈值就选最近的那条、同分保留先出现的，预览说"会认成 A"（2026-12-18 口径）；</item>
 /// <item><b>节流与结构</b>：节流器真的挡住了多余的匹配；录制窗里那条预览真的存在、
 ///       初始是空的、不吃鼠标。</item>
 /// </list>
@@ -133,7 +133,7 @@ public static partial class SelfTest
         var points = PreviewStroke();
         var plain = GestureEngineAdapter.DrawnShape(points);
 
-        /* ★ 单候选的桶里不可能有歧义（tie 分支要次佳），所以这里
+        /* ★ 单候选的桶里不存在并列分支，所以这里
          * "第一名过阈值" 与 "Match 命中" 必须**严格等价**，一个方向都不许漏：
          *   · Match 命中 ⟹ 那条距离 <= 阈值；
          *   · 第一名距离 > 阈值 ⟹ Match 必然返回 null。
@@ -159,7 +159,7 @@ public static partial class SelfTest
                     verdict.Hit != null && ReferenceEquals(verdict.Hit, hit));
         }
 
-        /* 三候选的桶里允许出现歧义，但"命中 ⟹ 第一名在阈值内"仍然必须成立：
+        /* 三候选的桶里最近的那条胜出（并列也不再拒判），"命中 ⟹ 第一名在阈值内"仍然必须成立：
          * Match 的 bestDistance 就是排名第一那条的距离（两边都是同一个 DistanceTo）。 */
         var mixed = new List<MouseGesture>
         {
@@ -170,25 +170,29 @@ public static partial class SelfTest
         var mixedVerdict = GesturePreview.Decide(mixedHit, mixedRanking, null);
         Check("实时预览一致：多候选时命中同样意味着第一名过阈值",
             mixedHit == null || mixedRanking[0].WithinThreshold);
-        Check("实时预览一致：命中时预览不判歧义",
+        Check("实时预览一致：命中时预览结论为 Recognized",
             mixedHit == null || mixedVerdict.Kind == PreviewVerdictKind.Recognized);
         Check("实时预览一致：命中那条就是排名第一那条",
             mixedHit == null || ReferenceEquals(mixedVerdict.Hit, mixedHit));
     }
 
-    // ───────────────────────── ③ 歧义 ─────────────────────────
+    // ───────────────────────── ③ 并列不拒判 ─────────────────────────
 
+    /// <summary>
+    /// 2026-12-18 口径（与原版一致）：两条候选距离并列或很接近时**不再拒判**——
+    /// 过阈值就选最近的那条，同分保留先出现的。旧实现里"两条太像"会把结论吞成 null，
+    /// 导致「后退 / backspace」这种只差 5° 的手势手抖几像素就不认。
+    /// </summary>
     private static void TestLivePreviewAmbiguity()
     {
-        Section("录制窗实时预览：两条太像时不许猜");
+        Section("录制窗实时预览：两条并列不再拒判（命中最近/先出现的那条）");
 
         var opts = GestureOptions.Default;
         double threshold = GestureEngineAdapter.ThresholdOf(opts, false);
-        double tie = opts.AmbiguityMargin > 0 ? opts.AmbiguityMargin : 0.01;
+        double oldTie = opts.AmbiguityMargin > 0 ? opts.AmbiguityMargin : 0.01;
 
-        /* 造一对"双胞胎"：同一个模板复制两份。它们对任何一笔的距离都**完全相等**，
-         * 所以只要距离落进 (tie, 阈值] 里，Match 就会走那条 tie 分支返回 null ——
-         * 而排名第一名是过阈值的。这正是"歧义"的唯一形态（见 GesturePreview 的类型注释）。 */
+        /* 造一对"双胞胎"：同一个模板复制两份，它们对任何一笔的距离都**完全相等**。
+         * 旧实现在距离 > 旧容差时走 tie 分支返回 null；现在必须命中先出现的那条（甲）。 */
         var twinA = PreviewSameGesture();
         twinA.Name = "双胞胎甲";
         var twinB = twinA.Clone();
@@ -196,22 +200,21 @@ public static partial class SelfTest
         twinB.Name = "双胞胎乙";
         var twins = new List<MouseGesture> { twinA, twinB };
 
-        /* 距离是笔画的连续函数，这里扫一个"弯多少"的参数把它赶进那条窄缝，
-         * 找不到就让断言红着报出来（而不是假装通过）。 */
+        /* 距离要真的超过旧容差（> oldTie）：否则旧实现也不会走 tie 分支，这条就测不到回归。 */
         List<GestureMath.Pt>? probe = null;
         double probeDistance = 0;
         for (int wobble = 1; wobble <= 600 && probe == null; wobble++)
         {
             var candidate = Pts((0, 0), (60, 0), (120, 0), (180, wobble), (240, 120), (300, 120));
             double d = GestureEngineAdapter.Distance(twinA, candidate);
-            if (!double.IsNaN(d) && !double.IsPositiveInfinity(d) && d > tie + 1e-4 && d <= threshold * 0.95)
+            if (!double.IsNaN(d) && !double.IsPositiveInfinity(d) && d > oldTie && d <= threshold * 0.95)
             {
                 probe = candidate;
                 probeDistance = d;
             }
         }
 
-        Check("实时预览歧义：找到了一个落在 (容差, 阈值] 里的笔画", probe != null,
+        Check("实时预览并列：找到了一个落在 (旧容差, 阈值] 里的笔画", probe != null,
             probe == null ? "扫了 600 个变形都没落进那条缝" : $"距离 {probeDistance:0.0000}");
         if (probe == null) return;
 
@@ -221,19 +224,21 @@ public static partial class SelfTest
         var verdict = GesturePreview.Decide(hit, ranking, null);
         string text = InputPlus.UI.Windows.GestureRecordWindow.PreviewTextFor(verdict);
 
-        Check("实时预览歧义：Match 在这种情况下返回 null（不猜）", hit == null);
-        Check("实时预览歧义：排名第一仍是过阈值的（两条都是）", ranking.Count == 2 && ranking[0].WithinThreshold);
-        CheckEqual("实时预览歧义：结论判为 Ambiguous", verdict.Kind, PreviewVerdictKind.Ambiguous);
-        Check("实时预览歧义：结论里没有「会认成」那一句", !text.Contains("会认成"), text);
-        Check("实时预览歧义：说的是「太像」", text.Contains("太像"), text);
-        Check("实时预览歧义：两条名字都在文案里（甲）", text.Contains("双胞胎甲"), text);
-        Check("实时预览歧义：两条名字都在文案里（乙）", text.Contains("双胞胎乙"), text);
+        Check("实时预览并列：Match 不再返回 null（过阈值就认）", hit != null, $"距离 {probeDistance:0.0000}");
+        Check("实时预览并列：命中距离最近/同分先出现的那条（甲）", ReferenceEquals(hit, twinA),
+            hit?.Name ?? "null");
+        Check("实时预览并列：排名前两名都在阈值内（两条都是）",
+            ranking.Count == 2 && ranking[0].WithinThreshold && ranking[1].WithinThreshold);
+        CheckEqual("实时预览并列：结论为 Recognized", verdict.Kind, PreviewVerdictKind.Recognized);
+        Check("实时预览并列：结论带的就是命中那条",
+            verdict.Hit != null && ReferenceEquals(verdict.Hit, hit));
+        Check("实时预览并列：文案说「会认成」", text.Contains("会认成"), text);
+        Check("实时预览并列：文案点名甲", text.Contains("双胞胎甲"), text);
 
-        /* 反过来：同一个模板**只留一条**时，这一笔必须认得出 —— 证明上面那条 null
-         * 是"两条也太像"造成的，而不是这一笔本来就画歪了。 */
+        /* 反过来：只留一条时同样命中 —— 证明命中的确是这条形状，而不是靠并列兜出来的。 */
         var single = new List<MouseGesture> { twinA };
         var (singleHit, _) = GestureEngineAdapter.Match(single, probe, opts);
-        Check("实时预览歧义：去掉一条后同一笔就认得出（证明 null 是并列造成的）",
+        Check("实时预览并列：单条同样命中（同一条形状）",
             singleHit != null && ReferenceEquals(singleHit, twinA));
     }
 

@@ -803,3 +803,39 @@ Wave G G5（S1，`a857a6e`）把可改的本机用户名字面清零：`docs/qba
 | 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17` | `InputPlus.exe` 更新为 6,531,087 B（`b61b9cc7…3171108`）；上一版备份改名 `InputPlus.exe.old-9ec065b-可删`（6,531,087 B，`d2d6660a…20d777b9`），更早的 `old-fc92b6b` 备份移除；`打包说明.txt` 同步更新哈希与说明（无 BOM、CRLF）；`InputPlus Data` / `InputPlus Back` 未动 |
 
 - **未做 / 说明**：不宣称已合规或零风险（G2/G6 未闭合）；真机手工清单（G3）未执行；`GestureTemplate.FromRaw` 的 `maxPoints` 参数保留签名未再使用（孵化仓同签名调用）。（`docs/GATE.md` §8.20 所列未做项仍有效。）
+
+### 8.22 手绘手势难匹配（必须画得很像才认）修复验证记录（2026-12-18 实跑）
+
+- **目标**：响应用户反馈「用手绘手势划出来之后很难匹配上，或者说一定要画得很像才能匹配上；对比原版，原版匹配没这么艰难」：对照原版口径定位识别路径三处收紧源（硬吸附校正放大方向差、方向代价与阈值不同尺、近形并列被拒判），逐项改为与原版等价的连续方向代价与最近择优。
+- **根因（实测定量）**：
+  1. **硬吸附校正放大方向差**（`GestureEngineAdapter.BuildShape` 旧调用 `StrokeCanonicalizer.Canonicalize`，22° 轴吸附 / 12° 斜线吸附 + 两道守门）：临界角上模板与手绘一侧吸、一侧不吸会把方向差放大到 30°；曲线 / 圆角两侧切段不同也会放大距离。取消校正后 L 形整笔旋转 12° / 18° / 25° 距离 0.009 / 0.020 / 0.038，30° 才 0.055。
+  2. **距离刻度与阈值不同尺**：旧 `SampleCost = 1 − cosΔ` 在阈值 0.05 下只容得下约 18° 整笔旋转（`1 − cos18° = 0.049`），原版代价按 `(Δ/π)²` 计（12° 约 0.0045 量级）。整体乘 `DirectionScale = 4/π²` 后与阈值 0.05 同一把尺（25° ≈ 0.038 仍认、30° ≈ 0.054 超阈）；同时收紧 `BandWidth 0.15→0.10`、`StepPenalty 0.01→0.06`，使 3:1 段长比例错配仍超阈（0.0628）保留 ④/⑥ 区分度，而 20%/40% 臂长偏差、±8px 抖动、25px 稀疏采样、r60 圆角、起笔过冲、折返抖动都远在阈内。
+  3. **「歧义拒判」比原版严**：原版 `m.A(J)` 从不拒判、过阈值取最小距离胜者；旧 `MatchDrawn` 在 `bestDistance > tie && second − best <= tie` 时返回 null，把「后退 / backspace」这类只差约 5.5° 的近形手势变成手抖 3px 就不认，甚至歪 6° / 12° 误中另一条。取消 tie 拒判：过阈值就选最近那一条，同分保留先出现（与原版同层语义一致）。
+- **改动**：
+  - `src/InputPlus.Gestures/DtwMatcher.cs`（188→196 行）：新增 `DirectionScale = 4/π²`；`DistanceCore` 早停总分阈值改 `limit·n / DirectionScale`、最终距离 `total / n × DirectionScale`；`AlignTuning` 默认 `BandWidth 0.15→0.10`、`StepPenalty 0.01→0.06`。
+  - `src/InputPlus/UI/GestureEngineAdapter.cs`（572→543 行）：`BuildShape` 移除 `StrokeCanonicalizer.Canonicalize` 调用与 `CanonicalizeEnabled` / `IsStraightLine`（录制 / 编辑保存侧 `GestureService.Match.cs` / `GesturesView.xaml.cs` 仍走校正，识别路径两侧都不再硬吸附）；`MatchDrawn` 去掉歧义分支与 `secondDistance` 追踪，仅按 `d < bestDistance` 取最近；`Explain` 阈内文案改「阈值内」。
+  - `src/InputPlus/Core/Gestures/GestureLivePreview.cs`：删除 `PreviewVerdictKind.Ambiguous` 与 `Decide` 歧义分支；`UI/Windows/GestureRecordWindow.xaml.cs` 删除「太像，认不出来」文案分支与旧注释；`Core/Gestures/GestureModels.cs` 的 `AmbiguityMargin` 降级为兼容字段（仅读回旧配置）；`Core/Gestures/GestureProbe.cs` 去掉歧义分支与输出；`UI/GestureService.Finish.cs` 未命中说明把预建形状传给 `Explain` 避免重建。
+  - 语言包 `en-US.json` 删 1 个孤儿键「「{0}」和「{1}」太像，认不出来」（5643→5642 行；`tools/lang/en-US.tsv` 原本无此键，未跑 `tools/i18n.py`）。
+  - 自检改写：`SelfTest.GestureCanonical.cs` 的 `TestCanonicalMatch` 去掉 `CanonicalizeEnabled` 开关对照，断言 12° 偏竖线命中、12° 距离阈内、25° 仍命中、30° 超阈不认；`SelfTest.LivePreview.cs` 的 `TestLivePreviewAmbiguity` 改为「双胞胎并列不再拒判：命中先出现那条、结论 Recognized、文案含会认成「双胞胎甲」」；`SelfTest.W3.cs` 出厂断言改 `BandWidth 0.10` / `StepPenalty 0.06`；`SelfTest.Gestures.Margin.cs` ⑫ 余量按新刻度改 `+0.0015`（实测 6° ≈ 0.00193）并新增 ⑫b「±3px 手抖下 后退 / backspace 不判歧义且命中最近（backspace）」；`SelfTest.cs` / `App.xaml.cs` / `GestureRecordWindow.xaml.cs` 注释同步。
+  - 账本 `docs/PROVENANCE-LEDGER.csv`：共享库汇总 `4691→4699`、`GestureEngineAdapter.cs 572→543`、`en-US.json 5643→5642`、`SelfTest.Gestures.Margin.cs 311→326`。
+  - 孵化仓 `InputPlus-Next`：同步 `src/InputPlus.Gestures/DtwMatcher.cs`（17 个 .cs 逐字节一致）；`tests/InputPlus.Tests/GestureTests.cs` 相邻扇区正距离断言随刻度改为 `>0.0015`（实测约 0.00202，旧口径 0.00500）；`docs/ARCHITECTURE.md` / `docs/GATE.md` 同步。
+
+- **实测**（本机 Windows，隔离 `INPUTPLUS_DATA`）：
+
+| 命令 | 结果 |
+| --- | --- |
+| `dotnet build src/InputPlus/InputPlus.csproj -c Debug -f net10.0-windows -r win-x64 -v m` | 成功，0 警告 0 错误 |
+| `--selftest --only=TestLivePreviewAmbiguity` / `TestGestureCanonical` / `TestGestureMargin` / `TestGestureEngine` | 通过 **14 / 41 / 20 / 20** 项，失败 0（rc=0） |
+| `--selftest --only=W3` / `--only=Gesture` | 通过 **276 / 1940** 项，失败 0（rc=0） |
+| `--selftest`（全量） | 首跑通过 10841 / 失败 1（`跟随：p99 ≤2ms → p99 2044µs` 计时尖峰，环境噪声）/ 跳过 1；复跑 **通过 10844 / 失败 0 / 跳过 1**（rc=0） |
+| 隔离 `--gesture-probe`（`D://software//myself//InputPlus Data` 副本，54 条笔画） | 自己画自己 **162/162（100%）**；撞车仅剩同形对（`新建≈新建` 0.0000 ×2、`添加滴答清单任务≈搜索书签、历史记录` 0.0000）与 `后退≈backspace` **0.0019**（旧 0.0048）；微信界面歪 6° / 12° = **0.0025 / 0.0089 命中**（修复前歪 12° 为 0.078 超阈）；锁屏手抖 0.5px / 3px / 歪 12° = 0.0000 / 0.0004 / 0.0067 命中；刷新自比 0.0000（修复前 0.0125）；后退 / backspace 手抖 ±3px = 0.0046 / 0.0066 命中（旧实现判歧义返回 null） |
+| `dotnet publish src/InputPlus/InputPlus.csproj -c Release -f net10.0-windows -r win-x64 --self-contained false -o /tmp/stage-release3 -p:PublishSingleFile=true -p:IncludeDiagnostics=false -p:DebugType=none` | `InputPlus.exe` = **6,526,991 B**，SHA-256 `7cb85dc4f1ed437c43ec87e632aa166a93f7487430af98a5aa43ddc98fca2180`，0 警告 |
+| `python tools/ledger_check.py` | `rows=198 exact=182 summary=16 scanned=10 covered=10 missing=0 violations=0` rc=0 |
+| `python tools/audit_capslock_surface.py --dry` | `audit: 590 files`（保留 583 / 隔离 7；纯自研 374 / 行为规格 209 / 兼容数据 1 / 隔离（兼容层）6）；`--out` 重生成 `docs/PROVENANCE-AUDIT.csv`（592 行，19 行 loc 与现状对齐） |
+| `python tools/gen_sbom.py --strict --out <tmp>` | `version=1.9.50, components=19, with_license=19, allowlisted=0, missing=0`（产物在临时目录、未入库） |
+| `python tools/check_dist.py --source-only` | `SOURCE COMPLIANCE GUARD PASSED` |
+| `python tools/check_symbols.py --dir /tmp/stage-release3 --allowlist tools/symbols_allowlist.txt` | `SYMBOL GATE PASSED (files=1 bytes=6526991)` rc=0 |
+| 孵化仓 `dotnet run --project tests/InputPlus.Tests -c Release` | `total=106 passed=106 failed=0`；基准 `full=288ms → indexed=93ms`（3.07×）；`g1_residual_terms.py`：`scanned_files=74 hits=0 whitelisted=14` PASSED |
+| 桌面验证包 `D://Desktop//InputPlus-验证包-2026-12-17` | 新 `InputPlus.exe` 6,526,991 B（`7cb85dc4…98fca2180`）；旧版备份 `InputPlus.exe.old-70718cb-可删`；`打包说明.txt` 重写（无 BOM、CRLF）；`InputPlus Data` / `InputPlus Back` 未动 |
+
+- **未做 / 说明**：① `StrokeCanonicalizer` 仍在录制 / 编辑保存侧与自检中保留（识别路径不再吸附）；② 后退歪 6° / 12° 命中 backspace 属几何必然（两条模板本身只差约 5.5°，歪过中分线即更近另一条），非缺陷；③ GUI 手工真机清单（G3）未执行，以上为自动化自检、探针与静态复核，不宣称真机手感验收；④ 孵化仓已同步（`DtwMatcher.cs` + 文档 + 1 条刻度断言），主仓与孵化仓均只本地提交、未 push；⑤ 不宣称已合规或零风险（G2 / G6 未闭合）。

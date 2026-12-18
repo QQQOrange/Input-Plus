@@ -58,9 +58,6 @@ internal enum PreviewVerdictKind
     /// <summary>会认成某条手势（<see cref="GestureEngineAdapter.Match"/> 给出了非空命中）。</summary>
     Recognized,
 
-    /// <summary>有过阈值的候选，但 <see cref="GestureEngineAdapter.Match"/> 因为两条太像判了歧义 —— 不猜。</summary>
-    Ambiguous,
-
     /// <summary>
     /// 形状上一条都没过阈值，但那一桶里有**通配**手势（<see cref="MouseGesture.IsWildcard"/>）。
     /// 结算最后一步就是通配兜底（<c>GestureService.Query.cs</c> 的 <c>PickStroke</c>），
@@ -98,12 +95,12 @@ internal readonly record struct PreviewVerdict(
 /// 把"权威命中结论 + 排名"折成一句该显示什么。
 ///
 /// ★ 这里**不另发明一套判据**：命中与否只认 <see cref="GestureEngineAdapter.Match"/> 的返回；
-/// 本类只负责在它返回 null 时，借助排名把那句"为什么没认出来"说清楚（歧义 / 不够近）。
+/// 本类只负责在它返回 null 时，借助排名把那句"为什么没认出来"说清楚（不够近）。
 ///
-/// 为什么"命中为 null 且第一名过阈值"就一定是歧义（而不是别的原因）：
-/// <see cref="GestureEngineAdapter.Match"/> 里，只要存在一条 &lt;= 阈值的可比候选（bestDistance &lt;= threshold），
-/// 返回 null 的唯一路径就是那条 tie 分支（<c>GestureEngineAdapter.cs:597</c>：bestDistance &gt; tie 且
-/// 次佳 - 最佳 &lt;= tie）。所以"null + 第一名过阈值"⟺ 歧义，可由此判定，不必另开诊断出口。
+/// 口径（2026-12-18）：<see cref="GestureEngineAdapter.Match"/> 不再因"两条候选太像"拒判——
+/// 过阈值就选最近的那条。所以命中为 null 只意味着"没有一条进阈值"，不会出现
+/// "第一名在阈值内却判不出来"的情况；预览的 Recognized / Wildcard / Close / Dissimilar
+/// 结论与结算结论一一对应。
 /// </summary>
 internal static class GesturePreview
 {
@@ -128,14 +125,6 @@ internal static class GesturePreview
 
         if (hit != null)
             return new PreviewVerdict(PreviewVerdictKind.Recognized, hit, nearest ?? hit, runnerUp, ratio, wildcard);
-
-        /* 有候选过阈值、Match 却返回 null：那就是歧义（见类型注释的推导）。
-         * 需要次佳才能把"「A」和「B」太像"说完整，所以并要求 runnerUp 存在 ——
-         * 这条在数学上恒成立：Match 返回 null 且 bestDistance <= threshold 时，
-         * tie 分支必然已经看到了一个有限的 secondDistance（否则 d 都在阈值内却不并列，
-         * 那不是歧义，而是命中）。 */
-        if (nearest != null && ranking![0].WithinThreshold && runnerUp != null)
-            return new PreviewVerdict(PreviewVerdictKind.Ambiguous, null, nearest, runnerUp, ratio, wildcard);
 
         /* 形状不中、但有通配：这一笔会认成通配那条（结算最后一步）。
          * 这时报"距离/不像"是错的 —— 用户松手就是会触发它。 */

@@ -510,7 +510,7 @@ public static partial class SelfTest
            旧断言随旧引擎退役，行为断言在 SelfTest.W3.cs 重写。 */
         T(nameof(TestCornerLeaveAndTap), TestCornerLeaveAndTap);
         T(nameof(TestGestureLabelLook), TestGestureLabelLook);
-        /* 录制窗实时预览（v1.9.37）：排名 → 同源 → 歧义 → 候选过滤 → 通配 → 节流 → 界面结构。
+        /* 录制窗实时预览（v1.9.37）：排名 → 同源 → 并列不拒判 → 候选过滤 → 通配 → 节流 → 界面结构。
          * 拆成七条是为了失败时一眼看出坏在哪一层；它们共用 SelfTest.LivePreview.cs 里的造数助手。 */
         T(nameof(TestLivePreviewRanking), TestLivePreviewRanking);
         T(nameof(TestLivePreviewConsistency), TestLivePreviewConsistency);

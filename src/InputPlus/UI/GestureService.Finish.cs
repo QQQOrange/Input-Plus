@@ -230,7 +230,7 @@ public sealed partial class GestureService
                 {
                     var bucket = Candidates(Settings(), vk, app, includeWheel: false, _specialDesktop, _specialTaskbar)
                         .Where(g => g.Kind == "stroke").ToList();
-                    why = "；" + GestureEngineAdapter.Explain(bucket, points, opts);
+                    why = "；" + GestureEngineAdapter.Explain(bucket, points, opts, GestureEngineAdapter.DrawnShape(points));
                 }
                 catch (Exception ex) { CoreLog.Swallow(ex, "手势未命中说明"); }
                 CoreLog.Info($"手势未命中（偏差 {score:0.000}）{why}");

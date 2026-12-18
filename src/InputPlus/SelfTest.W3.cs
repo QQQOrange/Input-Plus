@@ -250,8 +250,8 @@ public static partial class SelfTest
         CheckNear("W3 阈值：出厂 TieMarginRatio 0.2", (float)def.TieMarginRatio, 0.2f, 1e-4f);
         CheckEqual("W3 阈值：出厂 ImmediateThreshold 0.035", def.ImmediateThreshold, 0.035);
         CheckEqual("W3 阈值：出厂 ImmediateTieFloor 0.02", def.ImmediateTieFloor, 0.02);
-        CheckEqual("W3 阈值：出厂 BandWidth 0.15", def.BandWidth, 0.15);
-        CheckEqual("W3 阈值：出厂 StepPenalty 0.01", def.StepPenalty, 0.01);
+        CheckEqual("W3 阈值：出厂 BandWidth 0.10", def.BandWidth, 0.10);
+        CheckEqual("W3 阈值：出厂 StepPenalty 0.06", def.StepPenalty, 0.06);
 
         // 写出去再读回来：三个数不漂
         AlignTuning back = GestureOptionsWire.FromWire(GestureOptionsWire.ToWire(def));

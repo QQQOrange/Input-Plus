@@ -540,8 +540,8 @@ public sealed class GestureOptions
     public double EarlyAcceptThreshold { get; set; } = 0.035;
 
     /// <summary>
-    /// 歧义容差（形状距离）：最佳与次佳相差不到这么多时不下结论 ——
-    /// 两个候选太像时宁可等用户松手，也不先猜一个。
+    /// 旧版「歧义容差（形状距离）」的兼容字段：以前最佳与次佳差值落在这以内就不出结论。
+    /// 现在识别与原版一致 —— 过阈值就选最近的那条，不再因并列拒判；字段只为旧配置能读回而保留。
     /// </summary>
     public double AmbiguityMargin { get; set; } = 0.01;
 

@@ -210,8 +210,10 @@ public static partial class SelfTest
 
     private static void TestCanonicalMatch()
     {
-        /* 模板是"严格竖直"，用户实际会画成偏 12°。两侧走同一个校正函数，
-         * 校正后都是同一条竖线，所以必须命中。 */
+        /* 模板是"严格竖直"，用户实际会画成偏 12°。识别路径两侧走同一套连续管线
+         * （不做硬吸附校正），方向容差由 DTW 方向代价按 (Δ/π)² 同尺表达
+         * （DirectionScale = 4/π²）：12° ≈ (1−cos12°)·4/π² ≈ 0.0089，远在阈值 0.05 内。
+         * 边界一并钉住：25°（约 0.038）仍认，30°（约 0.054）超阈不认。 */
         var templatePath = GestureMath.ToFlat(
             GestureMath.Normalize(Stroke(new GestureMath.Pt(600, 200), Ray(new GestureMath.Pt(600, 200), 90, 400))));
 
@@ -225,30 +227,28 @@ public static partial class SelfTest
         };
 
         var on = MakeTemplate();
-        var off = MakeTemplate();
         var drawn = Stroke(new GestureMath.Pt(500, 300), Ray(new GestureMath.Pt(500, 300), 102, 400));   // 偏 12°
+        double threshold = GestureOptions.Default.AcceptThreshold;
 
         var (hit, score) = GestureEngineAdapter.Match(new[] { on }, drawn, GestureOptions.Default);
         double dOn = GestureEngineAdapter.Distance(on, drawn);
 
-        double dOff;
-        bool flag = GestureEngineAdapter.CanonicalizeEnabled;
-        try
-        {
-            GestureEngineAdapter.CanonicalizeEnabled = false;
-            dOff = GestureEngineAdapter.Distance(off, drawn);
-        }
-        finally
-        {
-            GestureEngineAdapter.CanonicalizeEnabled = flag;
-        }
-
         Check("画歪 12° 的竖线仍命中严格竖直模板", ReferenceEquals(hit, on),
-            $"score={score:F4}，距离={dOn:F4}（阈值 {GestureOptions.Default.AcceptThreshold:F3}）");
-        Check("校正后距离比不校正更贴合模板", dOn <= dOff + 1e-9,
-            $"校正 {dOn:F4} / 不校正 {dOff:F4}");
-        Check("校正后距离落在阈值内（宽容度）", dOn <= GestureOptions.Default.AcceptThreshold,
-            $"距离 {dOn:F4} vs 阈值 {GestureOptions.Default.AcceptThreshold:F3}");
+            $"score={score:F4}，距离={dOn:F4}（阈值 {threshold:F3}）");
+        Check("画歪 12° 的距离落在阈值内（宽容度）", dOn <= threshold,
+            $"距离 {dOn:F4} vs 阈值 {threshold:F3}");
+
+        /* 刻度边界：25° 仍认、30° 超阈 —— 证明方向刻度与阈值同一把尺。 */
+        var drawn25 = Stroke(new GestureMath.Pt(500, 300), Ray(new GestureMath.Pt(500, 300), 115, 400));
+        var drawn30 = Stroke(new GestureMath.Pt(500, 300), Ray(new GestureMath.Pt(500, 300), 120, 400));
+        double d25 = GestureEngineAdapter.Distance(on, drawn25);
+        double d30 = GestureEngineAdapter.Distance(on, drawn30);
+        var (hit25, _) = GestureEngineAdapter.Match(new[] { MakeTemplate() }, drawn25, GestureOptions.Default);
+        var (hit30, _) = GestureEngineAdapter.Match(new[] { MakeTemplate() }, drawn30, GestureOptions.Default);
+        Check("画歪 25° 的竖线仍命中（宽容度上限内）", hit25 != null && d25 <= threshold,
+            $"距离={d25:F4}（阈值 {threshold:F3}）");
+        Check("画歪 30° 的竖线超阈不认（宽容度有边界）", hit30 == null && d30 > threshold,
+            $"距离={d30:F4}（阈值 {threshold:F3}）");
     }
 
     // ── 7. 守门：会被掰坏的方向必须原样返回 ─────────────────────

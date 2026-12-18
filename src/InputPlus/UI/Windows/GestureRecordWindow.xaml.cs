@@ -91,7 +91,7 @@ public partial class GestureRecordWindow : Window
     /// <summary>这一颗起始键对应的通配手势（没有形状，单独兜底）。</summary>
     private MouseGesture? _liveWildcard;
 
-    /// <summary>排名取几名：只要第一名（说清"会认成谁"）和次名（说清"哪两条太像"）。</summary>
+    /// <summary>排名取几名：只要第一名（说清"会认成谁"）和次名（不够近时给出对照）。</summary>
     private const int PreviewTopN = 3;
 
     /// <summary>预览抛过一次就记下来，这一笔不再试（免得在鼠标移动里反复抛、反复写日志）；下一笔起手时清掉。</summary>
@@ -554,8 +554,8 @@ public partial class GestureRecordWindow : Window
     /// 算这一笔现在的结论，并贴到界面上。
     ///
     /// 只有两样东西各算一次，**不是**每条候选各跑一遍整条管线：
-    ///   · <see cref="GestureEngineAdapter.Match"/> —— 权威结论（命中 / 歧义），和松手后结算同一个函数；
-    ///   · <see cref="GestureRanking.TopN"/> —— 排名，用来在没命中时说清"是两条太像"还是"不够近"。
+    ///   · <see cref="GestureEngineAdapter.Match"/> —— 权威结论（命中 / 未命中），和松手后结算同一个函数；
+    ///   · <see cref="GestureRanking.TopN"/> —— 排名，用来在没命中时说清"差在哪条、差多少"。
     /// Match 内部自己建一次路径，这里再建一次给排名用（一次刷新共两条管线，而不是 N 条）——
     /// 这正是 <see cref="GestureRanking"/> 存在的理由。
     ///
@@ -600,8 +600,6 @@ public partial class GestureRecordWindow : Window
     {
         PreviewVerdictKind.Recognized =>
             Loc.F("会认成「{0}」", GestureTitle(verdict.Hit)),
-        PreviewVerdictKind.Ambiguous =>
-            Loc.F("「{0}」和「{1}」太像，认不出来", GestureTitle(verdict.Nearest), GestureTitle(verdict.RunnerUp)),
         PreviewVerdictKind.Wildcard =>
             Loc.F("会认成「{0}」（通配：任何形状都算）", GestureTitle(verdict.Wildcard)),
         PreviewVerdictKind.Close =>

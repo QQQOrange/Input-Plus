@@ -7,8 +7,8 @@ public sealed record AlignTuning
     public double TieMarginRatio { get; init; } = 0.20;
     public double ImmediateThreshold { get; init; } = 0.035;
     public double ImmediateTieFloor { get; init; } = 0.02;
-    public double BandWidth { get; init; } = 0.15;
-    public double StepPenalty { get; init; } = 0.01;
+    public double BandWidth { get; init; } = 0.10;
+    public double StepPenalty { get; init; } = 0.06;
 
     public static AlignTuning Default { get; } = new();
 }
@@ -42,6 +42,14 @@ public sealed record GestureMatch(
 public sealed class DtwMatcher
 {
     private const double TurnWeight = 0.10;
+
+    /// <summary>
+    /// 距离刻度对齐：方向项 <c>1 - cos Δ</c> 在小角度下约等于 <c>Δ²/2</c>，
+    /// 乘 <c>4/π²</c> 后就是「以 π 为单位的角度差的平方」<c>(Δ/π)²</c> 的两倍 ——
+    /// 与阈值 0.05 的原版口径同一把尺（均匀歪 25° 约 0.039 仍认，歪 30° 约 0.056 不认）。
+    /// 不乘这一步，阈值 0.05 实际只容得下 18° 的整笔旋转，手稍歪一点就超阈。
+    /// </summary>
+    private const double DirectionScale = 4.0 / (Math.PI * Math.PI);
 
     private readonly IReadOnlyList<GestureTemplate> _templates;
     private readonly AlignTuning _tuning;
@@ -130,7 +138,7 @@ public sealed class DtwMatcher
     {
         int n = a.Count;
         if (b.Count != n || n == 0) return double.PositiveInfinity;
-        double threshold = double.IsPositiveInfinity(limitDistance) ? double.PositiveInfinity : limitDistance * n;
+        double threshold = double.IsPositiveInfinity(limitDistance) ? double.PositiveInfinity : limitDistance * n / DirectionScale;
         int band = Math.Max(2, (int)Math.Ceiling(t.BandWidth * n));
         double penalty = t.StepPenalty;
         const double Inf = double.PositiveInfinity;
@@ -162,7 +170,7 @@ public sealed class DtwMatcher
             (_prev, _curr) = (_curr, _prev);
         }
         double total = _prev[n];
-        double distance = total / n;
+        double distance = total / n * DirectionScale;
         return distance < limitDistance ? distance : Inf;
     }
 

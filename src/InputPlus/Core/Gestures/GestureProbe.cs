@@ -19,8 +19,7 @@ namespace InputPlus.Core.Gestures;
 /// 用户手里没有任何数字。这里的数字能直接指向原因：
 ///   · 手绘折点超过 128  —— 采样太密，引擎判"不可比"；
 ///   · 两侧点数差 10 倍   —— 模板是方向串合成的两个点，手绘是几十个点；
-///   · 距离大于 0.05      —— 形状真的不像（导入的模板和手画的习惯不同）；
-///   · 两条只差 0.01      —— 歧义，引擎故意不猜。
+///   · 距离大于 0.05      —— 形状真的不像（导入的模板和手画的习惯不同）。
 /// </summary>
 internal static class GestureProbe
 {
@@ -45,7 +44,7 @@ internal static class GestureProbe
                 .ToList();
 
             double threshold = GestureEngineAdapter.ThresholdOf(opts, immediate: false);
-            sb.AppendLine($"阈值 {threshold:0.0000}（立即执行 {GestureEngineAdapter.ThresholdOf(opts, true):0.0000}）· 歧义容差 {(opts.AmbiguityMargin > 0 ? opts.AmbiguityMargin : 0.01):0.0000}");
+            sb.AppendLine($"阈值 {threshold:0.0000}（立即执行 {GestureEngineAdapter.ThresholdOf(opts, true):0.0000}）");
             sb.AppendLine($"笔画手势 {strokes.Count} 条，其中 {strokes.Count(g => GestureEngineAdapter.CanMatch(g))} 条有几何模板");
             sb.AppendLine();
 
@@ -78,9 +77,7 @@ internal static class GestureProbe
                         ? $"认成了 {hit.Name}"
                         : measured.Count == 0
                             ? "全部不可比（" + Reason(g, drawn) + "）"
-                            : measured[0].D <= threshold
-                              ? $"歧义：{measured[0].G.Name} {measured[0].D:0.0000} / {(measured.Count > 1 ? $"{measured[1].G.Name} {measured[1].D:0.0000}" : "-")}"
-                              : $"距离 {measured[0].D:0.0000} 超阈（{measured[0].G.Name}）";
+                            : $"距离 {measured[0].D:0.0000} 超阈（{measured[0].G.Name}）";
                     notes.Add($"手抖 {jitter:0.0}px → {why}");
                 }
 
@@ -176,10 +173,10 @@ internal static class GestureProbe
                 if (hit == target) verdict = "命中";
                 else if (hit != null) verdict = $"命中了别的：{hit.Name}";
                 else if (measured.Count == 0) verdict = "未识别：全部不可比（" + Reason(target, drawn) + "）";
-                else if (measured[0].D <= threshold)
-                    verdict = $"未识别：歧义（{measured[0].G.Name} {measured[0].D:0.0000} / {(measured.Count > 1 ? $"{measured[1].G.Name} {measured[1].D:0.0000}" : "-")}，容差 {(opts.AmbiguityMargin > 0 ? opts.AmbiguityMargin : 0.01):0.0000}）";
-                else
+                else if (measured[0].D > threshold)
                     verdict = $"未识别：最近 {measured[0].G.Name} {measured[0].D:0.0000} 超阈 {threshold:0.0000}";
+                else
+                    verdict = $"未识别：最近 {measured[0].G.Name} {measured[0].D:0.0000}（阈值内，检查起手约束）";
 
                 sb.AppendLine($"[{trial.Label}] 手绘折点 {(st?.SourcePoints.ToString() ?? "0")}　{verdict}　分数 {score:0.000}");
                 if (measured.Count > 0)

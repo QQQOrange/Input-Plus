@@ -12,8 +12,9 @@ namespace InputPlus.UI;
 /// <see cref="DtwMatcher"/> 打分。
 ///
 /// 保留的宿主语义：
-    ///   · 阈值读 <see cref="GestureOptions.AcceptThreshold"/> / <see cref="GestureOptions.EarlyAcceptThreshold"/>；
-    ///   · 歧义容差读 <see cref="GestureOptions.AmbiguityMargin"/>（绝对值：两条距离差在容差内不猜）；
+///   · 阈值读 <see cref="GestureOptions.AcceptThreshold"/> / <see cref="GestureOptions.EarlyAcceptThreshold"/>；
+///   · 过阈值的候选里**选距离最近的一条**（同分保留先出现的）：和原版一样永不因"两条太像"
+///     拒绝出结果，近似只用来在层级择优时让更具体的档位赢（见 <c>GestureService.MatchWithScope</c>）；
 ///   · 带起手约束的手势（<see cref="MouseGesture.HasStartConstraint"/>）只在这一笔
 ///     真的从它要求的边/角起手时才参与比较（旧实现用"两步路径"表达同一件事）。
 /// </summary>
@@ -24,9 +25,6 @@ internal static class GestureEngineAdapter
 
     /// <summary>距离上限（超过它一律按"不可比"看）。</summary>
     public const double MaxDistance = 0.2;
-
-    /// <summary>轨迹校正开关（默认开；自检可临时关掉做对照）。</summary>
-    internal static bool CanonicalizeEnabled = true;
 
     /// <summary>模板指纹：轨迹点数 + 内容哈希 + 方向串 + 起手约束。</summary>
     private readonly record struct Signature(int PathCount, int PathHash, string Pattern, int StartEdge, int StartCorner);
@@ -175,40 +173,16 @@ internal static class GestureEngineAdapter
         return list;
     }
 
-    /// <summary>
-    /// 是不是一条「直来直去」的单段笔画：首尾连线占满外接矩形，且所有点离这条线都很近。
-    /// 直线手势（← / ↑ / 一条斜划）的身份就是它的方向，不能拿去吸成水平/竖直 ——
-    /// 后退（6° 斜左）和 backspace（0.5° 平左）路径只差 6°，一吸就叠成同一条，
-    /// 用户配了两条就分不清该触发谁。直线两者都不吸，保留 0.005 的方向差。
-    /// </summary>
-    private static bool IsStraightLine(IReadOnlyList<GestureMath.Pt> points, double extent)
-    {
-        if (points.Count < 2 || extent < 1e-9) return false;
-        var a = points[0];
-        var b = points[points.Count - 1];
-        double dx = b.X - a.X, dy = b.Y - a.Y;
-        double chord = Math.Sqrt(dx * dx + dy * dy);
-        if (chord < 0.9 * extent) return false;
-        double tol = 0.03 * extent;
-        for (int i = 1; i < points.Count - 1; i++)
-        {
-            var p = points[i];
-            double cross = Math.Abs((p.X - a.X) * dy - (p.Y - a.Y) * dx);
-            if (cross / chord > tol) return false;
-        }
-        return true;
-    }
-
-    /// <summary>把一条折线加工成引擎的笔画（统一尺度 → 加密 → 手抖平滑 → 校正 → 去抖 → 归一化 → 重采样）。</summary>
+    /// <summary>把一条折线加工成引擎的笔画（统一尺度 → 加密 → 手抖平滑 → 去抖 → 归一化 → 重采样）。</summary>
     private static GestureShape? BuildShape(IReadOnlyList<GestureMath.Pt>? shape)
     {
         // 2 点也是一笔：单段直线手势（↓）的合成轨迹只有「起点 + 终点」。
         if (shape == null || shape.Count < 2) return null;
 
         /* 模板（Path 0~1000）与手绘（设备像素，可能 80px 也可能是 1290px）必须先进同一把尺：
-         * <see cref="StrokeCanonicalizer"/> 的 2px 合并 / 8px 最短段 / 4px 重采样，以及
-         * <see cref="StrokePreprocessor"/> 的 32px 抽稀 / 2px 去抖 / 1px 网格 / 0.4% RDP
-         * 全是「绝对单位」，不先归一，500px 手绘和 1000 单位模板的阈值相对强度差 2 倍。 */
+         * 加密步距 <see cref="DensityStep"/>、去抖窗口 <see cref="StrokePreprocessor.EstimateJitter"/>
+         * 的 100 单位跨度全是「绝对单位」，不先归一，500px 手绘和 1000 单位模板的
+         * 平滑宽度与采样密度会差 2 倍。 */
         var scaled = new GestureMath.Pt[shape.Count];
         double minX = shape[0].X, maxX = shape[0].X, minY = shape[0].Y, maxY = shape[0].Y;
         for (int i = 1; i < shape.Count; i++)
@@ -227,8 +201,8 @@ internal static class GestureEngineAdapter
             scaled[i] = new GestureMath.Pt((shape[i].X - cx) * k, (shape[i].Y - cy) * k);
 
         /* 稀疏折线（模板 3~9 个点）和密采样手绘必须先加密成同一密度：
-         * 后续 RDP / 切段 / 去抖 / 合并全是按点序做的，点密度不同输出拓扑就不同 ——
-         * 同一形状模板压成 5 个点、手绘压成 9 个点，DTW 逐点对齐直接错位。 */
+         * 平滑窗口按点数取样、去抖按相邻点弦长算残差，点密度不同平滑强度就不同 ——
+         * 同一形状模板 5 个点、手绘 200 个点，DTW 逐点对齐前两边就被抹成了两种形状。 */
         IReadOnlyList<GestureMath.Pt> work = Densify(scaled, DensityStep);
         var dense = new Vec2[work.Count];
         for (int i = 0; i < work.Count; i++) dense[i] = new Vec2(work[i].X, work[i].Y);
@@ -236,8 +210,11 @@ internal static class GestureEngineAdapter
         var back = new GestureMath.Pt[smoothed.Count];
         for (int i = 0; i < smoothed.Count; i++) back[i] = new GestureMath.Pt(smoothed[i].X, smoothed[i].Y);
         work = back;
-        if (CanonicalizeEnabled && !IsStraightLine(scaled, extent))
-            work = StrokeCanonicalizer.Canonicalize(work);
+
+        /* 识别路径**不做硬吸附校正**（模板与手绘两侧都不做）。旧版在这里把 22° 内的段
+         * 硬吸到水平/垂直，临界角上模板吸了、手绘差 1° 没吸，同一条线立刻拉开 30° 的方向差
+         * （12° 整体歪斜实测从 0.022 放大到 0.079 超阈）；曲线段两侧切段/守门结果不同也会把
+         * 距离无端放大。方向容忍改用连续的 DTW 方向代价表达：形状越接近距离越小、没有台阶。 */
 
         var raw = new Vec2[work.Count];
         for (int i = 0; i < work.Count; i++) raw[i] = new Vec2(work[i].X, work[i].Y);
@@ -299,7 +276,7 @@ internal static class GestureEngineAdapter
         return threshold;
     }
 
-    /// <summary>在候选桶里挑最像的一条（阈值 + 歧义双判据）。</summary>
+    /// <summary>在候选桶里挑最像的一条（过阈值且距离最近；不因并列拒判）。</summary>
     public static (MouseGesture? Hit, double Score) Match(
         IReadOnlyList<MouseGesture> bucket,
         IReadOnlyList<GestureMath.Pt> points,
@@ -322,14 +299,11 @@ internal static class GestureEngineAdapter
         if (bucket == null || bucket.Count == 0) return (null, 1);
 
         double threshold = ThresholdOf(opts, immediate);
-        double tie = opts.AmbiguityMargin > 0 ? opts.AmbiguityMargin : 0.01;
-        if (immediate) tie = Math.Max(tie, 0.02);
 
         if (drawn == null) return (null, 1);
 
         MouseGesture? best = null;
         double bestDistance = double.MaxValue;
-        double secondDistance = double.MaxValue;
 
         foreach (var g in bucket)
         {
@@ -341,15 +315,11 @@ internal static class GestureEngineAdapter
             double d = tpl.DistanceTo(drawn);
             if (double.IsNaN(d) || double.IsPositiveInfinity(d)) continue;
 
+            /* 同分保留先出现的那条（严格小于），与原版同层"<= 替换"的差别只在完全重复的模板上。 */
             if (d < bestDistance)
             {
-                secondDistance = bestDistance;
                 bestDistance = d;
                 best = g;
-            }
-            else if (d < secondDistance)
-            {
-                secondDistance = d;
             }
         }
 
@@ -358,9 +328,10 @@ internal static class GestureEngineAdapter
         double score = bestDistance >= threshold ? 1 : bestDistance / threshold;
         if (bestDistance > threshold) return (null, 1);
 
-        if (bestDistance > tie && secondDistance - bestDistance <= tie)
-            return (null, score);
-
+        /* 过阈值就认最近的那条 —— 不再因为"第二近的差在容差内"把结论吞掉。
+         * 原版匹配器同样从不拒判并列：候选都过阈值时它挑距离最小的，近似容差只用于
+         * 让更具体作用域的那条在层级比较里赢（MatchWithScope 已经照这个做）。
+         * 拒判并列把「后退 / backspace」这种只差 5° 的常用组合变成画得稍抖就不认。 */
         return (best, score);
     }
 
@@ -399,7 +370,7 @@ internal static class GestureEngineAdapter
         if (comparable == 0 || nearest == null) return "没有一条可比：模板为空或形状不可比";
         if (nearestDistance >= threshold)
             return $"最接近的是 {nearest.Title("")}，距离 {nearestDistance:0.000}（阈值 {threshold:0.000}，超了 {nearestDistance - threshold:0.000}）";
-        return $"最接近的是 {nearest.Title("")}，距离 {nearestDistance:0.000}（被歧义判掉）";
+        return $"最接近的是 {nearest.Title("")}，距离 {nearestDistance:0.000}（阈值 {threshold:0.000}，在阈内）";
     }
 
     /// <summary>采点步长（设备像素）：与旧引擎的 <c>CollectStepPx</c> 口径一致，只用于诊断/自检。</summary>

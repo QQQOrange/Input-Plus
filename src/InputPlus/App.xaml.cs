@@ -331,7 +331,7 @@ public partial class App : Application
         if (Core.CliFlags.Has(e.Args, "--shell-probe"))
             Environment.Exit(Core.Windows.ShellProbe.Run(e.Args));
 
-        /* `--gesture-probe`：说清一条手势为什么认不出来（距离、歧义、超阈）。 */
+        /* `--gesture-probe`：说清一条手势为什么认不出来（距离、超阈）。 */
         if (Core.CliFlags.Has(e.Args, "--gesture-probe"))
         {
             Environment.Exit(Core.Gestures.GestureProbe.Run(e.Args));

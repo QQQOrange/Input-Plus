@@ -4283,7 +4283,6 @@
   "这一笔太短了（或者只是点了一下）。再画长一点，至少甩出二三十像素。": "That stroke is too short (or just a click). Draw a bit longer — at least twenty or thirty pixels.",
   "会认成「{0}」": "Will be recognized as \"{0}\"",
   "会认成「{0}」（通配：任何形状都算）": "Will be recognized as \"{0}\" (wildcard: any shape counts)",
-  "「{0}」和「{1}」太像，认不出来": "\"{0}\" and \"{1}\" look too similar — not recognized",
   "还不太像「{0}」": "Not quite \"{0}\" yet",
   "没有相似的手势": "No similar gesture",
   "这一笔画完之后，动作发给哪个程序。": "Which app the action is sent to once the stroke is done.",

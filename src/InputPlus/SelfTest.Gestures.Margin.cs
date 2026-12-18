@@ -212,9 +212,11 @@ public static partial class SelfTest
             dRetrace < threshold,
             $"距离={dRetrace:0.0000}（阈值 {threshold}）");
 
-        /* ── ⑫ 直线手势不吸附：后退（6°）与 backspace（0.5°）必须分得开 ───── */
+        /* ── ⑫ 直线手势不被硬吸附（识别路径无校正）：后退（6°）与 backspace（0.5°）必须分得开 ───── */
         var backParent = PathGesture(0, 0, -1000, 106);
+        backParent.Name = "后退";
         var backspace = PathGesture(0, 0, -1000, 8);
+        backspace.Name = "backspace";
         var drawnFlatLeft = new List<GestureMath.Pt>();
         for (int i = 0; i <= 150; i++)
         {
@@ -224,14 +226,27 @@ public static partial class SelfTest
         double dBackspace = GestureEngineAdapter.Distance(backspace, drawnFlatLeft);
         double dBackParent = GestureEngineAdapter.Distance(backParent, drawnFlatLeft);
         Log.AppendLine($"  [数值] 直线方向：backspace={dBackspace:0.00000} 后退={dBackParent:0.00000}");
-        Check("直线手势不被吸成同一方向：平左比 6° 斜左更近",
-            dBackspace < threshold && dBackParent > dBackspace + 0.002,
+        Check("直线手势方向分得开：平左比 6° 斜左更近（新刻度下 6° ≈ 0.0019）",
+            dBackspace < threshold && dBackParent > dBackspace + 0.0015,
             $"backspace={dBackspace:0.0000} 后退={dBackParent:0.0000}");
         var straightHit = GestureEngineAdapter.Match(
             new[] { backParent, backspace }, drawnFlatLeft, opts).Hit;
-        Check("直线手势不吸附：命中 backspace 而不是后退",
+        Check("直线手势命中 backspace 而不是后退",
             ReferenceEquals(straightHit, backspace),
             straightHit?.Name ?? "null");
+
+        /* ⑫b 手抖 ±3px 回归（2026-12-18）：旧实现里两条只差 6° 的候选距离差落在歧义容差内，
+         * 手稍抖就整条判 null（"太像，认不出来"）；现在过阈值就选最近的那条，必须命中 backspace。 */
+        var jitterRnd = new Random(20261218);
+        var jittered = drawnFlatLeft.Select(p => new GestureMath.Pt(
+            p.X + (jitterRnd.NextDouble() - 0.5) * 6,
+            p.Y + (jitterRnd.NextDouble() - 0.5) * 6)).ToList();
+        var jitterHit = GestureEngineAdapter.Match(new[] { backParent, backspace }, jittered, opts).Hit;
+        double dJitSpace = GestureEngineAdapter.Distance(backspace, jittered);
+        double dJitParent = GestureEngineAdapter.Distance(backParent, jittered);
+        Check("±3px 手抖下 后退/backspace 不判歧义且命中最近的那条（backspace）",
+            ReferenceEquals(jitterHit, backspace) && dJitSpace < dJitParent,
+            $"命中 {jitterHit?.Name ?? "null"}（backspace={dJitSpace:0.0000} 后退={dJitParent:0.0000}）");
     }
 
     /// <summary>两条轨迹是不是同一个东西（校正放弃时会原样返回）。</summary>

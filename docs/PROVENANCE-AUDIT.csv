@@ -72,21 +72,21 @@ src/InputPlus/Core/Gestures/GestureDefaults.cs,Core/Gestures,697,否,否,纯自�
 src/InputPlus/Core/Gestures/GestureIdentity.cs,Core/Gestures,304,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/GestureImport.cs,Core/Gestures,301,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/GestureListOrder.cs,Core/Gestures,161,否,否,纯自研,保留,
-src/InputPlus/Core/Gestures/GestureLivePreview.cs,Core/Gestures,153,否,否,纯自研,保留,
+src/InputPlus/Core/Gestures/GestureLivePreview.cs,Core/Gestures,142,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/GestureMath.cs,Core/Gestures,202,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/GestureModels.cs,Core/Gestures,752,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/GesturePackTranslator.cs,Core/Gestures,926,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/GesturePattern.cs,Core/Gestures,389,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/GesturePrefsCli.cs,Core/Gestures,70,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/GesturePrefsTranslator.cs,Core/Gestures,98,否,否,纯自研,保留,
-src/InputPlus/Core/Gestures/GestureProbe.cs,Core/Gestures,320,否,否,纯自研,保留,
+src/InputPlus/Core/Gestures/GestureProbe.cs,Core/Gestures,317,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/GestureRanking.cs,Core/Gestures,145,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/GestureShape.cs,Core/Gestures,57,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/GestureTargets.cs,Core/Gestures,365,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/MenuClickPolicy.cs,Core/Gestures,47,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/MiddleMenuPolicy.cs,Core/Gestures,403,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Gestures/RgbaColorText.cs,Core/Gestures,46,否,否,纯自研,保留,
-src/InputPlus/Core/Gestures/StrokeCanonicalizer.cs,Core/Gestures,315,否,否,纯自研,保留,
+src/InputPlus/Core/Gestures/StrokeCanonicalizer.cs,Core/Gestures,325,否,否,纯自研,保留,
 src/InputPlus/Core/Gestures/TrailNightColor.cs,Core/Gestures,162,否,否,纯自研,保留,
 src/InputPlus/Core/Glass/ThinAcrylic.cs,Core/Glass,300,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Core/Health/CrashGuard.cs,Core/Health,276,否,否,纯自研,保留,
@@ -354,20 +354,20 @@ src/InputPlus/SelfTest.FavoriteSort.cs,SelfTest,90,是：qbar,否,行为规格,�
 src/InputPlus/SelfTest.Favorites.cs,SelfTest,146,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.FileDialogBar.cs,SelfTest,936,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Fonts.cs,SelfTest,152,否,否,纯自研,保留,
-src/InputPlus/SelfTest.GestureCanonical.cs,SelfTest,359,否,否,纯自研,保留,
+src/InputPlus/SelfTest.GestureCanonical.cs,SelfTest,409,否,否,纯自研,保留,
 src/InputPlus/SelfTest.GestureChord.cs,SelfTest,86,否,否,纯自研,保留,
 src/InputPlus/SelfTest.GestureHold.cs,SelfTest,351,否,否,纯自研,保留,
 src/InputPlus/SelfTest.GestureOrder.cs,SelfTest,142,否,否,纯自研,保留,
 src/InputPlus/SelfTest.Gestures.Corner.cs,SelfTest,128,否,否,纯自研,保留,
-src/InputPlus/SelfTest.Gestures.Engine.cs,SelfTest,137,否,否,纯自研,保留,
+src/InputPlus/SelfTest.Gestures.Engine.cs,SelfTest,185,否,否,纯自研,保留,
 src/InputPlus/SelfTest.Gestures.Label.cs,SelfTest,149,否,否,纯自研,保留,
 src/InputPlus/SelfTest.Gestures.LabelNight.cs,SelfTest,268,否,否,纯自研,保留,
 src/InputPlus/SelfTest.Gestures.Leave.cs,SelfTest,251,否,否,纯自研,保留,
-src/InputPlus/SelfTest.Gestures.Margin.cs,SelfTest,263,否,否,纯自研,保留,
+src/InputPlus/SelfTest.Gestures.Margin.cs,SelfTest,326,否,否,纯自研,保留,
 src/InputPlus/SelfTest.Gestures.Plus.cs,SelfTest,677,否,否,纯自研,保留,
 src/InputPlus/SelfTest.Gestures.Scope.cs,SelfTest,168,否,否,纯自研,保留,
 src/InputPlus/SelfTest.Gestures.TrailNight.cs,SelfTest,226,否,否,纯自研,保留,
-src/InputPlus/SelfTest.Gestures.cs,SelfTest,2081,否,否,纯自研,保留,
+src/InputPlus/SelfTest.Gestures.cs,SelfTest,2248,否,否,纯自研,保留,
 src/InputPlus/SelfTest.Guide.cs,SelfTest,207,是：caps+; qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.HookHostGate.cs,SelfTest,160,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.HookHygiene.cs,SelfTest,687,否,否,纯自研,保留,
@@ -379,7 +379,7 @@ src/InputPlus/SelfTest.Input.cs,SelfTest,3297,是：caps+; mathboard; qbar,否,�
 src/InputPlus/SelfTest.KeysSearchScope.cs,SelfTest,125,否,否,纯自研,保留,
 src/InputPlus/SelfTest.LayerTriggerMods.cs,SelfTest,315,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Layers.cs,SelfTest,1866,是：caps+; qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
-src/InputPlus/SelfTest.LivePreview.cs,SelfTest,408,否,否,纯自研,保留,
+src/InputPlus/SelfTest.LivePreview.cs,SelfTest,413,否,否,纯自研,保留,
 src/InputPlus/SelfTest.LogThrottle.cs,SelfTest,471,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.MacroPoint.cs,SelfTest,421,否,否,纯自研,保留,
 src/InputPlus/SelfTest.MacroStepFilter.cs,SelfTest,89,否,否,纯自研,保留,
@@ -421,7 +421,7 @@ src/InputPlus/SelfTest.W9.cs,SelfTest,418,是：caps+; qbar,否,行为规格,保
 src/InputPlus/SelfTest.WeChatMedia.cs,SelfTest,232,否,否,纯自研,保留,
 src/InputPlus/SelfTest.WheelInjection.cs,SelfTest,116,是：caps+,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/SelfTest.Wheelflow.cs,SelfTest,607,否,否,纯自研,保留,
-src/InputPlus/SelfTest.cs,SelfTest,1389,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/SelfTest.cs,SelfTest,1392,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Theme/Controls.xaml,Theme,1342,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Theme/Dark.xaml,Theme,120,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/Theme/Light.xaml,Theme,108,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
@@ -444,19 +444,19 @@ src/InputPlus/UI/Controls/SearchField.xaml,UI/Controls,181,否,否,纯自研,保
 src/InputPlus/UI/Controls/SearchField.xaml.cs,UI/Controls,454,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/DragChipAdorner.cs,UI/根,135,否,否,纯自研,保留,
 src/InputPlus/UI/ExitGuard.cs,UI/根,96,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
-src/InputPlus/UI/GestureEngineAdapter.cs,UI/根,443,否,否,纯自研,保留,
+src/InputPlus/UI/GestureEngineAdapter.cs,UI/根,543,否,否,纯自研,保留,
 src/InputPlus/UI/GestureOverlayDiag.cs,UI/根,444,否,否,纯自研,保留,
 src/InputPlus/UI/GestureService.Attach.cs,UI/根,312,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/GestureService.Chord.cs,UI/根,332,否,否,纯自研,保留,
-src/InputPlus/UI/GestureService.Finish.cs,UI/根,492,否,否,纯自研,保留,
-src/InputPlus/UI/GestureService.Match.cs,UI/根,608,否,否,纯自研,保留,
+src/InputPlus/UI/GestureService.Finish.cs,UI/根,509,否,否,纯自研,保留,
+src/InputPlus/UI/GestureService.Match.cs,UI/根,626,否,否,纯自研,保留,
 src/InputPlus/UI/GestureService.MiddleMenu.cs,UI/根,1294,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/GestureService.Overlay.cs,UI/根,577,否,否,纯自研,保留,
-src/InputPlus/UI/GestureService.Preview.cs,UI/根,298,否,否,纯自研,保留,
-src/InputPlus/UI/GestureService.Query.cs,UI/根,213,否,否,纯自研,保留,
-src/InputPlus/UI/GestureService.Sample.cs,UI/根,454,否,否,纯自研,保留,
+src/InputPlus/UI/GestureService.Preview.cs,UI/根,299,否,否,纯自研,保留,
+src/InputPlus/UI/GestureService.Query.cs,UI/根,217,否,否,纯自研,保留,
+src/InputPlus/UI/GestureService.Sample.cs,UI/根,474,否,否,纯自研,保留,
 src/InputPlus/UI/GestureService.Tap.cs,UI/根,158,否,否,纯自研,保留,
-src/InputPlus/UI/GestureService.cs,UI/根,2471,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
+src/InputPlus/UI/GestureService.cs,UI/根,2490,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/GestureTrace.cs,UI/根,57,否,否,纯自研,保留,
 src/InputPlus/UI/IMacrosHost.cs,UI/根,64,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/IndexStatusText.cs,UI/根,88,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
@@ -526,11 +526,11 @@ src/InputPlus/UI/Windows/GestureMenuWindow.xaml,UI/Windows,388,是：qbar,否,�
 src/InputPlus/UI/Windows/GestureMenuWindow.xaml.cs,UI/Windows,1216,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
 src/InputPlus/UI/Windows/GestureMenusWindow.xaml,UI/Windows,248,否,否,纯自研,保留,
 src/InputPlus/UI/Windows/GestureMenusWindow.xaml.cs,UI/Windows,747,否,否,纯自研,保留,
-src/InputPlus/UI/Windows/GestureOverlayHost.cs,UI/Windows,757,否,否,纯自研,保留,
+src/InputPlus/UI/Windows/GestureOverlayHost.cs,UI/Windows,792,否,否,纯自研,保留,
 src/InputPlus/UI/Windows/GestureOverlayWindow.xaml,UI/Windows,102,否,否,纯自研,保留,
-src/InputPlus/UI/Windows/GestureOverlayWindow.xaml.cs,UI/Windows,975,否,否,纯自研,保留,
+src/InputPlus/UI/Windows/GestureOverlayWindow.xaml.cs,UI/Windows,1007,否,否,纯自研,保留,
 src/InputPlus/UI/Windows/GestureRecordWindow.xaml,UI/Windows,102,否,否,纯自研,保留,
-src/InputPlus/UI/Windows/GestureRecordWindow.xaml.cs,UI/Windows,640,否,否,纯自研,保留,
+src/InputPlus/UI/Windows/GestureRecordWindow.xaml.cs,UI/Windows,638,否,否,纯自研,保留,
 src/InputPlus/UI/Windows/GestureSettingsWindow.xaml,UI/Windows,44,否,否,纯自研,保留,
 src/InputPlus/UI/Windows/GestureSettingsWindow.xaml.cs,UI/Windows,59,否,否,纯自研,保留,
 src/InputPlus/UI/Windows/IndexProgressToast.cs,UI/Windows,167,是：qbar,否,行为规格,保留,概念词已脱敏 / 仅行为规格
